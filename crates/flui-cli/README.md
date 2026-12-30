@@ -601,6 +601,12 @@ pointer and a drag moves the chart; Page Down and Page Up go from one such frame
 over the turns of the window that had nothing to do, Home shows all that is still kept (the oldest
 frames go once a quarter of a million events are held) and End follows the app again.
 
+Over the steps of the raster and the passes of the GPU stands a row of the inputs. Each is as long as it
+waited: from its delivery until the first frame after it was drawn, where the window went to work for one
+at once; a move of a pointer is a point. Under them are two rows of memory: the Rust heap after each
+frame, in an app built with the `heap-count` feature of `flui`, and what the engine held on the GPU, where
+its backend counts that. Each goes from the least to the most the recording holds.
+
 Under the chart, "Frame" tells the bar under the pointer, or the one a click chose, with what it timed, how long
 it took, the frame it belongs to and, for a view, the line that created it; how the time of that bar's
 frame splits into build, layout, paint, semantics, the scene, the rest, raster and GPU, a redraw of it
@@ -610,7 +616,8 @@ chart. What was recorded stays on the screen once "Record" is off, and the next 
 empty chart; an app that records nothing times nothing.
 
 Three tables beside it add up the frames that are on the chart, one or all that is kept. "Heaviest" tells
-what their time went to and lists each kind of work on each widget or render object: how often it was
+what their time went to and lists each kind of work on each widget or render object, and each step of the
+raster and pass of the GPU by its name: how often it was
 done, how long it took by itself and with what it held. "Call tree" lists the same under what held it; a
 call that is the only one its holder made stands beside it, and the way that took the most time is open
 when it is first listed. "Events" lists every piece of work in the order they began. In the first and the

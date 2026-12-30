@@ -22,7 +22,7 @@ use flui_driver::protocol::tree::{ReadQuery, TreeRevision, WindowId};
 use flui_driver::protocol::window::ScreenshotParams;
 use flui_driver::time_line::TimeLine;
 use flui_driver::{Driver, Endpoint, Error};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::facts::{Facts, Property, announced, properties};
 use crate::timeline::{ChosenFrame, Timeline};
@@ -31,6 +31,10 @@ use crate::work::{Sheet, Take};
 
 /// How long the app has for an answer.
 const ANSWER: Duration = Duration::from_secs(10);
+
+/// How many inputs and frames the app may tell between two readings of a time line: what comes past
+/// them is not on it.
+const TOLD: usize = 8192;
 
 /// How long the app has to show the frame its layers are read from. A window that is covered shows
 /// none, and the rest of it is worth the look.
@@ -240,6 +244,8 @@ pub struct Subject {
     last: Option<Scene>,
     /// The time line the app records for this conversation, and the window it is of.
     recorded: Option<(Take, TimeLine)>,
+    /// The inputs and the frames the app told, which a time line that is recorded takes in.
+    told: mpsc::Receiver<Event>,
 }
 
 /// What the app was asked to tell unasked of one window.
@@ -264,8 +270,13 @@ impl Subject {
         let (tell, news) = watch::channel(News::default());
         let timeline = Arc::new(watch::Sender::new(Timeline::default()));
         let frames = Arc::clone(&timeline);
+        let (telling, told) = mpsc::channel(TOLD);
         let mut driver = Driver::observe_events(endpoint, token, ANSWER, move |event| {
             frames.send_if_modified(|timeline| timeline.hear(&event));
+            if matches!(event, Event::InputEntryAdded(_) | Event::WindowFrame(_)) {
+                // Refused where no time line is recorded and nothing takes them.
+                let _ = telling.try_send(event.clone());
+            }
             tell.send_if_modified(|news| {
                 match event {
                     Event::WindowFrame(told) if told.presented => {
@@ -292,6 +303,7 @@ impl Subject {
             followed: None,
             last: None,
             recorded: None,
+            told,
         })
     }
 
@@ -438,6 +450,8 @@ impl Subject {
         let (take, mut line) = if let Some(recorded) = self.recorded.take() {
             recorded
         } else {
+            // Those from before it are none of its own.
+            while self.told.try_recv().is_ok() {}
             let mut start = PerfStartParams::new(stage.window);
             start.timeline = Some(true);
             let started = self.driver.call::<PerfStart>(start);
@@ -448,6 +462,9 @@ impl Subject {
             }
         };
         let read = line.read(&mut self.driver);
+        while let Ok(event) = self.told.try_recv() {
+            line.tell(&event);
+        }
         let sheet = Sheet::of(take, &line);
         self.recorded = Some((take, line));
         match self.or_why(read) {

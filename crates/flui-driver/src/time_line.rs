@@ -9,6 +9,7 @@
 
 mod breakdown;
 mod call_tree;
+mod input;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -20,8 +21,9 @@ use flui_protocol::timeline::{
 };
 use flui_protocol::tree::WindowId;
 
-pub use self::breakdown::{Breakdown, Longest, Placed, Share};
+pub use self::breakdown::{Breakdown, Longest, LongestStep, Placed, Share, StepShare};
 pub use self::call_tree::{CallNode, CallTree};
+pub use self::input::{Input, KEPT_INPUTS};
 use crate::{Driver, Result};
 
 /// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events. The
@@ -62,7 +64,7 @@ impl Bar {
 }
 
 /// Which of the engine's sets a [`Step`] is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Lane {
     /// A step of the raster, on its thread.
@@ -106,6 +108,9 @@ pub struct Segment {
     pub frame: Option<u64>,
     /// What the engine timed of its frame, a redraw of it included.
     pub steps: Vec<Step>,
+    /// What the GPU held for the window after its frame, where the app's backend counts it and a
+    /// client told this time line the frame's event.
+    pub gpu_memory_bytes: Option<u64>,
 }
 
 impl Segment {
@@ -142,6 +147,10 @@ pub struct TimeLine {
     /// Facts whose segment has not been read yet: the journals are read one after another, so a
     /// fact may come before the events it is about.
     early: VecDeque<FrameFact>,
+    /// What was told of frames whose segment is not known yet.
+    told_frames: VecDeque<input::ToldFrame>,
+    /// The last inputs, their times on the clock of the app's events.
+    inputs: VecDeque<Input>,
     /// The last entry read of the journals of work, frames and subjects.
     read: [Option<u64>; 3],
     /// The bars and the steps of the segments that are kept.
@@ -183,6 +192,8 @@ impl TimeLine {
             subjects: Arc::default(),
             epochs: BTreeMap::new(),
             early: VecDeque::new(),
+            told_frames: VecDeque::new(),
+            inputs: VecDeque::new(),
             read: [None; 3],
             events: 0,
             forgotten: None,
@@ -428,7 +439,13 @@ impl TimeLine {
                 segment.epoch = Some(fact.epoch);
                 self.epochs.insert(fact.epoch, number);
             }
-            FrameFactKind::Settled => segment.frame = fact.frame.or(segment.frame),
+            FrameFactKind::Settled => {
+                segment.frame = fact.frame.or(segment.frame);
+                let held = fact.frame.and_then(|frame| self.told_of_frame(frame));
+                if held.is_some() {
+                    Arc::make_mut(&mut self.segments[at]).gpu_memory_bytes = held;
+                }
+            }
             FrameFactKind::Steps | FrameFactKind::Passes => {
                 let lane = if fact.kind == FrameFactKind::Steps {
                     Lane::Raster

@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use flui::widgets::TreeNodeSource;
 use flui_driver::protocol::timeline::WorkKind;
-use flui_driver::time_line::{Bar, CallNode, CallTree, Longest, Segment, Share};
+use flui_driver::time_line::{Bar, Breakdown, CallNode, CallTree, Lane, Longest, Segment};
 use rustc_hash::FxHashMap;
 
 use crate::outline::Chain;
+use crate::tracks::Track;
 use crate::work::{Mark, Sheet, Shown, Take, did_work, told_time};
 
 /// What a column of a table tells, which is what its rows can be sorted by.
@@ -107,7 +108,7 @@ impl Extent {
         Mark {
             take: self.take,
             segment: longest.segment,
-            lane: None,
+            track: None,
             index: longest.bar,
         }
     }
@@ -117,7 +118,7 @@ impl Extent {
         Some(Mark {
             take: self.take,
             segment: self.segments.get(event.segment as usize)?.number,
-            lane: None,
+            track: None,
             index: event.bar as usize,
         })
     }
@@ -163,14 +164,84 @@ pub(crate) struct Event {
     pub(crate) own_us: f32,
 }
 
-/// Puts `shares` in the order of `column`, the most first.
-pub(crate) fn sort_shares(shares: &mut [Share], column: Column) {
-    let of = |share: &Share| match column {
-        Column::Times | Column::Began => f64::from(share.times),
-        Column::Own => share.own_us,
-        Column::Total => share.spent_us,
+/// What a row of the heaviest is about: a kind of the owners' work, or a step of the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Did {
+    Work(WorkKind),
+    Step(Lane),
+}
+
+impl Did {
+    /// What of the engine did it; `None` for the owners.
+    pub(crate) const fn lane(self) -> Option<Lane> {
+        match self {
+            Self::Work(_) => None,
+            Self::Step(lane) => Some(lane),
+        }
+    }
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Work(kind) => kind.name(),
+            Self::Step(Lane::Gpu) => "GPU",
+            Self::Step(_) => "raster",
+        }
+    }
+}
+
+/// One row of the heaviest.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Heavy {
+    pub(crate) did: Did,
+    pub(crate) about: About,
+    pub(crate) times: u32,
+    pub(crate) own_us: f64,
+    pub(crate) spent_us: f64,
+    /// The one that took the longest.
+    pub(crate) longest: Mark,
+}
+
+/// What a row of the heaviest names.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum About {
+    /// A view or a render object, by the number the recording knows it by.
+    Subject(u64),
+    /// A step of the raster or a pass of the GPU, by its label.
+    Step(Arc<str>),
+}
+
+/// The owners' work and the engine's that `spent` adds up over `extent`, in the order of `column`,
+/// the most first.
+pub(crate) fn heaviest(spent: &Breakdown, extent: &Extent, column: Column) -> Vec<Heavy> {
+    let work = spent.shares.iter().map(|share| Heavy {
+        did: Did::Work(share.kind),
+        about: About::Subject(share.subject),
+        times: share.times,
+        own_us: share.own_us,
+        spent_us: share.spent_us,
+        longest: extent.mark_of(share.longest),
+    });
+    let steps = spent.steps.iter().map(|step| Heavy {
+        did: Did::Step(step.lane),
+        about: About::Step(Arc::clone(&step.name)),
+        times: step.times,
+        own_us: step.spent_us,
+        spent_us: step.spent_us,
+        longest: Mark {
+            take: extent.take,
+            segment: step.longest.segment,
+            track: Some(Track::Engine(step.lane)),
+            index: step.longest.step,
+        },
+    });
+    let of = |heavy: &Heavy| match column {
+        Column::Times | Column::Began => f64::from(heavy.times),
+        Column::Own => heavy.own_us,
+        Column::Total => heavy.spent_us,
     };
-    shares.sort_by(|one, other| of(other).total_cmp(&of(one)));
+    let mut heaviest: Vec<Heavy> = work.chain(steps).collect();
+    heaviest.sort_by(|one, other| of(other).total_cmp(&of(one)));
+    heaviest
 }
 
 /// Puts `events` of `extent` in the order of `column`: the first first, or the longest first.
