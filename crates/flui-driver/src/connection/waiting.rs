@@ -149,6 +149,8 @@ mod tests {
         sends_events: bool,
         begun: Instant,
         kept: usize,
+        /// The request it says that it holds, at the first look.
+        parks: Option<u64>,
         /// Each line that withdrew a request, and how long after the call began it came.
         withdrawn: Vec<(Vec<u8>, Duration)>,
     }
@@ -159,6 +161,7 @@ mod tests {
                 sends_events,
                 begun: Instant::now(),
                 kept: 0,
+                parks: None,
                 withdrawn: Vec::new(),
             }
         }
@@ -193,6 +196,10 @@ mod tests {
         }
 
         fn receive(&mut self, until: Instant) -> std::result::Result<Option<Frame>, String> {
+            if let Some(id) = self.parks.take() {
+                let line = json!({ "parked": id }).to_string().into_bytes();
+                return Ok(Some(Frame::Line(line)));
+            }
             if self.sends_events {
                 std::thread::sleep(Duration::from_micros(100));
                 let event = json!({
@@ -265,6 +272,37 @@ mod tests {
         let (failed, took) = wire.fail(&call);
         assert!(took < MAX_WAIT / 2, "{took:?}");
         assert!(wire.withdrawn_once(&failed) >= WITHDRAWN);
+    }
+
+    /// Who asked to hear that the app holds a call hears it once: as the app says so, and otherwise once
+    /// the app had its reply bound to take it, though it sends events all the while. The call goes on.
+    ///
+    /// Fails if an app that hangs holds up the calls after a wait until the wait ends.
+    #[test]
+    fn a_held_call_is_told_of_once_and_by_the_reply_bound_at_the_latest() {
+        let bound = Duration::from_millis(100);
+        let budget = Duration::from_secs(1);
+        for (says_so, sends_events) in [(true, false), (false, false), (false, true)] {
+            let call = act(budget, Vec::new());
+            let mut wire = NeverAnswers::new(sends_events);
+            wire.parks = says_so.then_some(7);
+            let (tells, told) = std::sync::mpsc::channel();
+            let within = if says_so { MAX_WAIT } else { bound };
+            let parked = OnceParked::new(
+                within,
+                Box::new(move || {
+                    let _ = tells.send(Instant::now());
+                }),
+            );
+            let until = wire.begun + budget;
+            answer(&mut wire, 7, &call, Some(parked), until).expect_err("no answer came");
+            let after: Vec<Duration> = told.iter().map(|at| at - wire.begun).collect();
+            let [after] = after.as_slice() else {
+                panic!("told once: {after:?}");
+            };
+            assert!(*after < budget, "told as the call ended: {after:?}");
+            assert!(says_so || *after >= bound, "told early: {after:?}");
+        }
     }
 
     /// Longer than any of these waits takes.

@@ -777,7 +777,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   which the call that found out may not be: its client may have cancelled it.
 - **A wait holds up no other call** (`mcp::turns` says whose turn it is, `mcp::waits` makes the waits). A row
   of the group `wait` is made in its turn like every other, over a connection and on a thread of its own;
-  `Event::Asked` lets the calls after it go on. What it came to goes to the loop as the end of any call,
+  `Event::Parked` lets the calls after it go on, once the app said that it holds the wait or had its reply
+  bound to take it. What it came to goes to the loop as the end of any call,
   by the ticket it was handed on with. One that lost its app comes back as `CameTo::Again` and is made
   anew before those that wait. The idle clock of the two kept connections counts the waits beside them.
   A server that keeps traces makes a wait as every other call: a trace is one line of steps.

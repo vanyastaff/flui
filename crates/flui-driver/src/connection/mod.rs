@@ -70,7 +70,8 @@ pub(crate) struct Call {
     pub(crate) interrupts: Vec<Interrupt>,
     /// Whether one that is raised does not withdraw it, and only leaves it a moment to be answered in.
     pub(crate) outlasts_interrupts: bool,
-    /// Who hears that the app holds it, as it does a wait.
+    /// Who hears that the app holds it, as it does a wait: over a connection to an app that `flui mcp`
+    /// made for it, never in process.
     pub(crate) once_parked: Option<OnceParked>,
 }
 
@@ -403,7 +404,8 @@ pub(crate) fn parsed_call_repeats(method: &str, params: &Value) -> Option<bool> 
 /// here: its end does.
 ///
 /// An app that does not take the call within its reply bound is not waited for longer: its owner's
-/// thread is busy, and has the call in its inbox by then, before whatever is asked next.
+/// thread hangs, and the next call may be the one that ends or reloads it. The order of the two is not
+/// kept then.
 pub(crate) struct OnceParked {
     /// When the app has had its reply bound to take the call.
     by: Instant,
@@ -412,7 +414,7 @@ pub(crate) struct OnceParked {
 
 impl OnceParked {
     /// `tell` hears it, or `within` from now at the latest.
-    #[cfg(all(feature = "mcp", any(unix, windows)))]
+    #[cfg(any(test, all(feature = "mcp", any(unix, windows))))]
     pub(crate) fn new(within: Duration, tell: Box<dyn FnOnce() + Send>) -> Self {
         Self {
             by: Instant::now() + within.min(MAX_BUDGET),

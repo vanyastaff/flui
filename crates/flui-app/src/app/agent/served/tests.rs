@@ -310,11 +310,13 @@ impl Client {
         while let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
             let line: Value =
                 serde_json::from_slice(&self.buffer[..=end]).expect("the reply is JSON");
-            if line.get("event").is_none() {
+            if line.get("event").is_none() && line.get("parked").is_none() {
                 return true;
             }
             self.buffer.drain(..=end);
-            self.events.push(line);
+            if line.get("parked").is_none() {
+                self.events.push(line);
+            }
         }
         false
     }
@@ -348,11 +350,13 @@ impl Client {
         }
     }
 
-    /// The next reply line, keeping the event lines read before it.
+    /// The next answer, keeping the event lines read before it.
     fn reply(&mut self, what: &str) -> Value {
         loop {
             match self.recv(RECV) {
                 Recv::Line(line) if line.get("event").is_some() => self.events.push(line),
+                // The window holds the wait: its answer comes later.
+                Recv::Line(line) if line.get("parked").is_some() => {}
                 Recv::Line(reply) => return reply,
                 Recv::Closed => panic!("the agent closed the connection during `{what}`"),
                 Recv::TimedOut => panic!("no reply to `{what}`"),

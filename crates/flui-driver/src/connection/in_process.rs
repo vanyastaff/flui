@@ -209,33 +209,24 @@ impl InProcess {
 }
 
 impl Transport for InProcess {
-    fn call(&mut self, mut call: Call) -> Result<Reply> {
+    fn call(&mut self, call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
         let mut awaited = PendingReply::answer_to(id);
         self.send(ToApp::Line(line))?;
         let mut waited = Duration::ZERO;
         let mut frames = 0;
         let mut is_withdrawn = false;
-        let mut once_parked = call.once_parked.take();
         loop {
             let mut answer = None;
             let mut broken = None;
-            if let Some(parked) = &mut once_parked {
-                parked.look();
-            }
             self.run(frames, &mut awaited, |heard| match heard {
                 Heard::Answer(outcome) => answer = Some(outcome),
-                Heard::Parked => {
-                    if let Some(parked) = &mut once_parked {
-                        parked.hear();
-                    }
-                }
                 Heard::Hello(_) => {
                     broken = Some(Error::Protocol {
                         message: "the app said hello again".into(),
                     });
                 }
-                Heard::Event(_) | Heard::Other => {}
+                Heard::Event(_) | Heard::Parked | Heard::Other => {}
             })?;
             if let Some(error) = broken {
                 return Err(error);

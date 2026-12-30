@@ -798,10 +798,11 @@ epoch of the run it last reached (§5).
   soon as the app holds it. The two go over two connections, which nothing orders in the app, so the app
   says when the wait is parked in its window, with a line that answers nothing: `{"parked": <id>}`
   (`flui_protocol::envelope::ServerLine::Parked`). What a later call brings about is then seen by the
-  wait, an event that comes once and a state shorter than a frame among them. A wait answered as it is
+  wait: an event that comes once, and a state that one presented frame shows. A wait answered as it is
   taken has no such line, and its answer lets the next call go on. An app that did not take the wait
-  within the reply budget (15 s) holds up the calls after it no longer: its owner is busy, and has the
-  wait in its inbox before them. At most three are under way: a page's relay takes
+  within the reply budget (15 s) holds up the calls after it no longer, among them the one that ends or
+  reloads a hung app; there alone the order is not kept, and an event that comes once can be missed. At
+  most three are under way: a page's relay takes
   eight clients, `flui run` and the adapter keep two each, and one is left to a person. One past them is
   made when one ends, and lets those behind it by. Where no connection more is to be had and one is kept,
   the wait goes over that one, and is then a call like the others: over the one that reads, or, the one
@@ -1097,7 +1098,7 @@ keeps is in §7.
 | 7 | Hints | Each from the row's effect, `leaves` and `needs`; all four always written (§10) |
 | 8 | Revisions | Both eras on stdio; another version is answered with the supported ones (§10) |
 | 9 | Observers' recordings, and who counts | At most 6 of a runtime's 8, counted by the runtime from its lease tables, since a lease states its role; observers hold at most 7 of a window's 8 leases (§1) |
-| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45; §6, which adds a row and its types and breaks nothing, as 0.46 with no entry; §3's `leaves` and `needs` and the `Hold` and `Authority` unions they name, which break nothing, as 0.48 with no entry; §5's epoch and numbers as 0.56, with a count of the runs that ADR-0502 took out again; §4's `cancel` line, which breaks nothing, as 0.64 with no entry): `HelloReply.epoch` is a required field, a request line may carry `epoch` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers, now a `uint32` of at least 1 in the schema. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
+| 10 | The schema | This record breaks the protocol. ADR-0403's respelling shipped alone as 0.43, so each section of this record ships in the version that builds it, under that version's own `BREAKING` entry (§1 as 0.45; §6, which adds a row and its types and breaks nothing, as 0.46 with no entry; §3's `leaves` and `needs` and the `Hold` and `Authority` unions they name, which break nothing, as 0.48 with no entry; §5's epoch and numbers as 0.56, with a count of the runs that ADR-0502 took out again; §4's `cancel` line, which breaks nothing, as 0.64 with no entry; §7's `parked` line, one more that an app sends, as 0.103): `HelloReply.epoch` is a required field, a request line may carry `epoch` (§5), a client may send a `cancel` line, a subscription's filters name one window, `recording.stop` and `events.unsubscribe` name their window, `session.holds` is a row, `Hold` and `Authority` are new unions, `leaves` and `needs` are new fields of each method in the schema, and `app.launch`'s and `window.log`'s tiers change, which the golden schema records (`tests/wire_schema.rs` writes each method's `tier`). No value joins an existing closed union: no error code and no handle kind is added, a request withdrawn unrun is a `timeout` with no `effect`, and the hold numbers stay JSON numbers, now a `uint32` of at least 1 in the schema. A later kind of hold is a value added to `Hold`, weighed by ADR-0342 in the record that brings it |
 
 ### §12. What this record replaces
 
