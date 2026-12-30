@@ -16,7 +16,9 @@ use flui_foundation::Single;
 use flui_foundation::geometry::{Point, RRect, Radius, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit, Value};
 use flui_painting::paint::{Clip, Paint, Path};
-use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
+use flui_painting::styling::{
+    Border, BorderRadius, BorderRadiusExt, BorderSide, BoxDecoration, Color, DecorationPaintOptions,
+};
 use flui_painting::{Canvas, PaintValue};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{Hooks, Render, RenderConfig, Shown, Through, Watched};
@@ -34,6 +36,11 @@ pub trait PhysicalClipShape: 'static {
     /// Fills the outline.
     fn fill(&self, canvas: &mut Canvas, paint: &Paint);
 
+    /// The rounded rectangle a [side](RenderPhysicalModel::with_side) runs along; a path has none.
+    fn sided(&self) -> Option<RRect> {
+        None
+    }
+
     /// The clip to the outline.
     fn to_paint_clip(self, behavior: Clip) -> PaintClip;
 }
@@ -50,6 +57,10 @@ impl PhysicalClipShape for RRect {
         } else {
             canvas.draw_rrect(*self, paint);
         }
+    }
+
+    fn sided(&self) -> Option<RRect> {
+        Some(*self)
     }
 
     fn to_paint_clip(self, behavior: Clip) -> PaintClip {
@@ -347,6 +358,21 @@ impl RenderPhysicalClip<SurfaceOutline> {
     pub const fn outline(&self) -> SurfaceOutline {
         self.clip_source
     }
+
+    /// The line along the outline, painted over the fill and under the child, so a focus ring in the
+    /// child covers it: none unless given. It takes no room
+    /// in layout. Its width is a whole number of device pixels, and
+    /// [`stroke_align`](BorderSide::stroke_align) says how much of it lies outside.
+    #[must_use]
+    pub fn with_side(self, side: impl Into<PaintValue<BorderSide>>) -> Self {
+        self.with_surface(|surface| surface.with_side(side.into()))
+    }
+
+    /// The line along the outline to paint now.
+    #[must_use]
+    pub fn side(&self) -> BorderSide {
+        self.surface.source().side()
+    }
 }
 
 impl RenderPhysicalClip<PathClip> {
@@ -381,6 +407,11 @@ impl<C: PhysicalClipSource> Inspect for RenderPhysicalClip<C> {
         out.field("color", &self.color());
         out.field("shadow_color", &self.shadow_color());
         out.field("clip_behavior", &self.clip_behavior);
+        let side = self.surface.source().side();
+        if side.is_visible() {
+            out.field("side_color", &side.color);
+            out.field("side_width", &side.width).unit(Unit::LogicalPx);
+        }
         self.clip_source.inspect_extra(out);
     }
 }
@@ -412,6 +443,10 @@ fn paint_surface<C: PhysicalClipSource>(
         return;
     }
     let outline = node.clip_source.painted_clip(shown.size);
+    let side = node.surface.source().side();
+    let sided = outline
+        .sided()
+        .filter(|_| side.is_visible() && !side.color.is_transparent());
     let elevation = node.elevation();
     let shadow_color = node.shadow_color();
     // A transparent shadow, the default of several Material surfaces, records nothing.
@@ -420,17 +455,53 @@ fn paint_surface<C: PhysicalClipSource>(
             .draw_shadow(&outline.shadow_path(), shadow_color, elevation);
     }
     // Under a save layer the fill goes inside the clip: the same edge is not anti-aliased twice.
+    // Not with a line that reaches out of the outline, which the clip would cut.
     let fill = Paint::fill(node.color());
-    let fills_inside = has_child && node.clip_behavior == Clip::AntiAliasWithSaveLayer;
+    let reaches_out = sided.is_some() && side.stroke_align > 0.0;
+    let fills_inside =
+        has_child && node.clip_behavior == Clip::AntiAliasWithSaveLayer && !reaches_out;
     if !fills_inside {
         outline.fill(ctx.canvas(), &fill);
+        if let Some(outline) = sided {
+            paint_side(ctx, outline, side);
+        }
     }
     if has_child {
         ctx.with_clip(outline.to_paint_clip(node.clip_behavior), |ctx| {
             if fills_inside {
                 ctx.canvas().draw_paint(&fill);
+                if let Some(outline) = sided {
+                    paint_side(ctx, outline, side);
+                }
             }
             ctx.paint_child();
         });
     }
+}
+
+/// The corners of `outline` as a decorated box takes them: none for a rectangle, which costs less
+/// to draw.
+pub(crate) fn decorated_corners(outline: RRect) -> Option<BorderRadius> {
+    (!outline.is_rect()).then(|| {
+        BorderRadius::new(
+            outline.top_left,
+            outline.top_right,
+            outline.bottom_right,
+            outline.bottom_left,
+        )
+    })
+}
+
+/// Paints `side` along `outline` as a decorated box paints its border.
+fn paint_side(ctx: &mut PaintContext<'_, Single>, outline: RRect, side: BorderSide) {
+    let ratio = ctx.device_pixel_ratio();
+    BoxDecoration::new()
+        .set_border_radius(decorated_corners(outline))
+        .set_border(Some(Border::all(side)))
+        .paint(
+            ctx.canvas(),
+            outline.rect,
+            ratio,
+            DecorationPaintOptions::default(),
+        );
 }

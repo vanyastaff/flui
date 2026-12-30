@@ -5,6 +5,7 @@ mod along;
 mod bar;
 mod facts_pane;
 mod film_pane;
+mod ledger_pane;
 mod picture_pane;
 mod player;
 mod scrolling;

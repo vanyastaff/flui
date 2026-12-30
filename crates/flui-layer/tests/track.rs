@@ -2352,8 +2352,12 @@ mod lines {
             let drawn: Vec<_> = picture
                 .iter()
                 .map(|command| match command.op {
-                    DrawOp::Rect { rect, paint } => (*rect, paint.color),
-                    _ => panic!("a level line is rectangles: {command:?}"),
+                    DrawOp::RRect { rrect, paint } => {
+                        let bar = *command.payload(*rrect);
+                        assert_eq!(bar.top_left.x, 2.0, "its ends are round");
+                        (bar.rect, paint.color)
+                    }
+                    _ => panic!("a level line is bars: {command:?}"),
                 })
                 .collect();
             let wanted = wanted.iter().enumerate().map(|(at, (from, to))| {

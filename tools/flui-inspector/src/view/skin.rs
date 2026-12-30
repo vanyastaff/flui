@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui::painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration};
-use flui::painting::typography::TextStyle;
+use flui::painting::typography::{TextOverflow, TextStyle};
 use flui::prelude::*;
 use flui::semantics::Toggled;
 use flui::view::SignalError;
@@ -19,6 +19,14 @@ pub(super) const NOTE: f64 = 11.5;
 
 /// How tall a control is at the least.
 pub(super) const CONTROL: f64 = 28.0;
+
+/// `text` on one line, as large as a note.
+pub(super) fn line(text: impl Into<String>, color: Color) -> Text {
+    Text::new(text.into())
+        .max_lines(1)
+        .overflow(TextOverflow::Ellipsis)
+        .style(TextStyle::new().with_font_size(NOTE).with_color(color))
+}
 
 /// The theme of `brightness`: the ground is `surface`, a panel `surface_container`, what is
 /// pointed at `surface_container_high` and what is chosen `secondary_container`.

@@ -1,5 +1,6 @@
 //! Submenus (ADR-0557 §14): how the keyboard and the pointer open and close
-//! them. The popups they stand on are in `popup_surfaces`.
+//! them, and where they stand as a menu longer than its window scrolls. The popups they stand on
+//! are in `popup_surfaces`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,6 +11,7 @@ use flui_painting::Alignment;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::locator::{Locator, StateFilter};
 use flui_protocol::wire::Role;
+use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_widgets::{
@@ -404,5 +406,211 @@ fn a_submenu_of_nothing_is_not_shown() {
     );
     menu.press(&["Tab", "Enter"]);
     assert_eq!(menu.lines(), ["Open"]);
+    menu.t.finish();
+}
+
+/// A menu of 20 lines, "Line 0" to "Line 19", of which the 6th and the last have a submenu, open
+/// in the middle of a window that has room for 12 of them. `Menu::lines` does not list them.
+fn open_long() -> Menu {
+    let labels = (0..20).map(|at| &*Box::leak(format!("Line {at}").into_boxed_str()));
+    let anchor = labels.enumerate().fold(
+        MenuAnchor::new(|menu, _ctx| {
+            SizedBox::new(100.0, 40.0)
+                .child(RawButton::new(Text::new("Menu")).on_pressed(move |ctx| menu.toggle(ctx)))
+        }),
+        |anchor, (at, label)| match at {
+            5 => anchor.item(MenuEntry::submenu(label, [command("Fifth").into()])),
+            19 => anchor.item(MenuEntry::submenu(label, [command("Last").into()])),
+            _ => anchor.item(command(label)),
+        },
+    );
+    let mut menu = mount(
+        Align::new(Alignment::TOP_CENTER).child(anchor),
+        TextDirection::Ltr,
+    );
+    menu.press(&["Tab", "Enter"]);
+    menu
+}
+
+impl Menu {
+    /// The top and the bottom of a line, or of the menu named by its role.
+    fn span(&mut self, at: Locator) -> (f64, f64) {
+        let at = self.t.rect(&Find::from_locator(at));
+        (at.y, at.y + at.height)
+    }
+
+    fn wheel(&mut self, by: f64) {
+        let at = LogicalPoint::new(400.0, 300.0);
+        let turned = Wheel::at(at).scroll(0.0, by);
+        self.t.perform(&Gesture::new().wheel(turned).build());
+        self.settle();
+    }
+}
+
+/// A menu with more lines than its window has room for stays inside the window, and the wheel
+/// and the keyboard bring the lines past its end into view.
+///
+/// Red-check: without a scroll view the lines past the window's end are out of reach.
+/// ```diff
+/// src/popup_menu.rs
+/// -        let mut lines = SingleChildScrollView::new()
+/// -            .part_of_menu()
+/// -            .child(column)
+/// -            .boxed();
+/// +        let mut lines = column.boxed();
+/// ```
+#[test]
+fn a_menu_longer_than_the_window_scrolls() {
+    let mut menu = open_long();
+    let (top, bottom) = menu.span(Locator::role(Role::Menu));
+    assert!(top >= 0.0 && bottom <= 600.0, "{top} to {bottom}");
+    menu.wheel(200.0);
+    menu.wheel(1000.0);
+    let (first, last) = menu.span(item("Line 18"));
+    assert!(first >= top && last <= bottom, "{first} to {last}");
+    let at = menu.center("Line 18");
+    menu.mouse.press(&mut menu.t, at);
+    menu.mouse.release(&mut menu.t);
+    menu.settle();
+    assert_eq!(menu.ran(), ["Line 18"]);
+
+    menu.press(&["Enter", "End"]);
+    let (first, last) = menu.span(item("Line 19"));
+    assert!(first >= top && last <= bottom, "{first} to {last}");
+    menu.press(&["ArrowUp", "Enter"]);
+    assert_eq!(menu.ran(), ["Line 18"], "the arrows go from line to line");
+    menu.t.finish();
+}
+
+/// The submenu of a line that scrolls into view as it opens stands beside the line, and a scroll
+/// of the menu around it closes the submenu.
+///
+/// Red-check: left open, it hangs beside another line.
+/// ```diff
+/// src/popup_menu/submenus.rs
+/// -        if change == ScrollChange::Started {
+/// +        if false && change == ScrollChange::Started {
+/// ```
+#[test]
+fn a_submenu_of_a_menu_that_scrolls_stands_beside_its_line() {
+    let mut menu = open_long();
+    let (top, _) = menu.span(Locator::role(Role::Menu));
+    let (_, bottom) = menu.span(item("Line 5"));
+    // 20 px of the line are left at the top of the menu, which a key opened: the pointer that
+    // rests on them gives the line a focus that is shown.
+    menu.wheel(bottom - top - 20.0);
+    let (_, cut) = menu.span(item("Line 5"));
+    menu.move_to(LogicalPoint::new(400.0, cut - 10.0));
+    menu.rest();
+    let (line, shown) = menu.span(item("Line 5"));
+    assert!(shown > cut, "the line came into view: {cut}, then {shown}");
+    let (submenu, _) = menu.span(item("Fifth"));
+    assert!((line - submenu).abs() < 1.0, "{line} and {submenu}");
+
+    menu.wheel(-60.0);
+    assert!(!menu.finds(item("Fifth")), "the scroll closed it");
+    menu.t.finish();
+}
+
+/// A finger that scrolls the menu leaves the focus on its line, and Space chooses that line
+/// instead of scrolling a page.
+///
+/// Red-check: the scroll view would take the focus as it is dragged, above the keys of the menu.
+/// ```diff
+/// src/scroll/scrollable.rs
+/// -        !self.part_of_control && !self.leaves_keys
+/// +        !self.part_of_control
+/// ```
+/// It would take Space for a page down.
+/// ```diff
+/// src/scroll/scrollable.rs
+/// -            if leaves_keys {
+/// +            if false && leaves_keys {
+/// ```
+#[test]
+fn a_dragged_menu_keeps_its_keys() {
+    let mut menu = open_long();
+    menu.press(&["Home"]);
+    let (before, _) = menu.span(item("Line 8"));
+    let finger = HeldPointer::touch();
+    finger.press(&mut menu.t, LogicalPoint::new(400.0, 400.0));
+    for y in [370.0, 340.0, 310.0, 300.0] {
+        finger.move_to(&mut menu.t, LogicalPoint::new(400.0, y));
+    }
+    finger.release(&mut menu.t);
+    menu.rest();
+    let (after, _) = menu.span(item("Line 8"));
+    assert!(after < before - 50.0, "scrolled: {before}, then {after}");
+
+    menu.press(&["ArrowDown"]);
+    assert!(
+        menu.is_on("Line 1"),
+        "the line after the one that had the focus"
+    );
+    menu.press(&[" "]);
+    assert_eq!(menu.ran(), ["Line 1"]);
+    menu.t.finish();
+}
+
+/// The line that has the focus comes back into view as a key opens its submenu, which stands
+/// beside it.
+///
+/// Red-check: without that the submenu hangs beside a line nobody sees.
+/// ```diff
+/// src/popup_menu/submenus.rs
+/// -        if enters && self.brings_into_view(opener) {
+/// +        if false && enters && self.brings_into_view(opener) {
+/// ```
+#[test]
+fn a_key_opens_the_submenu_of_a_line_scrolled_out_of_view() {
+    let mut menu = open_long();
+    menu.press(&["Home", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown"]);
+    menu.press(&["ArrowDown"]);
+    let (top, bottom) = menu.span(item("Line 5"));
+    menu.wheel(1000.0);
+    menu.press(&["ArrowRight"]);
+    let (line, end) = menu.span(item("Line 5"));
+    assert_eq!(end - line, bottom - top, "the whole line is in view");
+    let (submenu, _) = menu.span(item("Fifth"));
+    assert!((line - submenu).abs() < 1.0, "{line} and {submenu}");
+    assert!(menu.is_on("Fifth"));
+    menu.t.finish();
+}
+
+/// A submenu that scrolls stays open: only what hangs from its own lines closes.
+///
+/// Red-check: a scroll counted as the first menu's would close the submenu under the pointer.
+/// ```diff
+/// src/popup_menu.rs
+/// -                .on_scroll(move |_ctx, scrolled| submenus.scrolled(depth, scrolled.change))
+/// +                .on_scroll(move |_ctx, scrolled| submenus.scrolled(depth * 0, scrolled.change))
+/// ```
+#[test]
+fn a_submenu_that_scrolls_stays_open() {
+    let labels = (0..20).map(|at| &*Box::leak(format!("Line {at}").into_boxed_str()));
+    let nested = MenuEntry::submenu("Nested", [command("Deep").into()]);
+    let lines = [nested]
+        .into_iter()
+        .chain(labels.map(|label| command(label).into()));
+    let anchor = MenuAnchor::new(|menu, _ctx| {
+        SizedBox::new(100.0, 40.0)
+            .child(RawButton::new(Text::new("Menu")).on_pressed(move |ctx| menu.toggle(ctx)))
+    })
+    .item(MenuEntry::submenu("Long", lines));
+    let mut menu = mount(
+        Align::new(Alignment::TOP_CENTER).child(anchor),
+        TextDirection::Ltr,
+    );
+    menu.press(&["Tab", "Enter", "ArrowRight", "ArrowRight"]);
+    assert!(menu.is_on("Deep"));
+    let at = menu.center("Line 5");
+    let turned = Wheel::at(at).scroll(0.0, 60.0);
+    menu.t.perform(&Gesture::new().wheel(turned).build());
+    menu.settle();
+    assert!(
+        !menu.finds(item("Deep")),
+        "the scroll closed what hung there"
+    );
+    assert!(menu.finds(item("Line 5")));
     menu.t.finish();
 }

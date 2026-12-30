@@ -697,8 +697,8 @@ impl GpuContext {
     }
 
     /// Draws `scene` into the whole of offscreen `slot`, cleared to the
-    /// scene's background, as a headless capture does: untimed, every track
-    /// at rest, replaying kept recordings. It runs the sequence of every
+    /// scene's background, as a headless capture does: untimed, its tracks
+    /// sampled at `at`, replaying kept recordings. It runs the sequence of every
     /// slot frame ([`Self::draw_slot`]).
     ///
     /// # Errors
@@ -707,8 +707,14 @@ impl GpuContext {
     ///
     /// # Panics
     /// As [`Self::draw_slot`].
-    pub(crate) fn render_slot(&mut self, slot: SlotId, scene: &Scene) -> Result<()> {
-        self.draw_slot(slot, scene, SlotDraw::Capture).map(drop)
+    pub(crate) fn render_slot(
+        &mut self,
+        slot: SlotId,
+        scene: &Scene,
+        at: flui_layer::TrackTime,
+    ) -> Result<()> {
+        self.draw_slot(slot, scene, SlotDraw::Capture { at })
+            .map(drop)
     }
 
     /// What `slot`'s last offscreen frame walk and recording did.

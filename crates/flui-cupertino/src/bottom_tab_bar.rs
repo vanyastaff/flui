@@ -10,7 +10,7 @@ use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, Color};
 use flui_sdk::rendering::HitTestBehavior;
-use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment};
+use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment, SurfaceOutline};
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::MediaQuery;
@@ -411,7 +411,7 @@ impl StatelessView for CupertinoTabBar {
                             ActionBinding::shared::<ActivateIntent, SelectTab>(&select),
                             ActionBinding::shared::<ButtonActivateIntent, SelectTab>(&select),
                         ]))
-                        .focus_ring();
+                        .focus_ring(SurfaceOutline::RECTANGLE);
                 }
 
                 // No localized `hint` (tab index and count): the package has no
