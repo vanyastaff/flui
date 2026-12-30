@@ -81,7 +81,7 @@ pub(crate) fn memory(frame: &Frame) -> Vec<Property> {
 }
 
 /// `count` bytes in the unit a person reads them in.
-fn bytes(count: u64) -> String {
+pub(crate) fn bytes(count: u64) -> String {
     const KIB: u64 = 1 << 10;
     const MIB: u64 = 1 << 20;
     #[expect(
