@@ -282,6 +282,13 @@ fn indices_come_out_of_every_packing() {
 /// +    let folded = z.min(0.0) * 0.0;
 /// ```
 ///
+/// Red-check: a colour is as bright as its few bits
+/// ```diff
+/// src/scene3d/glb/meshopt/filters.rs
+/// -    let whole = (1 << bits) - 1;
+/// +    let whole = (1 << bits.max(8)) - 1;
+/// ```
+///
 /// Red-check: the largest part of a rotation is always its first
 /// ```diff
 /// src/scene3d/glb/meshopt/filters.rs
@@ -349,6 +356,41 @@ fn a_filter_is_turned_back() {
     ];
     let signed = read(&pack(&shorts(turns)), "QUATERNION", 8, (5122, 4));
     assert_eq!(signed, expected.map(numbers));
+
+    // Red, half of green, a quarter of blue and a grey, as `meshoptimizer` turns them into 8 and 12 bits.
+    let colors = [
+        [0x40, 0x7F, 0xC1, 0xFF],
+        [0x7F, 0x00, 0x7F, 0xC0],
+        [0x40, 0x81, 0xC0, 0xA0],
+        [0x66, 0x00, 0x00, 0xDF],
+    ];
+    let expected = [
+        ([254.0, 1.0, 0.0], [0.0, 255.0]),
+        ([0.0, 254.0, 0.0], [0.0, 128.0]),
+        ([1.0, 0.0, 255.0], [255.0, 64.0]),
+        ([102.0, 102.0, 102.0], [102.0, 191.0]),
+    ];
+    let whole = read(&pack(&colors), "COLOR", 4, (5121, 2));
+    assert_eq!(whole, expected);
+    let colors = [
+        [0x0400, 0x07FF, 0xFC01, 0x0FFF],
+        [0x07FF, 0x0000, 0x07FF, 0x0C00],
+        [0x0400, 0xF801, 0xFC00, 0x0A00],
+        [0x0666, 0x0000, 0x0000, 0x0DFF],
+    ];
+    let whole = read(
+        &pack(&shorts(colors.map(|color| color.map(u16::cast_signed)))),
+        "COLOR",
+        8,
+        (5123, 4),
+    );
+    let expected = [
+        ([65_519.0, 16.0, 0.0], [0.0, 65_535.0]),
+        ([0.0, 65_519.0, 0.0], [0.0, 32_776.0]),
+        ([16.0, 0.0, 65_535.0], [65_535.0, 16_388.0]),
+        ([26_214.0, 26_214.0, 26_214.0], [26_214.0, 49_147.0]),
+    ];
+    assert_eq!(whole, expected);
 
     let floats = [0, 0xFF00_0003, 0x02FF_FFF7, 0xFE7F_FFFF_u32].map(u32::to_le_bytes);
     let element: [u8; 16] = std::array::from_fn(|at| floats[at / 4][at % 4]);

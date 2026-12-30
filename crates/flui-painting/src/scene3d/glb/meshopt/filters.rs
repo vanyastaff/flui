@@ -1,6 +1,6 @@
 //! What the elements of a view were turned into for mode 0 to pack them better, and the way back.
 
-/// A `filter` of the extension. `COLOR` is not read, as no colour of a vertex is.
+/// A `filter` of the extension.
 #[derive(Clone, Copy)]
 pub(super) enum Filter {
     /// Directions, by where they meet an octahedron.
@@ -9,6 +9,8 @@ pub(super) enum Filter {
     Quaternion,
     /// Floats, as whole numbers and powers of two.
     Exponential,
+    /// Colours, as luma and two chromas.
+    Color,
 }
 
 impl Filter {
@@ -18,6 +20,7 @@ impl Filter {
             ("OCTAHEDRAL", 4 | 8) => Some(Self::Octahedral),
             ("QUATERNION", 8) => Some(Self::Quaternion),
             ("EXPONENTIAL", _) => Some(Self::Exponential),
+            ("COLOR", 4 | 8) => Some(Self::Color),
             _ => None,
         }
     }
@@ -37,6 +40,20 @@ impl Filter {
                 [x, y, z, stored[3]]
             }),
             Self::Quaternion => shorts(elements, rotation),
+            Self::Color if stride == 4 => {
+                for element in elements.as_chunks_mut::<4>().0 {
+                    let [luma, orange, green, alpha] = *element;
+                    let chromas = [orange, green].map(|chroma| i32::from(chroma.cast_signed()));
+                    let shares = color(luma.into(), chromas, alpha.into(), 255.0);
+                    *element = shares.map(|share| share as u8);
+                }
+            }
+            Self::Color => shorts(elements, |stored| {
+                let [luma, .., alpha] = stored.map(|part| i32::from(part.cast_unsigned()));
+                let chromas = [stored[1], stored[2]].map(i32::from);
+                let shares = color(luma, chromas, alpha, 65_535.0);
+                shares.map(|share| (share as u16).cast_signed())
+            }),
             Self::Exponential => {
                 for float in elements.as_chunks_mut::<4>().0 {
                     let stored = i32::from_le_bytes(*float);
@@ -86,4 +103,24 @@ fn rotation([x, y, z, scale]: [i16; 4]) -> [i16; 4] {
     let mut parts = [largest, smaller[0], smaller[1], smaller[2]].map(share);
     parts.rotate_right((scale & 3) as usize);
     parts
+}
+
+/// The four shares of `most` of the colour with `luma`, the chromas from blue to orange and from purple to green,
+/// and `alpha`, whose highest bit says how many bits the numbers have.
+fn color(luma: i32, [orange, green]: [i32; 2], alpha: i32, most: f32) -> [f32; 4] {
+    let bits = alpha.cast_unsigned().bit_width();
+    let whole = (1 << bits) - 1;
+    let alpha = ((alpha << 1) & whole) | (alpha & 1);
+    let shares = [
+        luma + orange - green,
+        luma + green,
+        luma - orange - green,
+        alpha,
+    ];
+    // There is no colour of no bits: it is black.
+    shares.map(|share| {
+        (share as f32 * most / whole.max(1) as f32 + 0.5)
+            .floor()
+            .clamp(0.0, most)
+    })
 }

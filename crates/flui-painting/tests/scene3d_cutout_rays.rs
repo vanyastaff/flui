@@ -78,8 +78,8 @@ fn met(scene: &Scene3d, x: f64) -> Option<(usize, u32)> {
 /// Red-check: a hole is met as a leaf is
 /// ```diff
 /// src/scene3d/bvh.rs
-/// -    if !is_there(uv) {
-/// +    if false && !is_there(uv) {
+/// -    is_there(&hit).then_some(hit)
+/// +    (is_there(&hit) || true).then_some(hit)
 /// ```
 #[test]
 fn a_ray_goes_through_a_hole_to_the_leaf_of_the_mesh_behind_it() {

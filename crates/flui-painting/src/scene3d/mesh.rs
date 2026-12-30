@@ -14,6 +14,7 @@ use super::{
     bvh::{MeshBvh, MeshHit, Ray3d, Sides},
     morph::{MorphTarget3d, MorphTargets},
     skin::{MeshSkin, VertexJoints},
+    vertex_color::{VertexColor3d, VertexColors},
 };
 
 static MESH_3D_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
@@ -51,6 +52,14 @@ pub enum MeshError {
     JointCount {
         /// Entries given.
         joints: usize,
+        /// The vertices of the mesh.
+        vertices: usize,
+    },
+    /// The colours given are not one for each vertex.
+    #[error("{colors} colours for {vertices} vertices")]
+    ColorCount {
+        /// Colours given.
+        colors: usize,
         /// The vertices of the mesh.
         vertices: usize,
     },
@@ -129,6 +138,7 @@ pub struct Mesh3d {
     bvh: Arc<MeshBvh>,
     skin: Option<Arc<MeshSkin>>,
     morph: Option<Arc<MorphTargets>>,
+    colors: Option<VertexColors>,
 }
 
 impl PartialEq for Mesh3d {
@@ -138,7 +148,8 @@ impl PartialEq for Mesh3d {
                 && self.indices == other.indices
                 && self.vertices == other.vertices
                 && self.joints() == other.joints()
-                && self.morph_targets() == other.morph_targets())
+                && self.morph_targets() == other.morph_targets()
+                && self.colors() == other.colors())
     }
 }
 
@@ -196,6 +207,7 @@ impl Mesh3d {
             bvh,
             skin: None,
             morph: None,
+            colors: None,
         })
     }
 
@@ -208,8 +220,11 @@ impl Mesh3d {
     /// [`MeshError::InvalidWeight`] for a weight below zero or one that is not finite.
     pub fn with_joints(self, joints: Vec<VertexJoints>) -> Result<Self, MeshError> {
         let skin = Arc::new(MeshSkin::try_new(&self.vertices, joints)?);
-        let morph = self.morph.clone();
-        self.bending_by(Some(skin), morph)
+        Self {
+            skin: Some(skin),
+            ..self
+        }
+        .renewed()
     }
 
     /// This mesh with other shapes of it: one that an instance shows as much of as its
@@ -240,35 +255,71 @@ impl Mesh3d {
         } else {
             Some(Arc::new(MorphTargets::try_new(&self.vertices, targets)?))
         };
-        let skin = self.skin.clone();
-        self.bending_by(skin, morph)
+        Self { morph, ..self }.renewed()
     }
 
-    /// The mesh whose vertices `skin` and `morph` move, in place of those it has.
-    fn bending_by(
-        self,
-        skin: Option<Arc<MeshSkin>>,
-        morph: Option<Arc<MorphTargets>>,
-    ) -> Result<Self, MeshError> {
+    /// This mesh with a colour for each of its vertices, which the base colour of its material is multiplied by.
+    /// They stay with the vertices where targets and joints move those.
+    ///
+    /// The alpha is a part of that of the base colour, and means what the
+    /// [`AlphaMode`](super::AlphaMode) of the material says of it.
+    ///
+    /// ```
+    /// use flui_painting::{scene3d::{Mesh3d, VertexColor3d}, styling::Color};
+    ///
+    /// // A wall that is blue at its foot and white at its top.
+    /// let foot = VertexColor3d::from(Color::rgb(30, 60, 200));
+    /// let top = VertexColor3d::WHITE;
+    /// let wall = Mesh3d::quad(4.0, 2.0).with_colors(vec![foot, foot, top, top])?;
+    /// assert_eq!(wall.colors().map(<[_]>::len), Some(4));
+    /// # Ok::<(), flui_painting::scene3d::MeshError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`MeshError::ColorCount`] for another number of colours than vertices.
+    pub fn with_colors(self, colors: Vec<VertexColor3d>) -> Result<Self, MeshError> {
+        let colors = Some(VertexColors::try_new(colors, self.vertices.len())?);
+        Self { colors, ..self }.renewed()
+    }
+
+    /// The mesh under an id of its own, with the hash of what it now has.
+    fn renewed(self) -> Result<Self, MeshError> {
         let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
-        let moved_by = (
-            skin.as_deref().map(MeshSkin::content_hash),
-            morph.as_deref().map(MorphTargets::content_hash),
+        let beside = (
+            self.skin.as_deref().map(MeshSkin::content_hash),
+            self.morph.as_deref().map(MorphTargets::content_hash),
+            self.colors.as_ref().map(VertexColors::content_hash),
         );
-        let content_hash = if moved_by == (None, None) {
+        let content_hash = if beside == (None, None, None) {
             self.geometry_hash
         } else {
             let mut hasher = FxHasher::default();
-            (self.geometry_hash, moved_by).hash(&mut hasher);
+            (self.geometry_hash, beside).hash(&mut hasher);
             hasher.finish()
         };
         Ok(Self {
             id,
             content_hash,
-            skin,
-            morph,
             ..self
         })
+    }
+
+    /// The colours of the vertices, where the mesh has any.
+    #[must_use]
+    pub fn colors(&self) -> Option<&[VertexColor3d]> {
+        self.colors.as_ref().map(VertexColors::colors)
+    }
+
+    /// The share of alpha the colours of the vertices give the point `hit`, one where the mesh has none.
+    pub(super) fn alpha_at(&self, hit: &MeshHit) -> f32 {
+        let Some(colors) = self.colors() else {
+            return 1.0;
+        };
+        let first = hit.triangle_index as usize * 3;
+        let [a, b, c] =
+            [0, 1, 2].map(|corner| colors[self.indices[first + corner] as usize].alpha());
+        let [along_b, along_c] = hit.barycentric;
+        a + (b - a) * along_b + (c - a) * along_c
     }
 
     /// The joints each vertex follows, where the mesh has any.
@@ -298,7 +349,7 @@ impl Mesh3d {
         self.id
     }
 
-    /// Deterministic hash of the vertices, the indices, the joints and the morph targets.
+    /// Deterministic hash of the vertices, the indices, the joints, the morph targets and the colours.
     #[inline]
     #[must_use]
     pub const fn content_hash(&self) -> u64 {

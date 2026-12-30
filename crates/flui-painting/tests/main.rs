@@ -430,6 +430,8 @@ mod scene3d_morph_targets;
 mod scene3d_poses;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
+#[path = "scene3d_vertex_colors.rs"]
+mod scene3d_vertex_colors;
 
 #[test]
 fn scene3d_contract() {
