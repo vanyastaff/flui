@@ -876,7 +876,7 @@ trait depends on `flui-platform` instead.
     and Web hosts are) and `locales` (preferred languages from the forms
     the systems spell them in); the platform files are `windows` (WinRT and
     Win32, told of changes by the broadcast receiver), `apple::{macos, ios}`,
-    `android` (`configuration`, and the rules `contrast` and `text_weight`),
+    `android` (`configuration`, and the rules `answers`, `contrast` and `text_weight`),
     `web` (`browser`, the rule `media`, and `text_scale`), `linux` (the Settings
     portal and the rule `settings`; its watch names no host type, so the Wayland
     and X11 hosts both start it) and `headless`.
@@ -3165,7 +3165,8 @@ same value waits for a notice. A change read anywhere else wakes the owner. One
 notice is therefore one owner turn. A failed or panicking read (the panic is
 contained in the source and its payload discarded) is retried on `Retries`, 0.5
 to 16 s apart six times, then waits for the next notice; so is one that left a
-value unread, whose other values hold meanwhile. A cold source has
+value unread, whose other values hold meanwhile and whose unread ones are named in a warning;
+one that read nothing is a failed read. A cold source has
 delivered nothing; an initial query error cannot abort platform bootstrap or
 publish a fabricated default. The model's tests drive it through `SystemReads`
 with the owner signal and its turn in virtual time
@@ -3204,7 +3205,7 @@ The preference aggregate reads `Configuration.fontWeightAdjustment` through the
 Activity's resources on API31 and later. Earlier SDKs never query the missing
 field. Android's undefined sentinel is unavailable, zero is known no preference,
 and signed adjustments remain exact until the text consumer applies its policy
-(ADR-0174). JNI errors use the existing aggregate admission and retry path;
+(ADR-0174). A JNI error leaves the weight as it was and the read is retried;
 geometry-only reads skip this text observation entirely.
 
 `android_text_weight_query_contract` exercises the private production query seam

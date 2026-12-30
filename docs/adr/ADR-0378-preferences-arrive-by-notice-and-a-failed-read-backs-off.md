@@ -88,7 +88,7 @@ Chosen option: 2.
    is contained in the source and its payload discarded, ADR-0281) is retried on
    `preferences::retries::Retries::new(500 ms, 6)`: 0.5, 1, 2, 4, 8 and 16 s after each failure.
    After the sixth retry the source reads again only after the next notice, and each notice
-   then allows one read. A read whose system answers value by value (Windows) and left one unread
+   then allows one read. A read whose system answers value by value (Windows, Android) and left one unread
    is retried the same way: that value stays as the answer before had it, and the answer holds
    until the retry. How a retry is made is the system's `Retrying`: on Windows the message loop's
    wait is bounded by the source's retry deadline and the loop reads then; on AppKit a
@@ -109,7 +109,7 @@ Chosen option: 2.
   macOS, and a panicking one no longer ends the Android Activity.
 - Good, because the application's turn, which reads the preferences on every wake, asks the
   system nothing between notices.
-- Bad, because the retries are counted for the read, not for each value: on Windows a getter that
+- Bad, because the retries are counted for the read, not for each value: on Windows and Android a getter that
   never answers spends those of the others, whose own failure then waits for the next notice.
 - Bad, because `Platform` gains `preferences_delivered`, which an application that reads
   preferences itself must call to settle a change; one that never calls it gets at most one

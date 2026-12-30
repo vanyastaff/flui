@@ -46,6 +46,8 @@ enum Answer {
     Values,
     /// The text scale's getter fails, and the others answer.
     ScaleUnread,
+    /// Every getter fails.
+    NothingRead,
     Error,
     Panic,
 }
@@ -89,10 +91,24 @@ impl SystemReads for VirtualSystem {
             Answer::Values => Ok(values.into()),
             Answer::ScaleUnread => {
                 let mut sample = Sample::over(previous);
-                sample.take(Ok(values.gestures().clone()), |held, gestures| {
-                    Ok(held.with_gestures(gestures))
-                });
                 sample.take(
+                    "gestures",
+                    Ok(values.gestures().clone()),
+                    |held, gestures| Ok(held.with_gestures(gestures)),
+                );
+                sample.take(
+                    "text scale",
+                    Err::<f64, _>(PlatformError::Preferences {
+                        message: "the text-scale getter failed".into(),
+                    }),
+                    |_, _| panic!("a value that was not read is applied"),
+                );
+                Ok(sample)
+            }
+            Answer::NothingRead => {
+                let mut sample = Sample::over(previous);
+                sample.take(
+                    "text scale",
                     Err::<f64, _>(PlatformError::Preferences {
                         message: "the text-scale getter failed".into(),
                     }),
@@ -452,7 +468,7 @@ fn failed_reads_back_off_and_stop_until_the_next_notice() {
         (Host::AppKit, Rig::system_event, 7),
         (Host::Android, Rig::android_configuration_change, 0),
     ] {
-        for answer in [Answer::Error, Answer::Panic] {
+        for answer in [Answer::Error, Answer::NothingRead, Answer::Panic] {
             let case = format!("{host:?}, {answer:?}");
             let rig = Rig::settled(host);
             rig.system().answer = answer;
@@ -1089,7 +1105,8 @@ fn a_nested_read_is_refused_beside_an_answer_that_holds() {
     let start = web_time::Instant::now();
     let unread = Sample {
         values: values(500),
-        complete: false,
+        answered: true,
+        unread: Some("text scale: asked in vain".into()),
     };
     let first = admission
         .read_observation(start, |previous| {
@@ -1097,7 +1114,7 @@ fn a_nested_read_is_refused_beside_an_answer_that_holds() {
             Ok(unread)
         })
         .expect("the values read");
-    assert!(first.incomplete);
+    assert!(first.unread.is_some());
     let due = admission.retry_deadline().expect("a retry is owed");
     let second = admission
         .read_observation(due, |previous| {
@@ -1110,5 +1127,5 @@ fn a_nested_read_is_refused_beside_an_answer_that_holds() {
         })
         .expect("the retry");
     assert_eq!(second.values, values(600));
-    assert!(!second.incomplete);
+    assert!(second.unread.is_none());
 }

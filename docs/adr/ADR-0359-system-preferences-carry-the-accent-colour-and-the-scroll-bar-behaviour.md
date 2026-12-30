@@ -111,7 +111,7 @@ built from all of it, a preference of its own; until one exists, `accent_color` 
 Each source follows ADR-0172's rules. Every value of a snapshot stands alone: a getter that
 fails keeps the value accepted before it and owes a retry, and the others stand. A read that
 fails or leaves a value unread is retried on a bounded schedule of `flui_platform::Backoff`
-pauses (`Retries`: Windows 0.5 to 16 s, six retries; the Linux watch 1 to 16 s, five), then not
+pauses (`Retries`: Windows and Android 0.5 to 16 s, six retries; the Linux watch 1 to 16 s, five), then not
 until the system next reports a change; nothing polls.
 
 Windows registers `ColorValuesChanged` and `AutoHideScrollBarsChanged` beside its text-scale and
