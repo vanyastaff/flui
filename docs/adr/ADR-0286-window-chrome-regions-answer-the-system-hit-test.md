@@ -172,8 +172,8 @@ holds these rules and §10 and §11 apply them. A primary press on the band or o
 travelled 4 logical pixels while held, as the system's own title bars wait: a window manager
 handed the move at the press holds the pointer, and the second click of a double-click would end
 its move instead of reaching the window. A second press within the double-click interval and 4 logical pixels of a
-first that did not move the window toggles maximize. The interval is the one the desktop's Settings
-portal names, or 400 ms, the default of GNOME and Plasma, where it names none; the distance is FLUI's own;
+first that did not move the window toggles maximize. The interval is the one the desktop's settings
+name, or 400 ms, the default of GNOME and Plasma, where they name none; the distance is FLUI's own;
 a secondary press on the bar opens the window menu where the window system has one. The loop
 takes each such press and its release from the handler; the next press of the button ends a
 taken one whose release the window system kept. A `WindowFrame::None` window answers from its

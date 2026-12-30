@@ -3037,7 +3037,10 @@ Plasma's `DoubleClickInterval` in the `KDE` group of `kdeglobals`, which the
 portal gives as text and signals no change of, so a running application may keep the old one until
 it starts again. That portal lists only what the user changed: a key missing from the group is back
 at its default, while an answer without the group keeps it. An interval of over five seconds is refused, and the title bars of both hosts take the same
-interval as content does, 400 ms where none is named. A value of the
+interval as content does, 400 ms where none is named. On X11 the interval the settings manager of
+the screen names (XSETTINGS `Net/DoubleClickTime`, `preferences::linux::xsettings`) holds over the
+portal's: Xfce, MATE and Cinnamon keep theirs outside what a portal reads, and one may still
+answer with GNOME's default there. A value of the
 wrong type or outside what a snapshot admits is refused and logged, and the
 setting keeps what it had. A setting the answer lacks keeps its value while the
 same portal answers, and loses it with the first answer after `NameOwnerChanged`
@@ -5177,7 +5180,7 @@ manager (`X11Connection::is_peers`, the rule an `INCR` requestor follows too;
 `a_check_window_that_is_no_window_managers_is_refused`). The events a client
 selects on a window are one mask, which each selection replaces: on a peer's
 window the platform selects the union of what each feature asked, kept in one
-owner-local table the windows, the drag and the loop share
+owner-local table the windows, the drag, the screen's settings and the loop share
 (`PeerWindows::hear_peer`, `forget_peer`), so the window manager's watch and
 a transfer whose requestor is the same window keep each other's events
 (`features_that_hear_one_peer_window_keep_each_others_events`). A command is

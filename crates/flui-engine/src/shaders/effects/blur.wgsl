@@ -7,8 +7,9 @@
 // fetch weighs two texels; along a line each fetch is one place.
 //
 // The first pass of a blur addresses the tile mode past `u.content`. What it
-// writes holds the extension, so a later pass covers everything with
-// `u.interior` and reads its source through the clamping sampler alone.
+// writes holds the extension, so a later pass reads it clamped to its edge: by
+// the sampler alone, with `u.interior` over everything, where a texture holds
+// that and no more, and by `u.content` where it is a tile of one.
 //
 // Premultiplied-direct, sRGB-encoded (or linear float when bound to an
 // `Rgba16Float` working target).
