@@ -92,7 +92,7 @@ fn told(answer: SaveResult) -> Option<Result<Arc<str>, Arc<str>>> {
     match answer {
         Ok(Some(location)) => {
             let file = location.file();
-            // A browser alone has none, and no app of its own to inspect.
+            // Only a browser names none, and the inspector is no web page.
             let place = file
                 .path()
                 .map_or_else(String::new, |path| format!(" as {}", path.display()));

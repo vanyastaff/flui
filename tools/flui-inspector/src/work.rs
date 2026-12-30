@@ -44,7 +44,7 @@ pub(crate) struct Sheet {
     /// end does not: the engine's steps of a frame whose tracks redraw at every tick go on for as
     /// long as they do, past the segments that follow.
     reach: Arc<[(f64, f64)]>,
-    /// What it was made of, to be saved.
+    /// What it was made of: the names, what was lost, and what is saved.
     pub(crate) read: Arc<TimeLine>,
     /// What the rows over the owners' work are drawn from.
     pub(crate) tracks: Tracks,
