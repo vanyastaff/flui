@@ -3305,6 +3305,147 @@
      }
     ]
    }
+  },
+  {
+   "name": "intrinsic_height_over_baseline_row_loose_child_not_stretched",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 200,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Flex",
+     "direction": "row",
+     "mainAxisAlignment": "start",
+     "crossAxisAlignment": "baseline",
+     "mainAxisSize": "max",
+     "spacing": 0,
+     "children": [
+      {
+       "flex": 1,
+       "fit": "loose",
+       "child": {
+        "kind": "IntrinsicWidth",
+        "child": {
+         "kind": "AspectRatio",
+         "ratio": 1,
+         "child": {
+          "kind": "Align",
+          "x": 0,
+          "y": 1,
+          "child": {
+           "kind": "Line",
+           "width": 20,
+           "height": 10,
+           "baseline": 8
+          }
+         }
+        }
+       }
+      },
+      {
+       "child": {
+        "kind": "Line",
+        "width": 100,
+        "height": 60,
+        "baseline": 60
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_baseline_row_tight_child_stretched",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 200,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Flex",
+     "direction": "row",
+     "mainAxisAlignment": "start",
+     "crossAxisAlignment": "baseline",
+     "mainAxisSize": "max",
+     "spacing": 0,
+     "children": [
+      {
+       "flex": 1,
+       "fit": "tight",
+       "child": {
+        "kind": "IntrinsicWidth",
+        "child": {
+         "kind": "AspectRatio",
+         "ratio": 1,
+         "child": {
+          "kind": "Align",
+          "x": 0,
+          "y": 1,
+          "child": {
+           "kind": "Line",
+           "width": 20,
+           "height": 10,
+           "baseline": 8
+          }
+         }
+        }
+       }
+      },
+      {
+       "child": {
+        "kind": "Line",
+        "width": 100,
+        "height": 60,
+        "baseline": 60
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "baseline_row_unbounded_with_flex",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "tree": {
+    "kind": "Flex",
+    "direction": "row",
+    "mainAxisAlignment": "start",
+    "crossAxisAlignment": "baseline",
+    "mainAxisSize": "min",
+    "spacing": 0,
+    "children": [
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 20,
+       "baseline": 16
+      }
+     },
+     {
+      "flex": 1,
+      "fit": "loose",
+      "child": {
+       "kind": "Line",
+       "width": 60,
+       "height": 50,
+       "baseline": 10
+      }
+     }
+    ]
+   }
   }
  ]
 }
