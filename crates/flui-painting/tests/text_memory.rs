@@ -5,7 +5,7 @@ use flui_foundation::geometry::Offset;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_painting::testing::{bound_shape_cache, drop_kept_texts, kept_text_bytes};
 use flui_painting::typography::{
-    FontWeight, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextSpan, TextStyle,
+    FontWeight, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextPosition, TextSpan, TextStyle,
 };
 use flui_painting::{
     Canvas, FontCollection, LongTextPainter, TextContext, TextMeasurement, TextPainter, TextSizing,
@@ -503,5 +503,49 @@ pub(crate) fn the_cache_counts_what_its_texts_hold() {
             "{name}: {counted} bytes counted, {held} held"
         );
         assert_eq!(one, each, "{name}, shaped by one painter");
+    }
+}
+
+/// The first question about a caret places the lines in a few blocks, however many lines there are,
+/// and the next ones ask the heap for nothing. A line described by its characters asks for
+/// its runs and the characters of each, no more.
+///
+/// Red-check: place the clusters in a buffer that starts empty, and it grows as it fills.
+/// ```diff
+/// src/parley_text/caret.rs
+/// -        let mut clusters = Vec::with_capacity(self.kept_text);
+/// +        let mut clusters = Vec::new();
+/// ```
+pub(crate) fn a_caret_places_every_line_in_a_few_blocks() {
+    let mut context = warm();
+    for (script, words) in [
+        ("Latin", "a page pasted into a field "),
+        ("Arabic", "مرحبا بالعالم "),
+    ] {
+        let [short, long] = [6, 60].map(|times| {
+            let mut painter = painter(&words.repeat(times));
+            painter
+                .layout(&mut context, 0.0, 200.0)
+                .expect("the fixture lays out");
+            let (placed, _) =
+                HeapCounts::during(|| painter.offset_for_caret(TextPosition::downstream(40)));
+            let (asked, _) = HeapCounts::during(|| {
+                let at = painter.offset_for_caret(TextPosition::upstream(60));
+                let back = painter.position_for_offset(at);
+                painter.line_of(back)
+            });
+            assert_eq!(asked.allocations, 0, "{script}: {asked:?}");
+            let (described, lines) = HeapCounts::during(|| painter.line_layouts());
+            let runs: usize = lines.iter().map(|line| line.runs.len()).sum();
+            let lines = lines.len();
+            assert!(
+                described.allocations <= (lines + runs + 8) as u64,
+                "{script}: {lines} lines of {runs} runs: {described:?}"
+            );
+            (placed.allocations, lines)
+        });
+        assert!(long.1 > 8 * short.1, "precondition: {script}: {long:?}");
+        assert_eq!(short.0, long.0, "{script}");
+        assert!(long.0 <= 4, "{script}: {long:?}");
     }
 }

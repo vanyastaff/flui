@@ -424,6 +424,7 @@ fn a_field_hears_the_systems_own_requests_and_events() {
             .child(RawTextField::new(controller.clone())),
     );
     assert!(!t.platform().takes_text(), "nothing has the focus");
+    assert_eq!(t.platform().text_field_status(), None);
     let listener = t.platform().accessibility_listener();
     // Before a request for the field, one for a node that is not there.
     listener(ActionRequest {
@@ -444,6 +445,11 @@ fn a_field_hears_the_systems_own_requests_and_events() {
     });
     t.pump();
     assert!(t.platform().takes_text(), "the field has the focus");
+    let field = t
+        .platform()
+        .text_field_status()
+        .expect("the field said what it is");
+    assert!(field.single_line && !field.protected, "{field:?}");
     t.platform()
         .deliver(PlatformInput::Keyboard(KeyEvent::new(
             KeyState::Down(KeyPress::First),
@@ -453,6 +459,57 @@ fn a_field_hears_the_systems_own_requests_and_events() {
         )))
         .deliver(PlatformInput::Ime(ImeEvent::Commit("日".into())));
     assert_eq!(controller.text(), "a日");
+    t.finish();
+}
+
+/// The tree a screen reader is told holds what an agent's node has no word for, and a request
+/// made against it answers what came of it before any frame shows it.
+#[test]
+fn the_published_accessibility_tree_is_read_and_asked() {
+    use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
+    use flui_widgets::ActionOutcome;
+
+    let opened = Rc::new(RefCell::new(0));
+    let opens = Rc::clone(&opened);
+    let mut t = Tester::mount(
+        Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Button)
+            .label("Open")
+            .on_click(move |_ctx| {
+                let mut opened = opens.borrow_mut();
+                *opened += 1;
+                ActionOutcome::performed_if(*opened == 1)
+            })
+            .child(SizedBox::new(48.0, 48.0)),
+    );
+    let tree = t.platform().accessibility_tree();
+    let buttons = tree.find_all_by_label("Open");
+    assert_eq!(buttons.len(), 1, "{}", tree.describe());
+    assert_eq!(buttons[0].role(), Role::Button);
+    let request = |action| ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: buttons[0].id(),
+        data: None,
+    };
+    let frames = t.connection().now().frame;
+    for expected in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
+        let did = t.platform().accessibility_action(request(Action::Click));
+        assert_eq!(did.expect("the button takes a click"), expected);
+    }
+    assert_eq!(
+        t.connection().now().frame,
+        frames,
+        "a request runs no frame"
+    );
+    let refused = t.platform().accessibility_action(request(Action::Expand));
+    assert!(refused.is_err(), "the button does not expand: {refused:?}");
+    assert_eq!(*opened.borrow(), 2);
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "the button of the test is its semantics alone",
+    );
     t.finish();
 }
 
@@ -500,6 +557,42 @@ fn a_url_opens_its_page_at_launch_and_in_a_running_application() {
     let (router, built) = places();
     Tester::mount_in(router, window()).finish();
     assert!(!built.borrow().contains(&Place::Note { id: 3 }));
+}
+
+/// A predictive Back is the window's while it has a page to go back to: a cancelled one leaves the
+/// page, and a committed one pops it.
+#[test]
+fn a_back_gesture_pops_the_page_it_is_committed_on() {
+    use flui_platform::{BackGestureEdge, BackGestureEvent};
+    use flui_view::navigation::OpenDeclarations;
+
+    let (router, _) = places();
+    let window = TestWindow::default().opens(OpenDeclarations::new().url_schemes(&["myapp"]));
+    let mut t = Tester::mount_in(router, window);
+    let started = || BackGestureEvent::Started {
+        edge: BackGestureEdge::Left,
+        touch_x: 0.0,
+        touch_y: 300.0,
+    };
+    assert!(
+        !t.platform().back_gesture(started()),
+        "nothing to go back to"
+    );
+
+    assert_eq!(t.platform().open_url("myapp:///note/4"), Ok(()));
+    t.settle();
+    for (end, still_there) in [
+        (BackGestureEvent::Cancelled, true),
+        (BackGestureEvent::Committed, false),
+    ] {
+        assert!(t.platform().back_gesture(started()));
+        t.pump();
+        let taken = t.platform().back_gesture(end);
+        assert!(taken, "{end:?}");
+        t.settle();
+        assert_eq!(t.platform().handles_back(), still_there, "after {end:?}");
+    }
+    t.finish();
 }
 
 #[test]

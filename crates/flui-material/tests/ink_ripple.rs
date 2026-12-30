@@ -7,9 +7,6 @@
 //! them; a move lasts one input step ([`STEP`]) before its frame, and the waits after a move
 //! count that step in. Each well holds a label, as an application's well shows content a reader
 //! can speak.
-//!
-//! One test stays on the widget harness: a well without a frame clock, which the scenario
-//! tester's window always installs.
 
 use std::time::Duration;
 
@@ -32,8 +29,6 @@ use flui_sdk::widgets::{
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
-
-use crate::common::{lay_out, tight};
 
 const WIDTH: f64 = 100.0;
 const HEIGHT: f64 = 40.0;
@@ -647,34 +642,16 @@ pub fn a_primary_release_under_another_button_ends_the_press() {
 
 /// Without a frame clock a wave cannot grow, so a press shows on the state
 /// layer, as under reduced motion.
-///
-/// Stays on the widget harness: its subject is a well under a detached `VsyncScope`, and the
-/// scenario tester's window installs its own frame clock, which a test does not wrap.
 pub fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
-    let mut laid = lay_out(VsyncScope::detached(tinted(well())), tight(WIDTH, HEIGHT));
-    laid.pump_for(ms(16));
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(16));
-    let layers: Vec<f64> = laid
-        .draw_ops()
-        .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::RRect { paint, .. } if paint.color.with_opacity(1.0) == TINT => {
-                Some(f64::from(paint.color.opacity()))
-            }
-            _ => None,
-        })
-        .collect();
-    let waves = laid
-        .draw_ops()
-        .into_iter()
-        .filter(|command| matches!(command.op, DrawOp::Circle { .. }))
-        .count();
-    assert_eq!(waves, 0, "no wave without a clock");
-    assert_eq!(layers.len(), 1, "one state layer: {layers:?}");
-    assert_close(layers[0], 0.10, "pressed state-layer alpha");
-    laid.dispatch_pointer_up(50.0, 20.0);
+    let mut t = mount(VsyncScope::detached(tinted(well())));
+    down(&mut t, 50.0, 20.0);
+    t.pump();
+    assert_eq!(waves(&mut t), [], "no wave without a clock");
+    let shown = layers(&mut t);
+    assert_eq!(shown.len(), 1, "one state layer: {shown:?}");
+    assert_close(shown[0], 0.10, "pressed state-layer alpha");
+    lift(&mut t);
+    t.finish();
 }
 
 /// Once a hover and a press have settled, the well records exactly what it

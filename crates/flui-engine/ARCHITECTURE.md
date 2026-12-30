@@ -314,7 +314,8 @@ threads share is behind a `CrossThreadMutex`.
   whether the clip cuts pixels the way a stroke's depth step assumed. One that moved is a miss.
 - **A long text is kept over a window**, the target and half of it on each side ([ADR-0562]). Its recording
   holds the lines there and is made again, at once, where the chunk can show past the window. A chunk whose
-  text lies in the window, or one in a layer without a scissor, is kept whole.
+  text lies in the window, or one under a filter that goes by all of its input, is kept whole. Inside a layer
+  the window stands around what the content can bring to the target through the filters there.
 - **A content version compares only within its lineage.** Entries of a lineage no target draws go that frame.
 
 ### Rounding to the device grid
