@@ -46,11 +46,13 @@ pub use http::{ScriptedHttp, ScriptedResponse};
 mod launcher;
 mod sound;
 mod spelling;
+mod video;
 mod web_page;
 
 pub use launcher::{LaunchRequest, ScriptedLauncher};
 pub use sound::RecordedSounds;
 pub use spelling::WordListChecker;
+pub use video::{ScriptedPlayer, ScriptedVideo, VideoCall};
 #[cfg(not(target_arch = "wasm32"))]
 pub use web_page::conformance::{EngineHost, EngineProcess, conformance as web_page_conformance};
 pub use web_page::{PageCall, ScriptedEngine, ScriptedPage};

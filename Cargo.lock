@@ -1827,6 +1827,7 @@ dependencies = [
  "flui-semantics",
  "flui-system",
  "flui-testing",
+ "flui-video",
  "flui-view",
  "flui-webview",
  "flui-widgets",
@@ -2779,6 +2780,21 @@ dependencies = [
  "thiserror 2.0.24",
  "tracing",
  "trybuild",
+ "web-time",
+]
+
+[[package]]
+name = "flui-video"
+version = "0.1.0-dev"
+dependencies = [
+ "flui-foundation",
+ "flui-platform",
+ "js-sys",
+ "toml",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
  "web-time",
 ]
 

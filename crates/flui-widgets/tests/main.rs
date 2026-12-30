@@ -453,6 +453,8 @@ mod unchanged_child;
 mod url_owner;
 #[path = "varied_extent_list.rs"]
 mod varied_extent_list;
+#[path = "video.rs"]
+mod video;
 #[path = "visibility.rs"]
 mod visibility;
 #[path = "visibility_observer.rs"]
