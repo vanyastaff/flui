@@ -210,8 +210,8 @@ fn the_edge_vertices_make_is_smooth() {
 /// Red-check: the levels of the texture alone say what is there
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    return select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
-/// +    return select(share, 1.0, in.factors.z <= 0.0);
+/// -    let shown = select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
+/// +    let shown = select(share, 1.0, in.factors.z <= 0.0);
 /// ```
 #[test]
 fn the_vertices_of_a_far_cut_out_count() {
@@ -314,8 +314,8 @@ fn a_colour_ends_at_its_vertices() {
 /// Red-check: the ramp of an edge reaches a surface that has none
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    return select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
-/// +    return share * mix(1.0, let_through, texel.past);
+/// -    let shown = select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
+/// +    let shown = share * mix(1.0, let_through, texel.past);
 /// ```
 #[test]
 fn a_cutoff_of_nothing_leaves_nothing_out() {
