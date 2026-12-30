@@ -503,9 +503,9 @@ pub mod platform {
     /// HTTP requests through the system's stack (ADR-0280).
     pub mod http {
         pub use flui_platform::http::{
-            BodySource, HeaderName, HeaderValue, Headers, Http, HttpAuthority, HttpClient,
-            HttpError, HttpFuture, HttpRequest, HttpResponse, HttpUrl, InvalidHeader, InvalidUrl,
-            Keep, Method, RequestBody, ResponseBody, StatusCode,
+            BodySource, HeaderName, HeaderValue, Headers, Http, HttpAuthority, HttpCapability,
+            HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, HttpUrl, InvalidHeader,
+            InvalidUrl, Keep, Method, RequestBody, ResponseBody, StatusCode,
         };
     }
     /// The regions of a window the system treats as caption, buttons or resize edges.
@@ -522,7 +522,7 @@ pub mod platform {
     pub mod launch {
         pub use flui_platform::launch::{
             ExternalUri, InvalidUri, LaunchError, LaunchResult, Launcher, LauncherBackend,
-            MAX_EXTERNAL_URI_LEN, REFUSED_SCHEMES, Scheme,
+            LauncherCapability, MAX_EXTERNAL_URI_LEN, REFUSED_SCHEMES, Scheme,
         };
     }
     /// Pointer events as the host delivers them; the vocabulary widgets use is in `flui::interaction`.
