@@ -1,4 +1,4 @@
-//! PNG files: baselines, their `.new` and `.diff` images, and a trace's captured evidence.
+//! PNG files: baselines and a trace's captured evidence.
 //!
 //! A PNG the driver reads is untrusted (a baseline anyone can commit, a trace from another
 //! machine): its file length is checked before it is read, its declared size before its pixels
@@ -46,6 +46,15 @@ pub fn encode(image: &Image) -> Result<Vec<u8>> {
 /// [`Error::Io`] when the file cannot be read; [`Error::Unreadable`] naming the file when it is
 /// past a bound or is not a PNG.
 pub fn read(path: &Path) -> Result<Image> {
+    decode(&file(path)?).map_err(|message| Error::unreadable(path, message))
+}
+
+/// The bytes of the PNG file at `path`, as they are, read within [`MAX_PNG_FILE_BYTES`].
+///
+/// # Errors
+///
+/// As [`read`], but for what only a decoder finds.
+pub(super) fn file(path: &Path) -> Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     let length = file.metadata()?.len();
     if length > MAX_PNG_FILE_BYTES {
@@ -63,7 +72,7 @@ pub fn read(path: &Path) -> Result<Image> {
             "the file grew past the bound as it was read",
         ));
     }
-    decode(&bytes).map_err(|message| Error::unreadable(path, message))
+    Ok(bytes)
 }
 
 /// The size the PNG file `png` says it is, width first, with none of its pixels decoded; why not, for

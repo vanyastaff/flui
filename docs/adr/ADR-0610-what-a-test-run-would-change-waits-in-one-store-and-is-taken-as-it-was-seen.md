@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
-- **Revised:** 2026-12-30 (§2: one reader of the store, in `flui-driver`; §3: nothing is taken under `CI` by any way; §6 and §7: the rows for a model and for a script, their grant, and the page)
+- **Revised:** 2026-12-30 (§1: the captures of the driver join, and a report names what a test could not verify; §2: one reader of the store, in `flui-driver`; §3: nothing is taken under `CI` by any way; §6 and §7: the rows for a model and for a script, their grant, and the page)
 - **Supersedes:** [ADR-0238](ADR-0238-flui-driver-protocol.md) §10 only for the clause of the parity
   rows a scenario declares, and §12 only for the sentence on review, reports, devices and flake triage
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
@@ -53,6 +53,18 @@ walk of the sources.
 every other end of a hold, a difference of which no candidate is left among them. A kind of reference joins by these two calls. `Candidate` holds the exact bytes a
 bless would write, what the hold read of the reference, and of each file the bytes are right beside (for a
 golden its `goldens.toml`), a picture of the difference where the kind has one, and the numbers in words.
+
+Three kinds do: a golden (`golden`), a layout (`layout`) and a capture of the driver (`capture`,
+`flui_driver::pixels::Baselines`), which is held by the masked image as a PNG. A bless writes the capture that has
+other pixels than its baseline and its test passes; one that has no baseline for its source, backend and system fails,
+as it differs. The driver's has them behind its feature `testing`, for the writer comes with
+`flui-foundation/testing`, and no program that ships turns either on.
+
+A test that passes though this machine could not verify a reference it holds says so where CI looks: `flui test` gives
+the process of each test a log of its own, adds it to that of the run, and writes each such reference as the property
+`flui.unverified` of the test's case in the JUnit file and as `unverified` of its `test.case`. A program without the
+standard harness has a log too, and is told of as one test with what it did not verify; where it prints a report of
+its own tests in the standard form, nothing says which of them held the reference, and the run alone names it.
 
 The store is the directory `FLUI_PENDING_REFERENCES` names, and there is none without it. `flui test`
 names `<target>/flui-pending`. Other runners may set it by `[env]` of `.cargo/config.toml`. Nothing
@@ -178,6 +190,8 @@ table of methods come the MCP tools and `flui drive references …`.
   It counts the rest, and `after`, the id of the last one listed, lists on. The order is that of the files, which an id
   says nothing of: after one that waits no more the list is from the first again, so nothing that waits is passed over.
   A script is told each file by its whole name, in a list and in what became of a change.
+  One call of a model takes or refuses at most 100 changes, what a list has, and more are refused before the first: each has
+  an equal part of the 24 000 bytes, to which its file or the reason is cut, so what was taken is always told.
   Of a picture `show` answers the part that differs, the smallest rectangle of the pixels that are not equal with 24
   pixels around it, before, after and marked in one image within the budget of a screenshot (ADR-0486), and the
   answer says where each of the three is. Of a text it answers at most 200 lines of the difference. Within
@@ -218,8 +232,12 @@ It has no buttons: taking stays with the terminal, for the reason option 5 fell.
 - The writer: `foundation_it`'s `pending_references`.
 - The bytes: `a_frame_that_differs_leaves_the_file_a_bless_writes` (`flui-painting`),
   `a_layout_that_differs_leaves_the_file_a_bless_writes` (`flui-testing`),
+  `a_capture_that_differs_waits_and_is_what_a_bless_writes` (`flui-driver`),
   `taking_a_change_writes_its_bytes_over_that_file_alone` (`flui-driver`).
 - One format: `what_a_hold_leaves_is_read_whole`.
+- One policy: `a_capture_is_held_by_the_policy_of_the_run`, `a_capture_that_matches_again_waits_no_more`
+  (`flui-driver`), `the_program_that_ships_has_no_feature_of_the_tests`,
+  `a_passing_test_says_in_the_report_what_it_did_not_verify` (`flui-cli`).
 - What is refused: `a_change_of_what_the_hold_read_is_out_of_date`,
   `a_directory_that_became_a_link_out_is_not_written_through`,
   `a_candidate_that_is_not_what_the_test_left_is_not_taken`, `a_record_no_hold_writes_is_not_read`,
@@ -229,6 +247,7 @@ It has no buttons: taking stays with the terminal, for the reason option 5 fell.
   `each_change_of_a_call_is_answered_for_itself`, `an_id_that_is_none_makes_no_path`,
   `a_cancelled_call_takes_nothing`, `an_answer_names_the_project_it_is_of`,
   `a_list_of_long_names_is_cut_for_a_model_and_whole_for_a_script`,
+  `an_outcome_for_a_model_tells_of_every_change_within_its_bytes`,
   `a_list_after_a_change_that_is_gone_is_from_the_first`, `what_is_told_beside_no_lines_is_within_the_budget`,
   `a_shown_text_is_within_the_budget`,
   `a_shown_picture_is_the_region_that_differs_within_the_budget`, `a_picture_past_the_bounds_is_told_and_not_shown`
@@ -278,9 +297,3 @@ Playwright (https://playwright.dev/docs/test-snapshots) and Compose's screenshot
 
 - Good, because it shows pictures.
 - Bad, because it is a server any page may post to, and a browser, for what three keys do.
-
-## More information
-
-What is left is the property of an unverified reference in the JUnit file of `flui test`, and the driver's own pixel
-baselines, which have files and a variable of their own beside this
-store until they join it, as the driver's spec has it.

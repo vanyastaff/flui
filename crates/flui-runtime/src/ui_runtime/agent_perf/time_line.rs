@@ -57,6 +57,10 @@ const ENTRY_BYTES: usize = 128;
 pub(crate) enum FrameFact {
     /// The owners' run for a frame begins.
     SegmentBegan,
+    /// What the owners painted begins to be made the scene that is shown.
+    SceneBegan,
+    /// The scene is made, or its patch was refused.
+    SceneEnded,
     /// The run ended, whatever came of it.
     SegmentEnded,
     /// The frame of the last segment was handed to its sink under this epoch.
@@ -127,6 +131,8 @@ pub(in crate::ui_runtime) struct WindowTimeLine {
     frame: SubjectId,
     /// The last segment that ended, which the next submit hands over.
     last_segment: Cell<Option<u64>>,
+    /// When the scene of the segment that runs began to be made.
+    scene_began: Cell<Option<Instant>>,
     /// When the segment that runs began.
     segment_began: Cell<Option<Instant>>,
     /// The epoch of the first frame handed over since the time line was made.
@@ -155,6 +161,7 @@ impl WindowTimeLine {
             facts: RefCell::default(),
             frame,
             last_segment: Cell::new(None),
+            scene_began: Cell::new(None),
             segment_began: Cell::new(None),
             first_epoch: Cell::new(None),
         });
@@ -179,6 +186,22 @@ impl WindowTimeLine {
                 }
                 return;
             }
+            FrameFact::SceneBegan => {
+                self.scene_began.set(Some(Instant::now()));
+                return;
+            }
+            FrameFact::SceneEnded => {
+                if let Some(began) = self.scene_began.take() {
+                    let scene = SubjectKey::Phase("scene");
+                    self.track.record(
+                        work_track::WorkKind::Scene,
+                        self.track.subject(scene, "scene", None),
+                        began,
+                        began.elapsed(),
+                    );
+                }
+                return;
+            }
             FrameFact::SegmentEnded => {
                 // Timed here, on the clock the owners' events are on: a presentation's own
                 // clock can be a test's, which the track knows nothing of.
@@ -190,6 +213,8 @@ impl WindowTimeLine {
                         began.elapsed(),
                     );
                 }
+                // Left where making the scene unwound: no later scene began then.
+                self.scene_began.set(None);
                 let segment = self.track.end_segment(flui_foundation::heap::held());
                 self.last_segment.set(Some(segment));
                 return;
@@ -289,7 +314,10 @@ fn work_kind(kind: work_track::WorkKind) -> WorkKind {
         work_track::WorkKind::Build => WorkKind::Build,
         work_track::WorkKind::Layout => WorkKind::Layout,
         work_track::WorkKind::Paint => WorkKind::Paint,
-        _ => WorkKind::Phase,
+        work_track::WorkKind::Semantics => WorkKind::Semantics,
+        work_track::WorkKind::Scene => WorkKind::Scene,
+        work_track::WorkKind::Phase => WorkKind::Phase,
+        _ => WorkKind::Unknown,
     }
 }
 
@@ -368,6 +396,7 @@ mod tests {
             facts: RefCell::default(),
             frame,
             last_segment: Cell::new(None),
+            scene_began: Cell::new(None),
             segment_began: Cell::new(None),
             first_epoch: Cell::new(None),
         }
@@ -384,7 +413,7 @@ mod tests {
         let began = time_line.track.origin() + Duration::from_hours(3);
         for _ in 0..written - 1 {
             time_line.track.record(
-                work_track::WorkKind::Layout,
+                work_track::WorkKind::Semantics,
                 time_line.frame,
                 began,
                 Duration::from_millis(123),

@@ -487,7 +487,7 @@ impl Change {
         ChangeId::new(self.record.id)
     }
 
-    /// What kind of reference it is, in the word of the hold: `golden`, `layout`.
+    /// What kind of reference it is, in the word of the hold: `golden`, `layout`, `capture`.
     #[must_use]
     pub fn kind(&self) -> &str {
         &self.record.kind
