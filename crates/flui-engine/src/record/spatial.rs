@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
+use flui_foundation::geometry::Rect;
 use flui_painting::{
     scene3d::{CardScene3d, Scene3d},
     styling::Color,
 };
 
-use crate::record::command_ir::{DrawItem, GroupClip, ScissorRect, SealedSegment};
+use crate::record::command_ir::{DrawItem, GroupClip, ScissorRect, SealedSegment, ShownContent};
 
 /// Self-contained 2D offscreen recording produced at record time for a live 2D
 /// `DisplayList` texture on a 3D PBR mesh or a `Card3d`.
@@ -90,11 +91,23 @@ pub(crate) struct SpatialOp {
     /// How many of the op's textures were recorded smaller than asked, at the
     /// size limit (ADR-0473 §4).
     pub(crate) clamped: u32,
+    /// The content its picture is where a segment shows it, once it is placed among the segments
+    /// ([`content_place`](crate::record::content_place)).
+    pub(crate) shown_as: Option<ShownContent>,
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: Option<GroupClip>,
 }
 
 impl SpatialOp {
+    /// Where its picture lies in device pixels, where its sides lie along the axes.
+    pub(crate) fn upright_bounds(&self) -> Option<Rect<f64>> {
+        let ([left, top, width, skew_y], [skew_x, height]) = (self.origin_and_x, self.axis_y);
+        let is_upright =
+            skew_y.abs() <= 1e-4 && skew_x.abs() <= 1e-4 && width > 0.0 && height > 0.0;
+        let [left, top, width, height] = [left, top, width, height].map(f64::from);
+        is_upright.then(|| Rect::from_xywh(left, top, width, height))
+    }
+
     /// Whether replay draws the op: a viewport of some extent.
     pub(crate) fn draws_anything(&self) -> bool {
         let (vp_w, vp_h) = self.viewport_px;

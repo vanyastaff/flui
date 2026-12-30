@@ -15,6 +15,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod annotations;
 #[path = "camera_damage.rs"]
 mod camera_damage;
+#[path = "clip_shapes.rs"]
+mod clip_shapes;
 #[path = "clipped_ink.rs"]
 mod clipped_ink;
 #[path = "composite.rs"]

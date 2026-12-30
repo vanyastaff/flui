@@ -42,7 +42,7 @@ pub(crate) use pipelines::Scene3dPipelines;
 pub(crate) use recording::Scene3dRecording;
 pub(crate) use resources::Scene3dResources;
 
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Offset, Rect};
 use flui_painting::paint::{BlendMode, Image};
 
 use crate::{
@@ -186,18 +186,13 @@ impl GpuReplay {
             )?),
         };
 
-        let is_axis_aligned = op.origin_and_x[3].abs() <= 1e-4
-            && op.axis_y[0].abs() <= 1e-4
-            && op.origin_and_x[2] > 0.0
-            && op.axis_y[1] > 0.0;
-
-        if is_axis_aligned {
-            let bounds = Rect::from_xywh(
-                f64::from(op.origin_and_x[0]),
-                f64::from(op.origin_and_x[1]),
-                f64::from(op.origin_and_x[2]),
-                f64::from(op.axis_y[1]),
-            );
+        let upright = op.upright_bounds();
+        if let (Some(content), Some(bounds)) = (op.shown_as, upright) {
+            let corner = Offset::new(bounds.left(), bounds.top());
+            (self.external_images).bring(content, resolved_1x, corner, op.viewport_px);
+            return Ok(());
+        }
+        if let Some(bounds) = upright {
             return self.composite_group_texture(
                 resolved_1x.view(),
                 GroupCompositeSpec {

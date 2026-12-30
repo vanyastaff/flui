@@ -1,8 +1,9 @@
 //! The images of a segment whose texture is made outside the texture cache: an application's own, a
-//! backdrop, and the content of a layer that a step of the frame wrote.
+//! backdrop, the content of a layer that a step of the frame wrote, and the picture of a 3D scene.
 
 use std::{ops::Range, sync::Arc};
 
+use flui_foundation::geometry::Offset;
 use flui_painting::paint::BlendMode;
 use rustc_hash::FxHashMap;
 
@@ -22,11 +23,11 @@ use crate::{
     },
     record::{
         clip_chain::ClipForm,
-        command_ir::{DrawSegment, ExternalImage, ExternalSource, ShownBackdrop},
+        command_ir::{DrawSegment, ExternalImage, ExternalSource, ShownBackdrop, ShownContent},
         instancing::TextureInstance,
         texel_map::TexelMap,
     },
-    replay::{GpuReplay, ReplayContext, pipeline_set::PipelineSet, quad},
+    replay::{GpuReplay, ReplayContext, pipeline_set::PipelineSet, quad, scene3d::ResolvedImage},
     resources::{
         GpuResources,
         external_textures::{ExternalAllocationLease, ExternalSampling, ExternalWeakAllocation},
@@ -36,10 +37,28 @@ use crate::{
     shaders::keys::BlendSources,
 };
 
-/// The texture of the frame graph an image of the segment being flushed shows.
+/// A texture made in the frame outside its segments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MadeTexture {
+    /// One of the frame graph.
+    Graph(TextureHandle),
+    /// The picture of a 3D scene ([`ScenePicture`]).
+    Scene(ShownContent),
+}
+
+/// The picture of a 3D scene, held until the segment that shows it was drawn.
+struct ScenePicture {
+    content: ShownContent,
+    image: ResolvedImage,
+    holds: TexelMap,
+    /// Whether the segment being flushed shows it.
+    is_bound: bool,
+}
+
+/// The texture made in the frame an image of the segment being flushed shows.
 #[derive(Clone, Copy, Debug)]
 struct ShownImage {
-    texture: TextureHandle,
+    texture: MadeTexture,
     /// The root pixels it holds.
     holds: TexelMap,
     /// Whether a pane of glass bends what it shows, which reads between the texels.
@@ -48,10 +67,10 @@ struct ShownImage {
     reads_beneath: bool,
 }
 
-/// What tells apart the bindings of a segment to textures of the frame graph.
+/// What tells apart the bindings of a segment to textures made in the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct MadeKey {
-    texture: TextureHandle,
+    texture: MadeTexture,
     /// Tiles of either kind may lie in one texture, and a pane that bends its backdrop beside one that
     /// does not.
     between_texels: bool,
@@ -128,10 +147,12 @@ pub(in crate::replay) struct ExternalImages {
     /// The conversion rows of each Y'CbCr matrix and range a frame drew, in a uniform buffer made once
     /// (ADR-0444).
     yuv_conversions: FxHashMap<YuvConversionKey, wgpu::Buffer>,
-    /// The textures of the frame graph the segment being flushed shows, in the order of their keys.
+    /// The textures made in the frame that the segment being flushed shows, in the order of their keys.
     made: Vec<(MadeKey, wgpu::BindGroup)>,
     /// What each image of that segment shows of them.
     shown: Vec<Option<ShownImage>>,
+    /// The pictures of 3D scenes no segment has drawn yet.
+    scenes: Vec<ScenePicture>,
 }
 
 impl ExternalImages {
@@ -148,6 +169,7 @@ impl ExternalImages {
             yuv_conversions: FxHashMap::default(),
             made: Vec::new(),
             shown: Vec::new(),
+            scenes: Vec::new(),
         }
     }
 
@@ -161,11 +183,13 @@ impl ExternalImages {
     pub(super) fn finish_segment(&mut self) {
         self.made.clear();
         self.shown.clear();
+        self.scenes.retain(|scene| !scene.is_bound);
     }
 
     /// Drops what only the frame reads, and gives back what its bindings cost it.
     pub(in crate::replay) fn finish_frame(&mut self) {
         self.finish_segment();
+        self.scenes.clear();
         self.drop_unleased();
         for captured in self.leased.values_mut() {
             captured.charge = None;
@@ -173,16 +197,47 @@ impl ExternalImages {
         }
     }
 
+    /// Drops the pictures no segment has drawn: the contents of the next submission are numbered afresh.
+    pub(in crate::replay) fn begin_submit(&mut self) {
+        self.scenes.clear();
+        self.drop_unleased();
+    }
+
     /// Drops every binding and the room for them.
     pub(in crate::replay) fn reclaim(&mut self) {
         self.leased = FxHashMap::default();
         self.made = Vec::new();
         self.shown = Vec::new();
+        self.scenes = Vec::new();
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(in crate::replay) fn capacity(&self) -> usize {
-        self.leased.capacity() + self.made.capacity() + self.shown.capacity()
+        self.leased.capacity()
+            + self.made.capacity()
+            + self.shown.capacity()
+            + self.scenes.capacity()
+    }
+
+    /// Has the segment that shows `content` draw `image`, whose first texel is the root pixel at `corner`.
+    pub(in crate::replay) fn bring(
+        &mut self,
+        content: ShownContent,
+        image: ResolvedImage,
+        corner: Offset<f64>,
+        size: (u32, u32),
+    ) {
+        self.scenes.push(ScenePicture {
+            content,
+            image,
+            holds: TexelMap {
+                corner: [corner.dx, corner.dy],
+                texel: [1.0; 2],
+                first: [0; 2],
+                size,
+            },
+            is_bound: false,
+        });
     }
 
     /// Binds the textures `images` show, and enrolls those of applications in the submission in
@@ -207,7 +262,7 @@ impl ExternalImages {
         Ok(())
     }
 
-    /// Binds the texture of the frame graph `image` shows; `None` where the frame made none.
+    /// Binds the texture made in the frame that `image` shows; `None` where it made none.
     fn bind_made(
         &mut self,
         image: &ExternalImage,
@@ -215,11 +270,29 @@ impl ExternalImages {
         ctx: &mut ReplayContext<'_>,
     ) -> Result<Option<ShownImage>> {
         let graph: &FrameGraph = ctx.replay_resources.frame_graph();
-        let Some((step, holds)) = graph.shown(&image.texture) else {
+        let scene = match &image.texture {
+            ExternalSource::Content(content, _) => {
+                (self.scenes.iter()).position(|scene| scene.content == *content)
+            }
+            _ => None,
+        };
+        let target;
+        let made = if let Some(at) = scene {
+            self.scenes[at].is_bound = true;
+            let scene = &self.scenes[at];
+            let texture = MadeTexture::Scene(scene.content);
+            Some((texture, scene.image.view(), scene.holds))
+        } else if let Some((step, holds)) = graph.shown(&image.texture) {
+            target = graph.target(step);
+            Some((MadeTexture::Graph(step.texture()), &target.view, holds))
+        } else {
+            None
+        };
+        let Some((texture, view, holds)) = made else {
             return Ok(None);
         };
         let shown = ShownImage {
-            texture: step.texture(),
+            texture,
             holds,
             is_bent: matches!(&image.texture, ExternalSource::Backdrop(shown) if shown.reads.is_some()),
             reads_beneath: image.reads_beneath,
@@ -242,7 +315,7 @@ impl ExternalImages {
                 ctx.device,
                 &ctx.pipelines.texture_bind_group_layout,
                 "Beneath Segment Binding",
-                (sampler, &graph.target(step).view),
+                (sampler, view),
                 range,
             );
             self.made.insert(place, (key, binding));

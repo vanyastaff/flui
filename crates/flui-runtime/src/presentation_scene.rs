@@ -28,7 +28,7 @@
 //! was applied for the frame's target: the raster host takes the texture
 //! frame with it and damages only the texture's users (ADR-0304 §8, §9).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::sync::Arc;
 
 use crate::build_overlay::Banner;
@@ -594,7 +594,8 @@ impl PresentationScene {
 /// re-entry finds it lent and gets [`SceneLent`] (ADR-0266).
 #[derive(Debug)]
 pub(crate) struct SceneSlot {
-    scene: RefCell<Option<PresentationScene>>,
+    /// Held mutably for as long as a frame has it: a borrow refused is the scene lent.
+    scene: RefCell<PresentationScene>,
     /// Whether the scene had applied at least one version when it was lent out.
     lent_had_applied: Cell<bool>,
     /// A renewal asked for while the scene was lent, run when it returns.
@@ -610,7 +611,7 @@ pub(crate) struct SceneSlot {
 impl Default for SceneSlot {
     fn default() -> Self {
         Self {
-            scene: RefCell::new(Some(PresentationScene::default())),
+            scene: RefCell::new(PresentationScene::default()),
             lent_had_applied: Cell::new(false),
             renew_owed: Cell::new(None),
             completed_owed: Cell::new(None),
@@ -625,10 +626,15 @@ impl Default for SceneSlot {
 pub(crate) struct SceneLent;
 
 impl SceneSlot {
-    /// Takes the scene out for the frame; it returns when the guard drops,
+    /// The scene to read; `Err` while a frame has it.
+    fn held(&self) -> Result<Ref<'_, PresentationScene>, SceneLent> {
+        self.scene.try_borrow().map_err(|_| SceneLent)
+    }
+
+    /// Holds the scene for the frame; it is free again when the guard drops,
     /// panic or not. `Err` when a frame already holds it.
     pub(crate) fn lend(&self) -> Result<LentScene<'_>, SceneLent> {
-        let scene = self.scene.borrow_mut().take().ok_or(SceneLent)?;
+        let scene = self.scene.try_borrow_mut().map_err(|_| SceneLent)?;
         self.lent_had_applied.set(scene.target.is_some());
         Ok(LentScene {
             slot: self,
@@ -640,19 +646,14 @@ impl SceneSlot {
     /// scene keeps holding it, so dropping the copy releases nothing. `Err` while a frame
     /// holds the scene.
     pub(crate) fn current_version(&self) -> Result<SceneVersion, SceneLent> {
-        self.scene
-            .borrow()
-            .as_ref()
-            .map(|scene| scene.owner.current().clone())
-            .ok_or(SceneLent)
+        self.held().map(|scene| scene.owner.current().clone())
     }
 
     /// The scene's running totals; see [`crate::testing::SceneTotals`].
     /// `Err` while a frame holds it.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn totals(&self) -> Result<crate::testing::SceneTotals, SceneLent> {
-        let scene = self.scene.borrow();
-        let scene = scene.as_ref().ok_or(SceneLent)?;
+        let scene = self.held()?;
         let owner = &scene.owner;
         let version = owner.current();
         // The overlays' nodes are the presentation's, kept whatever root the
@@ -676,11 +677,7 @@ impl SceneSlot {
     /// The current version with the damage since the acknowledged one.
     #[cfg(test)]
     pub(crate) fn publication(&self) -> Result<ScenePublication, SceneLent> {
-        self.scene
-            .borrow()
-            .as_ref()
-            .map(PresentationScene::publication)
-            .ok_or(SceneLent)
+        self.held().map(|scene| scene.publication())
     }
 
     /// The raster side shows `rastered`; see [`PresentationScene::completed`].
@@ -688,8 +685,7 @@ impl SceneSlot {
     /// (the newest of a lineage kept), so the debt of a withheld version it
     /// pays is not left standing, and nothing is released now.
     pub(crate) fn completed(&self, rastered: SceneVersionId) -> ReleasedContents {
-        let mut scene = self.scene.borrow_mut();
-        if let Some(scene) = scene.as_mut() {
+        if let Ok(mut scene) = self.scene.try_borrow_mut() {
             return scene.completed(rastered);
         }
         let newer_owed = self.completed_owed.get().is_some_and(|owed| {
@@ -705,7 +701,7 @@ impl SceneSlot {
     /// ([`SceneOwner::plant_stale_nodes`]). A frame that holds the scene takes no defect.
     #[cfg(feature = "testing")]
     pub(crate) fn plant_stale_scene(&self) {
-        if let Some(scene) = self.scene.borrow_mut().as_mut() {
+        if let Ok(mut scene) = self.scene.try_borrow_mut() {
             scene.owner.plant_stale_nodes();
         }
     }
@@ -713,8 +709,10 @@ impl SceneSlot {
     /// The surface withheld `version`; see [`PresentationScene::held_retry`].
     /// `Err` while a frame holds the scene.
     pub(crate) fn owe(&self, version: SceneVersionId) -> Result<(), SceneLent> {
-        let mut scene = self.scene.borrow_mut();
-        scene.as_mut().ok_or(SceneLent)?.owe(version);
+        self.scene
+            .try_borrow_mut()
+            .map_err(|_| SceneLent)?
+            .owe(version);
         Ok(())
     }
 
@@ -725,26 +723,22 @@ impl SceneSlot {
         textures: &TextureRegistry,
         target: Option<SceneTarget>,
     ) -> bool {
-        self.scene
-            .borrow()
-            .as_ref()
-            .is_some_and(|scene| scene.owes_texture_frame(textures, target))
+        self.held()
+            .is_ok_and(|scene| scene.owes_texture_frame(textures, target))
     }
 
     /// Whether the version the scene holds clears to another background than
     /// `wanted`. `false` while a frame holds the scene: that frame sets it.
     pub(crate) fn owes_background(&self, wanted: flui_layer::SceneBackground) -> bool {
-        self.scene
-            .borrow()
-            .as_ref()
-            .is_some_and(|scene| scene.owner.current().background() != wanted)
+        self.held()
+            .is_ok_and(|scene| scene.owner.current().background() != wanted)
     }
 
     /// Whether at least one version has been applied to the scene, preserved
     /// across [`Self::lend`] while a frame holds the scene.
     pub(crate) fn has_applied(&self) -> bool {
-        self.scene.borrow().as_ref().map_or_else(
-            || self.lent_had_applied.get(),
+        self.held().map_or_else(
+            |_| self.lent_had_applied.get(),
             |scene| scene.target.is_some(),
         )
     }
@@ -753,8 +747,7 @@ impl SceneSlot {
     /// While a frame holds the scene the refusal waits for its return, where
     /// a version that frame applied overrides it.
     pub(crate) fn refuse(&self, version: SceneVersionId) {
-        let mut scene = self.scene.borrow_mut();
-        if let Some(scene) = scene.as_mut() {
+        if let Ok(mut scene) = self.scene.try_borrow_mut() {
             scene.refuse(version);
         } else {
             self.refused_owed.set(Some(version));
@@ -768,8 +761,7 @@ impl SceneSlot {
     /// instead.
     pub(crate) fn restock(&self, released: ReleasedContents) {
         let reclaimed = released.reclaim();
-        let mut scene = self.scene.borrow_mut();
-        if let Some(scene) = scene.as_mut() {
+        if let Ok(mut scene) = self.scene.try_borrow_mut() {
             scene.owner.restock(reclaimed);
         }
     }
@@ -778,8 +770,7 @@ impl SceneSlot {
     /// returns: the renewal is owed, never dropped.
     #[cfg(feature = "hot-reload")]
     pub(crate) fn renew(&self, reason: ResyncReason) -> ReleasedContents {
-        let mut scene = self.scene.borrow_mut();
-        if let Some(scene) = scene.as_mut() {
+        if let Ok(mut scene) = self.scene.try_borrow_mut() {
             scene.renew(reason)
         } else {
             self.renew_owed.set(Some(reason));
@@ -791,7 +782,8 @@ impl SceneSlot {
 /// A frame's hold on its presentation's scene; see [`SceneSlot::lend`].
 pub(crate) struct LentScene<'s> {
     slot: &'s SceneSlot,
-    scene: Option<PresentationScene>,
+    /// `None` only while the guard drops.
+    scene: Option<RefMut<'s, PresentationScene>>,
 }
 
 impl std::ops::Deref for LentScene<'_> {
@@ -799,7 +791,7 @@ impl std::ops::Deref for LentScene<'_> {
 
     fn deref(&self) -> &PresentationScene {
         self.scene
-            .as_ref()
+            .as_deref()
             .expect("BUG: a lent scene is held until the guard drops")
     }
 }
@@ -807,7 +799,7 @@ impl std::ops::Deref for LentScene<'_> {
 impl std::ops::DerefMut for LentScene<'_> {
     fn deref_mut(&mut self) -> &mut PresentationScene {
         self.scene
-            .as_mut()
+            .as_deref_mut()
             .expect("BUG: a lent scene is held until the guard drops")
     }
 }
@@ -834,7 +826,7 @@ impl Drop for LentScene<'_> {
             .take()
             .map(|reason| scene.renew_lineage(reason));
         self.slot.lent_had_applied.set(false);
-        *self.slot.scene.borrow_mut() = Some(scene);
+        drop(scene);
         drop(acknowledged);
         drop(released);
     }
@@ -1362,11 +1354,7 @@ mod tests {
             let _lent = slot.lend().expect("the scene is in its slot");
             let _released = slot.completed(withheld);
         }
-        let held = slot
-            .scene
-            .borrow()
-            .as_ref()
-            .map(|scene| scene.held_retry(target));
-        assert_eq!(held, Some(HeldRetry::None));
+        let held = slot.held().map(|scene| scene.held_retry(target));
+        assert_eq!(held, Ok(HeldRetry::None));
     }
 }
