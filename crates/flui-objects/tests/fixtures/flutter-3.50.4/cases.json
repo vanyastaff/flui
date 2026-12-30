@@ -2586,6 +2586,318 @@
      }
     ]
    }
+  },
+  {
+   "name": "intrinsic_height_over_wrap_of_wraps",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 400
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Wrap",
+     "direction": "horizontal",
+     "spacing": 0,
+     "runSpacing": 0,
+     "alignment": "start",
+     "runAlignment": "start",
+     "crossAxisAlignment": "start",
+     "children": [
+      {
+       "kind": "Wrap",
+       "direction": "vertical",
+       "spacing": 0,
+       "runSpacing": 0,
+       "alignment": "start",
+       "runAlignment": "start",
+       "crossAxisAlignment": "start",
+       "children": [
+        {
+         "kind": "SizedBox",
+         "width": 40,
+         "height": 100
+        },
+        {
+         "kind": "SizedBox",
+         "width": 30,
+         "height": 60
+        },
+        {
+         "kind": "SizedBox",
+         "width": 20,
+         "height": 33
+        }
+       ]
+      },
+      {
+       "kind": "SizedBox",
+       "width": 50,
+       "height": 20
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_nested_wrap",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 100,
+    "minHeight": 0,
+    "maxHeight": 400
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Wrap",
+     "direction": "horizontal",
+     "spacing": 0,
+     "runSpacing": 0,
+     "alignment": "start",
+     "runAlignment": "start",
+     "crossAxisAlignment": "start",
+     "children": [
+      {
+       "kind": "Wrap",
+       "direction": "horizontal",
+       "spacing": 0,
+       "runSpacing": 0,
+       "alignment": "start",
+       "runAlignment": "start",
+       "crossAxisAlignment": "start",
+       "children": [
+        {
+         "kind": "SizedBox",
+         "width": 60,
+         "height": 20
+        },
+        {
+         "kind": "SizedBox",
+         "width": 60,
+         "height": 30
+        },
+        {
+         "kind": "SizedBox",
+         "width": 60,
+         "height": 40
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_width_over_vertical_wrap_of_wraps",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 400,
+    "minHeight": 0,
+    "maxHeight": 100
+   },
+   "tree": {
+    "kind": "IntrinsicWidth",
+    "child": {
+     "kind": "Wrap",
+     "direction": "vertical",
+     "spacing": 0,
+     "runSpacing": 0,
+     "alignment": "start",
+     "runAlignment": "start",
+     "crossAxisAlignment": "start",
+     "children": [
+      {
+       "kind": "Wrap",
+       "direction": "vertical",
+       "spacing": 0,
+       "runSpacing": 0,
+       "alignment": "start",
+       "runAlignment": "start",
+       "crossAxisAlignment": "start",
+       "children": [
+        {
+         "kind": "SizedBox",
+         "width": 20,
+         "height": 60
+        },
+        {
+         "kind": "SizedBox",
+         "width": 30,
+         "height": 60
+        },
+        {
+         "kind": "SizedBox",
+         "width": 40,
+         "height": 60
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_width_over_wrap_with_spacing",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "departs": "Flutter leaves the spacing out of a Wrap's greatest width, so a box that wide has room for one child fewer in the run",
+   "tree": {
+    "kind": "IntrinsicWidth",
+    "child": {
+     "kind": "Wrap",
+     "direction": "horizontal",
+     "spacing": 10,
+     "runSpacing": 0,
+     "alignment": "start",
+     "runAlignment": "start",
+     "crossAxisAlignment": "start",
+     "children": [
+      {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      },
+      {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      },
+      {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_vertical_wrap_with_spacing",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "departs": "Flutter leaves the spacing out of a vertical Wrap's greatest height, as it does out of the width of a horizontal one",
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Wrap",
+     "direction": "vertical",
+     "spacing": 10,
+     "runSpacing": 0,
+     "alignment": "start",
+     "runAlignment": "start",
+     "crossAxisAlignment": "start",
+     "children": [
+      {
+       "kind": "SizedBox",
+       "width": 20,
+       "height": 40
+      },
+      {
+       "kind": "SizedBox",
+       "width": 20,
+       "height": 40
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_width_over_empty_row_with_spacing",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 200
+   },
+   "departs": "Flutter answers a row without children with minus one spacing, which takes room from the child beside it",
+   "tree": {
+    "kind": "IntrinsicWidth",
+    "child": {
+     "kind": "Wrap",
+     "direction": "horizontal",
+     "spacing": 0,
+     "runSpacing": 0,
+     "alignment": "start",
+     "runAlignment": "start",
+     "crossAxisAlignment": "start",
+     "children": [
+      {
+       "kind": "Flex",
+       "direction": "row",
+       "mainAxisAlignment": "start",
+       "crossAxisAlignment": "center",
+       "mainAxisSize": "min",
+       "spacing": 10,
+       "children": []
+      },
+      {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_limited_aspect_ratio",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "departs": "Flutter asks below a ConstrainedBox at the width it was asked for, without the box's own limits, though it lays the child out inside them",
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "SizedBox",
+     "width": 40,
+     "height": null,
+     "child": {
+      "kind": "AspectRatio",
+      "ratio": 2,
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 150
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "intrinsic_height_over_intrinsic_width_with_least_width",
+   "constraints": {
+    "minWidth": 40,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 60
+   },
+   "departs": "Flutter asks for the height at the width of the content, not at the least width the constraints force on it, and so gives none",
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "IntrinsicWidth",
+     "stepWidth": null,
+     "stepHeight": null,
+     "child": {
+      "kind": "AspectRatio",
+      "ratio": 2
+     }
+    }
+   }
   }
  ]
 }

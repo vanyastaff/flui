@@ -1,11 +1,7 @@
 //! Flutter's layout numbers, ADR-0406's independent source for layout geometry: each case of
 //! `tests/fixtures/flutter-3.50.4/cases.json` is a tree of boxes under constraints, and the Dart
-//! test in `generator/` writes `layout.json` beside it on a machine with that Flutter: Flutter
+//! test in `generator/` writes `layout.json` beside it, run by that Flutter: Flutter
 //! 3.50.4's answer, the offset from the case's root and the size of every node.
-//!
-//! Until `layout.json` is written, only the reader is held: every case builds its boxes and lays
-//! them out (`every_corpus_case_builds_its_boxes`); the comparison with Flutter
-//! (`every_corpus_case_lays_out_as_flutter_does`) is ignored and holds no number yet.
 //!
 //! A node is one render box: `SizedBox`, `ConstrainedBox`, `Padding`, `Align`, `AspectRatio`,
 //! `IntrinsicWidth`, `IntrinsicHeight`, `Flex`, `Stack` or `Wrap`, named as the widget whose
