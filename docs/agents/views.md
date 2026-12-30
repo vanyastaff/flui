@@ -1,6 +1,6 @@
 # Views, widgets and catalogs
 
-For `flui-view`, `flui-widgets`, `flui-interaction`, the packages, the gallery and the examples. The
+For `flui-view`, `flui-widgets`, `flui-interaction`, the official packages, the gallery and the examples. The
 two headings are the lists [`AGENTS.md`](../../AGENTS.md) describes; [rust](rust.md) applies too. The
 steps to add a widget, its constructor and its names are in [extending](../extending.md).
 
@@ -29,6 +29,9 @@ steps to add a widget, its constructor and its names are in [extending](../exten
   a signal.
 - **Signals are read in `build`**, and created or written nowhere in it: the refusal is a run-time
   panic, so only a path a test runs shows it (ADR-0074).
+- **A new kind of widget joins the shared checks:** a `Kind` of the [random trees](../testing.md#random-widget-trees)
+  where it builds its children in a way they lack, and its family's sheet in
+  `tests/material_sheets.rs` where it is a Material component.
 - **Gallery** (ADR-0409 §3). A new name of a catalog root gets a page whose stories mount every name
   its `shows!` lists. In `examples/gallery/coverage.toml` a name under `support` is not a view, and
   `pending` gains no name; the gallery's test accepts both lists as they are.
