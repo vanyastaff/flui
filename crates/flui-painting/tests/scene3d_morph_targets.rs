@@ -413,7 +413,14 @@ fn targets_that_cancel_leave_a_mesh_in_its_box() {
     for (case, far) in [("near an f32", 1e38), ("as far as an f64 is exact", 1e18)] {
         let there = all_corners([far, 0.0, 0.0], still);
         let back = all_corners([-far, 0.0, 0.0], still);
-        let mesh = Mesh3d::quad(1.0, 1.0).with_morph_targets(vec![there, back]);
+        // Away from the origin, where a sum that lost its first number ends.
+        let square = Mesh3d::quad(1.0, 1.0);
+        let mut corners = square.vertices().to_vec();
+        for corner in &mut corners {
+            corner.position[0] += 2.0;
+        }
+        let mesh = Mesh3d::try_new(corners, square.indices().to_vec());
+        let mesh = mesh.and_then(|mesh| mesh.with_morph_targets(vec![there, back]));
         let instance = shown_of(mesh.expect("an offset a corner"), &[4.0; 2]);
         assert!(seen(instance.clone()).is_finite(), "{case}");
         let (low, high) = instance.bounds();
