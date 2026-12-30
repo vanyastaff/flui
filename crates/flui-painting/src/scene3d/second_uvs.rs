@@ -17,8 +17,9 @@ use super::mesh::MeshError;
 pub enum MaterialMap {
     /// [`PbrMaterial::metallic_roughness_texture`](super::PbrMaterial::metallic_roughness_texture).
     MetallicRoughness,
-    /// [`PbrMaterial::normal_texture`](super::PbrMaterial::normal_texture). The tangents of the mesh go along the
-    /// set this one is read at.
+    /// [`PbrMaterial::normal_texture`](super::PbrMaterial::normal_texture). The tangents of the mesh have to go along
+    /// the set this one is read at, as those a `.glb` leaves to be computed do: neither
+    /// [`with_second_uvs`](super::Mesh3d::with_second_uvs) nor the material turns them.
     Normal,
     /// [`PbrMaterial::emissive_texture`](super::PbrMaterial::emissive_texture).
     Emissive,
@@ -35,12 +36,6 @@ impl MaterialMaps {
     #[must_use]
     pub const fn contains(self, map: MaterialMap) -> bool {
         self.0 & (1 << map as u8) != 0
-    }
-
-    /// Whether there are none.
-    #[must_use]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
     }
 
     /// These and `map`.

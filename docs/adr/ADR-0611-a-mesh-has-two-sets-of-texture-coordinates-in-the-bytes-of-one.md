@@ -89,7 +89,7 @@ What a map is read at is its set and its transform together. The first map of a 
 metallic-roughness, normal, emissive, occlusion, gives the first pair, and the first that differs gives the second; the
 reader applies the transforms, so a file that moves two maps of one set apart is shown right too. A map at a third pair
 is left out, and the glow it would have placed with it. Tangents the file does not state go along the pair the normal
-map is read at.
+map is read at. A primitive without the set a map names reads the corner of its picture there, at either pair.
 
 ### Consequences
 
@@ -99,10 +99,14 @@ map is read at.
 - Bad, because a normal is no longer exact to the bit of the file, and the vertex shader unfolds it.
 - Bad, because a material read from a file fits the meshes of that file: put on another mesh, its transforms are gone.
   That was so with one pair.
+- Bad, because both pairs are read by the one sampler of ADR-0609. A material whose colour ends at its sides cannot
+  have a detail that repeats at the second pair, and shade that lies once under bricks that repeat has a line of its
+  opposite side along the edge of its picture, unless the coordinates keep half a texel from it.
 
 ### Confirmation
 
-- `scene3d_second_uvs` of `flui-painting`, `the_maps_of_a_file_lie_at_two_pairs_of_coordinates`, the row
+- `scene3d_second_uvs` of `flui-painting`, `the_maps_of_a_file_lie_at_two_pairs_of_coordinates`,
+  `a_map_without_coordinates_shows_its_corner`, `a_target_goes_along_the_map_of_the_normals`, the row
   "second coordinates" of `seam_records`.
 - `flui-engine`: `a_map_is_read_at_the_coordinates_its_material_names`, on Vulkan and GL, for a mesh at rest and one that
   bends; `a_normal_keeps_its_direction`; the assertion that a vertex has 48 bytes.

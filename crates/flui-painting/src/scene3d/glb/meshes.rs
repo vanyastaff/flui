@@ -175,7 +175,6 @@ fn read_triangles(
         Ok::<_, GlbError>(read.transpose()?.map(|uvs| coordinates.place(uvs)))
     };
     let first_uvs = uvs_at(uvs.first)?;
-    let second_uvs = uvs.second.map(uvs_at).transpose()?.flatten();
     let colors = named("COLOR_0")?.map(|at| buffers.colors(at)).transpose()?;
     let joints = named("JOINTS_0")?
         .map(|at| buffers.joints(at))
@@ -183,6 +182,9 @@ fn read_triangles(
     let weights = named("WEIGHTS_0")?.map(|at| buffers.shares(at));
     let weights = weights.transpose()?;
     let count = positions.len();
+    // The place of a map on a primitive without its coordinates is the corner of the picture, at the first pair too.
+    let second_uvs = uvs.second.map(uvs_at).transpose()?;
+    let second_uvs = second_uvs.map(|uvs| uvs.unwrap_or_else(|| vec![[0.0; 2]; count]));
     let lengths = [
         normals.as_ref().map(Vec::len),
         tangents.as_ref().map(Vec::len),
@@ -212,7 +214,7 @@ fn read_triangles(
     }
 
     // The tangents, those of the targets with them, go along the map of the normals.
-    let normal_uvs = if uvs.along_second && second_uvs.is_some() {
+    let normal_uvs = if uvs.along_second {
         &second_uvs
     } else {
         &first_uvs

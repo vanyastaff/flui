@@ -27,6 +27,14 @@ const SAMPLER: &str = r#"{"wrapS":33071,"wrapT":33648,"magFilter":9728,"minFilte
 /// What a file with one triangle, one image of a texel for each of [`COLOURS`] and
 /// `material` loads.
 fn read(material: &str) -> Result<MeshInstance3d, GlbError> {
+    read_primitive(
+        material,
+        r#""attributes":{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":2}"#,
+    )
+}
+
+/// The model of `material` on the primitive that `stated` is.
+fn read_primitive(material: &str, stated: &str) -> Result<MeshInstance3d, GlbError> {
     let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     let sets = SETS.as_flattened().as_flattened();
     let mut bin: Vec<u8> = positions
@@ -59,7 +67,7 @@ fn read(material: &str) -> Result<MeshInstance3d, GlbError> {
         "samplers":[{{"wrapS":33071}},{SAMPLER}],
         "textures":[{{"source":0}},{{"source":1,"sampler":1}},{{"source":2,"sampler":0}}],
         "materials":[{material}],
-        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":2}},"material":0}}]}}],
+        "meshes":[{{"primitives":[{{{stated},"material":0}}]}}],
         "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
         total = bin.len(),
     );
@@ -373,6 +381,32 @@ fn the_maps_of_a_file_lie_at_two_pairs_of_coordinates() {
     }
 }
 
+/// A primitive without the coordinates a map names reads the corner of its picture, at the second pair as at the first,
+/// and not at coordinates that are for another map.
+///
+/// Red-check: such a mesh has no second pair
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -    let second_uvs = second_uvs.map(|uvs| uvs.unwrap_or_else(|| vec![[0.0; 2]; count]));
+/// +    let second_uvs = second_uvs.flatten();
+/// ```
+#[test]
+fn a_map_without_coordinates_shows_its_corner() {
+    let material = r#"{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+        "occlusionTexture":{"index":1,"texCoord":1}}"#;
+    let corner = [[0.0; 2]; 3];
+    for (stated, first, second) in [
+        (r#""TEXCOORD_0":1"#, SETS[0], corner),
+        (r#""TEXCOORD_1":2"#, corner, SETS[1]),
+    ] {
+        let stated = format!(r#""attributes":{{"POSITION":0,{stated}}}"#);
+        let mesh = read_primitive(material, &stated).expect("reads").mesh;
+        let read: Vec<_> = mesh.vertices().iter().map(|vertex| vertex.uv).collect();
+        assert_eq!(read, first, "{stated}");
+        assert_eq!(mesh.second_uvs(), Some(&second[..]), "{stated}");
+    }
+}
+
 /// The factors beside a map whose picture could not be read stay, for a picture the application puts there.
 ///
 /// Red-check: a picture that could not be read is one left out
@@ -416,7 +450,7 @@ fn a_picture_that_could_not_be_read_leaves_its_factors() {
 /// Red-check: a tangent goes along the first pair
 /// ```diff
 /// src/scene3d/glb/meshes.rs
-/// -    let normal_uvs = if uvs.along_second && second_uvs.is_some() {
+/// -    let normal_uvs = if uvs.along_second {
 /// +    let normal_uvs = if false {
 /// ```
 #[test]
@@ -452,6 +486,32 @@ fn a_tangent_goes_along_the_picture_as_it_lies() {
         for vertex in mesh.vertices() {
             assert_eq!(vertex.tangent, expected, "{material}");
         }
+    }
+}
+
+/// A shape the mesh takes, twice as large, has the tangents of the map of the normals too, at whichever pair that lies.
+///
+/// Red-check: the tangents of a target go along the first pair
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -    let targets = read_targets(primitive, names, &rest, buffers, &mut allowance.targets)?;
+/// +    let mut along_first = vertices.clone();
+/// +    for (at, vertex) in along_first.iter_mut().enumerate() {
+/// +        vertex.uv = first_uvs.as_ref().map_or([0.0, 0.0], |all| all[at]);
+/// +    }
+/// +    let rest = Rest { vertices: &along_first, ..rest };
+/// +    let targets = read_targets(primitive, names, &rest, buffers, &mut allowance.targets)?;
+/// ```
+#[test]
+fn a_target_goes_along_the_map_of_the_normals() {
+    let material = r#"{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"normalTexture":
+        {"index":1,"extensions":{"KHR_texture_transform":{"scale":[-1,1]}}}}"#;
+    let stated = r#""attributes":{"POSITION":0,"TEXCOORD_0":1},"targets":[{"POSITION":0}]"#;
+    let mesh = read_primitive(material, stated).expect("reads").mesh;
+    let offsets = mesh.morph_targets()[0].offsets();
+    assert_eq!(offsets.len(), 2, "the vertices that move");
+    for offset in offsets {
+        assert_eq!(offset.tangent, [0.0; 3]);
     }
 }
 

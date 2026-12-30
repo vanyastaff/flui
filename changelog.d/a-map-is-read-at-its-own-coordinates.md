@@ -8,4 +8,4 @@
 ### Fixed
 
 - **`flui-painting`**: a `.glb` whose maps lie at two sets of coordinates, or at one moved in two ways, is shown with all
-  of them. The maps that did not lie with the first were left out.
+  of them. The maps that did not lie with the first were left out. The sampler of the first holds for all.

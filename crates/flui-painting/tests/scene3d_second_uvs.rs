@@ -57,7 +57,7 @@ fn a_material_names_the_maps_read_at_the_second_coordinates() {
         MaterialMap::Emissive,
         MaterialMap::Occlusion,
     ];
-    assert!(PbrMaterial::default().second_uvs.is_empty());
+    assert_eq!(PbrMaterial::default().second_uvs, MaterialMaps::default());
     for map in all {
         let named = PbrMaterial::default().at_second_uvs([map]).second_uvs;
         assert_eq!(
