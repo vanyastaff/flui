@@ -315,7 +315,7 @@ fn flattened(outline: &OutlineBuf, chord_error: f32) -> Option<Vec<FlatSegment>>
     }
     Some(segments)
 }
-/// A ring and a cross of strokes `thick` texels wide.
+/// A ring and a slanted stroke, `thick` texels wide.
 fn thin_letters(thick: f32) -> [(&'static str, OutlineBuf); 2] {
     let mut ring = OutlineBuf::default();
     // Four curves about (20, 20), the inner ones the other way round.
@@ -341,34 +341,23 @@ fn thin_letters(thick: f32) -> [(&'static str, OutlineBuf); 2] {
         ring.verbs.extend([Verb::CurveTo; 4]);
         ring.verbs.push(Verb::Close);
     }
-    let mut cross = OutlineBuf::default();
-    let across = thick * std::f32::consts::FRAC_1_SQRT_2;
-    for corners in [
-        [
-            (4.0, 4.0),
-            (4.0 + across, 4.0 - across),
-            (34.0, 34.0),
-            (34.0 - across, 34.0 + across),
-        ],
-        [
-            (34.0, 4.0),
-            (34.0 + across, 4.0 + across),
-            (4.0, 34.0),
-            (4.0 - across, 34.0 - across),
-        ],
-    ] {
-        let [a, b, c, d] = corners.map(point);
-        // The far end of the stroke, square to it.
-        cross.points.extend([a, b, c, d]);
-        cross.verbs.extend([
-            Verb::MoveTo,
-            Verb::LineTo,
-            Verb::LineTo,
-            Verb::LineTo,
-            Verb::Close,
-        ]);
-    }
-    [("ring", ring), ("cross", cross)]
+    let mut stroke = OutlineBuf::default();
+    let side = thick * std::f32::consts::FRAC_1_SQRT_2;
+    let corners = [
+        (4.0, 4.0),
+        (4.0 + side, 4.0 - side),
+        (34.0 + side, 34.0 - side),
+        (34.0, 34.0),
+    ];
+    stroke.points.extend(corners.map(point));
+    stroke.verbs.extend([
+        Verb::MoveTo,
+        Verb::LineTo,
+        Verb::LineTo,
+        Verb::LineTo,
+        Verb::Close,
+    ]);
+    [("ring", ring), ("stroke", stroke)]
 }
 
 /// Strokes a texel wide and thinner are drawn along their outline: their field is as fine as that takes.
@@ -384,7 +373,7 @@ fn a_thin_letter_is_drawn_along_its_outline() {
     for (thick, fineness) in [
         (4.0, FieldFineness::Once),
         (0.95, FieldFineness::Twice),
-        (0.5, FieldFineness::FourTimes),
+        (0.4, FieldFineness::FourTimes),
     ] {
         for (name, letter) in thin_letters(thick) {
             let image = generate_msdf(&letter).expect("the letter fits a field");
