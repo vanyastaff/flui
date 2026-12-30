@@ -185,7 +185,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let tapped_named_in =
         |anchor: &SubtreeAnchor| RenderTapRegion::new(tapped.id(), anchor.clone());
 
-    let table: [(&str, [Impact; 4], Impact); 71] = [
+    let table: [(&str, [Impact; 4], Impact); 77] = [
         (
             "RenderAbsorbPointer",
             marks!(RenderAbsorbPointer::new, false, true),
@@ -323,7 +323,7 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             marks!(
                 routing,
                 clicks(),
-                RoutedActions::new(other_route.clone(), [SemanticsAction::Click])
+                RoutedActions::new(other_route, [SemanticsAction::Click])
             ),
             SEM,
         ),
