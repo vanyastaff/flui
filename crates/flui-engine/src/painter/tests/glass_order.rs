@@ -206,6 +206,83 @@ fn a_page_of_cards_is_its_panes_and_one_segment() {
     assert_eq!(page(3, 110.0), reaching);
 }
 
+/// Panes in no group read one backdrop where nothing drawn since the first touches what the later ones
+/// read: a bar at the top and one at the bottom, each with a mark on it, are one pass. A pane that reads
+/// what lies on another, or its glass, captures what is there then, and is what the next may read with.
+///
+/// Red-check: take the draws of the open segment, or the panes between, out of
+/// `FramePainter::join_an_earlier_pane`.
+#[test]
+fn panes_in_no_group_that_read_nothing_drawn_since_share_a_pass() {
+    let bar = |top: f64| Rect::from_xywh(0.0, top, 640.0, 50.0);
+    let page = |tops: &[f64], mark: f64| {
+        items_of(|painter| {
+            fill(painter, Rect::from_xywh(0.0, 0.0, 640.0, 480.0));
+            for &top in tops {
+                let blur = ImageFilter::blur(FilterLength::new(4.0));
+                painter
+                    .record_backdrop_filter(bar(top), &blur, BlendMode::SrcOver, None, None)
+                    .expect("the backdrop records");
+                fill(painter, Rect::from_xywh(8.0, top + 8.0, 60.0, mark));
+            }
+        })
+    };
+    let together = ["segment over 0", "pane", "pane", "segment over 2"];
+    assert_eq!(page(&[0.0, 430.0], 12.0), together);
+    let apart = [
+        "segment over 0",
+        "pane",
+        "segment over 1",
+        "pane",
+        "segment over 1",
+    ];
+    assert_eq!(
+        page(&[0.0, 430.0], 415.0),
+        apart,
+        "a mark that reaches what the second reads"
+    );
+    assert_eq!(page(&[0.0, 54.0], 12.0), apart, "a pane beside the first");
+    let third = [
+        "segment over 0",
+        "pane",
+        "segment over 1",
+        "pane",
+        "pane",
+        "segment over 2",
+    ];
+    assert_eq!(
+        page(&[0.0, 54.0, 430.0], 12.0),
+        third,
+        "a third reads with the second"
+    );
+}
+
+/// Panes that read one backdrop and lie too far apart to share a run of their filter blur in the passes
+/// of one.
+///
+/// Red-check: answer no run in `SharedRuns::put_first`.
+#[test]
+fn panes_apart_blur_in_the_passes_of_one() {
+    let mut stage = Stage::new(WINDOW);
+    let mut passes = |sigmas: &[f64]| {
+        let drawn = stage.frame(|painter| {
+            fill(painter, Rect::from_xywh(0.0, 0.0, 640.0, 480.0));
+            for (at, &sigma) in (0..).zip(sigmas) {
+                let bar = Rect::from_xywh(0.0, f64::from(at) * 215.0, 640.0, 50.0);
+                let blur = ImageFilter::blur(FilterLength::new(sigma));
+                painter
+                    .record_backdrop_filter(bar, &blur, BlendMode::SrcOver, None, None)
+                    .expect("the backdrop records");
+                fill(painter, bar.inflate(-20.0, -20.0));
+            }
+        });
+        drawn.expect("the frame renders").work.render_passes
+    };
+    let one = passes(&[8.0]);
+    assert_eq!(passes(&[8.0, 8.0, 8.0]), one);
+    assert_eq!(passes(&[8.0, 1.0, 4.0]), one, "unlike blurs");
+}
+
 /// A pane its clip leaves nothing of captures no backdrop, so the next of its group reads what is drawn
 /// between them.
 #[test]

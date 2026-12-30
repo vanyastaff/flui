@@ -90,6 +90,19 @@ impl SharedRuns {
             })
     }
 
+    /// Puts the runs `is_first` says yes to before the others, each part in its order, and answers how
+    /// many they are.
+    pub(crate) fn put_first(&mut self, mut is_first: impl FnMut(&SharedRun) -> bool) -> usize {
+        let mut first = 0;
+        for at in 0..self.live.len() {
+            if is_first(&self.live[at]) {
+                self.live[first..=at].rotate_right(1);
+                first += 1;
+            }
+        }
+        first
+    }
+
     /// Hands each run that draws to `place`, which stands the first at `first` among the frame's
     /// and each next one after it.
     pub(crate) fn settle(&mut self, first: u32, mut place: impl FnMut(SharedRun)) {
