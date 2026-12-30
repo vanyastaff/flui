@@ -48,8 +48,8 @@ Chosen: option 1.
 ```rust
 pub struct PbrMaterial {
     // …
-    /// `None`: an image repeats and a live surface clamps.
-    pub wrap: Option<[TextureWrap; 2]>,
+    /// Along `u` and along `v`. `None`: an image repeats and a live surface clamps.
+    pub wrap: [Option<TextureWrap>; 2],
     pub pixelated: bool,
 }
 
@@ -63,17 +63,21 @@ nothing in it leads from the right edge of a dialog to the left. An application 
 
 `pixelated` shows the texels as squares from near. From afar such a surface is read as any other, through its levels,
 since a nearest texel there is noise that moves with the camera. WebGPU has anisotropic reads only where every filter
-is linear, so a pixelated surface that turns from the camera is softer than another.
+is linear, so a pixelated surface that turns from the camera is softer than another. A live surface is never read so:
+it is drawn as large as it is shown (ADR-0568), and a file that asks for squares means its own image.
 
 The engine makes a sampler when the first material asks for it and keeps it: 18 at most. A material's bind group names
 the sampler beside its textures, so two that differ in it are two batches, and two that do not are one, as they were.
 
-A ray finds the alpha of a cut-out by the same rule on the CPU (`TextureWrap::texel`), and a tap past the side of an
-interface lands on the part that shows there (`TextureWrap::part_at`).
+A ray finds the alpha of a cut-out by the same rule on the CPU, and a tap past the side of an interface lands on the
+part that shows there (`PbrMaterial::surface_point`). A drag goes on over the copy it began on, the other way round on
+one that is turned: `Scene3d::surface_transform_at` maps that copy.
 
 A `.glb` brings the sampler of the first map of a material, in the order the reader takes the coordinates of its maps
-from (base colour, metal and roughness, normals, occlusion, glow). A number that names no mode refuses the file. The
-filter a file asks for from afar is not taken: the choice above holds for it too.
+from (base colour, metal and roughness, normals, glow, occlusion). A number that names no wrap mode or no filter from
+near refuses the file, and so does a texture that names a sampler the file does not have. The filter a file asks for
+from afar is neither taken nor checked: the choice above holds for it too. An axis the file repeats is left unsaid, so
+that an interface put on the model ends at its sides along it.
 
 ### Consequences
 
@@ -89,6 +93,8 @@ filter a file asks for from afar is not taken: the choice above holds for it too
 - `flui-painting`'s `scene3d_glb_maps`: `a_file_states_how_its_maps_are_read`; `scene3d_cutout_rays`:
   `a_ray_finds_what_is_past_the_sides_of_a_picture`,
   `a_tap_past_the_side_of_an_interface_lands_on_what_shows_there`.
+- `flui-objects`' `render_object_harness`: `harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface`,
+  a press and a drag on a turned copy.
 
 ## Pros and cons of the options
 
@@ -113,5 +119,8 @@ filter a file asks for from afar is not taken: the choice above holds for it too
 ### Option 4: the shader folds
 
 - Good, because no sampler is added.
-- Bad, because the level of a texel comes from how fast the coordinates change, which jumps at a fold: a line of
-  the smallest level shows there. Clamping by hand mixes with the texel past the side all the same.
+- Good, because a mode the hardware has no name for could be added.
+- Bad, because a sampler finds the level from how fast the coordinates change, which jumps at a fold, so each of five
+  maps would be read with the steps of the coordinates before it.
+- Bad, because the texel past a side is still mixed in: an end needs its coordinates held half a texel inside, which
+  is another place on each level, and a side that meets the next copy needs a second read.

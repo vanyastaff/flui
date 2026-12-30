@@ -137,13 +137,20 @@ fn texels_of_a_pixelated_surface_have_hard_sides() {
 }
 
 /// An interface on a surface ends at its sides: the pixels at one of them hold nothing of the other. An image
-/// repeats, and so does an interface that is told to.
+/// repeats, and so does an interface that is told to. It is shown at its own size, so it is never squares.
+///
+/// Red-check: an interface is read as squares
+/// ```diff
+/// /crates/flui-painting/src/scene3d/scene.rs
+/// -        self.pixelated && !self.has_live_surface()
+/// +        self.pixelated
+/// ```
 ///
 /// Red-check: an interface repeats as an image does
 /// ```diff
 /// /crates/flui-painting/src/scene3d/scene.rs
-/// -                [TextureWrap::Clamp; 2]
-/// +                [TextureWrap::Repeat; 2]
+/// -        self.wrap.map(|wrap| wrap.unwrap_or(TextureWrap::Clamp))
+/// +        self.wrap.map(|wrap| wrap.unwrap_or(TextureWrap::Repeat))
 /// ```
 #[test]
 fn an_interface_ends_at_its_sides() {
@@ -162,17 +169,25 @@ fn an_interface_ends_at_its_sides() {
         .alpha_mode(AlphaMode::Opaque)
         .try_live_2d_surface(Arc::new(interface.finish()), 4, 4, Color::BLACK)
         .expect("one surface deep");
-    let blue_at_the_left = |material: PbrMaterial| {
+    let shown = |material: PbrMaterial| {
         let light = flui_painting::scene3d::EnvironmentLight3d::new([0.6; 3], [0.6; 3], 1.0);
         let wall = MeshInstance3d::new(Mesh3d::quad(3.2, 2.0), material, Matrix4::IDENTITY);
         let scene = unlit(front_orthographic()).with_environment(light);
-        let frame = render_160x100(&renderer, scene.with_instance(wall));
+        render_160x100(&renderer, scene.with_instance(wall))
+    };
+    let blue_at_the_left = |material: PbrMaterial| {
+        let frame = shown(material);
         let [_, _, side, _] = pixel_at(&frame, 160, 0, 50);
         let [_, _, within, _] = pixel_at(&frame, 160, 30, 50);
         side.saturating_sub(within)
     };
     // The light of the room is not quite even over the wall.
     assert!(blue_at_the_left(interface.clone()) < 5);
+    let pixelated = interface.clone().pixelated(true);
+    assert!(
+        shown(pixelated) == shown(interface.clone()),
+        "an interface has no texels to show"
+    );
     let told = interface.wrap(TextureWrap::Repeat, TextureWrap::Repeat);
     assert!(blue_at_the_left(told) > 50);
 }

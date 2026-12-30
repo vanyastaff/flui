@@ -79,7 +79,7 @@ impl MaterialViews {
         MaterialBinding {
             sampling: MaterialSampling {
                 wrap: material.effective_wrap(),
-                pixelated: material.pixelated,
+                pixelated: material.shows_pixels(),
             },
             base: or(&self.base, &fallbacks.white),
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),

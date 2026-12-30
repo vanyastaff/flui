@@ -1159,7 +1159,7 @@ fn a_3d_command_says_what_its_scene_holds() {
             mesh.material.alpha_mode = AlphaMode::Cutout { cutoff: 0.5 };
         }),
         ("wrap", &|mesh| {
-            mesh.material.wrap = Some([TextureWrap::Clamp, TextureWrap::Repeat]);
+            mesh.material.wrap = [Some(TextureWrap::Clamp), None];
         }),
         ("pixelated", &|mesh| mesh.material.pixelated ^= true),
         ("light", &|mesh| mesh.material.unlit ^= true),

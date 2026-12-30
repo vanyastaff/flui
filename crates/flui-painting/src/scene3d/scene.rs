@@ -11,7 +11,7 @@ use std::{
 
 use flui_foundation::{
     AtomicIdMint,
-    geometry::{Matrix4, Point, Rect},
+    geometry::{Matrix4, Point, Rect, Size},
 };
 use rustc_hash::FxHasher;
 
@@ -32,7 +32,7 @@ use super::{
     radiance::RadianceSh9,
     skin::SkinPose3d,
     surface::LayerSurface,
-    texture_wrap::TextureWrap,
+    texture_wrap::{TextureWrap, Tile},
 };
 
 static SPATIAL_ID_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
@@ -184,11 +184,12 @@ pub struct PbrMaterial {
     pub occlusion_strength: f32,
     /// What the alpha of the base colour means.
     pub alpha_mode: AlphaMode,
-    /// What the maps show past their sides, along `u` and along `v`. Where it is `None` an image repeats and a
-    /// live surface ends in the texels of its side, so that one side of an interface does not mix with the other.
-    pub wrap: Option<[TextureWrap; 2]>,
+    /// What the maps show past their sides, along `u` and along `v`. Along an axis that is `None` an image repeats and
+    /// a live surface ends in the texels of its side, so that one side of an interface does not mix with the other.
+    pub wrap: [Option<TextureWrap>; 2],
     /// Whether the texels of the maps stay squares with hard sides from near, for pixel art. They are mixed from
-    /// one to the next otherwise, and always as they go away.
+    /// one to the next otherwise, always as they go away, and always under a live surface, which is drawn as large as
+    /// it is shown.
     pub pixelated: bool,
     /// Whether no light reaches the surface: it shows its base colour as it is, as a picture in the plane would,
     /// and [`Self::metallic`], [`Self::roughness`], [`Self::emissive`] and their maps, the normals and the
@@ -215,7 +216,7 @@ impl Default for PbrMaterial {
             occlusion_texture: None,
             occlusion_strength: 1.0,
             alpha_mode: AlphaMode::Painted,
-            wrap: None,
+            wrap: [None; 2],
             pixelated: false,
             unlit: false,
             double_sided: false,
@@ -337,24 +338,74 @@ impl PbrMaterial {
     ///
     /// // A road goes on along its length and ends at its sides.
     /// let road = PbrMaterial::default().wrap(TextureWrap::Clamp, TextureWrap::Repeat);
-    /// assert_eq!(road.wrap, Some([TextureWrap::Clamp, TextureWrap::Repeat]));
+    /// assert_eq!(road.wrap, [TextureWrap::Clamp, TextureWrap::Repeat].map(Some));
     /// ```
     #[must_use]
     pub const fn wrap(mut self, along_u: TextureWrap, along_v: TextureWrap) -> Self {
-        self.wrap = Some([along_u, along_v]);
+        self.wrap = [Some(along_u), Some(along_v)];
         self
     }
 
-    /// What the maps show past their sides: [`Self::wrap`], or what fits the base colour where it is `None`.
+    /// What the maps show past their sides: [`Self::wrap`], and what fits the base colour where that says nothing.
     #[must_use]
-    pub const fn effective_wrap(&self) -> [TextureWrap; 2] {
-        match (self.wrap, &self.base_color_texture) {
-            (Some(wrap), _) => wrap,
-            (None, Some(SurfaceContent::Picture { .. } | SurfaceContent::Layer(_))) => {
-                [TextureWrap::Clamp; 2]
-            }
-            (None, Some(SurfaceContent::Image(_)) | None) => [TextureWrap::Repeat; 2],
+    pub fn effective_wrap(&self) -> [TextureWrap; 2] {
+        if self.has_live_surface() {
+            return self.surface_wrap();
         }
+        self.wrap.map(|wrap| wrap.unwrap_or(TextureWrap::Repeat))
+    }
+
+    /// What an interface on the material shows past its sides.
+    fn surface_wrap(&self) -> [TextureWrap; 2] {
+        self.wrap.map(|wrap| wrap.unwrap_or(TextureWrap::Clamp))
+    }
+
+    /// Whether the texels of the maps are shown as squares from near: [`Self::pixelated`], and not under a live
+    /// surface.
+    #[must_use]
+    pub const fn shows_pixels(&self) -> bool {
+        self.pixelated && !self.has_live_surface()
+    }
+
+    const fn has_live_surface(&self) -> bool {
+        matches!(
+            self.base_color_texture,
+            Some(SurfaceContent::Picture { .. } | SurfaceContent::Layer(_))
+        )
+    }
+
+    /// The point of an interface of `size` on this material that shows at the coordinates `uv` of the mesh: `uv`
+    /// times `size`, and past a side what [`Self::wrap`] says is there. A tap at `uv` lands on it.
+    ///
+    /// ```
+    /// use flui_foundation::geometry::{Point, Size};
+    /// use flui_painting::scene3d::{PbrMaterial, TextureWrap};
+    ///
+    /// let (size, uv) = (Size::new(200.0, 100.0), [1.25, 0.5]);
+    /// let once = PbrMaterial::default();
+    /// assert_eq!(once.surface_point(uv, size), Point::new(200.0, 50.0));
+    /// let tiles = once.wrap(TextureWrap::Repeat, TextureWrap::Repeat);
+    /// assert_eq!(tiles.surface_point(uv, size), Point::new(50.0, 50.0));
+    /// ```
+    #[must_use]
+    pub fn surface_point(&self, uv: [f32; 2], size: Size) -> Point<f64> {
+        let [along_u, along_v] = self.surface_wrap();
+        Point::new(
+            along_u.part_at(f64::from(uv[0])) * size.width,
+            along_v.part_at(f64::from(uv[1])) * size.height,
+        )
+    }
+
+    /// The map of a point of an interface of `size` to `uv * size`, in the copy of it that shows at `uv`.
+    pub(super) fn tile_of_surface(&self, uv: [f32; 2], size: Size) -> Matrix4 {
+        let [along_u, along_v] = self.surface_wrap();
+        let (u, v) = (
+            along_u.tile_at(f64::from(uv[0])),
+            along_v.tile_at(f64::from(uv[1])),
+        );
+        let way = |tile: Tile| if tile.is_turned { -1.0 } else { 1.0 };
+        Matrix4::translation(u.start * size.width, v.start * size.height, 0.0)
+            * Matrix4::scaling(way(u), way(v), 1.0)
     }
 
     /// Sets whether the texels of the maps stay squares with hard sides from near.
@@ -947,19 +998,16 @@ impl MeshInstance3d {
         let wnz = it.m[2] * nx + it.m[6] * ny + it.m[10] * nz;
         let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
 
-        let [along_u, along_v] = self.material.effective_wrap();
-        let u = along_u.part_at(f64::from(local_hit.uv[0]));
-        let v = along_v.part_at(f64::from(local_hit.uv[1]));
-        let surface_2d_point = match &self.material.base_color_texture {
+        let surface_size = match &self.material.base_color_texture {
             Some(SurfaceContent::Picture { .. }) => {
                 let (w, h) = self.material.surface_size;
-                Some(Point::new(u * f64::from(w.max(1)), v * f64::from(h.max(1))))
+                Some(Size::new(f64::from(w.max(1)), f64::from(h.max(1))))
             }
-            Some(SurfaceContent::Layer(surface)) => {
-                Some(Point::new(u * surface.size.width, v * surface.size.height))
-            }
+            Some(SurfaceContent::Layer(surface)) => Some(surface.size),
             _ => None,
         };
+        let surface_2d_point =
+            surface_size.map(|size| self.material.surface_point(local_hit.uv, size));
         Some(SceneHit {
             distance: (dx * dx + dy * dy + dz * dz).sqrt(),
             instance_index: index,

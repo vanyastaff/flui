@@ -211,7 +211,7 @@ fn a_ray_finds_the_edge_where_the_picture_has_it() {
 /// Red-check: a ray mixes the texels of a pixelated surface
 /// ```diff
 /// src/scene3d/alpha.rs
-/// -        if self.pixelated {
+/// -        if self.shows_pixels() {
 /// +        if false {
 /// ```
 #[test]
@@ -247,7 +247,14 @@ fn a_ray_finds_what_is_past_the_sides_of_a_picture() {
 }
 
 /// A cutoff no texel reaches leaves nothing to meet. An image in blocks and a live surface, whose texels the processor
-/// does not have, is met whole.
+/// does not have, is met whole, and so is one without a texel.
+///
+/// Red-check: a texel is looked for where there is none
+/// ```diff
+/// src/scene3d/alpha.rs
+/// -        if image.width() == 0 || image.height() == 0 {
+/// +        if false {
+/// ```
 #[test]
 fn a_ray_meets_nothing_of_what_is_not_there_and_all_of_what_is_not_known() {
     let mesh = leaves(&[(0.0, WHOLE, WHOLE)]);
@@ -267,6 +274,13 @@ fn a_ray_meets_nothing_of_what_is_not_there_and_all_of_what_is_not_known() {
     let blocks = Ktx2Image::encode(Ktx2Format::Bc3RgbaUnorm, 4, 4, &[&block]).expect("one block");
     let blocks = Image::from_ktx2_bytes(&blocks).expect("a container");
     assert!(meets(PbrMaterial::default().base_color_image(blocks)));
+
+    let empty = PbrMaterial::default().base_color_image(Image::from_rgba8(0, 0, Vec::new()));
+    for wrap in [TextureWrap::Repeat, TextureWrap::Mirror, TextureWrap::Clamp] {
+        let empty = empty.clone().wrap(wrap, wrap);
+        assert!(meets(empty.clone()), "{wrap:?}");
+        assert!(meets(empty.pixelated(true)), "{wrap:?}");
+    }
 }
 
 /// A tap past the side of an interface lands where the picture there is from: on its side, or, where the material
@@ -275,15 +289,15 @@ fn a_ray_meets_nothing_of_what_is_not_there_and_all_of_what_is_not_known() {
 /// Red-check: a tap lands on the side of every interface
 /// ```diff
 /// src/scene3d/scene.rs
-/// -        let u = along_u.part_at(f64::from(local_hit.uv[0]));
-/// +        let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));
+/// -            along_u.part_at(f64::from(uv[0])) * size.width,
+/// +            f64::from(uv[0].clamp(0.0, 1.0)) * size.width,
 /// ```
 ///
 /// Red-check: the last pixel of an interface in tiles is its first
 /// ```diff
 /// src/scene3d/texture_wrap.rs
-/// -            Self::Repeat if (0.0..=1.0).contains(&at) => at,
-/// +            Self::Repeat if false => at,
+/// -        let number = if at > 0.0 { at.ceil() - 1.0 } else { at.floor() };
+/// +        let number = at.floor();
 /// ```
 #[test]
 fn a_tap_past_the_side_of_an_interface_lands_on_what_shows_there() {
@@ -303,6 +317,7 @@ fn a_tap_past_the_side_of_an_interface_lands_on_what_shows_there() {
         (&mixed, [1.25, 1.25], (50.0, 75.0)),
         (&mixed, [-0.25, -0.25], (150.0, 25.0)),
         (&mixed, [1.0, 1.0], (200.0, 100.0)),
+        (&mixed, [2.0, 2.0], (200.0, 0.0)),
         (&mixed, [0.25, 0.75], (50.0, 75.0)),
     ] {
         let (x, y) = at(material, uv);

@@ -67,14 +67,16 @@ impl Textures {
                     .map_or(Ok(Sampling::default()), Sampling::read)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let sampling = |texture: &JsonValue| {
-            let at = texture.as_obj()?.get("sampler")?.as_usize()?;
-            samplers.get(at).copied()
+        let sampling = |texture: &JsonValue| match texture.as_obj() {
+            Some(texture) => match whole_number(texture, "sampler")? {
+                Some(at) => samplers.get(at).copied().ok_or(GlbError::MalformedChunk),
+                None => Ok(Sampling::default()),
+            },
+            None => Ok(Sampling::default()),
         };
-        let textures = list("textures").iter();
-        let samplings = textures
-            .map(|texture| sampling(texture).unwrap_or_default())
-            .collect();
+        let samplings = (list("textures").iter())
+            .map(sampling)
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             images: (list("images").iter())
                 .map(|item| embedded_image(item, buffers))
@@ -255,8 +257,9 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
     }
     material.double_sided = stated.get("doubleSided").and_then(JsonValue::as_bool) == Some(true);
     if let Some(sampling) = maps.sampling {
-        // Left unsaid where it is what an image does, so that an interface put there ends at its sides.
-        material.wrap = Some(sampling.wrap).filter(|wrap| *wrap != [TextureWrap::Repeat; 2]);
+        // Left unsaid along an axis where it is what an image does, so that an interface ends at its sides there.
+        material.wrap =
+            (sampling.wrap).map(|wrap| Some(wrap).filter(|wrap| *wrap != TextureWrap::Repeat));
         material.pixelated = sampling.pixelated;
     }
     material.unlit = extension(stated, "KHR_materials_unlit").is_some();

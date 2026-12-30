@@ -46,8 +46,11 @@ impl PbrMaterial {
 
     /// The alpha of `image` at `uv` as the sampler of the material reads it from near: between the four nearest
     /// texels, or that of the texel there where they are [`pixelated`](Self::pixelated). `None` for one whose pixels
-    /// are not decoded.
+    /// are not decoded, or that has none.
     fn alpha_of(&self, image: &Image, uv: [f32; 2]) -> Option<f64> {
+        if image.width() == 0 || image.height() == 0 {
+            return None;
+        }
         let [along_u, along_v] = self.effective_wrap();
         let at = |uv: f32, side: u32| f64::from(uv) * f64::from(side);
         let alpha = |x: f64, y: f64| {
@@ -58,7 +61,7 @@ impl PbrMaterial {
             Some(f64::from(image.alpha_at(x, y)?))
         };
         let (x, y) = (at(uv[0], image.width()), at(uv[1], image.height()));
-        if self.pixelated {
+        if self.shows_pixels() {
             return alpha(x.floor(), y.floor());
         }
         let ((left, across), (top, down)) = (before(x), before(y));

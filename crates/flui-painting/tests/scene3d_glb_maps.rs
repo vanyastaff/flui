@@ -18,7 +18,7 @@ const SETS: [[[f32; 2]; 3]; 2] = [
     [[0.5, 0.5], [0.75, 0.5], [0.5, 0.75]],
 ];
 
-/// What the texture of image 1 states of how it is read. That of image 2 states nothing, and that of image 0 has no
+/// What the texture of image 1 states of how it is read. That of image 2 states one axis alone, and that of image 0 has no
 /// sampler.
 const SAMPLER: &str = r#"{"wrapS":33071,"wrapT":33648,"magFilter":9728,"minFilter":9987}"#;
 
@@ -54,7 +54,7 @@ fn read(material: &str) -> Result<MeshInstance3d, GlbError> {
         {{"bufferView":0,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC2"}},
         {{"bufferView":0,"byteOffset":60,"componentType":5126,"count":3,"type":"VEC2"}}],
         "images":[{{"bufferView":1}},{{"bufferView":2}},{{"bufferView":3}}],
-        "samplers":[{{}},{SAMPLER}],
+        "samplers":[{{"wrapS":33071}},{SAMPLER}],
         "textures":[{{"source":0}},{{"source":1,"sampler":1}},{{"source":2,"sampler":0}}],
         "materials":[{material}],
         "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":2}},"material":0}}]}}],
@@ -422,11 +422,11 @@ fn a_tangent_goes_along_the_picture_as_it_lies() {
 /// +        self.sampling = Some(sampling.copied().unwrap_or_default());
 /// ```
 ///
-/// Red-check: a file that states nothing overrides what an interface needs
+/// Red-check: an axis a file says nothing of overrides what an interface needs
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        material.wrap = Some(sampling.wrap).filter(|wrap| *wrap != [TextureWrap::Repeat; 2]);
-/// +        material.wrap = Some(sampling.wrap);
+/// -            (sampling.wrap).map(|wrap| Some(wrap).filter(|wrap| *wrap != TextureWrap::Repeat));
+/// +            (sampling.wrap).map(Some);
 /// ```
 #[test]
 fn a_file_states_how_its_maps_are_read() {
@@ -436,10 +436,15 @@ fn a_file_states_how_its_maps_are_read() {
         ));
         (material.wrap, material.pixelated)
     };
-    let stated = Some([TextureWrap::Clamp, TextureWrap::Mirror]);
+    let stated = [TextureWrap::Clamp, TextureWrap::Mirror].map(Some);
     assert_eq!(of(1, 0), (stated, true), "the first map has a sampler");
-    assert_eq!(of(0, 1), (None, false), "the first map has none");
-    assert_eq!(of(2, 1), (None, false), "the sampler states nothing");
+    assert_eq!(of(0, 1), ([None; 2], false), "the first map has none");
+    let one = [Some(TextureWrap::Clamp), None];
+    assert_eq!(of(2, 1), (one, false), "the sampler states one axis");
+    let glow = load(
+        r#"{"occlusionTexture":{"index":0},"emissiveTexture":{"index":1},"emissiveFactor":[1,1,1]}"#,
+    );
+    assert_eq!(glow.wrap, stated, "the glow comes before the occlusion");
 
     for refused in [
         r#"{"wrapS":1}"#,
@@ -451,6 +456,14 @@ fn a_file_states_how_its_maps_are_read() {
         let read = Scene3d::from_glb_bytes(&build_glb(&json, &[]));
         assert_eq!(read.err(), Some(GlbError::MalformedChunk), "{refused}");
     }
+
+    let dangling = r#"{"asset":{"version":"2.0"},"textures":[{"sampler":0}]}"#;
+    let read = Scene3d::from_glb_bytes(&build_glb(dangling, &[]));
+    assert_eq!(
+        read.err(),
+        Some(GlbError::MalformedChunk),
+        "no such sampler"
+    );
 }
 
 /// A material that names `KHR_materials_unlit` is one no light reaches, also in a file that requires it, and it is

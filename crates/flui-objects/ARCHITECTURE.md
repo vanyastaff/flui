@@ -1679,7 +1679,7 @@ out tight at the size of the `SurfaceBinding` at that index, painted inside
 camera shows it (`Scene3d::surface_zoom`, ADR-0568), and the
 scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
 recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
-hit's `surface_2d_point` (`uv` times the binding's size) through the map of the plane hit
+hit's `surface_2d_point` (`PbrMaterial::surface_point` of its `uv`) through the map of the plane hit
 (`Scene3d::surface_transform_at`), then the view reports itself hit, so a widget in the child wins a
 gesture over the view's own `on_pick`. A child's paint transform is `Scene3d::surface_transform`, so its
 window geometry and semantics stand where the mesh shows it, and a child on a mesh that
