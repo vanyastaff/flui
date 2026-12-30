@@ -419,26 +419,33 @@ fn point_finite(point: &Point<f64>) -> bool {
 
 /// Whether every value of a payload an op names is finite.
 pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
-    match payload.of_recorded_kind() {
-        StoredPayload::Path(path) => path.is_finite(),
-        StoredPayload::RRect(rrect) => rrect.is_finite(),
-        StoredPayload::RSuperellipse(rse) => rse.is_finite(),
-        StoredPayload::NestedRRects(rrects) => rrects.outer.is_finite() && rrects.inner.is_finite(),
-        StoredPayload::BorderBand(band) => band.is_finite(),
+    match payload {
+        StoredPayload::Path(path) => path.read().is_finite(),
+        StoredPayload::RRect(rrect) => rrect.read().is_finite(),
+        StoredPayload::RSuperellipse(rse) => rse.read().is_finite(),
+        StoredPayload::NestedRRects(rrects) => {
+            let rrects = rrects.read();
+            rrects.outer.is_finite() && rrects.inner.is_finite()
+        }
+        StoredPayload::BorderBand(band) => band.read().is_finite(),
         StoredPayload::ImageRegion(region) => {
+            let region = region.read();
             rect_finite(&region.src)
                 && rect_finite(&region.dst)
                 && region.tile.as_ref().is_none_or(rect_finite)
         }
         StoredPayload::ImageNineSlice(slice) => {
+            let slice = slice.read();
             rect_finite(&slice.center_slice) && rect_finite(&slice.dst)
         }
         StoredPayload::Texture(placement) => {
+            let placement = placement.read();
             rect_finite(&placement.dst)
                 && placement.src.as_ref().is_none_or(rect_finite)
                 && placement.opacity.is_finite()
         }
         StoredPayload::Vertices(mesh) => {
+            let mesh = mesh.read();
             mesh.vertices.iter().all(point_finite)
                 && mesh
                     .tex_coords
@@ -446,11 +453,12 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
                     .is_none_or(|coords| coords.iter().all(point_finite))
         }
         StoredPayload::Atlas(atlas) => {
+            let atlas = atlas.read();
             atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
         }
         // Neither is built from a number that is not finite.
         StoredPayload::ColorFilter(_) | StoredPayload::MeshGradient(_) => true,
-        StoredPayload::Spatial(spatial) => match spatial {
+        StoredPayload::Spatial(spatial) => match spatial.read() {
             super::payload::SpatialPlacement::Scene3d(scene) => scene.is_finite(),
             super::payload::SpatialPlacement::CardScene3d(group) => group.is_finite(),
         },

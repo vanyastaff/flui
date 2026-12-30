@@ -31,7 +31,8 @@ fn a_thread_that_is_handed_a_value_finds_its_making_marked() {
         let made = Reached::new();
         let (send, receive) = std::sync::mpsc::sync_channel::<u32>(1);
         std::thread::scope(|scope| {
-            let reader = scope.spawn(|| {
+            let made = &made;
+            let reader = scope.spawn(move || {
                 let value = receive.recv().expect("the value is sent");
                 catch_unwind(AssertUnwindSafe(|| made.expect_marked())).map(|()| value)
             });

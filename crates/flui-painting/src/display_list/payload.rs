@@ -12,6 +12,7 @@ use std::marker::PhantomData;
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect};
 
+use super::recorded::MarkedKind;
 use super::{BlendMode, BorderBand, ColorFilter, FilterQuality, ImageRepeat};
 use crate::paint::{Path, VertexMode};
 use crate::scene3d::{CardScene3d, Scene3d};
@@ -255,7 +256,18 @@ pub enum SpatialPlacement {
 /// [`ImageNineSlicePlacement`], [`TexturePlacement`], [`VertexMesh`],
 /// [`MeshGradient`], [`SpriteAtlas`], [`ColorFilter`], [`BorderBand`] and
 /// [`SpatialPlacement`].
-pub trait Payload: private::Sealed {}
+pub trait Payload: private::Sealed {
+    /// Asks that this program records payloads of the kind, before code that
+    /// serves only what a list's reader made of one (ADR-0594).
+    ///
+    /// # Panics
+    ///
+    /// Panics when it never recorded one.
+    #[inline]
+    fn expect_recorded() {
+        <Self as MarkedKind>::mark().expect_marked();
+    }
+}
 
 impl Payload for Path {}
 impl Payload for RRect {}
@@ -276,6 +288,8 @@ pub(crate) use private::StoredPayload;
 mod private {
     use flui_foundation::reached::Reached;
 
+    use super::super::recorded::{MarkedKind, Recorded};
+
     use super::{
         BorderBand, ColorFilter, ImageNineSlicePlacement, ImageRegionPlacement, MeshGradient,
         NestedRRects, Path, RRect, RSuperellipse, SpatialPlacement, SpriteAtlas, TexturePlacement,
@@ -285,19 +299,19 @@ mod private {
     /// One entry of a list's payload buffer.
     #[derive(Debug, Clone)]
     pub enum StoredPayload {
-        Path(Path),
-        RRect(RRect),
-        RSuperellipse(RSuperellipse),
-        NestedRRects(NestedRRects),
-        BorderBand(BorderBand),
-        ImageRegion(ImageRegionPlacement),
-        ImageNineSlice(ImageNineSlicePlacement),
-        Texture(TexturePlacement),
-        Vertices(VertexMesh),
-        MeshGradient(MeshGradient),
-        Atlas(SpriteAtlas),
-        ColorFilter(ColorFilter),
-        Spatial(SpatialPlacement),
+        Path(Recorded<Path>),
+        RRect(Recorded<RRect>),
+        RSuperellipse(Recorded<RSuperellipse>),
+        NestedRRects(Recorded<NestedRRects>),
+        BorderBand(Recorded<BorderBand>),
+        ImageRegion(Recorded<ImageRegionPlacement>),
+        ImageNineSlice(Recorded<ImageNineSlicePlacement>),
+        Texture(Recorded<TexturePlacement>),
+        Vertices(Recorded<VertexMesh>),
+        MeshGradient(Recorded<MeshGradient>),
+        Atlas(Recorded<SpriteAtlas>),
+        ColorFilter(Recorded<ColorFilter>),
+        Spatial(Recorded<SpatialPlacement>),
     }
 
     impl StoredPayload {
@@ -305,75 +319,69 @@ mod private {
         /// without any work that allocates, so an op can name the entry
         /// already stored instead of storing a copy.
         pub fn known_equal(&self, other: &Self) -> bool {
-            match (self.of_recorded_kind(), other) {
-                (Self::Path(mine), Self::Path(theirs)) => mine.known_equal(theirs),
-                (Self::RRect(mine), Self::RRect(theirs)) => mine == theirs,
-                (Self::RSuperellipse(mine), Self::RSuperellipse(theirs)) => mine == theirs,
-                (Self::NestedRRects(mine), Self::NestedRRects(theirs)) => mine == theirs,
-                (Self::BorderBand(mine), Self::BorderBand(theirs)) => mine == theirs,
-                (Self::ImageRegion(mine), Self::ImageRegion(theirs)) => mine == theirs,
-                (Self::ImageNineSlice(mine), Self::ImageNineSlice(theirs)) => mine == theirs,
-                (Self::Texture(mine), Self::Texture(theirs)) => mine == theirs,
-                (Self::ColorFilter(mine), Self::ColorFilter(theirs)) => mine == theirs,
-                (Self::MeshGradient(mine), Self::MeshGradient(theirs)) => mine == theirs,
-                (Self::Spatial(mine), Self::Spatial(theirs)) => mine == theirs,
+            match (self, other) {
+                (Self::Path(mine), Self::Path(theirs)) => mine.read().known_equal(theirs.read()),
+                (Self::RRect(mine), Self::RRect(theirs)) => mine.read() == theirs.read(),
+                (Self::RSuperellipse(mine), Self::RSuperellipse(theirs)) => {
+                    mine.read() == theirs.read()
+                }
+                (Self::NestedRRects(mine), Self::NestedRRects(theirs)) => {
+                    mine.read() == theirs.read()
+                }
+                (Self::BorderBand(mine), Self::BorderBand(theirs)) => mine.read() == theirs.read(),
+                (Self::ImageRegion(mine), Self::ImageRegion(theirs)) => {
+                    mine.read() == theirs.read()
+                }
+                (Self::ImageNineSlice(mine), Self::ImageNineSlice(theirs)) => {
+                    mine.read() == theirs.read()
+                }
+                (Self::Texture(mine), Self::Texture(theirs)) => mine.read() == theirs.read(),
+                (Self::ColorFilter(mine), Self::ColorFilter(theirs)) => {
+                    mine.read() == theirs.read()
+                }
+                (Self::MeshGradient(mine), Self::MeshGradient(theirs)) => {
+                    mine.read() == theirs.read()
+                }
+                (Self::Spatial(mine), Self::Spatial(theirs)) => mine.read() == theirs.read(),
                 _ => false,
             }
         }
     }
 
     /// Moves a payload into and reads it out of a buffer entry.
-    ///
-    /// `into_stored` is the only maker of an entry, and it marks the kind
-    /// (ADR-0594); an entry read is one whose kind is marked.
-    pub trait Sealed: Sized {
-        /// Whether this program ever records a payload of the kind.
-        fn recorded() -> &'static Reached;
+    pub trait Sealed: MarkedKind + Sized {
         fn into_stored(self) -> StoredPayload;
         fn from_stored(stored: &StoredPayload) -> Option<&Self>;
     }
 
     macro_rules! payload_kinds {
         ($($kind:ident => $entry:ident),* $(,)?) => {
-            $(impl Sealed for $kind {
+            $(impl MarkedKind for $kind {
                 #[inline]
-                fn recorded() -> &'static Reached {
+                fn mark() -> &'static Reached {
                     static RECORDED: Reached = Reached::new();
                     &RECORDED
                 }
+            }
 
+            impl Sealed for $kind {
                 fn into_stored(self) -> StoredPayload {
-                    Self::recorded().mark();
-                    StoredPayload::$entry(self)
+                    StoredPayload::$entry(Recorded::new(self))
                 }
 
                 #[inline]
                 fn from_stored(stored: &StoredPayload) -> Option<&Self> {
                     match stored {
-                        StoredPayload::$entry(payload) => {
-                            Self::recorded().expect_marked();
-                            Some(payload)
-                        }
+                        StoredPayload::$entry(payload) => Some(payload.read()),
                         _ => None,
                     }
                 }
             })*
 
             impl StoredPayload {
-                /// The entry, for a match over every kind: what such a match
-                /// does with a kind this program never records is left out of
-                /// its binary (ADR-0594).
-                #[inline]
-                pub fn of_recorded_kind(&self) -> &Self {
-                    match self {
-                        $(Self::$entry(_) => <$kind as Sealed>::recorded().expect_marked(),)*
-                    }
-                    self
-                }
-
                 /// Marks every kind as recorded.
                 pub fn mark_every_kind() {
-                    $(<$kind as Sealed>::recorded().mark();)*
+                    $(<$kind as MarkedKind>::mark().mark();)*
                 }
             }
         };

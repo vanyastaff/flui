@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use flui_foundation::reached::Reached;
 use flui_painting::{
+    Payload, SpatialPlacement,
     scene3d::{CardScene3d, Scene3d},
     styling::Color,
 };
@@ -95,20 +95,13 @@ pub(crate) struct SpatialOp {
     pub(crate) clip: Option<GroupClip>,
 }
 
-/// Whether this program ever records a spatial operation: replay asks before it
-/// draws one, so a program that records none carries no 3D replay (ADR-0594).
-static RECORDED: Reached = Reached::new();
-
 impl SpatialOp {
-    /// Marks that this program records spatial operations, as each is recorded.
-    pub(crate) fn mark_recorded() {
-        RECORDED.mark();
-    }
-
-    /// Asks for the mark before code that serves a recorded operation only.
+    /// Asks that this program records scenes, before code that serves a recorded
+    /// operation only: one is made from a list's [`SpatialPlacement`] alone, and
+    /// a program that records none carries no 3D replay (ADR-0594).
     #[inline]
     pub(crate) fn expect_recorded() {
-        RECORDED.expect_marked();
+        SpatialPlacement::expect_recorded();
     }
 
     /// Whether replay draws the op: a viewport of some extent.

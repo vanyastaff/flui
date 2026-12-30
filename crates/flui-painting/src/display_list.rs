@@ -29,6 +29,7 @@ mod ink_box;
 mod inked;
 mod paragraph;
 mod payload;
+mod recorded;
 
 pub use blur::BlurSigma;
 pub use border_band::BorderBand;
@@ -422,13 +423,11 @@ impl DisplayList {
     pub fn surface_depth(&self) -> u8 {
         self.payloads
             .iter()
-            .map(|entry| match entry.of_recorded_kind() {
-                StoredPayload::Spatial(payload::SpatialPlacement::Scene3d(scene)) => {
-                    scene.max_surface_depth()
-                }
-                StoredPayload::Spatial(payload::SpatialPlacement::CardScene3d(group)) => {
-                    group.max_surface_depth()
-                }
+            .map(|entry| match entry {
+                StoredPayload::Spatial(spatial) => match spatial.read() {
+                    payload::SpatialPlacement::Scene3d(scene) => scene.max_surface_depth(),
+                    payload::SpatialPlacement::CardScene3d(group) => group.max_surface_depth(),
+                },
                 _ => 0,
             })
             .max()
