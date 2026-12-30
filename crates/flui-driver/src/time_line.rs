@@ -151,6 +151,8 @@ pub struct TimeLine {
     told_frames: VecDeque<input::ToldFrame>,
     /// The last inputs, their times on the clock of the app's events.
     inputs: VecDeque<Input>,
+    /// Events the app told that never came here.
+    untold: u64,
     /// The last entry read of the journals of work, frames and subjects.
     read: [Option<u64>; 3],
     /// The bars and the steps of the segments that are kept.
@@ -194,6 +196,7 @@ impl TimeLine {
             early: VecDeque::new(),
             told_frames: VecDeque::new(),
             inputs: VecDeque::new(),
+            untold: 0,
             read: [None; 3],
             events: 0,
             forgotten: None,
@@ -389,6 +392,7 @@ impl TimeLine {
                 break;
             };
             self.events -= gone.bars.len() + gone.steps.len();
+            self.forget_the_inputs_before(&gone);
             if let Some(epoch) = gone.epoch {
                 self.epochs.remove(&epoch);
                 self.forgotten = self.forgotten.max(Some(epoch));

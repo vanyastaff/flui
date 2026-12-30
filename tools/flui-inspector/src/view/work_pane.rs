@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -401,10 +402,13 @@ impl WorkPaneState {
                     .iter()
                     .map(|segment| segment.bars.len())
                     .sum();
-                let lost = match sheet.dropped {
+                let mut lost = match sheet.dropped {
                     0 => String::new(),
                     dropped => format!(", {dropped} entries were gone before they were read"),
                 };
+                if sheet.untold > 0 {
+                    let _ = write!(lost, ", {} events were lost on the way", sheet.untold);
+                }
                 let inputs = match sheet.tracks.inputs().len() {
                     0 => String::new(),
                     inputs => format!(", {inputs} inputs"),
@@ -545,7 +549,7 @@ impl WorkPaneState {
             let ink = match track {
                 Track::Input => inks.input,
                 Track::Engine(lane) => inks.of_lane(lane),
-                Track::Heap | Track::GpuMemory => inks.line,
+                Track::Memory(_) => inks.line,
             };
             name(ink, track.name())
         }));
@@ -589,13 +593,14 @@ impl WorkPaneState {
             let said = format!("{}, {}, {}", told.what, told.value, told.of);
             let said = Align::new(Alignment::CENTER_RIGHT).child(line(said, colors.on_surface));
             parts.push(Expanded::new(said).boxed());
-            let hands = self.hands(desk);
+            // An input that nothing answered has no frame to go to.
+            let goes = sheet.segment_of(mark).map(|_| self.hands(desk));
             parts.push(
                 Padding::symmetric(8.0, 0.0)
                     .child(leap(
                         "Go to its frame",
                         &colors,
-                        Some(move |ctx: &mut EventContext<'_>| hands.go_to(ctx, mark)),
+                        goes.map(|hands| move |ctx: &mut EventContext<'_>| hands.go_to(ctx, mark)),
                     ))
                     .boxed(),
             );
@@ -695,11 +700,13 @@ fn details_of(
     };
     let told = told_of(seen.pointed).or_else(|| told_of(seen.chosen));
     let of = told.as_ref().and_then(|(mark, _)| sheet.segment_of(*mark));
-    // With nothing pointed at or chosen, the last frame on the chart.
-    let segment = of.or_else(|| match seen.place.holds(seen.shown) {
-        Some(shown) => sheet.last_shown(&shown, width),
-        None => sheet.last_with_work(),
-    });
+    // With nothing pointed at or chosen, the last frame on the chart; an input that nothing
+    // answered has none.
+    let segment = match (&told, seen.place.holds(seen.shown)) {
+        (Some(_), _) => of,
+        (None, Some(shown)) => sheet.last_shown(&shown, width),
+        (None, None) => sheet.last_with_work(),
+    };
     let frame = segment.and_then(|segment| segment.frame);
     let spent = segment.map_or_else(Rc::default, |segment| spent_on(segment, last));
     let text = |text: String, size: f64, color: Color| {
@@ -1104,19 +1111,9 @@ impl Bars {
         }
     }
 
-    /// Where `mark` is drawn; `None` once its segment is kept no longer.
+    /// Where `mark` is drawn; `None` once it is kept no longer.
     fn place_of(&self, mark: Mark) -> Option<Rect> {
-        let (began, spent) = self.sheet.span_of(mark)?;
-        let top = if let Some(track) = mark.track {
-            self.sheet.top_of_track(track)?
-        } else {
-            // A row that is moved under the lanes is covered by them.
-            Some(
-                self.sheet
-                    .top_of(self.sheet.row_of_mark(mark)?, &self.shown),
-            )
-            .filter(|&top| top >= self.sheet.owners_top())?
-        };
+        let (began, spent, top) = self.sheet.place_of(mark, &self.shown)?;
         let left = self.shown.x_of(began);
         let right = self.shown.x_of(began + spent).max(left + 1.0);
         Some(Rect::from_ltrb(left, top + 1.0, right, top + ROW))
@@ -1189,6 +1186,7 @@ mod tests {
 
     use super::*;
     use crate::tree::Stage;
+    use crate::work::Marked;
 
     /// The recording learns the number of a frame a little after the strip has it, and lets the
     /// oldest frames go: neither is the person choosing again.
@@ -1198,9 +1196,7 @@ mod tests {
         let take = Take::next(Stage { run: None, window });
         let mark = Mark {
             take,
-            segment: 1,
-            track: None,
-            index: 0,
+            what: Marked::Bar { segment: 1, bar: 0 },
         };
         let place = |choice, frame| Place {
             since: Since { take, choice },

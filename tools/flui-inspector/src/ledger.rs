@@ -10,8 +10,7 @@ use flui_driver::time_line::{Bar, Breakdown, CallNode, CallTree, Lane, Longest, 
 use rustc_hash::FxHashMap;
 
 use crate::outline::Chain;
-use crate::tracks::Track;
-use crate::work::{Mark, Sheet, Shown, Take, did_work, told_time};
+use crate::work::{Mark, Marked, Sheet, Shown, Take, did_work, told_time};
 
 /// What a column of a table tells, which is what its rows can be sorted by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,9 +106,10 @@ impl Extent {
     pub(crate) fn mark_of(&self, longest: Longest) -> Mark {
         Mark {
             take: self.take,
-            segment: longest.segment,
-            track: None,
-            index: longest.bar,
+            what: Marked::Bar {
+                segment: longest.segment,
+                bar: longest.bar,
+            },
         }
     }
 
@@ -117,9 +117,10 @@ impl Extent {
     pub(crate) fn mark_of_event(&self, event: Event) -> Option<Mark> {
         Some(Mark {
             take: self.take,
-            segment: self.segments.get(event.segment as usize)?.number,
-            track: None,
-            index: event.bar as usize,
+            what: Marked::Bar {
+                segment: self.segments.get(event.segment as usize)?.number,
+                bar: event.bar as usize,
+            },
         })
     }
 
@@ -229,9 +230,11 @@ pub(crate) fn heaviest(spent: &Breakdown, extent: &Extent, column: Column) -> Ve
         spent_us: step.spent_us,
         longest: Mark {
             take: extent.take,
-            segment: step.longest.segment,
-            track: Some(Track::Engine(step.lane)),
-            index: step.longest.step,
+            what: Marked::Step {
+                segment: step.longest.segment,
+                lane: step.lane,
+                step: step.longest.step,
+            },
         },
     });
     let of = |heavy: &Heavy| match column {
@@ -425,6 +428,7 @@ impl TreeNodeSource for Calls {
 mod tests {
     use super::*;
     use crate::work::tests::take;
+    use flui_driver::time_line::Step;
 
     fn bar(kind: WorkKind, depth: u8, began_us: u64, spent_us: f64, subject: u64) -> Bar {
         Bar {
@@ -580,5 +584,73 @@ mod tests {
         sort_events(&mut events, &extent, Column::Own);
         assert_eq!(subjects(&events[..2]), [4, 4]);
         assert_eq!(events[0].own_us, 300.0);
+    }
+
+    /// The steps of the raster and the passes of the GPU stand among the owners' work by how long
+    /// they took, and each names the longest one there was.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/ledger.rs
+    /// -    let mut heaviest: Vec<Heavy> = work.chain(steps).collect();
+    /// +    let mut heaviest: Vec<Heavy> = work.chain(steps.take(0)).collect();
+    /// ```
+    #[test]
+    fn the_engines_steps_stand_among_the_heaviest() {
+        let step = |lane, name: &str, spent_us| Step {
+            lane,
+            set: 0,
+            name: name.into(),
+            began_us: 0,
+            spent_us,
+        };
+        let with_steps = |number, spent: [u64; 2]| {
+            let mut segment = Segment::clone(&segment(number, 1000 * number));
+            segment.steps = vec![
+                step(Lane::Raster, "draw", spent[0]),
+                step(Lane::Gpu, "Shadows", spent[1]),
+            ];
+            Arc::new(segment)
+        };
+        let extent = extent(vec![with_steps(1, [40, 500]), with_steps(2, [60, 700])]);
+        let segments = extent.segments.iter().map(|segment| &**segment);
+        let spent = Breakdown::of(segments);
+        let listed = heaviest(&spent, &extent, Column::Own);
+        let of_the_engine = |heavy: &&Heavy| heavy.did.lane().is_some();
+        let steps: Vec<_> = (listed.iter().filter(of_the_engine))
+            .map(|heavy| {
+                (
+                    heavy.about.clone(),
+                    heavy.times,
+                    heavy.own_us,
+                    heavy.longest.what,
+                )
+            })
+            .collect();
+        let longest = |lane, step| Marked::Step {
+            segment: 2,
+            lane,
+            step,
+        };
+        assert_eq!(
+            steps,
+            [
+                (
+                    About::Step("Shadows".into()),
+                    2,
+                    1200.0,
+                    longest(Lane::Gpu, 1)
+                ),
+                (
+                    About::Step("draw".into()),
+                    2,
+                    100.0,
+                    longest(Lane::Raster, 0)
+                ),
+            ]
+        );
+        assert_eq!(listed[0].about, steps[0].0, "more than any work");
+        let own: Vec<_> = listed.iter().map(|heavy| heavy.own_us).collect();
+        assert!(own.is_sorted_by(|one, next| one >= next), "{own:?}");
     }
 }

@@ -5,6 +5,9 @@ use std::sync::Arc;
 
 use flui_driver::protocol::input::InputKind;
 use flui_driver::time_line::{Bar, Input, Lane, Segment};
+use rustc_hash::FxHashMap;
+
+use crate::work::Shown;
 
 /// One of the rows that stay over those of the owners' work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,10 +16,16 @@ pub(crate) enum Track {
     Input,
     /// The steps of the raster, or the passes of the GPU.
     Engine(Lane),
-    /// The Rust heap after each segment.
+    Memory(Memory),
+}
+
+/// What memory was counted after a segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Memory {
+    /// The Rust heap.
     Heap,
-    /// What the GPU held after each frame.
-    GpuMemory,
+    /// What the GPU held after the segment's frame.
+    Gpu,
 }
 
 impl Track {
@@ -25,41 +34,68 @@ impl Track {
             Self::Input => "Input",
             Self::Engine(Lane::Gpu) => "GPU",
             Self::Engine(_) => "Raster",
-            Self::Heap => "Heap",
-            Self::GpuMemory => "GPU memory",
+            Self::Memory(Memory::Heap) => "Heap",
+            Self::Memory(Memory::Gpu) => "GPU memory",
         }
     }
 }
 
-/// How long the owners may rest between an input and the segment whose frame answers it, in
-/// microseconds: what comes later came of something else, as an input that changed nothing has no
-/// answer.
-const REST: f64 = 100_000.0;
+/// The longest the owners may have done nothing between an input and the segment of its frame for
+/// the whole of it to be drawn as a wait, in microseconds. The first frame after an input that
+/// changed nothing may come minutes later, and of something else.
+const IDLE: f64 = 1_000_000.0;
+
+/// What came after an input.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Answer {
+    /// No frame, as far as the app told.
+    Nothing,
+    /// The frame of this number, whose segment is not on the time line: it is not read yet, or was
+    /// let go.
+    Frame(u64),
+    /// A frame whose segment is known.
+    Drawn {
+        /// The number of that segment.
+        segment: u64,
+        /// When the frame was drawn, as far as the engine has told.
+        ended_us: f64,
+        /// How much of the time until that segment began the owners did nothing: the frame was
+        /// waited for, or the app's own code ran, which no segment holds.
+        idle_us: f64,
+    },
+}
 
 /// One input, and what answered it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Answered {
     pub(crate) input: Input,
-    /// The number of the segment whose frame was the first after it, and when that was drawn as far
-    /// as the engine has told; `None` where the owners rested first.
-    pub(crate) by: Option<(u64, f64)>,
+    pub(crate) answer: Answer,
 }
 
 impl Answered {
-    /// When the picture that answered it was drawn, or when it came where none did.
-    pub(crate) fn ended_us(&self) -> f64 {
-        self.by
-            .map_or(self.input.began_us as f64, |(_, ended)| ended)
-            .max(self.input.began_us as f64)
+    /// When it came.
+    pub(crate) const fn began_us(&self) -> f64 {
+        self.input.began_us as f64
     }
 
-    /// How long it is drawn: a pointer that only moves tells one place after another, and each is
-    /// drawn as a point.
+    /// How long after it the first picture was drawn; zero where that is not known.
+    pub(crate) fn waited_us(&self) -> f64 {
+        match self.answer {
+            Answer::Drawn { ended_us, .. } => (ended_us - self.began_us()).max(0.0),
+            Answer::Nothing | Answer::Frame(_) => 0.0,
+        }
+    }
+
+    /// How long it is drawn. A point is all there is of one that no picture came of for longer than
+    /// [`IDLE`], and of a pointer that only moves, which tells one place after another.
     pub(crate) fn drawn_us(&self) -> f64 {
-        if self.input.kind == InputKind::PointerMove {
-            0.0
-        } else {
-            self.ended_us() - self.input.began_us as f64
+        match self.answer {
+            Answer::Drawn { idle_us, .. }
+                if idle_us <= IDLE && self.input.kind != InputKind::PointerMove =>
+            {
+                self.waited_us()
+            }
+            _ => 0.0,
         }
     }
 }
@@ -74,44 +110,102 @@ pub(crate) struct Level {
 }
 
 /// What the rows over the owners' work are drawn from.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Tracks {
-    /// Oldest first.
+    /// In the order the app was given them.
     inputs: Arc<[Answered]>,
     heap: Arc<[Level]>,
     gpu_memory: Arc<[Level]>,
 }
 
+impl PartialEq for Tracks {
+    fn eq(&self, other: &Self) -> bool {
+        // A pane is built again as a pointer moves over it, with the same thousands of these.
+        fn is_same<T: PartialEq>(one: &Arc<[T]>, other: &Arc<[T]>) -> bool {
+            Arc::ptr_eq(one, other) || one == other
+        }
+        is_same(&self.inputs, &other.inputs)
+            && is_same(&self.heap, &other.heap)
+            && is_same(&self.gpu_memory, &other.gpu_memory)
+    }
+}
+
+/// When the owners were at work.
+struct Work {
+    /// For each segment, when its work began and the latest end of it and of all before it; where
+    /// it has none, what was so before it. Both rise along the segments.
+    spans: Vec<(f64, f64)>,
+    /// For each segment, how long the owners did nothing since the first of them began.
+    idle: Vec<f64>,
+}
+
+impl Work {
+    fn of(segments: &[Arc<Segment>]) -> Self {
+        let (mut spans, mut idle) = (Vec::new(), Vec::new());
+        let mut last: Option<(f64, f64)> = None;
+        let mut rested = 0.0;
+        for segment in segments {
+            let bars = segment.bars.iter();
+            let worked = bars.map(|bar| (bar.began_us as f64, bar.ended_us()));
+            let worked = worked.reduce(|one, other| (one.0.min(other.0), one.1.max(other.1)));
+            if let Some((began, ended)) = worked {
+                let (from, until) = last.unwrap_or((began, began));
+                rested += (began - until).max(0.0);
+                last = Some((began.max(from), ended.max(until)));
+            }
+            spans.push(last.unwrap_or((f64::NEG_INFINITY, f64::NEG_INFINITY)));
+            idle.push(rested);
+        }
+        Self { spans, idle }
+    }
+
+    /// How long the owners did nothing between `us` and the start of the segment at `place`.
+    fn idle_between(&self, us: f64, place: usize) -> f64 {
+        let next = self.spans.partition_point(|&(began, _)| began < us);
+        if next > place {
+            return 0.0;
+        }
+        let before = next.checked_sub(1).map_or(us, |last| self.spans[last].1);
+        let first = (self.spans[next].0 - before.max(us)).max(0.0);
+        first + self.idle[place] - self.idle[next]
+    }
+}
+
 impl Tracks {
-    /// The `inputs` and the memory of `segments`; `began` is for each of these no earlier than for
-    /// the one before it.
-    pub(crate) fn of(
-        inputs: impl Iterator<Item = Input>,
-        segments: &[Arc<Segment>],
-        began: impl Fn(usize) -> f64,
-    ) -> Self {
+    /// The `inputs` and the memory of `segments`.
+    pub(crate) fn of(inputs: impl Iterator<Item = Input>, segments: &[Arc<Segment>]) -> Self {
+        let work = Work::of(segments);
         let levels = |held: fn(&Segment) -> Option<u64>| {
-            let mut last = f64::NEG_INFINITY;
-            let levels = segments.iter().filter_map(|segment| {
-                last = last.max(worked_until(segment)?);
+            let ended = work.spans.iter().map(|&(_, ended)| ended);
+            let levels = segments.iter().zip(ended).filter_map(|(segment, ended)| {
                 Some(Level {
-                    from_us: last,
+                    from_us: Some(ended).filter(|ended| ended.is_finite())?,
                     bytes: held(segment)?,
                     segment: segment.number,
                 })
             });
             levels.collect()
         };
-        // Both rise, so the first segment after an input is none before the last one's.
-        let mut next = 0;
+        let frames = segments.iter().enumerate();
+        let mut frames: FxHashMap<u64, Drawn> = frames
+            .filter_map(|(place, segment)| Some((segment.frame?, Drawn::At(place))))
+            .collect();
         let answered = inputs.map(|input| {
-            while next < segments.len() && began(next) < input.began_us as f64 {
-                next += 1;
-            }
-            Answered {
-                input,
-                by: answer(input, &segments[next..]),
-            }
+            let answer = match input.frame {
+                None => Answer::Nothing,
+                Some(frame) => match frames.get_mut(&frame) {
+                    None => Answer::Frame(frame),
+                    Some(drawn) => {
+                        let (place, ended_us) = drawn.told(segments);
+                        Answer::Drawn {
+                            segment: segments[place].number,
+                            ended_us,
+                            idle_us: work.idle_between(input.began_us as f64, place),
+                        }
+                    }
+                },
+            };
+            Answered { input, answer }
         });
         Self {
             inputs: answered.collect(),
@@ -127,15 +221,21 @@ impl Tracks {
             Track::Engine(Lane::Raster),
             Track::Engine(Lane::Gpu),
         ];
-        let memory = [Track::Heap, Track::GpuMemory];
-        let counted = memory
+        let counted = [Memory::Heap, Memory::Gpu]
             .into_iter()
-            .filter(|&track| !self.levels(track).is_empty());
-        always.into_iter().chain(counted)
+            .filter(|&memory| !self.levels(memory).is_empty());
+        always.into_iter().chain(counted.map(Track::Memory))
     }
 
     pub(crate) fn inputs(&self) -> &[Answered] {
         &self.inputs
+    }
+
+    /// From when the first of the inputs came to when the last did; they are in the order the app
+    /// was given them, which may be another.
+    pub(crate) fn inputs_from_to(&self) -> Option<(f64, f64)> {
+        let began = self.inputs.iter().map(Answered::began_us);
+        Some((began.clone().reduce(f64::min)?, began.reduce(f64::max)?))
     }
 
     /// The input numbered `seq`.
@@ -145,69 +245,143 @@ impl Tracks {
         self.inputs.get(at)
     }
 
-    /// What `track` held, from the first moment on; empty for one that is not of memory.
-    pub(crate) fn levels(&self, track: Track) -> &[Level] {
-        match track {
-            Track::Heap => &self.heap,
-            Track::GpuMemory => &self.gpu_memory,
-            Track::Input | Track::Engine(_) => &[],
+    /// The inputs that a chart `width` wide that shows `shown` draws, each with its left and its
+    /// right edge, and those over the others last: the places a pointer went by are under what a
+    /// person waits on.
+    pub(crate) fn inputs_drawn(&self, shown: &Shown, width: f64) -> Vec<(&Answered, f64, f64)> {
+        let mut drawn = Vec::new();
+        for is_move in [true, false] {
+            let inputs = self.inputs.iter();
+            let inputs = inputs.filter(|one| (one.input.kind == InputKind::PointerMove) == is_move);
+            let bars = inputs.map(|one| (one, one.began_us(), one.began_us() + one.drawn_us()));
+            drawn.extend(bars_drawn(bars, shown, width));
+        }
+        drawn
+    }
+
+    /// What was held of `memory`, from the first moment on.
+    pub(crate) fn levels(&self, memory: Memory) -> &[Level] {
+        match memory {
+            Memory::Heap => &self.heap,
+            Memory::Gpu => &self.gpu_memory,
         }
     }
 
-    /// The level of `track` that held at `us`.
-    pub(crate) fn level_at(&self, track: Track, us: f64) -> Option<&Level> {
-        let levels = self.levels(track);
+    /// The level of `memory` that held at `us`.
+    pub(crate) fn level_at(&self, memory: Memory, us: f64) -> Option<&Level> {
+        let levels = self.levels(memory);
         levels
             .partition_point(|level| level.from_us <= us)
             .checked_sub(1)
             .and_then(|place| levels.get(place))
     }
 
-    /// The place among `track`'s levels of the one that was counted after `segment`.
-    pub(crate) fn level_after(&self, track: Track, segment: u64) -> Option<usize> {
+    /// The place among the levels of `memory` of the one that was counted after `segment`.
+    pub(crate) fn level_after(&self, memory: Memory, segment: u64) -> Option<usize> {
         let numbered = |level: &Level| level.segment;
-        self.levels(track)
+        self.levels(memory)
             .binary_search_by_key(&segment, numbered)
             .ok()
     }
 
-    /// The level at `place` of `track` and when the next one followed; `None` where none did.
-    pub(crate) fn level(&self, track: Track, place: usize) -> Option<(&Level, Option<f64>)> {
-        let levels = self.levels(track);
-        let next = levels.get(place + 1).map(|next| next.from_us);
-        Some((levels.get(place)?, next))
+    /// The steps that a chart `width` wide that shows `shown` draws of `memory`, which was told
+    /// `until_us`: the left and the right edge of each, and the most that was held between them, so
+    /// that what was held for less than a pixel is seen.
+    pub(crate) fn levels_drawn(
+        &self,
+        memory: Memory,
+        shown: &Shown,
+        width: f64,
+        until_us: f64,
+    ) -> Vec<(f64, f64, u64)> {
+        let levels = self.levels(memory);
+        let first = levels.partition_point(|level| level.from_us <= shown.us_at(0.0));
+        let first = first.saturating_sub(1);
+        let mut drawn = Vec::new();
+        // Where the levels that are too short for a pixel of their own began, and the most of them.
+        let mut short: Option<(f64, u64)> = None;
+        for (place, level) in levels.iter().enumerate().skip(first) {
+            let mut left = shown.x_of(level.from_us).max(0.0);
+            if left > width {
+                break;
+            }
+            let next = levels.get(place + 1).map(|next| next.from_us);
+            let right = shown.x_of(next.unwrap_or(until_us)).min(width);
+            if right - left < 1.0 {
+                let (from, most) = short.unwrap_or((left, 0));
+                short = Some((from, most.max(level.bytes)));
+            }
+            if let Some((from, most)) = short.filter(|(from, _)| right - from >= 1.0) {
+                // One that is wide enough follows in what is left of its place.
+                let to = if right - left < 1.0 {
+                    right
+                } else {
+                    left.max(from + 1.0)
+                };
+                drawn.push((from, to, most));
+                (short, left) = (None, to);
+            }
+            if right - left >= 1.0 {
+                drawn.push((left, right, level.bytes));
+            } else if right > left && short.is_none() {
+                // What the pixel of the short ones left of it.
+                short = Some((left, level.bytes));
+            }
+        }
+        drawn.extend(short.map(|(from, most)| (from, from + 1.0, most)));
+        drawn
     }
 }
 
-/// When the last of the owners' work in `segment` ended.
-fn worked_until(segment: &Segment) -> Option<f64> {
-    segment.bars.iter().map(Bar::ended_us).reduce(f64::max)
+/// When a frame was drawn: read off its segment once, for all the inputs that it answers.
+#[derive(Clone, Copy)]
+enum Drawn {
+    /// It is the one of the segment at this place.
+    At(usize),
+    Told(usize, f64),
 }
 
-/// The first of `segments`, which all began after `input`, that handed over a frame, unless the
-/// owners had [`REST`]ed before it, and when that frame was drawn.
-fn answer(input: Input, segments: &[Arc<Segment>]) -> Option<(u64, f64)> {
-    let mut busy_until = input.began_us as f64;
-    for segment in segments {
-        // One that was only begun says nothing yet.
-        let Some(((began, _), ended)) = segment.span_us().zip(worked_until(segment)) else {
-            continue;
-        };
-        if began - busy_until > REST {
+impl Drawn {
+    /// The place of its segment, and when it was drawn as far as is known.
+    fn told(&mut self, segments: &[Arc<Segment>]) -> (usize, f64) {
+        match *self {
+            Self::Told(place, ended_us) => (place, ended_us),
+            Self::At(place) => {
+                let segment = &segments[place];
+                let steps = segment.first_steps();
+                let drawn = steps.map(|step| (step.began_us + step.spent_us) as f64);
+                let worked = segment.bars.iter().map(Bar::ended_us);
+                let ended_us = drawn.chain(worked).fold(0.0, f64::max);
+                *self = Self::Told(place, ended_us);
+                (place, ended_us)
+            }
+        }
+    }
+}
+
+/// Those of `bars`, each from one time to another, that are drawn on a chart `width` wide that
+/// shows `shown`, with their left and their right edge: a pixel wide at the least. One that would
+/// fall into the pixel of the one before it adds nothing a person could see.
+pub(crate) fn bars_drawn<T>(
+    bars: impl Iterator<Item = (T, f64, f64)>,
+    shown: &Shown,
+    width: f64,
+) -> impl Iterator<Item = (T, f64, f64)> {
+    let mut ended = f64::NEG_INFINITY;
+    bars.filter_map(move |(bar, from, to)| {
+        let left = shown.x_of(from);
+        let right = shown.x_of(to).max(left + 1.0);
+        if right < 0.0 || left > width || right <= ended + 0.5 {
             return None;
         }
-        if segment.epoch.is_some() {
-            let steps = segment.first_steps();
-            let drawn = steps.map(|step| (step.began_us + step.spent_us) as f64);
-            return Some((segment.number, drawn.fold(ended, f64::max)));
-        }
-        busy_until = busy_until.max(ended);
-    }
-    None
+        ended = right;
+        Some((bar, left, right))
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use flui_driver::protocol::act::JournalSpan;
     use flui_driver::protocol::events::{Event, FrameEvent, FrameRaster, InputEvent};
     use flui_driver::protocol::input::{DeviceClass, JournalEntry};
     use flui_driver::protocol::timeline::{
@@ -216,131 +390,267 @@ mod tests {
     use flui_driver::time_line::TimeLine;
 
     use crate::work::tests::take;
-    use crate::work::{AXIS, Mark, ROW, Sheet, Shown};
+    use crate::work::{AXIS, Mark, Marked, ROW, Sheet};
 
     use super::*;
 
-    /// Segments at 1000, 40 000 and 400 000 of 500 µs each, with 4, 6 and 5 KiB of heap after them.
+    /// A time line of the segments `worked`, each from when and for how long, whose frame has the
+    /// number of the segment and seven more; the first has none.
+    fn read_of(worked: &[(u64, f64)]) -> TimeLine {
+        let mut read = TimeLine::of(take().stage.window);
+        let mut work = Timeline::new(0);
+        let mut frames = Timeline::new(0);
+        for (number, &(began, spent)) in (1..).zip(worked) {
+            let mut entry = WorkEntry::new(number, number, true);
+            entry.push(began, spent, WorkKind::Phase, 0, 1);
+            entry.heap_bytes = Some([4096, 6144, 5120][number as usize % 3]);
+            work.work.push(entry);
+            if number > 1 {
+                let mut submitted = FrameFact::new(2 * number, FrameFactKind::Submitted, number);
+                submitted.segment = Some(number);
+                let mut settled = FrameFact::new(2 * number + 1, FrameFactKind::Settled, number);
+                settled.frame = Some(number + 7);
+                frames.frames.extend([submitted, settled]);
+            }
+        }
+        assert!(read.take(TimelineJournal::Work, work));
+        assert!(read.take(TimelineJournal::Frames, frames));
+        read
+    }
+
+    fn input(read: &mut TimeLine, seq: u64, kind: InputKind, time_us: u64) {
+        let entry = JournalEntry::new(seq, DeviceClass::Mouse, kind, time_us);
+        let window = take().stage.window;
+        assert!(read.tell(&Event::InputEntryAdded(InputEvent::new(window, entry))));
+    }
+
+    /// Tells `read` of `frame`, which followed the inputs `from` to `to`.
+    fn frame(read: &mut TimeLine, frame: u64, from: u64, to: u64, gpu_bytes: Option<u64>) {
+        let mut told = FrameEvent::new(take().stage.window, frame, true);
+        told.inputs = Some(JournalSpan { from, to });
+        let mut raster = FrameRaster::new(400, 0);
+        raster.gpu_memory_bytes = gpu_bytes;
+        told.raster = Some(raster);
+        assert!(read.tell(&Event::WindowFrame(Box::new(told))));
+    }
+
+    /// Segments at 1000, 40 000 and 400 000 of 500 µs each, with 6, 5 and 4 KiB of heap after them.
     /// The first only turned; the second handed over frame 9, which the raster drew until 41 000,
     /// and the third frame 10. The GPU held 3 MiB after frame 9.
     ///
-    /// A pointer went down at 900 and moved at 950, a wheel turned at 600 and a key at 50 000.
+    /// Frame 9 followed a wheel at 600, a pointer that went down at 900 and moved at 950. Frame 11,
+    /// which is not on the time line, followed a key at 450 000, and nothing a later one.
     fn sheet() -> Sheet {
-        let window = take().stage.window;
-        let mut read = TimeLine::of(window);
-        let mut work = Timeline::new(0);
-        for (number, began, heap) in [(1, 1000, 4096), (2, 40_000, 6144), (3, 400_000, 5120)] {
-            let mut entry = WorkEntry::new(number, number, true);
-            entry.push(began, 500.0, WorkKind::Phase, 0, 1);
-            entry.heap_bytes = Some(heap);
-            work.work.push(entry);
-        }
-        assert!(read.take(TimelineJournal::Work, work));
-        let mut frames = Timeline::new(0);
-        for (seq, segment) in [(1, 2), (4, 3)] {
-            let mut submitted = FrameFact::new(seq, FrameFactKind::Submitted, segment);
-            submitted.segment = Some(segment);
-            let mut settled = FrameFact::new(seq + 1, FrameFactKind::Settled, segment);
-            settled.frame = Some(segment + 7);
-            frames.frames.extend([submitted, settled]);
-        }
-        let mut steps = FrameFact::new(7, FrameFactKind::Steps, 2);
+        let mut read = read_of(&[(1000, 500.0), (40_000, 500.0), (400_000, 500.0)]);
+        let mut steps = FrameFact::new(9, FrameFactKind::Steps, 2);
         steps.spans = vec![TimedSpan::new("draw", 40_600, 400)];
+        let mut frames = Timeline::new(0);
         frames.frames.push(steps);
         assert!(read.take(TimelineJournal::Frames, frames));
-
-        let mut told = FrameEvent::new(window, 9, true);
-        let mut raster = FrameRaster::new(400, 0);
-        raster.gpu_memory_bytes = Some(3 << 20);
-        told.raster = Some(raster);
-        read.tell(&Event::WindowFrame(Box::new(told)));
         let inputs = [
             (InputKind::Scroll, 600),
             (InputKind::PointerDown, 900),
             (InputKind::PointerMove, 950),
-            (InputKind::KeyDown, 50_000),
+            (InputKind::KeyDown, 450_000),
+            (InputKind::KeyUp, 460_000),
         ];
         for (seq, (kind, time_us)) in (1..).zip(inputs) {
-            let entry = JournalEntry::new(seq, DeviceClass::Mouse, kind, time_us);
-            read.tell(&Event::InputEntryAdded(InputEvent::new(window, entry)));
+            input(&mut read, seq, kind, time_us);
         }
+        frame(&mut read, 9, 1, 3, Some(3 << 20));
+        frame(&mut read, 11, 4, 4, None);
         Sheet::of(take(), &read)
     }
 
-    /// An input waits for the first frame after it, through the turns that brought none, until that
-    /// was drawn; where the owners rested first, nothing came of it.
+    /// An input waits for the frame the app says followed it, until that was drawn. Where none did,
+    /// or none that is on the time line, that is what is told.
+    #[test]
+    fn an_input_is_answered_by_the_frame_that_followed_it() {
+        let sheet = sheet();
+        let inputs = sheet.tracks.inputs().iter();
+        let told: Vec<_> = inputs.map(|one| (one.answer, one.drawn_us())).collect();
+        let drawn = |idle_us| Answer::Drawn {
+            segment: 2,
+            ended_us: 41_000.0,
+            idle_us,
+        };
+        assert_eq!(
+            told,
+            [
+                (drawn(400.0 + 38_500.0), 40_400.0),
+                (drawn(100.0 + 38_500.0), 40_100.0),
+                (drawn(50.0 + 38_500.0), 0.0),
+                (Answer::Frame(11), 0.0),
+                (Answer::Nothing, 0.0)
+            ]
+        );
+    }
+
+    /// Owners that are at work keep an input waiting; those that do nothing do not for longer than
+    /// a second, whatever else has the window turn meanwhile.
     ///
     /// Red-check:
     /// ```diff
     /// src/tracks.rs
-    /// -        if began - busy_until > REST {
-    /// +        if began - busy_until > f64::INFINITY {
+    /// -        first + self.idle[place] - self.idle[next]
+    /// +        first
     /// ```
     #[test]
-    fn an_input_is_answered_by_the_first_frame_after_it() {
-        let sheet = sheet();
-        let inputs = sheet.tracks.inputs().iter();
-        let told: Vec<_> = inputs.map(|one| (one.by, one.drawn_us())).collect();
-        let frame = Some((2, 41_000.0));
+    fn an_input_that_changed_nothing_does_not_wait_for_a_later_frame() {
+        // A turn of three seconds; a turn every 90 ms for 2.7 s.
+        let mut worked = vec![(0, 3_000_000.0)];
+        worked.extend((0..30).map(|turn| (3_000_000 + turn * 90_000, 100.0)));
+        let last = worked.len() as u64;
+        let mut read = read_of(&worked);
+        input(&mut read, 1, InputKind::PointerDown, 500_000);
+        frame(&mut read, 9, 1, 1, None);
+        input(&mut read, 2, InputKind::PointerDown, 3_000_050);
+        frame(&mut read, last + 7, 2, 2, None);
+        let sheet = Sheet::of(take(), &read);
+        let [during, dead] = sheet.tracks.inputs() else {
+            panic!("two inputs");
+        };
         assert_eq!(
-            told,
-            [
-                (frame, 40_400.0),
-                (frame, 40_100.0),
-                (frame, 0.0),
-                (None, 0.0)
-            ]
+            during.drawn_us(),
+            2_500_100.0,
+            "the owners worked all along"
         );
+        assert_eq!(dead.drawn_us(), 0.0);
+        let Answer::Drawn { idle_us, .. } = dead.answer else {
+            panic!("a frame followed it");
+        };
+        assert_eq!(idle_us, 29.0 * 89_900.0);
     }
+
+    /// What is said of `what`, in the row that it is drawn in.
+    fn told(sheet: &Sheet, shown: &Shown, x: f64, track: Track) -> Option<String> {
+        let y = sheet.top_of_track(track).expect("a row") + 2.0;
+        let told = sheet.told_of(sheet.mark_at(shown, x, y)?)?;
+        Some(format!("{}: {}; {}", told.what, told.value, told.of))
+    }
+
+    /// One pixel for a hundred microseconds from the making of the time line on.
+    const SHOWN: Shown = Shown {
+        from_us: 0.0,
+        us_per_px: 100.0,
+        top: 0.0,
+    };
 
     /// The rows over the owners' work are the inputs, the engine's and what memory was counted, and
     /// each says what is at a point of it.
     #[test]
     fn a_point_of_a_row_says_what_is_there() {
         let mut sheet = sheet();
-        let shown = Shown {
-            from_us: 0.0,
-            us_per_px: 100.0,
-            top: 0.0,
-        };
-        let told = |sheet: &Sheet, x: f64, track: Track| {
-            let y = sheet.top_of_track(track).expect("a row") + 2.0;
-            let told = sheet.told_of(sheet.mark_at(&shown, x, y)?)?;
-            Some(format!("{}: {}; {}", told.what, told.value, told.of))
-        };
-        let at = |x, track| told(&sheet, x, track);
+        let at = |x, track| told(&sheet, &SHOWN, x, track);
         assert_eq!(
             at(20.0, Track::Input).as_deref(),
-            Some("scroll of the mouse: 40.40 ms to its picture; segment 2, frame 9"),
+            Some(
+                "scroll of the mouse: 40.40 ms to the next picture; segment 2, frame 9, no work in \
+                 38.90 ms of it"
+            ),
             "the first of three that waited for one picture"
         );
         assert_eq!(
-            at(500.0, Track::Input).as_deref(),
-            Some("key down of the mouse: no picture came of it; ")
-        );
-        assert_eq!(at(450.0, Track::Input), None);
-        assert_eq!(
-            at(420.0, Track::Heap).as_deref(),
-            Some("Heap: 6.0 KiB; after segment 2, frame 9, 2.0 KiB more than before")
+            at(4500.5, Track::Input).as_deref(),
+            Some(
+                "key down of the mouse: frame 11 came after it; whose work is not on the time line"
+            )
         );
         assert_eq!(
-            at(4100.0, Track::Heap).as_deref(),
-            Some("Heap: 5.0 KiB; after segment 3, frame 10, 1.0 KiB less than before")
+            at(4600.5, Track::Input).as_deref(),
+            Some("key up of the mouse: no picture since; ")
         );
-        assert_eq!(at(5.0, Track::Heap), None, "nothing was counted yet");
+        assert_eq!(at(4300.0, Track::Input), None);
+        let (heap, gpu) = (Track::Memory(Memory::Heap), Track::Memory(Memory::Gpu));
         assert_eq!(
-            at(3000.0, Track::GpuMemory).as_deref(),
+            at(420.0, heap).as_deref(),
+            Some("Heap: 5.0 KiB; after segment 2, frame 9, 1.0 KiB less than before")
+        );
+        assert_eq!(at(10.0, heap).as_deref(), None, "nothing was counted yet");
+        assert_eq!(
+            at(3000.0, gpu).as_deref(),
             Some("GPU memory: 3.0 MiB; after segment 2, frame 9")
         );
         assert_eq!(sheet.owners_top(), AXIS + 5.0 * ROW);
 
         // An app that counts no memory has no row of it.
         sheet.tracks = Tracks::default();
-        assert_eq!(sheet.top_of_track(Track::Heap), None);
+        assert_eq!(sheet.top_of_track(heap), None);
         assert_eq!(sheet.owners_top(), AXIS + 3.0 * ROW);
     }
 
-    /// Stepping on from an input goes to the frame after the one that answered it.
+    /// Where two inputs waited at once the later is drawn over the earlier, and a press over the
+    /// moves that share its pixel; a point tells the one that is seen there.
+    #[test]
+    fn a_point_tells_the_input_that_is_drawn_over_the_others() {
+        let mut read = read_of(&[(0, 1.0), (15_000, 100.0), (18_000, 100.0)]);
+        for (seq, (kind, time_us)) in (1..).zip([
+            (InputKind::PointerMove, 9990),
+            (InputKind::PointerDown, 10_000),
+            (InputKind::PointerUp, 12_000),
+            (InputKind::PointerMove, 12_010),
+        ]) {
+            input(&mut read, seq, kind, time_us);
+        }
+        frame(&mut read, 9, 1, 2, None);
+        frame(&mut read, 10, 3, 4, None);
+        let sheet = Sheet::of(take(), &read);
+        let at = |x| told(&sheet, &SHOWN, x, Track::Input).expect("an input");
+        assert!(at(100.2).starts_with("pointer down"), "{}", at(100.2));
+        assert!(at(110.0).starts_with("pointer down"), "{}", at(110.0));
+        assert!(at(130.0).starts_with("pointer up"), "{}", at(130.0));
+        assert!(at(170.0).starts_with("pointer up"), "{}", at(170.0));
+    }
+
+    /// The chart goes as far as the inputs, those after the last work included.
+    #[test]
+    fn an_input_after_the_last_work_is_on_the_chart() {
+        assert_eq!(sheet().span_us(), Some((600.0, 460_000.0)));
+    }
+
+    /// What was held for less than a pixel is seen as one, and what follows is drawn as high as it
+    /// is; many that are short of a pixel together leave no hole.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/tracks.rs
+    /// -                short = Some((from, most.max(level.bytes)));
+    /// +                let _ = (from, most);
+    /// ```
+    #[test]
+    fn a_short_level_is_seen_and_the_next_keeps_its_height() {
+        let drawn = |levels: &[(f64, u64)], until_us| {
+            let levels = (1..).zip(levels).map(|(segment, &(from_us, bytes))| Level {
+                from_us,
+                bytes,
+                segment,
+            });
+            let tracks = Tracks {
+                heap: levels.collect(),
+                ..Tracks::default()
+            };
+            tracks.levels_drawn(Memory::Heap, &SHOWN, 1000.0, until_us)
+        };
+        // A spike of 0.3 px between two levels of two hundred and of a hundred.
+        let spike = [(0.0, 1), (20_000.0, 100), (20_030.0, 1)];
+        assert_eq!(
+            drawn(&spike, 30_000.0),
+            [(0.0, 200.0, 1), (200.0, 201.0, 100), (201.0, 300.0, 1)]
+        );
+        // Four to a pixel.
+        let dense: Vec<_> = (0..40)
+            .map(|at| (f64::from(at) * 25.0, at as u64))
+            .collect();
+        let dense = drawn(&dense, 1000.0);
+        assert_eq!(dense.len(), 10);
+        assert_eq!(dense[0], (0.0, 1.0, 3));
+        let joined = dense.windows(2).all(|two| two[0].1 == two[1].0);
+        assert!(joined, "{dense:?}");
+        assert_eq!(dense[9], (9.0, 10.0, 39));
+    }
+
+    /// Stepping on from an input goes to the frame after the one that answered it, and from one
+    /// that nothing on the time line answered to the frames beside it in time.
     #[test]
     fn an_input_stands_by_the_frame_that_answered_it() {
         let mut sheet = sheet();
@@ -353,16 +663,18 @@ mod tests {
             Arc::new(segment)
         });
         sheet.segments = worked.collect();
-        let input = Mark {
+        let input = |seq| Mark {
             take: take(),
-            segment: 0,
-            track: Some(Track::Input),
-            index: 2,
+            what: Marked::Input { seq },
         };
-        let number = |mark: Option<Mark>| mark.map(|mark| mark.segment);
-        assert_eq!(number(sheet.frame_beside(Some(input), true)), Some(3));
-        assert_eq!(number(sheet.frame_beside(Some(input), false)), Some(1));
-        let segment = sheet.segment_of(input).map(|segment| segment.number);
+        let beside = |seq, on| {
+            let mark = sheet.frame_beside(Some(input(seq)), on)?;
+            Some(sheet.segment_of(mark)?.number)
+        };
+        assert_eq!((beside(2, false), beside(2, true)), (Some(1), Some(3)));
+        let segment = sheet.segment_of(input(2)).map(|segment| segment.number);
         assert_eq!(segment, Some(2));
+        assert_eq!((beside(5, false), beside(5, true)), (Some(3), None));
+        assert_eq!(sheet.segment_of(input(5)), None);
     }
 }

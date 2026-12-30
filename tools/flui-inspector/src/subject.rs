@@ -2,11 +2,14 @@
 //! each reading and back.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use flui::painting::paint::Image as PixelImage;
 use flui_driver::protocol::error::Retry;
-use flui_driver::protocol::events::{Event, EventFilter, EventName, SubscribeParams, Subscription};
+use flui_driver::protocol::events::{
+    Event, EventFilter, EventName, GapEvent, SubscribeParams, Subscription,
+};
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::inspect::{InspectHandle, InspectLevel, InspectParams, InspectReading};
 use flui_driver::protocol::method::{
@@ -246,6 +249,8 @@ pub struct Subject {
     recorded: Option<(Take, TimeLine)>,
     /// The inputs and the frames the app told, which a time line that is recorded takes in.
     told: mpsc::Receiver<Event>,
+    /// How many of those found no room since the last reading.
+    refused: Arc<AtomicU64>,
 }
 
 /// What the app was asked to tell unasked of one window.
@@ -271,11 +276,17 @@ impl Subject {
         let timeline = Arc::new(watch::Sender::new(Timeline::default()));
         let frames = Arc::clone(&timeline);
         let (telling, told) = mpsc::channel(TOLD);
+        let refused = Arc::<AtomicU64>::default();
+        let refusing = Arc::clone(&refused);
         let mut driver = Driver::observe_events(endpoint, token, ANSWER, move |event| {
             frames.send_if_modified(|timeline| timeline.hear(&event));
-            if matches!(event, Event::InputEntryAdded(_) | Event::WindowFrame(_)) {
-                // Refused where no time line is recorded and nothing takes them.
-                let _ = telling.try_send(event.clone());
+            let is_told = matches!(
+                event,
+                Event::InputEntryAdded(_) | Event::WindowFrame(_) | Event::EventsGap(_)
+            );
+            // Refused also where no time line is recorded and nothing takes them.
+            if is_told && telling.try_send(event.clone()).is_err() {
+                refusing.fetch_add(1, Ordering::Relaxed);
             }
             tell.send_if_modified(|news| {
                 match event {
@@ -304,6 +315,7 @@ impl Subject {
             last: None,
             recorded: None,
             told,
+            refused,
         })
     }
 
@@ -452,6 +464,7 @@ impl Subject {
         } else {
             // Those from before it are none of its own.
             while self.told.try_recv().is_ok() {}
+            self.refused.store(0, Ordering::Relaxed);
             let mut start = PerfStartParams::new(stage.window);
             start.timeline = Some(true);
             let started = self.driver.call::<PerfStart>(start);
@@ -465,6 +478,8 @@ impl Subject {
         while let Ok(event) = self.told.try_recv() {
             line.tell(&event);
         }
+        let refused = self.refused.swap(0, Ordering::Relaxed);
+        line.tell(&Event::EventsGap(GapEvent::new(refused)));
         let sheet = Sheet::of(take, &line);
         self.recorded = Some((take, line));
         match self.or_why(read) {

@@ -1,6 +1,7 @@
 //! A client's time line: the journals of `perf.read` joined into segments (ADR-0603).
 
-use flui_driver::protocol::events::{Event, FrameEvent, FrameRaster, InputEvent};
+use flui_driver::protocol::act::JournalSpan;
+use flui_driver::protocol::events::{Event, FrameEvent, FrameRaster, GapEvent, InputEvent};
 use flui_driver::protocol::input::{DeviceClass, InputKind, JournalEntry};
 use flui_driver::protocol::timeline::{
     FrameFact, FrameFactKind, TimedSpan, Timeline, TimelineJournal, WorkEntry, WorkKind,
@@ -547,6 +548,61 @@ fn inputs_are_told_on_the_axis_of_the_work() {
     }
     assert_eq!(work.inputs().count(), KEPT_INPUTS);
     assert_eq!(work.inputs().next().map(|input| input.seq), Some(4));
+}
+
+/// The app says which inputs a frame followed. The first frame that presented after one is told of
+/// it, whatever the times of the two are, and a later frame does not take it over.
+///
+/// Red-check:
+/// ```diff
+/// src/time_line/input.rs
+/// -                let led = told.inputs.filter(|_| told.presented);
+/// +                let led = told.inputs;
+/// ```
+#[test]
+fn an_input_is_told_with_the_first_frame_that_presented_after_it() {
+    let mut work = TimeLine::of(window());
+    for seq in 1..=4 {
+        let entry = JournalEntry::new(seq, DeviceClass::Mouse, InputKind::Scroll, 500 + seq);
+        work.tell(&Event::InputEntryAdded(InputEvent::new(window(), entry)));
+    }
+    let mut frame = |number, presented, from, to| {
+        let mut told = FrameEvent::new(window(), number, presented);
+        told.inputs = Some(JournalSpan { from, to });
+        work.tell(&Event::WindowFrame(Box::new(told)))
+    };
+    assert!(!frame(6, false, 1, 1), "one that was skipped shows nothing");
+    assert!(frame(7, true, 1, 2));
+    assert!(frame(8, true, 2, 3));
+    assert!(!frame(9, true, 1, 3), "each was told of already");
+
+    assert!(work.tell(&Event::EventsGap(GapEvent::new(5))));
+    assert_eq!(work.untold(), 5);
+    work.take(TimelineJournal::Work, of_work(Vec::new()));
+    let told: Vec<_> = work.inputs().map(|input| input.frame).collect();
+    assert_eq!(told, [Some(7), Some(7), Some(8), None]);
+}
+
+/// What an input led to goes with the oldest segments, and the input with it.
+#[test]
+fn the_inputs_before_the_oldest_segments_go_with_them() {
+    let mut work = TimeLine::of(window());
+    for seq in 1..=4 {
+        let entry = JournalEntry::new(seq, DeviceClass::Mouse, InputKind::Scroll, 500 + seq * 100);
+        work.tell(&Event::InputEntryAdded(InputEvent::new(window(), entry)));
+    }
+    // Segments at 150, 250, 350 of which only the last two are kept.
+    let events = KEPT_EVENTS / 2;
+    for number in 1..=3 {
+        let events = vec![(number * 100 + 50, 1.0, WorkKind::Layout, 0); events];
+        work.take(
+            TimelineJournal::Work,
+            of_work(vec![entry(number, number, true, &events)]),
+        );
+    }
+    assert_eq!(segments(&work)[0].number, 2);
+    let told: Vec<_> = work.inputs().map(|input| input.began_us).collect();
+    assert_eq!(told, [200, 300, 400], "the one at 100 led to nothing kept");
 }
 
 /// The steps and the passes are added up by their names over all the segments, a redraw at a tick
