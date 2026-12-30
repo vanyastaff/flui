@@ -250,11 +250,11 @@ impl Order<'_> {
         let pixels = self.on.pixels;
         let sides = (pixels.right - pixels.left, pixels.bottom - pixels.top);
         let attachment = (sides.0 as u32, sides.1 as u32);
-        let mut begun = None;
-        if !(self.blurs.as_mut()).is_some_and(|open| open.join(&mut filter, self.items, attachment))
-        {
+        let joins = (self.blurs.as_mut())
+            .is_some_and(|open| open.join(&mut filter, self.items, attachment));
+        let begun = (!joins).then(|| OpenBlurs::begin(&mut filter, content));
+        if begun.is_some() {
             self.blurs = None;
-            begun = Some(OpenBlurs::begin(&mut filter, content));
         }
         let at = self.content(DrawItem::Filter(filter), content, quads, texels);
         if begun.is_some() {

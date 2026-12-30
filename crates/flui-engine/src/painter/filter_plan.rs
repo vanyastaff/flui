@@ -2,7 +2,7 @@
 //!
 //! Recording knows what shows of a filter ([`FilterDemand`]) and what its layer drew
 //! ([`LayerReads`]). [`FilterPlan::of`] walks the chain back for what each pass is asked for,
-//! forward for where its input holds anything, and gives every run of passes one frame over both that no map
+//! forward for where its input holds anything, and gives one frame to every run of passes that no map
 //! ends, nor a blur whose input has a frame of its own.
 
 use flui_foundation::geometry::Rect;

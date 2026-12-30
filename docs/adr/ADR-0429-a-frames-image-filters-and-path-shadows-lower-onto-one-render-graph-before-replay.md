@@ -237,11 +237,11 @@ that more than half of one sheet, and more than 131 072 texels, would lie empty.
 pass of the blurs writes one sheet with a tile for every picture, laid out like the shadows' (`record::sheet_layout`).
 A tile is a draw of its own, with its kernel and its uniforms, so pictures of any sigma and tile mode share: one whose
 blur takes fewer passes is done in the first of them. Past the first pass the shader clamps its reads to the tile it
-reads, as the sampler does at the edge of a texture. What a picture blurs has a texture without the margin a kernel
-reaches: past it a decal blur reads transparency. A picture is held against the four latest inputs, and joins one of
-up to 256 by the rule of layers, where none draws on a pixel another blurs. The inputs of a sheet hold no more pixels
-together than the attachment, the empty ones between pictures counted, or are one: the picture past that begins
-another sheet, which the same segment shows.
+reads, as the sampler does at the edge of a texture. What a picture of no other filter blurs has a texture without the
+margin a kernel reaches: past it a decal blur reads transparency. A picture is held against the four latest inputs,
+and joins one of up to 256 by the rule of layers, where none draws on a pixel another blurs. The inputs of a sheet
+hold no more pixels together than the attachment, the empty ones between pictures counted, or are one: the picture
+past that begins another sheet, which the same segment shows.
 
 A page of 24 cards that fade in is two passes, with the ground under them and the labels between, in
 place of 49. One of 24 bubbles with a path shadow each is four, in place of 121, and one of 24 cards blurred by a
