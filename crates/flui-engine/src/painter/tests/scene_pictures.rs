@@ -155,6 +155,7 @@ fn scenes_shown_by_a_segment_look_as_on_their_own() {
 /// ```diff
 /// src/record/content_place.rs
 /// -DrawItem::Spatial(op) => order.spatial(op),
+/// +DrawItem::Spatial(op) => order.apart(DrawItem::Spatial(op)),
 /// ```
 #[test]
 fn a_page_of_still_scenes_costs_one_pass() {
