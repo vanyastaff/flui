@@ -26,7 +26,7 @@ use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
 use flui_widgets::{
     ColoredBox, CustomScrollView, ItemExtentDelegate, ItemExtentDimensions, ScrollController,
-    SliverList,
+    SliverList, StickyRows,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -112,6 +112,9 @@ enum Host {
     Two,
 }
 
+/// How many rows a section of a list with sticky headers has, its header among them.
+const SECTION: usize = 4;
+
 /// How many rows the upper list of [`Host::Two`] holds.
 const UPPER: usize = 6;
 
@@ -120,6 +123,10 @@ const UPPER: usize = 6;
 struct Shape {
     host: Host,
     finds: bool,
+    /// Every [`SECTION`]th row heads a section and sticks at the top, but in [`Host::Two`].
+    sticky: bool,
+    /// The rows go up from the bottom.
+    reversed: bool,
 }
 
 impl Shape {
@@ -132,7 +139,14 @@ impl Shape {
 
 fn shape() -> impl Strategy<Value = Shape> {
     let host = prop_oneof![Just(Host::Measured), Just(Host::Authored), Just(Host::Two)];
-    (host, any::<bool>()).prop_map(|(host, finds)| Shape { host, finds })
+    let sticky = prop_oneof![3 => Just(false), 1 => Just(true)];
+    let reversed = prop_oneof![4 => Just(false), 1 => Just(true)];
+    (host, any::<bool>(), sticky, reversed).prop_map(|(host, finds, sticky, reversed)| Shape {
+        host,
+        finds,
+        sticky: sticky && host != Host::Two,
+        reversed,
+    })
 }
 
 /// The extents an authored list is told.
@@ -214,7 +228,13 @@ impl ViewState<Listed> for ListedState {
                 if finds {
                     list = list.find_index_by_key(finder);
                 }
-                list.controller(controller).boxed()
+                if view.shape.sticky {
+                    let headers = StickyRows::try_new((0..rows.len()).step_by(SECTION));
+                    list = list.sticky_rows(headers.expect("the headers ascend"));
+                }
+                list.controller(controller)
+                    .reverse(view.shape.reversed)
+                    .boxed()
             }
             Host::Two => {
                 let (upper, lower) = rows.split_at(rows.len().min(UPPER));
@@ -229,6 +249,7 @@ impl ViewState<Listed> for ListedState {
                 };
                 CustomScrollView::new((sliver(upper), sliver(lower)))
                     .controller(controller)
+                    .reverse(view.shape.reversed)
                     .boxed()
             }
         };
@@ -275,6 +296,7 @@ struct Reached {
     moved: Goal,
     kept: Goal,
     relocated: Goal,
+    stuck: Goal,
 }
 
 impl Reached {
@@ -288,6 +310,7 @@ impl Reached {
             moved: goal("a scroll toward the start moved a row that stays"),
             kept: goal("a row in sight took another index"),
             relocated: goal("a row in sight went far in the list"),
+            stuck: goal("a header stood away from its own place"),
         }
     }
 }
@@ -299,6 +322,8 @@ struct Shown {
     name: u16,
     life: u8,
     top: f64,
+    /// It is the header of the section at the top, away from its own place.
+    stuck: bool,
 }
 
 /// A scroll, by the offset it left and the one it asked for.
@@ -447,23 +472,98 @@ impl<'a> Run<'a> {
                     (height - f64::from(self.model.rows[index].extent)).abs() < NEAR,
                     "row {name} is {height} tall"
                 );
-                let top = origin.1;
+                let top = if self.shape.reversed {
+                    viewport - origin.1 - height
+                } else {
+                    origin.1
+                };
                 (top + height > NEAR && top < viewport - NEAR).then_some(Shown {
                     index,
                     name,
                     life,
                     top,
+                    stuck: false,
                 })
             })
             .collect();
-        shown.sort_by(|a, b| a.top.total_cmp(&b.top));
+        if self.shape.sticky {
+            // A stuck header lies over the rows of its section.
+            shown.sort_by_key(|row| row.index);
+        } else {
+            shown.sort_by(|a, b| a.top.total_cmp(&b.top));
+        }
         shown
+    }
+
+    /// Takes the header that stands away from its own place out of `shown`, after holding it to
+    /// where a header sticks: at the top, or as far above it as the next section pushes it.
+    fn unstick(&self, shown: &mut Vec<Shown>) -> Option<Shown> {
+        let extent = |row: &Shown| f64::from(self.model.rows[row.index].extent);
+        if let [header] = shown.as_mut_slice() {
+            // A header that fills the viewport alone: nothing beside it says where its own place is.
+            header.stuck = extent(header) > f64::from(self.model.viewport) - NEAR
+                && header.index.is_multiple_of(SECTION)
+                && self.controller.pixels() > NEAR;
+            return header.stuck.then_some(*header);
+        }
+        let (header, next) = (*shown.first()?, *shown.get(1)?);
+        assert!(
+            header.index.is_multiple_of(SECTION),
+            "the section at the top has no header in {shown:?}"
+        );
+        let own = (next.index == header.index + 1).then(|| next.top - extent(&header));
+        if own.is_some_and(|own| (own - header.top).abs() < NEAR) {
+            return None;
+        }
+        shown.remove(0);
+        assert_eq!(
+            next.index / SECTION * SECTION,
+            header.index,
+            "the header of another section stands over {shown:?}"
+        );
+        // The end of the section pushes the header off. Out of sight it is where the list guesses.
+        let section = header.index + SECTION;
+        let last = section.min(self.model.rows.len()) - 1;
+        let highest = own.unwrap_or(f64::NEG_INFINITY);
+        let room = shown
+            .iter()
+            .find(|row| row.index == last)
+            .map(|last| last.top + extent(last) - extent(&header));
+        let holds = match room {
+            Some(room) => (header.top - room.min(0.0).max(highest)).abs() < NEAR,
+            None if extent(&header) <= f64::from(self.model.viewport) => header.top.abs() < NEAR,
+            None => (highest..=NEAR).contains(&header.top),
+        };
+        assert!(
+            holds && own.is_none_or(|own| own < 0.0),
+            "{header:?} with {room:?} to its section's end over {shown:?}"
+        );
+        if let Some(own) = own
+            && own + extent(&header) > NEAR
+        {
+            shown.insert(0, Shown { top: own, ..header });
+        }
+        Some(Shown {
+            stuck: true,
+            ..header
+        })
     }
 
     fn at_rest(&mut self, step: &Step, scroll: Option<Scroll>) {
         self.tester.settle();
-        let shown = self.read();
-        let before = std::mem::replace(&mut self.shown, shown.clone());
+        let mut shown = self.read();
+        let stuck = self
+            .shape
+            .sticky
+            .then(|| self.unstick(&mut shown))
+            .flatten();
+        self.reached.stuck.reach_if(stuck.is_some());
+        let mut all = shown.clone();
+        if let Some(header) = stuck {
+            all.retain(|row| row.name != header.name);
+            all.push(header);
+        }
+        let before = std::mem::replace(&mut self.shown, all.clone());
         let (pixels, end) = (
             self.controller.pixels(),
             self.controller.max_scroll_extent(),
@@ -531,7 +631,7 @@ impl<'a> Run<'a> {
                 self.reached.end.reach();
                 assert!(
                     last.index + 1 == self.model.rows.len()
-                        && (bottom(last) - viewport).abs() <= SNAP,
+                        && (last.stuck || (bottom(last) - viewport).abs() <= SNAP),
                     "the end is not the last row {}",
                     told()
                 );
@@ -539,7 +639,7 @@ impl<'a> Run<'a> {
                 self.reached.middle.reach();
             }
         }
-        for row in &shown {
+        for row in &all {
             let Some(was) = before.iter().find(|was| was.name == row.name) else {
                 continue;
             };
@@ -553,7 +653,13 @@ impl<'a> Run<'a> {
             // it again, though the extents the list learns there bring it back in sight.
             let sought = self.shape.holds_both(was.index, row.index)
                 && (self.shape.finds || before.iter().any(|was| was.index == row.index))
-                && scroll.is_none_or(|scroll| scroll.keeps(was.top, extent, viewport));
+                && scroll.is_none_or(|scroll| {
+                    if was.stuck {
+                        row.stuck
+                    } else {
+                        scroll.keeps(was.top, extent, viewport)
+                    }
+                });
             assert!(
                 !sought || was.life == row.life,
                 "row {} lost its state {}",
@@ -565,6 +671,8 @@ impl<'a> Run<'a> {
                 to,
                 end: known,
             }) = scroll
+                && !was.stuck
+                && !row.stuck
                 && to <= known
                 && to - from > -KEPT
                 && pixels > NEAR
@@ -626,6 +734,8 @@ fn a_lazy_list_does_what_the_model_once_refused() {
             shape: Shape {
                 host: Host::Measured,
                 finds: false,
+                sticky: false,
+                reversed: false,
             },
             steps: vec![
                 Insert(35, vec![48, 10, 10, 10]),
@@ -644,6 +754,8 @@ fn a_lazy_list_does_what_the_model_once_refused() {
             shape: Shape {
                 host: Host::Measured,
                 finds: false,
+                sticky: false,
+                reversed: false,
             },
             steps: vec![Move(207, 102), To(255)],
         },
@@ -654,6 +766,8 @@ fn a_lazy_list_does_what_the_model_once_refused() {
             shape: Shape {
                 host: Host::Measured,
                 finds: true,
+                sticky: false,
+                reversed: false,
             },
             steps: vec![
                 Extent(0, 21),
@@ -669,6 +783,8 @@ fn a_lazy_list_does_what_the_model_once_refused() {
             shape: Shape {
                 host: Host::Measured,
                 finds: true,
+                sticky: false,
+                reversed: false,
             },
             steps: vec![Viewport(155), Insert(121, vec![1, 1, 10, 10])],
         },
