@@ -139,7 +139,7 @@ impl<'a> Buffers<'a> {
     #[cfg(feature = "draco")]
     pub(super) fn holds(&self, at: usize) -> bool {
         self.accessor(at)
-            .is_ok_and(|accessor| accessor.view.is_some())
+            .is_ok_and(|accessor| accessor.view.is_some() || accessor.sparse.is_some())
     }
 
     /// Takes `bytes` of what may still be unpacked, `None` for more than this target can address.
