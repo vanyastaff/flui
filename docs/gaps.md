@@ -980,14 +980,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A reader of the whole chain, the cull and the footprint of a node, adds three device pixels for a motion track that turns (`Sweep::loose`). A turned pixel that shows what a clip in a child node or a display list left stands up to half a pixel beside it, as many times farther as a map above the track scales the axes apart, and a map below the track takes what the child holds as many times farther as it does, twice over ([ADR-0517](adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)). The two multiply, so the three pixels can be short past a ratio of about six in one map alone, or of about three in one above the track and in one below it together, and a pixel beside the corner of a cut is left stale. A bound a node stores takes the track step by step and is not short. No test pins this miss.
 - The entry closes when the chain's fold carries that distance through a track as `Scope::turned` does, with a case of a track in `a_pixel_that_shows_ink_through_a_clip_is_never_lost`.
 
-### A child that alone held a side folds its parent
+### A partial frame asks about each slot of a long list alone
 
-> **Environments:** all · **Who it hurts:** Apps where one row of a long unclipped list, or a tile at the edge of a wide grid, shrinks over several frames · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps where a long unclipped list, or a wide grid, holds every row as a boundary, and one repaints · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- A scene node's stored bound is exact ([ADR-0304](adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §4). A child that draws back from a side leaves it to the parent's other children, and `held_beside` (`crates/flui-layer/src/scene/bounds.rs`) looks at four entries on each side of its slot for one that holds the side too. Where none does, the parent's effects and slots are all read, about 260 instructions each: once a frame while the child shrinks, and in each ancestor whose side the parent alone held. In a grid of five columns or more the nearest tile at the same edge is out of that reach.
-- A partial frame's walk asks about each slot of a parent alone for the same reason, where it steps over its chunks and effects a block at a time (`SubtreeCull::missed`).
-- `a_patch_over_a_list_reads_only_what_it_has_to` (`crates/flui-layer/tests/scene_bounds.rs`) holds the reads of each case.
-- The entry closes when a content keeps the bounds of runs of its slots, so a fold reads runs and not slots, with that test holding fewer reads than the list has rows. The cull and the damage read the same runs.
+- A partial frame's walk steps over a parent's chunks and effects a block at a time and asks about each of its slots alone (`SubtreeCull::missed`): what a slot draws is its child's stored bound, which a content does not hold.
+- The refit of the stored bounds keeps what runs of 16 slots draw for the last eight long parents it folded (`SlotRuns` in `crates/flui-layer/src/scene/bounds/runs.rs`), so a child that draws back from a side it alone held costs the runs over it. Slots that each stand under an effect of their own make no run: such a parent is read whole, about 260 instructions for each effect and slot.
+- The entry closes when the walk reads such runs too, and a slot under an effect of its own is part of one. `a_patch_over_a_list_reads_only_what_it_has_to` (`crates/flui-layer/tests/scene_bounds.rs`) holds the reads of the refit.
 
 ### A settled motion track can stay in the scene
 
