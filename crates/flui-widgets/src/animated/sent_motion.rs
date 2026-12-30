@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use flui_animation::{Animatable, Animation, MotionSpec, Vsync};
 use flui_foundation::geometry::Lerp;
+use flui_foundation::{ChangeNotifier, Subscription};
 use flui_layer::{
     DecorationTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackSample, TrackTime,
 };
@@ -16,6 +17,7 @@ use flui_view::environment::VsyncScope;
 use flui_view::prelude::LifecycleContext;
 
 use super::implicitly_animated::ImplicitMotion;
+use super::property_motion::relay_to;
 use super::tracked_motion::{clock_of, raster_track};
 
 /// A track that is sent on from what it shows.
@@ -171,6 +173,8 @@ pub(crate) struct SentMotion<T: SentTrack> {
     source: Rc<dyn Animation<T::Value>>,
     /// The run stated last, kept after it settles until the tree moves the value instead.
     track: Option<T>,
+    /// Whether a track may lead from one value to another.
+    may_track: fn(&T::Value, &T::Value) -> bool,
     clock: Option<ClockSource>,
     vsync: Option<Vsync>,
 }
@@ -191,6 +195,16 @@ impl<T: SentTrack> SentMotion<T> {
         motion: &MotionSpec,
         ctx: &dyn LifecycleContext,
     ) -> Self {
+        Self::on(label, value, motion, clock_of(ctx))
+    }
+
+    /// At rest at `value`, its runs stated on `clock`.
+    pub(crate) fn on(
+        label: &'static str,
+        value: T::Value,
+        motion: &MotionSpec,
+        clock: Option<ClockSource>,
+    ) -> Self {
         let progress = ImplicitMotion::new(label, 1.0, 1.0, motion);
         let ends = Ends {
             begin: value.clone(),
@@ -201,14 +215,35 @@ impl<T: SentTrack> SentMotion<T> {
             ends,
             progress,
             track: None,
-            clock: clock_of(ctx),
+            may_track: |_, _| true,
+            clock,
             vsync: None,
         }
     }
 
+    /// The same with the tree moving the value between any two that `may_track` refuses: a change of
+    /// the box's layout is no motion for the raster side.
+    pub(crate) const fn tracked_where(
+        mut self,
+        may_track: fn(&T::Value, &T::Value) -> bool,
+    ) -> Self {
+        self.may_track = may_track;
+        self
+    }
+
+    /// Tells `notifications` of each move the tree makes.
+    pub(crate) fn relay_to(&self, notifications: &Rc<ChangeNotifier>) -> Subscription {
+        relay_to(notifications, &self.progress.stream())
+    }
+
     /// Follow the ambient clock: call from `init_state` and `did_change_dependencies`.
     pub(crate) fn bind(&mut self, ctx: &dyn LifecycleContext) {
-        self.vsync = VsyncScope::maybe_of(ctx);
+        self.bind_to(VsyncScope::maybe_of(ctx));
+    }
+
+    /// Follow `vsync`.
+    pub(crate) fn bind_to(&mut self, vsync: Option<Vsync>) {
+        self.vsync = vsync;
         self.progress.bind_to(self.vsync.as_ref());
     }
 
@@ -270,7 +305,7 @@ impl<T: SentTrack> SentMotion<T> {
         let now = self.now();
         let shown = self.shown(now);
         let meets = T::meets(&shown, &end);
-        let track = if meets {
+        let track = if meets && (self.may_track)(&shown, &end) {
             self.lay(&shown, &end, motion, now)
         } else {
             None

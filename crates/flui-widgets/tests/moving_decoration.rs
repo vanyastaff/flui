@@ -1,5 +1,5 @@
 //! A box whose decoration moves, as an application mounts it: to a new one by
-//! [`AnimatedDecoratedBox`], and without end by [`RepeatingDecoratedBox`].
+//! [`AnimatedDecoratedBox`] and [`AnimatedContainer`], and without end by [`RepeatingDecoratedBox`].
 
 use std::f64::consts::TAU;
 use std::time::Duration;
@@ -8,17 +8,20 @@ use flui_animation::__runtime::VsyncDriver;
 use flui_animation::{MotionClock, MotionOverride};
 use flui_foundation::geometry::Offset;
 use flui_layer::{DecorationTrack, TrackTime};
-use flui_objects::{RenderAnimatedDecoratedBox, RenderDecoratedBox};
+use flui_objects::{
+    RenderAnimatedDecoratedBox, RenderColoredBox, RenderContainer, RenderDecoratedBox,
+};
 use flui_painting::DrawOp;
 use flui_painting::styling::{
-    BorderRadius, BorderRadiusExt, BoxDecoration, BoxShadow, Color, Gradient, SweepGradient,
+    Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
+    Color, Gradient, SweepGradient,
 };
 use flui_rendering::layout::Mounted;
 use flui_testing::scenario::Tester;
 use flui_view::environment::VsyncScope;
 use flui_widgets::{
-    AnimatedDecoratedBox, Center, ColoredBox, MotionBuilder, RepeatingDecoratedBox, SizedBox,
-    TickerMode,
+    AnimatedContainer, AnimatedDecoratedBox, Center, ColoredBox, MotionBuilder,
+    RepeatingDecoratedBox, SizedBox, TickerMode,
 };
 
 /// The track that is drawn, the decoration it rests at, and the tick the window shows.
@@ -262,4 +265,99 @@ fn a_repeating_decorated_box_keeps_its_place_and_its_child_as_the_clock_changes_
     near(shown(&mut t), (true, 10.0));
     assert_eq!(child(&mut t), first, "the child stays mounted");
     t.finish_unchecked("a glow breathes for as long as it is mounted");
+}
+
+/// The decoration a container shows at the tick of its window, and whether a track draws it; and the
+/// width of its child.
+fn contained(t: &mut Tester) -> (Option<BoxDecoration>, bool, f64) {
+    let mut frame = t.frame();
+    let at = frame.shown_at();
+    let mut boxes = frame.read_all::<Mounted<RenderContainer>, _>(|node| {
+        let node = node.configuration();
+        let track = node.drawn_decoration_track().cloned();
+        (node.decoration().cloned(), track)
+    });
+    let (_, (held, track)) = boxes.pop().expect("a container");
+    let child = frame.only::<RenderColoredBox>().expect("a child");
+    let width = child.rect().expect("laid out").width();
+    match (track, at) {
+        (Some(track), Some(at)) => (Some(track.decoration_at(at)), true, width),
+        _ => (held, false, width),
+    }
+}
+
+/// The raster side moves the decoration of a container, beside a width the tree moves and after it.
+#[test]
+fn a_container_states_the_motion_of_its_decoration_once() {
+    let at = |look: Option<BoxDecoration>, width: f64| {
+        let container = AnimatedContainer::new()
+            .width(width)
+            .height(60.0)
+            .duration(Duration::from_millis(400))
+            .child(ColoredBox::new(Color::BLACK));
+        Center::new().child(match look {
+            Some(look) => container.decoration(look),
+            None => container,
+        })
+    };
+    let mut t = Tester::mount(at(None, 80.0));
+    t.replace_root(at(Some(raised(4.0)), 80.0));
+    t.pump();
+    let (shown, is_tracked, _) = contained(&mut t);
+    assert_eq!((shown, is_tracked), (Some(raised(4.0)), false), "at once");
+
+    t.replace_root(at(Some(raised(24.0)), 80.0));
+    t.pump_for(Duration::from_millis(200));
+    let (shown, is_tracked, _) = contained(&mut t);
+    let midway = radius(&shown.expect("a decoration"));
+    assert!(is_tracked && 4.0 < midway && midway < 24.0, "{midway}");
+    assert_eq!(t.frame().report().pipeline.frames_produced, 0);
+
+    // A width of its own leaves the run of the decoration as it was.
+    t.replace_root(at(Some(raised(24.0)), 160.0));
+    t.pump_for(Duration::from_millis(100));
+    let (shown, is_tracked, width) = contained(&mut t);
+    let later = radius(&shown.expect("a decoration"));
+    assert!(is_tracked && midway < later && later < 24.0, "{later}");
+    assert!(80.0 < width && width < 160.0, "{width}");
+    t.pump_for(Duration::from_millis(600));
+    t.settle();
+    assert_eq!(contained(&mut t), (Some(raised(24.0)), false, 160.0));
+
+    t.replace_root(at(None, 160.0));
+    t.pump();
+    assert_eq!(contained(&mut t), (None, false, 160.0));
+    t.finish();
+}
+
+/// A border that grows insets the child, so the tree moves it, and the child with it. One that takes
+/// another colour is drawn by a track.
+#[test]
+fn a_container_moves_its_child_with_the_border_that_insets_it() {
+    let at = |color: Color, width: f64| {
+        let side = BorderSide::new(color, width, BorderStyle::Solid);
+        let look = BoxDecoration::with_color(Color::WHITE).set_border(Some(Border::all(side)));
+        let container = AnimatedContainer::new().width(100.0).height(60.0);
+        let container = container
+            .duration(Duration::from_millis(400))
+            .decoration(look);
+        Center::new().child(container.child(ColoredBox::new(Color::BLACK)))
+    };
+    let mut t = Tester::mount(at(Color::RED, 2.0));
+    assert_eq!(contained(&mut t).2, 96.0);
+    t.replace_root(at(Color::RED, 20.0));
+    t.pump_for(Duration::from_millis(200));
+    let (_, is_tracked, width) = contained(&mut t);
+    assert!(!is_tracked, "the tree moves it");
+    assert!(62.0 < width && width < 94.0, "{width}");
+    t.settle();
+    assert_eq!(contained(&mut t).2, 60.0);
+
+    t.replace_root(at(Color::BLUE, 20.0));
+    t.pump_for(Duration::from_millis(200));
+    let (shown, is_tracked, width) = contained(&mut t);
+    let side = shown.and_then(|shown| shown.border?.top).expect("a border");
+    assert!(is_tracked && side.color != Color::RED && side.color != Color::BLUE);
+    assert_eq!(width, 60.0);
+    t.finish();
 }
