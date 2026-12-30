@@ -1,0 +1,71 @@
+[package]
+publish = ["crates-io"]
+name = "flui-webview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The system's engine of web pages behind FLUI's `WebPage` and `WebView`"
+repository.workspace = true
+keywords = ["ui", "flui", "webview", "browser", "html"]
+categories = ["gui", "web-programming"]
+autotests = false
+
+# A capability crate (ADR-0154 §1, ADR-0597 §5): the contract crate and
+# external crates only, and its own OS code. Nothing but the facade names it.
+[dependencies]
+flui-platform = { workspace = true }
+
+# A page in an `iframe`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlElement",
+    "HtmlIFrameElement",
+    "MessageEvent",
+    "Node",
+    "Window",
+] }
+
+[dev-dependencies]
+# Reads the crate's own `[package.metadata.flui.capability]`.
+toml = { workspace = true }
+
+# The engine of the browser, in a browser (`web::tests`).
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+flui-foundation = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+wasm-bindgen-test = { workspace = true }
+web-sys = { version = "0.3", features = [
+    "History",
+    "HtmlCollection",
+    "Location",
+    "NodeList",
+] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "webview_it"
+path = "tests/main.rs"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[package.metadata.flui]
+tier = "pkg"
+tier-kind = "capability"
+order = 6
+
+# How an application registers the crate (ADR-0307 §5): `flui add web-page`
+# prints `.plugin(flui::services::web_page::WebPagePlugin::default())`.
+[package.metadata.flui.capability]
+plugin = "WebPagePlugin"
