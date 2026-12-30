@@ -914,6 +914,10 @@ fn text_input_contracts() {
             text_field::a_field_of_many_lines_stands_tall_and_takes_breaks,
         ),
         (
+            "text_field::no debug output of a field holds what was typed",
+            text_field::no_debug_output_of_a_field_holds_what_was_typed,
+        ),
+        (
             "text_form_field::validator error reaches the input decorator error line",
             text_form_field::validator_error_reaches_the_input_decorator_error_line,
         ),
