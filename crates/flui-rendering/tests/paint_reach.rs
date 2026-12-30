@@ -1013,7 +1013,8 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
         .labels
         .get("opacity")
         .expect("the opacity is labelled");
-    for (alpha, paints) in [(0.25, 2), (0.75, 3)] {
+    // The first repaint files where the strips in view lie, and the second takes them.
+    for (alpha, in_view, paints) in [(0.25, 2, 2), (0.75, 2, 3)] {
         let wakes = stage.wakes();
         update_render_object::<Mounted<RenderOpacity>>(&mut stage.owner, opacity, |o| {
             let impact = o.update(&mut RenderOpacity::new(alpha));
@@ -1044,8 +1045,8 @@ fn a_layer_update_below_a_hidden_child_is_served(route: Route) {
         );
         assert_eq!(
             stage.paints(),
-            [paints, paints, paints, 1, paints],
-            "the paint walked the strips in view and down to the opacity, and skipped strip 3 \
+            [in_view, in_view, in_view, 1, paints],
+            "the paint walked down to the opacity and skipped strip 3 \
              ({route:?})",
         );
     }

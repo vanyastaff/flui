@@ -341,6 +341,11 @@ pub struct PipelineOwner {
     /// slab slot carries a new generation and misses the map.
     boundary_records: FxHashMap<RenderId, paint::BoundaryRecord>,
 
+    /// Where the subtrees of the children under its clips lie in a content on screen, for the next
+    /// repaint to take the clean ones (ADR-0617). Beside the records and not in them: only a content
+    /// repainted again and again has any. Set with each content a paint commits, or removed.
+    subtree_runs: paint::RunsOfContents,
+
     /// The boundaries whose records hold followers, placed for hit-testing
     /// on every applied version.
     follower_boundaries: FxHashSet<RenderId>,

@@ -1,6 +1,6 @@
 //! Which chunks of a repainted content keep their recording (ADR-0304 §2).
 //!
-//! A repaint reruns every render object's paint in the content, but a chunk
+//! A repaint reruns the paint of every render object it walks, but a chunk
 //! keeps its [`ContentVersion`](flui_layer::ContentVersion) when its paint
 //! records what the content's previous paint recorded there, so the engine's
 //! recording cache, keyed by that version, replays it. The paint walk decides
@@ -56,13 +56,15 @@ use super::child_order::PaintedChildren;
 /// that pass to keep the unchanged chunks of.
 #[derive(Debug)]
 pub(super) struct PreviousChunks {
-    content: Arc<BoundaryContent>,
+    pub(super) content: Arc<BoundaryContent>,
     /// The serial of the content being built over it, which keys its
     /// entries in [`ChunkIndex`].
     serial: u64,
     /// Where the next lookup starts: chunks come back in the order they were
     /// recorded unless a parent reordered its children.
-    cursor: usize,
+    pub(super) cursor: usize,
+    /// How far the runs of the subtrees of the content are read.
+    pub(super) runs_read: usize,
     /// Whether [`ChunkIndex`] holds this content's chunks, which the first
     /// lookup that misses the forward scan files, so a reordered content
     /// costs one pass over it.
@@ -76,6 +78,7 @@ impl PreviousChunks {
             content: Arc::clone(content),
             serial,
             cursor: 0,
+            runs_read: 0,
             indexed: false,
         }
     }

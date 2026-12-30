@@ -23,6 +23,7 @@ use super::{
     records::{BoundaryRecord, Orphan, Placed, Refreshed},
     retire::Retiring,
     spilled::SpilledPool,
+    subtree_runs::{RunsOfContents, SubtreeRun},
 };
 
 /// The collections a paint pass fills and empties, kept by the owner across
@@ -67,6 +68,7 @@ impl PaintScratch {
         recycle_set(&mut composer.retiring.found);
         recycle_vec(&mut composer.retiring.boundaries);
         recycle_map(&mut composer.records);
+        recycle_map(&mut composer.content_runs);
         recycle_map(&mut composer.placed);
         recycle_vec(&mut composer.stale);
         recycle_vec(&mut composer.orphans);
@@ -115,26 +117,29 @@ impl PaintScratch {
     }
 }
 
-/// Emptied effect-slot lists kept for the next boundaries to fill: at most
-/// [`KEPT_EFFECT_SLOT_LISTS`] of them, none with room past [`KEPT_CAPACITY`].
-#[derive(Debug, Default)]
-pub(super) struct EffectSlotPool(Vec<Vec<(RenderId, EffectSlots)>>);
+/// Emptied lists of boundary records kept for the next boundaries to fill: at most
+/// [`KEPT_LISTS`] of them, none with room past [`KEPT_CAPACITY`].
+#[derive(Debug)]
+pub(super) struct ListPool<T>(Vec<Vec<T>>);
 
-impl EffectSlotPool {
-    /// An empty list for a boundary's effect slots, one kept if any is.
-    pub(super) fn take(&mut self) -> Vec<(RenderId, EffectSlots)> {
+impl<T> Default for ListPool<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T> ListPool<T> {
+    /// An empty list, one kept if any is.
+    pub(super) fn take(&mut self) -> Vec<T> {
         self.0.pop().unwrap_or_default()
     }
 
-    /// Keeps `slots`, emptied, for a later boundary, unless it has no room,
+    /// Keeps `list`, emptied, for a later boundary, unless it has no room,
     /// has room past [`KEPT_CAPACITY`] or the pool is full.
-    pub(super) fn give_back(&mut self, mut slots: Vec<(RenderId, EffectSlots)>) {
-        if slots.capacity() > 0
-            && slots.capacity() <= KEPT_CAPACITY
-            && self.0.len() < KEPT_EFFECT_SLOT_LISTS
-        {
-            slots.clear();
-            self.0.push(slots);
+    pub(super) fn give_back(&mut self, mut list: Vec<T>) {
+        if list.capacity() > 0 && list.capacity() <= KEPT_CAPACITY && self.0.len() < KEPT_LISTS {
+            list.clear();
+            self.0.push(list);
         }
     }
 }
@@ -147,8 +152,8 @@ pub(super) const KEPT_CAPACITY: usize = 1024;
 /// paragraph of a few thousand glyphs is compared without allocating.
 const KEPT_VALUE_BYTES: usize = 64 * 1024;
 
-/// The most emptied effect-slot lists [`EffectSlotPool`] keeps.
-const KEPT_EFFECT_SLOT_LISTS: usize = 256;
+/// The most emptied lists a [`ListPool`] keeps.
+const KEPT_LISTS: usize = 256;
 
 /// The least room for fragment operations the pass's shared buffer keeps
 /// between passes, whatever the last passes needed: enough for the path down
@@ -292,7 +297,10 @@ pub(super) struct ComposerScratch {
     /// inside its paint's containment and pushed before its children paint:
     /// empty between nodes.
     pub(super) own_effects: Vec<Effect>,
-    pub(super) effect_slot_vecs: EffectSlotPool,
+    pub(super) effect_slot_vecs: ListPool<(RenderId, EffectSlots)>,
+    pub(super) run_lists: ListPool<SubtreeRun>,
+    /// The emptied map of the runs a pass stages.
+    pub(super) content_runs: RunsOfContents,
     /// The rooms of replaced lists of the boundaries a content slots.
     pub(super) child_lists: SpilledPool<(RenderId, SceneNodeId), 4>,
     /// The rooms of replaced child paint orders.
@@ -360,6 +368,16 @@ impl ComposerScratch {
             .give_back(std::mem::take(&mut record.children));
     }
 
+    /// Takes back the map a pass staged its runs in, with the lists of those no content was committed
+    /// for.
+    pub(super) fn recycle_runs(&mut self, mut runs: RunsOfContents) {
+        for (_, runs) in runs.drain() {
+            self.run_lists.give_back(runs.into_room());
+        }
+        recycle_map(&mut runs);
+        self.content_runs = runs;
+    }
+
     /// Gives back what room past twice the length of the runs that recur `emptied` holds, before
     /// it goes from one run to the next: the canvas and the open runs hand their buffers round, so
     /// one very long run would leave its room with them for good.
@@ -385,6 +403,7 @@ impl ComposerScratch {
         self.republished.clear();
         self.retiring.clear();
         self.records.clear();
+        self.content_runs.clear();
         self.placed.clear();
         self.stale.clear();
         self.recorder.0.reset();

@@ -335,7 +335,11 @@ pub(crate) fn a_hidden_child_is_measured_again_once_a_paint_could_bound_it() {
         "no measure answered for it while it placed its ink, so it is painted"
     );
     stage.owner.mark_needs_paint(last);
-    assert_eq!(work(&mut stage), (window_and_shown, 1));
+    assert_eq!(
+        work(&mut stage),
+        (1, 1),
+        "the strips in view are taken as they are"
+    );
 }
 
 /// A child that shows nothing, as an opacity of 0 or a sliver out of view does, bounds the
@@ -534,7 +538,7 @@ pub(crate) fn draw_line(ctx: &mut PaintContext<'_, Variable>, top: f64) {
 }
 
 /// Paints a node's children and nothing of its own.
-fn only_children(ctx: &mut PaintContext<'_, Variable>) {
+pub(crate) fn only_children(ctx: &mut PaintContext<'_, Variable>) {
     ctx.paint_children();
 }
 

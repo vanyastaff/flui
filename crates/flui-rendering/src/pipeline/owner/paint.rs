@@ -31,6 +31,7 @@ mod retire;
 mod scratch;
 mod settled_tracks;
 mod spilled;
+mod subtree_runs;
 
 use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
@@ -46,6 +47,7 @@ use reach::{Cull, FragmentReach, Reach, Walked};
 pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, RecordedFollowers, StagedScene};
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
+pub(super) use subtree_runs::RunsOfContents;
 
 /// How far past the clips a repaint boundary's reach may lie and the boundary still be
 /// placed, in the content's units (ADR-0490 §6): a viewport's default cache extent
@@ -1061,24 +1063,45 @@ impl PipelineOwner {
         inputs: &PaintInputs<'_>,
     ) -> Walked {
         let PaintSite { origin, cull, .. } = site;
+        composer.meet_child(site.placed_as_before);
         let mark = composer.mark();
         match self.look(composer, child_id, child_node, site, inputs) {
             Look::Hidden(walked) => return walked,
+            // Where it stood and what it drew are what they were.
+            Look::Stands(stands) if site.placed_as_before && stands.measurable => {
+                if composer.take_subtree(self, child_id) {
+                    #[cfg(any(test, feature = "testing"))]
+                    self.probes.subtree_taken();
+                    return stands;
+                }
+            }
             // A chunk is kept unread by the flags of the node that drew it, and
             // these are spent: every run below is compared.
             Look::MayShowSpent => site.placed_as_before = false,
-            Look::MayShow => {}
+            Look::Stands(_) | Look::MayShow => {}
         }
         let mut painted = self.paint_subtree(composer, child_id, site, inputs);
-        if painted.shown.is_none() {
-            composer.leave_out(mark);
-        } else if painted.reach.hidden_by(cull) {
+        if painted.shown.is_some() && painted.reach.hidden_by(cull) {
             // A boundary that draws nothing is slotted where no clip is open, as
             // below a transform, and its reach does not say so: the child stays,
             // and is painted each time to learn it again.
             painted.reach = Reach::Pinned;
         }
-        composer.work.reach.keep(child_id, origin, painted)
+        let whole = Walked::of(painted.reach, cull).shown == painted.shown;
+        let mut kept = composer.work.reach.keep(child_id, origin, painted);
+        // What shows of a child is answered from its reach where that says it, so that a repaint
+        // which takes the child answers the same.
+        let by_reach = Walked::of(kept.reach, cull).shown;
+        let as_kept = whole && by_reach.is_some() == kept.shown.is_some();
+        if as_kept {
+            kept.shown = by_reach;
+        }
+        if kept.shown.is_none() {
+            composer.leave_out(child_id, mark, as_kept);
+        } else {
+            composer.file_subtree(child_id, &mark, as_kept);
+        }
+        kept
     }
 
     /// Room for the list of children `node_id` paints, as long as its last one.
@@ -1382,7 +1405,7 @@ impl PipelineOwner {
             node,
             committed.map_or(Placed::UNPLACED, |record| record.placed),
             walked.shown.unwrap_or(Reach::Nothing),
-            composer.effect_slot_pool(),
+            composer.work,
         );
         composer.publish(node, Arc::clone(&fresh.content));
         Some(Refreshed::Repainted(fresh))

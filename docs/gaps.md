@@ -1031,13 +1031,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A node that a frame leaves out of view between the settling and its report is not told, so its track stays until another track of the scene comes to rest while the node is in view.
 - The entry closes when a node that comes back into view after its track settled takes the track out, with a test.
 
-### A repaint walks every clean render object that is in view or under no clip
+### A repaint walks the clean render objects under no clip and those that hold a layer
 
-> **Environments:** all · **Who it hurts:** Apps with a large boundary that is mostly in view or under no clip (a canvas, a dense dashboard, a long unclipped column), where one changed node costs the paint of the others · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps with a large boundary with no scroll view or clip around its children, or whose rows each hold a layer or a boundary, where one changed node costs the paint of the others · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- A repaint of a boundary runs the `paint` of every render object in it that a fragment clip does not hide ([ADR-0490](adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) option 6). A chunk whose paint records what it recorded before keeps its recording ([ADR-0304](adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §2), which saves the engine's work and not the walk.
-- No record decides the reuse of a clean subtree's entries without walking it: which flags say it is clean, and where its entries, effect slots and child slots lie in the previous content.
-- The entry closes when a record decides it and a perf scenario holds the paints of one changed node among clean ones in view.
+- A repaint takes a clean child from the content it replaces where the child has siblings, a clip is open around it, its subtree is plain drawing and a repaint came before this one ([ADR-0617](adr/ADR-0617-a-repaint-takes-a-clean-subtree-from-the-content-it-replaces.md)). Every other clean child is walked, so in the first frame of a hover the rows are: its paint runs, and a chunk that records what it recorded before keeps its recording ([ADR-0304](adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §2), which saves the engine's work and not the walk.
+- Under no clip the walk keeps no reach of a child, so what the parent has to know of one it does not walk is not there. A subtree with an effect has layers to carry over and an effect slot to file for the next layer update, and one with a boundary has its slot.
+- The entry closes when the reach is kept for a child under no clip at a cost the first paint does not show, when a run carries effects and slots, and when a perf scenario holds the paints of one changed node among clean ones of each kind.
 
 ### A hidden row that holds a repaint boundary or a transform is painted to learn its reach
 
