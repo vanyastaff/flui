@@ -58,11 +58,18 @@ fn shares(pixels: &[u8], y: u32) -> Vec<f32> {
 /// +    let share = select(there, clamp((alpha - cutoff) / ramp, 0.0, 1.0), ramp > 1e-4 * whole);
 /// ```
 ///
-/// Red-check: the alpha of the depth is not turned into samples
+/// Red-check: a sample is covered only well inside
 /// ```diff
-/// src/replay/scene3d/cutouts.rs
-/// -                        alpha_to_coverage: entry_point == BY_ALPHA,
-/// +                        alpha_to_coverage: false,
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let edge = vec4<f32>(0.5) - (across * there.inward.x + down * there.inward.y);
+/// +    let edge = vec4<f32>(0.75) - (across * there.inward.x + down * there.inward.y);
+/// ```
+///
+/// Red-check: a pixel an edge crosses has its depth at every sample
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    return u32(dot(samples, vec4<f32>(1.0, 2.0, 4.0, 8.0)));
+/// +    return 0xfu;
 /// ```
 #[test]
 fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
@@ -81,6 +88,7 @@ fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
                 .with_instance(wall(cutout(image.clone(), cutoff, [GLOW; 3])));
             let pixels = render_160x100(&renderer, scene);
             let mut parts = 0;
+            let mut short = 0.0;
             for y in 10..90 {
                 let shares = shares(&pixels, y);
                 parts += shares
@@ -90,14 +98,60 @@ fn a_cut_out_ends_where_its_alpha_meets_the_cutoff() {
                 let covered: f32 = shares.iter().sum();
                 // The alpha of the texel at `x` is that of the middle of its pixel.
                 let edge = f64::from(level + 479 - 2 * y) / 8.0 + 0.5;
-                let off = (f64::from(FRAME.0) - edge - f64::from(covered)).abs();
+                let off = f64::from(FRAME.0) - edge - f64::from(covered);
+                short += off / 80.0;
                 let most = if samples == 4 { 0.3 } else { 0.55 };
                 assert!(
-                    off <= most,
+                    off.abs() <= most,
                     "row {y} at cutoff {level} and {samples} samples: {covered} pixels, edge {edge}"
                 );
             }
             assert_eq!(parts > 40, samples == 4, "{parts} pixels covered in part");
+            assert!(
+                short < 0.05,
+                "{samples} samples: {short} of a pixel is lost"
+            );
+        }
+    }
+}
+
+/// Two cut-outs that part a wall along a slanted edge leave nothing of what is behind it in between:
+/// each covers the samples on its side.
+///
+/// Red-check: an edge covers as many samples wherever it lies
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let edge = vec4<f32>(0.5) - (across * there.inward.x + down * there.inward.y);
+/// +    let edge = vec4<f32>(0.125, 0.375, 0.625, 0.875);
+/// ```
+#[test]
+fn cut_outs_that_meet_at_an_edge_leave_no_gap() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    if renderer.adapter_info().backend == wgpu::Backend::Gl {
+        // Its device picks the samples.
+        return;
+    }
+    // No texel is at the cutoff, half way between two levels.
+    for slope in [[8, 3], [5, 7], [2, 9]] {
+        let level = |x: u32, y: u32| (slope[0] * x + slope[1] * y).saturating_sub(600).min(255);
+        let level = move |x, y| u8::try_from(level(x, y)).expect("a level is at most 255");
+        let left = cutout(alphas(move |x, y| 255 - level(x, y)), 0.5, [GLOW; 3]);
+        let right = cutout(alphas(level), 0.5, [GLOW; 3]);
+        let mut near = wall(right);
+        near.transform = Matrix4::translation(0.0, 0.0, 0.1);
+        let scene = unlit(front_orthographic())
+            .with_msaa_samples(4)
+            .with_instance(wall(left))
+            .with_instance(near);
+        let pixels = render_160x100(&renderer, scene);
+        for y in 5..95 {
+            let least = shares(&pixels, y)[5..155]
+                .iter()
+                .copied()
+                .fold(1.0, f32::min);
+            assert!(least > 0.98, "{slope:?}, row {y}: {least} of a pixel");
         }
     }
 }
@@ -300,7 +354,7 @@ fn a_hole_shows_a_surface_at_the_same_depth() {
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
 /// -    let samples = cutoutSamples(in, texel);
-/// +    let samples = cutoutShare(in, texel);
+/// +    let samples = vec4<f32>(1.0);
 /// ```
 #[test]
 fn a_far_cut_out_shows_a_surface_at_the_same_depth() {

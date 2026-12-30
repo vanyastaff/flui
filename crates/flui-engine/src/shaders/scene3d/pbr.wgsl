@@ -552,6 +552,12 @@ fn cutoutTexel(in: VertexOut) -> CutoutTexel {
     return CutoutTexel(sampled, 0.0);
 }
 
+struct CutoutShare {
+    share: f32,
+    // The way its alpha grows, one long, or nothing where it is the same all over the pixel.
+    inward: vec2<f32>,
+}
+
 // The share of the pixel a cut-out covers, one where its alpha is at least the cutoff: a ramp a
 // pixel wide about the place where it is. Where the alpha changes by more in a pixel than from the
 // cutoff to nothing or to that of a full texel, the ramp ends there, so an empty texel covers
@@ -560,11 +566,12 @@ fn cutoutTexel(in: VertexOut) -> CutoutTexel {
 // The levels after the first hold that share as their alpha (`fs_covered` in
 // mipmap_downsample.wgsl), so there the ramp goes from nothing to a full texel, and between the
 // first two levels it is between the two. It takes derivatives, so it is called before any branch.
-fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> f32 {
+fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> CutoutShare {
     // That of a full texel.
     let whole = in.base_color.a * in.color.a;
     let alpha = whole * texel.base.a;
-    let change = length(vec2<f32>(dpdx(alpha), dpdy(alpha)));
+    let toward = vec2<f32>(dpdx(alpha), dpdy(alpha));
+    let change = length(toward);
     let cutoff = mix(in.factors.z, 0.5 * whole, texel.past);
     // The vertices may take a full texel past the cutoff within a pixel, and the ramp is as wide as that.
     let vertex_change = length(vec2<f32>(dpdx(whole), dpdy(whole)));
@@ -576,35 +583,36 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> f32 {
     let over = whole - in.factors.z;
     let let_through = select(select(0.0, 1.0, over >= 0.0), clamp(over / vertex_change + 0.5, 0.0, 1.0), vertex_change > 1e-6);
     // From a cutoff of nothing on, all of the surface is there.
-    return select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
+    let shown = select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
+    return CutoutShare(shown, toward / max(change, 1e-6));
 }
 
-// How many of a pixel's four samples a cut-out covers. Past the first level all of them read alike, and the
-// part of a sample left over is given to that part of the pixels.
-fn cutoutSamples(in: VertexOut, texel: CutoutTexel) -> f32 {
-    let share = cutoutShare(in, texel);
-    return floor(share * 4.0 + mix(0.5, orderedShare(in.clip_pos.xy), texel.past));
+// Which of a pixel's four samples a cut-out covers, one for each. An edge covers those on its side,
+// so the samples two surfaces leave each other along one are all of the pixel's. Past the first level
+// all four read alike, and the part of a sample left over is given to that part of the pixels.
+fn cutoutSamples(in: VertexOut, texel: CutoutTexel) -> vec4<f32> {
+    let there = cutoutShare(in, texel);
+    // Where WebGPU has the four, from the middle of the pixel.
+    let across = vec4<f32>(-0.125, 0.375, -0.375, 0.125);
+    let down = vec4<f32>(-0.375, -0.125, 0.125, 0.375);
+    let edge = vec4<f32>(0.5) - (across * there.inward.x + down * there.inward.y);
+    let spread = (vec4<f32>(1.0, 2.0, 3.0, 4.0) - orderedShare(in.clip_pos.xy)) * 0.25;
+    return select(vec4<f32>(0.0), vec4<f32>(1.0), vec4<f32>(there.share) >= mix(edge, spread, texel.past));
 }
 
-// The depth of a cut-out, at the samples it covers. Named here, they are the same on every device, and
-// two that cover as many cover the same ones.
+// The depth of a cut-out at the samples it covers, which the shader names: a device that is to turn an
+// alpha into samples does it in a way of its own (ADR-0619).
 @fragment
 fn fs_cutout_depth(in: VertexOut) -> @builtin(sample_mask) u32 {
     let samples = cutoutSamples(in, cutoutTexel(in));
-    if (samples <= 0.0) {
-        discard;
-    }
-    return (1u << u32(samples)) - 1u;
+    return u32(dot(samples, vec4<f32>(1.0, 2.0, 4.0, 8.0)));
 }
 
-// So where a shader names no samples (WebGL2): the device turns this alpha into them, in a way of its own.
+// So where a shader names no samples (WebGL2): the alpha says how many they are.
 @fragment
 fn fs_cutout_depth_by_alpha(in: VertexOut) -> @location(0) vec4<f32> {
     let samples = cutoutSamples(in, cutoutTexel(in));
-    if (samples <= 0.0) {
-        discard;
-    }
-    return vec4<f32>(0.0, 0.0, 0.0, samples * 0.25);
+    return vec4<f32>(0.0, 0.0, 0.0, dot(samples, vec4<f32>(0.25)));
 }
 
 // The light of a cut-out, where its depth stands. Another surface may lie at that depth in its
@@ -614,7 +622,7 @@ fn fs_cutout_light(in: VertexOut, @builtin(front_facing) is_front: bool) -> @loc
     let texel = cutoutTexel(in);
     let samples = cutoutSamples(in, texel);
     let shaded = shadePremultiplied(in, is_front, texel.base);
-    if (samples <= 0.0) {
+    if (!any(samples > vec4<f32>(0.0))) {
         discard;
     }
     return shaded;
@@ -634,7 +642,7 @@ fn orderedShare(at: vec2<f32>) -> f32 {
 @fragment
 fn fs_cutout(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let texel = cutoutTexel(in);
-    let share = cutoutShare(in, texel);
+    let share = cutoutShare(in, texel).share;
     let shaded = shadePremultiplied(in, is_front, texel.base);
     if (share < mix(0.5, orderedShare(in.clip_pos.xy), texel.past)) {
         discard;
