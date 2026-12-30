@@ -210,10 +210,9 @@ pub(crate) fn patch_damage(
             facts,
         );
     }
-    // The boundaries a scroll places stand in one parent, one after another:
-    // each version's chain into it is folded once for the run.
-    let (mut from, mut to) = (None, None);
-    let chains = &mut cost.placed_chains;
+    // The boundaries a scroll places stand in one parent, one after another: the chain into it is
+    // folded once for the run, and once for both versions where the patch left it.
+    let mut placed = PlacedLanding::new([old, new], facts);
     for &key in facts.placed.as_slice() {
         if Some(key) == facts.skip {
             continue;
@@ -222,10 +221,12 @@ pub(crate) fn patch_damage(
             continue;
         };
         if before.placement() != after.placement() {
-            footprints.add(placed_reach(old, &mut from, key, facts.share, chains));
-            footprints.add(placed_reach(new, &mut to, key, facts.share, chains));
+            for reach in placed.reaches(key) {
+                footprints.add(reach);
+            }
         }
     }
+    cost.placed_chains += placed.chains;
     for &(before, after) in moved.iter() {
         footprints.add(old.entry_reach(before.node, before.entry));
         footprints.add(new.entry_reach(after.node, after.entry));
@@ -241,34 +242,81 @@ pub(crate) fn patch_damage(
     (damage, cost)
 }
 
-/// Where the subtree of the placed boundary `key` lands in one version,
-/// read through `landing`, the last placed boundary's parent, while the
-/// parent is the same; `share` off reads it through its own chain. `chains`
-/// counts the chains read.
-fn placed_reach<'v>(
-    geometry: Geometry<'v>,
-    landing: &mut Option<ContentLanding<'v>>,
-    key: NodeKey,
-    share: bool,
-    chains: &mut u64,
-) -> Reach {
-    let Some(parent) = geometry.parent(key).filter(|_| share) else {
-        *chains += 1;
-        return geometry.subtree_reach(key);
-    };
-    if landing
-        .as_ref()
-        .is_none_or(|landing| landing.node() != parent)
-    {
-        *landing = Some(geometry.landing(parent, share));
+/// Where the subtrees of the boundaries a patch placed land, read through a landing of their
+/// parent that is kept while the next one stands in the same.
+struct PlacedLanding<'v, 'f> {
+    /// The version before the patch and the one after it,
+    versions: [Geometry<'v>; 2],
+    facts: &'f PatchFacts<'f>,
+    /// and the landing of the last parent in each.
+    landings: [Option<ContentLanding<'v>>; 2],
+    /// The last parent both versions place a boundary in, and whether the patch left it and the way
+    /// to it: the later landing then serves both.
+    shared: Option<(NodeKey, bool)>,
+    chains: u64,
+}
+
+impl<'v, 'f> PlacedLanding<'v, 'f> {
+    fn new(versions: [Geometry<'v>; 2], facts: &'f PatchFacts<'f>) -> Self {
+        Self {
+            versions,
+            facts,
+            landings: [None, None],
+            shared: None,
+            chains: 0,
+        }
     }
-    let landing = landing
-        .as_mut()
-        .expect("BUG: the parent's landing was set above");
-    let read = landing.chains();
-    let reach = landing.child_reach(key);
-    *chains += landing.chains() - read;
-    reach
+
+    /// Where `key`, placed in both versions, lands before the patch and after it. With sharing off
+    /// each is read through its own chain.
+    fn reaches(&mut self, key: NodeKey) -> [Reach; 2] {
+        let [before, after] = self.versions.map(|version| version.parent(key));
+        if self.facts.share
+            && let Some(parent) = after.filter(|_| before == after)
+        {
+            let one = match self.shared {
+                Some((last, one)) if last == parent => one,
+                _ => {
+                    !self.facts.touched.contains(parent)
+                        && same_chain(parent, self.versions[1], self.facts)
+                }
+            };
+            self.shared = Some((parent, one));
+            if one {
+                return self.through(1, parent, self.versions, key);
+            }
+        }
+        let mut reach = |at: usize, parent: Option<NodeKey>| {
+            let version = self.versions[at];
+            if let Some(parent) = parent.filter(|_| self.facts.share) {
+                self.through(at, parent, [version], key)[0]
+            } else {
+                self.chains += 1;
+                version.subtree_reach(key)
+            }
+        };
+        [reach(0, before), reach(1, after)]
+    }
+
+    /// Where `key` lands as each of `versions` places it, through the landing of `parent` in the
+    /// version at `at`.
+    fn through<const N: usize>(
+        &mut self,
+        at: usize,
+        parent: NodeKey,
+        versions: [Geometry<'v>; N],
+        key: NodeKey,
+    ) -> [Reach; N] {
+        let landing = &mut self.landings[at];
+        if landing.as_ref().map(ContentLanding::node) != Some(parent) {
+            *landing = None;
+        }
+        let landing = landing.get_or_insert_with(|| self.versions[at].landing(parent, true));
+        let read = landing.chains();
+        let reaches = landing.child_reaches(versions, key);
+        self.chains += landing.chains() - read;
+        reaches
+    }
 }
 
 /// The working vectors of [`SceneVersion::texture_damage`],
@@ -834,7 +882,8 @@ fn content_damage(
             footprints.add(landing.entry_reach(EntryIndex::at(index)));
         }
     }
-    let mut landing = old.landing(key, facts.share);
+    // Its own effects may differ, the way to it does not.
+    landing.turn_to(old, facts.share && same_chain(key, new, facts));
     for index in 0..old_entries.len() {
         if top(old_entries, kept, index) {
             footprints.add(landing.entry_reach(EntryIndex::at(index)));
@@ -941,6 +990,7 @@ fn same_chain(key: NodeKey, new: Geometry<'_>, facts: &PatchFacts<'_>) -> bool {
         }
         at = parent;
     }
+    // One the patch took out of the scene is damaged whole by the slot that is gone.
     true
 }
 

@@ -13027,6 +13027,9 @@
         },
         "params": {
           "default": null
+        },
+        "tells_queued": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -13973,6 +13976,17 @@
           },
           "required": [
             "hello"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "queued": {
+              "$ref": "#/$defs/RequestId"
+            }
+          },
+          "required": [
+            "queued"
           ],
           "type": "object"
         },
@@ -17842,18 +17856,6 @@
         },
         {
           "const": "phase",
-          "type": "string"
-        },
-        {
-          "const": "semantics",
-          "type": "string"
-        },
-        {
-          "const": "scene",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
           "type": "string"
         }
       ]

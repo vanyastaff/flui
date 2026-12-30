@@ -37,7 +37,7 @@ flowchart TB
     HO["Headless&lt;Observed&gt;: view на ручных часах"]
     HU["Headless&lt;Unobserved&gt;: без агента, для замеров"]
     AR["AppRun: целое Application"]
-    DV["flui_driver::Device: устройство"]
+    DV["flui_driver::Driver: устройство"]
   end
   subgraph app["В приложении"]
     AG["агент окна: locate, жест до actionable, wait, audit"]
@@ -152,14 +152,12 @@ BASELINES.hold("label_change_kept", &cost);
 испорченных строк агента говорят строками с `flui_runtime::agent::Session` в тестах
 `flui-runtime`, который владеет этим разговором.
 
-`flui-driver`: `Driver` становится `Device: Connection` (одна запущенная цель, её дорожки и
-соединение). Остаются `Launch` без headless, дорожки, `os_input`, трасса, снятие кадров и сборка
-жеста для пути `os`. Уходят `window.rs`, `compose.rs` (жесты синтетического и
-семантического путей отвечает агент), `scenario.rs` и `WindowSpec` (проверку окна делает
-`Tester::attach`), `steps.rs` (журнал `Tester`), закрытый `trait Connection` (его место занимает
-`flui_protocol::client::Connection`), `connection/in_process.rs`, `report.rs` (уходит в протокол),
-`pixels/{metric,baseline,codec}` (уходят в `flui-painting`), фича `headless` и ребро к
-`flui-testing`. `flui-cli` теряет свой клиент агента и говорит через `Device`.
+`flui-driver`: `Driver` реализует `Connection` (одна запущенная цель, её дорожки и соединение).
+Уходят `Element`, `ElementLocator` и `expect`: тест пишется через `Tester`. Остаются чтения окна
+(`window.rs`), `compose.rs` (его зовут CLI, MCP и путь `os`) и запуск в памяти (`Launch::headless`,
+фича `headless`): на нём стоят исследование приложения и тесты, которые оно пишет, им нужны десятки
+запусков на виртуальных часах. Пиксельные метрика и кодек остаются в драйвере, пока у них один
+потребитель. `flui-cli` теряет свой клиент агента и говорит через `Driver`.
 
 Фасад `flui::testing`: `Tester`, `TestWindow`, `WindowSpec`, `Find`, `find`, матчеры, `gesture`,
 `Frame`, `Settled`, `TestError`, `TestReport`, `scenarios!`, `audit`, `perf`, `heap`, `doubles`,

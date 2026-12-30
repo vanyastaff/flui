@@ -7,5 +7,5 @@
 
 ### Changed
 
-- **`flui-protocol`**: protocol 0.104 adds values to `WorkKind`, so an application that speaks it refuses older
+- **`flui-protocol`**: protocol 0.105 adds values to `WorkKind`, so an application that speaks it refuses older
   clients. A client reads a kind it does not know as `WorkKind::Unknown`.
