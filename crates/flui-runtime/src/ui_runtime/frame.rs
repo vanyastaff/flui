@@ -1269,6 +1269,14 @@ impl UiRuntime {
             hover_panic.absorb(presentation.follow_popups());
         }
 
+        // A detector this build removed left its contests to be settled after it, and nothing else
+        // comes back for them: the contenders that stayed are told now, with all that left gone.
+        for presentation in self.presentations.iter() {
+            hover_panic.contain(|| {
+                presentation.gestures().drain_deferred_arena_resolutions();
+            });
+        }
+
         // Each window refreshes from its own acknowledged tree. A sibling's
         // failed segment cannot substitute its tree or suppress this work.
         for presentation in self

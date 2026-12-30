@@ -4,3 +4,6 @@
   `on_tap` is no longer lost. The first of the two to give up waiting ended the hold of both, and the contest went
   to the second, which then gave up too. `GestureArenaEntry::hold` and `release` are each member's own: the end of the
   contact settles a held contest when the last that holds it lets go.
+- **`flui-interaction`**: a tap that waited for a double tap is not told to a `GestureDetector` that is leaving the tree
+  with the one that waited. A double tap or a tap of several fingers that is cancelled leaves its contest to be settled
+  after what cancelled it, and `flui-runtime` settles a contest that a build left in that build's frame.

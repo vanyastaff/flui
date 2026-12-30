@@ -669,6 +669,9 @@ The frame drains deferred arena decisions and queued pointer motion in
 presentation insertion order. Each phase has its own containment boundary:
 a failing callback does not suppress the remaining motion or a sibling's
 accepted work, and the first failure resumes after the input pass completes.
+The decisions that the frame's own build leaves (a recognizer it unmounted held a
+contest) are drained before the hover refresh of the same frame: nothing else comes
+back for them on a still screen (`a_contest_a_build_leaves_is_settled_in_its_frame`).
 Ambient hover refresh uses each presentation's own hit-test tree only when
 that tree's terminal revision has been acknowledged. A failed or uncommitted
 sibling supplies neither another window's tree nor a reason to skip a

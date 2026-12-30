@@ -231,7 +231,15 @@ impl DoubleTapGestureRecognizer {
                 entry.resolve(GestureDisposition::Rejected);
             });
             keep_first(&mut first, candidate, "double tap first rejection");
-            let candidate = caught(|| entry.release());
+            // A recognizer that is cancelled lets go in the middle of what cancels it, such as a tree
+            // that is going away with the other contenders: the contest is settled after that.
+            let candidate = caught(|| {
+                if cancelled {
+                    entry.release_deferred();
+                } else {
+                    entry.release();
+                }
+            });
             keep_first(&mut first, candidate, "double tap hold release");
         }
         let candidate = caught(|| {

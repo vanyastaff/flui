@@ -2,9 +2,9 @@
 //!
 //! Three [`GestureDetector`]s stand one in another, each with slots of its own that a step may
 //! change while fingers are down. Whatever the fingers do, every gesture that was told to have
-//! begun is told to have ended before the screen is still again (a second down of a double tap apart,
-//! which has no callback for that), nothing is told out of its
-//! order, and a cleared slot is told nothing more. A plain gesture made on the still screen
+//! begun is told to have ended before the screen is still again (a second down of a double tap
+//! apart, which has no callback for that), nothing is told out of its order, and a cleared slot is
+//! told nothing more. A plain gesture made on the still screen
 //! (one contact, two quick ones, a hold, a stroke along an axis) is known in advance: the model
 //! says which detector takes it, and that no other does.
 
@@ -385,7 +385,7 @@ enum Step {
     Away,
     /// The fingers lift, and the screen is still.
     Rest,
-    /// A plain gesture in the detector of this depth, on the still screen.  The mouse makes it, or a finger.
+    /// A plain gesture in the detector of this depth, on the still screen. The mouse makes it, or a finger.
     Plain(u8, Plain, bool),
 }
 
@@ -779,4 +779,53 @@ fn a_tap_is_taken_around_two_detectors_that_wait_for_a_second() {
         run.follow(&Step::Plain(2, Plain::Tap, mouse));
         run.tester.finish();
     }
+}
+
+/// A tap waits for two double taps under it, and nobody has told of it yet.
+fn waiting_tap(reached: &Reached) -> Run<'_> {
+    let tap = Slots {
+        tap: true,
+        ..Slots::default()
+    };
+    let double_tap = Slots {
+        double_tap: true,
+        ..Slots::default()
+    };
+    let mut run = Run::open([tap, double_tap, double_tap], reached);
+    run.follow(&Step::To(0, 127, 127));
+    run.follow(&Step::Lift(0));
+    assert!(!told_a_tap(&run), "the tap waits for a second");
+    run
+}
+
+fn told_a_tap(run: &Run<'_>) -> bool {
+    run.log.borrow().iter().any(|&(_, told)| told == Told::Tap)
+}
+
+#[test]
+fn a_tap_that_waits_is_not_told_to_a_detector_that_left() {
+    let goals = Goals::new();
+    let reached = Reached::at_least(0, &goals);
+    let mut run = waiting_tap(&reached);
+    run.follow(&Step::Away);
+    run.follow(&Step::Rest);
+    assert!(
+        !told_a_tap(&run),
+        "the detector left before the tap was its"
+    );
+    run.tester.finish();
+}
+
+#[test]
+fn a_tap_that_waits_is_told_once_nobody_waits_for_a_second() {
+    let goals = Goals::new();
+    let reached = Reached::at_least(0, &goals);
+    let mut run = waiting_tap(&reached);
+    run.slots[1] = Slots::default();
+    run.slots[2] = Slots::default();
+    run.give();
+    run.tester.settle();
+    assert!(told_a_tap(&run), "the double taps are gone");
+    run.follow(&Step::Rest);
+    run.tester.finish();
 }
