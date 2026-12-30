@@ -1507,6 +1507,10 @@ impl NavigatorHandle {
         route: RouteId,
         failure: &mut flui_foundation::panic::FirstPanic,
     ) -> bool {
+        // Nothing takes a last page off, so nothing asks its blocker.
+        if self.keeps_last_page(route) {
+            return false;
+        }
         let Some(stack) = super::page_stack::stack_of(self, route) else {
             return false;
         };
@@ -1567,6 +1571,12 @@ impl NavigatorHandle {
             }
             history.remove_route(id, result)
         })
+    }
+
+    /// Whether [`take_off`](Self::take_off) refuses `id`: it is the last page a Router
+    /// shows here.
+    pub(crate) fn keeps_last_page(&self, id: RouteId) -> bool {
+        self.removes_last_page(&self.shared.history.borrow_mut(), id)
     }
 
     /// Pop the top route with no result.
@@ -2202,13 +2212,20 @@ impl NavigatorHandle {
     /// navigator — the per-pointer-down predicate must not admit a second,
     /// overlapping gesture start.
     pub(crate) fn pop_gesture_enabled(&self, route: RouteId) -> bool {
-        if self.user_gesture_in_progress() {
+        // A blocker hears only of a swipe the page would leave by, and its
+        // code may have navigated.
+        self.leaves_by_swipe(route)
+            && !self.page_stack_would_block_pop(route)
+            && self.leaves_by_swipe(route)
+    }
+
+    /// [`pop_gesture_enabled`](Self::pop_gesture_enabled), but for the blockers
+    /// of the page.
+    fn leaves_by_swipe(&self, route: RouteId) -> bool {
+        if self.user_gesture_in_progress() || !self.swipe_takes_one_entry(route) {
             return false;
         }
-        if !self.swipe_takes_one_entry(route) || self.page_stack_would_block_pop(route) {
-            return false;
-        }
-        // The veto is *this* route's own, not the top of the stack's —
+        // The veto is *this* route's own, not the top of the stack's:
         // `RouteHistory::vetoes_pop` is that per-route check. See its doc.
         let (is_first, will_handle_pop_internally, vetoes_pop) = {
             let history = self.shared.history.borrow_mut();

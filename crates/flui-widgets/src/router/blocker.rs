@@ -78,7 +78,8 @@ impl<'a> BlockedNavigation<'a> {
         Self { from, to, cause }
     }
 
-    /// Current top location before the navigation edit, if any.
+    /// The location the edit leaves, if any: the one on top, or that of the
+    /// covered page [`PageHandle::dismiss`] takes off.
     #[must_use]
     pub const fn from(&self) -> Option<&'a RoutePath> {
         self.from
@@ -129,7 +130,8 @@ pub(super) struct RegisteredBlocker {
 /// It is for work a user would lose by an edit, one made under an open dialog
 /// included; a popup of a plain navigator around the `Router` covers it, as a
 /// page does. [`RouterHandle::recheck`](super::RouterHandle::recheck) does not
-/// ask it: an entry the guard no longer admits leaves. A page that only asks
+/// ask it: an entry the guard no longer admits leaves, and the router goes where
+/// the guard sends it. A page that only asks
 /// before a Back takes a [`PopScope`](crate::PopScope), which is asked first
 /// and holds no edit of a [`RouterHandle`](super::RouterHandle); who may enter
 /// an entry is [`Router::guard`](super::Router::guard)'s to say, asked last.
