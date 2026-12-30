@@ -259,15 +259,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Every host reports what the system opens the application with, and `flui-app` routes it to the window's Router and to `Application::on_open_files` ([ADR-0339](adr/ADR-0339-an-opened-url-has-one-destination-decided-at-the-runner.md)). One instance keeps a later launch's links and files on Linux and Windows (ADR-0254 §4). What has run where, and the device runs still owed, are the rows of [App lifecycle](platform-parity.md#app-lifecycle).
 - `flui build windows --msix` declares the application's URL schemes and file types as `uap:Protocol` and `uap:FileTypeAssociation` in the package's manifest, and an unpackaged run registers them itself; no packaged application has been opened from a link or a file yet ([Distribution is unaudited](#distribution-is-unaudited)).
 - `flui build ios` and `flui build macos` write the `associated-domains` of the manifest into the `com.apple.developer.associated-domains` entitlement when `[signing.apple]` names a certificate and a profile that allows it, and leave the bundle unsigned without an identity; a `--universal` macOS build or one off a Mac stages no bundle and signs nothing, and says so. No signed bundle has run on a device or a Mac: no universal link has opened an application, and no profile from a developer account has been decoded and checked. A macOS bundle is not notarised, so Gatekeeper refuses a downloaded copy ([Code signing and notarisation](platform-parity.md#distribution)).
+- On Linux a program other than FLUI's own later process that calls the running instance's `org.freedesktop.Application.Open` with more than 64 URIs, or a longer one than an application keeps, is answered as if all had opened: the rest is dropped as the call is read.
 - On X11 neither the first launch nor a forwarded one completes its startup notification, so a launcher that shows one waits for its own timeout.
 - A Linux window carries the application id as its Wayland app id and X11 class, and the desktop entry `flui build linux` writes matches it (ADR-0351); no shell (GNOME, KDE) has matched one on a desktop yet, and Windows sets no AppUserModelID ([App identity](platform-parity.md#app-lifecycle)).
-
-### A later launch is acknowledged before its link is routed
-
-> **Environments:** Linux, Windows · **Who it hurts:** A user who opens a link the running application refuses · **Parity:** [App lifecycle](platform-parity.md#app-lifecycle)
-
-- A later launch of a single-instance application hands its links to the running instance, which answers it as taken once the application holds the launch, before the runner admits each link ([ADR-0339](adr/ADR-0339-an-opened-url-has-one-destination-decided-at-the-runner.md) §6). A link the runner then refuses (one the application does not declare, one for a window that closed) is only logged: the later process has exited believing its link was opened, and the user sees nothing.
-- Telling it needs the hand-back to wait for the runner's answer and carry a refusal: a new answer in the Windows pipe frame and the Linux `org.freedesktop.Application` reply, and an `AppHandler::opened` that returns what became of each URL to the host. Until the hand-back carries it, a refusal reaches no host.
 
 ### Some exits of a window's opening have no test
 

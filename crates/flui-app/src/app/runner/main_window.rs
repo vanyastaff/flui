@@ -912,7 +912,9 @@ where
 /// windows carry as their class and app id), as its one instance when
 /// `one_instance` holds and there is an id to name it by
 /// (`CurrentHost::start_single`):
-/// `None` when another process of the application took this launch. The
+/// `None` when another process of the application took this launch, and
+/// [`LaunchError::LinksRefused`] when it took it but for links it does not
+/// open. The
 /// Wayland and X11 hosts run their IO sources (XIM, IBus, logind, the
 /// settings portal, the session bus), and the Windows host its single-instance
 /// pipe, on the application's IO runtime, so a process runs one (ADR-0327 §3);
@@ -941,6 +943,10 @@ fn start_host(
         {
             flui_native::HostStart::Started(platform) => Ok(Some(platform)),
             flui_native::HostStart::Forwarded => Ok(None),
+            flui_native::HostStart::Refused(refused) => Err(LaunchError::LinksRefused {
+                links: refused.len(),
+                reasons: refused.to_string(),
+            }),
         };
     }
     host.start_with(executor, app_id)
