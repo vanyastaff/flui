@@ -14,7 +14,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     AnchorSnap, Center, ColoredBox, PageController, PageView, ScrollController, ScrollView,
-    SingleChildScrollView, SizedBox, ViewportFraction,
+    SingleChildScrollView, SizedBox, Stack, ViewportFraction,
 };
 
 use crate::common::{LaidOut, lay_out, pager_alternatives, tight};
@@ -63,8 +63,8 @@ fn pixels(controller: &PageController) -> f64 {
 /// Red-check: let a leaf at rest stay where new extents leave it.
 /// ```diff
 /// src/scroll/scroll_owner.rs
-/// -        if leaves_it == Some(true) && is_free() {
-/// +        if leaves_it == Some(false) && is_free() {
+/// -        if leaves_it == Some(true) && stands && is_free() {
+/// +        if leaves_it == Some(false) && stands && is_free() {
 /// ```
 #[test]
 fn a_pager_at_its_end_comes_to_rest_on_a_page_as_more_come() {
@@ -215,8 +215,8 @@ fn a_pager_squeezed_to_nothing_turns_no_further_than_its_last_page() {
 /// Red-check: keep the offer the last scroll made.
 /// ```diff
 /// src/scroll/page_view.rs
-/// -        self.turns_moved();
-/// +        let _ = Self::turns_moved;
+/// -        self.follow_turns();
+/// +        let _ = Self::follow_turns;
 /// ```
 #[test]
 fn the_turns_offered_follow_the_pages_a_pager_has() {
@@ -276,8 +276,8 @@ fn a_finger_beside_the_menu_button_of_a_pager_turns_the_page() {
 /// Red-check: keep a turn made without room to the pager.
 /// ```diff
 /// src/scroll/scroll_controller.rs
-/// -            self.writer.notify();
-/// +            let _ = &self.writer;
+/// -        if is_taken && before.to_bits() != page.to_bits() {
+/// +        if is_taken && false {
 /// ```
 #[test]
 fn a_turn_of_a_pager_squeezed_to_nothing_changes_the_turns_it_offers() {
@@ -321,4 +321,65 @@ fn a_pager_squeezed_to_nothing_as_it_turns_says_the_page_it_turns_to() {
     t.replace_root(pager(&controller, 3, WINDOW));
     t.settle();
     t.finish();
+}
+
+/// A pager without room says its page as its pages change in number.
+///
+/// Red-check: follow its turns alone.
+/// ```diff
+/// src/scroll/page_view.rs
+/// -            follower.follow();
+/// +            follower.follow_turns();
+/// ```
+#[test]
+fn a_pager_squeezed_to_nothing_says_the_page_it_is_left_with() {
+    let controller = on(3, 1.0);
+    let mut t = Tester::mount(pager(&controller, 4, WINDOW));
+    t.settle();
+    t.replace_root(pager(&controller, 4, 0.0));
+    t.settle();
+    for (count, label) in [(2, "Page 2 of 2"), (3, "Page 3 of 3")] {
+        t.replace_root(pager(&controller, count, 0.0));
+        t.settle();
+        t.expect(&find::text(label), exists());
+    }
+    t.replace_root(pager(&controller, 3, WINDOW));
+    t.finish();
+}
+
+/// Two pagers that follow each other stand on one page, also while neither has room.
+///
+/// Red-check: tell of a page asked for again; the two call each other without end.
+/// ```diff
+/// src/scroll/scroll_controller.rs
+/// -        if is_taken && before.to_bits() != page.to_bits() {
+/// +        if is_taken {
+/// ```
+#[test]
+fn two_pagers_that_follow_each_other_agree_without_room() {
+    let pagers = [on(0, 1.0), on(0, 1.0)];
+    let both = |width| {
+        let one = |at: usize| pager(&pagers[at], 3, width).into_view().boxed();
+        Stack::new(vec![one(0), one(1)])
+    };
+    let mut t = Tester::mount(both(WINDOW));
+    t.settle();
+    let follow = |from: &PageController, to: &PageController| {
+        let (page, to) = (from.clone(), to.clone());
+        from.listenable().listen(Rc::new(move || {
+            let page = page.page().expect("laid out").round() as usize;
+            to.jump_to_page(page).expect("no build runs");
+        }))
+    };
+    let _links = [
+        follow(&pagers[0], &pagers[1]),
+        follow(&pagers[1], &pagers[0]),
+    ];
+    t.replace_root(both(0.0));
+    t.settle();
+    pagers[1].jump_to_page(2).expect("no build runs");
+    assert_eq!(pagers[0].page(), Some(2.0));
+    t.replace_root(both(WINDOW));
+    t.settle();
+    assert_eq!(pagers.each_ref().map(PageController::page), [Some(2.0); 2]);
 }

@@ -54,7 +54,7 @@
 //!   [`PageView::cache_extent`]'s default keeps no neighbouring pages laid out,
 //!   the same as with implicit scrolling off — see that method's docs.
 //! - **`PageController::animate_to_page`/`next_page`/`previous_page`**
-//!   (ADR-0037) delegate to [`ScrollController::animate_to`] — see that
+//!   (ADR-0037) run as [`ScrollController::animate_to`] does; see that
 //!   type's module docs for the "no `Future`" limitation this inherits, and
 //!   [`PageController::next_page`]/[`PageController::previous_page`]'s own
 //!   docs for end-of-range behavior.
@@ -151,7 +151,7 @@ impl Pages {
 
 /// The page count of the [`PageView`] a [`PageController`] drives.
 ///
-/// The cell is the pager's own: the pager writes it in `build`, and the slot
+/// The cell is the pager's own: the pager writes it as it takes a view, and the slot
 /// only lends it to [`PageController::page`] while the pager holds the
 /// [`PageCountAttachment`] that put it there. A later pager that takes the
 /// controller replaces it; the pager that lets go of the controller (a swap
@@ -498,7 +498,7 @@ impl Intent for PageIntent {}
 /// pages its `pages` cell counts.
 struct PageAction {
     controller: PageController,
-    /// The pager's own page count, which `build` writes.
+    /// The pager's own pages.
     pages: Rc<Cell<Pages>>,
     /// Under reduced motion a turn lands at once.
     reduced_motion: bool,
@@ -992,14 +992,6 @@ impl PageViewState {
         }
     }
 
-    /// Tells who offers the turns when which are possible changed.
-    fn turns_moved(&self) {
-        let turns = possible_turns(&self.controller, self.page_count.get().count);
-        if self.offered_turns.replace(turns) != turns {
-            self.turns_change.notify_listeners();
-        }
-    }
-
     /// Subscribes to `self.controller`'s current listenable, tracking
     /// `round(page)` changes, and lends this pager's page count to the
     /// controller for as long as the subscription lasts. A change is recorded,
@@ -1009,40 +1001,77 @@ impl PageViewState {
     /// [`did_update_view`](ViewState::did_update_view) remove from the exact
     /// listenable this registered on.
     fn register_page_listener(&mut self) {
-        let last_reported = Rc::clone(&self.last_reported_page);
-        let has_callback = Rc::clone(&self.has_callback);
-        let controller = self.controller.clone();
-        let offered_turns = Rc::clone(&self.offered_turns);
-        let page_count = Rc::clone(&self.page_count);
-        let turns_change = self.turns_change.clone();
-        let pending = Rc::clone(&self.pending_pages);
-        let rebuild = self.rebuild.clone();
-
+        let follower = self.page_follower();
         let listenable = self.controller.listenable();
-        let listener_id = listenable.listen(std::rc::Rc::new(move || {
-            // Nobody knows before the first layout.
-            let Some(page) = controller.page() else {
-                return;
-            };
-            // Before anything else: the turns an action offers follow the
-            // position whether or not a page was crossed or anyone listens.
-            let pages = page_count.get().count;
-            let turns = possible_turns(&controller, pages);
-            if offered_turns.replace(turns) != turns {
-                turns_change.notify_listeners();
-            }
-            let page = page.round().max(0.0) as i64;
-            if page != last_reported.get() {
-                last_reported.set(page);
-                if has_callback.get() {
-                    pending.borrow_mut().push_back(page as usize);
-                }
-                // The page label assistive technology reads follows the page.
-                rebuild.schedule(RebuildReason::StateChange);
-            }
-        }));
-        self.page_listener = Some(listener_id);
+        self.page_listener = Some(listenable.listen(std::rc::Rc::new(move || follower.follow())));
         self.page_count_attachment = Some(self.controller.attach_page_count(&self.page_count));
+    }
+
+    fn page_follower(&self) -> PageFollower {
+        PageFollower {
+            controller: self.controller.clone(),
+            pages: Rc::clone(&self.page_count),
+            offered_turns: Rc::clone(&self.offered_turns),
+            turns_change: self.turns_change.clone(),
+            last_reported: Rc::clone(&self.last_reported_page),
+            has_callback: Rc::clone(&self.has_callback),
+            pending: Rc::clone(&self.pending_pages),
+            rebuild: self.rebuild.clone(),
+        }
+    }
+}
+
+/// What follows the page a pager is on: the turns offered, the callback and the label.
+struct PageFollower {
+    controller: PageController,
+    pages: Rc<Cell<Pages>>,
+    offered_turns: Rc<Cell<(bool, bool)>>,
+    turns_change: ChangeNotifier,
+    last_reported: Rc<Cell<i64>>,
+    has_callback: Rc<Cell<bool>>,
+    pending: Rc<RefCell<VecDeque<usize>>>,
+    rebuild: RebuildHandle,
+}
+
+impl PageFollower {
+    /// The page shown, by this pager's own count: another pager may have the controller too.
+    fn page(&self) -> Option<f64> {
+        let position = self.controller.position();
+        if !position.has_applied_viewport_dimension() {
+            return None;
+        }
+        let (pages, fraction) = (self.pages.get(), self.controller.viewport_fraction());
+        Some(match position.cached_page() {
+            Some(cached) => pages.shown(cached, fraction),
+            None => current_page(&ScrollMetrics::from(&position), fraction, Some(pages.count)),
+        })
+    }
+
+    /// Tells who offers the turns when which are possible changed.
+    fn follow_turns(&self) {
+        let turns = possible_turns(&self.controller, self.pages.get().count);
+        if self.offered_turns.replace(turns) != turns {
+            self.turns_change.notify_listeners();
+        }
+    }
+
+    fn follow(&self) {
+        // Nobody knows before the first layout.
+        let Some(page) = self.page() else {
+            return;
+        };
+        // Before anything else: the turns an action offers follow the
+        // position whether or not a page was crossed or anyone listens.
+        self.follow_turns();
+        let page = page.round().max(0.0) as i64;
+        if page != self.last_reported.get() {
+            self.last_reported.set(page);
+            if self.has_callback.get() {
+                self.pending.borrow_mut().push_back(page as usize);
+            }
+            // The page label assistive technology reads follows the page.
+            self.rebuild.schedule(RebuildReason::StateChange);
+        }
     }
 }
 
@@ -1169,9 +1198,13 @@ impl ViewState<PageView> for PageViewState {
         self.page_count.set(Pages::of(new_view));
 
         self.follow_controller(new_view);
-        // Other pages and another controller offer other turns; a place that layout moves is heard of
-        // by the position's listener.
-        self.turns_moved();
+        let follower = self.page_follower();
+        if self.controller.position().cached_page().is_some() {
+            // No layout of a pager without room moves its position, which would tell.
+            follower.follow();
+        } else {
+            follower.follow_turns();
+        }
     }
 
     fn dispose(&mut self) {

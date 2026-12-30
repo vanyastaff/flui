@@ -1395,7 +1395,8 @@ impl ScrollOwner {
         let leaves_it =
             failure.contain(|| is_on_target(old, &before.metrics) && !is_on_target(&new, now));
         failure.retire(new);
-        if leaves_it == Some(true) && is_free() {
+        let stands = self.controller.pixels().to_bits() == now.pixels.to_bits();
+        if leaves_it == Some(true) && stands && is_free() {
             self.settle_from_rest(failure);
         }
     }

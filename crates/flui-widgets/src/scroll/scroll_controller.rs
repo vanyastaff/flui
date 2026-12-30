@@ -319,12 +319,13 @@ impl ScrollController {
     /// Takes `page` for the one a viewport squeezed to nothing opens on, and tells who follows the
     /// position. Answers whether the viewport is squeezed so.
     pub(super) fn take_page_while_collapsed(&self, page: f64) -> Result<bool, MutatedDuringBuild> {
-        if self.position.cached_page().is_none() {
+        let Some(before) = self.position.cached_page() else {
             return Ok(false);
-        }
+        };
         self.check_build()?;
         let is_taken = self.position.set_cached_page_while_collapsed(page);
-        if is_taken {
+        // Said once: a listener may ask for the same page again.
+        if is_taken && before.to_bits() != page.to_bits() {
             self.writer.notify();
         }
         Ok(is_taken)
