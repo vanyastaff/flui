@@ -564,7 +564,9 @@ software rasteriser the pull-request job installs for the readback suites (lavap
 crate's `goldens.toml` by adapter name, driver version, its compiler's version and the vector
 width it generates code for (`LP_NATIVE_VECTOR_WIDTH`, fixed for the run), and run with one
 rasteriser thread. On an adapter that differs in any of the four the outcome is
-`CannotVerify`, which fails a run that requires goldens and is never a pass. When the CI image
+`CannotVerify`, which fails a run that requires goldens and is never a pass; a record may ask more of
+such a frame, that it looks like its reference ([ADR-0598](ADR-0598-a-golden-drawn-on-another-adapter-is-held-to-look-alike-by-two-measures-an-edge-does-not-move.md)), which
+verifies it no more. When the CI image
 moves the rasteriser, the goldens job fails as `CannotVerify` on every pull request until one
 pull request that changes only `goldens.toml` and the images re-blesses them, so drift never
 lands beside a rendering change. If the experiment that precedes the golden target (30

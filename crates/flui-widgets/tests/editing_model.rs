@@ -343,8 +343,8 @@ impl Model {
     fn go(&mut self, way: Way) {
         let selected = self.field.selected();
         let there = match way {
-            Way::Left | Way::WordLeft if !selected.is_empty() => selected.start,
-            Way::Right | Way::WordRight if !selected.is_empty() => selected.end,
+            Way::Left if !selected.is_empty() => selected.start,
+            Way::Right if !selected.is_empty() => selected.end,
             _ => self.field.there(way, self.field.caret),
         };
         (self.field.anchor, self.field.caret) = (there, there);

@@ -1809,7 +1809,8 @@ edits of an input method.
 
 On macOS and iOS a field takes the keys every text field of the system takes: Command with
 an arrow to the ends of the line and of the text, Option+Up and Option+Down by paragraph,
-Command+Backspace to the line's start, Up and Down to the ends of a field of one line,
+Command+Backspace and Command+Delete to the line's start and end, Up and Down to the ends of
+a field of one line,
 and Control with a letter (A, E, F, B, P, N, V, H, D, K, Y, T, O). Option with Left, Right,
 Backspace and Delete goes from word to word over the punctuation between them, to the start of
 one or the end of the next (`flui_painting::text_boundaries::previous_lettered_word_start`,
@@ -1829,8 +1830,9 @@ these keys first.
 ### Clipboard bindings come from `DefaultFocusTraversal`
 
 **Choice:** `DefaultFocusTraversal`, which `app_root` installs above every
-application root, binds the three chords (Cmd on macOS and iOS, Control
-elsewhere — a pure table resolved in each build from
+application root, binds the chords (Cmd with a letter on macOS and iOS, Control
+with a letter, Ctrl+Insert and Shift+Insert
+elsewhere: a pure table resolved in each build from
 `PlatformConvention::of`). The chord resolves at the
 primary focus like the traversal keys: an `EditableText` answers it on its own
 node, and with no text field focused nothing does, so the chord keeps

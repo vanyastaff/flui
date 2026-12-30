@@ -367,9 +367,8 @@ pub(super) struct ComposingState {
 /// whitespace beyond it); backward returns to the **current** word's own
 /// start without skipping it — only a caret already sitting exactly at a
 /// word's start, or inside/after pure whitespace, continues back to the
-/// *previous* word's start. Word movement collapses an active selection
-/// to its edge without a further jump, the same rule
-/// [`Self::move_caret_left`] documents for character movement.
+/// *previous* word's start. With text selected a word move starts at the caret, not at the
+/// selection's edge: only [`Self::move_caret_left`] and its mirror stop there.
 ///
 /// The segments are the ones
 /// [`flui_painting::TextPainter::word_boundary`] picks from for a
@@ -1084,27 +1083,22 @@ impl TextEditingController {
     /// Move the caret one WORD toward the text's start: Ctrl/Alt+Left in a
     /// left-to-right field.
     ///
-    /// With an active selection, collapses to its logical start without a
-    /// further jump — the same rule [`Self::move_caret_left`] documents for
-    /// character movement, kept here for consistency within this
-    /// controller's own API (see the type doc's `# Word unit` section). Also clears
+    /// An active selection collapses, and the word is counted from the caret, whichever of the
+    /// selection's ends it is. Also clears
     /// [`Self::caret_hidden_by_ime`], for the reason
     /// [`Self::move_caret_left`] documents.
     pub fn move_caret_word_left(&self) {
         self.app_edit(|guard| {
-            let moved = if guard.selection.is_extended() {
-                guard.selection = Selection::collapsed(guard.selection.range().start);
-                true
+            let caret = guard.selection.caret;
+            let to = if caret == 0 {
+                caret
             } else {
-                let caret = guard.selection.caret;
-                if caret == 0 {
-                    false
-                } else {
-                    let prev = previous_word_start(guard.text.as_str(), caret);
-                    guard.selection = Selection::collapsed(prev);
-                    true
-                }
+                previous_word_start(guard.text.as_str(), caret)
             };
+            let moved = guard.selection.is_extended() || to != caret;
+            if moved {
+                guard.selection = Selection::collapsed(to);
+            }
             let unhid = clear_caret_hidden(guard);
             moved || unhid
         });
@@ -1115,19 +1109,16 @@ impl TextEditingController {
     /// of [`Self::move_caret_word_left`] — see its doc.
     pub fn move_caret_word_right(&self) {
         self.app_edit(|guard| {
-            let moved = if guard.selection.is_extended() {
-                guard.selection = Selection::collapsed(guard.selection.range().end);
-                true
+            let caret = guard.selection.caret;
+            let to = if caret == guard.text.as_str().len() {
+                caret
             } else {
-                let caret = guard.selection.caret;
-                if caret == guard.text.as_str().len() {
-                    false
-                } else {
-                    let next = next_word_start(guard.text.as_str(), caret);
-                    guard.selection = Selection::collapsed(next);
-                    true
-                }
+                next_word_start(guard.text.as_str(), caret)
             };
+            let moved = guard.selection.is_extended() || to != caret;
+            if moved {
+                guard.selection = Selection::collapsed(to);
+            }
             let unhid = clear_caret_hidden(guard);
             moved || unhid
         });

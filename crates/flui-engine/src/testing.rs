@@ -10,13 +10,13 @@ use crate::error::Result;
 
 pub use crate::blit::SurfaceBlitter;
 pub use crate::device::encoder::FrameEncoder;
-pub use crate::device::timestamps::PassTime;
 pub use crate::painter::FramePainter;
 pub use crate::record::path_cache::{PathCache, TessellationKey};
 pub use crate::resources::external_textures::{
     ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,
     ExternalTextureEntry, ExternalTextureRegistry,
 };
+pub use flui_foundation::GpuPassTime;
 
 #[cfg(test)]
 pub(crate) use crate::surface::scripted::ScriptedConfigure;
@@ -330,7 +330,7 @@ pub fn arm_pass_scopes(renderer: &crate::HeadlessRenderer, armed: bool) -> crate
 ///
 /// # Errors
 /// [`Error::FrameAlreadyActive`](crate::Error::FrameAlreadyActive) if a capture is active.
-pub fn take_pass_times(renderer: &crate::HeadlessRenderer) -> crate::Result<Vec<PassTime>> {
+pub fn take_pass_times(renderer: &crate::HeadlessRenderer) -> crate::Result<Vec<GpuPassTime>> {
     renderer.take_pass_times()
 }
 
