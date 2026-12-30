@@ -1338,6 +1338,13 @@ impl WindowProc {
                                 ctx.redraw_if_still_owned(hwnd);
                             }
                         }
+                        // Its monitor may have changed while it was minimized.
+                        if prev_mode.is_minimized()
+                            && size_type != SIZE_MINIMIZED
+                            && ctx.still_owns(hwnd)
+                        {
+                            ctx.cover_monitor(hwnd);
+                        }
                     }
 
                     LRESULT(0)
@@ -1746,6 +1753,7 @@ impl WindowProc {
                         if held && ctx.pointer_hold.get().is_none() {
                             ctx.publish_window_state(hwnd);
                         }
+                        ctx.cover_monitor(hwnd);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }

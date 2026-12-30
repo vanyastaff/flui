@@ -2010,6 +2010,13 @@ impl WindowsWindow {
         }
         if request_foreground(self.hwnd) == Foreground::Refused {
             self.ask_attention(Some(Attention::UntilSeen));
+            return;
+        }
+        // The foreground leaves a minimized window in the taskbar.
+        // SAFETY: `IsIconic` reads the state of a handle and dereferences no
+        // memory of ours.
+        if self.owns_handle() && unsafe { IsIconic(self.hwnd) }.as_bool() {
+            self.show_native(SW_RESTORE);
         }
     }
 

@@ -1475,6 +1475,62 @@ fn a_minimized_fullscreen_window_comes_back_fullscreen() {
     assert_eq!(window.state().mode, WindowMode::Normal);
 }
 
+/// The monitor a fullscreen window covers takes another resolution, while it
+/// is shown and while it is minimized: Win32 leaves the window at its old
+/// size, which stands in here as a rectangle the monitor no longer has.
+fn a_fullscreen_window_covers_a_monitor_that_changed() {
+    let platform = platform();
+    let window = open(&platform, options());
+    let hwnd = hwnd_of(&window);
+    apply(&window, WindowCommand::SetMode(WindowMode::Fullscreen));
+    let monitor = monitor_rect(&window);
+    let old_size = || {
+        // SAFETY: a plain call on this test's own live window.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                monitor.left,
+                monitor.top,
+                (monitor.right - monitor.left) / 2,
+                (monitor.bottom - monitor.top) / 2,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .expect("resize");
+        assert!(!covers_its_monitor(&window));
+    };
+    old_size();
+    send(&window, WM_DISPLAYCHANGE, 32, 0);
+    assert!(covers_its_monitor(&window), "shown");
+
+    old_size();
+    apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
+    send(&window, WM_DISPLAYCHANGE, 32, 0);
+    assert_eq!(window.state().mode, WindowMode::Minimized);
+    // SAFETY: as above.
+    let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    assert_eq!(window.state().mode, WindowMode::Fullscreen);
+    assert!(covers_its_monitor(&window), "restored");
+}
+
+/// A minimized window the application activates comes out of the taskbar in the
+/// mode it was minimized from.
+fn an_activated_minimized_window_is_restored() {
+    let platform = platform();
+    let window = open(&platform, options());
+    settle();
+    for mode in [WindowMode::Normal, WindowMode::Maximized] {
+        apply(&window, WindowCommand::SetMode(mode));
+        let _ = take_foreground(hwnd_of(&window));
+        apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
+        settle();
+        apply(&window, WindowCommand::Activate);
+        settle();
+        assert_eq!(window.state().mode, mode);
+    }
+}
+
 // --- what the system changes under the window ------------------------------
 
 fn a_title_the_system_sets_reaches_the_snapshot() {
@@ -4567,6 +4623,14 @@ fn native_window_commands() {
         (
             "a_minimized_fullscreen_window_comes_back_fullscreen",
             a_minimized_fullscreen_window_comes_back_fullscreen,
+        ),
+        (
+            "a_fullscreen_window_covers_a_monitor_that_changed",
+            a_fullscreen_window_covers_a_monitor_that_changed,
+        ),
+        (
+            "an_activated_minimized_window_is_restored",
+            an_activated_minimized_window_is_restored,
         ),
         (
             "a_title_the_system_sets_reaches_the_snapshot",
