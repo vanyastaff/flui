@@ -262,6 +262,13 @@ impl PipelineOwner {
                         || (!root_is_boundary && dirty_ids.contains(&root_id))
                 }
             };
+            work.reach.stretches.drop_out_of_use(
+                (self.scene_frame.iter().map(|frame| frame.painted_in)).chain(
+                    self.boundary_records
+                        .values()
+                        .map(|record| record.painted_in),
+                ),
+            );
             let mut composer = FragmentComposer::new(writer, work, keep_chunks);
             self.settle_layer_updates(composer.work, patches);
             let inputs = PaintInputs {

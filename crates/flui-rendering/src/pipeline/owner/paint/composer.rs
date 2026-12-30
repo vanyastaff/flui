@@ -618,9 +618,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             left_by: serial,
             walked_in: serial,
         };
-        let ComposerScratch { builds, reach, .. } = &mut *self.work;
-        let is_open = |paint| builds.iter().any(|build| build.serial == paint);
-        reach.stretches.keep(child, stretch, spot, is_open);
+        self.work.reach.stretches.keep(child, stretch, spot);
     }
 
     /// Copies `left`, the stretch of `child`, out of the content published before, where it

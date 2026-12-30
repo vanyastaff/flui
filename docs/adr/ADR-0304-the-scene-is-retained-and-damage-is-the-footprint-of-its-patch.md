@@ -261,8 +261,11 @@ the content published before is that paint's, so a content that was never publis
 parent did not paint for a while is walked. The values decide and not the flags of the parent: by
 those a list that lays out again to replace one row would paint each of the others, which stand
 where they stood. A parent with one child keeps nothing, since its own stretch holds the child's.
-The record is 256 bytes for each child in the content that has siblings there, less than a boundary for
-each of them would take in a node and a content.
+The record is 168 bytes for each child in the content that has siblings there, less than a boundary for
+each of them would take in a node and a content, and what surrounds the children of one parent is kept
+once for all of them. The records no lookup answers with, as those inside a child that left the content,
+go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
+keeps those of about what shows.
 
 §3. **Paint writes a patch of typed operations, applied all or nothing.**
 

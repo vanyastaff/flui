@@ -92,7 +92,7 @@ impl Place {
 }
 
 /// Which paint of a content left something, among all an owner made. Never the same for two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::pipeline::owner) struct PaintSerial(u64);
 
 /// Hands out the serials of an owner's paints. The owner keeps it apart from the collections a pass
@@ -212,10 +212,14 @@ struct Kept {
 // One for each child in a content that has siblings there.
 const _: () = assert!(size_of::<Kept>() == 168);
 
+/// Fewer stretches than these are not worth a search for the ones out of use.
+const FEWEST_DROPPED: usize = 64;
+
 /// The stretches of the children painted beside others, by child.
 ///
 /// A child that shows nothing is forgotten, and what was kept of the children inside it is out of
-/// use with it, but nobody comes to each of them. They go when the room runs out
+/// use with it, but nobody comes to each of them; nor does a paint to each child of a run that the
+/// clips hide whole. A pass starts by dropping those once they may be half of what there is
 /// ([`Self::drop_out_of_use`]), so a page scrolled from end to end keeps the stretches of about
 /// what shows and not of all it showed.
 #[derive(Debug, Default)]
@@ -228,6 +232,10 @@ pub(super) struct Stretches {
     last: Option<u32>,
     /// Emptied room for the children [`Self::drop_out_of_use`] finds.
     out_of_use: Vec<RenderId>,
+    /// How many stretches there are when it looks for them again.
+    next_drop: usize,
+    /// Emptied room for the paints that left the contents published.
+    contents: Vec<PaintSerial>,
 }
 
 impl Stretches {
@@ -259,16 +267,8 @@ impl Stretches {
         self.at.get(&child).map(|&at| &self.kept[at as usize])
     }
 
-    /// Keeps `stretch` of `child`, painted at `spot`, in place of the one before. `is_open` tells the
-    /// paints whose content is not finished: a stretch one of them left is in use, though the one
-    /// around it does not name that paint yet.
-    pub(super) fn keep(
-        &mut self,
-        child: RenderId,
-        stretch: Stretch,
-        spot: Spot,
-        is_open: impl Fn(PaintSerial) -> bool,
-    ) {
+    /// Keeps `stretch` of `child`, painted at `spot`, in place of the one before.
+    pub(super) fn keep(&mut self, child: RenderId, stretch: Stretch, spot: Spot) {
         let kept = Kept {
             stretch,
             origin: spot.origin,
@@ -278,9 +278,6 @@ impl Stretches {
             let replaced = std::mem::replace(&mut self.kept[at as usize], kept);
             self.release(replaced.surroundings);
             return;
-        }
-        if self.kept.len() == self.kept.capacity() {
-            self.drop_out_of_use(is_open);
         }
         let at = key(self.kept.insert(kept));
         self.at.insert(child, at);
@@ -312,20 +309,28 @@ impl Stretches {
         }
     }
 
-    /// Drops the stretches no lookup answers with: the one around was dropped, or walked since by a
-    /// paint that did not come to the child. Gives the rest as much room again where they take most of
-    /// what there is, so that the walk over them is made once for as many new ones.
-    fn drop_out_of_use(&mut self, is_open: impl Fn(PaintSerial) -> bool) {
+    /// Drops the stretches no lookup answers with, once there are twice as many as were left the last
+    /// time: the content or the stretch around it was dropped, or painted since without coming to the
+    /// child. `contents` names the paint that left each content published.
+    ///
+    /// Made between two passes, when no content is half painted.
+    pub(super) fn drop_out_of_use(&mut self, contents: impl Iterator<Item = PaintSerial>) {
+        if self.kept.len() < self.next_drop.max(FEWEST_DROPPED) {
+            return;
+        }
+        self.contents.clear();
+        self.contents.extend(contents);
+        self.contents.sort_unstable();
         let mut out_of_use = std::mem::take(&mut self.out_of_use);
         loop {
             let of_no_use = |at: u32| {
                 let stretch = &self.kept[at as usize].stretch;
-                stretch.within.is_some_and(|around| {
-                    !is_open(stretch.left_by)
-                        && self
-                            .of(around)
-                            .is_none_or(|around| around.stretch.walked_in != stretch.left_by)
-                })
+                match stretch.within {
+                    None => self.contents.binary_search(&stretch.left_by).is_err(),
+                    Some(around) => self
+                        .of(around)
+                        .is_none_or(|around| around.stretch.walked_in != stretch.left_by),
+                }
             };
             out_of_use.extend(
                 (self.at.iter())
@@ -341,10 +346,7 @@ impl Stretches {
             }
         }
         self.out_of_use = out_of_use;
-        let len = self.kept.len();
-        if len > self.kept.capacity() / 2 {
-            self.kept.reserve(len);
-        }
+        self.next_drop = 2 * self.kept.len();
     }
 
     /// Notes that the paint `by` copied the stretch of `child` to `start` of the one around it.
