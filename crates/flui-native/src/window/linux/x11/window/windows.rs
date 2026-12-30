@@ -617,9 +617,9 @@ impl X11Windows {
         );
         window.input.window_opened(target);
         // Mapped now unless it waits for its first frame or the application
-        // asked for it hidden; one opened in a mode has it in its properties
-        // by now.
+        // asked for it hidden.
         if options.visible && !plan.hidden_until_first_frame {
+            window.it_is_on_its_way();
             window.map();
         }
         if let Err(error) = xcb.flush() {

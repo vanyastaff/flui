@@ -41,12 +41,26 @@ impl ToMap {
             ..Self::default()
         }
     }
+
+    /// The server was asked to map the window and has not said that it did.
+    pub(super) fn is_on_its_way(&self) -> bool {
+        self.on_its_way
+    }
 }
 
 impl X11Window {
     /// The mapped window is about to withdraw: keep the mode and the level it
     /// has, or asked for and waits for, and its place.
     pub(super) fn keep_what_it_is_mapped_with(&self) {
+        {
+            // Hidden again before the server mapped it: what it was to be
+            // mapped with stands, and the property is not the window's yet.
+            let to_map = &mut self.record.borrow_mut().to_map;
+            if std::mem::take(&mut to_map.on_its_way) {
+                to_map.was_mapped = true;
+                return;
+            }
+        }
         let (states, levels) = (self.atoms.states, self.atoms.levels);
         let mut kept = self.managed_net_wm_state();
         kept.retain(|atom| {
@@ -139,7 +153,7 @@ impl X11Window {
     /// window with a place of its own takes its mode once it is mapped
     /// instead: Mutter, Xfwm and IceWM return a window they map maximized or
     /// full screen to a size or a place off by its frame, or to the screen's.
-    fn write_the_state_to_map(&self) {
+    pub(super) fn write_the_state_to_map(&self) {
         let written: Vec<xproto::Atom> = {
             let to_map = &self.record.borrow().to_map;
             let state = to_map.state.iter().copied();
@@ -167,9 +181,10 @@ impl X11Window {
             let record = self.record.borrow();
             (record.to_map.placed, record.to_map.was_mapped, record.mode)
         };
-        if was_mapped {
+        if was_mapped || placed {
             self.write_the_state_to_map();
         }
+        self.it_is_on_its_way();
         if !placed {
             return;
         }
@@ -185,7 +200,8 @@ impl X11Window {
             // A window manager places a window whose hints name no position.
             self.write_size_hints(Some((x, y)));
         }
-        if normal.is_some() && mode != WindowMode::Normal {
+        // One that was hidden in another mode has the size of that mode.
+        if normal.is_some() && (was_mapped || mode != WindowMode::Normal) {
             let content = self.normal_content();
             configured = configured
                 .width(content.width.cast_unsigned())
@@ -196,16 +212,10 @@ impl X11Window {
         }
     }
 
-    /// The server is asked to map the window: the mode it is mapped in is on
-    /// its way until the window manager has it.
-    pub(super) fn as_it_is_mapped(&self) {
-        let state = NetWmState::from_atoms(&self.record.borrow().to_map.state, &self.atoms.states);
+    /// The server is asked to map the window: until it says that it did, the
+    /// window is in what it is mapped with, which a command changes too.
+    pub(super) fn it_is_on_its_way(&self) {
         self.record.borrow_mut().to_map.on_its_way = true;
-        if state.fullscreen {
-            self.expect_mode(WindowMode::Fullscreen);
-        } else if state.maximized_horz {
-            self.expect_mode(WindowMode::Maximized);
-        }
     }
 
     /// The window was asked for `mode` after the server was asked to map it
@@ -231,6 +241,16 @@ impl X11Window {
         }
     }
 
+    /// The window asks for attention, or no more, in the same time.
+    pub(super) fn is_mapped_with_attention_instead(&self, asks: bool) {
+        let mark = self.atoms.demands_attention;
+        let to_map = &mut self.record.borrow_mut().to_map;
+        if to_map.on_its_way {
+            to_map.state.retain(|atom| *atom != mark);
+            to_map.state.extend(asks.then_some(mark));
+        }
+    }
+
     fn is_of_the_mode(&self, atom: xproto::Atom) -> bool {
         let states = self.atoms.states;
         [
@@ -249,6 +269,17 @@ impl X11Window {
     pub(super) fn once_it_is_mapped(&self) {
         let ToMap { mut state, .. } = std::mem::take(&mut self.record.borrow_mut().to_map);
         state.sort_by_key(|atom| self.is_of_the_mode(*atom));
+        // The window manager's own properties say the mode from here on, and
+        // may pass through others first.
+        let of = NetWmState::from_atoms(&state, &self.atoms.states);
+        let asked = self.cell.mode_in_flight(Instant::now());
+        if asked != Some(WindowMode::Minimized) {
+            if of.fullscreen {
+                self.expect_mode(WindowMode::Fullscreen);
+            } else if of.maximized_horz {
+                self.expect_mode(WindowMode::Maximized);
+            }
+        }
         let (horz, vert) = (
             self.atoms.states.maximized_horz,
             self.atoms.states.maximized_vert,

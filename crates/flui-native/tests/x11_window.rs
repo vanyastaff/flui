@@ -3192,11 +3192,13 @@ mod cases {
     /// What a window is asked for in one turn stands whatever it hides and
     /// shows in between, though the window manager has answered none of it.
     fn a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be() {
-        use WindowCommand::{Hide, SetLevel, SetMode, Show};
+        use WindowCommand::{Hide, SetLevel, SetMode, SetSize, Show};
         use WindowMode::{Maximized, Normal};
         use flui_platform::WindowLevel::{self, AlwaysOnBottom, AlwaysOnTop};
-        type Row = (&'static [WindowCommand], WindowMode, WindowLevel);
-        let table: [Row; 3] = [
+        type Row<'a> = (&'a [WindowCommand], WindowMode, WindowLevel);
+        let size =
+            flui_platform::WindowExtent::try_new(Size::new(320.0, 240.0)).expect("an extent");
+        let table: [Row<'_>; 7] = [
             (
                 &[SetLevel(AlwaysOnTop), SetMode(Maximized), Hide, Show],
                 Maximized,
@@ -3219,9 +3221,44 @@ mod cases {
                 Maximized,
                 AlwaysOnBottom,
             ),
+            (
+                &[
+                    SetLevel(AlwaysOnTop),
+                    SetMode(Maximized),
+                    Hide,
+                    Show,
+                    Hide,
+                    Show,
+                ],
+                Maximized,
+                AlwaysOnTop,
+            ),
+            (
+                &[
+                    SetLevel(AlwaysOnTop),
+                    Hide,
+                    SetMode(WindowMode::Minimized),
+                    Show,
+                    SetMode(Normal),
+                    SetLevel(WindowLevel::Normal),
+                ],
+                Normal,
+                WindowLevel::Normal,
+            ),
+            (
+                &[SetMode(Maximized), Hide, Show, SetSize(size)],
+                Normal,
+                WindowLevel::Normal,
+            ),
+            (
+                &[SetMode(Maximized), Hide, SetMode(Normal), Show],
+                Normal,
+                WindowLevel::Normal,
+            ),
         ];
         for (commands, mode, level) in table {
             let mut fixture = X11Fixture::open("asked in one turn");
+            let opened = fixture.window.state().content_size;
             for command in commands {
                 fixture
                     .window
@@ -3232,6 +3269,11 @@ mod cases {
             let state = fixture.window.state();
             assert!(state.visible, "{commands:?}");
             assert_eq!((state.mode, state.level), (mode, level), "{commands:?}");
+            let asked = commands.iter().any(|command| matches!(command, SetSize(_)));
+            if mode == Normal {
+                let wanted = if asked { size } else { opened };
+                assert_eq!(state.content_size, wanted, "{commands:?}");
+            }
         }
     }
 

@@ -46,8 +46,10 @@
 //! window manager the modes and the level, asked with the EWMH client
 //! messages, or, for a window it does not manage yet (one not mapped), in the
 //! window's own `_NET_WM_STATE`, which it reads when it maps the window. A
-//! window opened in a mode is mapped only once that property holds it, so it
-//! never appears in normal mode first. The cursor and a hold of the pointer
+//! window opened in a mode with no place of its own is mapped only once that
+//! property holds it, so it never appears in normal mode first; one with a
+//! place appears there and takes its mode next (`to_map`). The cursor and a
+//! hold of the pointer
 //! are the input's (`LoopInput`), which lets a hold go when the window loses
 //! the focus, is unmapped or closes.
 //!
@@ -845,7 +847,7 @@ impl X11Window {
         let frame = support.kept(read.frame);
         // A window not mapped is in the mode it is mapped in: what a window
         // manager wrote there it takes back as it lets go of the window.
-        let unmapped = record.reveal_pending || !record.shown;
+        let unmapped = record.reveal_pending || !record.shown || record.to_map.is_on_its_way();
         let (wm_state, net_state, level) = if unmapped {
             let state = &record.to_map.state;
             (
@@ -1326,6 +1328,7 @@ impl X11Window {
         }
         let minimize = std::mem::take(&mut self.record.borrow_mut().minimize_on_map);
         if minimize {
+            self.expect_mode(WindowMode::Minimized);
             self.send_to_root(ClientMessageEvent::new(
                 32,
                 self.xid,
@@ -1334,7 +1337,6 @@ impl X11Window {
             ));
             return false;
         }
-        self.as_it_is_mapped();
         let forwarded = self
             .windows
             .upgrade()
@@ -1442,7 +1444,10 @@ impl X11Window {
                 "{size:?} is not a size an X11 window takes"
             )));
         };
-        let mode = self.mode_now();
+        let mode = self
+            .cell
+            .mode_in_flight(Instant::now())
+            .unwrap_or_else(|| self.mode_now());
         if !self.unmapped() && matches!(mode, WindowMode::Maximized | WindowMode::Fullscreen) {
             self.expect_mode(WindowMode::Normal);
             self.is_mapped_in_mode_instead(WindowMode::Normal);
@@ -1511,12 +1516,14 @@ impl X11Window {
             .cell
             .mode_in_flight(Instant::now())
             .unwrap_or_else(|| self.mode_now());
-        if self.unmapped() || !covering(mode) {
+        let on_its_way = self.record.borrow().to_map.is_on_its_way();
+        if self.unmapped() || on_its_way || !covering(mode) {
             let mut record = self.record.borrow_mut();
             record.normal.ask(|normal| normal.at(Some(at)));
-            if record.reveal_pending || !record.shown {
-                record.to_map.placed = true;
-            }
+        }
+        if self.unmapped() {
+            self.record.borrow_mut().to_map.placed = true;
+            self.write_the_state_to_map();
         }
         Ok(())
     }

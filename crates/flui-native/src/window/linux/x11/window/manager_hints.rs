@@ -204,7 +204,10 @@ impl X11Window {
         let mark = self.atoms.demands_attention;
         if self.unmapped() {
             self.map_with_attention(asks);
-        } else if asks {
+            return;
+        }
+        self.is_mapped_with_attention_instead(asks);
+        if asks {
             self.send_state(StateAction::Add, mark, 0);
         } else {
             self.send_state(StateAction::Remove, mark, 0);
