@@ -13,12 +13,14 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use flui_driver::explore::{Exploration, Growth, Repeated};
+use flui_protocol::check::SinceCheck;
 use serde::{Deserialize, Serialize};
 
 use super::FAILURES;
-use super::report::{Audits, DefectKind, Frames, SHOWN, counted, rest};
+use super::report::{Audits, DefectKind, Frames, Report, SHOWN, counted};
 use crate::build::staging::staged_file;
 use crate::commands::drive::trace::printable;
+use crate::commands::run::brief;
 use crate::error::{CliError, CliResult};
 
 /// The largest report read: far above one of 200 steps, which takes some hundred kilobytes.
@@ -63,6 +65,43 @@ impl Earlier {
                 "it is not a report `flui check --save` of this version keeps ({error})"
             ))
         })
+    }
+
+    /// `report` as a later check of the same process is held against it; `None` of one that was cut short,
+    /// which saw less than it was asked to and would make what it missed new.
+    pub(super) fn of(report: &Report<'_>, exploration: &Exploration) -> Option<Self> {
+        if exploration.cut_short.is_some() {
+            return None;
+        }
+        // As `--save` and `--against` hand it on.
+        let kept = serde_json::to_string(report).ok()?;
+        serde_json::from_str(&kept).ok()
+    }
+
+    /// Its score.
+    #[cfg(test)]
+    pub(super) fn score(&self) -> u8 {
+        self.score.total
+    }
+
+    /// One with this score that found `failures`.
+    #[cfg(test)]
+    pub(super) fn scoring(total: u8, failures: usize) -> Self {
+        let found = serde_json::json!({
+            "violation": { "broken": { "name": "total", "message": "three is too many" } },
+            "steps": [], "first": 1, "runs": 0, "is_minimal": false,
+            "again": { "failed": 0, "runs": 0 }, "times": 1,
+            "patience": { "secs": 0, "nanos": 0 },
+        });
+        let empty = serde_json::json!({
+            "package": "shop", "app": "shop", "repeat": "", "score": { "total": total },
+            "frames": Frames::default(), "audits": Audits::default(), "defect_kinds": [],
+            "exploration": {
+                "seed": 0, "steps": 0, "launches": 1, "screens": 1, "places": [], "silent": [],
+                "refused": [], "found": vec![found; failures], "cut_short": null,
+            },
+        });
+        serde_json::from_value(empty).expect("a report")
     }
 
     /// How many failures it found.
@@ -369,28 +408,30 @@ impl Against {
     }
 }
 
-impl fmt::Display for Against {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "\nSINCE THE EARLIER CHECK, WHICH SCORED {}", self.score)?;
+/// The words after a count of lines a list leaves out, where `--json` holds them.
+const WITH_JSON: &str = ", all of them with --json";
+
+impl Against {
+    /// What is new, what was not seen and what is not compared, a line each. A list longer than is shown
+    /// ends in how many it leaves out, and in `where_they_are`.
+    fn lines(&self, where_they_are: &str) -> Vec<String> {
+        let mut said = Vec::new();
         if let Some(command) = &self.other_steps {
-            writeln!(f, "  it chose its steps otherwise: {command}")?;
+            said.push(format!("it chose its steps otherwise: {command}"));
         }
         if let Some([then, now]) = self.late_a_second_ms {
-            writeln!(
-                f,
-                "  frames ran {now:.1} ms late a second, {then:.1} ms then"
-            )?;
+            said.push(format!(
+                "frames ran {now:.1} ms late a second, {then:.1} ms then"
+            ));
         }
         if let Some(why) = &self.ended_early {
-            writeln!(
-                f,
-                "  this check ended early, and may have missed what is new: {why}"
-            )?;
+            said.push(format!(
+                "this check ended early, and may have missed what is new: {why}"
+            ));
         }
         if !(self.new_failures.is_empty() && self.new_defects.is_empty()) {
-            for why in &self.may_have_missed {
-                writeln!(f, "  what is new may be old: {why}")?;
-            }
+            let missed = self.may_have_missed.iter();
+            said.extend(missed.map(|why| format!("what is new may be old: {why}")));
         }
         let defects = |kinds: &[DefectKind]| -> Vec<String> {
             kinds
@@ -424,28 +465,26 @@ impl fmt::Display for Against {
             ("failure not seen this time", &self.unseen_failures),
             ("defect not seen this time", &unseen_defects),
         ] {
-            for line in lines.iter().take(SHOWN) {
-                writeln!(f, "  {heading}: {line}")?;
+            let shown = lines.iter().take(SHOWN);
+            said.extend(shown.map(|line| format!("{heading}: {line}")));
+            if let more @ 1.. = lines.len().saturating_sub(SHOWN) {
+                said.push(format!("and {more} more{where_they_are}"));
             }
-            rest(f, lines.len())?;
         }
         if let Some(why) = self.unaudited {
-            writeln!(f, "  screen defects not compared: {why}")?;
+            said.push(format!("screen defects not compared: {why}"));
         }
         if self.is_memory_unjudged {
-            writeln!(f, "  memory not compared: this check could not judge it")?;
+            said.push("memory not compared: this check could not judge it".to_owned());
         }
         if !self.uncompared_rules.is_empty() {
             let rules: Vec<_> = self.uncompared_rules.iter().map(String::as_str).collect();
-            writeln!(
-                f,
-                "  not compared, since a check never ran it: {}",
+            said.push(format!(
+                "not compared, since a check never ran it: {}",
                 rules.join(", ")
-            )?;
+            ));
         }
-        if self.new_failures.is_empty()
-            && self.new_defects.is_empty()
-            && self.new_leaks.is_empty()
+        if !self.is_worse()
             && self.uncompared_leaks.is_empty()
             && spread.is_empty()
             && self.ended_early.is_none()
@@ -455,7 +494,31 @@ impl fmt::Display for Against {
                 (None, true) => " and no new kind of defect",
                 (None, false) => " and no new kind of defect of the rules compared",
             };
-            writeln!(f, "  no new failure{defects}")?;
+            said.push(format!("no new failure{defects}"));
+        }
+        said
+    }
+
+    /// Whether this check found a failure, a kind of defect or a way that keeps memory the earlier had not.
+    fn is_worse(&self) -> bool {
+        !(self.new_failures.is_empty() && self.new_defects.is_empty() && self.new_leaks.is_empty())
+    }
+
+    /// The comparison as a client of the run reads it (`app.check`).
+    pub(super) fn answer(&self) -> SinceCheck {
+        let mut told = SinceCheck::default();
+        told.score = self.score;
+        told.is_worse = self.is_worse();
+        told.says = self.lines("").iter().map(brief).collect();
+        told
+    }
+}
+
+impl fmt::Display for Against {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "\nSINCE THE EARLIER CHECK, WHICH SCORED {}", self.score)?;
+        for line in self.lines(WITH_JSON) {
+            writeln!(f, "  {line}")?;
         }
         Ok(())
     }
