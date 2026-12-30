@@ -1065,6 +1065,7 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
             };
             assert_eq!(caught_failure(outcome), expected);
             drop(next);
+            assert!(run.pump().painted);
             new.source.notify_listeners();
             assert!(
                 !run.pump().painted,
