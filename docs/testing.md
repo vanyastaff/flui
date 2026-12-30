@@ -1623,6 +1623,24 @@ new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what sta
 `Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
 a page kept out of sight is the one that was mounted, with no other left beside it.
 
+### A deep run of the models
+
+A pull request draws a model's usual cases: 1 024 for the Router and the tabs, 4 096 for the text
+controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
+`models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
+failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
+`flui_foundation::testing::goals::cases`, which wraps the usual count in the property's configuration:
+
+```bash
+FLUI_CASES_TIMES=64 cargo test --locked -p flui-widgets --test widgets_it -- --exact \
+  router_model::a_router_does_what_the_model_of_its_stack_says
+```
+
+A model of a mounted tree is not a target of [Fuzzing](#fuzzing): under coverage counters and the sanitizer
+the Router's ran 1 to 2 cases a second (measured 2026-12-30), against some 180 as a plain property. A new
+model of a widget wraps its count in `cases` and joins the job's list, and the count of models beside it. The raster
+executor's model keeps its count: its cases start threads, and `raster_schedules.rs` explores their orders.
+
 ### Where random cases have to get
 
 A property holds of every case that never gets near the state in question, so a test over random or
@@ -1813,6 +1831,10 @@ root, and its diagnosis names the directory (`StepCapture`).
 1. Where the test calls `Tester::recompute`, a retained result that a reassemble computes
    differently fails there, named by its seam and node (`TestError::Stale`), with both captures
    written. No second run is needed.
+   With `FLUI_TEST_RECOMPUTE=1` the end of every headless test does it, and fails its `recompute` check.
+   `weekly.yml` runs the three widget suites that way. A test whose tree parts from its recomputation by what
+   the test does on purpose (a build that panics once, a focus node made at each build) says so with
+   `common::is_not_for_recomputation`.
 2. Otherwise run the test again on a commit where it passes, with every step captured, and compare
    the two roots:
 
@@ -2234,12 +2256,13 @@ A scheduled `weekly.yml` workflow (Mondays, or manually via
 moves every dependency to its newest compatible version at least 3 days old
 (`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
 workspace in the release profile, which no pull request compiles, builds a created project for the
-desktop, tries [the breaks that tests name](#a-break-a-test-names), proves the frame arena with Kani, and checks the workspace on
+desktop, tries [the breaks that tests name](#a-break-a-test-names), holds the end of every widget test to its
+recomputation, proves the frame arena with Kani, and checks the workspace on
 nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
 `deps` job's advisories step against main and keeps the "RustSec advisory on
-main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every
+main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets and [the models](#a-deep-run-of-the-models) every
 night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.

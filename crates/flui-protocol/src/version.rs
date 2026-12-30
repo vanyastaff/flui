@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 98);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 100);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -506,6 +506,15 @@ pub const BREAKING: &[Break] = &[
         // app speaking 0.93 refuses older clients, which do not know it.
         renamed: &[],
         removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 99),
+        adr: "ADR-0596",
+        // A rule no app ever ran leaves the vocabulary of what an audit judges: whether two ways do the same
+        // is a test's to say, which knows the model.
+        renamed: &[],
+        removed: &["/$defs/AuditRule/oneOf/*/const=alternative_differs"],
         required: &[],
     },
 ];

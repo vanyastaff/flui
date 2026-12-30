@@ -351,6 +351,10 @@ fn undo_and_redo() {
                     as fn(),
             ),
             (
+                "editable_text_history::a_word_typed_over_a_selection_is_one_step",
+                crate::editable_text_history::a_word_typed_over_a_selection_is_one_step,
+            ),
+            (
                 "editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo",
                 crate::editable_text_history::undo_restores_the_selection_and_an_edit_ends_redo,
             ),
@@ -635,6 +639,7 @@ fn text_editing() {
             ("editable_text_clipboard::copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed", crate::editable_text_clipboard::copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed),
             ("editable_text_clipboard::a_cut_deletes_only_what_the_clipboard_took", crate::editable_text_clipboard::a_cut_deletes_only_what_the_clipboard_took),
             ("editable_text_clipboard::insert_and_delete_reach_the_clipboard_outside_apple", crate::editable_text_clipboard::insert_and_delete_reach_the_clipboard_outside_apple),
+            ("editable_text_clipboard::alt_and_an_arrow_are_left_to_the_route_outside_apple", crate::editable_text_clipboard::alt_and_an_arrow_are_left_to_the_route_outside_apple),
             ("editable_text_clipboard::a_cut_the_application_alone_keeps_deletes_and_pastes_back", crate::editable_text_clipboard::a_cut_the_application_alone_keeps_deletes_and_pastes_back),
             ("editable_text_clipboard::a_cut_answered_after_its_field_left_deletes_nothing", crate::editable_text_clipboard::a_cut_answered_after_its_field_left_deletes_nothing),
             ("editable_text_clipboard::paste_rechecks_focus_after_committing_composition", crate::editable_text_clipboard::paste_rechecks_focus_after_committing_composition),
@@ -1989,6 +1994,7 @@ fn animation_and_visibility() {
             ("implicit_animations::container_refused_property_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_property_motion_preserves_the_admitted_goals),
             ("implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix", crate::implicit_animations::container_refused_transform_motion_preserves_the_admitted_matrix),
             ("implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_colour_motion_preserves_the_admitted_goals),
+            ("implicit_animations::container_refused_decoration_motion_preserves_the_admitted_goals", crate::implicit_animations::container_refused_decoration_motion_preserves_the_admitted_goals),
             ("implicit_animations::an_absent_container_transform_owns_no_frame_registration", crate::implicit_animations::an_absent_container_transform_owns_no_frame_registration),
             ("implicit_animations::container_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::container_registry_migration_finishes_before_a_wake_failure),
             ("implicit_animations::align_registry_migration_finishes_before_a_wake_failure", crate::implicit_animations::align_registry_migration_finishes_before_a_wake_failure),

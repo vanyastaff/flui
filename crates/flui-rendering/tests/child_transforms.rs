@@ -847,6 +847,7 @@ fn a_child_another_parent_took_over_drops_its_transform() {
 ///  let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
 ///  render_object.perform_layout_raw(&mut ctx)
 ///  }));
+///  drop(work);
 /// let geometry = match unwind_result {
 /// -            Ok(inner) => inner?,
 /// +            Ok(Ok(inner)) => inner,

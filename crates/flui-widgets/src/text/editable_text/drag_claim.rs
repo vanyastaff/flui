@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 use flui_interaction::events::{PointerEvent, PointerEventExt};
 use flui_interaction::gesture::{
     ArenaMembership, CancelOutcome, ContactEnd, DownTake, GestureArenaMember, GestureContest,
-    GestureRecognizer, GestureSettingsProvider, PrimaryContact,
+    GestureRecognizer, GestureSettingsProvider, PointerGestures, PrimaryContact,
 };
 use flui_interaction::pointer::PointerDispatch;
 use flui_platform::input::pointer::PointerKind;
@@ -41,6 +41,11 @@ impl GestureArenaMember for SelectionClaim {
 impl GestureRecognizer for SelectionClaim {
     fn takes_down(&self, down: PointerDispatch<'_>) -> Option<DownTake> {
         matches!(down.local, PointerEvent::Down(_)).then_some(DownTake::Motion)
+    }
+
+    /// Shift with the arrows and a screen reader's own selection select as the drag does.
+    fn gestures(&self) -> PointerGestures {
+        PointerGestures::NONE
     }
 
     fn add_pointer(&self, down: PointerDispatch<'_>) {

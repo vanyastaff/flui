@@ -42,6 +42,13 @@ pub(crate) struct TableCost {
     pub(crate) created: u64,
 }
 
+impl TableCost {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.copies += other.copies;
+        self.created += other.created;
+    }
+}
+
 /// A shared node: a branch above the leaf level, a leaf at it.
 #[derive(Clone)]
 enum Node<T> {
@@ -103,6 +110,8 @@ type Stock<N> = SmallVec<[Arc<N>; SPARE_CAP]>;
 pub(crate) struct Spares<T> {
     branches: Stock<Branch<T>>,
     leaves: Stock<Leaf<T>>,
+    /// What the writes that took from it cost since [`Self::take_cost`].
+    cost: TableCost,
 }
 
 impl<T> Default for Spares<T> {
@@ -110,6 +119,7 @@ impl<T> Default for Spares<T> {
         Self {
             branches: SmallVec::new(),
             leaves: SmallVec::new(),
+            cost: TableCost::default(),
         }
     }
 }
@@ -120,6 +130,7 @@ impl<T> std::fmt::Debug for Spares<T> {
             .debug_struct("Spares")
             .field("branches", &self.branches.len())
             .field("leaves", &self.leaves.len())
+            .field("cost", &self.cost)
             .finish()
     }
 }
@@ -129,6 +140,11 @@ impl<T> Spares<T> {
     pub(crate) fn absorb(&mut self, other: &mut Self) {
         fill(&mut self.branches, &mut other.branches);
         fill(&mut self.leaves, &mut other.leaves);
+    }
+
+    /// What the writes that took from it cost since this was asked last.
+    pub(crate) fn take_cost(&mut self) -> TableCost {
+        std::mem::take(&mut self.cost)
     }
 
     /// Nodes held, of both kinds.
@@ -151,25 +167,14 @@ fn fill<N>(into: &mut Stock<N>, from: &mut Stock<N>) {
 
 /// A persistent map from `u64` to `T`, ordered by key.
 ///
-/// A table being written may hold [`Spares`], which its writes use before
-/// allocating; a clone holds none.
+/// A write takes the nodes it copies into from the [`Spares`] it is handed before
+/// allocating, and leaves there what it cost.
+#[derive(Clone)]
 pub(crate) struct Table<T> {
     root: Option<Node<T>>,
     /// Levels under `root`, 1 for a lone leaf; 0 while `root` is `None`.
     height: u32,
     len: usize,
-    spares: Spares<T>,
-}
-
-impl<T: Clone> Clone for Table<T> {
-    fn clone(&self) -> Self {
-        Self {
-            root: self.root.clone(),
-            height: self.height,
-            len: self.len,
-            spares: Spares::default(),
-        }
-    }
 }
 
 impl<T> std::fmt::Debug for Table<T> {
@@ -188,7 +193,6 @@ impl<T> Default for Table<T> {
             root: None,
             height: 0,
             len: 0,
-            spares: Spares::default(),
         }
     }
 }
@@ -274,66 +278,60 @@ impl<T: Clone> Table<T> {
 
     /// The value at `key`, inserted as `T::default()` when absent, unshared
     /// for writing in place.
-    pub(crate) fn get_or_default(&mut self, key: u64, cost: &mut TableCost) -> &mut T
+    pub(crate) fn get_or_default(&mut self, key: u64, spares: &mut Spares<T>) -> &mut T
     where
         T: Default,
     {
         if self.get(key).is_none() {
-            self.insert(key, T::default(), cost);
+            self.insert(key, T::default(), spares);
         }
-        self.get_mut(key, cost)
+        self.get_mut(key, spares)
             .expect("BUG: a value just inserted is in the table")
     }
 
     /// The value at `key`, unshared for writing in place.
-    pub(crate) fn get_mut(&mut self, key: u64, cost: &mut TableCost) -> Option<&mut T> {
+    pub(crate) fn get_mut(&mut self, key: u64, spares: &mut Spares<T>) -> Option<&mut T> {
         // Look first, so a miss copies nothing.
         self.get(key)?;
-        let Self {
-            root,
-            height,
-            spares,
-            ..
-        } = self;
+        let Self { root, height, .. } = self;
         let mut node = root.as_mut()?;
         let mut level = *height - 1;
         loop {
             match node {
                 Node::Branch(branch) => {
-                    node = unshare(branch, cost, &mut spares.branches).0[digit(key, level)]
-                        .as_mut()?;
+                    node = unshare(branch, &mut spares.cost, &mut spares.branches).0
+                        [digit(key, level)]
+                    .as_mut()?;
                     level = level.checked_sub(1)?;
                 }
                 Node::Leaf(leaf) => {
-                    return unshare(leaf, cost, &mut spares.leaves).0[digit(key, level)].as_mut();
+                    return unshare(leaf, &mut spares.cost, &mut spares.leaves).0
+                        [digit(key, level)]
+                    .as_mut();
                 }
             }
         }
     }
 
     /// Stores `value` at `key` and returns the value it replaced.
-    pub(crate) fn insert(&mut self, key: u64, value: T, cost: &mut TableCost) -> Option<T> {
-        self.grow_to(height_for(key), cost);
-        let Self {
-            root,
-            height,
-            spares,
-            ..
-        } = self;
+    pub(crate) fn insert(&mut self, key: u64, value: T, spares: &mut Spares<T>) -> Option<T> {
+        self.grow_to(height_for(key), spares);
+        let Self { root, height, .. } = self;
         let mut slot = root;
         let mut level = *height - 1;
         let old = loop {
             let node = slot.get_or_insert_with(|| {
-                cost.created += 1;
+                spares.cost.created += 1;
                 spares.empty(level)
             });
             match node {
                 Node::Branch(branch) => {
-                    slot = &mut unshare(branch, cost, &mut spares.branches).0[digit(key, level)];
+                    slot = &mut unshare(branch, &mut spares.cost, &mut spares.branches).0
+                        [digit(key, level)];
                     level -= 1;
                 }
                 Node::Leaf(leaf) => {
-                    break unshare(leaf, cost, &mut spares.leaves).0[digit(key, level)]
+                    break unshare(leaf, &mut spares.cost, &mut spares.leaves).0[digit(key, level)]
                         .replace(value);
                 }
             }
@@ -345,11 +343,11 @@ impl<T: Clone> Table<T> {
     }
 
     /// Removes the value at `key`, pruning the nodes it leaves empty.
-    pub(crate) fn remove(&mut self, key: u64, cost: &mut TableCost) -> Option<T> {
+    pub(crate) fn remove(&mut self, key: u64, spares: &mut Spares<T>) -> Option<T> {
         // Look first, so a miss copies nothing.
         self.get(key)?;
         let root = self.root.as_mut()?;
-        let removed = remove_in(root, key, self.height - 1, cost, &mut self.spares);
+        let removed = remove_in(root, key, self.height - 1, spares);
         if root.is_empty() {
             self.root = None;
             self.height = 0;
@@ -407,7 +405,7 @@ impl<T: Clone> Table<T> {
 
     /// Adds levels above the root until the table holds `height`; each is
     /// one new node whose first child is the old root.
-    fn grow_to(&mut self, height: u32, cost: &mut TableCost) {
+    fn grow_to(&mut self, height: u32, spares: &mut Spares<T>) {
         debug_assert!(
             height <= MAX_HEIGHT,
             "BUG: a u64 key needs at most MAX_HEIGHT levels"
@@ -417,11 +415,11 @@ impl<T: Clone> Table<T> {
             return;
         }
         while self.height < height {
-            let mut branch = self.spares.branch();
+            let mut branch = spares.branch();
             Arc::get_mut(&mut branch)
                 .expect("BUG: a new branch is held alone")
                 .0[0] = self.root.take();
-            cost.created += 1;
+            spares.cost.created += 1;
             self.root = Some(Node::Branch(branch));
             self.height += 1;
         }
@@ -429,42 +427,6 @@ impl<T: Clone> Table<T> {
 }
 
 impl<T> Table<T> {
-    /// Lends the table the spares its writes take before allocating.
-    pub(crate) fn lend_spares(&mut self, spares: &mut Spares<T>) {
-        std::mem::swap(&mut self.spares, spares);
-    }
-
-    /// Hands back the spares its writes left.
-    pub(crate) fn return_spares(&mut self, spares: &mut Spares<T>) {
-        spares.absorb(&mut self.spares);
-    }
-
-    /// Becomes a copy of `other`, which shares its nodes, and keeps its own spares.
-    pub(crate) fn share(&mut self, other: &Self)
-    where
-        T: Clone,
-    {
-        self.root.clone_from(&other.root);
-        self.height = other.height;
-        self.len = other.len;
-    }
-
-    /// Lets every value go, and keeps the nodes it alone holds among its own spares, as
-    /// [`Self::harvest`] does.
-    pub(crate) fn empty(&mut self, failed: &mut FirstPanic) {
-        self.height = 0;
-        self.len = 0;
-        if let Some(root) = self.root.take() {
-            harvest_node(root, &mut self.spares, failed);
-        }
-    }
-
-    /// How many emptied nodes it holds.
-    #[cfg(feature = "testing")]
-    pub(crate) fn spares(&self) -> usize {
-        self.spares.len()
-    }
-
     /// Takes apart a table no other version reads: each node it alone holds
     /// is emptied into `spares` (up to their cap) and every value it alone
     /// holds drops here, so a caller runs this with no borrow held (a value
@@ -472,7 +434,6 @@ impl<T> Table<T> {
     /// destructor held in `failed` while the rest are let go of. A node another
     /// version shares is let go.
     pub(crate) fn harvest(mut self, spares: &mut Spares<T>, failed: &mut FirstPanic) {
-        spares.absorb(&mut self.spares);
         if let Some(root) = self.root.take() {
             harvest_node(root, spares, failed);
         }
@@ -582,20 +543,22 @@ fn remove_in<T: Clone>(
     node: &mut Node<T>,
     key: u64,
     level: u32,
-    cost: &mut TableCost,
     spares: &mut Spares<T>,
 ) -> Option<T> {
     match node {
         Node::Branch(branch) => {
-            let slot = &mut unshare(branch, cost, &mut spares.branches).0[digit(key, level)];
+            let slot =
+                &mut unshare(branch, &mut spares.cost, &mut spares.branches).0[digit(key, level)];
             let child = slot.as_mut()?;
-            let removed = remove_in(child, key, level.checked_sub(1)?, cost, spares);
+            let removed = remove_in(child, key, level.checked_sub(1)?, spares);
             if child.is_empty() {
                 *slot = None;
             }
             removed
         }
-        Node::Leaf(leaf) => unshare(leaf, cost, &mut spares.leaves).0[digit(key, level)].take(),
+        Node::Leaf(leaf) => {
+            unshare(leaf, &mut spares.cost, &mut spares.leaves).0[digit(key, level)].take()
+        }
     }
 }
 
@@ -712,16 +675,16 @@ mod tests {
         fn the_table_behaves_as_an_ordered_map(ops in prop::collection::vec(op(), 0..200)) {
             let mut table = Table::<u32>::default();
             let mut model = BTreeMap::new();
-            let mut cost = TableCost::default();
+            let mut spares = Spares::default();
             for op in ops {
                 let before = table.clone();
                 let before_model = model.clone();
                 match op {
                     Op::Insert(k, v) => {
-                        prop_assert_eq!(table.insert(k, v, &mut cost), model.insert(k, v));
+                        prop_assert_eq!(table.insert(k, v, &mut spares), model.insert(k, v));
                     }
                     Op::Remove(k) => {
-                        prop_assert_eq!(table.remove(k, &mut cost), model.remove(&k));
+                        prop_assert_eq!(table.remove(k, &mut spares), model.remove(&k));
                     }
                 }
                 assert_matches(&before, &before_model);
@@ -740,11 +703,11 @@ mod tests {
             after in prop::collection::vec(op(), 0..20),
         ) {
             let write = |table: &mut Table<u32>, ops: Vec<Op>| {
-                let mut cost = TableCost::default();
+                let mut spares = Spares::default();
                 for op in ops {
                     match op {
-                        Op::Insert(k, v) => table.insert(k, v, &mut cost),
-                        Op::Remove(k) => table.remove(k, &mut cost),
+                        Op::Insert(k, v) => table.insert(k, v, &mut spares),
+                        Op::Remove(k) => table.remove(k, &mut spares),
                     };
                 }
             };
@@ -772,13 +735,13 @@ mod tests {
     #[test]
     fn changes_visit_the_leaves_written_alone() {
         let mut table = Table::<u32>::default();
-        let mut cost = TableCost::default();
+        let mut spares = Spares::default();
         for k in 0..256u64 {
-            table.insert(k, 0, &mut cost);
+            table.insert(k, 0, &mut spares);
         }
         let before = table.clone();
-        table.insert(9, 1, &mut cost);
-        table.insert(300, 1, &mut cost);
+        table.insert(9, 1, &mut spares);
+        table.insert(300, 1, &mut spares);
         for (old, new, other) in [(&before, &table, None), (&table, &before, Some(1))] {
             let mut named = Vec::new();
             old.changes(new, &mut |key, was, _| named.push((key, was.copied())));
@@ -799,14 +762,14 @@ mod tests {
     #[test]
     fn a_write_shares_every_untouched_subtree() {
         let mut table = Table::<u32>::default();
-        let mut cost = TableCost::default();
+        let mut spares = Spares::default();
         for k in 0..2_000u64 {
-            table.insert(k, 0, &mut cost);
+            table.insert(k, 0, &mut spares);
         }
         let before = table.clone();
-        let mut cost = TableCost::default();
-        table.insert(5, 1, &mut cost);
-        assert_eq!(cost.copies, u64::from(table.height()));
+        let mut spares = Spares::default();
+        table.insert(5, 1, &mut spares);
+        assert_eq!(spares.take_cost().copies, u64::from(table.height()));
 
         let (Some(Node::Branch(old)), Some(Node::Branch(new))) =
             (before.root.as_ref(), table.root.as_ref())
@@ -830,34 +793,34 @@ mod tests {
     #[test]
     fn writes_into_one_leaf_share_its_path() {
         let mut table = Table::<u32>::default();
-        let mut cost = TableCost::default();
+        let mut spares = Spares::default();
         for k in 0..30_000u64 {
-            table.insert(k, 0, &mut cost);
+            table.insert(k, 0, &mut spares);
         }
         let _shared = table.clone();
-        let mut cost = TableCost::default();
+        let mut spares = Spares::default();
         for k in 64..72u64 {
-            table.insert(k, 1, &mut cost);
+            table.insert(k, 1, &mut spares);
         }
-        assert_eq!(cost.copies, u64::from(table.height()));
+        assert_eq!(spares.take_cost().copies, u64::from(table.height()));
     }
 
     /// Passing the capacity adds one root per level and copies nothing.
     #[test]
     fn growing_past_the_capacity_adds_one_node_per_level() {
         let mut table = Table::<u32>::default();
-        let mut cost = TableCost::default();
+        let mut spares = Spares::default();
         for k in 0..256u64 {
-            table.insert(k, 0, &mut cost);
+            table.insert(k, 0, &mut spares);
         }
         assert_eq!(table.height(), 2);
         let shared = table.clone();
-        let mut cost = TableCost::default();
-        table.insert(256, 0, &mut cost);
+        let mut spares = Spares::default();
+        table.insert(256, 0, &mut spares);
         assert_eq!(table.height(), 3);
         // The new root, a branch for the new second level and the new leaf.
         assert_eq!(
-            cost,
+            spares.take_cost(),
             TableCost {
                 copies: 0,
                 created: 3
@@ -875,24 +838,24 @@ mod tests {
     #[test]
     fn removal_prunes_empty_nodes() {
         let mut table = Table::<u32>::default();
-        let mut cost = TableCost::default();
-        table.insert(3, 0, &mut cost);
-        table.insert(40_000, 0, &mut cost);
-        assert_eq!(table.remove(40_000, &mut cost), Some(0));
+        let mut spares = Spares::default();
+        table.insert(3, 0, &mut spares);
+        table.insert(40_000, 0, &mut spares);
+        assert_eq!(table.remove(40_000, &mut spares), Some(0));
         assert_eq!(table.iter().count(), 1);
-        assert_eq!(table.remove(3, &mut cost), Some(0));
+        assert_eq!(table.remove(3, &mut spares), Some(0));
         assert_eq!(table.len(), 0);
         assert!(table.root.is_none());
-        assert_eq!(table.remove(3, &mut cost), None);
+        assert_eq!(table.remove(3, &mut spares), None);
     }
 
     /// The largest key fits.
     #[test]
     fn the_largest_key_round_trips() {
         let mut table = Table::<u32>::default();
-        let mut cost = TableCost::default();
-        table.insert(u64::MAX, 7, &mut cost);
-        table.insert(0, 1, &mut cost);
+        let mut spares = Spares::default();
+        table.insert(u64::MAX, 7, &mut spares);
+        table.insert(0, 1, &mut spares);
         assert_eq!(table.height(), MAX_HEIGHT);
         assert_eq!(table.get(u64::MAX), Some(&7));
         let keys: Vec<u64> = table.iter().map(|(k, _)| k).collect();

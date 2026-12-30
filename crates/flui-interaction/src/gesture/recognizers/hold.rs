@@ -191,6 +191,10 @@ impl GestureRecognizer for HoldGestureRecognizer {
         .then_some(super::recognizer::DownTake::Press)
     }
 
+    /// It stops a motion under the finger, which goes on from there by itself or by a scroll.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        flui_foundation::PointerGestures::NONE
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         if self.takes_down(down).is_none() {
             return;

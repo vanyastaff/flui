@@ -213,7 +213,7 @@ impl PipelineOwner {
         composer.end_fragment(start);
         // Only of a whole fragment: the paint that follows a measure that stopped keeps the
         // order itself, or none where the order is plain.
-        self.keep_child_order(composer, node_id, painted_children, children);
+        self.keep_child_order(composer, node_id, &mut painted_children, children);
         reach.finish(read_anchor)
     }
 

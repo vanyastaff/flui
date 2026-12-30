@@ -796,7 +796,9 @@ the lifecycle fault boundary retires both owners and a fresh collapse completes.
 `AnimatedContainer` uses the same independent property ownership for alignment,
 insets, Oklab color and both sizes. The color is a `TrackedMotion`, stated as a motion track where the
 raster side can draw it, and staged in one `MotionUpdate` with the others, so a refused motion leaves all of them
-as they were. Its transform has separate normalized motion
+as they were. Its decoration is a `SentMotion`, staged in the same update: a
+`DecorationTrack`, or the tree's where the borders inset the child differently, since the child moves
+with them (`a_container_moves_its_child_with_the_border_that_insets_it`). Its transform has separate normalized motion
 and a concrete `TransformTween` using ADR-0149 decomposition. Changing color
 does not restart size or transform. Matrix replacement guarantees C⁰ continuity;
 numeric components retain C¹ motion. Absent endpoints snap. Non-finite initial
@@ -1789,10 +1791,11 @@ technology are undone alike, and none of them records anything. A composition is
 it ends, so it is one step, and nothing is undone while one is active. A step keeps what stood at one
 place and what replaced it, found around the selections, so of two equal letters the typed one is
 taken back. The placeholders of the two are in the step with their ids and contents, so an undo puts
-back the one that was there, and a step that holds one joins no other. Letters typed up to the next
-word join into one step, as do characters deleted one after another: each write says how much it put
-in place of how much, so a word put in place of a word joins neither, though one letter tells them
-apart, where the host tells what was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
+back the one that was there, and a step that put one in or deleted one joins no other. Letters typed
+up to the next word join into one step, which holds the selection the first was typed over, as do
+characters deleted one after another: each write says how much it put in place of how much, so a word
+put in place of a word joins neither, though one letter tells them apart, where the host tells what
+was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
 A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_value` and
 `clear` put another value in the field and begin another history.
 

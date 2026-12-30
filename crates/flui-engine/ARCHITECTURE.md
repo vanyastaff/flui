@@ -408,8 +408,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   ([ADR-0509], [ADR-0522]). Stops are bounded, and a draw past the bound is refused, never truncated.
 - **A ramp is even points where that is exact enough** ([ADR-0525]), and its stops where it is not: a hard
   edge, few pixels a step, a recording whose table is half full.
-- **A gradient is mixed in its ramp's colour space** and dithered by at most half of an 8-bit step
-  ([ADR-0470] §4). Nothing else dithers.
+- **A gradient is mixed in its ramp's colour space** and dithered by at most 0.4 of an 8-bit step
+  ([ADR-0525] §4). Nothing else dithers.
 - **Numbers are prepared in `f64`**: a linear gradient's coefficients and a sweep's phase, so distance from the
   origin costs no precision. A radial gradient interpolates two circles ([ADR-0116]).
 

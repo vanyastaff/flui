@@ -1408,6 +1408,7 @@ fn handle(
     );
     let dragged = GestureDetector::new()
         .behavior(HitTestBehavior::Opaque)
+        .gestures_offered_by("the text sets its selection")
         .drag(
             DragSlot::pan()
                 .on_start(move |_ctx, details| {

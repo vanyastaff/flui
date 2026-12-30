@@ -99,12 +99,12 @@ impl MeshInstance3d {
     }
 
     /// The targets of the mesh, where it shows any of them.
-    fn changes(&self) -> Option<(&MorphTargets, &MorphWeights3d)> {
+    pub(super) fn changes(&self) -> Option<(&MorphTargets, &MorphWeights3d)> {
         let targets = self.mesh.morph().zip(self.weights.as_ref());
         targets.filter(|(targets, weights)| targets.are_shown(weights))
     }
 
-    fn bends(&self) -> Option<(&MeshSkin, &SkinPose3d)> {
+    pub(super) fn bends(&self) -> Option<(&MeshSkin, &SkinPose3d)> {
         self.mesh.skin().zip(self.pose.as_ref())
     }
 }

@@ -6,13 +6,14 @@ use super::FontCollection;
 use crate::text_layout::fallback_chain::{FallbackChain, install_into, resolve};
 use crate::text_layout::system_fallback::SystemFallback;
 
-/// The one writer of a host-fed collection's fallback order, which its
+/// The one writer of what the host and FLUI's tables put in a host-fed collection's fallback order (the
+/// faces an application registers are added by its registration, ADR-0505), which its
 /// [`HostFontFeed`](super::HostFontFeed) hands on when it has run: the rescan entry point
 /// (ADR-0271 §4).
 ///
 /// Not `Clone`, and its install takes `&mut self`: one collection has one
 /// feed and so one of these, so two installs never interleave their
-/// per-script writes, with no lock on the text path (ADR-0416 §3). `Send`:
+/// per-script writes. An install and a registration may, and share a lock no text takes. `Send`:
 /// the platform layer keeps it on the thread it asks the host from.
 #[derive(Debug)]
 pub struct FallbackOrder {
@@ -82,7 +83,7 @@ impl FallbackOrder {
         let mut collection = inner.collection.clone();
         let order = resolve(system, &mut collection);
         let chain = FallbackChain::platform(&system.locale);
-        let changed = install_into(&chain, &order, &mut collection);
+        let changed = install_into(&chain, &order, &mut collection, &inner.registered);
         let changed = inner.host_han.set(chain.own_han()) || changed;
         announce.announce = changed;
         drop(announce);

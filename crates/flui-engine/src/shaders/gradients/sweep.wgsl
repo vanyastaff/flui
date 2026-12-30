@@ -142,7 +142,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         gradientStopCount(in.stop_count),
         in.stop_offset,
         gradientEncoding(flags),
-        in.clip_position.xy,
+        in.world_pos,
     );
 
     var shaded: ShadedFragment;

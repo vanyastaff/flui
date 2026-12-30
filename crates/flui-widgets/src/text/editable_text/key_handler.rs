@@ -60,7 +60,7 @@ impl Action<DismissIntent> for KeptByTheField {
 /// | Platform | Word-jump modifier | Why not the other one too |
 /// |---|---|---|
 /// | macOS, iOS | Alt (Option) | Ctrl is unbound for word-jump on macOS |
-/// | Windows, Linux, Android, Fuchsia, Unknown | Control | Alt+Left/Right/Backspace are reserved for LINE-boundary intents this crate does not implement yet (see [`is_word_jump_modifier`]'s `# DEFERRED`); treating Alt as word-jump here too would silently claim that reservation early |
+/// | Windows, Linux, Android, Fuchsia, Unknown | Control | Alt with an arrow is the route's, see [`is_word_jump_modifier`] |
 ///
 /// A pure function of `platform`, table-tested against every
 /// [`TargetPlatform`] variant so the mapping itself is verified
@@ -85,16 +85,12 @@ pub(super) fn word_jump_modifier(platform: TargetPlatform) -> Modifiers {
 /// from the platform its runner names. The web runner names the compile
 /// target for now, not the browser's OS (`docs/gaps.md`).
 ///
-/// # DEFERRED
+/// # Alt with an arrow is the route's outside Apple
 ///
-/// Alt+Left/Right/Backspace as a line-boundary intent on non-Apple
-/// platforms (extend-selection-to-line-break and delete-to-line-break). Not
-/// reinterpreted as word-jump, so a later line-boundary implementation is not
-/// fighting an existing, wrong meaning for the chord. Meanwhile Alt+Left and
-/// Alt+Right without Shift are returned unhandled ([`is_reserved_alt_arrow`]),
-/// so Alt+Left reaches the route's Back binding; with Shift they extend by a
-/// character, and Alt+Backspace deletes one. The line-boundary change decides
-/// on which platforms it takes the chord back from Back.
+/// Alt+Left goes back a page there ([`BackIntent`](crate::BackIntent)), and a field leaves it and
+/// every other chord of Alt unhandled. Flutter 3.50 moves the caret to the ends of the line by
+/// Alt+Left and Alt+Right, which Home and End do already; browsers and file managers go back and
+/// forward by them, with a field focused too.
 ///
 /// This receives the same command projection as character handling, so explicit
 /// AltGraph's Control/Alt aliases cannot request word movement or deletion.
@@ -131,17 +127,6 @@ pub(super) fn is_field_cut(event: &KeyEvent, platform: TargetPlatform) -> bool {
         && event.composition != ImeComposition::Active
         && modifiers.contains(Modifiers::SHIFT)
         && !has_any_command_modifier(modifiers)
-}
-
-/// Whether an arrow chord is left to the enclosing route: exactly Alt, no
-/// Shift, outside Apple. See [`is_word_jump_modifier`]'s `# DEFERRED`.
-#[inline]
-pub(super) fn is_reserved_alt_arrow(modifiers: Modifiers, platform: TargetPlatform) -> bool {
-    !matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS)
-        && modifiers.contains(Modifiers::ALT)
-        && [Modifiers::SHIFT, Modifiers::CONTROL, Modifiers::META]
-            .into_iter()
-            .all(|modifier| !modifiers.contains(modifier))
 }
 
 /// What a key acts by, each cell as the field's last build left it.
@@ -206,14 +191,6 @@ impl KeyRules {
                 self.line_keys.delete_to_line_end(controller);
             }
             NamedKey::Delete if !has_any_command_modifier(modifiers) => controller.delete_forward(),
-            // Outside Apple, Alt+Left and Alt+Right are no field motion while
-            // the line-boundary intent they are reserved for is absent: the
-            // key goes on, and Alt+Left reaches the route's `BackIntent`.
-            NamedKey::ArrowLeft | NamedKey::ArrowRight
-                if is_reserved_alt_arrow(modifiers, platform) =>
-            {
-                return KeyEventResult::Ignored;
-            }
             // Shift is the difference between MOVING the caret and EXTENDING
             // the selection, and the two are not the same operation with a
             // flag: unmodified, an arrow collapses a selection to its edge and

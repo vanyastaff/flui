@@ -12,6 +12,7 @@ use flui_objects::RenderStack;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::BoxLayoutContext;
 use flui_rendering::error::RenderError;
+use flui_rendering::layout::Mounted;
 use flui_rendering::lazy::{
     AxisRuns, CellIndex, CellParentData, CellRegion, IndexBand, KeyRegion, LazyDemand, LazyKey,
     LazyParentData, LazySlot, MAX_ABSENT_KEYS, lazy_slot_of,
@@ -417,7 +418,7 @@ fn a_committed_pass_names_its_host_once() {
 /// A stack over an [`Asker`] and a child whose failure the walk reports.
 fn a_stack_of_an_asker_and_a_failing_child() -> (PipelineOwner, RenderId, RenderId) {
     let mut owner = fresh_layout_pipeline();
-    let root = owner.set_root_render_object(Box::new(RenderStack::new()));
+    let root = owner.set_root_render_object(Box::new(Mounted::new(RenderStack::new())));
     let region = IndexBand::new(0..3);
     let asker = owner
         .insert_child_render_object::<BoxProtocol>(
@@ -546,7 +547,10 @@ fn a_box_layout_states_a_demand() {
 
     host.owner.settle_lazy_host(host.id);
     host.owner
-        .insert_child_render_object::<BoxProtocol>(host.id, Box::new(RenderStack::new()))
+        .insert_child_render_object::<BoxProtocol>(
+            host.id,
+            Box::new(Mounted::new(RenderStack::new())),
+        )
         .expect("the host is live");
     assert_eq!(host.pass([cell(0, 1)], region), [ChildLayout::Scheduled]);
     assert_eq!(host.take(), Some((region, vec![cell(0, 1)])));
@@ -758,7 +762,7 @@ struct Stamped {
 impl Stamped {
     fn new() -> Self {
         let mut owner = fresh_layout_pipeline();
-        let id = owner.set_root_render_object(Box::new(RenderStack::new()));
+        let id = owner.set_root_render_object(Box::new(Mounted::new(RenderStack::new())));
         Self { owner, id }
     }
 

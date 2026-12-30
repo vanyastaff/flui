@@ -243,6 +243,7 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         // At most sixteen gaps a line, and of each distance `LayoutPart::MAX_TERMS` parts.
         ("layout.explain", FixedSize),
         ("perf.expect", FixedSize),
+        ("perf.read", Parameter("max_entries")),
         ("perf.start", FixedSize),
         ("perf.stop", FixedSize),
         ("recording.start", Stream),

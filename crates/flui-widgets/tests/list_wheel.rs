@@ -661,7 +661,7 @@ fn a_wheel_builds_what_is_in_sight() {
         .shape(WheelShape::default())
         .controller(ListWheelController::with_initial_item(500_000)),
     );
-    let built = built.borrow();
+    let built = built.borrow().clone();
     assert!(built.len() <= 10, "{built:?}");
     assert!(built.contains(&500_000));
     t.finish();

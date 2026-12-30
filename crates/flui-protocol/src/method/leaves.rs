@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use super::{
     ClockSet, DialogSetAnswerer, EventsSubscribe, EventsUnsubscribe, Hold, InputInject,
-    InputPerformActions, InputReleaseActions, Method, OverlayShowBuildStatus, PerfStart, PerfStop,
-    RecordingStart, RecordingStop,
+    InputPerformActions, InputReleaseActions, Method, OverlayShowBuildStatus, PerfRead, PerfStart,
+    PerfStop, RecordingStart, RecordingStop,
 };
 use crate::input::{
     ActionSequence, InputSource, KeyAction, PointerAction, PointerButton, ScrollPhase,
@@ -152,6 +152,13 @@ impl Touching for OverlayShowBuildStatus {
 impl Touching for InputReleaseActions {
     fn touch(_: &Self::Params) -> Touch {
         Touch::Sets
+    }
+}
+
+/// Reads the time line the lease's span asked for, and leaves the span running.
+impl Touching for PerfRead {
+    fn touch(_: &Self::Params) -> Touch {
+        Touch::Passes
     }
 }
 

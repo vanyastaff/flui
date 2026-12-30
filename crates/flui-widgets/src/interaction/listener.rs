@@ -2,12 +2,14 @@
 //! pointer events landing on its child to callbacks, each one carrying both
 //! the listener's own space and the root's (`PointerDispatch`).
 
+use super::told_gestures::ToldGestures;
 use flui_foundation::CreationSite;
 use flui_foundation::panic::FirstPanic;
 use std::rc::Rc;
 
 use flui_foundation::geometry::Axis;
 use flui_interaction::events::ScrollEvent;
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::{
     EventPropagation, PanZoomDispatch, PanZoomTarget, ScrollTarget, SmartZoomDispatch,
     SmartZoomTarget,
@@ -144,6 +146,7 @@ pub struct Listener {
     on_pointer_pan_zoom_update: Option<PointerPanZoomCallback>,
     on_pointer_pan_zoom_claim: Option<PanZoomClaimCallback>,
     on_smart_zoom_claim: Option<SmartZoomClaimCallback>,
+    told_gestures: Option<ToldGestures>,
     behavior: HitTestBehavior,
     child: Child,
     site: CreationSite,
@@ -222,6 +225,7 @@ struct ListenerHandler {
     callbacks: Option<Rc<RawCallbacks>>,
     recognizers: RecognizerSet,
     recognizer_input: RecognizerInput,
+    told_gestures: Option<ToldGestures>,
     writer: WriterSource,
 }
 
@@ -251,6 +255,10 @@ impl PointerTargetHandler for ListenerHandler {
     fn claims_press(&self, down: PointerDispatch<'_>) -> bool {
         self.recognizer_input.admits(down.local) && self.recognizers.claims_press(down)
     }
+
+    fn gestures(&self) -> PointerGestures {
+        ToldGestures::of(self.told_gestures.as_ref(), self.recognizers.gestures())
+    }
 }
 
 impl Default for Listener {
@@ -270,6 +278,7 @@ impl Default for Listener {
             on_pointer_pan_zoom_update: None,
             on_pointer_pan_zoom_claim: None,
             on_smart_zoom_claim: None,
+            told_gestures: None,
             behavior: HitTestBehavior::DeferToChild,
             child: Child::empty(),
             site: CreationSite::here(),
@@ -297,6 +306,7 @@ impl std::fmt::Debug for Listener {
                 &self.on_pointer_pan_zoom_claim.is_some(),
             )
             .field("on_smart_zoom_claim", &self.on_smart_zoom_claim.is_some())
+            .field("told_gestures", &self.told_gestures)
             .field("behavior", &self.behavior)
             .finish_non_exhaustive()
     }
@@ -358,6 +368,35 @@ impl Listener {
         admit: impl Fn(PointerDispatch<'_>) -> bool + 'static,
     ) -> Self {
         self.recognizers.attach_when(recognizer, admit);
+        self
+    }
+
+    /// Say why nothing but the gesture can do what it does: drawing by hand, a signature. An audit of the
+    /// screen then asks for no other way (`audit.screen`'s `no_alternative`), of this one alone and of nothing
+    /// within it. Where another way can be, offer it instead: an action of the element
+    /// ([`Semantics::on_increment`](crate::Semantics::on_increment),
+    /// [`Semantics::custom_action`](crate::Semantics::custom_action)) or a
+    /// [`GestureAlternatives`](crate::GestureAlternatives).
+    #[must_use]
+    pub fn essential_gestures(mut self, why: &'static str) -> Self {
+        self.told_gestures = Some(ToldGestures::Essential(why));
+        self
+    }
+
+    /// Say what else on the screen does what the gestures do: the button that opens the drawer a strip of the edge
+    /// is swiped for. An audit takes the word, of this detector alone, and asks for no other way. An action of
+    /// the element or of one around it needs no word: the audit finds it by itself.
+    #[must_use]
+    pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
+        self.told_gestures = Some(ToldGestures::Elsewhere(what));
+        self
+    }
+
+    /// Answer an audit as `told` says: a recognizer stays mounted while
+    /// its owner passes over what it tells.
+    #[must_use]
+    pub(crate) fn told_gestures(mut self, told: Option<ToldGestures>) -> Self {
+        self.told_gestures = told;
         self
     }
 
@@ -568,6 +607,7 @@ impl Listener {
             callbacks: RawCallbacks::of(self),
             recognizers: self.recognizers.clone(),
             recognizer_input: self.recognizer_input,
+            told_gestures: self.told_gestures.clone(),
             writer,
         }
     }

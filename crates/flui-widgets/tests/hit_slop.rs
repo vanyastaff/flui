@@ -370,6 +370,11 @@ pub(crate) fn a_modal_barrier_blocks_slop_on_both_sides() {
 /// A `ClipPath` rebuilt with the token it had and a new function is hit by the new function, also
 /// when a pointer already asked the old one since the last paint.
 pub(crate) fn a_reused_clip_token_is_hit_by_the_new_function() {
+    if crate::common::is_not_for_recomputation(
+        "a clip function changes under the token of the one before",
+    ) {
+        return;
+    }
     let token = ClipSourceToken::fresh();
     let taps = Arc::new(AtomicUsize::new(0));
     let clipped = |width: f64| {

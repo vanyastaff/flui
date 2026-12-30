@@ -406,6 +406,8 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_animations.rs"]
 mod scene3d_animations;
+#[path = "scene3d_bent_rays.rs"]
+mod scene3d_bent_rays;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
 #[path = "scene3d_cutout_rays.rs"]
@@ -418,6 +420,8 @@ mod scene3d_glb_layout;
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
 mod scene3d_glb_maps;
+#[path = "scene3d_glb_quantized.rs"]
+mod scene3d_glb_quantized;
 #[path = "scene3d_morph_targets.rs"]
 mod scene3d_morph_targets;
 #[path = "scene3d_poses.rs"]
@@ -836,6 +840,10 @@ fn text_rewrap_contract() {
             (
                 "any_text_dragged_lays_out_what_a_fresh_one_does",
                 tr::any_text_dragged_lays_out_what_a_fresh_one_does,
+            ),
+            (
+                "a_text_taken_to_another_box_is_what_a_fresh_one_is",
+                tr::a_text_taken_to_another_box_is_what_a_fresh_one_is,
             ),
             (
                 "a_paragraph_nobody_reads_is_laid_out_by_addition",

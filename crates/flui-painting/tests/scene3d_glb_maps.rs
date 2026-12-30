@@ -3,7 +3,7 @@
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{AlphaMode, GlbError, Mesh3d, PbrMaterial, Scene3d},
+    scene3d::{AlphaMode, GlbError, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
 };
 use image::{ImageFormat, Rgba, RgbaImage};
 
@@ -12,14 +12,23 @@ use crate::scene3d_contract::build_glb;
 /// The colours of images 0, 1 and 2.
 const COLOURS: [[u8; 4]; 3] = [[10, 20, 30, 255], [40, 50, 60, 255], [70, 80, 90, 255]];
 
-/// The material a file with one triangle, one image of a texel for each of [`COLOURS`] and
+/// The texture coordinates of the three vertices, in sets 0 and 1.
+const SETS: [[[f32; 2]; 3]; 2] = [
+    [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+    [[0.5, 0.5], [0.75, 0.5], [0.5, 0.75]],
+];
+
+/// What a file with one triangle, one image of a texel for each of [`COLOURS`] and
 /// `material` loads.
-fn read(material: &str) -> Result<PbrMaterial, GlbError> {
-    let mut bin: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+fn read(material: &str) -> Result<MeshInstance3d, GlbError> {
+    let positions = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let sets = SETS.as_flattened().as_flattened();
+    let mut bin: Vec<u8> = positions
         .iter()
+        .chain(sets)
         .flat_map(|coordinate| coordinate.to_le_bytes())
         .collect();
-    let mut views = r#"{"buffer":0,"byteLength":36}"#.to_owned();
+    let mut views = r#"{"buffer":0,"byteLength":84}"#.to_owned();
     for colour in COLOURS {
         let mut png = std::io::Cursor::new(Vec::new());
         RgbaImage::from_pixel(1, 1, Rgba(colour))
@@ -37,20 +46,21 @@ fn read(material: &str) -> Result<PbrMaterial, GlbError> {
     let json = format!(
         r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{total}}}],
         "bufferViews":[{views}],
-        "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}}],
+        "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},
+        {{"bufferView":0,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC2"}},
+        {{"bufferView":0,"byteOffset":60,"componentType":5126,"count":3,"type":"VEC2"}}],
         "images":[{{"bufferView":1}},{{"bufferView":2}},{{"bufferView":3}}],
         "textures":[{{"source":0}},{{"source":1}},{{"source":2}}],
         "materials":[{material}],
-        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"TEXCOORD_1":2}},"material":0}}]}}],
         "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
         total = bin.len(),
     );
-    Scene3d::from_glb_bytes(&build_glb(&json, &bin))
-        .map(|scene| scene.instances()[0].material.clone())
+    Scene3d::from_glb_bytes(&build_glb(&json, &bin)).map(|scene| scene.instances()[0].clone())
 }
 
 fn load(material: &str) -> PbrMaterial {
-    read(material).expect("the model reads")
+    read(material).expect("the model reads").material
 }
 
 /// Each map goes to its own place with the factor beside it, which is one where the file states
@@ -115,8 +125,8 @@ fn a_material_takes_its_maps_and_their_factors() {
 /// Red-check: a material that states nothing is painted
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        .alpha_mode(AlphaMode::Opaque)
-/// +        .alpha_mode(AlphaMode::Painted)
+/// -            .alpha_mode(AlphaMode::Opaque);
+/// +            .alpha_mode(AlphaMode::Painted);
 /// ```
 #[test]
 fn a_material_takes_the_meaning_of_its_alpha() {
@@ -217,4 +227,173 @@ fn a_material_with_factors_none_can_have_refuses_the_file() {
     // A strength past one is all of the map.
     let strong = load(r#"{"occlusionTexture":{"index":1,"strength":1e39}}"#);
     assert_eq!(strong.occlusion_strength, 1.0);
+}
+
+/// A vertex stands on the maps of its material where the file reads them: in the set a map names, or the one
+/// its transform names instead, scaled, turned and moved.
+///
+/// `quadrant` is the example of `KHR_texture_transform`: the lower left quarter of the picture, turned
+/// clockwise by 90 degrees.
+///
+/// Red-check: the turn goes the other way
+/// ```diff
+/// src/scene3d/glb/coordinates.rs
+/// -            let (sin, cos) = self.rotation.sin_cos();
+/// +            let (sin, cos) = (-self.rotation).sin_cos();
+/// ```
+///
+/// Red-check: the set a transform names is not looked at
+/// ```diff
+/// src/scene3d/glb/coordinates.rs
+/// -            set: whole_number(moved, "texCoord")?.unwrap_or(stated.set),
+/// +            set: stated.set,
+/// ```
+#[test]
+fn a_vertex_stands_where_its_maps_are_read() {
+    let quadrant = r#""offset":[0,1],"rotation":1.57079632679,"scale":[0.5,0.5]"#;
+    let moved = |of: &str| format!(r#","extensions":{{"KHR_texture_transform":{{{of}}}}}"#);
+    let cases = [
+        (String::new(), SETS[0]),
+        (r#","texCoord":1"#.to_owned(), SETS[1]),
+        (moved(quadrant), [[0.0, 1.0], [0.0, 0.5], [0.5, 1.0]]),
+        (
+            format!(r#","texCoord":0{}"#, moved(r#""texCoord":1,"scale":[2,4]"#)),
+            [[1.0, 2.0], [1.5, 2.0], [1.0, 3.0]],
+        ),
+        // A set the mesh does not have.
+        (r#","texCoord":7"#.to_owned(), [[0.0; 2]; 3]),
+    ];
+    for (stated, expected) in cases {
+        let texture = format!(r#"{{"index":0{stated}}}"#);
+        for material in [
+            format!(r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{texture}}}}}"#),
+            format!(r#"{{"normalTexture":{texture}}}"#),
+            // A picture the file does not have leaves its coordinates.
+            format!(r#"{{"normalTexture":{{"index":9{stated}}}}}"#),
+        ] {
+            let mesh = read(&material).expect("the model reads").mesh;
+            let uvs = mesh.vertices().iter().map(|vertex| vertex.uv);
+            for (uv, expected) in uvs.zip(expected) {
+                let apart = [0, 1].map(|axis| (uv[axis] - expected[axis]).abs());
+                assert!(apart[0].max(apart[1]) < 1e-6, "{material}: {uv:?}");
+            }
+        }
+    }
+    for bad in [
+        r#","texCoord":0.5"#.to_owned(),
+        moved(r#""scale":2"#),
+        moved(r#""rotation":"half""#),
+        moved(r#""offset":[1e300,0]"#),
+    ] {
+        let material = format!(r#"{{"normalTexture":{{"index":0{bad}}}}}"#);
+        assert!(read(&material).is_err(), "{bad}");
+    }
+}
+
+/// A map the file reads at other coordinates than the first one is left out, and with it the glow and the
+/// metal it would have placed. Maps read at the same ones all stay.
+///
+/// Red-check: a map lies where the first one does
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -        let lies_with_first = *shared == coordinates;
+/// +        let lies_with_first = *shared == coordinates || texture < 9;
+/// ```
+///
+/// Red-check: a surface whose map is left out glows whole
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -        Taken::LeftOut => material.emissive = [0.0; 3],
+/// +        Taken::LeftOut => {}
+/// ```
+#[test]
+fn a_map_read_at_other_coordinates_is_left_out() {
+    let stated = |base: &str, others: &str| {
+        load(&format!(
+            r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0{base}}},
+            "metallicRoughnessTexture":{{"index":1{others}}}}},"normalTexture":{{"index":1{others}}},
+            "occlusionTexture":{{"index":1{others}}},"emissiveTexture":{{"index":2{others}}},
+            "emissiveFactor":[1,1,1]}}"#
+        ))
+    };
+    let maps = |material: &PbrMaterial| {
+        [
+            &material.metallic_roughness_texture,
+            &material.normal_texture,
+            &material.occlusion_texture,
+            &material.emissive_texture,
+        ]
+        .map(Option::is_some)
+    };
+    let moved = r#","extensions":{"KHR_texture_transform":{"scale":[2,2]}}"#;
+    for (base, others, stay) in [
+        ("", "", true),
+        (moved, moved, true),
+        ("", moved, false),
+        ("", r#","texCoord":1"#, false),
+    ] {
+        let material = stated(base, others);
+        assert!(material.base_color_texture.is_some());
+        assert_eq!(maps(&material), [stay; 4], "{base} and {others}");
+        let (glow, metal) = if stay { (1.0, 1.0) } else { (0.0, 0.0) };
+        assert_eq!(material.emissive, [glow; 3], "{base} and {others}");
+        assert_eq!(material.metallic, metal, "{base} and {others}");
+    }
+}
+
+/// The factors beside a map whose picture could not be read stay, for a picture the application puts there.
+///
+/// Red-check: a picture that could not be read is one left out
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -            None => Taken::Nothing,
+/// +            None => Taken::LeftOut,
+/// ```
+#[test]
+fn a_picture_that_could_not_be_read_leaves_its_factors() {
+    let material = load(
+        r#"{"pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":9},"metallicFactor":0.75},
+        "emissiveTexture":{"index":9},"emissiveFactor":[1,0.5,0]}"#,
+    );
+    assert!(material.metallic_roughness_texture.is_none() && material.emissive_texture.is_none());
+    assert_eq!(
+        (material.metallic, material.emissive),
+        (0.75, [1.0, 0.5, 0.0])
+    );
+}
+
+/// A tangent the file leaves to be computed goes along the picture as it lies on the mesh, turned over and on
+/// a small part of it as well.
+///
+/// The set goes with the mesh to the right and up, where the picture goes down.
+///
+/// Red-check: a small part of a picture is no part
+/// ```diff
+/// src/scene3d/mesh.rs
+/// -            let covers_texture = denom.abs() > 1e-6 * (across.abs() + along.abs());
+/// +            let covers_texture = denom.abs() > 1e-8;
+/// ```
+///
+/// Red-check: the coordinates stay as the set has them
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -    let uvs = uvs.map(|uvs| coordinates.place(uvs));
+/// +    let uvs = uvs.inspect(|uvs| drop(coordinates.place(uvs.clone())));
+/// ```
+#[test]
+fn a_tangent_goes_along_the_picture_as_it_lies() {
+    for (scale, expected) in [
+        ("[1,1]", [1.0, 0.0, 0.0, -1.0]),
+        ("[1,-1]", [1.0, 0.0, 0.0, 1.0]),
+        ("[-1,1]", [-1.0, 0.0, 0.0, 1.0]),
+        ("[-0.00001,0.00001]", [-1.0, 0.0, 0.0, 1.0]),
+    ] {
+        let material = format!(
+            r#"{{"normalTexture":{{"index":0,"extensions":{{"KHR_texture_transform":{{"scale":{scale}}}}}}}}}"#
+        );
+        let mesh = read(&material).expect("the model reads").mesh;
+        for vertex in mesh.vertices() {
+            assert_eq!(vertex.tangent, expected, "{scale}");
+        }
+    }
 }

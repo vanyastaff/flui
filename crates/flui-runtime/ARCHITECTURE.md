@@ -1683,11 +1683,14 @@ are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed lay
 `PipelineOwner::labels_off_centre` for the controls of `SemanticsOwner::pressed_controls`, and `text_contrast` its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
-drops). The target-size minimum is the presentation's gesture settings' `min_target` for the
+drops). `no_alternative` (`agent_audit/gestures.rs`, ADR-0596) takes the shown pointer targets from the
+pipeline (`PipelineOwner::shown_pointer_targets`), asks their handlers what they take with the pipeline
+borrowed by nobody (`PressProbe::gestures`), and gives `SemanticsOwner::audit_no_alternative` the claims.
+The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+before the first applied frame, `no_alternative`, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
 the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
 beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control
@@ -1730,8 +1733,19 @@ app's code bounds.
 the `worst` frames asked for and refuses a second start through the same lease `invalid_argument`;
 `perf.stop` through a lease with no span is `invalid_argument` and touches no other
 span. A span goes when its lease ends, and
-a closed window drops its spans with its slot. With no span running a frame pays one borrow per
-presentation. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
+a closed window drops its spans with its slot.
+A span that asks with `timeline` holds the window's time line (`agent_perf/time_line.rs`,
+ADR-0603): one `WorkTrack` the window's build owner and pipeline owner write each build, layout
+and paint to, and a journal of what became of each segment's frame. The spans hold it and the
+window's agent slot holds it weakly, so the first asking span makes it, a later one joins it and
+it goes with the last. The frame path tells it five things through `AgentSide::frame_fact`: a
+segment began, it ended, its frame was handed over under an epoch, an epoch was counted under a frame number,
+and the steps and passes the sink timed, which the runtime asks of the sink only while
+`AgentSide::times_frames`. `perf.read` answers one journal after `since` and takes nothing, so a
+read asked again answers the same; it is refused `invalid_argument` through a lease whose span
+asked for no time line. Pinned by `tests/contracts/agent_time_line.rs` and
+`src/ui_runtime/tests/agent_time_line.rs`. With no span running, a frame of a window an agent
+serves pays one borrow of its lease table and, at each of those facts, one of its agent slot. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
 
 **Enablement.** Every window handle shares one `SemanticsHandle`, so semantics are
 collected while any clone lives, whatever assistive technology does; the tree an agent reads is

@@ -3,7 +3,7 @@
 
 use flui_foundation::geometry::Matrix4;
 
-use super::super::mesh::MAX_MESH_INDICES;
+use super::super::{mesh::MAX_MESH_INDICES, morph::unit};
 use super::{
     GlbError,
     json::{JsonObject, JsonValue, whole_number},
@@ -20,6 +20,9 @@ const FLOAT: u32 = 5126;
 /// bytes, or only a few, may state any number of them.
 pub(super) const MAX_VECTORS: usize = 4_194_304;
 
+/// How the bytes of one component are its number.
+type Component = fn(&[u8]) -> f32;
+
 /// A range of the binary chunk, and how far apart its elements stand where they are not packed.
 struct View {
     offset: usize,
@@ -34,6 +37,8 @@ struct Accessor {
     sparse: Option<Sparse>,
     offset: usize,
     component_type: u32,
+    /// Whether its integers are shares of the largest.
+    normalized: bool,
     components: usize,
     count: usize,
 }
@@ -101,24 +106,38 @@ impl<'a> Buffers<'a> {
         self.elements(accessor, 4, accessor.count, read)
     }
 
-    /// Texture coordinates: floats, or integers whose largest is `1`.
-    pub(super) fn texture_coordinates(&self, at: usize) -> Result<Vec<[f32; 2]>, GlbError> {
-        let accessor = self.vectors(at, 2)?;
+    /// Vectors of `N` parts of a vertex: floats, or the integers `KHR_mesh_quantization` lets them be, whose
+    /// largest is `1` where the accessor is `normalized` and which stand for themselves where it is not.
+    pub(super) fn quantized<const N: usize>(&self, at: usize) -> Result<Vec<[f32; N]>, GlbError> {
+        self.parts(at, self.accessor(at)?.normalized)
+    }
+
+    /// Vectors of `N` parts between `-1` and `1`: floats, which may leave that range, or normalized integers
+    /// with a sign.
+    pub(super) fn signed_shares<const N: usize>(
+        &self,
+        at: usize,
+    ) -> Result<Vec<[f32; N]>, GlbError> {
+        let accessor = self.accessor(at)?;
         match accessor.component_type {
             FLOAT => self.floats(at),
-            UNSIGNED_BYTE => {
-                let read = |uv: &[u8]| [uv[0], uv[1]].map(|part| f32::from(part) / 255.0);
-                self.elements(accessor, 1, accessor.count, read)
-            }
-            UNSIGNED_SHORT => {
-                let read = |uv: &[u8]| {
-                    [[uv[0], uv[1]], [uv[2], uv[3]]]
-                        .map(|part| f32::from(u16::from_le_bytes(part)) / 65_535.0)
-                };
-                self.elements(accessor, 2, accessor.count, read)
-            }
+            BYTE | SHORT if accessor.normalized => self.normalized(at),
             _ => Err(GlbError::InvalidAccessor),
         }
+    }
+
+    /// The normals or the tangents of vertices, the first three parts at a length of one again where integers
+    /// rounded them.
+    pub(super) fn directions<const N: usize>(&self, at: usize) -> Result<Vec<[f32; N]>, GlbError> {
+        let mut directions = self.signed_shares::<N>(at)?;
+        if self.accessor(at)?.component_type != FLOAT {
+            for direction in &mut directions {
+                if let Some(axes) = direction.first_chunk_mut::<3>() {
+                    *axes = unit(axes.map(f64::from), *axes);
+                }
+            }
+        }
+        Ok(directions)
     }
 
     /// The shares of the four joints each vertex follows: floats, or integers without a sign.
@@ -131,22 +150,39 @@ impl<'a> Buffers<'a> {
 
     /// Vectors of `N` parts, each a float or an integer whose largest is `1`: rotations, weights.
     pub(super) fn normalized<const N: usize>(&self, at: usize) -> Result<Vec<[f32; N]>, GlbError> {
+        self.parts(at, true)
+    }
+
+    /// Vectors of `N` parts, each a float or an integer, whose largest is `1` where it is a `share` of it.
+    fn parts<const N: usize>(&self, at: usize, share: bool) -> Result<Vec<[f32; N]>, GlbError> {
         let accessor = self.vectors(at, N)?;
-        let (size, part): (usize, fn(&[u8]) -> f32) = match accessor.component_type {
+        let (size, whole, largest): (usize, Component, f32) = match accessor.component_type {
             FLOAT => return self.floats(at),
-            BYTE => (1, |part| {
-                (f32::from(part[0].cast_signed()) / 127.0).max(-1.0)
-            }),
-            UNSIGNED_BYTE => (1, |part| f32::from(part[0]) / 255.0),
-            SHORT => (2, |part| {
-                (f32::from(i16::from_le_bytes([part[0], part[1]])) / 32_767.0).max(-1.0)
-            }),
-            UNSIGNED_SHORT => (2, |part| {
-                f32::from(u16::from_le_bytes([part[0], part[1]])) / 65_535.0
-            }),
+            BYTE => (1, |part| f32::from(part[0].cast_signed()), 127.0),
+            UNSIGNED_BYTE => (1, |part| f32::from(part[0]), 255.0),
+            SHORT => (
+                2,
+                |part| f32::from(i16::from_le_bytes([part[0], part[1]])),
+                32_767.0,
+            ),
+            UNSIGNED_SHORT => (
+                2,
+                |part| f32::from(u16::from_le_bytes([part[0], part[1]])),
+                65_535.0,
+            ),
             _ => return Err(GlbError::InvalidAccessor),
         };
-        let read = |vector: &[u8]| std::array::from_fn(|at| part(&vector[at * size..]));
+        let read = |vector: &[u8]| {
+            std::array::from_fn(|at| {
+                let whole = whole(&vector[at * size..]);
+                // The least of a signed one is a step past `-1`.
+                if share {
+                    (whole / largest).max(-1.0)
+                } else {
+                    whole
+                }
+            })
+        };
         self.elements(accessor, size, accessor.count, read)
     }
 
@@ -319,6 +355,7 @@ impl Accessor {
             sparse: Sparse::read(accessor)?,
             offset: number("byteOffset")?.unwrap_or(0),
             component_type: component_type.ok_or(GlbError::InvalidAccessor)?,
+            normalized: accessor.get("normalized").and_then(JsonValue::as_bool) == Some(true),
             components,
             count: number("count")?.ok_or(GlbError::InvalidAccessor)?,
         })

@@ -1134,33 +1134,50 @@ fn a_vacant_router_answers_no_location_and_takes_a_handles_push() {
 }
 
 #[test]
-fn an_unmounted_router_lets_go_of_its_guard() {
-    let held = Rc::new(());
-    let released = Rc::downgrade(&held);
-    let seen = Rc::new(Seen::default());
+fn an_unmounted_router_lets_go_of_what_its_application_gave_it() {
+    let given: [Rc<()>; 4] = std::array::from_fn(|_| Rc::new(()));
+    let released = given.each_ref().map(Rc::downgrade);
+    let [in_page, in_transitions, in_hook, in_guard] = given;
+    let handle = Rc::new(RefCell::new(None));
+    let keeps = Rc::clone(&handle);
+    let router = Router::new(Home, move |_: &AppRoute, ctx: &dyn BuildContext| {
+        assert_eq!(*in_page, (), "captured");
+        *keeps.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+        SizedBox::new(10.0, 10.0).boxed()
+    })
+    .transitions(move |_, _, _, page| {
+        assert_eq!(*in_transitions, (), "captured");
+        page
+    })
+    .on_unknown(move |_| assert_eq!(*in_hook, (), "captured"))
+    .guard(move |_| {
+        assert_eq!(*in_guard, (), "captured");
+        Guard::Allow
+    });
     let shown = Rc::new(Cell::new(true));
     let rebuild = Rc::new(ValueNotifier::new(()));
-    let guarded = RefCell::new(Some(router(Home, &seen, move |_| {
-        assert_eq!(*held, (), "captured");
-        Guard::Allow
-    })));
+    let mounted = RefCell::new(Some(router));
     let shows = Rc::clone(&shown);
     let view = ValueListenableBuilder::new(
         Rc::clone(&rebuild) as Rc<dyn ValueListenable<()>>,
         move |_ctx, (), _child| {
             if shows.get() {
-                guarded.borrow().clone().expect("the Router").boxed()
+                mounted.borrow().clone().expect("the Router").boxed()
             } else {
-                drop(guarded.take());
+                drop(mounted.take());
                 SizedBox::new(1.0, 1.0).boxed()
             }
         },
     );
     let mut app = App::open(None, &view);
-    let handle = seen.router();
+    let handle = handle.borrow().clone().expect("the page was built");
     shown.set(false);
     rebuild.notify();
     app.settle();
     assert_eq!(handle.push(Login), Err(RouterError::Disposed));
-    assert_eq!(released.strong_count(), 0, "the handle keeps no guard");
+    assert_eq!(
+        released.map(|given| given.strong_count()),
+        [0; 4],
+        "the handle keeps the page function, the transitions, the hook or the guard"
+    );
 }
