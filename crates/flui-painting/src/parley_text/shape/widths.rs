@@ -81,6 +81,7 @@ impl ParagraphLayout {
         let lines = LinesInABox {
             truncated,
             balanced: self.wrap == TextWrap::Balance,
+            too_wide: self.lines.reach > box_width,
         };
         let as_high = self.cutting.as_mut().is_none_or(|cutting| {
             self.shaping.layout().is_some_and(|layout| {
@@ -226,6 +227,7 @@ impl ParagraphLayout {
             .cutting
             .as_ref()
             .map_or(0, |cutting| cutting.lines.len());
+        let hang = ends.hang_at_an_edge(lines.hang);
         let counted = Counted {
             ends,
             total: lines.total,
@@ -235,7 +237,7 @@ impl ParagraphLayout {
             } else {
                 lines.kept - cut
             },
-            hang: lines.hang,
+            hang,
             placed: OnceLock::new(),
         };
         match &mut self.counted {

@@ -116,10 +116,9 @@ impl KeptLines {
         of: Hyphenated<'_>,
         cuts: &[CutLine],
     ) -> Self {
-        let set = layout
-            .lines()
-            .take(self.count - cuts.len())
-            .map(|line| line.metrics().indent + ParagraphLayout::visible_line_width(&line, of));
+        let set = layout.lines().take(self.count - cuts.len()).map(|line| {
+            line.metrics().indent + ParagraphLayout::visible_line_width(&line, of, true)
+        });
         let cut = cuts.iter().map(|cut| cut.indent + cut.shown);
         Self {
             widest: set.chain(cut).fold(0.0_f32, f32::max),
