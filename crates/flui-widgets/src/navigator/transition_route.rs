@@ -60,7 +60,9 @@ use flui_animation::{
 use flui_foundation::ChangeNotifier;
 use std::cell::{Cell, RefCell};
 
-use super::binding::{CompletedSignal, RouteBindingSlot, TransitionGroup, TransitionPeer};
+use super::binding::{
+    CompletedSignal, RouteBindingSlot, TransitionGroup, TransitionOwner, TransitionPeer,
+};
 use super::overlay_route::{NavigatorRoute, RouteContentBuilder};
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
 
@@ -168,14 +170,7 @@ impl Drop for TransitionInner {
     }
 }
 
-impl TransitionInner {
-    fn controller(&self) -> Option<AnimationController> {
-        self.controller
-            .borrow()
-            .as_ref()
-            .map(|owner| owner.controller().clone())
-    }
-
+impl TransitionOwner for TransitionInner {
     fn rebind_clock(&self, vsync: Option<&flui_animation::Vsync>) {
         if self.disposed.get() {
             return;
@@ -196,6 +191,23 @@ impl TransitionInner {
             failure.retire(owner);
         }
         failure.resume();
+    }
+
+    fn finish_run(&self) {
+        if let Some(controller) = self.controller()
+            && let Err(error) = controller.finish()
+        {
+            tracing::error!(%error, "a route out of sight keeps its transition");
+        }
+    }
+}
+
+impl TransitionInner {
+    fn controller(&self) -> Option<AnimationController> {
+        self.controller
+            .borrow()
+            .as_ref()
+            .map(|owner| owner.controller().clone())
     }
 
     /// Whether the route is still active (not yet popped).
@@ -711,25 +723,13 @@ impl<T: 'static> Route for TransitionRoute<T> {
 
         // Publish the primary animation so the route below can coordinate.
         if let Some(binding) = self.inner.binding.get() {
-            let weak = Rc::downgrade(&self.inner);
-            let finishes = Rc::downgrade(&self.inner);
+            let transition: Rc<dyn TransitionOwner> = Rc::<TransitionInner>::clone(&self.inner);
             binding.publish_peer(TransitionPeer {
                 animation: Some(Rc::new(controller.clone()) as std::rc::Rc<dyn Animation<f64>>),
                 can_transition_from: self.can_transition_from,
                 group: self.group,
                 completed: super::lifecycle::Terminal::new(Rc::clone(&self.inner.completed)),
-                rebind_clock: Rc::new(move |vsync| {
-                    if let Some(inner) = weak.upgrade() {
-                        inner.rebind_clock(vsync);
-                    }
-                }),
-                finish_run: Rc::new(move || {
-                    if let Some(controller) = finishes.upgrade().and_then(|it| it.controller())
-                        && let Err(error) = controller.finish()
-                    {
-                        tracing::error!(%error, "a route out of sight keeps its transition");
-                    }
-                }),
+                owner: Rc::downgrade(&transition),
             });
 
             // A controller that installs already completed never fires a status

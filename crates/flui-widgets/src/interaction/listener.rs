@@ -2,7 +2,6 @@
 //! pointer events landing on its child to callbacks, each one carrying both
 //! the listener's own space and the root's (`PointerDispatch`).
 
-use super::told_gestures::ToldGestures;
 use flui_foundation::CreationSite;
 use flui_foundation::panic::FirstPanic;
 use std::rc::Rc;
@@ -146,7 +145,7 @@ pub struct Listener {
     on_pointer_pan_zoom_update: Option<PointerPanZoomCallback>,
     on_pointer_pan_zoom_claim: Option<PanZoomClaimCallback>,
     on_smart_zoom_claim: Option<SmartZoomClaimCallback>,
-    told_gestures: Option<ToldGestures>,
+    told_gestures: PointerGestures,
     behavior: HitTestBehavior,
     child: Child,
     site: CreationSite,
@@ -225,7 +224,8 @@ struct ListenerHandler {
     callbacks: Option<Rc<RawCallbacks>>,
     recognizers: RecognizerSet,
     recognizer_input: RecognizerInput,
-    told_gestures: Option<ToldGestures>,
+    /// Which of the gestures the recognizers take it answers an audit for.
+    told_gestures: PointerGestures,
     writer: WriterSource,
 }
 
@@ -257,7 +257,7 @@ impl PointerTargetHandler for ListenerHandler {
     }
 
     fn gestures(&self) -> PointerGestures {
-        ToldGestures::of(self.told_gestures.as_ref(), self.recognizers.gestures())
+        self.recognizers.gestures().intersection(self.told_gestures)
     }
 }
 
@@ -278,7 +278,7 @@ impl Default for Listener {
             on_pointer_pan_zoom_update: None,
             on_pointer_pan_zoom_claim: None,
             on_smart_zoom_claim: None,
-            told_gestures: None,
+            told_gestures: PointerGestures::ALL,
             behavior: HitTestBehavior::DeferToChild,
             child: Child::empty(),
             site: CreationSite::here(),
@@ -356,6 +356,21 @@ impl Listener {
         self
     }
 
+    /// Call `callback` with each event of a contact: its down, its moves, its up and its cancel.
+    #[track_caller]
+    pub(crate) fn on_contact<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
+        R: EventOutcome,
+    {
+        let callback = pointer_callback(callback);
+        self.on_pointer_down = Some(Rc::clone(&callback));
+        self.on_pointer_move = Some(Rc::clone(&callback));
+        self.on_pointer_up = Some(Rc::clone(&callback));
+        self.on_pointer_cancel = Some(callback);
+        self
+    }
+
     /// Admit new contacts only when `admit` accepts their Down event.
     ///
     /// Later events, including Up and Cancel, reach every live attachment
@@ -379,7 +394,9 @@ impl Listener {
     /// [`GestureAlternatives`](crate::GestureAlternatives).
     #[must_use]
     pub fn essential_gestures(mut self, why: &'static str) -> Self {
-        self.told_gestures = Some(ToldGestures::Essential(why));
+        // For the reader of the call: held, it would cost every detector its place.
+        let _ = why;
+        self.told_gestures = PointerGestures::NONE;
         self
     }
 
@@ -388,14 +405,16 @@ impl Listener {
     /// the element or of one around it needs no word: the audit finds it by itself.
     #[must_use]
     pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
-        self.told_gestures = Some(ToldGestures::Elsewhere(what));
+        // As in `essential_gestures`.
+        let _ = what;
+        self.told_gestures = PointerGestures::NONE;
         self
     }
 
     /// Answer an audit as `told` says: a recognizer stays mounted while
     /// its owner passes over what it tells.
     #[must_use]
-    pub(crate) fn told_gestures(mut self, told: Option<ToldGestures>) -> Self {
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
         self.told_gestures = told;
         self
     }
@@ -607,7 +626,7 @@ impl Listener {
             callbacks: RawCallbacks::of(self),
             recognizers: self.recognizers.clone(),
             recognizer_input: self.recognizer_input,
-            told_gestures: self.told_gestures.clone(),
+            told_gestures: self.told_gestures,
             writer,
         }
     }

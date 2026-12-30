@@ -1411,9 +1411,9 @@ pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
 /// the selection collapses it, and Cut and Copy are missing).
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -                    handles.menu().secondary_down(position, resolve(position));
-/// -                    return;
-/// +                    handles.menu().secondary_down(position, resolve(position));
+/// -            self.handles.menu().secondary_down(position, at);
+/// -            return;
+/// +            self.handles.menu().secondary_down(position, at);
 /// ```
 pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
     let mut scene = HarnessScene::plain();

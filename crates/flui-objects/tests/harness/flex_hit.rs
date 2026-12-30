@@ -26,7 +26,7 @@ use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::storage::RenderNode;
 use flui_rendering::testing::{LayoutRun, PipelineProbes, Probe, RenderTester, TreeNode, box_node};
-use flui_rendering::traits::RenderBox;
+use flui_rendering::traits::{PaintTransform, RenderBox};
 use flui_rendering::{RenderObject, RenderResult};
 
 use super::configuration::{ROWS, constraints};
@@ -429,9 +429,9 @@ pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
         ("container transform", || {
-            box_node(Mounted::new(
-                RenderContainer::new().with_transform(Matrix4::translation(-40.0, 0.0, 0.0)),
-            ))
+            box_node(Mounted::new(RenderContainer::new().with_transform(
+                PaintTransform::at_rest(Matrix4::translation(-40.0, 0.0, 0.0)),
+            )))
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
     ];
