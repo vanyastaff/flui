@@ -277,8 +277,6 @@ pub(super) struct LineEnds {
     /// By how much further white space hangs past the line it ends than its steps say, at most: an
     /// edge after it takes it out of the pairs the face moves together.
     hangs_further: f32,
-    /// How far the lines stand in.
-    indent: Indent,
 }
 
 /// What the lines a paragraph keeps at one width measure.
@@ -388,12 +386,7 @@ impl LineEnds {
     /// by a sum of its own, a line may end inside one or where a dictionary says, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
     /// With `cut` it holds the units an ellipsis may hide too.
-    pub(super) fn read(
-        mut layout: Layout<Unpainted>,
-        text: &str,
-        indent: Indent,
-        cut: bool,
-    ) -> Option<Self> {
+    pub(super) fn read(mut layout: Layout<Unpainted>, text: &str, cut: bool) -> Option<Self> {
         if text.chars().any(needs_a_dictionary) {
             return None;
         }
@@ -402,7 +395,6 @@ impl LineEnds {
             layout.break_all_lines(None);
         }
         let mut ends = Self::of(&layout, text)?;
-        ends.indent = indent;
         // Each word is told by its own width.
         Indent::NONE.set(&mut layout);
         if cut {
@@ -475,7 +467,6 @@ impl LineEnds {
             steps: steps.into_boxed_slice(),
             units: Box::default(),
             hangs_further: 0.0,
-            indent: Indent::NONE,
         })
     }
 
@@ -625,9 +616,9 @@ impl LineEnds {
 
     /// The lines in a box `width` wide, or `None` where sums do not tell them;
     /// the first `limit` are kept.
-    pub(super) fn lines_at(&self, width: f32, limit: usize) -> Option<Lines> {
+    pub(super) fn lines_at(&self, width: f32, indent: Indent, limit: usize) -> Option<Lines> {
         let mut lines = Lines::NONE;
-        for line in self.lines(width) {
+        for line in self.lines(width, indent) {
             lines.add(&line?, width, lines.total < limit);
         }
         Some(lines)
@@ -639,13 +630,14 @@ impl LineEnds {
     pub(super) fn lines_above(
         &self,
         width: f32,
+        indent: Indent,
         above: usize,
     ) -> Option<(Lines, Option<Rest<'_>>)> {
         let mut lines = Lines::NONE;
         let (mut start, mut next, mut before) = (0, 0, After::Nothing);
         while lines.total < above && next < self.ends.len() {
-            let indent = self.indent.of_line(before);
-            let (line, words) = self.line_from(start, &self.ends[next..], width, indent)?;
+            let stands_in = indent.of_line(before);
+            let (line, words) = self.line_from(start, &self.ends[next..], width, stands_in)?;
             before = line.as_before();
             lines.add(&line, width, true);
             next += words;
@@ -657,21 +649,21 @@ impl LineEnds {
                 .partition_point(|unit| unit.start() < lines.text_end);
             Rest {
                 units: &self.units[after..],
-                indent: self.indent.of_line(before),
+                indent: indent.of_line(before),
             }
         });
         Some((lines, rest))
     }
 
-    /// The lines in a box `width` wide, from the first; the last is `None` where
-    /// sums do not tell it.
-    fn lines(&self, width: f32) -> impl Iterator<Item = Option<CountedLine>> + '_ {
+    /// The lines in a box `width` wide, from the first, each standing in as `indent` says; the last
+    /// is `None` where sums do not tell it.
+    fn lines(&self, width: f32, indent: Indent) -> impl Iterator<Item = Option<CountedLine>> + '_ {
         let (mut start, mut next, mut before) = (0, 0, After::Nothing);
         std::iter::from_fn(move || {
             let ends = self.ends.get(next..).filter(|ends| !ends.is_empty())?;
             // Past the end, so that nothing follows a line sums do not tell.
             next = self.ends.len();
-            let line = self.line_from(start, ends, width, self.indent.of_line(before));
+            let line = self.line_from(start, ends, width, indent.of_line(before));
             if let Some((line, words)) = &line {
                 next = next - ends.len() + words;
                 start = line.end.clusters as usize;
@@ -734,6 +726,7 @@ impl LineEnds {
     pub(super) fn place(
         &self,
         width: f32,
+        indent: Indent,
         above: usize,
         layout: &mut Layout<Unpainted>,
         aligned: Option<(Alignment, f32)>,
@@ -747,7 +740,7 @@ impl LineEnds {
             .state_mut()
             .set_layout_max_advance(longest_line(width, above));
         let mut placed = 0;
-        for CountedLine { end, .. } in self.lines(width).flatten().take(above) {
+        for CountedLine { end, .. } in self.lines(width, indent).flatten().take(above) {
             breaker.state_mut().set_line_max_advance(width);
             if end.last == Last::Break {
                 // Breaking by length does not hang the spaces before the end.

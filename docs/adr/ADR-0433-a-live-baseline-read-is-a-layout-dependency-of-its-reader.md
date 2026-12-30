@@ -39,7 +39,7 @@ that read it, and what is the rest of the baseline contract it sits in?
 - A parent's layout reads the child's size and its baseline; both are its inputs, and a change of
   either must reach it in the same frame, whatever boundary lies between them.
 - A relayout boundary keeps its benefit for the marks no reader depends on, and for the marks
-  under a reader whose line held. Flex, Wrap, Grid, Theater, a list body and an overflow bar read every
+  under a reader whose line held. Grid, Theater, a list body and an overflow bar read every
   child's baseline in each of their layouts to record their own line, so a rule that lays the
   reader out whenever a read child is marked spends their children's boundaries.
 - A render node is at its slot budget (`render_node_slot_stays_within_its_budget` bounds
@@ -161,15 +161,13 @@ Removing or detaching a subtree evicts its records with its poison records.
 
 ### §3 Multi-child objects select the line their layout exposes
 
-Stack reports the highest natural line of the children it shows, aligned and positioned alike, a row the highest,
+Stack and Wrap report the highest natural line of the children they show, a row the highest,
 and a column that of the first child that has one
 (`Line::Highest` and `Line::Child`, ADR-0521 §6): the walk of §1 reads it where it is asked for, and a dry query runs the
-body of the layout. Wrap reports the highest positioned
-child baseline, with run formation, direction and alignment shared between layout and dry
-queries. Theater reports the highest onstage child baseline and clears it when no onstage child
+body of the layout. Theater reports the highest onstage child baseline and clears it when no onstage child
 reports one. Offstage forwards only while visible. LayoutBuilder forwards its committed child's
 live baseline and does no speculative dry work. Flow and custom multi-child delegates have no
-baseline by default. Wrap, Theater and the other boxes that measure several children record their
+baseline by default. Theater and the other boxes that measure several children record their
 selected lines in their layout, because
 their live query has no child context, and read their children through the layout context, so
 §2 covers those reads. A box written as its configuration records none: a reader above it reads its

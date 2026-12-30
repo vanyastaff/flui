@@ -185,6 +185,7 @@ mod presented_child;
 mod several_children;
 #[path = "tracked_values.rs"]
 mod tracked_values;
+mod transform_extents;
 mod unpainted_marks;
 #[path = "work_track.rs"]
 mod work_track;

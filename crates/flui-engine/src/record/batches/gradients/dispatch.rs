@@ -21,18 +21,20 @@ use crate::{
         },
         clip_geometry::ValidatedAffine,
         command_ir::{
-            AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, RecordError, ShaderFillPaint,
+            AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, GradientForm, RecordError,
+            ShaderFillPaint,
         },
         effects::gradient::{GradientShape, pack_gradient_flags, weighted_mode_flags},
         instancing::{
             InstanceBatch, LinearGradientInstance, RadialGradientInstance, SweepGradientInstance,
         },
         ramps::PackedRamp,
-        state_stack::GpuStateStack,
+        state_stack::{Fitted, GpuStateStack},
     },
+    shaders::keys::lays_a_mask,
 };
 
-/// Bit 31 of an instance's stop-count word: the instance covers a mesh, so
+/// Bit 31 of an instance's stop-count word: the instance covers a mesh, or a box of whole pixels, so
 /// its rounded box contributes no edge (`gradientEdgeCoverage` in
 /// `include/coverage.wgsl`). Stop counts never reach it: they are at most
 /// [`MAX_GRADIENT_STOPS`].
@@ -42,12 +44,13 @@ struct GradientCoverage {
     corner_radii: [f32; 4],
     corner_radii_y: [f32; 4],
     stop_word: u32,
-    mesh: Option<std::ops::Range<u32>>,
+    form: GradientForm,
 }
 
 /// The corner radii and stop-count word an instance of `geometry` carries,
 /// and the mesh range its run draws. A mesh enters `segment` in the
-/// instance's unit-square coordinates, the space its quad corners use.
+/// instance's unit-square coordinates, the space its quad corners use. `has_no_edge`: a box ends
+/// between pixels, so nothing of it is smoothed.
 ///
 /// `None` when the recording budget refused the mesh.
 fn gradient_coverage(
@@ -55,13 +58,22 @@ fn gradient_coverage(
     geometry: ShaderGeometry<'_>,
     bounds: Rect<f64>,
     stop_count: u32,
+    has_no_edge: bool,
 ) -> Option<GradientCoverage> {
     match geometry {
         ShaderGeometry::RoundedBox { radii_x, radii_y } => Some(GradientCoverage {
             corner_radii: radii_x,
             corner_radii_y: radii_y,
-            stop_word: stop_count,
-            mesh: None,
+            stop_word: if has_no_edge {
+                stop_count | GRADIENT_MESH_BIT
+            } else {
+                stop_count
+            },
+            form: if has_no_edge {
+                GradientForm::WholePixels
+            } else {
+                GradientForm::Box
+            },
         }),
         ShaderGeometry::Mesh { positions, indices } => {
             let unit = positions.iter().map(|&position| unit_in(bounds, position));
@@ -70,7 +82,7 @@ fn gradient_coverage(
                 corner_radii: [0.0; 4],
                 corner_radii_y: [0.0; 4],
                 stop_word: stop_count | GRADIENT_MESH_BIT,
-                mesh: Some(mesh),
+                form: GradientForm::Mesh(mesh),
             })
         }
     }
@@ -156,6 +168,8 @@ struct GradientDraw<'a> {
     packed: PackedGeometry,
     ramp: &'a PackedRamp,
     geometry: ShaderGeometry<'a>,
+    /// Whether the geometry is a box that ends between pixels, with no corner cut off.
+    ends_on_pixels: bool,
     single_coverage: SingleCoverage,
 }
 
@@ -170,9 +184,17 @@ impl GradientDraw<'_> {
         let Some(stop_offset) = reserve_gradient_stops(segment, self.ramp) else {
             return false;
         };
-        let Some(coverage) =
-            gradient_coverage(segment, self.geometry, self.bounds, self.ramp.count())
-        else {
+        // Under the modes a box without an edge is worth a form of its own (`lays_a_mask`): under one that
+        // folds coverage, one call takes boxes with an edge and without.
+        let has_no_edge =
+            self.ends_on_pixels && self.packed.colours_every_point() && lays_a_mask(blend);
+        let Some(coverage) = gradient_coverage(
+            segment,
+            self.geometry,
+            self.bounds,
+            self.ramp.count(),
+            has_no_edge,
+        ) else {
             return false;
         };
         (self.ramp).append_to(&mut segment.current_gradient_stops, &mut segment.budget);
@@ -222,7 +244,7 @@ impl GradientDraw<'_> {
             runs,
             self.state.current_scissor(),
             blend,
-            coverage.mesh,
+            coverage.form,
             self.single_coverage,
         );
         segment.record_run(run, self.state.clip_chain_ref());
@@ -330,12 +352,11 @@ impl DrawBatcher {
         // texels and `uv` stay where they were recorded while the box takes its fitted edges.
         // A mesh has no edge parallel to an axis.
         let recorded = bounds;
-        let bounds = match geometry {
-            ShaderGeometry::RoundedBox { .. } => state
-                .fit_edges(bounds)
-                .map_or(bounds, |fitted| fitted.local()),
-            ShaderGeometry::Mesh { .. } => bounds,
+        let fitted = match geometry {
+            ShaderGeometry::RoundedBox { .. } => state.fit_edges(bounds).ok(),
+            ShaderGeometry::Mesh { .. } => None,
         };
+        let bounds = fitted.as_ref().map_or(bounds, Fitted::local);
 
         let fill = match shader {
             Shader::Image(image) => Some(ShaderFillPaint::Image(image.clone())),
@@ -374,6 +395,8 @@ impl DrawBatcher {
             packed: placed.packed.unwrap_or(PackedGeometry::ONE_COLOR),
             ramp: &ramp,
             geometry,
+            ends_on_pixels: fitted.is_some()
+                && matches!(geometry, ShaderGeometry::RoundedBox { radii_x, .. } if radii_x == [0.0; 4]),
             single_coverage: match geometry {
                 ShaderGeometry::Mesh { .. } => {
                     Self::classify_tessellated_coverage(paint, state, target.blends)

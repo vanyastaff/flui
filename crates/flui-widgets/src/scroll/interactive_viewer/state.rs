@@ -38,7 +38,6 @@ use super::types::{
 use super::viewer_core::ViewerCore;
 use super::zoom_gestures::{double_tap, wheel_zoom};
 use crate::anchored_box::AnchoredBox;
-use crate::interaction::told_gestures::ToldGestures;
 use crate::scroll::nested::{NestedScrollScope, ScrollDevice, ScrollEndReason};
 use crate::{
     Actions, AnimatedBuilder, ClipRect, Focus, GestureDetector, Listener, Shortcuts,
@@ -515,7 +514,7 @@ impl InteractiveViewerState {
                 told |= PointerGestures::DOUBLE_TAP;
             }
             let mut recognized = GestureDetector::new()
-                .told_gestures(Some(ToldGestures::Now(Rc::new(move || told))))
+                .told_gestures(told)
                 .behavior(HitTestBehavior::Opaque)
                 .transform(
                     TransformSlot::new()

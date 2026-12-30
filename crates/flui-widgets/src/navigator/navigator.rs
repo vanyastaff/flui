@@ -50,7 +50,7 @@ use flui_view::prelude::*;
 use super::awaited_result::LeavingResult;
 use super::binding::{
     PopPacing, RouteBinding, RouteCommand, RouteRegistries, RouteVsync, TransitionGroup,
-    TransitionPeer,
+    TransitionOwner, TransitionPeer,
 };
 use super::hero::{HeroRegistry, HeroScope, NestedHeroSource};
 use super::hero_controller::HeroController;
@@ -393,13 +393,17 @@ impl NavigatorShared {
             .peers
             .borrow_mut()
             .iter()
-            .map(|(id, peer)| (*id, Rc::clone(&peer.rebind_clock)))
+            .map(|(id, peer)| (*id, Weak::clone(&peer.owner)))
             .collect();
         peers.sort_short_by_key(|(id, _)| *id);
         let mut failure = flui_foundation::panic::FirstPanic::new();
-        for (_, rebind) in peers {
+        for (_, owner) in peers {
             let current = self.vsync.borrow().clone();
-            failure.contain(|| rebind(current.as_ref()));
+            failure.contain(|| {
+                if let Some(owner) = owner.upgrade() {
+                    owner.rebind_clock(current.as_ref());
+                }
+            });
         }
         failure.retire(outgoing);
         failure.resume();
@@ -415,14 +419,14 @@ impl NavigatorShared {
         if !unseen.get() {
             return;
         }
-        let mut runs: Vec<(RouteId, Rc<dyn Fn()>)> = {
+        let mut runs: Vec<(RouteId, Weak<dyn TransitionOwner>)> = {
             let peers = self.registries.peers.borrow();
             let moving = peers.iter().filter(|(_, peer)| {
                 let animation = peer.animation.as_ref();
                 animation.is_some_and(|animation| animation.is_animating())
             });
             moving
-                .map(|(id, peer)| (*id, Rc::clone(&peer.finish_run)))
+                .map(|(id, peer)| (*id, Weak::clone(&peer.owner)))
                 .collect()
         };
         if runs.is_empty() {
@@ -437,8 +441,12 @@ impl NavigatorShared {
                 return;
             }
             let mut failure = flui_foundation::panic::FirstPanic::new();
-            for (_, finish) in runs {
-                failure.contain(|| finish());
+            for (_, owner) in runs {
+                failure.contain(|| {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.finish_run();
+                    }
+                });
             }
             failure.resume();
         });

@@ -173,8 +173,8 @@ fn dragged(clicks: usize, from: usize, to: &[usize]) -> Vec<(Range<usize>, usize
 /// Red-check: let the drag go on by character.
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -let Some((range, end)) = select_unit(drag.unit, position) else {
-/// +let Some((range, end)) = select_unit(PressUnit::Character, position) else {
+/// -let Some((range, end)) = self.select_unit(drag.unit, position) else {
+/// +let Some((range, end)) = self.select_unit(PressUnit::Character, position) else {
 /// ```
 pub(crate) fn a_drag_goes_on_by_what_the_clicks_selected() {
     assert_eq!(
@@ -252,7 +252,7 @@ pub(crate) fn a_click_with_shift_extends_the_selection() {
 /// Red-check: end it at the break.
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -PressUnit::Paragraph if !scrolls => {
+/// -PressUnit::Paragraph if !self.scrolls => {
 /// +PressUnit::Paragraph if false => {
 /// ```
 pub(crate) fn a_break_does_not_end_what_a_third_click_selects_in_one_line() {
@@ -463,8 +463,8 @@ pub(crate) fn a_press_taken_away_ends_the_run() {
 /// Red-check: let any move select.
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -if kind.is_some_and(|kind| left_tap(kind, from, position)) {
-/// +if kind.is_some_and(|kind| left_tap(kind, from, position) || from != position) {
+/// -if kind.is_some_and(|kind| self.left_tap(kind, from, position)) {
+/// +if kind.is_some_and(|kind| self.left_tap(kind, from, position) || from != position) {
 /// ```
 pub(crate) fn a_finger_drags_by_word_after_a_double_tap() {
     for lines in [FieldLines::ONE, FieldLines::many(..)] {
