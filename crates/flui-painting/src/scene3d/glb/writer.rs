@@ -53,11 +53,16 @@ fn material_json(material: &PbrMaterial) -> String {
         }
         AlphaMode::Painted | AlphaMode::Opaque | AlphaMode::Blend => r#""OPAQUE""#.to_owned(),
     };
+    let light = if material.unlit {
+        r#","extensions":{"KHR_materials_unlit":{}}"#
+    } else {
+        ""
+    };
     format!(
         concat!(
             r#"{{"pbrMetallicRoughness":{{"baseColorFactor":[{}],"metallicFactor":{},"#,
             r#""roughnessFactor":{}}},"emissiveFactor":[{}],"doubleSided":{},"#,
-            r#""alphaMode":{alpha_mode}}}"#,
+            r#""alphaMode":{alpha_mode}{light}}}"#,
         ),
         listed([red, green, blue, alpha]),
         finite(material.metallic).clamp(0.0, 1.0),
@@ -65,6 +70,7 @@ fn material_json(material: &PbrMaterial) -> String {
         listed(material.emissive.map(finite)),
         material.double_sided,
         alpha_mode = alpha_mode,
+        light = light,
     )
 }
 

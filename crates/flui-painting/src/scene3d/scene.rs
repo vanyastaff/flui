@@ -183,6 +183,10 @@ pub struct PbrMaterial {
     pub occlusion_strength: f32,
     /// What the alpha of the base colour means.
     pub alpha_mode: AlphaMode,
+    /// Whether no light reaches the surface: it shows its base colour as it is, as a picture in the plane would,
+    /// and [`Self::metallic`], [`Self::roughness`], [`Self::emissive`] and their maps, the normals and the
+    /// occlusion count for nothing. It still casts a shadow.
+    pub unlit: bool,
     /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
     /// translucent material ([`Self::is_translucent`]) are always rendered.
     pub double_sided: bool,
@@ -204,6 +208,7 @@ impl Default for PbrMaterial {
             occlusion_texture: None,
             occlusion_strength: 1.0,
             alpha_mode: AlphaMode::Painted,
+            unlit: false,
             double_sided: false,
         }
     }
@@ -313,6 +318,21 @@ impl PbrMaterial {
     #[must_use]
     pub const fn alpha_mode(mut self, mode: AlphaMode) -> Self {
         self.alpha_mode = mode;
+        self
+    }
+
+    /// Sets whether the surface shows its base colour as it is, whatever the light: a screen, a label, a model whose
+    /// light is painted into its texture.
+    ///
+    /// ```
+    /// use flui_painting::{scene3d::PbrMaterial, styling::Color};
+    ///
+    /// let sign = PbrMaterial::from_color(Color::rgb(0, 122, 255), 0.5).unlit(true);
+    /// assert!(sign.unlit);
+    /// ```
+    #[must_use]
+    pub const fn unlit(mut self, unlit: bool) -> Self {
+        self.unlit = unlit;
         self
     }
 

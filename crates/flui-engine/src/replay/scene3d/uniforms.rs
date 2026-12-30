@@ -138,6 +138,7 @@ pub(super) struct MeshInstance {
     pub(super) normal_col2: [f32; 4],
     pub(super) base_color: [f32; 4],
     pub(super) pbr_params: [f32; 4],
+    /// `w` where the finish is found (`finish_reading`).
     pub(super) emissive: [f32; 4],
 }
 

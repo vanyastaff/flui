@@ -1101,6 +1101,7 @@ fn a_3d_command_says_what_its_scene_holds() {
         ("alpha", &|mesh| {
             mesh.material.alpha_mode = AlphaMode::Cutout { cutoff: 0.5 };
         }),
+        ("light", &|mesh| mesh.material.unlit ^= true),
         ("sides", &|mesh| mesh.material.double_sided ^= true),
         ("metallic map", &|mesh| {
             mesh.material.metallic_roughness_texture = Some(image(2));

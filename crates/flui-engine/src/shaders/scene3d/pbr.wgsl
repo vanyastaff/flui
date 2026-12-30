@@ -337,6 +337,22 @@ fn sampledBase(in: VertexOut) -> vec4<f32> {
     return premultipliedBase(in, textureSample(base_color_tex, mat_sampler, in.uv));
 }
 
+// The colour as the target stores it: `linear` where it holds light past white, and else `shown`, the
+// same colour as a screen of standard range shows it.
+fn encodedForTarget(linear: vec3<f32>, shown: vec3<f32>) -> vec3<f32> {
+    let out_mode = scene_u.camera_pos.w;
+    if (out_mode > 1.5) {
+        // Extended-sRGB HDR (`Rgba16Float`): preserve > 1.0 highlights and negative wide-gamut channels.
+        return image_srgb_encode(linear);
+    }
+    if (out_mode > 0.5) {
+        // Hardware `*_Srgb` target: the hardware encodes sRGB on write.
+        return shown;
+    }
+    // Gamma-space SDR `Unorm` target.
+    return linearToSrgb(shown);
+}
+
 // Shades a fragment whose base colour is `premul_base`, and answers its premultiplied,
 // output-encoded colour.
 // The texture samples come first, before any branch on a per-fragment
@@ -356,6 +372,10 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
     let alpha = select(clamp(in.base_color.a * raw_tex.a, 0.0, 1.0), 1.0, in.factors.y > 0.5);
     if (alpha <= 1e-4) {
         discard;
+    }
+    if (in.emissive.w > 1.5) {
+        // No light reaches it, and the tone map, which fits light to a screen, is not for its colour.
+        return vec4<f32>(encodedForTarget(base_linear, base_linear) * alpha, alpha);
     }
 
     var metallic = in.pbr_params.x;
@@ -455,19 +475,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
     let open = 1.0 + in.factors.x * (open_sample.r - 1.0);
     radiance = radiance + env_diff * open + env_spec * openToReflection(nDotV, open, alpha_roughness);
 
-    let out_mode = scene_u.camera_pos.w;
-    var encoded: vec3<f32>;
-    if (out_mode > 1.5) {
-        // Extended-sRGB HDR (`Rgba16Float`): preserve > 1.0 highlights and negative wide-gamut channels.
-        encoded = image_srgb_encode(radiance);
-    } else if (out_mode > 0.5) {
-        // Hardware `*_Srgb` target: tone-map in linear light; hardware encodes sRGB on write.
-        encoded = acesFilmic(radiance);
-    } else {
-        // Gamma-space SDR `Unorm` target: tone-map and sRGB-encode in shader.
-        encoded = linearToSrgb(acesFilmic(radiance));
-    }
-    return vec4<f32>(encoded * alpha, alpha);
+    return vec4<f32>(encodedForTarget(radiance, acesFilmic(radiance)) * alpha, alpha);
 }
 
 @fragment

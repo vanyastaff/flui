@@ -180,12 +180,18 @@ pub(super) fn mesh_instance(
             inst.material.emissive[0],
             inst.material.emissive[1],
             inst.material.emissive[2],
-            if views.metallic_roughness.is_some() {
-                1.0
-            } else {
-                0.0
-            },
+            finish_reading(&inst.material, views),
         ],
+    }
+}
+
+/// Where `pbr.wgsl` finds the finish of a surface: `0` in the factors of the material, `1` in its map too, `2`
+/// nowhere, for no light reaches it.
+const fn finish_reading(material: &PbrMaterial, views: &MaterialViews) -> f32 {
+    match (material.unlit, &views.metallic_roughness) {
+        (true, _) => 2.0,
+        (false, Some(_)) => 1.0,
+        (false, None) => 0.0,
     }
 }
 
