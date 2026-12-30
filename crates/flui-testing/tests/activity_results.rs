@@ -8,13 +8,13 @@ use std::time::Duration;
 
 use flui_platform::capability::{
     Activity, Capability, CapabilityRegistrar, CompletionSource, DataRefused,
-    MAX_OPEN_REQUESTS_PER_CAPABILITY, ProviderContext, ResultCode, ResultKey, ResultOutcome,
-    ResultRefused, ResultTicket,
+    MAX_OPEN_REQUESTS_PER_CAPABILITY, ProviderContext, ResultCode, ResultIntent, ResultKey,
+    ResultOutcome, ResultRefused, ResultTicket,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
 use flui_testing::host::{HeadlessHost, HeadlessWindow, ScriptedActivity};
 
-use crate::capability_seam::acquire_capability;
+use crate::capability_seam::{acquire_capability, acquire_capability_in};
 
 const PICK: ResultKey = match ResultKey::try_new("pick") {
     Ok(key) => key,
@@ -89,6 +89,13 @@ impl Service {
         Ok(self.hear(request))
     }
 
+    /// The `Intent` the last answer heard carried, which is no longer heard.
+    fn data(&self) -> ResultIntent {
+        let last = self.heard.borrow_mut().pop().expect("heard");
+        let data = last.expect("an answer").take_data();
+        data.expect("it carried an Intent")
+    }
+
     /// The codes of the answers heard, a refusal in place of the one it ended.
     fn codes(&self) -> Vec<Result<ResultCode, ResultRefused>> {
         self.heard
@@ -126,7 +133,8 @@ pub(crate) fn an_answer_reaches_the_service_at_the_next_turn() {
     let activity = ScriptedActivity::new();
     let mut host = host(&activity);
     let picker = acquire_capability::<Picker>(&mut host).expect("provided");
-    let camera = acquire_capability_again(&mut host);
+    let second = host.open_window(HeadlessWindow::new(10, 10));
+    let camera = acquire_capability_in::<Camera>(&mut host, second).expect("provided");
     let ticket = picker.pick().expect("admitted");
     assert_eq!(activity.taken(), 1);
     assert!(activity.key(0).matches("picker", "pick"));
@@ -139,43 +147,21 @@ pub(crate) fn an_answer_reaches_the_service_at_the_next_turn() {
     assert_eq!(picker.codes(), [Ok(ResultCode::Ok)]);
     assert_eq!(activity.intents_held(), 1);
 
-    let mut answer = picker
-        .heard
-        .borrow_mut()
-        .pop()
-        .expect("heard")
-        .expect("an answer");
-    let data = answer.take_data().expect("it carried an Intent");
+    let data = picker.data();
     assert_eq!(
         camera.activity.take_data(data, |_| ()),
         Err(DataRefused::OtherCapability),
         "a service reads the answers of its own requests"
     );
     drop(ticket);
-    activity_reads_its_own(&activity, &mut host, &picker);
-}
 
-fn acquire_capability_again(host: &mut HeadlessHost) -> Service {
-    let second = host.open_window(HeadlessWindow::new(10, 10));
-    crate::capability_seam::acquire_capability_in::<Camera>(host, second).expect("provided")
-}
-
-fn activity_reads_its_own(activity: &ScriptedActivity, host: &mut HeadlessHost, picker: &Service) {
     let _ticket = picker.pick().expect("admitted");
     activity.answer(1, ResultCode::Ok, true);
-    turn(host);
-    let mut answer = picker
-        .heard
-        .borrow_mut()
-        .pop()
-        .expect("heard")
-        .expect("an answer");
-    let data = answer.take_data().expect("it carried an Intent");
-    assert_eq!(picker.activity.take_data(data, |_| 7), Ok(7));
+    turn(&mut host);
+    assert_eq!(picker.activity.take_data(picker.data(), |_| 7), Ok(7));
     assert_eq!(activity.intents_read(), 1);
     assert_eq!(activity.intents_held(), 0, "the host let it go");
 }
-
 /// A request whose ticket is let go ends as cancelled and frees its place, and
 /// a service holds no more than its bound.
 pub(crate) fn a_ticket_let_go_ends_its_request_and_frees_its_place() {

@@ -5,8 +5,6 @@
 
 use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
-use std::ffi::c_void;
-use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 

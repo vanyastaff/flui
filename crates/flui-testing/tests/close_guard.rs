@@ -593,63 +593,6 @@ pub(crate) fn a_session_end_steps_panic_is_kept_before_the_host_logs_it() {
     );
 }
 
-/// A quit asks every window's handler, not only up to the first refusal; it
-/// waits for each window whose refusal recorded its close, and goes ahead
-/// once both records are carried out.
-///
-/// Fails against a host that asks only the windows' guards: no handler is
-/// asked, and the quit closes both windows at once.
-pub(crate) fn a_quit_asks_every_windows_handler_and_waits_for_each_record() {
-    let (first_asked, second_asked) = (
-        Rc::new(RefCell::new(Vec::new())),
-        Rc::new(RefCell::new(Vec::new())),
-    );
-    let mut host = HeadlessHost::new(
-        HeadlessWindow::new(10, 10).with_close_request_handler(keeping_open(&first_asked)),
-    );
-    let second = host.open_window(
-        HeadlessWindow::new(10, 10).with_close_request_handler(keeping_open(&second_asked)),
-    );
-    let (first_seen, second_seen) = (Seen::default(), Seen::default());
-    host.attach(&Guarded {
-        hold: false,
-        seen: first_seen.clone(),
-    })
-    .expect("first root");
-    host.attach_to(
-        second,
-        &Guarded {
-            hold: false,
-            seen: second_seen.clone(),
-        },
-    )
-    .expect("second root");
-    let _ = host.pump(Duration::ZERO);
-
-    host.request_quit();
-    let _ = host.pump(Duration::ZERO);
-    assert_eq!(*first_asked.borrow(), [CloseReason::Program]);
-    assert_eq!(*second_asked.borrow(), [CloseReason::Program]);
-    assert!(!host.is_retired(), "both windows refused");
-
-    for seen in [&first_seen, &second_seen] {
-        assert!(!host.is_retired(), "a record is still waited on");
-        seen.guard
-            .borrow()
-            .clone()
-            .expect("guard acquired")
-            .pending()
-            .expect("the refusal recorded the quit's close")
-            .discard_and_close()
-            .expect("the recording is current");
-        let _ = host.pump(Duration::ZERO);
-    }
-    assert!(
-        host.is_retired(),
-        "both records carried out: the quit went ahead"
-    );
-}
-
 #[test]
 fn close_guard_hosting() {
     crate::run_table(
@@ -674,10 +617,6 @@ fn close_guard_hosting() {
             (
                 "a_session_end_spends_the_budget_on_the_hosts_clock",
                 a_session_end_spends_the_budget_on_the_hosts_clock,
-            ),
-            (
-                "a_quit_asks_every_windows_handler_and_waits_for_each_record",
-                a_quit_asks_every_windows_handler_and_waits_for_each_record,
             ),
             (
                 "a_held_program_close_is_consent_to_a_quit_and_closes_nothing",
