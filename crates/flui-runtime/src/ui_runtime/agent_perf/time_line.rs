@@ -316,7 +316,8 @@ fn work_kind(kind: work_track::WorkKind) -> WorkKind {
         work_track::WorkKind::Paint => WorkKind::Paint,
         work_track::WorkKind::Semantics => WorkKind::Semantics,
         work_track::WorkKind::Scene => WorkKind::Scene,
-        _ => WorkKind::Phase,
+        work_track::WorkKind::Phase => WorkKind::Phase,
+        _ => WorkKind::Unknown,
     }
 }
 
@@ -412,7 +413,7 @@ mod tests {
         let began = time_line.track.origin() + Duration::from_hours(3);
         for _ in 0..written - 1 {
             time_line.track.record(
-                work_track::WorkKind::Layout,
+                work_track::WorkKind::Semantics,
                 time_line.frame,
                 began,
                 Duration::from_millis(123),

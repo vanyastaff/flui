@@ -97,7 +97,7 @@ the same subject for the life of the track.
 pay one check when none does. The track is written by its window's owner thread alone, through a
 `RefCell` whose borrow spans the write of one event and no code of the application.
 
-Six places write, and no other:
+These places write, and no other:
 
 - **Build:** where `BuildProfiles::start` and `built` bracket a build. The clock is read there when
   a profile or a track is held, and one pair of reads feeds both, so a view's total and its events
@@ -121,7 +121,8 @@ walk, is time of that kind and not time nobody names. A pass that finds nothing 
 event, so a segment that only turned still reads as one.
 
 The events of the pipeline are written by a guard's `Drop`, so an unwind writes them too; the
-segment's event is written where the frame path has caught what unwound.
+segment's event is written where the frame path has caught what unwound. The making of a scene that
+unwound writes none, and its time is that of the segment alone.
 
 ### §3. Three journals, each of facts that never change
 
@@ -166,10 +167,10 @@ Each entry has its `seq`, the last
 times. `max_entries` is 64 when absent and at most 256.
 
 An entry of `work` holds its events as five lists of one length, `began_us`, `spent_us` (numbers
-with one decimal place), `kind`, `depth` and `subject`: the n-th of each is one event. A reader takes
-a `kind` it does not know as work it cannot name, so a new writer is no break of the protocol. An answer is
-cut by its size: it holds whole entries up to half of the protocol's longest line. At their longest
-spelling 8192 events take 408 KiB, under that half, so every read moves on.
+with one decimal place), `kind`, `depth` and `subject`: the n-th of each is one event. A reader
+takes a `kind` it does not know as work it cannot name, so a new writer is no break of the protocol.
+An answer is cut by its size: it holds whole entries up to half of the protocol's longest line. At
+their longest spelling 8192 events take 440 KiB, under that half, so every read moves on.
 
 It is answered on the owner thread like every call of a lease, between frames, from the ring
 itself: there is no second store and no lock. `perf.read` through a lease whose span asked for no
@@ -187,7 +188,7 @@ and no second encoder is written.
 ### §6. Beside `tracing`
 
 ADR-0242 §7 stands. A track is a typed measurement of the owners, as `BuildProfile` is, not a
-stream of spans: nothing subscribes to it, and no crate outside §2's four places writes it. The
+stream of spans: nothing subscribes to it, and nothing outside the places of §2 writes it. The
 `flui-devtools` capture stays the reader of frame spans for a process that reads itself and reads
 no track. Handlers, signal writes and marks are the trail's (ADR-0496) and are no events of a
 track.
@@ -219,7 +220,8 @@ track.
 - `flui-view` and `flui-rendering`, through the owners: `a_build_writes_one_event_and_one_total`,
   `a_build_that_panics_writes_its_event`, `a_build_that_returns_no_views_writes_its_event`,
   `a_parents_layout_event_spans_its_childrens`,
-  `a_layout_that_panics_writes_its_event`, `a_paint_that_only_measures_writes_no_event`,
+  `a_layout_that_panics_writes_its_event`, `a_pass_is_one_event_around_its_nodes`,
+  `a_paint_that_only_measures_writes_no_event`,
   `owners_with_no_track_held_write_nothing`.
 - `flui-runtime`, over the agent's wire: `a_frames_facts_are_entries_in_the_order_they_were_learned`,
   `a_read_asked_twice_answers_the_same`, `a_lease_that_asked_for_no_time_line_is_refused_a_read`,

@@ -57,7 +57,7 @@ const NAMES: f64 = 104.0;
 const DETAILS: f64 = 164.0;
 
 /// How many of the heaviest pieces of work are listed.
-const HEAVIEST: usize = 5;
+const HEAVIEST: usize = 7;
 
 /// The pane of the time line.
 #[derive(Clone, PartialEq, StatefulView)]
