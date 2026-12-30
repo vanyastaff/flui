@@ -64,7 +64,7 @@ fn instance(mesh: Mesh3d) -> MeshInstance3d {
     MeshInstance3d::new(mesh, shown, Matrix4::IDENTITY)
 }
 
-/// A ray meets a bent mesh where it meets one made of the vertices the bent mesh shows, and misses where
+/// A ray meets a bent mesh as it meets one made of the vertices the bent mesh shows, and misses where
 /// that one is missed.
 ///
 /// Red-check: in `NodeJoints::of`, a node knows the joints of one of its children alone.
@@ -79,6 +79,13 @@ fn instance(mesh: Mesh3d) -> MeshInstance3d {
 /// src/scene3d/bent_rays.rs
 /// -            around = targets.reach(around, weights);
 /// +            let _ = (targets, weights);
+/// ```
+///
+/// Red-check: a hit is told by the mesh as it was made.
+/// ```diff
+/// src/scene3d/bvh.rs
+/// -    let corners = corners.map(|at| shape.vertex(at));
+/// +    let corners = corners.map(|at| Vertex3d { normal: [0.0, 0.0, 1.0], ..shape.vertex(at) });
 /// ```
 #[test]
 fn a_ray_meets_a_bent_mesh_where_it_is_shown() {
@@ -122,14 +129,13 @@ fn a_ray_meets_a_bent_mesh_where_it_is_shown() {
         for at in 0..64 * 64 {
             let at = Point::new(f64::from(at % 64) + 0.5, f64::from(at / 64) + 0.5);
             let there = |scene: &Scene3d| {
-                (scene.raycast(at, view)).map(|hit| (hit.distance, hit.world_normal, hit.uv))
+                (scene.raycast(at, view)).map(|hit| {
+                    let turned = hit.world_normal;
+                    (hit.distance, hit.triangle_index, turned, hit.uv)
+                })
             };
-            let expected = there(&made).map(|(distance, ..)| distance);
-            assert_eq!(
-                there(&bent).map(|(distance, ..)| distance),
-                expected,
-                "{case}: the distance at {at:?}"
-            );
+            let expected = there(&made);
+            assert_eq!(there(&bent), expected, "{case}: what is met at {at:?}");
             met += usize::from(expected.is_some());
         }
         assert!((400..3600).contains(&met), "{case}: {met} rays meet it");

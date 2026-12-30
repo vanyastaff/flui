@@ -220,10 +220,7 @@ impl MeshSkin {
         let mut around = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for followed in &self.reaches {
             let box_made = reach((followed.low, followed.high));
-            widen(
-                &mut around,
-                taken(pose.joint(followed.joint), box_made, 0.0),
-            );
+            widen(&mut around, taken(pose.joint(followed.joint), box_made));
         }
         (
             around.0.map(|end| end as f32),
@@ -235,6 +232,11 @@ impl MeshSkin {
     /// for the first ray that comes near a pose of the mesh.
     pub(super) fn joints_of_nodes(&self, tree: &MeshBvh, indices: &[u32]) -> &NodeJoints {
         (self.nodes).get_or_init(|| NodeJoints::of(tree, indices, &self.vertices))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_joints_of_nodes(&self) -> bool {
+        self.nodes.get().is_some()
     }
 
     /// Where `pose` puts a vertex, that of the mesh at `at`, which stands at `position` before its joints
@@ -277,9 +279,21 @@ impl NodeJoints {
                 }
             },
             |joints, of_child| {
-                for &joint in of_child {
-                    follow(joints, joint);
+                // Both ascend, so a node costs the joints of its children and not a search for each.
+                let mut both = Vec::with_capacity(joints.len() + of_child.len());
+                let (mut left, mut right) = (
+                    joints.iter().copied().peekable(),
+                    of_child.iter().copied().peekable(),
+                );
+                while let Some(joint) = match (left.peek(), right.peek()) {
+                    (Some(a), Some(b)) => Some(*a.min(b)),
+                    (a, b) => a.or(b).copied(),
+                } {
+                    left.next_if_eq(&joint);
+                    right.next_if_eq(&joint);
+                    both.push(joint);
                 }
+                *joints = both;
             },
         );
         let mut ends = Vec::with_capacity(of_nodes.len());
@@ -298,7 +312,7 @@ impl NodeJoints {
         let first = node.checked_sub(1).map_or(0, |before| self.ends[before]) as usize;
         let mut around = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for &joint in &self.joints[first..self.ends[node] as usize] {
-            widen(&mut around, taken(pose.joint(joint), made, ROUNDING));
+            widen(&mut around, taken(pose.joint(joint), made));
         }
         around
     }
@@ -308,9 +322,8 @@ impl NodeJoints {
 /// digits, can take it out of the box of its joints, as a part of the numbers summed.
 const ROUNDING: f64 = 1.0 / (1 << 20) as f64;
 
-/// The box around where `joint` takes the points of the box `(near, far)`, wider at each end by `slack` of
-/// the numbers it sums.
-fn taken(joint: &JointMap, (near, far): Extent, slack: f64) -> Extent {
+/// The box around where `joint` takes the points of the box `(near, far)`, with room for [`ROUNDING`].
+fn taken(joint: &JointMap, (near, far): Extent) -> Extent {
     let mut taken = ([0.0; 3], [0.0; 3]);
     for (axis, row) in joint.iter().enumerate() {
         let wide = row.map(f64::from);
@@ -322,8 +335,8 @@ fn taken(joint: &JointMap, (near, far): Extent, slack: f64) -> Extent {
             greatest += ends[0].max(ends[1]);
             summed += ends[0].abs().max(ends[1].abs());
         }
-        taken.0[axis] = least - slack * summed;
-        taken.1[axis] = greatest + slack * summed;
+        taken.0[axis] = least - ROUNDING * summed;
+        taken.1[axis] = greatest + ROUNDING * summed;
     }
     taken
 }

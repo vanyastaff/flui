@@ -9,7 +9,7 @@ use super::{
     mesh::Vertex3d,
     morph::{MorphTargets, MorphWeights3d},
     scene::MeshInstance3d,
-    skin::{MeshSkin, NodeJoints, SkinPose3d},
+    skin::{MeshSkin, SkinPose3d},
 };
 
 impl MeshInstance3d {
@@ -29,35 +29,42 @@ impl MeshInstance3d {
     }
 }
 
-/// The vertices of a mesh where its targets and then its joints take them.
+/// The vertices of the mesh of an instance where its targets and then its joints take them.
 struct BentShape<'a> {
-    vertices: &'a [Vertex3d],
+    instance: &'a MeshInstance3d,
     changes: Option<(&'a MorphTargets, &'a MorphWeights3d)>,
-    bends: Option<(&'a MeshSkin, &'a NodeJoints, &'a SkinPose3d)>,
+    bends: Option<(&'a MeshSkin, &'a SkinPose3d)>,
 }
 
 impl<'a> BentShape<'a> {
     /// `None` where `instance` shows its mesh as it was made.
     fn of(instance: &'a MeshInstance3d) -> Option<Self> {
-        let mesh = &instance.mesh;
-        let changes = instance.changes();
-        let bends = (instance.bends())
-            .map(|(skin, pose)| (skin, skin.joints_of_nodes(mesh.bvh(), mesh.indices()), pose));
-        (changes.is_some() || bends.is_some()).then(|| Self {
-            vertices: mesh.vertices(),
+        let (changes, bends) = (instance.changes(), instance.bends());
+        (changes.is_some() || bends.is_some()).then_some(Self {
+            instance,
             changes,
             bends,
         })
+    }
+
+    fn made(&self, at: u32) -> &'a Vertex3d {
+        &self.instance.mesh.vertices()[at as usize]
     }
 }
 
 impl Shape for BentShape<'_> {
     fn node_box(&self, node: u32, (low, high): ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+        if node == 0 {
+            // It is known without the joints of the nodes, which a ray past the mesh leaves alone.
+            return self.instance.bounds();
+        }
         let mut around = (low.map(f64::from), high.map(f64::from));
         if let Some((targets, weights)) = self.changes {
             around = targets.reach(around, weights);
         }
-        if let Some((_, joints, pose)) = self.bends {
+        if let Some((skin, pose)) = self.bends {
+            let mesh = &self.instance.mesh;
+            let joints = skin.joints_of_nodes(mesh.bvh(), mesh.indices());
             around = joints.reach(node, around, pose);
         }
         (
@@ -67,21 +74,21 @@ impl Shape for BentShape<'_> {
     }
 
     fn position(&self, at: u32) -> [f32; 3] {
-        let made = self.vertices[at as usize].position;
+        let made = self.made(at).position;
         let changed = (self.changes).map_or(made, |(targets, weights)| {
             targets.place_one(at, made, weights)
         });
-        (self.bends).map_or(changed, |(skin, _, pose)| {
+        (self.bends).map_or(changed, |(skin, pose)| {
             skin.place(at as usize, changed, pose)
         })
     }
 
     fn vertex(&self, at: u32) -> Vertex3d {
-        let made = self.vertices[at as usize];
-        let changed = (self.changes).map_or(made, |(targets, weights)| {
-            targets.moved_one(at, &made, weights)
+        let made = self.made(at);
+        let changed = (self.changes).map_or(*made, |(targets, weights)| {
+            targets.moved_one(at, made, weights)
         });
-        (self.bends).map_or(changed, |(skin, _, pose)| {
+        (self.bends).map_or(changed, |(skin, pose)| {
             skin.bend(at as usize, &changed, pose)
         })
     }
@@ -177,8 +184,8 @@ mod tests {
     /// Red-check: the box of a node is as wide as exact sums of its joints.
     /// ```diff
     /// src/scene3d/skin.rs
-    /// -            widen(&mut around, taken(pose.joint(joint), made, ROUNDING));
-    /// +            widen(&mut around, taken(pose.joint(joint), made, 0.0));
+    /// -        taken.1[axis] = greatest + ROUNDING * summed;
+    /// +        taken.1[axis] = greatest;
     /// ```
     #[test]
     fn the_box_of_a_node_holds_its_rounded_vertices() {
@@ -201,18 +208,45 @@ mod tests {
             .posed(SkinPose3d::new([point; 4]));
         let shape = BentShape::of(&bent).expect("a bent mesh");
 
-        let (low, high) = shape.node_box(0, bent.mesh.bounds());
-
-        for at in 0..bent.mesh.vertices().len() as u32 {
-            let place = shape.position(at);
-            for axis in 0..3 {
-                let along = low[axis]..=high[axis];
+        // Every node is at that point, so every one holds each vertex.
+        for node in 0..bent.mesh.bvh().node_count() as u32 {
+            let (low, high) = shape.node_box(node, bent.mesh.bounds());
+            assert!(high[2] - low[2] < 0.01, "{low:?} {high:?}");
+            for at in 0..bent.mesh.vertices().len() as u32 {
+                let place = shape.position(at);
+                let holds = |axis: usize| (low[axis]..=high[axis]).contains(&place[axis]);
                 assert!(
-                    along.contains(&place[axis]),
-                    "{at}: {place:?} in {low:?} {high:?}"
+                    (0..3).all(holds),
+                    "{node}, {at}: {place:?} in {low:?} {high:?}"
                 );
             }
         }
-        assert!(high[2] - low[2] < 0.01, "{low:?} {high:?}");
+    }
+
+    /// A ray past a mesh does not look up what its nodes follow, which costs as much as to bend it.
+    ///
+    /// Red-check: the box of the whole mesh is told by the joints of its nodes.
+    /// ```diff
+    /// src/scene3d/bent_rays.rs
+    /// -        if node == 0 {
+    /// +        if node == u32::MAX {
+    /// ```
+    #[test]
+    fn a_ray_past_a_bent_mesh_prepares_nothing() {
+        let cube = Mesh3d::cube(1.0);
+        let joints = vec![VertexJoints::whole(0); cube.vertices().len()];
+        let cube = cube.with_joints(joints).expect("joints for each vertex");
+        let bent = MeshInstance3d::new(cube, PbrMaterial::default(), Matrix4::IDENTITY)
+            .posed(SkinPose3d::new([Matrix4::translation(5.0, 0.0, 0.0)]));
+        let skin = bent.mesh.skin().expect("a mesh with joints");
+        let hit = |x: f64| {
+            let ray = Ray3d::try_new([x, 0.1, 4.0], [0.0, 0.0, -1.0]).expect("a ray");
+            bent.meet(ray, Sides::Front, |_| true).is_some()
+        };
+
+        assert!(!hit(0.0), "it was made there and is not shown there");
+        assert!(!skin.has_joints_of_nodes());
+        assert!(hit(5.0));
+        assert!(skin.has_joints_of_nodes());
     }
 }

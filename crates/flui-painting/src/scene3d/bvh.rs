@@ -237,8 +237,15 @@ impl MeshBvh {
             if node.tri_count > 0 {
                 let first = node.left_or_first as usize;
                 for &triangle in &self.tri_order[first..first + node.tri_count as usize] {
-                    if let Some(hit) = meet(shape, indices, triangle, ray, sides, before, &is_there)
-                    {
+                    if let Some(hit) = meet(
+                        shape,
+                        indices,
+                        triangle,
+                        ray,
+                        sides,
+                        nearest.as_ref(),
+                        &is_there,
+                    ) {
                         before = hit.distance;
                         nearest = Some(hit);
                     }
@@ -315,21 +322,22 @@ impl Shape for [Vertex3d] {
     }
 }
 
-/// Where `ray` meets the triangle `triangle`, nearer than `before` and where `is_there` says so.
+/// Where `ray` meets the triangle `triangle`, nearer than `nearest` and where `is_there` says so. Of two
+/// triangles met at one distance the first in the mesh is the nearer, in whatever order they are asked.
 fn meet(
     shape: &(impl Shape + ?Sized),
     indices: &[u32],
     triangle: u32,
     ray: Ray3d,
     sides: Sides,
-    before: f64,
+    nearest: Option<&MeshHit>,
     is_there: &impl Fn([f32; 2]) -> bool,
 ) -> Option<MeshHit> {
     let first = triangle as usize * 3;
     let corners = [0, 1, 2].map(|corner| indices[first + corner]);
     let [a, b, c] = corners.map(|at| shape.position(at));
     let (distance, along_b, along_c) = moller_trumbore(ray, a, b, c, sides)?;
-    if distance >= before {
+    if nearest.is_some_and(|hit| (hit.distance, hit.triangle_index) <= (distance, triangle)) {
         return None;
     }
     let corners = corners.map(|at| shape.vertex(at));

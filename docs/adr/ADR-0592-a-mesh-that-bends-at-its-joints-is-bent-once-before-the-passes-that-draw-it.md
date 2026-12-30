@@ -66,7 +66,7 @@ so an image of a scene is kept while its poses stay.
 
 ### §2 `flui-painting` bends, whoever asks
 
-`MeshInstance3d::bent_vertices` is the one place a vertex is bent. The engine writes what it answers into a
+`MeshInstance3d::bent_vertices` answers the vertices where they are shown. The engine writes them into a
 vertex buffer, and a surface on the mesh is placed by it.
 `MeshInstance3d::bounds` is the box around the reach of each joint in the pose, which holds the mesh, since a
 vertex stands between the places its joints take it to. It bounds the shadows, orders the instances, and is

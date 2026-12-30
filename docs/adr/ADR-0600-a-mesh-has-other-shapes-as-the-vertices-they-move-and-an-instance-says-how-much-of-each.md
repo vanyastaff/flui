@@ -114,7 +114,8 @@ them.
 - Bad, because the raster thread pays for it in each frame that draws the scene anew, as for joints.
 - Bad, because a ray looks into each part of the mesh that the targets shown could take a vertex near to,
   by how far they take any vertex at most: 5 µs where a vertex goes a small part of the size of the mesh, and
-  1.3 ms for 13 000 vertices where eight targets take each of them past it, as to mix the whole mesh costs.
+  1.3 ms for 13 000 vertices where eight targets take each of them past it. It mixes a vertex anew for each
+  triangle it looks at, so where many more such targets are shown it costs more than to mix the mesh once.
 - Bad, because a shadow is fitted to a box wider than the mesh where many targets are shown.
 
 ### Confirmation
