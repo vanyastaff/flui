@@ -504,6 +504,7 @@ impl<'a> Patch<'a> {
                 self.next.holders.remove(
                     key,
                     &before,
+                    after.as_deref(),
                     &mut self.scratch.spares.holders,
                     &mut self.cost,
                 );

@@ -38,7 +38,7 @@ impl Feature {
 
 /// The nodes whose content holds one of each [`Feature`], by slot, attached or not.
 ///
-/// Versions share the tables until a patch adds or takes out a node that holds one, so a patch
+/// Versions share the tables until a node comes to hold one or holds it no more, so a patch
 /// that does neither costs one reference count, however many features there are. `None` where no
 /// node was ever added.
 #[derive(Debug, Clone, Default)]
@@ -71,7 +71,7 @@ impl Holders {
             .is_some_and(|table| table.get(node.table_key()) == Some(&node))
     }
 
-    /// Adds `node`, whose content is `content`.
+    /// Adds `node`, whose content is `content`, to the tables that do not have it yet.
     pub(crate) fn insert(
         &mut self,
         node: NodeKey,
@@ -80,23 +80,24 @@ impl Holders {
         cost: &mut TableCost,
     ) {
         for feature in Feature::ALL {
-            if content.holds(feature) {
+            if content.holds(feature) && !self.contains(feature, node) {
                 self.written(feature, spares)
                     .insert(node.table_key(), node, cost);
             }
         }
     }
 
-    /// Takes out `node`, whose content was `content`.
+    /// Takes `node`, whose content was `before`, out of every table but those `after` keeps it in.
     pub(crate) fn remove(
         &mut self,
         node: NodeKey,
-        content: &BoundaryContent,
+        before: &BoundaryContent,
+        after: Option<&BoundaryContent>,
         spares: &mut HolderSpares,
         cost: &mut TableCost,
     ) {
         for feature in Feature::ALL {
-            if content.holds(feature) {
+            if before.holds(feature) && !after.is_some_and(|after| after.holds(feature)) {
                 self.written(feature, spares).remove(node.table_key(), cost);
             }
         }
@@ -203,7 +204,9 @@ mod tests {
 
         let mut after = before.clone();
         after.insert(second, &plain, &mut spares, &mut cost);
-        after.remove(second, &plain, &mut spares, &mut cost);
+        after.remove(second, &plain, None, &mut spares, &mut cost);
+        after.remove(first, &follower, Some(&follower), &mut spares, &mut cost);
+        after.insert(first, &follower, &mut spares, &mut cost);
         assert!(shares(&before, &after), "no holder came or went");
 
         after.insert(second, &follower, &mut spares, &mut cost);
@@ -218,7 +221,7 @@ mod tests {
         let emptied = before.0.as_ref().map(Arc::as_ptr);
         before.harvest(&mut spares, &mut failed);
         let mut next = after.clone();
-        next.remove(first, &follower, &mut spares, &mut cost);
+        next.remove(first, &follower, None, &mut spares, &mut cost);
         assert_eq!(
             next.0.as_ref().map(Arc::as_ptr),
             emptied,
