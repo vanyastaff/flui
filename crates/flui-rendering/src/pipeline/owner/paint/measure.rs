@@ -194,6 +194,8 @@ impl PipelineOwner {
                     }
                     FragmentOp::Children(slots) => (slots, None),
                     FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
+                    // How far it reaches is the same in whichever space it is recorded.
+                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
                 };
                 for index in slots {
                     painted_children.paint(index);

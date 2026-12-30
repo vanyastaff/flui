@@ -26,6 +26,8 @@ struct Scrolls {
     in_a_space: bool,
     clip: Clip,
     pinned: Option<(usize, f64)>,
+    /// Whether each child is painted in a space of its own.
+    children_apart: bool,
 }
 
 impl Scrolls {
@@ -35,6 +37,7 @@ impl Scrolls {
             in_a_space: true,
             clip: Clip::HardEdge,
             pinned: None,
+            children_apart: false,
         }
     }
 }
@@ -74,7 +77,13 @@ impl RenderBox for Scrolls {
         };
         let rows = |ctx: &mut PaintContext<'_, Variable>| {
             line(ctx, 3.0);
-            ctx.paint_children();
+            for row in 0..ctx.child_count() {
+                if self.children_apart {
+                    ctx.paint_child_in_own_space(row);
+                } else {
+                    ctx.paint_child(row);
+                }
+            }
             line(ctx, 7.0);
         };
         let by = Offset::new(0.0, if self.in_a_space { -self.scroll } else { 0.0 });
@@ -89,9 +98,9 @@ fn scrolled(run: &mut FrameRun, scroll: f64) {
     run.advance_layout::<Scrolls>(window, |window| window.scroll = scroll);
 }
 
-/// The space shows in nothing but the layer it is: not in the picture, the clips, the boxes and
-/// coordinates of the nodes, or in what a paint anchor above reads, whether a node is painted with
-/// the frame or alone, and after the space moved on.
+/// The space shows in nothing but the layer it is, and so does one of a child's own in it: not in the
+/// picture, the clips, the boxes and coordinates of the nodes, or in what a paint anchor above reads,
+/// whether a node is painted with the frame or alone, and after the space moved on.
 ///
 /// Red-check: leave the space out of what the anchor above two boundaries is read through, or out
 /// of the place the node draws at itself.
@@ -107,35 +116,41 @@ fn scrolled(run: &mut FrameRun, scroll: f64) {
 #[test]
 fn a_moved_space_shows_what_stands_in_it_where_it_would_stand_without_it() {
     for (name, around) in AROUND {
-        let mut pair = [false, true].map(|in_a_space| {
+        let mut runs = [(false, false), (true, false), (true, true)].map(|(in_a_space, apart)| {
             let reads = Reads::default();
             let window = Scrolls {
                 in_a_space,
+                children_apart: apart,
                 ..Scrolls::to(5.0)
             };
             let window = box_node(window).label("scrolls");
             let leaf = box_node(reads.clone()).label("leaf");
             (run(around(window, leaf)), reads)
         });
-        let layers = pair.each_ref().map(|(run, _)| {
+        let layers = runs.each_ref().map(|(run, _)| {
             let layers = run.structure();
             let of_space = layers.iter().filter(|kind| kind.contains("Transform"));
             of_space.count()
         });
-        assert_eq!(layers, [0, 1], "{name}");
+        assert_eq!(layers[..2], [0, 1], "{name}");
         for to in [5.0, 2.0, 0.0, 9.0] {
-            for (run, _) in &mut pair {
+            for (run, _) in &mut runs {
                 scrolled(run, to);
             }
-            let [plain, spaced] = pair.each_ref().map(|(run, reads)| shows(run, reads));
+            let [plain, spaced, apart] = runs.each_ref().map(|(run, reads)| shows(run, reads));
             assert_eq!(plain, spaced, "{name}, at {to}");
-            for (run, _) in &mut pair {
+            assert_eq!(plain, apart, "{name}, at {to}: in a space of its own");
+            for (run, _) in &mut runs {
                 let leaf = run.id("leaf");
                 run.mark_needs_paint(leaf);
                 let _ = run.pump();
             }
-            let [plain, spaced] = pair.each_ref().map(|(run, reads)| shows(run, reads));
+            let [plain, spaced, apart] = runs.each_ref().map(|(run, reads)| shows(run, reads));
             assert_eq!(plain, spaced, "{name}, at {to}: the leaf painted alone");
+            assert_eq!(
+                plain, apart,
+                "{name}, at {to}: the leaf painted alone, in its own space"
+            );
         }
     }
 }
@@ -300,18 +315,71 @@ fn a_scroll_moves_no_boundary_that_stands_in_the_space() {
 #[test]
 fn a_pinned_child_stays_where_the_window_has_it() {
     for row in [|strip| strip, apart] {
-        let pinned = |scroll| Scrolls {
-            pinned: Some((4, 0.0)),
+        for children_apart in [false, true] {
+            let pinned = |scroll| Scrolls {
+                pinned: Some((4, 0.0)),
+                children_apart,
+                ..Scrolls::to(scroll)
+            };
+            let mut list = stage(pinned(3.0), row);
+            let _ = list.frame();
+            for to in [8.0, 21.0, 0.0] {
+                scroll(&mut list, |window| window.scroll = to);
+                let shown = list.frame();
+                assert!(shown.contains(&strip_at(0, 0.0)), "at {to}: {shown:?}");
+                assert_eq!(shown, stage(pinned(to), row).frame(), "at {to}");
+            }
+        }
+    }
+}
+
+/// A child in a space of its own is painted once, wherever it goes next: it stands still in the
+/// window while the rows scroll under it, and it slides. So is one that slots a boundary beside
+/// what it draws. Only an edge of the window that cuts it has it painted again.
+///
+/// Red-check: paint it in the space of the rows, or hold what it slots to the bits of its place.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -                let own_space = (spliced == SplicedAt::OwnSpace
+/// +                let own_space = (spliced != SplicedAt::OwnSpace
+/// ```
+/// ```diff
+/// src/pipeline/owner/paint/stretches.rs
+/// -            && (!named || stands_at(then.space, here.space) && then.anchor == here.anchor)
+/// +            && (!named || then.space == here.space && then.anchor == here.anchor)
+/// ```
+#[test]
+fn a_child_in_a_space_of_its_own_is_painted_once_wherever_it_moves() {
+    let beside_a_boundary = |strip: TreeNode| {
+        let slotted = apart(box_node(Reads::default()));
+        drawn(only_children).child(strip).child(slotted)
+    };
+    for (row, place) in [
+        (
+            (|strip| strip) as fn(TreeNode) -> TreeNode,
+            [5.0, 5.0, 9.0, 15.0],
+        ),
+        // What it slots is told of its place in the window, so it is painted as it slides.
+        (beside_a_boundary, [5.0; 4]),
+    ] {
+        let window = |scroll, place| Scrolls {
+            pinned: Some((4, place)),
+            children_apart: true,
             ..Scrolls::to(scroll)
         };
-        let mut list = stage(pinned(3.0), row);
+        let mut list = stage_between(window(3.0, 5.0), row);
         let _ = list.frame();
-        for to in [8.0, 21.0, 0.0] {
-            scroll(&mut list, |window| window.scroll = to);
-            let shown = list.frame();
-            assert!(shown.contains(&strip_at(0, 0.0)), "at {to}: {shown:?}");
-            assert_eq!(shown, stage(pinned(to), row).frame(), "at {to}");
+        for (to, place) in [8.3, 21.1, 21.9, 0.0].into_iter().zip(place) {
+            let painted = paints_of(&mut list, |shown| *shown = window(to, place));
+            assert_eq!(painted[4], 0, "at {to}, the child at {place}");
+            let fresh = stage_between(window(to, place), row).frame();
+            for (shown, fresh) in list.drawn().iter().zip(&fresh) {
+                assert!((shown.min.y - fresh.min.y).abs() < 1e-6, "at {to}");
+            }
+            assert_eq!(list.drawn().len(), fresh.len(), "at {to}");
         }
+        let cut = paints_of(&mut list, |window| window.pinned = Some((4, 30.0)));
+        assert_eq!(cut[4], 1, "cut by the edge of the window");
     }
 }
 
