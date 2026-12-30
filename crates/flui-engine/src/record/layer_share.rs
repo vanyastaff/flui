@@ -17,7 +17,9 @@ use crate::record::{
     batches::SegmentPool,
     command_ir::{DrawItem, Onto, PendingOpacityLayer, SealedSegment, SharedTarget},
     content_place::place_contents,
+    filter_sheet,
     ink::PixelBox,
+    shadow_sheet,
 };
 use crate::shaders::keys::BlendSources;
 
@@ -116,7 +118,7 @@ impl Sharing<'_> {
         place_contents(items, held, tail, on, pool, shown)
     }
 
-    /// Shares the targets of the layers that `layer` and those that draw in its target hold, which the segment
+    /// Shares the targets and the passes of what `layer` and those that draw in its target hold, which the segment
     /// of that target shows already.
     fn share_inside(&mut self, layer: &mut PendingOpacityLayer, on: Onto) {
         let holds_others =
@@ -124,6 +126,7 @@ impl Sharing<'_> {
         if !holds_others || layer.items.len() < 2 {
             return;
         }
+        let around = on.pixels;
         let on = Onto {
             pixels: pixels_of(layer.target()).cut_to(on.pixels),
             ..on
@@ -134,7 +137,7 @@ impl Sharing<'_> {
         let held: f64 = (items.iter())
             .map(|item| match item {
                 DrawItem::OpacityLayer(inner) => pixels_of(inner.target()).area(),
-                _ => panic!("BUG: a layer that shares its target holds layers alone"),
+                _ => 0.0,
             })
             .sum();
         share_in(items, all, on, Some(on.pixels.area() - held));
@@ -142,7 +145,7 @@ impl Sharing<'_> {
         for at in (0..items.len()).rev() {
             let (before, after) = items.split_at_mut(at);
             let Some(DrawItem::OpacityLayer(drawn)) = after.first_mut() else {
-                panic!("BUG: a layer that shares its target holds layers alone");
+                continue;
             };
             let Some(SharedTarget::Of(earlier)) = drawn.shared else {
                 continue;
@@ -153,6 +156,8 @@ impl Sharing<'_> {
             holder.shown_as.append(&mut drawn.shown_as);
             self.pool.recycle_draw_items([items.remove(at)]);
         }
+        filter_sheet::share_passes(items, around.size());
+        shadow_sheet::share_passes(items);
         for item in items {
             if let DrawItem::OpacityLayer(layer) = item {
                 self.share_inside(layer, on);
@@ -223,7 +228,7 @@ fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto, mut spare: Opt
             .filter(|with| *with != grown)
             .find(|with| {
                 let (earlier, later) = (grown.min(*with), grown.max(*with));
-                join(items, near[earlier], near[later], &mut spare)
+                join(items, [near[earlier], near[later]], &mut spare, on)
             })
         {
             near.remove(grown.max(with));
@@ -247,7 +252,12 @@ fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto, mut spare: Opt
 /// first, and answers whether it does: they share no pixel, are cheaper together, add no more pixels than are
 /// `spare`, and one segment has room for
 /// both contents.
-fn join(items: &mut [DrawItem], earlier: usize, later: usize, spare: &mut Option<f64>) -> bool {
+fn join(
+    items: &mut [DrawItem],
+    [earlier, later]: [usize; 2],
+    spare: &mut Option<f64>,
+    on: Onto,
+) -> bool {
     let (before, after) = items.split_at_mut(later);
     let (DrawItem::OpacityLayer(one), Some(DrawItem::OpacityLayer(two))) =
         (&mut before[earlier], after.first_mut())
@@ -274,6 +284,7 @@ fn join(items: &mut [DrawItem], earlier: usize, later: usize, spare: &mut Option
         && are_cheaper_together(*bounds, *more_bounds)
         && spare.is_none_or(|spare| added <= spare.max(0.0))
         && are_apart(parts, more_parts)
+        && makes(&one.items, &two.items) <= on.pixels.area()
         && one.final_segment.append(&two.final_segment))
     {
         return false;
@@ -288,11 +299,26 @@ fn join(items: &mut [DrawItem], earlier: usize, later: usize, spare: &mut Option
     true
 }
 
+/// How many texels the filters and the path shadows among the items of both layers make, which are held together once
+/// one segment shows them all.
+fn makes(one: &[DrawItem], two: &[DrawItem]) -> f64 {
+    (one.iter().chain(two))
+        .map(|item| match item {
+            DrawItem::Filter(op) => {
+                let (width, height) = op.makes().size();
+                f64::from(width) * f64::from(height)
+            }
+            DrawItem::PathShadow(op) => op.shown_texels(),
+            _ => 0.0,
+        })
+        .sum()
+}
+
 /// Whether `layer` may draw with others: it is composited from its content alone,
 /// which is one segment, by a quad the segment around it can draw, and that content stays in the
 /// layer's bounds. A target of its own cuts what a layer draws past them, which a shared one would
 /// show in a neighbour, save what lies outside `pixels`, which no target holds. A mask is of the whole
-/// target. The layers inside it, whose quads that segment draws, go along to the target it draws in, unless one is
+/// target. What lies inside it, whose quads that segment draws, goes along to the target it draws in, unless a layer is
 /// wider than this layer, whose own target cuts it.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     let own = pixels_of(layer.bounds);
@@ -311,6 +337,9 @@ fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
             DrawItem::OpacityLayer(inner) => {
                 !inner.shown_as.is_empty() && stays_in_one(pixels_of(inner.target()))
             }
+            // They share the passes of the others in the joined list (`filter_sheet`, `shadow_sheet`).
+            DrawItem::Filter(op) => op.shown_as.is_some(),
+            DrawItem::PathShadow(op) => op.shown_as.is_some(),
             _ => false,
         })
         && !segment.holds_a_mask()

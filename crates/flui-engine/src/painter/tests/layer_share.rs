@@ -4,6 +4,7 @@ use super::{
     clip_frames::Stage,
     frame_graph::lowered_onto,
     held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
+    shown_contents::blurred,
     *,
 };
 use crate::{
@@ -1226,6 +1227,13 @@ fn layers_in_layers_look_as_in_targets_of_their_own() {
                 area.bottom() - side(area.height()),
             );
             draw(painter, random.below(KINDS), within, color, contents);
+            match random.below(6) {
+                0 => blurred(painter, 1.0 + f64::from(random.below(4)), |painter| {
+                    painter.draw_rect(within, &Paint::fill(color));
+                }),
+                1 => painter.draw_shadow(&leaf(within), color, 3.0),
+                _ => {}
+            }
             if depth > 0 && random.below(3) != 0 {
                 let inner = area.inflate(-2.5, -2.5);
                 layer(painter, random, inner, depth - 1, contents);
@@ -1341,4 +1349,108 @@ fn a_card_with_a_wider_layer_in_it_keeps_its_target() {
     };
     assert_eq!(page(-6.0), ["target of 2", "segment with 2"]);
     assert_eq!(page(40.0), ["target of 1", "target of 1", "segment with 2"]);
+}
+
+/// A path with no analytic shadow, in `area`.
+fn leaf(area: Rect<f64>) -> Path {
+    let mut path = Path::new();
+    path.move_to(Point::new(area.left(), area.top()));
+    path.line_to(Point::new(area.right(), area.top() + 6.0));
+    path.line_to(Point::new(area.center().x, area.bottom()));
+    path.close();
+    path
+}
+
+/// The passes of a page of 24 cards that fade, with what `inner` draws in each, apart and together.
+fn passes_of_cards_with(inner: impl Fn(&mut FramePainter, Rect<f64>)) -> (u64, u64) {
+    let mut stage = Stage::new(WINDOW);
+    let mut page = |apart: bool| {
+        let frame = stage.frame(|painter| {
+            let graph = painter.replay_resources.frame_graph_mut();
+            graph.keeps_composites_apart = apart;
+            for at in 0..24 {
+                let area = card(at).inflate(-18.0, -18.0);
+                fading_with(painter, card(at), |painter| inner(painter, area));
+            }
+        });
+        frame.expect("the frame renders")
+    };
+    let (own, shared) = (page(true), page(false));
+    let worst = farthest(&own.pixels, &shared.pixels);
+    assert!(worst.0 <= 2, "{worst:?} levels off, x, y");
+    (own.work.render_passes, shared.work.render_passes)
+}
+
+/// A page of cards that each hold a path shadow, a blur or two costs the passes of one card: their tiles lie in the
+/// sheets of one list.
+///
+/// Red-check: leave each card's shadow, its blur or what the blur reads to itself.
+/// ```diff
+/// src/record/shadow_sheet.rs
+/// -shown.sheet = *sheet.get_or_insert(shown.content);
+/// +let _ = sheet.get_or_insert(shown.content);
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -filter_sheet::share_passes(items, around.size());
+/// +let _ = around;
+/// ```
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -parts.extend(others);
+/// -Some(grown)
+/// +let _ = others;
+/// +None
+/// ```
+#[test]
+fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
+    let shadow = |painter: &mut FramePainter, area: Rect<f64>| {
+        painter.draw_shadow(&leaf(area), Color::BLACK, 6.0);
+    };
+    let glow = |painter: &mut FramePainter, area: Rect<f64>, sigma: f64| {
+        blurred(painter, sigma, |painter| {
+            painter.draw_rect(area, &Paint::fill(Color::rgb(230, 220, 60)));
+        });
+    };
+    let blur = |painter: &mut FramePainter, area: Rect<f64>| glow(painter, area, 3.0);
+    let two_blurs = |painter: &mut FramePainter, area: Rect<f64>| {
+        glow(painter, area.inflate(-14.0, 0.0), 2.0);
+        glow(painter, area.inflate(-14.0, -9.0), 4.0);
+    };
+    assert_eq!(passes_of_cards_with(shadow), (145, 5));
+    assert_eq!(passes_of_cards_with(blur), (145, 5));
+    assert_eq!(passes_of_cards_with(two_blurs), (265, 12));
+}
+
+/// Cards whose shadows make more texels together than the page has pixels take a target after another, since one segment
+/// shows all that are in one.
+///
+/// Red-check: join them whatever they hold.
+/// ```diff
+/// src/record/layer_share.rs
+/// -&& makes(&one.items, &two.items) <= on.pixels.area()
+/// ```
+#[test]
+fn shadows_in_cards_hold_no_more_than_the_page() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..24 {
+            fading_with(painter, card(at), |painter| {
+                painter.draw_shadow(&leaf(card(at)), Color::BLACK, 8.0);
+            });
+        }
+    });
+    painter.release_frame_graph_for_test();
+    let mut targets = 0;
+    for item in &items {
+        let DrawItem::OpacityLayer(target) = item else {
+            continue;
+        };
+        targets += 1;
+        let made = target.items.iter().map(|item| match item {
+            DrawItem::PathShadow(op) => op.shown_texels(),
+            _ => panic!("the cards hold shadows alone"),
+        });
+        assert!(made.sum::<f64>() <= f64::from(WINDOW.0) * f64::from(WINDOW.1));
+    }
+    assert_eq!(targets, 2);
 }
