@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Offset, Point, Rect, Size};
 use flui_foundation::{Single, Variable};
+use flui_objects::RenderColoredBox;
 use flui_painting::paint::{Clip, Paint};
 use flui_painting::styling::Color;
 use flui_rendering::RenderUpdateImpact;
@@ -512,9 +513,9 @@ fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
                     }
                 }
             };
-            let mut strips = Strips::default();
+            let strip = || box_node(RenderColoredBox::red(100.0, 20.0));
             let row = box_node(Column::new(20.0, draw));
-            row.child(strips.next()).child(strips.next())
+            row.child(strip()).child(strip())
         });
         let first = stage.frame();
         let measured = stage.owner.counters().nodes_measured;
