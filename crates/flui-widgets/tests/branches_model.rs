@@ -307,19 +307,30 @@ impl Model {
     }
 
     fn go(&mut self, to: &Place) {
-        let way = to.way();
-        // A tab that comes back is what the edit goes to.
+        let mut way = to.way();
+        let mut shared = self.shared(&way);
+        // The entries that are there already stay. A tab comes back where the `go` adds it.
         let run = Self::goes_on_with(to, &[], &self.stack);
-        let comes_back = run
-            .zip(to.root_of())
-            .is_some_and(|place| self.kept.contains_key(&place));
-        let there = self.stack.iter().zip(&way);
-        let shared = there.take_while(|(is, to)| is.route == **to).count();
-        if comes_back {
-            self.edit(0, way, true, true, None);
-        } else if shared < way.len().max(self.stack.len()) {
-            self.edit(shared, way[shared..].to_vec(), false, true, None);
+        let place = run.zip(to.root_of()).filter(|_| shared == 0);
+        let back = place.and_then(|place| self.kept.get(&place));
+        let returns = back.is_some();
+        if let Some(kept) = back {
+            let routes: Vec<_> = kept.iter().map(|entry| entry.route.clone()).collect();
+            shared = self.shared(&routes);
+            if shared > 0 {
+                way = routes;
+            }
         }
+        let returns = returns && shared == 0;
+        if shared < way.len().max(self.stack.len()) {
+            self.edit(shared, way[shared..].to_vec(), returns, true, None);
+        }
+    }
+
+    /// How many entries from the bottom are those of `way`.
+    fn shared(&self, way: &[Place]) -> usize {
+        let there = self.stack.iter().zip(way);
+        there.take_while(|(is, to)| is.route == **to).count()
     }
 
     /// Where each run starts, the tab and what is kept of it.

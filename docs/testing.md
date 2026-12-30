@@ -1609,6 +1609,10 @@ hold the stack by a blocker, and what each was told it blocked is compared after
 new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what stays is a rule of its
 `Model`.
 
+`crates/flui-widgets/tests/branches_model.rs` does it for the tabs of a `#[nest("/", branches)]` shown by
+`Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
+a page kept out of sight is the one that was mounted, with no other left beside it.
+
 ### Where random cases have to get
 
 A property holds of every case that never gets near the state in question, so a test over random or

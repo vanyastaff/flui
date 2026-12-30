@@ -548,6 +548,61 @@ fn a_back_right_after_a_switch_asks_the_branch_now_shown() {
     assert_eq!(app.stack(), ["/about"], "the veto left with its branch");
 }
 
+/// The exit of a page popped in a branch out of sight has nobody to see it and
+/// a ticker that stands still: the page leaves all the same.
+#[test]
+fn a_page_popped_as_its_branch_is_hidden_leaves() {
+    let mut app = App::keeping(&[]);
+    app.push("/item/1");
+    app.router().pop().expect("an edit");
+    app.go("/search");
+    assert_eq!(app.mount("feed/item/1"), None, "popped before the switch");
+    let feed = app.mount("feed/");
+    assert!(feed.is_some(), "the page under it stays");
+
+    app.go("/");
+    app.push("/item/1");
+    app.go("/search");
+    app.router().go("/").expect("an edit");
+    app.router().pop().expect("an edit");
+    app.go("/search");
+    assert_eq!(
+        app.mount("feed/item/1"),
+        None,
+        "popped between two switches"
+    );
+    assert_eq!(app.mount("feed/"), feed);
+}
+
+/// The tabs a `go` keeps from over other pages stay as they are, with what the
+/// branches not shown hold, though the page under them leaves.
+#[test]
+fn a_go_that_takes_the_page_under_the_tabs_keeps_their_pages() {
+    let mut app = App::keeping(&["/about", "/"]);
+    app.push("/item/1");
+    let feed = [app.mount("feed/"), app.mount("feed/item/1")];
+    assert!(feed.iter().all(Option::is_some));
+    app.go("/search");
+    assert_eq!(app.stack(), ["/search"]);
+    let mounts = [app.mount("feed/"), app.mount("feed/item/1")];
+    assert_eq!(mounts, feed, "as they were");
+    app.go("/");
+    assert_eq!(app.current(), ["feed/item/1"]);
+}
+
+/// A location in a branch kept replaces its pages: a Back before the build is for the new ones,
+/// not for those still on the navigator.
+#[test]
+fn a_back_before_the_build_of_a_replaced_branch_takes_its_page() {
+    let mut app = App::keeping(&[]);
+    app.push("/item/1");
+    app.router().go("/search").expect("an edit");
+    app.router().go("/item/2").expect("an edit");
+    assert!(app.back());
+    assert_eq!(app.stack(), ["/"]);
+    assert_eq!(app.current(), ["feed/"]);
+}
+
 /// A page kept in a branch out of sight leaves by its own handle for good, with
 /// the value it leaves with.
 #[test]

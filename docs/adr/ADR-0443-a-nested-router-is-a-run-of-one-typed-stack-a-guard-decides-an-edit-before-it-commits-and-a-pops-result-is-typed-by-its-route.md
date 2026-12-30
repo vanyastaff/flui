@@ -502,7 +502,8 @@ enum TabRoute {
   entry below holds is its next choice, the topmost of several: its shell, the one on the screen,
   stays with what is parked in it, whatever else
   the edit takes away. So `go("/search")` over `[/about, /]` and a replacement of a page over the
-  tabs both switch the tabs that were there. The entry's own branch comes back only when the edit
+  tabs both switch the tabs that were there, whose shell keeps its page and its slots as the page
+  under it leaves (`a_go_that_takes_the_page_under_the_tabs_keeps_their_pages`). The entry's own branch comes back only when the edit
   names its root last: a location with the page at `/` under it, `/about` say, shows that page
   alone, and what was parked for its branch gives way.
 - **Owner and bound.** The Router's state holds the parked runs, `parked: Vec<Parked<R>>`, each
@@ -536,6 +537,8 @@ enum TabRoute {
   that run, parked or not; none of a slot not shown is current. A parked run is never on the flat
   stack, so Back never reaches it, and its handle answers `NotCurrent` (§2). The entries a
   `recheck` cuts from a parked run take their pages with them at once, without an exit transition.
+  A page popped before its slot goes out of sight ends its exit there, in the frame that hides the
+  slot, since the ticker of that exit stands still (`a_page_popped_as_its_branch_is_hidden_leaves`).
   A `PopScope` in a slot's shell is asked and told of the pops of its branch alone, though its page
   is the one around `Branches` (`a_scope_of_a_shell_answers_for_its_own_branch`).
 - **A branch whose prefix has parameters** may hold two runs on the stack, `/user/7` under
