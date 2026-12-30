@@ -798,7 +798,8 @@ epoch of the run it last reached (§5).
   soon as the app holds it. The two go over two connections, which nothing orders in the app, so the app
   says when the wait is parked in its window, with a line that answers nothing: `{"parked": <id>}`
   (`flui_protocol::envelope::ServerLine::Parked`). What a later call brings about is then seen by the
-  wait: an event that comes once, and a state that one presented frame shows. A wait answered as it is
+  wait: an event that comes once, and, for a condition that does not read `settled`, a state that one
+  presented frame shows. A wait answered as it is
   taken has no such line, and its answer lets the next call go on. An app that did not take the wait
   within the reply budget (15 s) holds up the calls after it no longer, among them the one that ends or
   reloads a hung app; there alone the order is not kept, and an event that comes once can be missed. At
