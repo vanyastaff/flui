@@ -7,7 +7,11 @@
 //! assigning distinct two-channel pairs to adjacent smooth edge spans so the
 //! fragment shader's `median(r, g, b)` reconstructs the exact wedge apex.
 
+mod cells;
+#[cfg(test)]
+mod drawn_edge;
 mod texels;
+mod union;
 
 use zeno::{Point, Verb};
 
@@ -201,34 +205,57 @@ struct FlatSegment {
     extend_end: bool,
 }
 
+impl FlatSegment {
+    /// The segment from its end to its start.
+    fn reversed(self) -> Self {
+        Self {
+            p0: self.p1,
+            p1: self.p0,
+            dir: Point::ZERO - self.dir,
+            extend_start: self.extend_end,
+            extend_end: self.extend_start,
+            ..self
+        }
+    }
+}
+
 pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<GlyphImage> {
     if outline.is_empty() {
         return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Msdf, Vec::new()).ok();
     }
 
-    let contours = parse_contours(outline);
+    let mut contours = parse_contours(outline);
     if contours.is_empty() {
         return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Msdf, Vec::new()).ok();
     }
 
+    contours.iter_mut().for_each(color_contour);
     let mut segments = Vec::new();
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
 
-    for mut contour in contours {
-        color_contour(&mut contour);
-        if !flatten_colored_contour(
-            &contour,
-            &mut segments,
-            &mut min_x,
-            &mut min_y,
-            &mut max_x,
-            &mut max_y,
-        ) {
-            return None;
-        }
+    // An outline with more curves than fine chords are allowed for is drawn
+    // from coarse ones.
+    let fits = [CHORD_ERROR, COARSE_CHORD_ERROR]
+        .into_iter()
+        .any(|chord_error| {
+            segments.clear();
+            contours.iter().all(|contour| {
+                flatten_colored_contour(
+                    contour,
+                    chord_error,
+                    &mut segments,
+                    &mut min_x,
+                    &mut min_y,
+                    &mut max_x,
+                    &mut max_y,
+                )
+            })
+        });
+    if !fits {
+        return None;
     }
 
     if segments.is_empty() || !min_x.is_finite() || !max_x.is_finite() {
@@ -526,6 +553,7 @@ impl FlatContourSink<'_> {
 
 fn flatten_colored_contour(
     contour: &[RawSegment],
+    chord_error: f32,
     out: &mut Vec<FlatSegment>,
     min_x: &mut f32,
     min_y: &mut f32,
@@ -563,7 +591,7 @@ fn flatten_colored_contour(
                 let _ = sink.push_seg(p0, p1, color, start_is_corner, end_is_corner, 1e-5);
             }
             RawSegment::Quad { p0, p1, p2, color } => {
-                let steps = curve_steps_quad(p0, p1, p2);
+                let steps = curve_steps_quad(p0, p1, p2, chord_error);
                 let mut prev = p0;
                 let mut first_pending = start_is_corner;
                 for s in 1..=steps {
@@ -590,7 +618,7 @@ fn flatten_colored_contour(
                 p3,
                 color,
             } => {
-                let steps = curve_steps_cubic(p0, p1, p2, p3);
+                let steps = curve_steps_cubic(p0, p1, p2, p3, chord_error);
                 let mut prev = p0;
                 let mut first_pending = start_is_corner;
                 for s in 1..=steps {
@@ -677,18 +705,26 @@ fn split_cubic(p0: Point, p1: Point, p2: Point, p3: Point, t: f32) -> (CubicHalf
     ((p0, q0, r0, s), (s, r1, q2, p3))
 }
 
-fn curve_steps_quad(p0: Point, p1: Point, p2: Point) -> usize {
+/// How far, in texels, a chord may lie from its curve: what a byte of a field
+/// four texels wide tells apart. A field is drawn many times its size, and
+/// longer chords show as a wave on the outline.
+const CHORD_ERROR: f32 = 0.015;
+
+/// [`CHORD_ERROR`] for an outline whose fine chords pass [`MAX_MSDF_SEGMENTS`].
+const COARSE_CHORD_ERROR: f32 = 0.05;
+
+fn curve_steps_quad(p0: Point, p1: Point, p2: Point, chord_error: f32) -> usize {
     let dev = ((p0.x - 2.0 * p1.x + p2.x).hypot(p0.y - 2.0 * p1.y + p2.y)) * 0.25;
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "clamped positive subdivision count"
     )]
-    let steps = (dev / 0.05).sqrt().ceil() as usize;
-    steps.clamp(2, 24)
+    let steps = (dev / chord_error).sqrt().ceil() as usize;
+    steps.clamp(2, 48)
 }
 
-fn curve_steps_cubic(p0: Point, p1: Point, p2: Point, p3: Point) -> usize {
+fn curve_steps_cubic(p0: Point, p1: Point, p2: Point, p3: Point, chord_error: f32) -> usize {
     let d1 = (p0.x - 2.0 * p1.x + p2.x).hypot(p0.y - 2.0 * p1.y + p2.y);
     let d2 = (p1.x - 2.0 * p2.x + p3.x).hypot(p1.y - 2.0 * p2.y + p3.y);
     let dev = d1.max(d2) * 0.75;
@@ -697,8 +733,8 @@ fn curve_steps_cubic(p0: Point, p1: Point, p2: Point, p3: Point) -> usize {
         clippy::cast_sign_loss,
         reason = "clamped positive subdivision count"
     )]
-    let steps = (dev / 0.05).sqrt().ceil() as usize;
-    steps.clamp(3, 32)
+    let steps = (dev / chord_error).sqrt().ceil() as usize;
+    steps.clamp(3, 64)
 }
 
 #[cfg(test)]

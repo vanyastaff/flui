@@ -205,7 +205,7 @@ impl BaselineReads {
         }
     }
 
-    /// Drops the records of removed or relocated nodes. Ids are generational,
+    /// Drops the records of removed nodes. Ids are generational,
     /// so a stale record never aliases a new node; this keeps the map from
     /// growing across tree churn.
     pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {

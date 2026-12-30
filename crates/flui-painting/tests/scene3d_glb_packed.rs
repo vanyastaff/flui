@@ -3,7 +3,7 @@
 //! The packed bytes come from `meshoptimizer`: most are those it holds its own decoder to
 //! (`demo/tests.cpp` at `f2b5da2c1fbc763a63f273c0f26fcf7e99e974ce`), so both read them alike.
 
-use flui_painting::scene3d::{GlbError, Mesh3d, Scene3d};
+use flui_painting::scene3d::{GlbError, Mesh3d, ModelFile3d, Scene3d};
 
 use crate::scene3d_contract::build_glb;
 
@@ -463,29 +463,29 @@ fn packed_bytes_that_do_not_fit_refuse_the_file() {
 /// Red-check: a view that is packed elsewhere is not read where it stands
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -            Some(packed) if packed.is_readable() => {
-/// +            Some(packed) => {
+/// -        let packed = Packed::read(view)?.filter(Packed::is_readable);
+/// +        let packed = Packed::read(view)?;
 /// ```
 ///
 /// Red-check: every buffer is the one in the file
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -                let end = offset.checked_add(length).filter(|_| is_in_file);
-/// +                let end = offset.checked_add(length).filter(|_| is_in_file || length > 0);
+/// -        let held = |buffer: usize| buffers.get(buffer)?.as_deref();
+/// +        let held = |_: usize| buffers.first()?.as_deref();
 /// ```
 ///
 /// Red-check: a view may have another length than its elements
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -                let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
-/// +                let left = packed.unpacked_bytes().filter(|&bytes| bytes >= length);
+/// -            let left = packed.unpacked_bytes().filter(|&bytes| bytes == length);
+/// +            let left = packed.unpacked_bytes().filter(|&bytes| bytes >= length);
 /// ```
 ///
 /// Red-check: each view may unpack to as much as all of them
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -                    *unpacked = left;
-/// +                    *unpacked = left.max(*unpacked);
+/// -                *unpacked = left;
+/// +                *unpacked = left.max(*unpacked);
 /// ```
 #[test]
 fn a_view_is_read_where_the_file_holds_it() {
@@ -552,6 +552,34 @@ fn a_view_is_read_where_the_file_holds_it() {
             "{count} elements before it"
         );
     }
+}
+
+/// A packed view is read from the buffer it names, as `gltfpack` writes a `.gltf` and its `.bin`.
+///
+/// Red-check: a packed view read from the buffer of the plain one
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -        let packed = packed.and_then(|packed| Some((held(packed.buffer())?, packed)));
+/// +        let packed = packed.and_then(|packed| Some((held(0)?, packed)));
+/// ```
+#[test]
+fn a_packed_view_is_read_from_a_file_beside_the_model() {
+    let text = format!(
+        r#"{{"asset":{{"version":"2.0"}},"extensionsRequired":["{KHR}"],
+        "buffers":[{{"byteLength":48,"extensions":{{"{KHR}":{{"fallback":true}}}}}},
+        {{"byteLength":{length},"uri":"packed.bin"}}],
+        "bufferViews":[{{"buffer":0,"byteLength":48,"byteStride":12,"extensions":{{"{KHR}":
+        {{"buffer":1,"byteLength":{length},"byteStride":12,"count":4,"mode":"ATTRIBUTES"}}}}}}],
+        "accessors":[{{"bufferView":0,"componentType":5123,"type":"VEC3","count":3}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+        "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"scene":0}}"#,
+        length = VERTICES_1.len()
+    );
+    let mut file = ModelFile3d::try_new(text.into_bytes()).expect("the file reads");
+    file.bring("packed.bin", VERTICES_1.to_vec())
+        .expect("it is asked for");
+    let scene = file.scene().expect("every file is there");
+    assert_eq!(scene.instances()[0].mesh.vertices()[1].position[0], 300.0);
 }
 
 /// A few packed bytes stand for millions of indices, which a file may name for two primitives and not for more.

@@ -7,7 +7,7 @@ use std::io::Write;
 use super::*;
 
 /// `bytes` in gzip, in chunks of `chunk` bytes.
-fn gzip(bytes: &[u8], chunk: usize) -> VecDeque<Vec<u8>> {
+pub(super) fn gzip(bytes: &[u8], chunk: usize) -> VecDeque<Vec<u8>> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
     encoder.write_all(bytes).expect("a vector takes every byte");
     let coded = encoder.finish().expect("a vector takes every byte");
@@ -188,7 +188,7 @@ fn a_system_that_decodes_hands_on_what_it_does_not() {
             .header("content-encoding", coding)
             .header("content-length", length);
         let (stack, counters) = Scripted::answering(move |_| Ok(reply.clone()));
-        let http = Http::new(Arc::new(BlockingClient::new(Decoding(stack))));
+        let http = Http::new(Arc::new(BlockingClient::new(Decoding(stack), None)));
         let response = block_on(http.send(request)).expect("the stack answers");
         assert_eq!(text(&response, "content-encoding"), left, "{coding}");
         assert_eq!(

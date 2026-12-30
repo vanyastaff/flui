@@ -90,8 +90,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   connection's window; a tool on the host that hung is the lane's failure, `CallError::Failed` with its
   message.
 - **A gesture the app's agent serves is the agent's, whole; its path is the driver's.** Every
-  entry to a gesture, the method table's dispatch and the `Window`, `Element` and `ElementLocator`
-  handles alike, asks `compose::choose_path` over the call's `via`, the session's policy, the
+  entry to a gesture, a call by name or by type and `Window::act` alike, goes through the method
+  table's dispatch and asks `compose::choose_path` over the call's `via`, the session's policy, the
   gesture's forms and the lane, and refuses there what the policy requires and the gesture or the
   session lacks. When the agent's hello lists the gesture and the path chosen is not `os`, the
   gesture goes to the agent with that path as its `via`, required when the policy requires it
@@ -771,6 +771,13 @@ app's trees, frames and input, and this crate composes that with what only the O
   record of what it showed.
 - **Every request names its run** (`connection::Requests`): the epoch of the hello its connection
   read, so the app itself refuses one that reached another run, and nothing is asked before a hello.
+- **Changed references have one reader, and it needs no app** (`references`, feature `references`, ADR-0610).
+  `references::Pending` reads the store the tests of a project left, and takes or refuses a change; that nothing
+  is taken under `CI` is held there, for whoever calls. `references::answer` answers the four rows `references.*`, and
+  `flui drive` and the MCP server's session hand it their parameters before anything would connect. A row
+  whose authority was not granted is not listed, and so never called. A file's length and
+  the size its header declares are held to a bound before `references::picture` decodes it. `references::page` is
+  the review as one HTML file: everything a test wrote goes through its `escape`.
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
   came and owns the two kept connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,

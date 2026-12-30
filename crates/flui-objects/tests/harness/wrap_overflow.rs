@@ -551,7 +551,7 @@ pub(super) fn harness_wrap_stops_after_its_maximum_runs() {
     assert_predicts(&mut run, "vertical");
 
     // A negative or non-finite spacing or run spacing lays out as 0, set by the builders or by
-    // `update_configuration` over a wrap built with 5: three chips of 40 under 100, in two runs
+    // an update of a wrap built with 5: three chips of 40 under 100, in two runs
     // without a maximum and in one run, beside an indicator 10 wide, with one.
     for maximum in [None, max_runs(1)] {
         let layout_of = |wrap: RenderWrap, update: Option<f64>| {

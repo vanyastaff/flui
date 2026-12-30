@@ -55,7 +55,7 @@ const INLINE_RUNS: usize = 8;
 /// use flui_objects::{RenderColoredBox, RenderWrap};
 /// use flui_rendering::constraints::BoxConstraints;
 /// use flui_rendering::layout::Mounted;
-/// use flui_rendering::testing::{RenderTester, box_node};
+/// use flui_rendering::testing::{Probe, RenderTester, box_node};
 ///
 /// let run = RenderTester::mount(
 ///     box_node(Mounted::new(RenderWrap::new().with_run_spacing(5.0)))
@@ -481,10 +481,13 @@ impl Render for RenderWrap {
             out.field("has_visual_overflow", &shown.overflows());
         })
         .line(|_, _| Line::Highest)
-        .in_runs(|wrap| Runs {
-            along: wrap.direction,
-            children_from_far: wrap.begins_at_far_edge(wrap.direction),
-            runs_from_far: wrap.begins_at_far_edge(wrap.direction.opposite()),
+        .in_runs(|shown| {
+            let wrap = shown.node;
+            Some(Runs {
+                along: wrap.direction,
+                children_from_far: wrap.begins_at_far_edge(wrap.direction),
+                runs_from_far: wrap.begins_at_far_edge(wrap.direction.opposite()),
+            })
         })
         .holds_children();
 }

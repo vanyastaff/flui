@@ -83,6 +83,8 @@ mod press_arguments_generated;
 mod private_desktop;
 #[cfg(unix)]
 mod process_tree;
+#[cfg(any(unix, windows))]
+mod references;
 mod report;
 mod scenarios;
 #[cfg(any(unix, windows))]

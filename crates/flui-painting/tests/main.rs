@@ -432,10 +432,16 @@ mod scene3d_glb_maps;
 mod scene3d_glb_packed;
 #[path = "scene3d_glb_quantized.rs"]
 mod scene3d_glb_quantized;
+#[path = "scene3d_gltf_files.rs"]
+mod scene3d_gltf_files;
+#[path = "scene3d_mesh_tree.rs"]
+mod scene3d_mesh_tree;
 #[path = "scene3d_morph_targets.rs"]
 mod scene3d_morph_targets;
 #[path = "scene3d_poses.rs"]
 mod scene3d_poses;
+#[path = "scene3d_second_uvs.rs"]
+mod scene3d_second_uvs;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
 #[path = "scene3d_vertex_colors.rs"]
@@ -504,6 +510,8 @@ mod shape_cache;
 mod shapes_contract;
 #[path = "shared_text.rs"]
 mod shared_text;
+#[path = "side_steps.rs"]
+mod side_steps;
 #[path = "skip_ink.rs"]
 mod skip_ink;
 #[path = "soft_hyphen.rs"]

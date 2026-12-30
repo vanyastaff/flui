@@ -37,6 +37,8 @@ enum Notation {
     ElementId,
     /// An entry of the application's trail.
     TrailEntry,
+    /// A change of a golden or a layout.
+    Change,
     /// A dialog of a window.
     Dialog,
     /// A node of an inspected tree.
@@ -63,6 +65,7 @@ impl Notation {
             "TrailEntryId" => Self::TrailEntry,
             "InspectHandle" => Self::InspectNode,
             "DialogId" => Self::Dialog,
+            "ChangeId" => Self::Change,
             "Locator" => Self::Locator,
             "Target" => Self::Target,
             "TextMatch" => Self::TextMatch,
@@ -118,6 +121,7 @@ impl Notation {
             Self::TrailEntry => "ENTRY",
             Self::InspectNode => "NODE",
             Self::Dialog => "DIALOG",
+            Self::Change => "CHANGE",
             Self::Locator => "LOCATOR",
             Self::Target => "TARGET",
             Self::Point => "X,Y",
@@ -174,6 +178,7 @@ impl Notation {
             Self::TrailEntry => ValueParser::new(notation::trail_entry),
             Self::InspectNode => ValueParser::new(notation::inspect_node),
             Self::Dialog => ValueParser::new(notation::dialog),
+            Self::Change => ValueParser::new(notation::change),
             Self::Locator => ValueParser::new(notation::locator),
             Self::Target => ValueParser::new(notation::target),
             Self::TextMatch => ValueParser::new(notation::text_match),

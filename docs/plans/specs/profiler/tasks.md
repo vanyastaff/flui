@@ -9,7 +9,7 @@
 | P1. The whole frame in the inspector: raster, GPU time, memory in `window.frame` | done | none |
 | P2. The track, its four writers, `perf.start { timeline }`, `perf.read`, the journal of frames | done | P1 |
 | P3. The tab of the time line with its tracks | done | P2 |
-| P4. Tables for a range: summary, subjects by own time, call tree, event list | open | P3 |
+| P4. Tables for a range: summary, subjects by own time, call tree, event list | open; the summary and the heaviest subjects of one frame are built | P3 |
 | P5. Tracks of memory, GPU passes by label and input | open | P3 |
 | P6. Saving and opening a file, `flui inspect --profile` | open | P3 |
 | P7. Findings, also as JSON for `flui mcp` and `flui check` | open | P4 |

@@ -148,9 +148,8 @@ fn a_painters_transform_states_the_box_of_its_one_child() {
 /// Red-check: patch the effects without the node's size.
 /// ```diff
 /// src/pipeline/owner/paint/layer_updates.rs
-///                      slots.origin,
-/// -                    node.laid_out_size(),
-/// +                    None,
+/// -                    own_effect_layers(effects, slots.origin, node.laid_out_size(), &mut fresh);
+/// +                    own_effect_layers(effects, slots.origin, None, &mut fresh);
 /// ```
 #[test]
 fn a_patched_turn_states_the_box_again() {

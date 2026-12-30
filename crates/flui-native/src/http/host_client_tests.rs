@@ -9,9 +9,10 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use flui_platform::http::{
-    HeaderName, HeaderValue, HttpClient, HttpError, HttpRequest, HttpResponse, Method,
+    HeaderName, HeaderValue, HttpClient, HttpError, HttpRequest, HttpResponse, Keep, Method,
 };
 
+use super::KeptAnswers;
 #[cfg(ureq_host)]
 use super::UreqClient as HostClient;
 #[cfg(target_os = "macos")]
@@ -254,24 +255,75 @@ fn a_redirect_is_followed_by_the_clients_rules() {
     );
 }
 
-/// Nothing is kept from one request to the next: no cookie is sent back, and
-/// an answer that may be stored is asked for again.
+/// Nothing is kept from one request to the next unasked: no cookie is sent
+/// back, and an answer that may be stored is asked for again.
 #[test]
-fn a_client_keeps_neither_cookies_nor_answers() {
-    let server = Server::start(|_| {
-        let headers = ["Set-Cookie: id=1; Path=/", "Cache-Control: max-age=1000"];
-        response("200 OK", &headers, b"fresh")
+fn a_client_keeps_no_cookie_and_no_answer_unasked() {
+    let server = Server::start(|seen| {
+        let headers = ["Cache-Control: max-age=1000", "Set-Cookie: id=1; Path=/"];
+        let told = if seen.target() == "/cookie" { 2 } else { 1 };
+        response("200 OK", &headers[..told], b"fresh")
     });
-    let client = HostClient::new();
-    for _ in 0..2 {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().to_path_buf();
+    let kept = KeptAnswers::new(1 << 20, move || Some(path.clone()));
+    let client = HostClient::keeping(Arc::new(kept));
+    for path in ["/cookie", "/cookie", "/plain", "/plain"] {
         let (head, body) =
-            fetch(&client, HttpRequest::get(server.url("/a"))).expect("the server answers");
-        assert_eq!(bytes(&head, "set-cookie"), Some(b"id=1; Path=/".as_slice()));
+            fetch(&client, HttpRequest::get(server.url(path))).expect("the server answers");
+        assert_eq!(
+            head.headers().get("set-cookie").is_some(),
+            path == "/cookie"
+        );
         assert_eq!(body, b"fresh");
     }
     let seen = server.seen();
-    assert_eq!(seen.len(), 2);
-    assert_eq!(seen[1].header("cookie"), None);
+    assert_eq!(seen.len(), 4);
+    assert!(
+        seen.iter()
+            .all(|request| request.header("cookie").is_none())
+    );
+    drop(client);
+    let kept = folder.path().read_dir().expect("the folder").count();
+    assert_eq!(kept, 0);
+}
+
+/// The files are written, found and removed on this system's own disk.
+#[test]
+fn a_client_answers_from_the_disk_what_it_kept() {
+    let server = Server::start(|_| {
+        let headers = ["Content-Type: image/png", "Cache-Control: max-age=1000"];
+        response("200 OK", &headers, b"a picture")
+    });
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("answers").join("http");
+    let client = || {
+        let path = path.clone();
+        HostClient::keeping(Arc::new(KeptAnswers::new(1 << 20, move || {
+            Some(path.clone())
+        })))
+    };
+    let picture = || HttpRequest::get(server.url("/a")).keep(Keep::ByTheServer);
+    let first = fetch(&client(), picture()).expect("the server answers");
+    assert_eq!(first.1, b"a picture");
+    // It is written behind its reader, on the client's thread.
+    let since = Instant::now();
+    while !path
+        .read_dir()
+        .is_ok_and(|mut files| files.any(|file| file.is_ok_and(|f| f.path().extension().is_none())))
+    {
+        assert!(since.elapsed() < Duration::from_secs(10), "nothing is kept");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let second = client();
+    let (head, body) = fetch(&second, picture()).expect("the disk answers");
+    assert_eq!(body, b"a picture");
+    assert_eq!(bytes(&head, "content-type"), Some(b"image/png".as_slice()));
+    assert_eq!(server.seen().len(), 1, "the second client asked no server");
+    assert_eq!(block_on(second.forget_kept()), Ok(()));
+    assert!(fetch(&second, picture()).is_ok());
+    assert_eq!(server.seen().len(), 2);
 }
 
 /// A body travels in gzip where the server can, and arrives decoded under a

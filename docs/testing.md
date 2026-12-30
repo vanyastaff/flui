@@ -1654,10 +1654,33 @@ screen a plain gesture (a tap, two quick ones, a hold, a stroke along an axis, a
 taken by the one detector the model names, but for a tap of two fingers over a double tap or a scale and a pinch
 over a drag, whose taker it leaves open. A new slot of the detector is a field of the model's `Slots`.
 
+`crates/flui-widgets/tests/field_model.rs` holds a mounted `EditableText` to a document that an input method, the
+keyboard, the application and the focus edit in turn. After each step the text store answers the model's text,
+selection and composition. The input method's copy, kept from its own edits and from what the observer is told, is
+that document, and the text the owner got from `on_changed` is the committed one. Of the breaks the input method
+writes the field takes what its lines allow, and keeps every break of the application that no write covered. At the
+end every step is undone and made again. A new edit of `TextStoreEdit` is an `Edit` of the model.
+
+`crates/flui-interaction/tests/focus_model.rs` holds a `FocusManager` to who has the focus, over random trees of nodes
+and scopes. Nodes come, go and move, stop taking the focus and take it again; requests, Tab either way and scopes
+entered move it. The manager's listener hears a chain of moves that ends where the focus is, and what a node's
+listener last read of it is still so. A new way to move the focus is a `Step` of the model.
+
+`crates/flui-widgets/tests/drag_model.rs` holds two `Draggable` cards over three `DropTarget`s, one inside another, to
+who takes what. Two fingers and a mouse carry the cards, a cut or a copy waits for a paste beside them, and cards and
+targets come, go and change what they take. After each step it compares the starts, drops and ends that were told, what
+each target shows and where the feedbacks are. A new way to end a drag is a `Step` of the model.
+
+`crates/flui-widgets/tests/reorder_model.rs` holds a `ReorderableList` down, along and from right to left, and a
+`ReorderableGrid`, to one rule: the gap opens at the place where its middle is nearest the finger, whatever the drag passed
+before. Three pointers drag while the rows are still on their way, and commands and the application move
+rows too. At rest the rows stand in the model's order, and at every step the application was asked for the model's
+moves and no row's state was made twice.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, 512 for the lazy list, 1 024 for the Router and the tabs, 4 096 for the text
-controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
+A pull request draws a model's usual cases: 256 for the gestures, the drags and the reorderable list, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
+controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
 `flui_foundation::testing::goals::cases`, which wraps the usual count in the property's configuration:
@@ -2151,6 +2174,12 @@ Under `CI`, without a terminal, with `--non-interactive` or `--json`, the same i
 the command exits 1 while something waits. A run drops no change because it did not come to its test: the review
 says who holds each and how old it is, and one whose test is gone is refused. A frame drawn off the named adapter leaves
 nothing, as a bless takes nothing there.
+
+`p` writes what waits as a page in the directory of the store and asks again; `flui test --review --page FILE` writes it to a file
+first. It is one HTML file with the pictures before, after and marked, the lines of a layout and the numbers, that
+runs no script and loads nothing. `flui drive references list`, `show`, `accept` and `refuse` are the same store for a
+script, and `references_list` and `references_show` of `flui mcp --caps pixels` for a model, which takes a change only
+under `--allow references`. Nothing is taken where `CI` is set, whichever of them asks.
 
 `cargo nextest run` and an editor leave their changes in the same store once the project names it in
 `.cargo/config.toml`; without the variable nothing waits:

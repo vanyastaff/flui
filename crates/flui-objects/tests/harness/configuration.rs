@@ -288,6 +288,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )))
         .child(leaf())
     }),
+    ("RenderAnimatedMatrix", || {
+        box_node(Mounted::new(RenderAnimatedMatrix::new(Rc::new(held(
+            Matrix4::scaling(1.5, 1.5, 1.0),
+        )))))
+        .child(leaf())
+    }),
     ("RenderAnimatedTransform", || {
         box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
             Rc::new(held(1.5)),
@@ -555,12 +561,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
-    ("RenderListBody", || {
-        in_viewport(
-            sliver_node(RenderSliverToBoxAdapter::new())
-                .child(box_node(RenderListBody::new()).child(leaf()).child(leaf())),
-        )
-    }),
     ("RenderFlow", || {
         box_node(RenderFlow::new(Rc::new(super::StepFlowDelegate {
             step: 10.0,
@@ -577,19 +577,22 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
     }),
     ("RenderTable", || {
-        box_node(RenderTable::new(2))
-            .child(leaf())
-            .child(leaf())
-            .child(leaf())
-            .child(leaf())
+        box_node(Mounted::new(RenderTable::new(vec![
+            TrackSize::Flex(1.0);
+            2
+        ])))
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
     }),
     ("RenderGrid", || {
         // Two content columns of 50: the grid fits the larger window and overflows the smaller.
-        box_node(
+        box_node(Mounted::new(
             RenderGrid::new()
                 .with_columns(vec![TrackSize::Intrinsic { flex: None }; 2])
                 .with_column_gap(4.0),
-        )
+        ))
         .child(leaf())
         .child(leaf())
         .child(leaf())
@@ -601,7 +604,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderOverflowBar", || {
         // Three children wider than the small window, so the row overflows into a column there.
-        box_node(RenderOverflowBar::new().with_spacing(4.0))
+        box_node(Mounted::new(RenderOverflowBar::new().with_spacing(4.0)))
             .child(leaf())
             .child(leaf())
             .child(leaf())

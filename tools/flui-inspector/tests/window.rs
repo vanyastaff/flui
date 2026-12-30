@@ -1,5 +1,6 @@
 //! What a test sees of the inspector's window.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui::geometry::Rect;
@@ -43,13 +44,17 @@ pub fn fills(t: &mut Tester, room: LogicalRect) -> Vec<(Rect, Color)> {
     let commands = t.frame().draw_list();
     commands
         .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::Rect { rect, paint }
-                if paint.style == PaintStyle::Fill && paint.color.opacity() > 0.0 =>
-            {
-                Some((command.transform.transform_rect(&rect), paint.color))
-            }
-            _ => None,
+        .filter_map(|command| {
+            // A box with round corners is told by its bounds.
+            let (rect, paint) = match command.op {
+                DrawOp::Rect { rect, paint } => (rect, paint),
+                DrawOp::RRect { rrect, ref paint } => {
+                    (command.payload(rrect).bounding_rect(), Arc::clone(paint))
+                }
+                _ => return None,
+            };
+            let is_filled = paint.style == PaintStyle::Fill && paint.color.opacity() > 0.0;
+            is_filled.then(|| (command.transform.transform_rect(&rect), paint.color))
         })
         .filter(|(rect, _)| {
             rect.left() >= room.x - 0.5

@@ -13,7 +13,7 @@ use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 use super::box_layout::{Commit, Question, Reader, Walk, line_seen_from_above};
 use super::children::{InBox, InSliver};
 use super::hooks::{Cut, HitAt, Outside};
-use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled};
+use super::memory::{DueDraft, Leaves, Outcome, Recall, Settled};
 use super::shown::{ChildPlace, Presented, SliverLaid};
 use super::{
     Boundary, BoxLayout, Children, Cx, End, Hit, Line, Mounted, Pose, Render, Room, Sampling,
@@ -55,7 +55,13 @@ const fn draws_with_effects<T: Render>() -> bool {
 
 impl<T: Render> Mounted<T> {
     fn shown(&self, size: Size) -> Shown<'_, T> {
-        Shown::new(self.configuration(), size, self.child_place(), self.laid())
+        Shown::new(
+            self.configuration(),
+            size,
+            self.child_place(),
+            self.laid(),
+            self.left(),
+        )
     }
 
     /// The size a box would take in `room`. Out of the picture it takes no room, and its child is not
@@ -68,17 +74,17 @@ impl<T: Render> Mounted<T> {
             return Ok(room.clamp(Size::ZERO));
         }
         // Nothing follows from a question.
-        self.size_in(room, question, count, &mut Draft::new())
+        self.size_in(room, question, count, &mut Outcome::new())
     }
 
     /// The size of a box in `room`, by one run of its layout over `count` children, which leaves
-    /// `draft`.
+    /// `outcome`.
     fn size_in(
         &self,
         room: Room,
         walk: &dyn Walk,
         count: usize,
-        draft: &mut Draft<MemoryOf<T>>,
+        outcome: &mut Outcome<T>,
     ) -> RenderResult<Size>
     where
         T: BoxLayout,
@@ -86,7 +92,7 @@ impl<T: Render> Mounted<T> {
         let size = self.configuration().layout(
             room,
             T::Children::lend(walk, count),
-            &mut Cx::new(self.memory(), draft, walk),
+            &mut Cx::new(self.memory(), outcome, walk),
         )?;
         // Out of the picture the child is laid out as it would be shown, and takes no room.
         if self.is_offstage() {
@@ -144,6 +150,12 @@ impl<T: Render> Mounted<T> {
             .map_or(T::Children::LINE, |line| line(self.configuration(), kind))
     }
 
+    /// The line a run left, by [`Hooks::kept_line`](super::Hooks::kept_line).
+    fn line_in(left: &T::Left, kind: TextBaseline) -> Option<f64> {
+        let line = T::HOOKS.kept_line?(left.value()?, kind)?;
+        line_seen_from_above(line, 0.0)
+    }
+
     /// How the child is seen in a box of `size`.
     fn seen(&self, size: Size) -> Seen {
         let Some(present) = T::HOOKS.present else {
@@ -163,7 +175,8 @@ impl<T: Render> Mounted<T> {
     {
         match T::HOOKS.transform {
             Some(_) => self.pose(size)?.at_rest(),
-            None => RenderObject::<BoxProtocol>::paint_effects(self, size).matrix_at_rest(),
+            None => RenderObject::<BoxProtocol>::paint_effects(self, size)
+                .and_then(|effects| effects.matrix_at_rest()),
         }
     }
 
@@ -240,8 +253,12 @@ impl<T: Render> Mounted<T> {
             Seen::Under(presented) if presented.is_hit_where_seen() => presented,
             Seen::Under(_) | Seen::InPlace => {
                 let asks_each = T::HOOKS.only_drawn.is_some();
-                if let Some(runs) = T::HOOKS.in_runs.filter(|_| !asks_each) {
-                    return ctx.hit_test_children_in_runs(runs(self.configuration()));
+                let runs = T::HOOKS
+                    .in_runs
+                    .filter(|_| !asks_each)
+                    .and_then(|runs| runs(&self.shown(size)));
+                if let Some(runs) = runs {
+                    return ctx.hit_test_children_in_runs(runs);
                 }
                 let in_sequence = T::HOOKS
                     .in_sequence
@@ -331,19 +348,17 @@ macro_rules! answers_of_both_protocols {
                 || self.pose(size).is_some_and(|pose| pose.is_collapsed())
         }
 
-        fn paint_effects(&self, size: Size) -> PaintEffects {
-            // Most types draw with no effect: they pay for no value that says so.
+        fn paint_effects(&self, size: Size) -> Option<PaintEffects> {
+            // Most types draw with no effect, and answer so without asking a hook.
             if const { !draws_with_effects::<T>() } {
-                return PaintEffects::NONE;
+                return None;
             }
             // Over the nothing it paints, a filter or a blend mode would still change pixels.
             if self.is_out_of_picture() {
-                return PaintEffects::NONE;
+                return None;
             }
             let shown = self.shown(size);
-            let mut effects = T::HOOKS
-                .effects
-                .map_or(PaintEffects::NONE, |effects| effects(&shown));
+            let mut effects = T::HOOKS.effects.map(|effects| effects(&shown));
             // A plain move is `own_move`.
             if let Some(pose) = self.pose(size) {
                 pose.draw_on(&mut effects);
@@ -351,12 +366,13 @@ macro_rules! answers_of_both_protocols {
             if let Seen::Under(presented) = self.seen(size)
                 && presented.as_move().is_none()
             {
-                effects.transform = Some(PaintTransform::at_rest(*presented.matrix()));
+                effects.get_or_insert_with(|| PaintEffects::NONE).transform =
+                    Some(PaintTransform::at_rest(*presented.matrix()));
             }
             if let Cut::Layer(clip) = T::HOOKS.cut
                 && let Some(clip) = clip(&shown)
             {
-                effects.clip = Some(clip);
+                effects.get_or_insert_with(|| PaintEffects::NONE).clip = Some(clip);
             }
             effects
         }
@@ -540,11 +556,14 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
             ctx.leave_out_child(slot);
         }
         let walk = Commit::new(ctx, self.configuration().kind());
-        let mut draft = Draft::new();
-        let size = self.size_in(room, &walk, count, &mut draft)?;
+        let mut outcome = Outcome::new();
+        let size = self.size_in(room, &walk, count, &mut outcome)?;
         let placed = walk.placed();
 
-        if (T::Children::KEEPS_PLACE || T::Recall::KEEPS_DRAFTS)
+        if (T::Children::KEEPS_PLACE
+            || T::Recall::KEEPS_DRAFTS
+            || size_of::<T::Left>() > 0
+            || outcome.contribution.is_some())
             && BoxProtocol::validate_layout_output("Mounted", &constraints, &size).is_ok()
         {
             let place = ChildPlace {
@@ -554,8 +573,11 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                 // what it really takes is not known. One that is not shown decides nothing.
                 is_sound: placed.is_none_or(|placed| placed.is_sound),
             };
+            // First, since one that panics fails the layout.
+            self.contribute(outcome.contribution);
             self.end_layout(place, size);
-            self.leave(draft);
+            self.leave(outcome.draft);
+            self.show(outcome.left);
         }
         Ok(size)
     }
@@ -633,6 +655,13 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                     || (T::HOOKS.hit.is_none() && T::HOOKS.hit_self.is_none()),
                 "a render object with a `hit_over_child` or a `hit_under_child` hook has no `hit` and \
                  no `hit_self` hook: the first two say all of where the node itself is hit"
+            );
+        }
+        const {
+            assert!(
+                T::HOOKS.line.is_none() || T::HOOKS.kept_line.is_none(),
+                "a render object with a `kept_line` hook has no `line` hook: its line is what the \
+                 layout left"
             );
         }
         const {
@@ -779,6 +808,12 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         ctx: &mut BoxDryBaselineContext<'_>,
     ) -> RenderResult<Option<f64>> {
         let count = ctx.child_count();
+        if T::HOOKS.kept_line.is_some() && !self.is_offstage() {
+            let mut outcome = Outcome::new();
+            let question = Question::new(ctx.route());
+            self.size_in(Room::from(constraints), &question, count, &mut outcome)?;
+            return Ok(Self::line_in(&outcome.left, baseline));
+        }
         if self.is_offstage() || count == 0 {
             return Ok(None);
         }
@@ -793,12 +828,17 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
             return ctx.child_dry_baseline(0, constraints, baseline);
         }
         let question = Question::about_line(ctx.route(), reader);
-        self.size_in(Room::from(constraints), &question, count, &mut Draft::new())?;
+        self.size_in(
+            Room::from(constraints),
+            &question,
+            count,
+            &mut Outcome::new(),
+        )?;
         question.line_of_children(baseline)
     }
 
     fn line_owner(&self, baseline: TextBaseline) -> LineOwner {
-        if self.is_offstage() {
+        if self.is_offstage() || T::HOOKS.kept_line.is_some() {
             return LineOwner::Itself;
         }
         match self.line(baseline) {
@@ -811,6 +851,9 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
     }
 
     fn actual_baseline_raw(&self, baseline: TextBaseline) -> RenderResult<Option<f64>> {
+        if T::HOOKS.kept_line.is_some() && !self.is_offstage() {
+            return Ok(Self::line_in(self.left(), baseline));
+        }
         // The walk asks once it found a child, and walks on where the answer is `None`.
         Ok(match self.line(baseline) {
             Line::At(line) if !self.is_offstage() => line_seen_from_above(line, 0.0),

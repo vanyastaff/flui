@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use flui_driver::os_input::OsDevice;
-use flui_driver::{Driver, Locator};
+use flui_driver::{Driver, Locator, TapParams, method};
 
 use crate::input_method_recording::recorded;
 use crate::linux_desktop::{Children, Desktop, PATIENCE, available, give_keyboard};
@@ -144,8 +144,7 @@ fn tap(driver: &mut Driver, field: &str) {
     driver
         .main_window()
         .expect("a window")
-        .locate(Locator::identifier(field))
-        .tap()
+        .act::<method::ElementTap>(TapParams::new(Locator::identifier(field)))
         .expect("a click on the field");
 }
 

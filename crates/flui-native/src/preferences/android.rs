@@ -34,10 +34,8 @@ mod configuration {
     use super::text_weight;
     use crate::android_sdk::android::app::UiModeManagerApi34;
     use crate::android_sdk::android::content::Context;
-    use crate::android_sdk::android::content::res::{
-        Configuration, ConfigurationApi24, ConfigurationApi31, Resources,
-    };
-    use crate::android_sdk::android::os::PowerManager;
+    use crate::android_sdk::android::content::res::{Configuration, ConfigurationApi31};
+    use crate::android_sdk::android::os::{LocaleListApi24, PowerManager};
     use crate::android_sdk::android::provider::{SettingsGlobal, SettingsSecure, SettingsSystem};
     use crate::android_sdk::android::text::format::DateFormat;
     use crate::android_sdk::android::view::ViewConfiguration;
@@ -172,20 +170,24 @@ mod configuration {
         Ok(SettingsSystem::get_int(env, &resolver, &setting, 1)? != 0)
     }
 
-    /// The configuration's preferred languages as comma-separated BCP 47 tags:
-    /// its `LocaleList` from API 24, its one `locale` below.
+    /// The user's preferred languages as comma-separated BCP 47 tags: the
+    /// process's `LocaleList` from API 24, the configuration's one `locale`
+    /// below.
+    ///
+    /// The configuration's own list is in another order: Android moves the
+    /// first language the resources of the package or the system speak ahead
+    /// of one they do not, and an application of FLUI keeps no language in
+    /// resources. `getDefault` keeps the user's order.
     fn language_tags(
         env: &mut jni::Env<'_>,
-        resources: &Resources<'_>,
+        activity: &JObject<'_>,
         api: AndroidApi,
     ) -> jni::errors::Result<String> {
-        let configuration = resources.get_configuration(env)?;
         let tags = if api.since::<LocaleList>().is_some() {
-            let locales = env
-                .as_cast::<ConfigurationApi24<'_>>(&configuration)?
-                .get_locales(env)?;
-            locales.to_language_tags(env)?
+            LocaleListApi24::get_default(env)?.to_language_tags(env)?
         } else {
+            let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
+            let configuration = resources.get_configuration(env)?;
             let locale = env
                 .as_cast::<Configuration<'_>>(&configuration)?
                 .locale(env)?;
@@ -387,10 +389,7 @@ mod configuration {
             }),
             duration_scale: ask(app, duration_scale),
             haptics: ask(app, haptic_feedback),
-            language_tags: ask(app, |env, activity| {
-                let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
-                language_tags(env, &resources, api)
-            }),
+            language_tags: ask(app, |env, activity| language_tags(env, activity, api)),
             high_text: ask(app, high_text),
             contrast_level: ask(app, |env, activity| contrast_level(env, activity, api)),
             first_weekday: ask(app, first_weekday),

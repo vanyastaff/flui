@@ -4,18 +4,20 @@
 
 use std::io::{self, BufRead, Read as _, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
+use flui_driver::references::{self, Change, Changes, Pending};
 use serde_json::json;
 
-use super::pending::{Change, Changes, Pending};
 use super::programs::Project;
 use crate::commands::drive::trace::printable;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::ui;
 
 /// What the reader is asked of each change.
-const QUESTION: &str = "[a]ccept [r]efuse [s]kip [q]uit > ";
+const QUESTION: &str = "[a]ccept [r]efuse [s]kip [p]age [q]uit > ";
+
+/// The page a reader asks for, in the directory of the store.
+const PAGE: &str = "review.html";
 
 /// What came of a walk.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -41,9 +43,8 @@ enum Answer {
 ///
 /// [`CliError::Refused`] while something waits where nobody is asked, or a slot cannot be read, and a
 /// store or a terminal that cannot be read.
-pub(super) fn review(project: &Project) -> CliResult<()> {
-    let pending = Pending::try_of(project.target_directory(), project.root())
-        .context("failed to find the workspace")?;
+pub(super) fn review(project: &Project, page: Option<&Path>) -> CliResult<()> {
+    let pending = super::pending(project)?;
     pending
         .clear()
         .context("failed to clear the changes no one can take")?;
@@ -54,6 +55,11 @@ pub(super) fn review(project: &Project) -> CliResult<()> {
     tell_the_rest(&changes, project.root())?;
     let here = Here::of(project.directory());
     let waiting = &changes.waiting;
+    if let Some(file) = page {
+        write_page(&pending, &changes, file)
+            .with_context(|| format!("failed to write {}", file.display()))?;
+        ui::success(format!("Wrote the page to {}", here.name(file)))?;
+    }
     let unattended = ui::unattended();
     let done = if unattended.is_some() {
         let mut out = io::stderr().lock();
@@ -153,20 +159,6 @@ impl Here {
     }
 }
 
-/// `5 minutes ago`, in the largest unit there is one of.
-fn ago(age: Duration) -> String {
-    let secs = age.as_secs();
-    let units = [(24 * 60 * 60, "day"), (60 * 60, "hour"), (60, "minute")];
-    let largest = units.into_iter().find(|(unit, _)| secs >= *unit);
-    largest.map_or_else(
-        || "just now".to_owned(),
-        |(unit, name)| match secs / unit {
-            1 => format!("1 {name} ago"),
-            many => format!("{many} {name}s ago"),
-        },
-    )
-}
-
 impl Walked {
     fn line(&self) -> String {
         let Self {
@@ -235,7 +227,7 @@ fn walk(
         if let Some(trouble) = pending.trouble(change) {
             writeln!(out, "    not to be taken: {}", printable(&trouble))?;
         }
-        let answer = ask(input, out)?;
+        let answer = ask(input, out, |out| page_in_the_store(pending, here, out))?;
         let reference = here.name(change.reference());
         match answer {
             Answer::Accept => match pending.take(change) {
@@ -270,8 +262,40 @@ fn walk(
     Ok(walked)
 }
 
-/// Asks until `input` answers.
-fn ask(input: &mut impl BufRead, out: &mut impl Write) -> io::Result<Answer> {
+/// Writes `changes` to `file` as one HTML page, in a directory it makes where there is none.
+fn write_page(pending: &Pending, changes: &Changes, file: &Path) -> io::Result<()> {
+    if let Some(directory) = file.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    std::fs::write(file, references::page(pending, changes))?;
+    ui::emit("test.page", &json!({ "file": ui::path(file) }));
+    Ok(())
+}
+
+/// Writes what waits now as a page in the directory of the store, and tells its path. One that cannot be
+/// written costs the reader the page, not the review.
+fn page_in_the_store(pending: &Pending, here: &Here, out: &mut impl Write) -> io::Result<()> {
+    let written = || -> io::Result<PathBuf> {
+        let page = references::page(pending, &pending.changes()?);
+        // Put in place whole: a test program may have left a link of that name.
+        let mut staged = tempfile::NamedTempFile::new_in(pending.directory())?;
+        staged.write_all(page.as_bytes())?;
+        let file = pending.directory().join(PAGE);
+        staged.persist(&file)?;
+        Ok(file)
+    };
+    match written() {
+        Ok(file) => writeln!(out, "    page        {}", here.name(&file)),
+        Err(error) => writeln!(out, "    no page: {}", printable(&error)),
+    }
+}
+
+/// Asks until `input` answers; `page` writes what waits as a page, and is no answer.
+fn ask<W: Write>(
+    input: &mut impl BufRead,
+    out: &mut W,
+    mut page: impl FnMut(&mut W) -> io::Result<()>,
+) -> io::Result<Answer> {
     /// No answer is as long, and a line without an end would be kept whole.
     const LONGEST: u64 = 64;
 
@@ -292,6 +316,7 @@ fn ask(input: &mut impl BufRead, out: &mut impl Write) -> io::Result<Answer> {
             b"a" | b"accept" => return Ok(Answer::Accept),
             b"r" | b"refuse" => return Ok(Answer::Refuse),
             b"s" | b"skip" => return Ok(Answer::Skip),
+            b"p" | b"page" => page(out)?,
             b"q" | b"quit" => return Ok(Answer::Quit),
             _ => {}
         }
@@ -310,7 +335,9 @@ fn show(changes: &[Change], at: usize, here: &Here, out: &mut impl Write) -> io:
         printable(&change.kind())
     )?;
     for (by, age) in change.held_by() {
-        let left = age.map_or_else(String::new, |age| format!(", left {}", ago(age)));
+        let left = age.map_or_else(String::new, |age| {
+            format!(", left {} ago", references::lasted(age))
+        });
         writeln!(out, "    held by     {}{left}", printable(&by))?;
     }
     for line in change.summary().lines() {
@@ -345,9 +372,10 @@ fn show(changes: &[Change], at: usize, here: &Here, out: &mut impl Write) -> io:
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
-    use super::super::pending::tests::{Drawn, Scene};
+    use flui_driver::testing::references::{Drawn, Scene};
+
     use super::*;
 
     /// What the reader is shown, and what came of the answers `typed`.
@@ -407,6 +435,31 @@ mod tests {
         assert_eq!(shown.matches(QUESTION).count(), 5, "{shown}");
         let line = "1 taken, 1 refused, 1 left. `git diff --stat` shows what a commit would take";
         assert_eq!(came.line(), line);
+    }
+
+    /// A page is no answer: the change it was asked at is asked of again. A link a test left in its place
+    /// is replaced, not written through.
+    #[test]
+    fn a_reader_asks_for_the_page_and_is_asked_again() {
+        let scene = Scene::new();
+        scene.differs("a", &scene.write("a.jsonl", "old"), Drawn::MOVED);
+        let own = scene.write("own.txt", "own");
+        let page = scene.pending().directory().join(PAGE);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&own, &page).expect("a link");
+        let (shown, came) = walked(&scene, "p\npage\na\n");
+        assert_eq!((came.taken, came.left), (1, 0), "{shown}");
+        let told = format!("    page        {}\n", ui::path(&page));
+        assert_eq!(shown.matches(&told).count(), 2, "{shown}");
+        assert_eq!(shown.matches(QUESTION).count(), 3, "{shown}");
+        assert!(read(&page).contains("<h2>a.jsonl</h2>"));
+        assert_eq!(read(&own), "own");
+        std::fs::remove_file(&page).expect("removed");
+        std::fs::create_dir(&page).expect("a directory in its place");
+        scene.differs("a", &scene.write("a.jsonl", "old"), Drawn::MOVED);
+        let (shown, came) = walked(&scene, "p\na\n");
+        assert!(shown.contains("    no page: "), "{shown}");
+        assert_eq!(came.taken, 1);
     }
 
     #[test]
@@ -518,12 +571,12 @@ mod tests {
         let (shown, _) = walked(&scene, "s\n");
         assert!(shown.contains(", left 2 days ago\n"), "{shown}");
         for (secs, said) in [
-            (59, "just now"),
-            (60, "1 minute ago"),
-            (7199, "1 hour ago"),
-            (86_400, "1 day ago"),
+            (59, "less than a minute"),
+            (60, "1 minute"),
+            (7199, "1 hour"),
+            (86_400, "1 day"),
         ] {
-            assert_eq!(ago(Duration::from_secs(secs)), said);
+            assert_eq!(references::lasted(Duration::from_secs(secs)), said);
         }
     }
 

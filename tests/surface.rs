@@ -91,6 +91,16 @@ fn with_window_answers_none_where_nothing_is_presented() {
     assert_eq!(flui::native::with_window(address, |_| ()), None);
 }
 
+/// The capabilities an application asks its HTTP client and its launcher by
+/// are named through the facade alone.
+#[test]
+fn the_client_and_the_launcher_are_asked_for_through_the_facade() {
+    use flui::platform::capability::Capability;
+    fn handle<C: Capability<Handle = H>, H>() {}
+    handle::<flui::platform::http::HttpCapability, flui::platform::http::Http>();
+    handle::<flui::platform::launch::LauncherCapability, flui::platform::launch::Launcher>();
+}
+
 #[cfg(all(feature = "native", any(windows, target_os = "macos")))]
 mod narrowing {
     use flui::native::HostWindow;

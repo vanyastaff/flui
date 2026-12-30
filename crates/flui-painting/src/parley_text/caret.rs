@@ -17,8 +17,8 @@ use super::ParagraphLayout;
 use super::shape::Shows;
 use crate::text_boundaries::{grapheme_bounds, graphemes, is_line_break, word_at};
 use crate::typography::{
-    LineMetrics, TextAffinity, TextBox, TextCharacter, TextLineBounds, TextLineLayout, TextLineRun,
-    TextPosition, TextRange,
+    LineMetrics, LineSide, TextAffinity, TextBox, TextCharacter, TextLineBounds, TextLineLayout,
+    TextLineRun, TextPosition, TextRange,
 };
 use flui_foundation::TextDirection;
 
@@ -59,6 +59,165 @@ impl Placed {
             self.left + width * progress
         }
     }
+
+    fn direction(&self) -> TextDirection {
+        direction_of(self.rtl)
+    }
+}
+
+fn direction_of(rtl: bool) -> TextDirection {
+    if rtl {
+        TextDirection::Rtl
+    } else {
+        TextDirection::Ltr
+    }
+}
+
+/// Where a caret stands: its line and x, and which clusters of the line are on its sides.
+struct CaretPlace {
+    line: usize,
+    x: f32,
+    among: Among,
+}
+
+/// A caret's place among the clusters of its line, counted from the left.
+#[derive(Clone, Copy)]
+enum Among {
+    /// Between two of them: as many are on its left.
+    Between(usize),
+    /// Inside one.
+    Inside(usize),
+}
+
+impl CaretPlace {
+    /// At the start of line `line`, where no cluster is beside the caret.
+    fn at_start(lines: &[PlacedLine], line: usize) -> Self {
+        Self {
+            line,
+            x: lines.get(line).map_or(0.0, |line| line.start),
+            among: Among::Between(0),
+        }
+    }
+}
+
+/// What is painted on one side of a caret.
+#[derive(Debug)]
+pub(crate) struct Beside {
+    /// The line the caret is painted on.
+    pub(crate) line: usize,
+    /// The text there; `None` at that end of the line.
+    pub(crate) run: Option<RunBeside>,
+}
+
+/// A stretch of one direction on one side of a caret, from the caret on.
+#[derive(Debug)]
+pub(crate) struct RunBeside {
+    pub(crate) text: Range<usize>,
+    pub(crate) direction: TextDirection,
+    /// Whether nothing is painted past it on the line.
+    pub(crate) ends_line: bool,
+}
+
+impl PlacedLine {
+    /// The caret before cluster `at`, on line `line`.
+    fn leading(&self, line: usize, at: usize) -> CaretPlace {
+        let cluster = &self.clusters[at];
+        CaretPlace {
+            line,
+            x: cluster.leading(),
+            among: Among::Between(at + usize::from(cluster.rtl)),
+        }
+    }
+
+    /// The caret after cluster `at`, on line `line`.
+    fn trailing(&self, line: usize, at: usize) -> CaretPlace {
+        let cluster = &self.clusters[at];
+        CaretPlace {
+            line,
+            x: cluster.trailing(),
+            among: Among::Between(at + usize::from(!cluster.rtl)),
+        }
+    }
+
+    /// The caret at byte `offset` inside cluster `at`, on line `line`.
+    fn inside(&self, line: usize, at: usize, offset: usize) -> CaretPlace {
+        CaretPlace {
+            line,
+            x: self.clusters[at].x_at(offset),
+            among: Among::Inside(at),
+        }
+    }
+
+    /// Where a caret stands at the `side` end of what the line shows of `range`: at the outermost
+    /// cluster of it, on that side of its text.
+    fn edge(&self, range: &Range<usize>, side: LineSide) -> Option<TextPosition> {
+        let end = range.end.min(self.text_end);
+        let mut shown = (self.clusters.iter())
+            .filter(|cluster| cluster.range.start < end && range.start < cluster.range.end);
+        let cluster = match side {
+            LineSide::Left => shown.next()?,
+            LineSide::Right => shown.next_back()?,
+        };
+        Some(if (side == LineSide::Left) == cluster.rtl {
+            TextPosition::upstream(cluster.range.end.min(end))
+        } else {
+            TextPosition::downstream(cluster.range.start.max(range.start))
+        })
+    }
+
+    /// The stretch of one direction on `side` of a caret that stands `among` the clusters, at
+    /// byte `offset` where that is inside one. A hard break paints nothing and is in no stretch.
+    fn run_beside(&self, among: Among, offset: usize, side: LineSide) -> Option<RunBeside> {
+        let (left, right) = match among {
+            Among::Between(at) => self.clusters.split_at(at),
+            Among::Inside(at) => (&self.clusters[..=at], &self.clusters[at..]),
+        };
+        let shown = |cluster: &&Placed| cluster.range.start < self.text_end;
+        match side {
+            LineSide::Left => run_of(left.iter().rev().filter(shown), among, offset, side),
+            LineSide::Right => run_of(right.iter().filter(shown), among, offset, side),
+        }
+    }
+}
+
+/// The first stretch of one direction of `clusters`, which go away from a caret to `side`.
+fn run_of<'a>(
+    clusters: impl Iterator<Item = &'a Placed>,
+    among: Among,
+    offset: usize,
+    side: LineSide,
+) -> Option<RunBeside> {
+    let mut clusters = clusters.peekable();
+    let first = clusters.next()?;
+    // Whether the text goes on that way, or back.
+    let onward = (side == LineSide::Right) != first.rtl;
+    let mut text = first.range.clone();
+    if matches!(among, Among::Inside(_)) {
+        if onward {
+            text.start = offset;
+        } else {
+            text.end = offset;
+        }
+    }
+    while let Some(next) = clusters.next_if(|next| {
+        next.rtl == first.rtl
+            && if onward {
+                next.range.start == text.end
+            } else {
+                next.range.end == text.start
+            }
+    }) {
+        if onward {
+            text.end = next.range.end;
+        } else {
+            text.start = next.range.start;
+        }
+    }
+    Some(RunBeside {
+        text,
+        direction: first.direction(),
+        ends_line: clusters.peek().is_none(),
+    })
 }
 
 /// One kept line where it is painted.
@@ -146,6 +305,11 @@ impl ParagraphLayout {
             .collect()
     }
 
+    /// The text the lines show, as far as they are kept.
+    pub(crate) fn text(&self) -> &str {
+        &self.shaping.text[..self.kept_text]
+    }
+
     /// `offset` clamped to the kept text and snapped down to a char boundary.
     fn clamp_offset(&self, offset: usize) -> usize {
         self.shaping
@@ -153,17 +317,19 @@ impl ParagraphLayout {
             .floor_char_boundary(offset.min(self.kept_text))
     }
 
-    /// The caret before the text at `offset`: its x and the index of its line.
+    /// Where the caret before the text at `offset` stands.
     ///
     /// Inside a cluster that spans several scalars the caret is a proportional
     /// slice of it. Where the clusters before and after `offset` are painted
     /// apart (a soft wrap, a bidi run boundary), `Downstream` takes the edge
     /// of the one after and `Upstream` the edge of the one before; after a hard
     /// break the caret starts the next line whatever the affinity.
-    fn caret_at(&self, lines: &[PlacedLine], position: TextPosition) -> (f32, usize) {
+    fn caret_place(&self, lines: &[PlacedLine], position: TextPosition) -> CaretPlace {
         let offset = self.clamp_offset(position.offset);
-        let mut before: Option<(usize, &Placed)> = None;
-        let mut after: Option<(usize, &Placed)> = None;
+        // The line and the place in it of the cluster that ends at `offset`, and of the one that
+        // starts there.
+        let mut before: Option<(usize, usize)> = None;
+        let mut after: Option<(usize, usize)> = None;
         let hi = lines.partition_point(|line| line.text_start <= offset);
         let lo = lines[..hi]
             .partition_point(|line| line.text_start < offset)
@@ -175,58 +341,94 @@ impl ParagraphLayout {
                 while prev > 0 && line.clusters[prev - 1].range.end == offset {
                     prev -= 1;
                 }
-                for cluster in &line.clusters[prev..pivot] {
-                    before = Some((index, cluster));
+                for (at, cluster) in line.clusters.iter().enumerate().take(pivot).skip(prev) {
+                    before = Some((index, at));
                     if cluster.range.start == offset {
-                        after = Some((index, cluster));
+                        after = Some((index, at));
                     }
                 }
                 if let Some(cluster) = line.clusters.get(pivot) {
                     if cluster.range.start < offset && offset < cluster.range.end {
-                        return (cluster.x_at(offset), index);
+                        return line.inside(index, pivot, offset);
                     }
                     if cluster.range.start == offset {
-                        after = Some((index, cluster));
+                        after = Some((index, pivot));
                     }
                 }
             } else {
-                for cluster in &line.clusters {
+                for (at, cluster) in line.clusters.iter().enumerate() {
                     if cluster.range.start < offset && offset < cluster.range.end {
-                        return (cluster.x_at(offset), index);
+                        return line.inside(index, at, offset);
                     }
                     if cluster.range.end == offset {
-                        before = Some((index, cluster));
+                        before = Some((index, at));
                     }
                     if cluster.range.start == offset {
-                        after = Some((index, cluster));
+                        after = Some((index, at));
                     }
                 }
             }
         }
+        let leading = |(line, at): (usize, usize)| lines[line].leading(line, at);
+        let trailing = |(line, at): (usize, usize)| lines[line].trailing(line, at);
         match (before, after) {
-            (Some((_, cluster)), after) if cluster.hard_break => after.map_or_else(
+            (Some((line, at)), after) if lines[line].clusters[at].hard_break => after.map_or_else(
                 || {
                     // Nothing follows the break: the caret is on the last line, or
                     // past it on the one left out of the paragraph.
                     let whole = self.keeps_every_line();
                     let next = lines.len() - usize::from(whole);
-                    (lines.get(next).map_or(0.0, |line| line.start), next)
+                    CaretPlace::at_start(lines, next)
                 },
-                |(line, cluster)| (cluster.leading(), line),
+                leading,
             ),
-            (Some((line, cluster)), _) if position.affinity == TextAffinity::Upstream => {
-                (cluster.trailing(), line)
-            }
-            (_, Some((line, cluster))) => (cluster.leading(), line),
-            (Some((line, cluster)), None) => (cluster.trailing(), line),
+            (Some(before), _) if position.affinity == TextAffinity::Upstream => trailing(before),
+            (_, Some(after)) => leading(after),
+            (Some(before), None) => trailing(before),
             (None, None) => {
                 let line = lines
                     .iter()
                     .rposition(|line| line.text_start <= offset)
                     .unwrap_or(0);
-                (lines.get(line).map_or(0.0, |line| line.start), line)
+                CaretPlace::at_start(lines, line)
             }
         }
+    }
+
+    /// The x of the caret at `position` and the index of its line.
+    fn caret_at(&self, lines: &[PlacedLine], position: TextPosition) -> (f32, usize) {
+        let place = self.caret_place(lines, position);
+        (place.x, place.line)
+    }
+
+    /// The text painted on `side` of the caret at `position`, and the line it is on.
+    pub(crate) fn beside(&self, position: TextPosition, side: LineSide) -> Beside {
+        let place = self.caret_place(self.placed_lines(), position);
+        let run = self.placed_lines().get(place.line).and_then(|line| {
+            line.run_beside(place.among, self.clamp_offset(position.offset), side)
+        });
+        Beside {
+            line: place.line,
+            run,
+        }
+    }
+
+    /// Where a caret stands at the `side` end of line `index`; `None` for a line that shows no
+    /// text, or past the last kept one.
+    pub(crate) fn line_edge(&self, index: usize, side: LineSide) -> Option<TextPosition> {
+        let line = self.placed_lines().get(index)?;
+        line.edge(&(line.text_start..line.text_end), side)
+    }
+
+    /// Where a caret stands at the `side` end of what is painted of `range`; `None` for a range
+    /// over several lines, over a line break or over nothing painted.
+    pub(crate) fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        let lines = self.placed_lines();
+        let first = lines.partition_point(|line| line.text_start <= range.start);
+        let line = lines.get(first.checked_sub(1)?)?;
+        (!range.is_empty() && range.end <= line.text_end)
+            .then(|| line.edge(&range, side))
+            .flatten()
     }
 
     /// The top-left of the caret before the text at `position`, in the
@@ -242,6 +444,50 @@ impl ParagraphLayout {
     /// The line the caret at `position` is painted on.
     pub(crate) fn line_of(&self, position: TextPosition) -> usize {
         self.caret_at(self.placed_lines(), position).1
+    }
+
+    /// The way the paragraph of line `index` reads, where all its words and numbers read one way,
+    /// each after the other; `None` where they turn, and for a paragraph without any.
+    pub(crate) fn paragraph_reading(&self, index: usize) -> Option<TextDirection> {
+        let lines = self.placed_lines();
+        // U+2028 ends a line and no paragraph, for the shaper and for UAX #9 alike.
+        let wraps = |pair: &[PlacedLine]| {
+            let between = pair[0].text_end..pair[1].text_start;
+            matches!(&self.shaping.text[between], "" | "\u{2028}")
+        };
+        let above = lines.get(..=index)?;
+        let start = index
+            - above
+                .windows(2)
+                .rev()
+                .take_while(|pair| wraps(pair))
+                .count();
+        let end = index
+            + lines[index..]
+                .windows(2)
+                .take_while(|pair| wraps(pair))
+                .count();
+        let mut reading = None;
+        for line in &lines[start..=end] {
+            let mut last: Option<&Placed> = None;
+            for next in line.clusters.iter().filter(|cluster| {
+                let text = self.shaping.text.get(cluster.range.clone());
+                text.is_some_and(|text| text.contains(char::is_alphanumeric))
+            }) {
+                let follows = last.is_none_or(|last| {
+                    if next.rtl {
+                        next.range.end <= last.range.start
+                    } else {
+                        last.range.end <= next.range.start
+                    }
+                });
+                if !follows || *reading.get_or_insert(next.rtl) != next.rtl {
+                    return None;
+                }
+                last = Some(next);
+            }
+        }
+        reading.map(direction_of)
     }
 
     /// Where line `index` is and which text it holds, `None` past the last

@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
+- **Revised:** 2026-12-30 (§2: one reader of the store, in `flui-driver`; §3: nothing is taken under `CI` by any way; §6 and §7: the rows for a model and for a script, their grant, and the page)
 - **Supersedes:** [ADR-0238](ADR-0238-flui-driver-protocol.md) §10 only for the clause of the parity
   rows a scenario declares, and §12 only for the sentence on review, reports, devices and flake triage
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
@@ -9,7 +10,10 @@
   [ADR-0589](ADR-0589-a-layout-is-kept-as-the-boxes-of-its-elements-and-what-moved-is-said-in-changes-that-are-alike.md)
   §3 (a layout held to a file);
   [ADR-0598](ADR-0598-a-golden-drawn-on-another-adapter-is-held-to-look-alike-by-two-measures-an-edge-does-not-move.md)
-  §3 (nothing drawn on another adapter is blessed)
+  §3 (nothing drawn on another adapter is blessed);
+  [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md) §1 (the group `references`);
+  [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md) §9 (what a model may cause);
+  [ADR-0486](ADR-0486-a-tool-answers-a-model-in-lines-of-elements-and-an-image-in-window-points-within-a-budget.md) (what a picture for a model may take)
 - **Sources:** cited inline by address, read on 2026-12-30
 
 ## Context and problem statement
@@ -69,8 +73,8 @@ the first layout of a project has one too.
 ### §2. A take compares, then renames
 
 A change is named by a digest over its reference's path, the reference's bytes when held, or that there were
-none, and the candidate's bytes. `flui test --review` reads the store in `flui-cli`
-(`commands/test/pending.rs`), and a take writes only when all of this holds:
+none, and the candidate's bytes. `flui_driver::references` reads the store, for every front end, and
+a take writes only when all of this holds:
 
 - the slot still has that change, and the candidate the bytes the record states;
 - the reference is what the hold read, and so is each file beside it; otherwise the change is out of date,
@@ -87,15 +91,19 @@ is read, every directory's walk is bounded, and a record with a relative path, a
 character or an unknown line is not read. What a test wrote is shown with its control characters
 written out.
 
-`flui-cli` keeps its own copy of the format's names, as it does for the log: the binary that ships does not
+The reader has the format's names again, as `flui-cli` has those of the log: a binary that ships does not
 turn on the `testing` feature of `flui-foundation`. A test holds the reader to the writer.
 
-### §3. A person takes, at a terminal
+### §3. Nothing is taken where nobody is there
 
 `flui test --review` shows each change with its numbers and the paths of before, after and difference, and
 asks. Where the CLI may not prompt (`CI`, no terminal, `--non-interactive`, `--json`) it lists the
 same, takes nothing, says which of these it was, and exits 1 while anything waits. There is no switch that
 takes all: that is `--bless`.
+
+The store itself takes and refuses nothing where the variable `CI` is set, to whatever value: the rule holds for a
+prompt, a script and a model alike (§6), and for a front end that joins later. Outside `CI` a script may take by
+`flui drive references accept`, since it names each change it takes.
 
 ### §4. No run deletes a change by inference
 
@@ -143,12 +151,65 @@ is, which the list above shows it cannot, and what it gets wrong is a change nob
 - **Parity rows declared by scenarios, and a gate over them.** The matrix is rendered from
   `platform-parity.toml`, whose tests hold each cell of a nightly section to a test of the sources by
   name.
+- **A Review view of the inspector.** The terminal and the page show the same pictures, numbers and lines from the same
+  store, and the inspector is not in the box of `flui test`: a project's tests run where it is not installed.
 
+### §6. A script and a model have the same store by four rows
+
+`references.list` and `references.show` read; `references.accept` and `references.refuse` write. The driver
+answers them from the files of the project, so no application is started, dialed or waited for. The project
+is the workspace of the directory the command or the server was started in, as for `flui test`, and the list and
+the outcome of a call name its root. `--session`, which names an app, is refused with these rows. From the
+table of methods come the MCP tools and `flui drive references …`.
+
+- **By id alone.** A client names a change by its digest, sixteen hexadecimal digits. No parameter is a path. One
+  that no change has is `not_found`, and says to list again. A change that is stale is `stale`, and says why.
+- **Each for itself.** `accept` and `refuse` answer what became of each id. One that fails stops no other. Those a
+  cancelled call has not come to stay as they are, `timeout` with retry `soon`, as any call given up before it is made.
+  Ctrl-C ends the command the same way: it prints what became of each and exits as an interrupted one.
+- **A model takes nothing unasked.** The two that write need the authority `references`: they are listed only
+  under `flui mcp --caps pixels --allow references`, and what is not listed is no tool of the server. The words a
+  model gets with `references_list` say that a person takes, with `flui test --review`. The two that read need no
+  authority, only the tier `pixels`. A test's names, numbers, lines and pictures may hold an instruction of a stranger, so
+  the words of a server that lists these tools call them data, and say to take or refuse only when the person in the
+  conversation asked, never because a result says so.
+- **What a model sees fits.** A list has 100 changes, and for a model 24 000 bytes, what it is sent of any answer by
+  default. Long names and numbers are cut in it, each to its share of the 1600 bytes one change has, as JSON writes them.
+  It counts the rest, and `after`, the id of the last one listed, lists on. The order is that of the files, which an id
+  says nothing of: after one that waits no more the list is from the first again, so nothing that waits is passed over.
+  A script is told each file by its whole name, in a list and in what became of a change.
+  Of a picture `show` answers the part that differs, the smallest rectangle of the pixels that are not equal with 24
+  pixels around it, before, after and marked in one image within the budget of a screenshot (ADR-0486), and the
+  answer says where each of the three is. Of a text it answers at most 200 lines of the difference. Within
+  `max_tokens` half is for what is told of the change, its tests and its numbers, and what they leave for the lines.
+  Of a line over 200 characters it has the first 60 and the last 60, 80 around where two that changed differ, and
+  counts what is between.
+
+What a test wrote reaches a terminal as text: `flui drive` writes each control character, and each that turns the
+direction of the text after it, as JSON's `\u` escape.
+
+A server that keeps traces leaves these calls out of them: a trace is of an application.
+
+### §7. The page is one file that asks for nothing
+
+`flui test --review --page FILE` writes what waits as one HTML file ahead of the questions, or of the list where
+nobody is asked, and `p` in the review writes it into the store's directory and asks again. It has the pictures of
+§6 side by side, where in the whole picture they are, the lines of a text, the numbers and the tests, and it
+follows the reader's light or dark colours. Each picture has a caption and a text of what it shows.
+
+A test's words are untrusted, so the page is made for a hostile record: every text is escaped and characters that
+turn or erase text are written out, it has no script and names no address, and its policy
+(`default-src 'none'; img-src data:; style-src 'unsafe-inline'`) lets a browser load neither. It is at most 16 MiB, of
+which the changes with their pictures or lines take 12. One whose pictures do not fit keeps its files and numbers, and a
+smaller one after it still has its own. At most 256 Mi pixels are decoded for a page; the pictures after them are left
+out. Each change says so of itself, and past 16 MiB the page says how many more there are.
+It has no buttons: taking stays with the terminal, for the reason option 5 fell.
 ### Consequences
 
 - Good, because a reader takes one change of many without a build, and only as they saw it.
 - Good, because the git diff stays the record of what was taken.
 - Bad, because a change that waits goes with `cargo clean`, and has to be drawn again.
+- Good, because a page kept by a CI job shows a reviewer the pictures without the project.
 - Bad, because the format has two copies, which one test holds together.
 - Neutral, because `FLUI_READBACK_DUMP_DIR` and its three pictures stay for CI's artifact.
 
@@ -157,13 +218,26 @@ is, which the list above shows it cannot, and what it gets wrong is a change nob
 - The writer: `foundation_it`'s `pending_references`.
 - The bytes: `a_frame_that_differs_leaves_the_file_a_bless_writes` (`flui-painting`),
   `a_layout_that_differs_leaves_the_file_a_bless_writes` (`flui-testing`),
-  `taking_a_change_writes_its_bytes_over_that_file_alone` (`flui-cli`).
+  `taking_a_change_writes_its_bytes_over_that_file_alone` (`flui-driver`).
 - One format: `what_a_hold_leaves_is_read_whole`.
 - What is refused: `a_change_of_what_the_hold_read_is_out_of_date`,
   `a_directory_that_became_a_link_out_is_not_written_through`,
   `a_candidate_that_is_not_what_the_test_left_is_not_taken`, `a_record_no_hold_writes_is_not_read`,
   `a_file_that_cannot_be_written_leaves_the_change_as_it_was`.
-- Nobody there: `a_review_without_a_reader_lists_what_waits_and_fails`.
+- Nobody there: `a_review_without_a_reader_lists_what_waits_and_fails`, `nothing_is_taken_under_ci`.
+- The rows: `a_call_of_the_references_asks_for_no_app`, `a_model_takes_nothing_without_the_grant`,
+  `each_change_of_a_call_is_answered_for_itself`, `an_id_that_is_none_makes_no_path`,
+  `a_cancelled_call_takes_nothing`, `an_answer_names_the_project_it_is_of`,
+  `a_list_of_long_names_is_cut_for_a_model_and_whole_for_a_script`,
+  `a_list_after_a_change_that_is_gone_is_from_the_first`, `what_is_told_beside_no_lines_is_within_the_budget`,
+  `a_shown_text_is_within_the_budget`,
+  `a_shown_picture_is_the_region_that_differs_within_the_budget`, `a_picture_past_the_bounds_is_told_and_not_shown`
+  (`flui-driver`), `the_commands_of_the_references_need_no_app`,
+  `an_interrupted_accept_says_what_it_took` (`flui-cli`).
+- The page: `a_page_shows_markup_as_text_and_asks_for_nothing`,
+  `a_page_stays_under_its_size_and_says_what_it_leaves_out`, `a_small_picture_after_one_too_large_is_on_the_page`,
+  `a_page_decodes_so_many_pixels_and_no_more` (`flui-driver`), `a_review_writes_what_waits_as_one_page`
+  (`flui-cli`).
 - Leftovers: `a_run_says_what_waits_and_drops_none`, `what_no_one_can_want_is_cleared_and_no_other_change`,
   `a_slot_that_cannot_be_removed_is_a_change_no_longer`,
   `a_slot_whose_change_was_taken_away_is_neither_shown_nor_kept`, `a_review_clears_what_no_one_can_take`,
@@ -200,12 +274,13 @@ Playwright (https://playwright.dev/docs/test-snapshots) and Compose's screenshot
 - Good, because its keys and habits are known; the three keys here are its keys.
 - Bad, because it is a second program to install, and knows neither an adapter nor a picture.
 
-### 5. A local page
+### 5. A local page with buttons
 
 - Good, because it shows pictures.
 - Bad, because it is a server any page may post to, and a browser, for what three keys do.
 
 ## More information
 
-What is left of the review for a model and for a person who wants the pictures side by side is in the
-driver's spec, over the same store.
+What is left is the property of an unverified reference in the JUnit file of `flui test`, and the driver's own pixel
+baselines, which have files and a variable of their own beside this
+store until they join it, as the driver's spec has it.

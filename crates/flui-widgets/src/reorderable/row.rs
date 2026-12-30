@@ -1,4 +1,4 @@
-//! One row of a list or grid: its drag handle, its drop target, its long press and
+//! One row of a list or grid: its drag handle, its long press and
 //! the plate a label-less drag shows.
 
 use std::rc::Rc;
@@ -6,7 +6,7 @@ use std::rc::Rc;
 use flui_foundation::ViewKey;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Offset, Size};
-use flui_interaction::drag::{DragItem, DragReach, DragView};
+use flui_interaction::drag::{DragItem, DragReach};
 use flui_interaction::gesture::MultiDragAxis;
 use flui_interaction::gesture::PanClaim;
 use flui_objects::SubtreeAnchor;
@@ -19,7 +19,7 @@ use crate::{DecoratedBox, DefaultFocusRingStyle, Opacity};
 use flui_foundation::TextDirection;
 use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
-use flui_platform::transfer::data::TransferActions;
+use flui_view::GlobalKey;
 use flui_view::element::ElementKind;
 use flui_view::environment::GestureArenaScope;
 use flui_view::prelude::*;
@@ -32,8 +32,8 @@ use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, Directionality, WidgetsLocalizations,
 };
 use crate::{
-    Center, ColoredBox, Column, ContextMenuArea, Draggable, DropTarget, Expanded, GestureDetector,
-    Listener, PanClaimRegion, Row, SizedBox, Text,
+    Center, ColoredBox, Column, ContextMenuArea, Draggable, Expanded, GestureDetector, Listener,
+    PanClaimRegion, Row, SizedBox, Text,
 };
 
 use super::config::{Config, Layout};
@@ -208,9 +208,8 @@ pub(super) fn beside_handle(
     }
 }
 
-/// One row: its moves, its menu or controls, the drop target it is and the
-/// long press that drags it.
-#[derive(Clone, StatelessView)]
+/// One row: its moves, its menu or controls, and the long press that drags it.
+#[derive(Clone, StatefulView)]
 pub(super) struct ReorderRow {
     /// The item's index in the app's model, wherever the row is shown.
     pub(super) index: usize,
@@ -218,31 +217,47 @@ pub(super) struct ReorderRow {
     pub(super) key: Rc<dyn ViewKey>,
     pub(super) list: Rc<Shared>,
     /// Whether the row is the gap the lead drag's item leaves: laid out and
-    /// still a drop target, but not painted.
+    /// still where a drop puts it, but not painted.
     pub(super) hidden: bool,
     /// Where the row's content is published, kept for the item.
     pub(super) anchor: SubtreeAnchor,
 }
 
-impl StatelessView for ReorderRow {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let view = self.list.view.borrow().clone();
-        let index = self.index;
+pub(super) struct ReorderRowState {
+    /// The content's identity: what is around it differs with the moves the
+    /// row offers, and the content keeps its state across that.
+    content: GlobalKey<()>,
+}
+
+impl StatefulView for ReorderRow {
+    type State = ReorderRowState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> ReorderRowState {
+        ReorderRowState {
+            content: GlobalKey::new(),
+        }
+    }
+}
+
+impl ViewState<ReorderRow> for ReorderRowState {
+    fn build(&self, mounted: &ReorderRow, ctx: &dyn BuildContext) -> impl IntoView {
+        let view = mounted.list.view.borrow().clone();
+        let index = mounted.index;
         let menu = view.controls.is_none();
         let item = |handle: &HandleSource| {
             (view.item)(&ReorderableItem {
                 index,
-                key: &*self.key,
+                key: &*mounted.key,
                 handle,
             })
         };
         // What the drag shows under the pointer. Never the row's own content
         // built again: that would mount a second copy of whatever the row
         // owns alone (a field's focus node, a controller).
-        let anchor = self.anchor.clone();
+        let anchor = mounted.anchor.clone();
         let bare_source = HandleSource {
-            list: Rc::clone(&self.list),
-            key: Rc::clone(&self.key),
+            list: Rc::clone(&mounted.list),
+            key: Rc::clone(&mounted.key),
             index,
             feedback: SizedBox::shrink().boxed(),
             content: anchor.clone(),
@@ -252,13 +267,13 @@ impl StatelessView for ReorderRow {
         let feedback = match &view.feedback {
             Some(feedback) => feedback(&ReorderableItem {
                 index,
-                key: &*self.key,
+                key: &*mounted.key,
                 handle: &bare_source,
             }),
             None => match view.item_label.as_ref().map(|label| label(index)) {
                 Some(label) => Text::new(label).boxed(),
                 None => RowPlate {
-                    list: Rc::clone(&self.list),
+                    list: Rc::clone(&mounted.list),
                     anchor: anchor.clone(),
                     measured: Rc::default(),
                 }
@@ -297,36 +312,17 @@ impl StatelessView for ReorderRow {
         // a plate of the row's size, the proxy lifts from it and the row
         // lands from where the proxy was let go.
         let content = AnchoredBox::new(anchor, content).boxed();
-        let token = Rc::clone(&self.list);
-        let hover = Rc::clone(&self.list);
-        let row = Rc::clone(&self.key);
-        let target = DropTarget::bare(
-            move |drag: &DragView<'_>| {
-                let payload = drag.value::<RowPayload>()?;
-                if !Rc::ptr_eq(&payload.list, &token) {
-                    return None;
-                }
-                hover.over_row(&payload.key, &row);
-                Some(TransferActions::MOVE)
-            },
-            move |_hover| content.clone(),
-        )
-        .on_drop({
-            let list = Rc::clone(&self.list);
-            move |ctx, drag, _at, _action| {
-                if let Some(payload) = drag.value::<RowPayload>()
-                    && Rc::ptr_eq(&payload.list, &list)
-                {
-                    list.dropped(ctx, &*payload.key);
-                }
-            }
-        });
+
+        let content = RowContent {
+            key: self.content.clone(),
+            child: content,
+        };
 
         let localizations = BoxedWidgetsLocalizations::maybe_of(ctx);
         let strings: &dyn WidgetsLocalizations = localizations
             .as_deref()
             .map_or(&DefaultWidgetsLocalizations, |boxed| &**boxed);
-        let moves = moves(strings, &view, self.list.grid.get(), index, rtl);
+        let moves = moves(strings, &view, mounted.list.grid.get(), index, rtl);
         // The menu, controls and assistive actions offer the moves that apply
         // now; the keys are bound for every move, and the action decides when
         // it runs from where the model has the row then.
@@ -337,7 +333,7 @@ impl StatelessView for ReorderRow {
             .collect::<Vec<_>>();
         let label = view.item_label.as_ref().map(|label| label(index));
         let row = match commands.split_first() {
-            None => target.boxed(),
+            None => content.boxed(),
             Some(((first, _, _), more)) if menu => {
                 let area = ContextMenuArea::try_new(
                     first.clone(),
@@ -348,7 +344,7 @@ impl StatelessView for ReorderRow {
                     Some(label) => area.target(label.clone()),
                     None => area,
                 }
-                .child(target)
+                .child(content)
                 .boxed()
             }
             Some(((first, intent, _), more)) => {
@@ -365,7 +361,7 @@ impl StatelessView for ReorderRow {
                     Some(label) => alternatives.target(label.clone()),
                     None => alternatives,
                 }
-                .child(target)
+                .child(content)
                 .boxed()
             }
         };
@@ -379,13 +375,28 @@ impl StatelessView for ReorderRow {
                 shortcuts.shortcut(key.clone(), *intent)
             });
         let row = Actions::new(row).action(RowMoves {
-            list: Rc::clone(&self.list),
-            key: Rc::clone(&self.key),
+            list: Rc::clone(&mounted.list),
+            key: Rc::clone(&mounted.key),
             rtl,
         });
         // Always the same wrapper, so the row keeps its state when it becomes
         // the gap and when it lands.
-        Opacity::new(if self.hidden { 0.0 } else { 1.0 }).child(row)
+        Opacity::new(if mounted.hidden { 0.0 } else { 1.0 }).child(row)
+    }
+}
+
+/// A row's content under a key of its own, so it is the same element whatever
+/// is around it.
+#[derive(Clone, StatelessView)]
+struct RowContent {
+    #[view(key)]
+    key: GlobalKey<()>,
+    child: BoxedView,
+}
+
+impl StatelessView for RowContent {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.child.clone()
     }
 }
 

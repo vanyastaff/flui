@@ -57,6 +57,8 @@ pub mod os_input;
 pub mod page_launch;
 pub mod pixels;
 pub mod projection;
+#[cfg(feature = "references")]
+pub mod references;
 pub mod rows;
 pub mod scenario;
 #[cfg(any(unix, windows))]
@@ -66,6 +68,7 @@ pub mod steps;
 pub mod testing;
 pub mod time_line;
 pub mod trace;
+pub mod untrusted_text;
 mod window;
 
 pub use client::call_by_name;
@@ -75,9 +78,14 @@ pub use connection::socket::{Endpoint, local_name};
 pub use driver::Driver;
 pub use error::{Awaited, Error, Result};
 pub use explore::Explore;
+pub use flui_protocol::act::ActParams;
 pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
-pub use flui_protocol::input::{Direction, InputPath, InputPolicy, TypeMode};
+pub use flui_protocol::input::{
+    Direction, DragParams, GestureOptions, InputPath, InputPolicy, LongPressParams, PinchParams,
+    PressKeysParams, ScrollIntoViewParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
+};
 pub use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
+pub use flui_protocol::method;
 pub use flui_protocol::session::Isolation;
 pub use flui_protocol::wire::{ActionName, Role};
 pub use interrupt::Interrupt;
@@ -85,7 +93,7 @@ pub use lane::Lane;
 pub use launch::tree as process_tree;
 pub use launch::{Artifact, Launch};
 pub use scenario::{Scenario, WindowSpec};
-pub use window::{Element, ElementLocator, Window};
+pub use window::Window;
 
 /// The wire vocabulary the API speaks: methods, parameters, outputs and errors.
 pub use flui_protocol as protocol;

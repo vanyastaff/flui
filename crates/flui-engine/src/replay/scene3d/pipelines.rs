@@ -192,6 +192,11 @@ impl MeshPipelines {
                 texture(5, FILTERABLE),
                 texture(6, FILTERABLE),
                 texture(7, FILTERABLE),
+                // Each map's own: it may be read at the second coordinates, where another way to read holds.
+                sampler(8, wgpu::SamplerBindingType::Filtering),
+                sampler(9, wgpu::SamplerBindingType::Filtering),
+                sampler(10, wgpu::SamplerBindingType::Filtering),
+                sampler(11, wgpu::SamplerBindingType::Filtering),
             ],
         );
         let build = |samples: u32, cull: Option<wgpu::Face>, phase: Phase| {
@@ -459,7 +464,7 @@ const WBOIT_BLEND: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
-/// The attributes of a [`GpuVertex3d`] a lit mesh reads: its place, normal, tangent and texture coordinates at
+/// The attributes of a [`GpuVertex3d`] a lit mesh reads: its place, normal, tangent and both texture coordinates at
 /// 0 to 3, and its colour at 14, after those of the instance.
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
     attribute(
@@ -468,7 +473,7 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
         0,
     ),
     attribute(
-        wgpu::VertexFormat::Float32x3,
+        wgpu::VertexFormat::Snorm16x2,
         offset_of!(GpuVertex3d, normal),
         1,
     ),
@@ -478,8 +483,8 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
         2,
     ),
     attribute(
-        wgpu::VertexFormat::Float32x2,
-        offset_of!(GpuVertex3d, uv),
+        wgpu::VertexFormat::Float32x4,
+        offset_of!(GpuVertex3d, uvs),
         3,
     ),
     attribute(

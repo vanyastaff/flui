@@ -2776,7 +2776,11 @@ impl GestureArena {
         poll_due: bool,
         recovery: &mut flui_foundation::panic::RecoveryScope<'_>,
     ) {
-        if !self.shared.owner_closed.get() {
+        // Most frames have no contact and no timer: nobody to ask.
+        let idle = self.shared.entries.borrow().is_empty()
+            && self.shared.retained.borrow().is_empty()
+            && self.shared.deadlines.is_empty();
+        if !idle && !self.shared.owner_closed.get() {
             self.shared.deadlines.refresh(
                 self.deadline_members_snapshot(),
                 now,

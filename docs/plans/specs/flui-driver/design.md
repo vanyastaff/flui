@@ -171,7 +171,8 @@ placed by that record's procedure.
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | layout | examination | `layout.explain` (A; ADR-0582); a whole layout is compared from the tree `window.snapshot` answers (ADR-0589); `window.layout_shifts` (D) answers what an edit moved |
-| pixels, references, trace | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `references.list`, `references.show`, `references.accept`, `references.refuse`; `trace.replay`, `trace.codegen` (D) |
+| references | subject | `references.list`, `references.show`, `references.accept`, `references.refuse` (D: from the files of the project, with no app; ADR-0610) |
+| pixels, trace | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `trace.replay`, `trace.codegen` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
 `window.rendered_screenshot` the layer tree
@@ -474,9 +475,9 @@ increments(&mut t);
 The headless `#[test]` that `scenarios!` makes mounts its root with `Tester::mount_in` over
 `flui_testing::Headless`; `flui-driver` is not involved. Captures and baselines (`screenshot`,
 `expect_baseline`) join with the pixels task (FD10). The handle-chaining front end this spec first
-described (`Driver`, `Window`, `Element`, `ElementLocator`,
-`Launch::headless`) is replaced by this shape, and task TP18 of
-[the testing-platform spec](../testing-platform/tasks.md) deletes it.
+described is replaced by this shape: its element handles are gone, and task TP18 of
+[the testing-platform spec](../testing-platform/tasks.md) deletes the rest (`Driver`, `Window`,
+`Launch::headless`).
 
 - `Device` owns one launched target, its lanes and its connection, and implements
   `flui_protocol::client::Connection`. It is `Send` but not `Sync`; front ends wrap it in a worker
@@ -994,8 +995,8 @@ enforced, not just intended.
   - accepting writes the bytes shown over the reference, refusing deletes them. Nothing is uploaded; the
     review result is the git diff of the references, reviewed in the PR like any change;
   - in CI and without a terminal the same command only lists, since R22 forbids updates there;
-  - the rows `references.list`, `references.show`, `references.accept` and `references.refuse` (D), the
-    page of pictures and the inspector's Review view join on the same store (FD26).
+  - `flui test --review --page FILE` writes the pictures side by side as one HTML file, and the rows `references.list`,
+    `references.show`, `references.accept` and `references.refuse` (D) are the same for a script and a model.
 - **Reports.** Each command writes its own: `flui test --junit`, `flui check --save`. There is no
   method that writes one, and no SARIF (ADR-0610 §5).
 - **Devices.** `flui emulators` lists and starts them. A lane creates none until a scenario matrix names

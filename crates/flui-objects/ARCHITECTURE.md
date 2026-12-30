@@ -331,6 +331,10 @@ Two answers are FLUI's own. The intrinsic extent across the scroll axis is
 asked of the child with no extent along it, since layout gives the child none.
 What its semantics keep past the edge is the cache extent of a sliver viewport.
 
+With `set_wraps_first` the child has the viewport's own bound along the scroll axis too, though no
+less than its least intrinsic extent, so its text wraps before anything scrolls, as a table does
+in a CSS box with `overflow-x: auto`.
+
 It answers no baseline: the child's moves with the scroll, and a parent that
 aligns by it would move with it. `harness_single_child_viewport_*` pin the size
 under each kind of constraint, the placement in the four directions, the clip and
@@ -422,20 +426,17 @@ transform and no expanded hit area, declares it; `each_box_says_whether_it_is_hi
 (`tests/harness/flex_hit.rs`) holds the catalog to that and lists the boxes that are hit outside
 their size on purpose or test their child first (`RenderTransform`, `RenderHitSlop`, a follower,
 `RenderContainer`, which may hold a transform). Those must not declare it.
-`RenderTable::hit_test` binary-searches its `row_tops` and calls
-`try_hit_test_children_in_sequence` on each candidate row's horizontal range while every cell
-stayed inside its row interval, falling back to scanning otherwise. `RenderWrap` names its runs by the
-hook `in_runs`: a binary search over where the children start across the runs ends beside the run under
-the position, whose ends are read off the rects, so the wrap keeps no list of runs.
-`RenderGrid::hit_test` binary-searches its committed row intervals and calls
-`try_hit_test_children_in_sequence` on each candidate row's horizontal range when every child has
-a single-row span, stays inside its cell, and appears in row-major order, falling back to scanning
-otherwise. The slivers still test every child. The rows of
+`RenderTable`, `RenderWrap` and `RenderGrid` name their rows and runs by the hook `in_runs`: a binary
+search over where the children start across the runs ends beside the run under the position, whose ends
+are read off the rects, so none of them keeps a list of runs. No cell of a table leaves its row. The grid
+does so while every child has a single-row span, stays inside its cell and appears in row-major order,
+which its layout finds out and keeps (`#[keeps(RowByRow)]`); otherwise every child is tested. The slivers
+still test every child. The rows of
 [`tests/harness/flex_hit.rs`](tests/harness/flex_hit.rs) compare the search with a scan on both
 axes and directions, all six main and three cross alignments, two spacings, whole and fractional
 sizes, tables, wraps, grids and children overflowing the flex, and pin the fallbacks.
 
-### An overflow bar decides its form once, and its intrinsic heights estimate it
+### An overflow bar decides its form once
 
 `RenderOverflowBar` lays each child out once under its constraints loosened, so no child is
 wider than the bar may be, and takes a row when the children and their spacing fit the maximum
@@ -448,29 +449,22 @@ differs from Flutter's `_RenderOverflowBar`, on purpose:
 
 - **The fit has a tolerance.** A row fits when it is no wider than the maximum width within
   `PRECISION_ERROR_TOLERANCE`, so a sum of widths that rounds a hair over the width it was
-  measured to fill stays a row; Flutter compares with a strict `>`. A fitting row up to that
-  tolerance wider than the bar leaves a negative free width, which `End`, `Center` and the
-  spread alignments share out as given.
-- **The intrinsic heights decide the form by the children's maximum intrinsic widths**, each
-  bounded by the queried width as the loosened constraints bound it; Flutter decides by the
-  minimum intrinsic widths, which answers a row's height for a bar that lays out as a column.
-  An intrinsics query cannot ask a child for its dry layout, so this is an estimate: it is the
-  layout's form wherever each child takes that bounded width, and differs where a child takes
-  another, as a line of words that breaks narrower than its maximum intrinsic width does (the
-  layout's row, the intrinsics' column). The dry layout and the dry baseline measure the
-  children as a layout does and take its form.
+  measured to fill stays a row; Flutter compares with a strict `>`. What such a row lacks is not
+  shared out: its children stand from the near edge.
+- **The content is as high as the layout.** One body answers both (ADR-0521 §2), so the children are
+  measured alike and the bar takes the same form. Flutter decides by the minimum intrinsic widths,
+  which answers a row's height for a bar that lays out as a column.
 - **The minimum intrinsic width is the widest child's**, as `RenderWrap`'s is, so the bar
   leaves each child room for its own minimum in either form; Flutter sums the children and
   their spacing, which is the maximum here.
 - **Spread alignments keep the spacing.** `SpaceBetween`, `SpaceAround` and `SpaceEvenly` share
-  out the width left after the spacing, so no gap is narrower than the spacing, except in a
-  row the tolerance lets be wider than the bar, whose gaps share out that excess; Flutter uses
+  out the width left after the spacing, so no gap is narrower than the spacing; Flutter uses
   the spacing only to decide the fit.
 - **An aligned row under an unbounded width keeps its own width** rather than an infinite one.
 - **A negative or non-finite gap is taken as 0**, in both forms and every build profile, so no
   two children overlap and no non-finite offset is published; Flutter uses the value as given.
 - **The baseline is its layout's, dry or not.** Both report the highest child baseline where the
-  child is placed, as Flutter's actual baseline does, and leave a non-finite one out. Flutter's
+  child is placed, as Flutter's actual baseline does. Flutter's
   dry baseline takes, in a column, the first child from the top that has one, which differs
   when a baseline lies outside its child's box, and, in a row, offsets a child shorter than an
   earlier one by the whole difference instead of the half its layout centres it by. A bar that
@@ -481,13 +475,11 @@ differs from Flutter's `_RenderOverflowBar`, on purpose:
 The `harness_overflow_bar_*` rows of `family_overflow_bar` pin each of these: the form, the
 tolerance, the clamp and a single child
 (`harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
-`harness_overflow_bar_mirrors_its_row_in_rtl`), the intrinsics and the breaking child
-(`harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`), the column's order
+`harness_overflow_bar_mirrors_its_row_in_rtl`), the height of its content and the breaking child
+(`harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout`), the column's order
 (`harness_overflow_bar_orders_its_column_by_direction`), the baseline
-(`harness_overflow_bar_reports_its_highest_baseline`,
-`harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`), an update that relays
-out only when the configuration changes and drops the recorded baselines
-(`harness_overflow_bar_relays_out_only_for_a_changed_configuration`) and the inspector's fields
+(`harness_overflow_bar_reports_its_highest_baseline`)
+and the inspector's fields
 (`harness_overflow_bar_describes_its_configuration`);
 `an_expanded_child_of_an_overflow_bar_is_refused` pins the refusal.
 
@@ -687,8 +679,8 @@ are one resolution of the control that writes them: two live values would be two
 
 ### An overflow clip is one answer, written when layout commits
 
-`RenderGrid` and
-`RenderSingleChildViewport` keep whether they must clip to their size in one `OverflowClip`
+`RenderSingleChildViewport`, `RenderToolbarItems` and `RenderToolbarPages` keep whether they must clip to
+their size in one `OverflowClip`
 (`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
 `begin`, runs the object's own `lay_out`, which returns its size with the
 answer, and ends with `commit`. An early
@@ -704,8 +696,7 @@ walk and the input-region walk cut a child where paint does, as they do under a
 `RenderClipRect`. The viewport alone overrides the semantics clip, to keep its cache extent;
 under the others a child wholly outside
 publishes what it would publish under `RenderClipRect` (nothing alone, hidden
-under a scrollable). The public `has_visual_overflow()` of the wrap and the grid reads the record, so it
-is `true` before the first layout and after a pass that commits no answer. The record is a bool,
+under a scrollable). The record is a bool,
 not a rectangle: the hook builds the rectangle from the size the walk hands it
 (ADR-0224).
 
@@ -713,8 +704,8 @@ not a rectangle: the hook builds the rectangle from the size the walk hands it
 their node keeps where the
 child lies and whether that is known (`One<BoxProtocol, Kept>`, ADR-0521 §3), and their `clip` hook
 answers from it, with the same rule for a pass that fails, is degraded or is refused. Nor do
-`RenderStack` and `RenderIndexedStack`, whose node keeps whether it holds the children it shows
-(`Many<BoxProtocol, StackParentData, Kept>`): a stand-in counts for the child it lies under and for no
+`RenderStack`, `RenderIndexedStack`, `RenderWrap` and `RenderGrid`, whose node keeps whether it holds the
+children it shows (`Many<BoxProtocol, _, Kept>`): a stand-in counts for the child it lies under and for no
 other, so a hidden child that stays poisoned does not keep the shown one clipped.
 
 A descendant whose own layout fails hands the box a stand-in size, one this pass
@@ -800,6 +791,11 @@ query's time, and has the coordinates of the track at rest (`Pose`).
 `harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits one within half a pixel
 of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
 rest.
+
+**A matrix an animation holds** is `RenderAnimatedMatrix`, for a scene a gesture pans: the fork is
+that of `RenderTransform`, since a scene lies at rest most of the time, and the node reads its
+matrix as `RenderAnimatedTransform` does
+(`harness_animated_matrix_is_shown_as_the_animation_goes`).
 
 **Choice:** `RenderAnimatedTransform` holds its source's value and `is_animating()` as one reading, taken
 before the frame that shows it. A tick that stays on one side of the fork is a composited-layer update,
@@ -1123,6 +1119,11 @@ go on the clock its neighbours slide on. A push no armed pass of its generation 
 because the item was not laid out or the change was already applied, lands at once; the
 list applies the cross-axis displacement too, so a landing moves on both axes.
 `harness_sliver_list_placement_displace_slides_an_item_home` pins it.
+
+An owner that asks where a child will rest hands a `PlacedBand` over with the placement:
+each pass that places a band writes there which children stand in it and how far, in the sliver's own space,
+each is shown from its rest. A reorderable list reads a drag's place from it.
+`harness_sliver_list_placement_band_reads_right_in_a_reversed_list` pins the direction.
 
 ### A lazy list takes its extents from the child or from a delegate
 
@@ -1667,7 +1668,7 @@ out tight at the size of the `SurfaceBinding` at that index, painted inside
 camera shows it (`Scene3d::surface_zoom`, ADR-0568), and the
 scene shown binds that id as a `SurfaceContent::Layer` on the instance, so the children's subtrees are
 recorded before the scene that samples them. A hit meets the meshes nearest first and enters the child of each, until one is hit, at the
-hit's `surface_2d_point` (`uv` times the binding's size) through the map of the plane hit
+hit's `surface_2d_point` (`PbrMaterial::surface_point` of its `uv`) through the map of the plane hit
 (`Scene3d::surface_transform_at`), then the view reports itself hit, so a widget in the child wins a
 gesture over the view's own `on_pick`. A child's paint transform is `Scene3d::surface_transform`, so its
 window geometry and semantics stand where the mesh shows it, and a child on a mesh that

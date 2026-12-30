@@ -33,6 +33,7 @@
 //! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedMeshGradient` | `harness_animated_mesh_gradient_*` | yes | yes | yes | yes | track, cut at its box |
+//! | `RenderAnimatedMatrix` | `harness_animated_matrix_*` | yes | yes | yes | yes | step patches, refused value, pivot |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | no | yes | tick relayout, refused value |
 //! | `RenderAnimatedSizeFactor` | `harness_animated_size_factor_*` | yes | yes | no | yes | tick relayout, queries, overshoot |
@@ -85,7 +86,6 @@
 //! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
 //! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
-//! | `RenderListBody` | `harness_list_body_*` | yes | yes | — | yes | dry baseline |
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
 //! | `RenderToolbarPages` | `harness_toolbar_pages_*` | yes | yes | yes | yes | report, semantics |
 //! | `RenderFlow` | `harness_flow_*` | yes | yes | yes | yes | order, paint transform |
@@ -124,7 +124,7 @@
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderSingleChildViewport` | `harness_single_child_viewport_*` | yes | yes | yes | yes | dry layout, intrinsics, semantics clip, stand-in |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
-//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
+//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | no | yes | dry layout, intrinsics, baseline, rtl |
 //! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
 //! | `RenderGrid` | `harness_grid_*` | yes | yes | no | yes | intrinsics, dry layout, dry baseline, rtl, errors |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
@@ -182,6 +182,8 @@ mod harness_snapshot;
 mod any_constraints;
 #[path = "harness/blend_group.rs"]
 mod blend_group;
+#[path = "harness/cells.rs"]
+mod cells;
 #[path = "harness/child_sized_header.rs"]
 mod child_sized_header;
 #[path = "harness/column_content.rs"]
@@ -281,7 +283,7 @@ mod wrap_overflow;
 #[path = "harness/wrapper_impacts.rs"]
 mod wrapper_impacts;
 
-use std::{any::Any, cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{any::Any, cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_animation::SharedCurve;
@@ -384,6 +386,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedClipRRect",
     "RenderAnimatedClipRSuperellipse",
     "RenderAnimatedMeshGradient",
+    "RenderAnimatedMatrix",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedSizeFactor",
@@ -433,7 +436,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderFlex",
     "RenderStack",
     "RenderIndexedStack",
-    "RenderListBody",
     "RenderFlow",
     "RenderSpace3d",
     "RenderTable",
@@ -2226,6 +2228,13 @@ fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
 /// it under a mesh surface layer (so it is no draw of the window) before the scene, and enters
 /// it where a hit on the bound instance lands on its surface: at `uv * size`, through the
 /// transform the hit entry records. A hit on the scene's background enters nothing.
+///
+/// Red-check: a drag on a copy of the surface goes on over the one from `0.0` to `1.0`
+/// ```diff
+/// /crates/flui-painting/src/scene3d/placement.rs
+/// -        finite((to_viewport * plane * tile).flattened())
+/// +        finite((to_viewport * plane).flattened())
+/// ```
 fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     use flui_layer::Layer;
     use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, SurfaceContent};
@@ -2355,6 +2364,58 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
             (x - 135.0).abs() < 1e-3 && (y - 90.0).abs() < 1e-3,
             "{at:?} of the child is drawn at (135, 90) and not at ({x}, {y})"
         );
+    }
+
+    {
+        // A child on a surface whose coordinates run past its sides is entered where it shows there.
+        use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial, TextureWrap, Vertex3d};
+        let quad = Mesh3d::quad(2.0, 2.0);
+        let moved = quad.vertices().iter().map(|vertex| {
+            let uv = vertex.uv.map(|at| at + 0.75);
+            Vertex3d::new(vertex.position, vertex.normal, vertex.tangent, uv)
+        });
+        let mesh = Mesh3d::try_new(moved.collect(), quad.indices().to_vec()).expect("a quad");
+        let size = Size::new(200.0, 200.0);
+        let bindings = [SurfaceBinding::new(1, surface)];
+        let far = Matrix4::translation(0.0, 0.0, 1.5) * Matrix4::rotation_y(0.4);
+        for (along_u, along_v, part) in [
+            (TextureWrap::Repeat, TextureWrap::Mirror, [0.25, 0.75]),
+            (TextureWrap::Mirror, TextureWrap::Repeat, [0.75, 0.25]),
+        ] {
+            let material = PbrMaterial::default().wrap(along_u, along_v);
+            let scene =
+                cube_scene().with_instance(MeshInstance3d::new(mesh.clone(), material, far));
+            let at = |x, y| {
+                let hit = RenderScene3dView::pick(&scene, &bindings, Point::new(x, y), size);
+                hit.and_then(|hit| hit.surface_2d_point).expect("the wall")
+            };
+            let run = RenderTester::mount(
+                box_node(RenderScene3dView::new(scene.clone()).surfaces(&bindings))
+                    .child(box_node(RenderColoredBox::red(1.0, 1.0)).label("tile")),
+            )
+            .with_constraints(loose(200.0))
+            .run_frame();
+            let path = run.hit_with_transforms(100.0, 100.0);
+            let entered = path.iter().find(|(id, _)| *id == run.id("tile"));
+            let entered = entered.and_then(|(_, transform)| *transform);
+            let entered = entered.expect("the child is on the hit path");
+            let local = |x, y| {
+                flui_rendering::testing::inspect::localize_hit_point(entered, x, y)
+                    .expect("an invertible transform")
+            };
+            let pressed = local(100.0, 100.0);
+            let (x, y) = (part[0] * surface.width, part[1] * surface.height);
+            assert!(
+                (pressed.dx - x).abs() < 1e-2 && (pressed.dy - y).abs() < 1e-2,
+                "{pressed:?} is not ({x}, {y})"
+            );
+            // The press goes on over the copy it is on as the pointer moves.
+            let (moved, there) = (local(108.0, 94.0), at(108.0, 94.0));
+            assert!(
+                (moved.dx - there.x).abs() < 1e-2 && (moved.dy - there.y).abs() < 1e-2,
+                "{moved:?} is not {there:?}"
+            );
+        }
     }
 
     // The view draws a child within its own box alone, a view of no area shows none, and semantics
@@ -2797,7 +2858,7 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
 /// publishes its laid-out text as runs; the same paragraph not selectable
 /// publishes none (ADR-0214).
 fn harness_paragraph_publishes_runs_only_while_selectable() {
-    use flui_semantics::{SemanticsAnchor, TextRun};
+    use flui_semantics::SemanticsAnchor;
 
     let anchor = SemanticsAnchor::new();
     for (selectable, expected_runs) in [(Some(anchor.clone()), 2_usize), (None, 0)] {
@@ -2817,21 +2878,20 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
         assert_eq!(
             config
                 .text_content()
-                .map_or(0, |content| content.runs().len()),
+                .map_or(0, flui_semantics::TextContent::run_count),
             expected_runs,
             "one run per line while selectable, none otherwise"
         );
         if let Some(content) = config.text_content() {
-            let lines: Vec<usize> = content.runs().iter().map(TextRun::line).collect();
+            let lines: Vec<usize> = content.runs().map(|run| run.line()).collect();
             assert_eq!(lines, [0, 1], "each run names its line");
             assert!(
                 content
                     .runs()
-                    .iter()
                     .all(|run| run.character_positions()[0] == 0.0),
                 "a run counts its characters from its own edge"
             );
-            let boxes: Vec<_> = content.runs().iter().map(TextRun::rect).collect();
+            let boxes: Vec<_> = content.runs().map(|run| run.rect()).collect();
             assert_eq!((boxes[0].left(), boxes[0].top()), (0.0, 0.0));
             assert!((boxes[1].top() - boxes[0].bottom()).abs() < 0.01);
         }
@@ -2860,11 +2920,7 @@ fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
             .iter()
             .find_map(|(_, node)| node.config().text_content())
             .expect("the paragraph publishes its text");
-        let bytes: Vec<_> = content
-            .runs()
-            .iter()
-            .map(flui_semantics::TextRun::byte_range)
-            .collect();
+        let bytes: Vec<_> = content.runs().map(|run| run.byte_range()).collect();
         assert_eq!(bytes, [0..4, 4..7], "{before:?}");
     }
 }
@@ -12049,36 +12105,6 @@ fn harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_chil
     );
 }
 
-fn harness_list_body_vertical_down_stretches_cross_axis_and_hits_children() {
-    let constraints = BoxConstraints::new(0.0, 100.0, 0.0, f64::INFINITY);
-    let run = RenderTester::mount(
-        box_node(RenderListBody::new())
-            .child(box_node(RenderSizedBox::fixed(20.0, 10.0)).label("first"))
-            .child(box_node(RenderSizedBox::fixed(30.0, 20.0)).label("second")),
-    )
-    .with_constraints(constraints)
-    .run_frame();
-
-    assert_eq!(
-        run.box_geometry(run.root()),
-        Size::new(100.0, 30.0),
-        "vertical ListBody must take the bounded cross-axis width and summed child heights",
-    );
-    assert_eq!(
-        run.box_geometry(run.id("first")),
-        Size::new(100.0, 10.0),
-        "children are tight to the cross-axis width",
-    );
-    assert_eq!(run.offset(run.id("first")), Offset::ZERO);
-    assert_eq!(run.offset(run.id("second")), Offset::new(0.0, 10.0));
-    assert_eq!(run.hit_first(5.0, 15.0), Some(run.id("second")));
-    assert_descendant_properties(
-        &run.render_snapshot(),
-        "RenderListBody",
-        &["axis_direction"],
-    );
-}
-
 /// Three 30-wide items and a 10-wide overflow button. In 70 the row holds
 /// two items and the button, and the third is not hit or announced;
 /// expanded, the button and the third stand in a column; in 200 every item
@@ -14041,8 +14067,9 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
     .run_frame();
     let (a, b) = (run.id("a"), run.id("b"));
 
+    let band = Rc::new(PlacedBand::new());
     slots[1].displace(Offset::new(30.0, 20.0), 1);
-    let pushed = Placement::new(clock, motion, Rc::clone(&slots), 1);
+    let pushed = Placement::new(clock, motion, Rc::clone(&slots), 1).band(Rc::clone(&band));
     run.update::<RenderSliverList>(run.id("list"), |list| {
         let _ = list.set_placement(Some(&pushed));
     });
@@ -14060,9 +14087,13 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
     driver.tick_at(Duration::from_millis(50));
     run.pump();
     assert_eq!(run.offset(b), Offset::new(15.0, 58.0), "half way home");
+    let away = [(0, Offset::ZERO), (1, Offset::new(15.0, 10.0))];
+    assert_eq!([band.get(0), band.get(1)], away.map(Some), "off its rest");
+    assert_eq!(band.get(2), None, "two are laid out");
     driver.tick_at(Duration::from_millis(100));
     run.pump();
     assert_eq!(run.offset(b), Offset::new(0.0, 48.0), "home");
+    assert_eq!(band.get(1), Some((1, Offset::ZERO)), "at rest");
 
     // A push for a generation already applied lands at once.
     slots[0].displace(Offset::new(0.0, 40.0), 1);
@@ -14075,6 +14106,41 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
         Offset::new(0.0, 0.0),
         "no armed pass carries it"
     );
+}
+
+/// What the band says of a child is in the sliver's own space where the list runs against it too.
+fn harness_sliver_list_placement_band_reads_right_in_a_reversed_list() {
+    let (clock, driver, motion) = placement_clock();
+    let slots: Rc<[Rc<PlacementSlot>]> = placement_slots(2).into();
+    let band = Rc::new(PlacedBand::new());
+    let placement = |generation| {
+        let slots = Rc::clone(&slots);
+        Placement::new(clock.clone(), motion.clone(), slots, generation).band(Rc::clone(&band))
+    };
+    let mut list = RenderSliverList::new(2, 48.0);
+    let _ = list.set_placement(Some(&placement(0)));
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::new(AxisDirection::RightToLeft)).child(
+            sliver_node(list)
+                .label("list")
+                .child(seeded(box_node(RenderColoredBox::red(48.0, 300.0)), "a", 0))
+                .child(seeded(box_node(RenderColoredBox::red(48.0, 300.0)), "b", 1)),
+        ),
+    )
+    .with_size(Size::new(400.0, 300.0))
+    .run_frame();
+    let rest = run.offset(run.id("b"));
+
+    slots[1].displace(Offset::new(30.0, 20.0), 1);
+    run.update::<RenderSliverList>(run.id("list"), |list| {
+        let _ = list.set_placement(Some(&placement(1)));
+    });
+    run.pump();
+    driver.tick_at(Duration::from_millis(50));
+    run.pump();
+    let shown = run.offset(run.id("b"));
+    assert_eq!(shown, Offset::new(rest.dx + 15.0, 10.0), "half way home");
+    assert_eq!(band.get(1), Some((1, Offset::new(15.0, 10.0))));
 }
 
 fn harness_sliver_offstage_hidden_reports_zero_geometry() {
@@ -16332,19 +16398,16 @@ fn table_tight_width_loose_height(width: f64, max_height: f64) -> BoxConstraints
     BoxConstraints::new(width, width, 0.0, max_height)
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
-)]
 fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // 2 columns: Fixed(50) + Flex(1.0, the default) under a tight 200px
     // width -> column widths resolve to [50, 150] (pass 2 grows the flex
     // column to fill the 150px remainder). Row heights are each row's
     // tallest cell: row 0 = max(20, 30) = 30; row 1 = max(15, 10) = 15.
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2).with_column_widths(HashMap::from([(0, TrackSize::Fixed(50.0))])),
-        )
+        box_node(Mounted::new(RenderTable::new([
+            TrackSize::Fixed(50.0),
+            TrackSize::Flex(1.0),
+        ])))
         .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("a"))
         .child(box_node(RenderColoredBox::green(150.0, 30.0)).label("b"))
         .child(box_node(RenderColoredBox::blue(50.0, 15.0)).label("c"))
@@ -16374,7 +16437,7 @@ fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderTable",
-        &["column_count", "default_vertical_alignment"],
+        &["column_count", "vertical_alignment"],
     );
 }
 
@@ -16384,11 +16447,11 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
     // no `horizontal_inside` line since there's only 1 row).
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2)
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
                 .with_row_decorations(vec![Some(BoxDecoration::with_color(Color::RED))])
                 .with_border(Some(border)),
-        )
+        ))
         .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("a"))
         .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("b")),
     )
@@ -16425,44 +16488,43 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
 
 /// A border and a row decoration take no room: changing them repaints and lays nothing out.
 fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
-    let mut table = RenderTable::new(2);
+    let table = || RenderTable::new([TrackSize::Flex(1.0)]);
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
-    let decorations = vec![Some(BoxDecoration::with_color(Color::RED))];
-
-    assert_eq!(
-        table.set_border(Some(border)),
-        flui_rendering::RenderUpdateImpact::PAINT
-    );
-    assert_eq!(
-        table.set_row_decorations(decorations),
-        RenderUpdateImpact::PAINT
-    );
+    let red = BoxDecoration::with_color(Color::RED);
+    for mut next in [
+        table().with_border(Some(border)),
+        table().with_row_decorations(vec![Some(red)]),
+        table().with_rows_around(true, false),
+        table().with_rows_around(false, true),
+    ] {
+        let impact = Mounted::new(table()).update(&mut next);
+        assert_eq!(impact, RenderUpdateImpact::PAINT, "{next:?}");
+    }
 }
 
 /// A row of a larger table is a node of its own under any parent, and so is each of its cells.
 fn harness_table_with_a_row_index_is_a_row_of_nodes() {
-    let mut config = SemanticsConfiguration::new();
-    RenderBox::describe_semantics_configuration(&RenderTable::new(1), &mut config);
-    assert!(!config.is_semantics_boundary());
-
-    let mut row = RenderTable::new(1);
+    let row = |index| RenderTable::new([TrackSize::Flex(1.0)]).with_row_index(index);
     let third = std::num::NonZeroUsize::new(3);
-    assert_eq!(
-        row.set_row_index(third),
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    );
-    assert_eq!(
-        row.set_row_index(third),
-        flui_rendering::RenderUpdateImpact::NONE
-    );
-    RenderBox::describe_semantics_configuration(&row, &mut config);
+    let told = |row: &Mounted<RenderTable>| {
+        let mut config = SemanticsConfiguration::new();
+        flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::describe_semantics_configuration(row, &mut config);
+        config
+    };
+    let mut shown = Mounted::new(row(None));
+    assert!(!told(&shown).is_semantics_boundary());
+
+    let impact = shown.update(&mut row(third));
+    assert_eq!(impact, RenderUpdateImpact::SEMANTICS);
+    assert_eq!(shown.update(&mut row(third)), RenderUpdateImpact::NONE);
+    let config = told(&shown);
     assert_eq!(config.role(), SemanticsRole::Row);
     assert_eq!(config.row_index(), third);
     assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
 
-    assert_eq!(row.set_row_index(None), RenderUpdateImpact::SEMANTICS);
-    let mut config = SemanticsConfiguration::new();
-    RenderBox::describe_semantics_configuration(&row, &mut config);
+    let impact = shown.update(&mut row(None));
+    assert_eq!(impact, RenderUpdateImpact::SEMANTICS);
+    let config = told(&shown);
     assert_eq!(config.row_index(), None);
     assert!(!config.is_semantics_boundary());
 }
@@ -16542,17 +16604,11 @@ fn harness_table_draws_the_line_it_shares_with_another() {
         (false, true, &[10.0, 20.0]),
         (true, true, &[0.0, 10.0, 20.0]),
     ] {
-        let mut table = RenderTable::new(1).with_border(Some(border));
-        let changes = [
-            (table.set_line_above(above), above),
-            (table.set_line_below(below), below),
-        ];
-        for (impact, changed) in changes {
-            assert_eq!(impact.needs_paint(), changed);
-            assert!(!impact.needs_layout());
-        }
+        let table = RenderTable::new([TrackSize::Flex(1.0)])
+            .with_border(Some(border))
+            .with_rows_around(above, below);
         let run = RenderTester::mount(
-            box_node(table)
+            box_node(Mounted::new(table))
                 .child(box_node(RenderColoredBox::green(20.0, 10.0)))
                 .child(box_node(RenderColoredBox::green(20.0, 10.0))),
         )
@@ -16646,31 +16702,32 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
     // "tall"). "short" (baseline 10) must be pushed down by 30 - 10 = 20 so
     // its own baseline coincides with "tall"'s at y=30 from the row top.
     let run = RenderTester::mount(
-        box_node(RenderTable::new(2).with_text_baseline(Some(TextBaseline::Alphabetic)))
-            .child(
-                box_node(Mounted::new(RenderBaseline::new(
-                    TextBaseline::Alphabetic,
-                    30.0,
-                )))
-                .child(box_node(RenderColoredBox::red(20.0, 10.0)))
-                .with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
-                )
-                .label("tall"),
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
+                .with_text_baseline(Some(TextBaseline::Alphabetic)),
+        ))
+        .child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                30.0,
+            )))
+            .child(box_node(RenderColoredBox::red(20.0, 10.0)))
+            .with_table_parent_data(
+                TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
             )
-            .child(
-                box_node(Mounted::new(RenderBaseline::new(
-                    TextBaseline::Alphabetic,
-                    10.0,
-                )))
-                .child(box_node(RenderColoredBox::green(20.0, 5.0)))
-                .with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
-                )
-                .label("short"),
-            ),
+            .label("tall"),
+        )
+        .child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                10.0,
+            )))
+            .child(box_node(RenderColoredBox::green(20.0, 5.0)))
+            .with_table_parent_data(
+                TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
+            )
+            .label("short"),
+        ),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -18379,6 +18436,7 @@ macro_rules! family_files {
 /// (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     blend_group,
+    cells,
     child_sized_header,
     column_content,
     configuration,
@@ -19679,10 +19737,10 @@ fn harness_sliver_main_axis_group_composes_scroll_extents_and_places_children() 
 /// pass and with `Fill` in the position pass.
 fn harness_table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it() {
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2)
-                .with_default_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight),
-        )
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
+                .with_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight),
+        ))
         .child(box_node(RenderColoredBox::red(100.0, 40.0)).label("short"))
         .child(box_node(RenderColoredBox::green(100.0, 90.0)).label("tall")),
     )
@@ -20544,6 +20602,10 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_keep_the_selection_inside_a_shorter_text,
             ),
             (
+                "editable_lines_publish_what_a_new_field_would",
+                editable_lines::harness_editable_lines_publish_what_a_new_field_would,
+            ),
+            (
                 "editable_lines_paint_what_is_in_view",
                 editable_lines::harness_editable_lines_paint_what_is_in_view,
             ),
@@ -20619,6 +20681,14 @@ fn family_clips_and_effects() {
             (
                 "animated_transform_states_its_motion",
                 transform_motion::harness_animated_transform_states_its_motion,
+            ),
+            (
+                "animated_matrix_is_shown_as_the_animation_goes",
+                transform_motion::harness_animated_matrix_is_shown_as_the_animation_goes,
+            ),
+            (
+                "animated_matrix_pivots_about_its_alignment",
+                transform_motion::harness_animated_matrix_pivots_about_its_alignment,
             ),
             (
                 "an_animated_transforms_track_follows_its_node",
@@ -21215,10 +21285,6 @@ fn family_multi_child() {
                 harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child,
             ),
             (
-                "list_body_vertical_down_stretches_cross_axis_and_hits_children",
-                harness_list_body_vertical_down_stretches_cross_axis_and_hits_children,
-            ),
-            (
                 "theater_skips_leading_children_in_layout_paint_and_hit_test",
                 harness_theater_skips_leading_children_in_layout_paint_and_hit_test,
             ),
@@ -21341,7 +21407,7 @@ fn family_layout_geometry() {
             ("aspect_ratio_solves_its_size_from_the_constraints", layout_geometry::harness_aspect_ratio_solves_its_size_from_the_constraints),
             ("padding_insets_its_child_per_edge", layout_geometry::harness_padding_insets_its_child_per_edge),
             ("transform_and_fractional_translation_move_only_paint", layout_geometry::harness_transform_and_fractional_translation_move_only_paint),
-            ("list_body_stacks_its_children_along_each_direction", layout_geometry::harness_list_body_stacks_its_children_along_each_direction),
+            ("flex_as_a_list_stacks_its_children_along_each_direction", layout_geometry::harness_flex_as_a_list_stacks_its_children_along_each_direction),
             ("flow_sizes_constrains_and_paints_by_its_delegate", layout_geometry::harness_flow_sizes_constrains_and_paints_by_its_delegate),
             ("table_resolves_each_column_width_kind", layout_geometry::harness_table_resolves_each_column_width_kind),
             ("table_shrinks_columns_to_their_minimums_and_stacks_rows", layout_geometry::harness_table_shrinks_columns_to_their_minimums_and_stacks_rows),
@@ -22000,8 +22066,8 @@ fn family_overflow_bar() {
                 overflow_bar::harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit,
             ),
             (
-                "overflow_bar_intrinsic_heights_decide_by_intrinsic_widths",
-                overflow_bar::harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths,
+                "overflow_bar_is_as_high_in_its_content_as_in_a_layout",
+                overflow_bar::harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout,
             ),
             (
                 "overflow_bar_orders_its_column_by_direction",
@@ -22014,14 +22080,6 @@ fn family_overflow_bar() {
             (
                 "overflow_bar_reports_its_highest_baseline",
                 overflow_bar::harness_overflow_bar_reports_its_highest_baseline,
-            ),
-            (
-                "overflow_bar_reports_no_baseline_after_a_layout_that_fails",
-                overflow_bar::harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails,
-            ),
-            (
-                "overflow_bar_relays_out_only_for_a_changed_configuration",
-                overflow_bar::harness_overflow_bar_relays_out_only_for_a_changed_configuration,
             ),
             (
                 "overflow_bar_describes_its_configuration",
@@ -22159,8 +22217,8 @@ fn family_grid() {
                 grid::harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error,
             ),
             (
-                "grid_setters_report_what_they_change",
-                grid::harness_grid_setters_report_what_they_change,
+                "grid_marks_what_a_change_of_its_configuration_needs",
+                grid::harness_grid_marks_what_a_change_of_its_configuration_needs,
             ),
             (
                 "grid_describes_its_tracks_alignment_and_direction",
@@ -22856,6 +22914,14 @@ fn family_wrap_flow_table() {
                 "table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it",
                 harness_table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it,
             ),
+            (
+                "a_cell_that_failed_is_hit_where_it_lies",
+                cells::harness_a_cell_that_failed_is_hit_where_it_lies,
+            ),
+            (
+                "a_table_asked_for_its_width_asks_for_no_height",
+                cells::harness_a_table_asked_for_its_width_asks_for_no_height,
+            ),
         ],
     );
 }
@@ -22962,6 +23028,7 @@ fn family_sliver_lists() {
         ("sliver_list_placement_slides_moved_children_into_place", harness_sliver_list_placement_slides_moved_children_into_place),
         ("sliver_grid_placement_slides_tiles_between_cells", harness_sliver_grid_placement_slides_tiles_between_cells),
         ("sliver_list_placement_displace_slides_an_item_home", harness_sliver_list_placement_displace_slides_an_item_home),
+        ("sliver_list_placement_band_reads_right_in_a_reversed_list", harness_sliver_list_placement_band_reads_right_in_a_reversed_list),
         ("sliver_main_axis_group_composes_scroll_extents_and_places_children", harness_sliver_main_axis_group_composes_scroll_extents_and_places_children),
         ("sliver_cross_axis_group_allocates_tracks_in_both_physical_axes", harness_sliver_cross_axis_group_allocates_tracks_in_both_physical_axes),
         ("sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent", harness_sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent),
@@ -23080,6 +23147,10 @@ fn family_single_child_viewport() {
             (
                 "single_child_viewport_publishes_what_its_cache_reaches",
                 single_child_viewport::harness_single_child_viewport_publishes_what_its_cache_reaches,
+            ),
+            (
+                "single_child_viewport_wraps_its_child_before_it_scrolls",
+                single_child_viewport::harness_single_child_viewport_wraps_its_child_before_it_scrolls,
             ),
             (
                 "single_child_viewport_describes_its_configuration",
@@ -23560,24 +23631,19 @@ fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test()
 }
 
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "RenderTable::with_column_widths takes std HashMap"
-)]
-fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() {
+fn render_table_relayout_allocates_only_its_lines_and_handles_infinite_flex_tracks() {
     let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
     let last_layout = Rc::clone(&meter.layout);
 
-    let mut table = box_node(
-        RenderTable::new(4)
-            .with_column_widths(HashMap::from([
-                (0, TrackSize::Fixed(40.0)),
-                (1, TrackSize::Flex(1.0)),
-                (2, TrackSize::Flex(2.0)),
-                (3, TrackSize::Fraction(0.2)),
-            ]))
-            .with_text_baseline(Some(TextBaseline::Alphabetic)),
-    )
+    let mut table = box_node(Mounted::new(
+        RenderTable::new([
+            TrackSize::Fixed(40.0),
+            TrackSize::Flex(1.0),
+            TrackSize::Flex(2.0),
+            TrackSize::Fraction(0.2),
+        ])
+        .with_text_baseline(Some(TextBaseline::Alphabetic)),
+    ))
     .label("table");
     for row in 0..12 {
         for col in 0..4 {
@@ -23587,8 +23653,7 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
             ));
             let child = if col == 1 {
                 child.with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                    TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
                 )
             } else {
                 child
@@ -23608,17 +23673,20 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
         .set_root_constraints(Some(table_tight_width_loose_height(360.0, 800.0)));
     run.pump_frames(1);
     let counts = last_layout.get();
+    // The edges of 12 rows are more than a node holds in itself, and a layout leaves its value whole or
+    // not at all, so it writes no block that the last one left.
     assert_eq!(
-        counts.allocations, 0,
-        "steady-state RenderTable::perform_layout over 12x4 cells must allocate 0 heap blocks, got {counts:?}"
+        (counts.allocations, counts.allocated_bytes),
+        (1, 13 * size_of::<f64>() as u64),
+        "a table of 12x4 cells laid out again allocates its rows' edges: {counts:?}"
     );
 
     // An `Intrinsic { flex: Some(1.0) }` column whose cell reports an infinite max intrinsic width
     // and finite min intrinsic width under a finite table width must shrink cleanly without `inf - inf = NaN`.
     let inf_table = RenderTester::mount(
-        box_node(RenderTable::new(2).with_column_widths(HashMap::from([
-            (0, TrackSize::Intrinsic { flex: Some(1.0) }),
-            (1, TrackSize::Fixed(50.0)),
+        box_node(Mounted::new(RenderTable::new([
+            TrackSize::Intrinsic { flex: Some(1.0) },
+            TrackSize::Fixed(50.0),
         ])))
         .child(box_node(RenderTestBox::new(40.0, f64::INFINITY, 20.0, 20.0)).label("inf_cell"))
         .child(box_node(RenderColoredBox::blue(50.0, 20.0)).label("fixed_cell")),
@@ -23743,64 +23811,7 @@ fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
 }
 
 #[test]
-fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_zero_heap() {
-    // 1. Horizontal `LeftToRight` and reverse-vertical `BottomToTop` actual baselines must agree
-    //    with `compute_dry_baseline`.
-    for (direction, root_constraints, dry_constraints, first_base, second_base, expected) in [
-        (
-            AxisDirection::LeftToRight,
-            BoxConstraints::new(0.0, f64::INFINITY, 0.0, 200.0),
-            BoxConstraints::new(0.0, f64::INFINITY, 40.0, 40.0),
-            30.0,
-            12.0,
-            12.0,
-        ),
-        (
-            AxisDirection::BottomToTop,
-            BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
-            BoxConstraints::new(60.0, 60.0, 0.0, f64::INFINITY),
-            10.0,
-            18.0,
-            18.0,
-        ),
-    ] {
-        let mut run = RenderTester::mount(
-            box_node(Mounted::new(RenderBaseline::new(
-                TextBaseline::Alphabetic,
-                100.0,
-            )))
-            .child(
-                box_node(Mounted::new(RenderConstrainedBox::new(dry_constraints)))
-                    .label("constrained")
-                    .child(
-                        box_node(RenderListBody::with_axis_direction(direction))
-                            .label("body")
-                            .child(box_node(SizedBaselineProbe {
-                                box_size: Size::new(25.0, 40.0),
-                                alphabetic_offset: Some(first_base),
-                            }))
-                            .child(box_node(SizedBaselineProbe {
-                                box_size: Size::new(25.0, 40.0),
-                                alphabetic_offset: Some(second_base),
-                            })),
-                    ),
-            ),
-        )
-        .with_constraints(root_constraints)
-        .run_frame();
-        let constrained = run.id("constrained");
-        let body = run.id("body");
-        let live = 100.0 - run.offset(constrained).dy;
-        let dry = run.dry_baseline(body, dry_constraints, TextBaseline::Alphabetic);
-        assert_eq!(
-            (live, dry),
-            (expected, Some(expected)),
-            "direction={direction:?}: live baseline ({live}) must match dry baseline ({dry:?})"
-        );
-    }
-
-    // 2. Steady-state constraint-changing relayout of `RenderListBody`, `RenderStack`, and
-    //    `RenderWrap` allocates 0 heap blocks.
+fn relayouts_of_boxes_of_several_children_allocate_zero_heap() {
     let assert_zero_steady_relayout = |name: &str,
                                        subject: TreeNode,
                                        c1: BoxConstraints,
@@ -23822,15 +23833,16 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
         );
     };
 
-    let mut list_body = box_node(RenderListBody::with_axis_direction(
-        AxisDirection::BottomToTop,
-    ));
+    // A column at 200, a row from 220 on.
+    let mut bar = box_node(Mounted::new(RenderOverflowBar::new().with_spacing(4.0)));
+    for _ in 0..8 {
+        bar = bar.child(box_node(RenderSizedBox::fixed(24.0, 12.0)));
+    }
     let mut stack = box_node(Mounted::new(RenderStack::new()));
     let mut wrap = box_node(Mounted::new(
         RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0),
     ));
     for idx in 0..16 {
-        list_body = list_body.child(box_node(RenderSizedBox::fixed(30.0, 12.0)));
         let stack_child = box_node(RenderSizedBox::fixed(30.0, 20.0));
         let stack_child = if idx % 2 == 1 {
             stack_child.with_stack_parent_data(StackParentData::new().with_left(4.0).with_top(4.0))
@@ -23841,11 +23853,11 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
         wrap = wrap.child(box_node(RenderSizedBox::fixed(32.0, 16.0)));
     }
     assert_zero_steady_relayout(
-        "RenderListBody(BottomToTop, 16)",
-        list_body,
-        BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
-        BoxConstraints::new(0.0, 220.0, 0.0, f64::INFINITY),
-        BoxConstraints::new(0.0, 240.0, 0.0, f64::INFINITY),
+        "RenderOverflowBar(8)",
+        bar,
+        BoxConstraints::new(0.0, 200.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 220.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 240.0, 0.0, 400.0),
     );
     assert_zero_steady_relayout(
         "RenderStack(16)",

@@ -930,8 +930,8 @@ pub struct EditableTextState {
     /// modifier and the chords left to the route.
     platform: Rc<Cell<TargetPlatform>>,
     /// The direction the field laid its line out in as of its last build,
-    /// which the key handler reads at dispatch: Left and Right step toward
-    /// the side of the line they name.
+    /// which the key handler reads at dispatch: the way Left and Right go
+    /// while the text is not laid out, or shows a mask.
     direction: Rc<Cell<TextDirection>>,
     /// The touch long press that selects a word and shows its handles.
     long_press: FieldLongPress,

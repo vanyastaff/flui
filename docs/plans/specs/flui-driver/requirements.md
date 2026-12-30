@@ -481,8 +481,8 @@ needs none of them. Everything comes in the box.
   - **Visual and layout review:** `flui test --review` shows every golden and layout a run found to differ
     or to be new, but for the first golden of a crate, whose `goldens.toml` a bless writes, with its numbers and
     the files of before, after and difference, and each is
-    accepted or refused alone, which writes the reference or leaves it (ADR-0610). A page with the pictures
-    side by side, the same for a model, and the inspector's review view join on it. This is
+    accepted or refused alone, which writes the reference or leaves it (ADR-0610). `--page` writes the pictures
+    side by side as one HTML file, and a model has the same by the rows `references.*` (ADR-0610 §6, §7). This is
     Chromatic's and Percy's review loop, local and in git.
   - **Reports for CI:** JUnit XML of a test run for any CI (`flui test --junit`), and the exit code and
     `--min-score` of a check.

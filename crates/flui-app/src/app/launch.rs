@@ -141,7 +141,9 @@ impl Application {
     /// it as any running launch does (its URLs the `Router`, its files
     /// [`on_open_files`](Self::on_open_files)), and the instance's window
     /// comes forward; the later process starts nothing, and its
-    /// [`run`](Self::run) returns `Ok(())`. On by itself when the application
+    /// [`run`](Self::run) returns `Ok(())`, or [`LaunchError::LinksRefused`]
+    /// when the application does not open a link of it, so the process can
+    /// end as a failure. On by itself when the application
     /// declares a URL scheme ([`declares`](Self::declares) or the manifest),
     /// so a link opens in the instance that runs; `false` turns it off.
     ///
@@ -296,6 +298,17 @@ pub enum LaunchError {
     ))]
     #[error("the application's entry handed no application to the development launcher")]
     NoApplication,
+    /// This launch was handed to the application's running instance
+    /// (`Application::single_instance`), which does not open links of it: a
+    /// scheme or a domain it does not declare, or text that is no URL.
+    /// Nothing started here, and what else the launch opens is open there.
+    #[error("the running application does not open {links} of this launch's links: {reasons}")]
+    LinksRefused {
+        /// How many of the launch's links the application does not open.
+        links: usize,
+        /// Why, each reason once. The links themselves are not named.
+        reasons: String,
+    },
     /// The `on_ready` observer unwound before the first window was created.
     #[error("application on_ready callback panicked")]
     OnReadyPanicked,

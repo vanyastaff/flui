@@ -4,8 +4,9 @@
 use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_painting::{
     scene3d::{
-        AlphaMode, Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MorphTarget3d,
-        PbrMaterial, Scene3d, SkinPose3d, VertexColor3d, VertexJoints, VertexOffset3d,
+        AlphaMode, Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MeshJoints,
+        MorphTarget3d, PbrMaterial, Scene3d, SkinPose3d, VertexColor3d, VertexJoints,
+        VertexOffset3d,
     },
     styling::Color,
 };
@@ -44,19 +45,12 @@ fn a_colour_holds_shares_of_linear_light() {
 /// -            self.colors.as_ref().map(VertexColors::content_hash),
 /// +            self.colors.as_ref().map(|_| 1_u64),
 /// ```
-///
-/// Red-check: meshes with other colours are alike
-/// ```diff
-/// src/scene3d/mesh.rs
-/// -                && self.colors() == other.colors())
-/// +                && self.colors().is_some() == other.colors().is_some())
-/// ```
 #[test]
 fn colours_are_a_part_of_a_mesh() {
     let quad = Mesh3d::quad(1.0, 1.0);
     let colored = |colors| quad.clone().with_colors(colors).expect("four of them");
     let mesh = colored(four());
-    let joints = vec![VertexJoints::whole(0); 4];
+    let joints: MeshJoints = std::iter::repeat_n(VertexJoints::whole(0), 4).collect();
     let lifted = MorphTarget3d::new([VertexOffset3d::default()]);
     let bending = mesh.clone().with_joints(joints).expect("four of them");
     let bending = bending.with_morph_targets(vec![lifted]).expect("a target");
@@ -199,7 +193,7 @@ fn a_ray_goes_through_what_the_vertices_leave_out() {
     let mesh = Mesh3d::quad(2.0, 2.0).with_colors(colors.to_vec());
     let mesh = mesh
         .expect("four of them")
-        .with_joints(vec![VertexJoints::whole(0); 4]);
+        .with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
     let mesh = mesh.expect("four of them");
     let viewport = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
     let camera = Camera3d::orthographic([0.0, 0.0, 4.0], [0.0; 3], 1.0);

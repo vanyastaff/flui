@@ -255,6 +255,15 @@ pub(crate) trait InputMethod: std::any::Any + Send + Sync {
     /// take the stroke. Android's own initiation sees only the stylus events
     /// native code leaves unhandled.
     fn pen_down(&self, window: &dyn ActivityWindow, at: flui_foundation::geometry::Point<f64>);
+
+    /// A key that acts on the text of `window`'s field reached the owner
+    /// thread while the input method composes: Android offered it to the input
+    /// method first, which declined it. The composition is committed as the
+    /// field shows it, so the key acts on the text the user sees.
+    ///
+    /// Whether the key is still for that field: the commit runs the
+    /// application's callbacks, which may move the focus on.
+    fn key_declined(&self, window: &dyn ActivityWindow) -> bool;
 }
 
 /// TalkBack's calls through `FluiView`'s node provider, which the window's

@@ -266,6 +266,11 @@ fn point((x, y): (f64, f64)) -> Offset<f64> {
 /// the window and no rest of the finger is somebody else's.
 ///
 /// Red-check: let a lift take the press only once the hold has fired (the row that lifts soon).
+/// ```diff
+/// /crates/flui-interaction/src/gesture/arena/lift.rs
+/// -            let candidate = slot.data.borrow_mut().lift_candidate()?;
+/// +            let candidate = None::<LiftCandidate>?;
+/// ```
 #[test]
 fn a_lift_starts_the_drag_of_its_press() {
     use Around::{LongPress, Menu, Nothing};
@@ -370,6 +375,15 @@ fn a_lift_says_where_the_item_is() {
 /// a frame as the platform asks.
 ///
 /// Red-check: answer the lift before the waiting moves.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/input.rs
+///              let mut lifted = None;
+/// +            let gestures = presentation.gestures();
+/// +            let early = ui_runtime.drag.lift(presentation_id, press, gestures);
+/// +            if early.is_some() {
+/// +                return early;
+/// +            }
+/// ```
 #[test]
 fn a_press_that_scrolls_is_not_lifted() {
     for shown in [true, false] {
@@ -395,7 +409,18 @@ fn a_press_that_scrolls_is_not_lifted() {
 /// A lift nothing answers leaves the press as it was, a panic of the application included: the
 /// tap is heard, and the next press lifts nothing of the last.
 ///
-/// Red-check: accept the drag before its items are made (the tap is lost).
+/// Red-check: accept the drag though it made nothing to start (the tap is lost).
+/// ```diff
+/// /crates/flui-interaction/src/gesture/arena/lift.rs
+///          let Some(prepared) = prepared else {
+/// +            let winner = lift.candidate.member.upgrade();
+/// +            if let Some(slot) = self.current_slot(pointer) {
+/// +                let claimed = Resolution::Claimed;
+/// +                let pending = self.resolve_slot(pointer, &slot, winner.as_ref(), claimed);
+/// +                self.dispatch_with_candidate(pending, lift.contest, winner);
+/// +            }
+///              return false;
+/// ```
 #[test]
 fn a_lift_that_starts_nothing_leaves_the_tap() {
     for offers in [Offers::AValue, Offers::InTheApp, Offers::APanic] {
@@ -441,7 +466,13 @@ fn a_drag_in_its_window_is_lifted_out_of_it() {
 /// The menu a hold opened stays for a finger that comes up in place, and closes as the lifted
 /// item leaves; a menu the lift came before never opens.
 ///
-/// Red-check: close the menu at the lift, or never.
+/// Red-check: leave the menu open as the item leaves.
+/// ```diff
+/// src/interaction/draggable.rs
+///          if let Some((menu, press)) = &self.menu {
+/// -            menu.close_opened_by(*press);
+/// +            let _ = (menu, press);
+/// ```
 #[test]
 fn a_menu_closes_once_the_lifted_item_leaves() {
     for (rest, opens) in [(SOON, false), (LATE, true)] {
@@ -475,6 +506,11 @@ fn a_menu_closes_once_the_lifted_item_leaves() {
 /// is closed once.
 ///
 /// Red-check: close the hold's menu whatever press opened it.
+/// ```diff
+/// src/interaction/held_menu.rs
+/// -        let by_press = matches!(&*self.opened.borrow(), Some((Some(by), _)) if *by == press);
+/// +        let by_press = press == press;
+/// ```
 #[test]
 fn a_lifted_item_closes_only_the_menu_its_press_opened() {
     let mint = IdMint::<PressId>::new();

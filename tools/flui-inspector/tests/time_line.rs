@@ -5,17 +5,23 @@ use std::time::{Duration, Instant};
 use flui::geometry::Rect;
 use flui::testing::LogicalPoint;
 use flui::testing::scenario::gesture::tap_at;
-use flui::testing::scenario::matcher::exists;
+use flui::testing::scenario::matcher::{checked, exists, focused};
 use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
 use crate::app::LookedInto;
-use crate::window::{eventually, filled};
+use crate::window::{eventually, filled, fills};
 
-/// The app, and the inspector's window with the time line recording.
-fn recording() -> (LookedInto, Tester) {
+/// The app, and the inspector's window.
+fn inspecting() -> (LookedInto, Tester) {
     let (app, inspector) = LookedInto::inspected();
     let mut t = Tester::mount_in(inspector, TestWindow::new(WindowSpec::new(1200, 700)));
     t.settle();
+    (app, t)
+}
+
+/// The app, and the inspector's window with the time line recording.
+fn recording() -> (LookedInto, Tester) {
+    let (app, mut t) = inspecting();
     t.tap(&find::id("tab-Time line"));
     t.tap(&find::id("record"));
     // The app says how much it recorded once it does.
@@ -65,7 +71,7 @@ fn a_recorded_segment_is_drawn_and_says_what_it_is() {
     t.press_keys(&["PageDown"]);
     t.pump_for(Duration::from_millis(100));
     let told = chosen(&mut t);
-    assert!(told.starts_with("phase frame, "), "{told}");
+    assert!(told.starts_with("frame "), "{told}");
     assert!(told.contains("segment "), "{told}");
     // The segment fills the chart now, so its build is wide enough to have its place found.
     let chart = t.rect(&find::id("work"));
@@ -154,4 +160,189 @@ fn a_new_recording_begins_with_nothing_chosen_and_followed() {
         widest > chart.width / 2.0,
         "the last frame of the second recording is followed: {widest}"
     );
+}
+
+/// Chooses the frame of the strip over the chart that `later` ones follow.
+fn choose_in_the_strip(t: &mut Tester, later: usize) {
+    let strip = t.rect(&find::id("frames"));
+    let last = LogicalPoint::new(strip.x + strip.width - 2.0, strip.y + strip.height / 2.0);
+    t.perform(&tap_at(last));
+    t.press_keys(&vec!["ArrowLeft"; later]);
+    t.pump_for(Duration::from_millis(100));
+}
+
+/// The number after "frame" at the beginning of what is `told` of one.
+fn number(told: &str) -> u64 {
+    let number = told.split([' ', ',', ':']).nth(1);
+    let number = number.and_then(|number| number.parse().ok());
+    number.unwrap_or_else(|| panic!("a frame's number in {told:?}"))
+}
+
+/// The number of the frame that is chosen in the strip, or of the last one.
+fn in_the_strip(t: &mut Tester) -> u64 {
+    number(&t.read(&find::id("frames")).value.unwrap_or_default())
+}
+
+/// The widest bar of the chart, which is the own one of the frame that is fit to it.
+fn widest(t: &mut Tester) -> Rect {
+    let chart = t.rect(&find::id("work"));
+    let bars = filled(t, chart).into_iter();
+    let widest = bars.max_by(|one, other| one.width().total_cmp(&other.width()));
+    let widest = widest.expect("bars on the chart");
+    assert!(widest.width() > chart.width / 2.0, "{widest:?}");
+    widest
+}
+
+/// Has the app work until the recording holds some frames whose numbers it knows.
+fn some_frames(app: &mut LookedInto, t: &mut Tester) {
+    work_until_charted(app, t);
+    for count in 100..108 {
+        app.count_to(count);
+        t.pump_for(Duration::from_millis(50));
+    }
+    // The numbers come with the next reading.
+    t.pump_for(Duration::from_millis(600));
+}
+
+/// A frame chosen in the strip over the chart is the one the chart shows and the details are of,
+/// each time it is chosen, until the app is followed again.
+#[test]
+fn a_frame_chosen_in_the_strip_is_shown_on_the_chart() {
+    let (mut app, mut t) = recording();
+    some_frames(&mut app, &mut t);
+    let last = in_the_strip(&mut t);
+
+    choose_in_the_strip(&mut t, 3);
+    let frame = in_the_strip(&mut t);
+    assert_eq!(frame, last - 3);
+    assert_eq!(number(&chosen(&mut t)), frame);
+    t.expect(&find::text(format!("Heaviest in frame {frame}")), exists());
+    // A click on what fills the chart says whose it is.
+    let bar = widest(&mut t);
+    t.perform(&tap_at(LogicalPoint::new(
+        bar.left() + 2.0,
+        bar.top() + bar.height() / 2.0,
+    )));
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(
+        number(&chosen(&mut t)),
+        frame,
+        "the bar that fills the chart"
+    );
+
+    // The keys go on from there, and the strip still marks the frame: choosing it goes back.
+    t.press_keys(&["PageDown"]);
+    t.pump_for(Duration::from_millis(100));
+    assert_ne!(number(&chosen(&mut t)), frame);
+    choose_in_the_strip(&mut t, 3);
+    assert_eq!(number(&chosen(&mut t)), frame, "chosen again");
+
+    t.tap(&find::id("follow-work"));
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(chosen(&mut t), "", "the last frame is followed again");
+    assert_eq!(in_the_strip(&mut t), last);
+}
+
+/// A frame from before the recording is on no chart, and is let go like any other: it may as well
+/// be one whose number the recording is about to learn.
+#[test]
+fn following_lets_go_of_a_frame_the_recording_does_not_hold() {
+    let (mut app, mut t) = inspecting();
+    app.count_to(1);
+    eventually(&mut t, &find::id("frames"), exists);
+    t.tap(&find::id("tab-Time line"));
+    choose_in_the_strip(&mut t, 0);
+    let before = in_the_strip(&mut t);
+    t.tap(&find::id("record"));
+    eventually(&mut t, &find::text("0 segments, 0 events"), exists);
+    some_frames(&mut app, &mut t);
+    assert_eq!(in_the_strip(&mut t), before, "the strip marks it still");
+    assert_eq!(chosen(&mut t), "", "the chart follows the app");
+
+    assert!(t.try_expect(&find::id("follow-work"), checked()).is_err());
+    t.tap(&find::id("follow-work"));
+    t.expect(&find::id("follow-work"), checked());
+    let last = in_the_strip(&mut t);
+    assert!(last > before, "the button let go of it");
+
+    choose_in_the_strip(&mut t, 0);
+    t.press_keys(&["Home"]);
+    t.pump_for(Duration::from_millis(100));
+    assert!(in_the_strip(&mut t) <= before, "an old one again");
+    let chart = t.rect(&find::id("work"));
+    t.perform(&tap_at(LogicalPoint::new(chart.x + 5.0, chart.y + 5.0)));
+    t.press_keys(&["End"]);
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(in_the_strip(&mut t), last, "the key let go of it");
+}
+
+/// Under the chart stands the bar that a click chose.
+#[test]
+fn a_chosen_bar_is_told_under_the_chart() {
+    let (mut app, mut t) = recording();
+    work_until_charted(&mut app, &mut t);
+    t.expect(&find::text("Point at a bar to see what it is"), exists());
+
+    let bar = widest(&mut t);
+    t.perform(&tap_at(LogicalPoint::new(
+        bar.left() + 2.0,
+        bar.top() + bar.height() / 2.0,
+    )));
+    t.pump_for(Duration::from_millis(100));
+    let told = chosen(&mut t);
+    let (name, _) = told.split_once(',').expect("a name and a time");
+    assert!(name.starts_with("frame "), "{told}");
+    t.expect(&find::text(name), exists());
+}
+
+/// What the owners' work took past the time the display gives a frame is tinted, and nothing where
+/// the display does not say how long that is.
+#[test]
+fn work_past_the_displays_period_is_tinted() {
+    let (mut app, mut t) = recording();
+    work_until_charted(&mut app, &mut t);
+    let tints = |t: &mut Tester| {
+        let chart = t.rect(&find::id("work"));
+        let fills = fills(t, chart).into_iter();
+        fills
+            .filter(|(_, color)| (0.1..0.2).contains(&color.opacity()))
+            .map(|(tint, _)| tint)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tints(&mut t), []);
+
+    app.put_on_display(Duration::from_millis(10));
+    app.toil_to(50, Duration::from_millis(30));
+    some_frames(&mut app, &mut t);
+    t.tap(&find::id("Previous late"));
+    t.pump_for(Duration::from_millis(100));
+    let bar = widest(&mut t);
+    let tints = tints(&mut t);
+    let [tint] = &tints[..] else {
+        panic!("one late frame is on the chart: {tints:?}");
+    };
+    assert!(tint.left() > bar.left() + 5.0, "{tint:?} of {bar:?}");
+    assert!(
+        (tint.right() - bar.right()).abs() <= 1.0,
+        "{tint:?} of {bar:?}"
+    );
+}
+
+/// A control says that it is on or off, and is turned by a key as by a click.
+#[test]
+fn a_control_says_whether_it_is_on_and_is_turned_by_a_key() {
+    let (_app, mut t) = inspecting();
+    let live = find::id("live");
+    t.expect(&live, checked());
+    t.tap(&live);
+    assert!(t.try_expect(&live, checked()).is_err(), "it is turned off");
+
+    let mut tabs = 0;
+    while t.try_expect(&live, focused()).is_err() {
+        assert!(tabs < 30, "the keys do not reach it");
+        t.press_keys(&["Tab"]);
+        tabs += 1;
+    }
+    t.press_keys(&[" "]);
+    t.expect(&live, checked());
 }

@@ -6,7 +6,7 @@ use std::num::NonZeroU8;
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{AlphaMode, MeshInstance3d, PbrMaterial, SurfaceContent},
+    scene3d::{AlphaMode, MaterialMap, MeshInstance3d, PbrMaterial, SurfaceContent},
 };
 
 use crate::resources::{
@@ -15,7 +15,9 @@ use crate::resources::{
 };
 
 use super::{
-    bindings::MaterialBinding, load_color_texture, load_data_texture, resources::FallbackTextures,
+    bindings::{MaterialBinding, MaterialSampling},
+    load_color_texture, load_data_texture,
+    resources::FallbackTextures,
     uniforms::MeshInstance,
 };
 
@@ -63,10 +65,11 @@ impl MaterialViews {
         self.base.is_some()
     }
 
-    /// What the material binds: its own textures, and the stand-ins that leave
+    /// What the material of `inst`, the one resolved, binds: its own textures, and the stand-ins that leave
     /// its factors as they are for those it lacks.
     pub(super) fn binding(
         &self,
+        inst: &MeshInstance3d,
         fallbacks: &FallbackTextures,
         sdr_range: &ImageRangeBinding,
     ) -> MaterialBinding {
@@ -74,6 +77,7 @@ impl MaterialViews {
             view.as_ref().unwrap_or(fallback).clone()
         };
         MaterialBinding {
+            samplings: samplings(inst, self),
             base: or(&self.base, &fallbacks.white),
             range: self.base_range.as_ref().unwrap_or(sdr_range).clone(),
             metallic_roughness: or(&self.metallic_roughness, &fallbacks.metallic_roughness),
@@ -171,20 +175,63 @@ pub(super) fn mesh_instance(inst: &MeshInstance3d, views: &MaterialViews) -> Mes
             inst.material.emissive[0],
             inst.material.emissive[1],
             inst.material.emissive[2],
-            finish_reading(&inst.material, views),
+            map_reading(&inst.material, views),
         ],
     }
 }
 
-/// Where `pbr.wgsl` finds the finish of a surface: `0` in the factors of the material, `1` in its map too, `2`
-/// nowhere, for no light reaches it.
-const fn finish_reading(material: &PbrMaterial, views: &MaterialViews) -> f32 {
-    match (material.unlit, &views.metallic_roughness) {
-        (true, _) => 2.0,
-        (false, Some(_)) => 1.0,
-        (false, None) => 0.0,
-    }
+/// How the base colour of `inst` is read, and each of the [`MAPS`], which lie at the second coordinates only where the
+/// mesh has them. A map the material lacks is read as its base colour is,
+/// so that two materials that show the same bind the same.
+fn samplings(inst: &MeshInstance3d, views: &MaterialViews) -> [MaterialSampling; 5] {
+    let material = &inst.material;
+    let has_second = inst.mesh.second_uvs().is_some();
+    let first = MaterialSampling {
+        wrap: material.effective_wrap(),
+        pixelated: material.shows_pixels(),
+    };
+    let second = MaterialSampling {
+        wrap: material.second_maps.wrap,
+        pixelated: material.second_maps.pixelated,
+    };
+    let of = |map, view: &Option<wgpu::TextureView>| match view {
+        Some(_) if has_second && material.second_maps.maps.contains(map) => second,
+        _ => first,
+    };
+    [
+        first,
+        of(MaterialMap::MetallicRoughness, &views.metallic_roughness),
+        of(MaterialMap::Normal, &views.normal),
+        of(MaterialMap::Emissive, &views.emissive),
+        of(MaterialMap::Occlusion, &views.occlusion),
+    ]
 }
+
+/// How `pbr.wgsl` reads the maps of a surface. The first two bits say where its finish is: `0` in the factors of the
+/// material, `1` in its map too, `2` nowhere, for no light reaches it. Each of the next is one of [`MAPS`], read at
+/// the second coordinates.
+fn map_reading(material: &PbrMaterial, views: &MaterialViews) -> f32 {
+    let finish = match (material.unlit, &views.metallic_roughness) {
+        (true, _) => 2,
+        (false, Some(_)) => 1,
+        (false, None) => 0,
+    };
+    let second = |(at, &map)| u8::from(material.second_maps.maps.contains(map)) << (at + 2);
+    f32::from(
+        MAPS.iter()
+            .enumerate()
+            .map(second)
+            .fold(finish, |all, bit| all | bit),
+    )
+}
+
+/// The maps that may be read at the second coordinates, in the order of their bits.
+const MAPS: [MaterialMap; 4] = [
+    MaterialMap::MetallicRoughness,
+    MaterialMap::Normal,
+    MaterialMap::Emissive,
+    MaterialMap::Occlusion,
+];
 
 /// The texture of `image` as the base colour of `material`. A texel of no alpha must not bleed its
 /// colour into its neighbours', but where it is seen the texture keeps the colour it stores.

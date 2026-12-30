@@ -210,3 +210,26 @@ pub(crate) fn an_arrow_keeps_its_way_when_the_ends_change_places() {
         assert_eq!(after, selected, "{chords}");
     }
 }
+
+/// A paragraph of one direction is selected its own way in an application of the other, as in a
+/// field.
+///
+/// Red-check: go by the direction the paragraph is laid out in.
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -Some(paragraph.painter().reading_direction(at))
+/// +let _ = at;
+/// +paragraph.painter().text_direction()
+/// ```
+pub(crate) fn an_arrow_follows_the_words_of_a_paragraph() {
+    let text = || {
+        Directionality::new(TextDirection::Rtl, Column::new((Text::new("one two six"),))).boxed()
+    };
+    for (chord, selected) in [("Shift+ArrowLeft", "tw"), ("Shift+ArrowRight", "two ")] {
+        assert_eq!(
+            after(TargetPlatform::Linux, text(), 0.5, chord),
+            selected,
+            "{chord}"
+        );
+    }
+}

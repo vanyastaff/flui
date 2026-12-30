@@ -9,7 +9,7 @@ use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::tree::{Node, TextLimit, element_line};
 use flui_driver::protocol::wire::ActionName;
 use flui_driver::trace::{self, CodegenOptions, TraceOptions};
-use flui_driver::{ArgumentValues, Driver, Explore, Launch, Locator};
+use flui_driver::{ActParams, ArgumentValues, Driver, Explore, Launch, Locator, TapParams, method};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::arguments::{ArgumentForm, WrongArguments};
@@ -132,19 +132,21 @@ fn a_button_is_pressed_with_arguments() {
     assert!(line.contains(takes), "{line}");
 
     let print = || Locator::identifier("print");
-    window.locate(print()).tap().expect("it is pressed");
+    window
+        .act::<method::ElementTap>(TapParams::new(print()))
+        .expect("it is pressed");
     has_printed(&mut driver, "1 \"row 4\" false");
     let mut window = driver.main_window().expect("a window");
     let given = ArgumentValues::new().with("count", 12);
-    let mut button = window.locate(print());
-    let pressed = button.semantics_action_with(ActionName::Invoke, given.with("folded", true));
-    pressed.expect("it prints them all");
+    let press = |given| ActParams::new(print(), ActionName::Invoke).arguments(given);
+    window
+        .act::<method::ElementPerformAction>(press(given.with("folded", true)))
+        .expect("it prints them all");
     has_printed(&mut driver, "12 \"row 4\" true");
 
     let mut window = driver.main_window().expect("a window");
     let given = ArgumentValues::new().with("count", 13).with("size", 3);
-    let mut button = window.locate(print());
-    let refused = button.semantics_action_with(ActionName::Invoke, given);
+    let refused = window.act::<method::ElementPerformAction>(press(given));
     let refused = refused.expect_err("there are twelve, of one size");
     assert_eq!(refused.code(), Some(ErrorCode::InvalidArgument));
     let says = "count takes 1..=12, not 13; there is no argument size";
@@ -161,8 +163,8 @@ fn a_press_with_arguments_is_done_again() {
     let trace = record(&mut printer(), &dir, options, |driver| {
         let given = ArgumentValues::new().with("count", 3).with("note", "seat");
         let mut window = driver.main_window()?;
-        let mut button = window.locate(Locator::identifier("print"));
-        button.semantics_action_with(ActionName::Invoke, given)?;
+        let press = ActParams::new(Locator::identifier("print"), ActionName::Invoke);
+        window.act::<method::ElementPerformAction>(press.arguments(given))?;
         Ok(())
     });
     let report = trace::replay(&trace, &mut printer()).expect("it is replayed");

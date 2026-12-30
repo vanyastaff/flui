@@ -712,6 +712,13 @@ pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it
 /// the drag stays in the window, and ends there.
 ///
 /// Red-check: leave the feedback hidden when the escalation is refused.
+/// ```diff
+/// src/interaction/draggable.rs
+///      fn escalation_refused(&self, _error: DragError) {
+///          if let Some(feedback) = &self.feedback {
+/// -            feedback.show();
+/// +            let _ = feedback;
+/// ```
 pub(crate) fn a_drag_the_os_refuses_shows_its_feedback_again() {
     let shared = shared();
     shared.allowed.set(AllowedActions::new(
@@ -743,8 +750,10 @@ pub(crate) fn a_drag_the_os_refuses_shows_its_feedback_again() {
 /// -                Ok(DragStage::EscalationPending | DragStage::System)
 /// +                Err(_)
 /// @@
-/// -            // The operating system draws the drag outside the window.
-/// -            feedback.remove();
+///      fn lifted(&self) {
+///          if let Some(feedback) = &self.feedback {
+/// -            feedback.hide();
+/// +            let _ = feedback;
 /// ```
 pub(crate) fn a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window() {
     let shared = shared();

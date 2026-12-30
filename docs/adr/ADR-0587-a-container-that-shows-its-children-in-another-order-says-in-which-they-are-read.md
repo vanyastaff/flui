@@ -83,13 +83,10 @@ starts at:
 
 - `RenderFlex`, vertical with `Up`: last to first. A horizontal one answers 0: there `Up` moves children across the
   row and reorders none.
-- `RenderListBody`: last to first when it is reversed. A physical `AxisDirection` cannot tell a reversed body in
-  left-to-right text from a plain one in right-to-left text, so the render object is told how text reads:
-  `with_text_direction(TextDirection)` and `set_text_direction(TextDirection)`, `Ltr` until it is told. It is reversed
-  when it runs `BottomToTop`, or against the text: `RightToLeft` in `Ltr`, `LeftToRight` in `Rtl`. That is derived and
-  not a `reversed` flag beside the direction, which could contradict it, and a `BottomToTop` body made without the
-  widget is right with no further call. A turn of the text alone that changes the answer moves no child and reports
-  `SEMANTICS`.
+- `ListBody` holds a `RenderFlex`, which answers for it. A reversed vertical body is a column with `Up`. A reversed
+  horizontal one is a row begun at the edge reading ends at, which the flex cannot tell from a plain row in the
+  other text: it takes a field of its configuration that says the row runs against the text, and answers last to
+  first with it. A change of that field alone, with the text turned too, moves no child and reports `SEMANTICS`.
 - `RenderOverflowBar` with `Up`: last to first while its last layout is a column, 0 while it is a row.
 - `RenderWrap` with `Up`: by the runs of its last layout. A horizontal wrap is read from the last run to the first
   and each run as declared; a vertical one from the first run to the last and each run from its last child. The

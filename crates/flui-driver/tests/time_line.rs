@@ -6,7 +6,7 @@ use flui_driver::protocol::timeline::{
 use flui_driver::protocol::tree::WindowId;
 use std::sync::Arc;
 
-use flui_driver::time_line::{KEPT_EVENTS, Lane, SEGMENT_STEPS, Segment, TimeLine};
+use flui_driver::time_line::{Bar, KEPT_EVENTS, Lane, SEGMENT_STEPS, Segment, TimeLine};
 
 fn window() -> WindowId {
     WindowId::nth(1).expect("a window")
@@ -207,4 +207,135 @@ fn a_segment_keeps_a_bounded_number_of_steps() {
     assert!(work.take(TimelineJournal::Frames, of_frames(facts)));
 
     assert_eq!(segments(&work)[0].steps.len(), SEGMENT_STEPS);
+}
+
+fn bar(kind: WorkKind, depth: u8, began_us: u64, spent_us: f64, subject: u64) -> Bar {
+    Bar {
+        began_us,
+        spent_us,
+        kind,
+        depth,
+        subject,
+    }
+}
+
+/// A frame of 1000: two builds of one view of 100 each, and a layout of 500 that held a layout of
+/// 200, which held a build of 50.
+fn worked() -> Segment {
+    Segment {
+        bars: vec![
+            bar(WorkKind::Build, 0, 10, 100.0, 1),
+            bar(WorkKind::Build, 0, 120, 100.0, 1),
+            bar(WorkKind::Build, 2, 350, 50.0, 2),
+            bar(WorkKind::Layout, 1, 320, 200.0, 3),
+            bar(WorkKind::Layout, 0, 300, 500.0, 4),
+            bar(WorkKind::Phase, 0, 0, 1000.0, 5),
+        ],
+        ..Segment::default()
+    }
+}
+
+/// The subjects of `segment` with how often, how long by themselves and how long in all.
+fn shares(segment: &Segment) -> Vec<(u64, u32, f64, f64)> {
+    let shares = segment.breakdown().shares.into_iter();
+    shares
+        .map(|share| (share.subject, share.times, share.own_us, share.spent_us))
+        .collect()
+}
+
+#[test]
+fn the_kinds_add_up_to_the_whole_segment() {
+    let told = worked().breakdown();
+    let kinds = [told.build_us, told.layout_us, told.paint_us, told.rest_us];
+    assert_eq!(kinds, [250.0, 450.0, 0.0, 300.0]);
+    assert_eq!(kinds.iter().sum::<f64>(), 1000.0);
+}
+
+#[test]
+fn a_share_is_told_with_and_without_what_it_held_the_heaviest_first() {
+    let told = [
+        (4, 1, 300.0, 500.0),
+        (1, 2, 200.0, 200.0),
+        (3, 1, 150.0, 200.0),
+        (2, 1, 50.0, 50.0),
+    ];
+    assert_eq!(shares(&worked()), told);
+}
+
+/// The app writes a depth in a byte, so a tree deeper than that has parents and children at the
+/// same one.
+#[test]
+fn below_the_deepest_step_what_began_within_a_bar_is_what_it_held() {
+    let deep =
+        |began_us, spent_us, subject| bar(WorkKind::Layout, u8::MAX, began_us, spent_us, subject);
+    let segment = Segment {
+        bars: vec![
+            deep(100, 5.0, 1),
+            deep(120, 10.0, 2),
+            deep(110, 40.0, 3),
+            bar(WorkKind::Layout, u8::MAX - 1, 90, 80.0, 4),
+            bar(WorkKind::Phase, 0, 0, 200.0, 5),
+        ],
+        ..Segment::default()
+    };
+    let told = [
+        (4, 1, 35.0, 80.0),
+        (3, 1, 30.0, 40.0),
+        (2, 1, 10.0, 10.0),
+        (1, 1, 5.0, 5.0),
+    ];
+    assert_eq!(shares(&segment), told);
+    assert_eq!(segment.breakdown().rest_us, 120.0);
+}
+
+/// A frame whose tracks redraw at a tick has a set of steps for each time, and the engine may have
+/// told the passes of one alone.
+#[test]
+fn a_frame_that_is_drawn_again_is_told_as_it_was_drawn_first() {
+    let mut work = TimeLine::of(window());
+    let whole = entry(1, 1, true, &[(0, 1000.0, WorkKind::Phase, 0)]);
+    work.take(TimelineJournal::Work, of_work(vec![whole]));
+    let mut submitted = fact(1, FrameFactKind::Submitted, 7);
+    submitted.segment = Some(1);
+    let timed = |seq, kind, spans: &[(&str, u64, u64)]| {
+        let mut timed = fact(seq, kind, 7);
+        let spans = spans.iter();
+        timed.spans = spans
+            .map(|&(name, began, spent)| TimedSpan::new(name, began, spent))
+            .collect();
+        timed
+    };
+    let (steps, passes) = (FrameFactKind::Steps, FrameFactKind::Passes);
+    let facts = vec![
+        submitted,
+        timed(2, steps, &[("draw", 1000, 300), ("present", 1350, 100)]),
+        timed(3, passes, &[("runs", 1300, 50), ("runs", 1350, 20)]),
+        timed(4, passes, &[("runs", 17_000, 900)]),
+        timed(5, steps, &[("draw", 33_000, 7000)]),
+    ];
+    work.take(TimelineJournal::Frames, of_frames(facts));
+
+    let segment = &segments(&work)[0];
+    assert_eq!(segment.steps.len(), 6, "all are kept");
+    let told = segment.breakdown();
+    assert_eq!((told.raster_us, told.gpu_us), (400.0, 70.0));
+}
+
+/// Render objects are told by their type, so a row in a row is a subject within itself.
+#[test]
+fn a_subject_within_itself_took_no_longer_than_its_outermost() {
+    let segment = Segment {
+        bars: vec![
+            bar(WorkKind::Paint, 2, 130, 20.0, 1),
+            bar(WorkKind::Layout, 2, 120, 300.0, 1),
+            bar(WorkKind::Layout, 1, 110, 400.0, 1),
+            bar(WorkKind::Layout, 0, 100, 500.0, 1),
+            bar(WorkKind::Layout, 0, 700, 50.0, 1),
+            bar(WorkKind::Phase, 0, 0, 1000.0, 2),
+        ],
+        ..Segment::default()
+    };
+    // The paint is work of another kind, and has a share of its own.
+    let told = [(1, 4, 530.0, 550.0), (1, 1, 20.0, 20.0)];
+    assert_eq!(shares(&segment), told);
 }

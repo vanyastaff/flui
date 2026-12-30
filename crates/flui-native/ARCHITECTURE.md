@@ -1170,7 +1170,8 @@ trait depends on `flui-platform` instead.
   `zwp_relative_pointer_v1`, AppKit's deltas, the web's `movementX/Y`).
 - **The application's handler is passed to `run` (ADR-0254 §4).**
   `AppHandler` (in `platform.rs`) has one method per obligation:
-  `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `session_end`,
+  `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `opened`,
+  `refused_links`, `session_end`,
   `host_notice`, `exit_policy`, `wake_deadline` and `turn_deadline`, each
   borrowing the owner capability. Every loop keeps one `owner::app_delivery::AppDelivery`
   (`!Send + !Sync`), which its sources report to on the owner thread from construction on: `run` binds the handler on the
@@ -6811,6 +6812,11 @@ A `Stack` under it opens one connection for one hop, and answers its head and it
 Linux, WinHTTP, `NSURLSession`, `HttpURLConnection`. The stack follows no redirect, keeps no
 cookie and caches nothing, since those rules are the contract's (ADR-0498).
 
+- **Kept answers.** A request that asks (`HttpRequest::keep`) goes to the disk first, as to one more
+  origin with places of its own (`blocking::serving`), and from there on to its server with the
+  question whether what is kept still holds. What may be kept and how long it holds are functions of
+  the contract; `blocking::kept` holds the files, one for an answer, whole or not there (ADR-0612).
+
 - **Threads and places.** At most 64 threads for a client, each kept for ten seconds without work
   (`blocking::workers`). An origin has six places of its own, and up to 32 while its connection
   carries many requests at once, which `Connection::multiplexes` says; what it takes past six comes
@@ -6994,8 +7000,9 @@ when a snapshot ends its composition or changes the composed text, and is told t
 (`updateSelection`, and `updateExtractedText` for a monitoring input method). The focused field's
 own tap asks for the soft keyboard (`TextStoreHost::show_keyboard`, `FluiView.showKeyboard`), and
 the keyboard's Cut and Copy reach the clipboard except from a protected field. A key the native queue delivers while
-the view reports a composition is marked composing (`key_composition`): Android pre-dispatches
-every key to the input method, so such a key is one it passed on. `drag::android::AndroidTransfer` is the
+the view reports a composition is one the input method declined, since Android pre-dispatches
+every key to it. One that acts on text ends the composition and is the field's (`keys::edits_text`,
+`InputMethod::key_declined`), any other is marked composing (`key_composition`). `drag::android::AndroidTransfer` is the
 platform's one `DragTransport`: drags over the view mint offers from their
 `ClipDescription` (`drag::android::clip::offered`) and drops are answered from the cached
 feedback. `FluiView` holds a taken drop's `ClipData` and URI permissions under the offer's key

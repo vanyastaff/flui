@@ -10,7 +10,7 @@ use crate::paint::Image;
 
 mod cube;
 
-use cube::{CubeLevel, FACES, texel_direction, texel_solid_angle};
+use cube::{CubeLevel, FACES, FramedLevel, Radiance, texel_direction, texel_solid_angle};
 
 static ENVIRONMENT_MAP_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
@@ -38,7 +38,7 @@ const MAX_RADIANCE: f32 = 65_408.0;
 /// The surroundings of a scene as its surfaces reflect them: what a smooth metal mirrors, and what
 /// a rougher one sees of it, blurred by its lobe.
 ///
-/// Building one reads the whole image and filters it, a tenth to half a second of work that no
+/// Building one reads the whole image and filters it, 50 ms to 0.3 s of work that no
 /// frame repeats: build it once, off the UI thread where the application has a worker, and hand
 /// clones to the scenes. A clone shares the texels.
 ///
@@ -99,6 +99,7 @@ impl EnvironmentMap {
         while let Some(last) = sources.last().filter(|level| level.face() > 1) {
             sources.push(last.halved());
         }
+        let framed: Vec<_> = sources.iter().map(FramedLevel::new).collect();
         let count = levels_of(face);
         let mut texels = Vec::with_capacity(texels_of(face, count));
         for level in 0..count {
@@ -111,10 +112,15 @@ impl EnvironmentMap {
                     let source = &sources[(face / INTEGRATED_FACE).ilog2() as usize];
                     Some(integrated(source, side, alpha))
                 }
-                _ => Some(Lobe::new(alpha, face).filtered(&sources, side)),
+                _ => Some(Lobe::new(alpha, face).filtered(&framed, side)),
             };
             let level = filtered.as_ref().unwrap_or(&sources[0]);
-            texels.extend(level.texels().iter().map(|&rgb| encode_rgb9e5(rgb)));
+            texels.extend(
+                level
+                    .texels()
+                    .iter()
+                    .map(|&radiance| encode_rgb9e5(radiance)),
+            );
         }
         let radiance = RadianceSh9::project(&equirect);
         let id = ENVIRONMENT_MAP_MINT
@@ -232,16 +238,17 @@ impl Lobe {
     }
 
     /// What the lobe sees of `sources` around every direction of a level with faces of `side`.
-    fn filtered(&self, sources: &[CubeLevel], side: u32) -> CubeLevel {
+    fn filtered(&self, sources: &[FramedLevel], side: u32) -> CubeLevel {
+        let last = sources.len() - 1;
         CubeLevel::from_directions(side, |normal| {
             let (tangent, bitangent) = tangents(normal);
-            let mut sum = [0.0_f32; 3];
+            let mut sum = Radiance::default();
             for sample in &self.samples {
                 let [x, y, z] = sample.direction;
-                let direction = std::array::from_fn(|axis| {
-                    tangent[axis] * x + bitangent[axis] * y + normal[axis] * z
-                });
-                let radiance = sources[sample.level.min(sources.len() - 1)].sample(direction);
+                let radiance =
+                    sources[sample.level.min(last)].sample(std::array::from_fn(|axis| {
+                        tangent[axis] * x + bitangent[axis] * y + normal[axis] * z
+                    }));
                 for (sum, radiance) in sum.iter_mut().zip(radiance) {
                     *sum += radiance * sample.weight;
                 }
@@ -251,37 +258,80 @@ impl Lobe {
     }
 }
 
+/// How many lights [`integrated`] weighs at once: two of the narrowest vector registers, so that
+/// the sums of one are not waited for by the next.
+const LANES: usize = 8;
+
+/// Some texels of a level as lights, an array for each of their parts so that a processor works on
+/// all of them at once. The lights past the last texel have no size, and so no weight.
+struct Lights {
+    direction: [[f32; LANES]; 3],
+    solid_angle: [f32; LANES],
+    radiance: [[f32; LANES]; 3],
+}
+
+impl Lights {
+    /// The texels of `source`.
+    fn of(source: &CubeLevel) -> Vec<Self> {
+        let count = source.texels().len();
+        let first_of_each = (0..count).step_by(LANES);
+        first_of_each
+            .map(|first| {
+                let mut lights = Self {
+                    direction: [[0.0; LANES]; 3],
+                    solid_angle: [0.0; LANES],
+                    radiance: [[0.0; LANES]; 3],
+                };
+                for (lane, index) in (first..count.min(first + LANES)).enumerate() {
+                    let direction = texel_direction(source.face(), index);
+                    lights.solid_angle[lane] = texel_solid_angle(source.face(), index);
+                    for axis in 0..3 {
+                        lights.direction[axis][lane] = direction[axis];
+                        lights.radiance[axis][lane] = source.texels()[index][axis];
+                    }
+                }
+                lights
+            })
+            .collect()
+    }
+}
+
 /// What the lobe of `alpha` sees around every direction of a level with faces of `side`, summed
 /// over every texel of `source`.
 fn integrated(source: &CubeLevel, side: u32, alpha: f32) -> CubeLevel {
     let a2 = alpha * alpha;
-    let lights: Vec<([f32; 3], f32, [f32; 3])> = (0..source.texels().len())
-        .map(|index| {
-            let direction = texel_direction(source.face(), index);
-            let solid_angle = texel_solid_angle(source.face(), index);
-            (direction, solid_angle, source.texels()[index])
-        })
-        .collect();
-    CubeLevel::from_directions(side, |normal| {
-        let mut sum = [0.0_f32; 3];
-        let mut total = 0.0_f32;
-        for &(light, solid_angle, radiance) in &lights {
-            let n_dot_l = dot(normal, light);
-            if n_dot_l <= 0.0 {
-                continue;
-            }
-            // The half vector lies halfway between the light and the normal.
-            let weight = ggx(f32::midpoint(1.0, n_dot_l), a2) * n_dot_l * solid_angle;
-            total += weight;
-            for (sum, radiance) in sum.iter_mut().zip(radiance) {
-                *sum += radiance * weight;
+    let lights = Lights::of(source);
+    CubeLevel::from_directions(side, |[x, y, z]| {
+        let mut sums = [[0.0_f32; LANES]; 3];
+        let mut totals = [0.0_f32; LANES];
+        for lights in &lights {
+            let [across, up, along] = &lights.direction;
+            let weights: [f32; LANES] = std::array::from_fn(|lane| {
+                // A light behind the surface weighs nothing.
+                let n_dot_l = (x * across[lane] + y * up[lane] + z * along[lane]).max(0.0);
+                // The half vector lies halfway between the light and the normal.
+                ggx(0.5 + 0.5 * n_dot_l, a2) * n_dot_l * lights.solid_angle[lane]
+            });
+            totals = add(totals, weights);
+            for (sums, radiance) in sums.iter_mut().zip(&lights.radiance) {
+                *sums = add(
+                    *sums,
+                    std::array::from_fn(|lane| radiance[lane] * weights[lane]),
+                );
             }
         }
-        sum.map(|sum| sum / total)
+        let total: f32 = totals.iter().sum();
+        let [red, green, blue] = sums.map(|sums| sums.iter().sum::<f32>() / total);
+        [red, green, blue, 0.0]
     })
 }
 
+fn add(a: [f32; LANES], b: [f32; LANES]) -> [f32; LANES] {
+    std::array::from_fn(|lane| a[lane] + b[lane])
+}
+
 /// The GGX distribution at a half vector whose cosine to the normal, squared, is `cos2`.
+#[inline]
 fn ggx(cos2: f32, a2: f32) -> f32 {
     let denominator = cos2 * (a2 - 1.0) + 1.0;
     a2 / (std::f32::consts::PI * denominator * denominator)
@@ -308,21 +358,36 @@ fn tangents([x, y, z]: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     )
 }
 
-/// `rgb` as nine bits a channel over one exponent of five (`RGB9E5`), to the nearest.
-fn encode_rgb9e5(rgb: [f32; 3]) -> u32 {
-    let rgb = rgb.map(|value| value.clamp(0.0, MAX_RADIANCE));
+/// `red`, `green` and `blue` as nine bits a channel over one exponent of five (`RGB9E5`), to the nearest.
+fn encode_rgb9e5([red, green, blue, _]: Radiance) -> u32 {
+    let rgb = [red, green, blue].map(|value| value.clamp(0.0, MAX_RADIANCE));
     let largest = rgb[0].max(rgb[1]).max(rgb[2]);
     if largest <= 0.0 {
         return 0;
     }
     // The exponent of the largest, biased by 15, one more where nine bits round past the last.
-    let mut exponent = (largest.log2().floor() as i32).max(-16) + 16;
-    let step = |exponent: i32| 2.0_f32.powi(exponent - 24);
-    if (largest / step(exponent)).round() >= 512.0 {
+    let mut exponent = floor_log2(largest).max(-16) + 16;
+    // How many steps of nine bits make one: a power of two, so to multiply by it is exact.
+    let steps = |exponent: i32| f32::from_bits(((24 - exponent + 127) as u32) << 23);
+    if rounded(largest * steps(exponent)) >= 512 {
         exponent += 1;
     }
-    let [r, g, b] = rgb.map(|value| (value / step(exponent)).round() as u32);
+    let steps = steps(exponent);
+    let [r, g, b] = rgb.map(|value| rounded(value * steps));
     r | g << 9 | b << 18 | (exponent as u32) << 27
+}
+
+/// The whole part of the base-2 logarithm of a positive `value`, which its exponent is; below the
+/// least normal number, -127.
+fn floor_log2(value: f32) -> i32 {
+    (value.to_bits() >> 23) as i32 - 127
+}
+
+/// `value`, which is not below zero, to the nearest whole number, a half upwards. `f32::round` is
+/// a call into the C library where the processor is not known to have the instruction.
+fn rounded(value: f32) -> u32 {
+    let whole = value as u32;
+    whole + u32::from(value - whole as f32 >= 0.5)
 }
 
 fn content_hash(face: u32, texels: &[u32], radiance: &RadianceSh9) -> u64 {

@@ -134,10 +134,11 @@ impl SlotRuns {
                 .fold(Scope::EMPTY, Scope::join);
         }
         let first = block * BLOCK;
+        let mut slots = next.slot_scopes();
         entries[first..(first + BLOCK).min(entries.len())]
             .iter()
             .filter_map(|index| match &content.entries()[index.get()] {
-                Entry::Slot { node, .. } => Some(next.slot_scope(node.key())),
+                Entry::Slot { node, .. } => Some(slots.of(node.key())),
                 _ => None,
             })
             .fold(Scope::EMPTY, Scope::join)
@@ -231,6 +232,11 @@ impl RunsBeside {
     /// Lets go of `node`'s runs: its content is another, or which children changed is not told.
     pub(super) fn forget(&mut self, node: NodeKey) {
         self.parents.retain(|runs| runs.node != node);
+    }
+
+    /// Whether `node`'s runs are kept.
+    pub(super) fn keeps(&self, node: NodeKey) -> bool {
+        self.parents.iter().any(|runs| runs.node == node)
     }
 
     /// Notes that `changed` of `node`'s children draw otherwise.

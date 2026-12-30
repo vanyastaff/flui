@@ -71,6 +71,7 @@ var clamped_sampler: sampler;
 var environment_map: texture_cube<f32>;
 
 @group(1) @binding(0)
+// Of the base colour.
 var mat_sampler: sampler;
 @group(1) @binding(1)
 var base_color_tex: texture_2d<f32>;
@@ -86,12 +87,23 @@ var emissive_tex: texture_2d<f32>;
 // r = how much of its surroundings the point sees.
 @group(1) @binding(7)
 var occlusion_tex: texture_2d<f32>;
+// Each map's own sampler, as it may be read at the second coordinates in another way.
+@group(1) @binding(8)
+var mr_sampler: sampler;
+@group(1) @binding(9)
+var normal_sampler: sampler;
+@group(1) @binding(10)
+var emissive_sampler: sampler;
+@group(1) @binding(11)
+var occlusion_sampler: sampler;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
+    // Its place on an octahedron laid flat (`offOctahedron`).
+    @location(1) normal: vec2<f32>,
     @location(2) tangent: vec4<f32>,
-    @location(3) uv: vec2<f32>,
+    // xy = the first coordinates, zw = the second
+    @location(3) uvs: vec4<f32>,
     // Linear shares of the base colour.
     @location(14) color: vec4<f32>,
 }
@@ -112,7 +124,7 @@ struct InstanceIn {
     @location(11) base_color: vec4<f32>,
     // x = metallic, y = roughness, z = normal map scale (0 = no map), w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
     @location(12) pbr_params: vec4<f32>,
-    // xyz = linear emissive, w = where the finish is found (`finish_reading`)
+    // xyz = linear emissive, w = how the maps are read (`map_reading`)
     @location(13) emissive: vec4<f32>,
 }
 
@@ -122,6 +134,7 @@ struct VertexOut {
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) world_tangent: vec4<f32>,
+    // Of the base colour.
     @location(3) uv: vec2<f32>,
     @location(4) @interpolate(flat) base_color: vec4<f32>,
     @location(5) @interpolate(flat) pbr_params: vec4<f32>,
@@ -130,6 +143,7 @@ struct VertexOut {
     @location(7) @interpolate(flat) factors: vec3<f32>,
     // Linear shares of the base colour.
     @location(8) color: vec4<f32>,
+    @location(9) second_uv: vec2<f32>,
 }
 
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
@@ -294,6 +308,13 @@ fn shadowFace(offset: vec3<f32>) -> ShadowFace {
     return ShadowFace(select(5u, 4u, ahead), size.z, vec2<f32>(select(offset.x, -offset.x, ahead), offset.y));
 }
 
+// The direction at `place` of an octahedron whose lower half is folded out over the corners of a square.
+fn offOctahedron(place: vec2<f32>) -> vec3<f32> {
+    let height = 1.0 - abs(place.x) - abs(place.y);
+    let back = max(-height, 0.0);
+    return normalize(vec3<f32>(place - select(vec2<f32>(-back), vec2<f32>(back), place >= vec2<f32>(0.0)), height));
+}
+
 @vertex
 fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     var out: VertexOut;
@@ -308,14 +329,16 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
         instance.normal_col1.xyz,
         instance.normal_col2.xyz,
     );
-    out.world_normal = safeNormalize(nmat * in.normal, vec3<f32>(0.0, 0.0, 1.0));
+    let normal = offOctahedron(in.normal);
+    out.world_normal = safeNormalize(nmat * normal, vec3<f32>(0.0, 0.0, 1.0));
     let wt = safeNormalize((model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
     // The map of the normals keeps the outside outside, so under a mirror the two axes of the surface and
     // its normal turn the other way around.
-    let bitangent = (model * vec4<f32>(cross(in.normal, in.tangent.xyz), 0.0)).xyz;
+    let bitangent = (model * vec4<f32>(cross(normal, in.tangent.xyz), 0.0)).xyz;
     let is_mirrored = dot(cross(out.world_normal, wt), bitangent) < 0.0;
     out.world_tangent = vec4<f32>(wt, select(in.tangent.w, -in.tangent.w, is_mirrored));
-    out.uv = in.uv;
+    out.uv = in.uvs.xy;
+    out.second_uv = in.uvs.zw;
     out.base_color = instance.base_color;
     out.color = in.color;
     out.pbr_params = instance.pbr_params;
@@ -357,15 +380,20 @@ fn encodedForTarget(linear: vec3<f32>, shown: vec3<f32>) -> vec3<f32> {
     return linearToSrgb(shown);
 }
 
+// The coordinates the map of `bit` is read at. A select is no branch, so the steps of a texture stay uniform.
+fn uvOf(in: VertexOut, bit: u32) -> vec2<f32> {
+    return select(in.uv, in.second_uv, (u32(in.emissive.w) & bit) != 0u);
+}
+
 // Shades a fragment whose base colour is `premul_base`, and answers its premultiplied,
 // output-encoded colour.
 // The texture samples come first, before any branch on a per-fragment
 // value, so their implicit derivatives are taken in uniform control flow.
 fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> vec4<f32> {
-    let mr_sample = textureSample(mr_tex, mat_sampler, in.uv);
-    let nrm_sample = textureSample(normal_tex, mat_sampler, in.uv);
-    let glow_sample = textureSample(emissive_tex, mat_sampler, in.uv);
-    let open_sample = textureSample(occlusion_tex, mat_sampler, in.uv);
+    let mr_sample = textureSample(mr_tex, mr_sampler, uvOf(in, 4u));
+    let nrm_sample = textureSample(normal_tex, normal_sampler, uvOf(in, 8u));
+    let glow_sample = textureSample(emissive_tex, emissive_sampler, uvOf(in, 16u));
+    let open_sample = textureSample(occlusion_tex, occlusion_sampler, uvOf(in, 32u));
 
     let raw_tex = image_sample(premul_base, in.uv, mat_sampler, scene_u.headroom.x);
     let straight_tex = raw_tex.rgb / max(raw_tex.a, 1e-5);
@@ -379,14 +407,15 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
     if (alpha <= 1e-4) {
         discard;
     }
-    if (in.emissive.w > 1.5) {
+    let finish = u32(in.emissive.w) & 3u;
+    if (finish == 2u) {
         // No light reaches it, and the tone map, which fits light to a screen, is not for its colour.
         return vec4<f32>(encodedForTarget(base_linear, base_linear) * alpha, alpha);
     }
 
     var metallic = in.pbr_params.x;
     var perceptual_roughness = in.pbr_params.y;
-    if (in.emissive.w > 0.5) {
+    if (finish == 1u) {
         perceptual_roughness = clamp(perceptual_roughness * mr_sample.g, 0.04, 1.0);
         metallic = clamp(metallic * mr_sample.b, 0.0, 1.0);
     }

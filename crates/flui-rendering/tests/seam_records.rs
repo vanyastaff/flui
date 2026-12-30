@@ -837,11 +837,7 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
         Box::new(SliverCrossAxisParentData::new(
             SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
         )),
-        Box::new(TableCellParentData::new(
-            0,
-            0,
-            TableCellVerticalAlignment::Middle,
-        )),
+        Box::new(TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Middle)),
     ];
     let defaults: Vec<Box<dyn ParentData>> = vec![
         Box::new(BoxParentData::default()),
@@ -1081,7 +1077,8 @@ fn a_3d_command_says_what_its_scene_holds() {
     };
     use flui_painting::scene3d::{
         AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
-        EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, SurfaceContent,
+        EnvironmentMap, MaterialMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, SurfaceContent,
+        TextureWrap,
     };
     use std::sync::Arc;
 
@@ -1144,7 +1141,7 @@ fn a_3d_command_says_what_its_scene_holds() {
     assert_eq!(parted(&kept, &reflected(200)), 1, "what surfaces reflect");
 
     type Dress<'a> = &'a dyn Fn(&mut MeshInstance3d);
-    let of_mesh: [(&str, Dress<'_>); 18] = [
+    let of_mesh: [(&str, Dress<'_>); 21] = [
         ("mesh", &|mesh| mesh.mesh = Mesh3d::cube(2.0)),
         ("place", &|mesh| mesh.transform = Matrix4::rotation_y(0.5)),
         ("colour", &|mesh| mesh.material.base_color[0] = 0.125),
@@ -1157,6 +1154,13 @@ fn a_3d_command_says_what_its_scene_holds() {
         }),
         ("alpha", &|mesh| {
             mesh.material.alpha_mode = AlphaMode::Cutout { cutoff: 0.5 };
+        }),
+        ("wrap", &|mesh| {
+            mesh.material.wrap = [Some(TextureWrap::Clamp), None];
+        }),
+        ("pixelated", &|mesh| mesh.material.pixelated ^= true),
+        ("second coordinates", &|mesh| {
+            mesh.material.second_maps = [MaterialMap::Normal].into();
         }),
         ("light", &|mesh| mesh.material.unlit ^= true),
         ("sides", &|mesh| mesh.material.double_sided ^= true),

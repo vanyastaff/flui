@@ -20,7 +20,12 @@ use flui_widgets::{
 
 /// The press that went down is the one whose drag is lifted, and its source hears how it ended.
 ///
-/// Red-check: leave `lift` of the application's window handler at `None`.
+/// Red-check: route no lift to the runtime.
+/// ```diff
+/// src/app/runner/window_routes.rs
+/// -        contained(None, "window lift", || self.lift.call(press).flatten())
+/// +        contained(None, "window lift", || self.lift.call(press).flatten().filter(|_| false))
+/// ```
 #[test]
 fn the_drag_of_a_window_is_lifted_by_the_platform() {
     let log = Rc::new(RefCell::new(Vec::new()));
