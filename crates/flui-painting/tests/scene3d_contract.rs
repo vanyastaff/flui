@@ -797,6 +797,18 @@ pub fn content_hash_follows_equality_and_every_builder() {
         fingerprint(&lit(false)),
         "a list is recorded again as its surface leaves the light"
     );
+    let read_otherwise = [
+        material().pixelated(true),
+        material().wrap(TextureWrap::Clamp, TextureWrap::Repeat),
+    ];
+    for read in read_otherwise {
+        let read = with_material(&|_| read.clone());
+        assert_ne!(
+            fingerprint(&read),
+            fingerprint(&lit(true)),
+            "a list is recorded again as its textures are read otherwise"
+        );
+    }
     for (index, (label, variant)) in variants.iter().enumerate() {
         for (other_label, other) in &variants[index + 1..] {
             assert_ne!(variant, other, "{label} differs from {other_label}");
