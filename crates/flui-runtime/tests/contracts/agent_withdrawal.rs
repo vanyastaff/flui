@@ -295,13 +295,13 @@ fn a_cancelled_wait_frees_the_conversation_for_the_next_request() {
 #[test]
 fn a_wait_that_is_held_says_so_before_the_event_it_waits_for() {
     let service = service(Limits::default(), None);
-    let (mut host, _agent, presses) = shown(&service);
+    let (mut host, _agent, presses) = shown_in(&service, |page| Awaiting { page });
     let waker = Waker::noop().clone();
     let now = Instant::now();
     let mut acts = greeted(&service, now, &waker);
     let window = listed_window(&mut acts, &mut host, now, &waker);
     let mut waits = greeted_as(&service, now, &waker, Some("observer")).0;
-    let wait = wait_for(&window, EventName::InputEntryAdded);
+    let wait = wait_for(&window, EventName::WindowSnapshotChanged);
     send(&mut waits, 1, "wait.until", &wait, now, &waker);
     let said = transmitted(&mut waits);
     assert!(said.is_empty(), "the window has not taken it: {said:?}");
@@ -314,8 +314,8 @@ fn a_wait_that_is_held_says_so_before_the_event_it_waits_for() {
     }
     assert_eq!(said, [json!({ "parked": 1 })]);
 
-    let tap = json!({ "window": window, "locator": { "name": "Go" } });
-    send(&mut acts, 2, "element.tap", &tap, now, &waker);
+    send(&mut acts, 2, "element.perform_action", &tap(), now, &waker);
+    answer(&mut acts, &mut host, 2, now, &waker);
     let ended = answer(&mut waits, &mut host, 1, now, &waker);
     assert_eq!(ended["result"]["end"], "satisfied", "{ended}");
     assert_eq!(presses.load(Ordering::SeqCst), 1);
