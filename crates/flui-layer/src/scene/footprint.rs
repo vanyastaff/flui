@@ -48,7 +48,8 @@ pub(crate) struct FootprintCost {
     pub(crate) filter_input_reads: u64,
     /// Effects and slots read to bring the stored bounds up to date.
     pub(crate) bounds_reads: u64,
-    /// Chains to the surface read for the placed boundaries.
+    /// Chains to the surface read for the placed boundaries, that of one read by its parts beside
+    /// the one that placed it.
     pub(crate) placed_chains: u64,
 }
 
@@ -193,6 +194,10 @@ pub(crate) fn patch_damage(
     let (old, new) = (Geometry::new(base), Geometry::new(next));
     let mut footprints = Footprints::new(rects);
     for &key in facts.touched.as_slice() {
+        // Nothing adds to the whole window.
+        if footprints.full.is_some() {
+            break;
+        }
         if Some(key) == facts.skip {
             continue;
         }
@@ -218,6 +223,10 @@ pub(crate) fn patch_damage(
     // folded once for the run, and once for both versions where the patch left it.
     let mut placed = PlacedLanding::new([old, new], facts);
     for &key in facts.placed.as_slice() {
+        // Nothing adds to the whole window.
+        if footprints.full.is_some() {
+            break;
+        }
         if Some(key) == facts.skip {
             continue;
         }
@@ -232,6 +241,9 @@ pub(crate) fn patch_damage(
     }
     cost.placed_chains += placed.chains;
     for &(before, after) in moved.iter() {
+        if footprints.full.is_some() {
+            break;
+        }
         footprints.add(old.entry_reach(before.node, before.entry));
         footprints.add(new.entry_reach(after.node, after.entry));
     }

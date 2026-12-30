@@ -645,13 +645,14 @@ shaped or laid out, so a new one marks `PAINT` alone. The icon multiplies its op
 as it paints. `harness_paragraph_follows_its_live_color` and `harness_icon_follows_its_live_color`
 hold the marks, the change of source and the detach.
 
-### A physical surface reads a live colour or elevation at paint
+### A physical surface reads a live colour, elevation or side at paint
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
-colour and the elevation (ADR-0423 §3).
+colour and the elevation (ADR-0423 §3), and `RenderPhysicalModel` one for its side, the line along
+its outline, painted over the fill and under the child, so a focus ring over the child covers it.
 A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
-The three are one `Source` in one `Watched` field, `SurfacePaint` (`proxy/surface_paint.rs`). It
+The four are one `Source` in one `Watched` field, `SurfacePaint` (`proxy/surface_paint.rs`). It
 listens once to each distinct source the values read, compared by its `Rc`, so a button's fill and
 elevation, read from one source, are one subscription, and a surface whose values are fixed asks
 the heap for nothing. Two are the same source when each value paints alike: an update that brings
@@ -664,7 +665,8 @@ same function.
 `harness_physical_shape_values_of_one_source_subscribe_once`,
 `harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach, and
 an update while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
-live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
+live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it, and
+`harness_physical_model_paints_its_side_along_its_outline` the side.
 
 ### A decorated box reads its fill and border at paint
 

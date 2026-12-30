@@ -1,9 +1,14 @@
+//! Scissors settled once a segment is recorded.
+//!
 //! One scissor for draws that are cut by none (ADR-0510 §5).
 //!
 //! A clip gives each draw under it a scissor, and a scissor is state of the pass: 192 pictures in
 //! a circle each were 192 calls. Most of those scissors leave their draw as it is, for the clip
 //! was made to its bounds. Such a scissor may be any larger one, so neighbours take one around
 //! both.
+//!
+//! A layer that is to share its target has a scissor cut what it draws past its bounds
+//! ([`DrawSegment::cut_to`], ADR-0429 §4).
 
 use std::ops::Range;
 
@@ -140,7 +145,94 @@ fn join_spans<T: Scissored>(
     spans.truncate(budget, kept);
 }
 
+/// Cuts to `within` each of `spans` that holds an instance of `range`.
+fn cut_spans<T: Scissored + InstanceSpan>(
+    spans: &mut BudgetVec<T>,
+    range: &Range<usize>,
+    within: RootRect,
+) {
+    let first = spans.partition_point(|span| span.instances().end <= range.start);
+    for span in &mut spans[first..] {
+        if span.instances().start >= range.end {
+            break;
+        }
+        cut(span.scissor(), within);
+    }
+}
+
+fn cut(scissor: &mut ScissorRect, within: RootRect) {
+    *scissor = Some(scissor.map_or(within, |scissor| scissor.intersection(within)));
+}
+
 impl DrawSegment {
+    /// Has the draws of the segment change no pixel of `on` outside `target`, as a target of those pixels alone would.
+    pub(crate) fn cut_to(&mut self, target: PixelBox, on: PixelBox) {
+        let Some(within) = target.scissor() else {
+            return;
+        };
+        for place in 0..self.runs.len() {
+            let run = &self.runs[place];
+            let ink = run.ink.unwrap_or_else(|| self.ink_of(&run.kind)).cut_to(on);
+            if ink.cut_to(target) != ink {
+                self.cut_run(place, within);
+            }
+        }
+    }
+
+    /// Has the run at `place` change no pixel outside `within`.
+    fn cut_run(&mut self, place: usize, within: RootRect) {
+        let run = &mut self.runs[place];
+        if let Some(ink) = &mut run.ink {
+            *ink = ink.within(Some(within));
+        }
+        match &run.kind {
+            DrawRun::Rect(range) => cut_spans(&mut self.rect_scissors, range, within),
+            DrawRun::EllipticalRect(range) => {
+                cut_spans(&mut self.elliptical_rect_scissors, range, within);
+            }
+            DrawRun::Arc(range) => cut_spans(&mut self.arc_scissors, range, within),
+            DrawRun::Shadow(range) => cut_spans(&mut self.shadow_scissors, range, within),
+            DrawRun::Glyph(range) => cut_spans(&mut self.glyph_scissors, range, within),
+            DrawRun::PlacedGlyph(range) | DrawRun::GradientGlyph(range) => {
+                cut_spans(&mut self.placed_glyph_scissors, range, within);
+            }
+            DrawRun::LinearGradient(range) => {
+                cut_spans(&mut self.linear_gradient_runs, range, within);
+            }
+            DrawRun::RadialGradient(range) => {
+                cut_spans(&mut self.radial_gradient_runs, range, within);
+            }
+            DrawRun::SweepGradient(range) => {
+                cut_spans(&mut self.sweep_gradient_runs, range, within);
+            }
+            DrawRun::Tess(range) => {
+                for batch in &mut self.tess_batches[range.clone()] {
+                    cut(&mut batch.scissor, within);
+                }
+            }
+            DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
+                for batch in &mut self.resident_mesh_batches[range.clone()] {
+                    cut(&mut batch.scissor, within);
+                }
+            }
+            DrawRun::CachedImage(range) => {
+                for draw in &mut self.cached_images[range.clone()] {
+                    cut(&mut draw.scissor, within);
+                }
+            }
+            DrawRun::ExternalImage(range) | DrawRun::ReadingImage(range) => {
+                for image in &mut self.external_images[range.clone()] {
+                    cut(&mut image.scissor, within);
+                }
+            }
+            DrawRun::ShaderFill(range) => {
+                for fill in &mut self.shader_fills[range.clone()] {
+                    cut(&mut fill.scissor, within);
+                }
+            }
+        }
+    }
+
     /// Gives neighbours of a run one scissor where that leaves each the pixels its own did, so
     /// that one call draws them.
     ///

@@ -601,13 +601,21 @@ pointer and a drag moves the chart; Page Down and Page Up go from one such frame
 over the turns of the window that had nothing to do, Home shows all that is still kept (the oldest
 frames go once a quarter of a million events are held) and End follows the app again.
 
-Under the chart stand the bar under the pointer, or the one a click chose, with what it timed, how long
+Under the chart, "Frame" tells the bar under the pointer, or the one a click chose, with what it timed, how long
 it took, the frame it belongs to and, for a view, the line that created it; how the time of that bar's
 frame splits into build, layout, paint, semantics, the scene, the rest, raster and GPU, a redraw of it
 left out; and the seven widgets, render objects or passes that took the most of it by themselves,
 without what they held. With no bar pointed at or chosen the last two are of the last frame on the
 chart. What was recorded stays on the screen once "Record" is off, and the next recording begins an
 empty chart; an app that records nothing times nothing.
+
+Three tables beside it add up the frames that are on the chart, one or all that is kept. "Heaviest" tells
+what their time went to and lists each kind of work on each widget or render object: how often it was
+done, how long it took by itself and with what it held. "Call tree" lists the same under what held it; a
+call that is the only one its holder made stands beside it, and the way that took the most time is open
+when it is first listed. "Events" lists every piece of work in the order they began. In the first and the
+last a click on a column's name sorts by it. A click on a row chooses the longest piece of work it stands
+for on the chart, and "Go to its frame" then shows its frame.
 
 It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
 frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A

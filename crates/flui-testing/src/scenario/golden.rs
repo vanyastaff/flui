@@ -3,6 +3,7 @@
 
 use std::panic::Location;
 
+use flui_layer::{LayerTree, TrackTime};
 use flui_painting::pixels::GoldenFrame;
 
 use super::{Headless, Settled, Target, TestError};
@@ -73,7 +74,7 @@ where
 
     fn drawn_and_held(&self, goldens: &Goldens, name: &str) -> Result<Held, String> {
         GoldenFrame::check_name(name).map_err(|error| error.to_string())?;
-        let (tree, size) = self
+        let (tree, size, at) = self
             .held_frame()
             .map_err(|reason| format!("{name}: {reason}"))?;
         let renderer = match goldens.renderer_for(name) {
@@ -81,7 +82,7 @@ where
             Err(held) => return held.map_err(|failure| failure.to_string()),
         };
         let rgba = renderer
-            .rasterize(tree, size)
+            .rasterize(tree, size, at)
             .map_err(|error| format!("{name}: the frame does not draw: {error}"))?;
         goldens
             .hold(name, renderer.adapter(), size, &rgba)
@@ -108,16 +109,17 @@ where
     /// When the window has presented no frame, the test has ended, or the renderer refuses the
     /// size or fails to draw.
     pub fn try_screenshot(&self, renderer: &dyn Rasterize) -> Result<Screenshot, String> {
-        let (tree, size) = self.held_frame()?;
+        let (tree, size, at) = self.held_frame()?;
         let rgba = renderer
-            .rasterize(tree, size)
+            .rasterize(tree, size, at)
             .map_err(|error| error.to_string())?;
         Ok(Screenshot::new(size, rgba))
     }
 
-    /// The layer tree the window presented last and the size in device pixels of the surface
-    /// it was presented into, which its device-pixel-ratio layer was painted for.
-    fn held_frame(&self) -> Result<(&flui_layer::LayerTree, (u32, u32)), String> {
+    /// The layer tree the window presented last, the size in device pixels of the surface it was
+    /// presented into, which its device-pixel-ratio layer was painted for, and the time the
+    /// raster side draws its tracks at now.
+    fn held_frame(&self) -> Result<(&LayerTree, (u32, u32), TrackTime), String> {
         let host = self
             .held()
             .connection()
@@ -127,6 +129,7 @@ where
         let tree = sink
             .layer_tree()
             .ok_or("the window has presented no frame")?;
-        Ok((tree, sink.device_size()))
+        let at = host.shown_at().unwrap_or(TrackTime::REST);
+        Ok((tree, sink.device_size(), at))
     }
 }
