@@ -1,9 +1,11 @@
-//! What lies under the quads a run mixes itself ([`DrawRun::ReadingImage`]), copied before the pass
-//! that draws them opens: no pass reads its own attachment.
+//! What lies under the quads a run mixes itself ([`ReadingImage`]), copied before the pass that draws them
+//! opens: no pass reads its own attachment.
 //!
 //! The runs of a segment take turns with one texture. The quads of a run do not meet, nor those of the runs that
-//! share a copy ([`RecordedRun::shares_copy`]), so one copy
-//! serves them all, however many layers, filters and shadows they show (ADR-0429 §4).
+//! share a copy ([`RecordedRun::shares_copy`]), so one copy serves them all, however many layers, filters and
+//! shadows they show (ADR-0429 §4).
+//!
+//! [`ReadingImage`]: crate::record::command_ir::DrawRun::ReadingImage
 
 use std::ops::Range;
 
