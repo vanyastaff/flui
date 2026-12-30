@@ -1831,6 +1831,10 @@ root, and its diagnosis names the directory (`StepCapture`).
 1. Where the test calls `Tester::recompute`, a retained result that a reassemble computes
    differently fails there, named by its seam and node (`TestError::Stale`), with both captures
    written. No second run is needed.
+   With `FLUI_TEST_RECOMPUTE=1` the end of every headless test does it, and fails its `recompute` check.
+   `weekly.yml` runs the three widget suites that way. A test whose tree parts from its recomputation by what
+   the test does on purpose (a build that panics once, a focus node made at each build) says so with
+   `common::is_not_for_recomputation`.
 2. Otherwise run the test again on a commit where it passes, with every step captured, and compare
    the two roots:
 
@@ -2252,7 +2256,8 @@ A scheduled `weekly.yml` workflow (Mondays, or manually via
 moves every dependency to its newest compatible version at least 3 days old
 (`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
 workspace in the release profile, which no pull request compiles, builds a created project for the
-desktop, tries [the breaks that tests name](#a-break-a-test-names), proves the frame arena with Kani, and checks the workspace on
+desktop, tries [the breaks that tests name](#a-break-a-test-names), holds the end of every widget test to its
+recomputation, proves the frame arena with Kani, and checks the workspace on
 nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
