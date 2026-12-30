@@ -6,11 +6,12 @@ use std::sync::Arc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
-use flui_painting::styling::{Color, Shadow};
+use flui_painting::styling::{Color, Gradient, LinearGradient, Shadow};
 use flui_painting::testing::{bound_shape_cache, text_context_rebreaks, text_context_shapings};
 use flui_painting::typography::{
-    FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration, TextIndent, TextOverflow,
-    TextSpan, TextStyle, TextWrap,
+    DecorationThickness, FontStyle, FontWeight, InlineSpan, TextAlign, TextDecoration,
+    TextDecorationLines, TextDecorationStyle, TextFill, TextIndent, TextOverflow, TextSpan,
+    TextStyle, TextWrap,
 };
 use flui_painting::{
     Canvas, DamageExtent, DrawOp, FontCollection, Invalidation, MeasuringCanvas, ShapedParagraph,
@@ -313,6 +314,32 @@ pub(crate) fn edge_cases() -> Vec<(&'static str, TextSpan)> {
             "words of a dictionary",
             TextSpan::new("ภาษาไทย ราคา ตลาด อาหาร ชาวนา ภาพ มาก ขาย นาน ยา ภาษาไทย ราคา ตลาด"),
         ),
+        (
+            "ideographs",
+            TextSpan::new("\u{4e00}\u{4e8c}\u{4e09}\u{3002}\u{56db}\u{4e94}\u{ff0c}".repeat(12)),
+        ),
+        (
+            "ideographs among words",
+            TextSpan::new(
+                "FLUI \u{306f} Rust \u{306e}\u{6f22}\u{5b57}\u{3067}\u{3059}\u{3002}\n".repeat(2)
+                    + PROSE,
+            ),
+        ),
+        (
+            "hyphens",
+            TextSpan::new("a well-known state-of-the-art run-of-the-mill x-ray \u{200b}".repeat(6)),
+        ),
+        (
+            "kerned past a place to break",
+            TextSpan::new(
+                "a T\u{200b}o T\u{200b}oT\u{200b}o V\u{200b}A AT\u{200b}oT\u{200b}oT\u{200b}o "
+                    .repeat(9),
+            ),
+        ),
+        (
+            "breaks no line ends at",
+            TextSpan::new("international\u{b}nationalize\u{b}\u{c}internationalization ".repeat(4)),
+        ),
         ("rich", rich()),
     ]
 }
@@ -370,6 +397,9 @@ pub(crate) fn a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_line
             | "ligatures"
             | "close letters"
             | "spaces and hard breaks"
+            | "ideographs"
+            | "ideographs among words"
+            | "hyphens"
             | "a break set as the text after another" => 0..=0,
             "tight letters" | "a letter set back" | "a letter wider than the line" => {
                 1..=placed + widths
@@ -1272,8 +1302,9 @@ fn assert_holds_closely(measured: Option<DamageExtent>, drawn: Option<DamageExte
     );
 }
 
-/// A canvas that measures learns of a drawn text the extent its drawing has, of one an ellipsis
-/// may cut a box that holds it and is an ellipsis wider at most, and counts the
+/// A canvas that measures learns of a drawn text the extent its drawing has. Of one with lines or
+/// a background beside its glyphs it learns a box that holds that extent. Of one an ellipsis
+/// may cut it learns a box that holds it and is an ellipsis wider at most, and it counts the
 /// draws and answers the box it does, in every setting a layout depends on and wherever the
 /// text is drawn, and collects no glyph for it: not of the text, and not of the shadow it casts.
 pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
@@ -1358,7 +1389,10 @@ pub(crate) fn a_measuring_canvas_learns_the_extent_a_drawing_has() {
                 let drawn = drawing.finish();
                 let drawn = (drawn.damage_extent(), (drawn.len(), drawn.bounds()));
                 let at = format!("{name} at a width of {width}, {place}");
-                if painter.overflow().is_ellipsis() {
+                let beside = width == NARROW && matches!(name, "underlined" | "highlighted");
+                if beside {
+                    assert_holds_closely(measured.0, drawn.0, &at);
+                } else if painter.overflow().is_ellipsis() {
                     assert_eq!(measured.1, drawn.1, "{at}");
                     assert_holds_closely(measured.0, drawn.0, &at);
                 } else {
@@ -1422,5 +1456,170 @@ pub(crate) fn a_measure_collects_no_glyph() {
             reach,
             "{name}: {reach:?} holds {drawn:?}"
         );
+    }
+}
+
+/// A line may end between two pieces of a word by its sum where the piece past the next one keeps
+/// its width as well: a face that sets a letter by the two before it changes it from there. Of one
+/// that does not Parley is asked.
+pub(crate) fn an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley() {
+    let breakings = |tail: &str| {
+        let first = "nnnnnnnnnnnnnnnn\u{200b}";
+        let mut ctx = TextContext::new(&fonts());
+        let mut painter = painter(TextSpan::new(format!("{first}mmmmmm\u{200b}{tail}")));
+        let mut lay_out = |width| {
+            painter.layout(&mut ctx, 0.0, width).expect("lays out");
+            let lines = painter.line_metrics();
+            (lines[0].end_index, lines.len(), text_context_rebreaks(&ctx))
+        };
+        let width = (1..400_u32)
+            .rev()
+            .map(f64::from)
+            .find(|&width| lay_out(width).0 == first.len())
+            .expect("premise: a width ends a line after the first piece");
+        let (_, whole, before) = lay_out(f64::INFINITY);
+        let (end, lines, after) = lay_out(width);
+        assert_eq!((whole, end, lines), (1, first.len(), 2), "premise");
+        after - before
+    };
+    assert_eq!(breakings("n\u{200b}n"), 0, "each stands alone");
+    assert!(
+        breakings("T\u{200b}o") > 0,
+        "the `T` is wider without the `o`"
+    );
+}
+
+/// The fill of a text that is placed by its own lines is read by each measure: they are placed in the
+/// layout of the text, and no measure copies it to read them.
+pub(crate) fn a_measure_of_a_gradient_copies_no_layout() {
+    assert!(CountingAllocator::is_installed());
+    let fonts = fonts();
+    let mut ctx = TextContext::new(&fonts);
+    let mut measuring = MeasuringCanvas::new();
+    let link = TextStyle::new().with_decoration(TextDecoration::UNDERLINE);
+    let text = TextSpan::new("ends hard after a space \n")
+        .with_style(TextStyle::new().with_fill(red_to_blue()))
+        .with_child(TextSpan::styled("a link ", link))
+        .with_child(TextSpan::new(PROSE.repeat(8)));
+    let mut painter = painter(text);
+    let mut spent = Vec::new();
+    for step in 0..20_u32 {
+        let width = f64::from(step).mul_add(-7.0, 260.0);
+        painter.layout(&mut ctx, 0.0, width).expect("lays out");
+        let (heap, _) = HeapCounts::during(|| {
+            painter.paint(measuring.canvas(), Offset::ZERO);
+            measuring.take()
+        });
+        spent.push(heap.allocated_bytes);
+    }
+    let first = spent[0];
+    assert!(spent.iter().all(|&bytes| bytes <= first), "{spent:?}");
+}
+
+fn red_to_blue() -> TextFill {
+    let gradient = LinearGradient::horizontal([Color::RED, Color::BLUE]);
+    TextFill::from(Gradient::from(gradient))
+}
+
+/// Where the lines of a text are counted, a measure says a box its backgrounds and decorations
+/// are drawn in and places none of them: a page of links out of view goes from width to width as
+/// plain text does. The box holds what a drawing reaches, in every style of a line and beside an
+/// ellipsis, and is not far from it.
+pub(crate) fn a_measure_places_no_line_for_what_is_beside_its_glyphs() {
+    assert!(CountingAllocator::is_installed());
+    let underlined = |style, thickness| {
+        let lines = TextDecorationLines::UNDERLINE
+            .union(TextDecorationLines::OVERLINE)
+            .union(TextDecorationLines::LINE_THROUGH);
+        TextDecoration::new(lines)
+            .with_style(style)
+            .with_thickness(DecorationThickness::try_new(thickness).expect("a thickness"))
+    };
+    let link = |style: TextStyle| {
+        TextSpan::new("root ")
+            .with_child(TextSpan::styled("a link of a few words ", style))
+            .with_child(TextSpan::new(PROSE))
+    };
+    let highlight = TextStyle::new().with_background_color(Color::GREEN);
+    let mut texts = vec![
+        (
+            "link of a gradient".to_owned(),
+            1.0,
+            link(
+                TextStyle::new()
+                    .with_decoration(TextDecoration::UNDERLINE)
+                    .with_fill(red_to_blue()),
+            ),
+        ),
+        ("highlight".to_owned(), 1.0, link(highlight.clone())),
+        (
+            "all highlighted".to_owned(),
+            1.0,
+            TextSpan::styled(PROSE, highlight),
+        ),
+        (
+            "link".to_owned(),
+            1.0,
+            link(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
+        ),
+    ];
+    for style in [
+        TextDecorationStyle::Solid,
+        TextDecorationStyle::Double,
+        TextDecorationStyle::Dotted,
+        TextDecorationStyle::Dashed,
+        TextDecorationStyle::Wavy,
+    ] {
+        for thickness in [0.5, 1.0, 4.0] {
+            let of = TextStyle::new().with_decoration(underlined(style, thickness));
+            texts.push((format!("{style:?} {thickness}"), thickness, link(of)));
+        }
+    }
+    let fonts = fonts();
+    let mut measuring = MeasuringCanvas::new();
+    for (name, thickness, text) in texts {
+        for (align, overflow, max_lines) in [
+            (TextAlign::Start, TextOverflow::Visible, None),
+            (TextAlign::Center, TextOverflow::Visible, None),
+            (TextAlign::Right, TextOverflow::Ellipsis, Some(2)),
+        ] {
+            let mut ctx = TextContext::new(&fonts);
+            let set = || {
+                painter(text.clone())
+                    .with_text_align(align)
+                    .with_overflow(overflow)
+                    .with_max_lines(max_lines)
+            };
+            let mut painter = set();
+            let mut allocated = 0;
+            for step in 0..40_u32 {
+                let width = f64::from(step).mul_add(-3.0, 260.0);
+                painter.layout(&mut ctx, 0.0, width).expect("lays out");
+                let (spent, measured) = HeapCounts::during(|| {
+                    painter.paint(measuring.canvas(), Offset::new(5.0, 7.0));
+                    measuring.take()
+                });
+                allocated += if step > 1 { spent.allocations } else { 0 };
+                let mut fresh = set();
+                let mut canvas = Canvas::new();
+                fresh.layout(&mut ctx, 0.0, width).expect("lays out");
+                fresh.paint(&mut canvas, Offset::new(5.0, 7.0));
+                let at = format!("{name}, {align:?}, {overflow:?}, at {width}");
+                let drawn = canvas.finish().damage_extent();
+                let (Some(DamageExtent::Bounded(measured)), Some(DamageExtent::Bounded(drawn))) =
+                    (measured.extent, drawn)
+                else {
+                    panic!("{at}: a face with bounds bounds its text");
+                };
+                assert!(
+                    measured.contains_rect(&drawn)
+                        && drawn
+                            .expand(16.0 + 8.0 * thickness)
+                            .contains_rect(&measured),
+                    "{at}: {measured:?} is measured and {drawn:?} drawn"
+                );
+            }
+            assert_eq!(allocated, 0, "{name}, {align:?}, {overflow:?}");
+        }
     }
 }

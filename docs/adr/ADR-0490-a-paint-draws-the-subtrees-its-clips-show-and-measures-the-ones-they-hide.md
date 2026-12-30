@@ -24,7 +24,8 @@
 - **Revised:** 2026-12-23: a painter may state the bound of a drawing around the drawing itself, which a
   measure takes in place of running it (§4, options 10 to 16, the third driver); and §4 names the paragraph
   whose lines no layout holds yet among the ones a measure answers a larger box for (ADR-0491 §4). 2026-12-25: a
-  repaint steps over hidden children by blocks of 16 (§5)
+  repaint steps over hidden children by blocks of 16 (§5). 2026-12-30: that larger box holds the paragraph's span
+  backgrounds and decorations too, whose count a measure does not tell (§4)
 - **Sources:** `chromium/chromium@d3196b84`
   `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
   until a scroll moves it far enough, and is expanded by twice that distance) and
@@ -249,7 +250,8 @@ differ:
   texts and the commands of the bounded drawings. A painter that takes
   the list (`display_list`, `take_recording`), empties the canvas (`reset`) or puts another in its
   place could draw by an answer a paint would not give, and so could one that asks for the count or the
-  bounds after a bounded drawing (below) or a text's shadow, which is known to cast nothing only once it
+  bounds after a bounded drawing (below), a text's backgrounds or decorations, which a measure adds as one box
+  where its lines stand in no layout, or a text's shadow, which is known to cast nothing only once it
   is built (`Canvas::draw_or_measure_in_doubt`). The measure stops there, whatever clip is open, and the child is
   painted, then and in every later walk, since a paint tells of such a read too
   (`Recorded::drawn_blind`).
@@ -372,7 +374,8 @@ bounded drawing that records no command, a decoration with nothing in it say, wh
 and two paragraphs: one only some
 spans of which cast a shadow, where it is the box of the whole paragraph's ink under that shadow, and
 one whose lines no layout holds yet, which answers a box larger by an em, the whitespace its lines end with
-and the lines above and below that hold no ink (ADR-0491 §4). A child the wider box does not hide is painted, and
+and the lines above and below that hold no ink, and larger still by a few thicknesses of its decorations
+(ADR-0491 §4). A child the wider box does not hide is painted, and
 its parts decide whether it stays (§3).
 
 A measure is taken as the node's paint: it clears the flags, spends the layer updates and keeps the

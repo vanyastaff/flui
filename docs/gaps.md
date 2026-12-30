@@ -1110,13 +1110,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### Text Parley still breaks or places at each width
 
-> **Environments:** all · **Who it hurts:** Apps that show long pages of Chinese, Japanese or Thai, or text full of hyphens, links or highlights, in a window being resized · **Parity:** none (text layout has no row)
+> **Environments:** all · **Who it hurts:** Apps that show long pages of Thai, Lao, Khmer or Burmese, or of paragraphs that mix sizes, in a window being resized · **Parity:** none (text layout has no row)
 
-- The lines of a paragraph at a new width are added up from its shaping ([ADR-0491](adr/ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)), unless a line ends inside a word: after a hyphen or a zero-width space, or between ideographs. The cluster at such an edge is shaped again and may come out wider, so Parley breaks the text at each width that moves its lines, out of view as well as in it. So it does for the texts ADR-0491 §1 makes no table for: a script whose words a dictionary tells apart, spans of several sizes, glyph clusters that several advances add up to.
-- HarfBuzz says of each cluster whether an edge before it changes anything, and `parley_engine` keeps that flag (`ShapedCluster::is_safe_to_break_before`), but no public call of `parley` 0.14.0 gives it. With it such an edge can be added up too, and a text no longer has to be broken a word a line to see that its words keep their widths (`LineEnds::stand_alone`).
-- A hidden paragraph with a span background or a decoration has its lines placed by each measure of it (`SpanDecor::paint_backgrounds`, `SpanDecor::decorated`), since where they are drawn is read off the lines. A box that holds them (`DecorationMetrics` bounds how far a line reaches from its baseline) would do for a canvas that only measures.
+- The lines of a paragraph at a new width are added up from its shaping ([ADR-0491](adr/ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)), out of view with nothing placed. Parley still breaks the texts §1 makes no table for at each width that moves their lines: a script whose words a dictionary tells apart, spans of several sizes, glyph clusters that several advances add up to. So it does a line that ends at a soft hyphen, or after a hyphen the face kerns with the letter past it (§2).
+- HarfBuzz says of each cluster whether an edge before it changes anything, and `parley_engine` keeps that flag (`ShapedCluster::is_safe_to_break_before`), but no public call of `parley` 0.14.0 gives it. With it a text no longer has to be broken a word a line, and at each place inside a word, to see that its clusters keep their widths (`LineEnds::set_apart`).
+- A block of a long text with a span background or a decoration has its lines placed by each measure of it (`LongTextPainter::paint`), where a paragraph answers with a box (`ParagraphLayout::room_beside_glyphs`).
 - A paragraph in view is placed by a new `BreakLines` at each width that moves its lines, and each starts a `Reshaper` that reads the face again; no public call takes one to reuse.
-- The entry closes when a page of 1 000 wrapped Chinese paragraphs, or of paragraphs with a link in each, is resized at the cost of the same page of plain English, held by a perf scenario.
+- The entry closes when a page of 1 000 wrapped Thai paragraphs, or of paragraphs with a larger word in each, is resized with as few allocations as the same page of plain English, as `perf_a_page_dragged_wider_allocates_as_plain_words_do` holds it for Chinese and for links.
 
 ### A registered face draws only the text that names it
 
