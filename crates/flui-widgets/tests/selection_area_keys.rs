@@ -164,10 +164,10 @@ pub(crate) fn an_end_at_a_wrap_stays_on_its_line() {
     let line = after(
         TargetPlatform::MacOS,
         text(),
-        0.1,
+        0.5,
         "Meta+Shift+ArrowRight Meta+Shift+ArrowLeft",
     );
     assert!(line.len() < words.len(), "the text wraps: {line:?}");
     let chords = "Meta+Shift+ArrowRight Meta+Shift+ArrowLeft Meta+Shift+ArrowRight";
-    assert_eq!(after(TargetPlatform::MacOS, text(), 0.1, chords), line);
+    assert_eq!(after(TargetPlatform::MacOS, text(), 0.5, chords), line);
 }
