@@ -1231,3 +1231,23 @@ fn matches_read_no_truncated_flag_as_omitted() {
     let now: Matches = round_trips(json!({"matches": [], "omitted": 3}));
     assert_eq!(now.omitted, 3);
 }
+
+/// A kind of work a newer app writes reads as unknown, and the rest of the entry as it is.
+#[test]
+fn an_entry_of_work_reads_a_newer_kind_as_unknown() {
+    use flui_protocol::timeline::{WorkEntry, WorkKind};
+
+    let entry: WorkEntry = serde_json::from_value(json!({
+        "seq": 1,
+        "segment": 1,
+        "last": true,
+        "began_us": [10, 20],
+        "spent_us": [5.0, 0.5],
+        "kind": ["a_later_kind", "scene"],
+        "depth": [0, 0],
+        "subject": [1, 2],
+    }))
+    .expect("an entry of a newer app reads");
+    assert_eq!(entry.kind, [WorkKind::Unknown, WorkKind::Scene]);
+    assert_eq!(entry.began_us, [10, 20]);
+}
