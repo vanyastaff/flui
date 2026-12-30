@@ -6,8 +6,8 @@
 //! side runs on a device.
 
 use crate::input::android::keys::{
-    DeadChars, DeadKeyComposer, KEYCODE_MENU, MappedChar, character_meta_state, key_composition,
-    modifiers_of_meta_state, physical_key, unnamed_key,
+    DeadChars, DeadKeyComposer, KEYCODE_MENU, MappedChar, character_meta_state, edits_text,
+    key_composition, modifiers_of_meta_state, physical_key, unnamed_key,
 };
 use flui_platform::input::keyboard::{Code, ImeComposition, Key, Modifiers, NamedKey};
 
@@ -79,6 +79,42 @@ fn a_character_is_looked_up_without_control_and_meta() {
 fn a_key_during_composition_is_the_input_methods() {
     assert_eq!(key_composition(true), ImeComposition::Active);
     assert_eq!(key_composition(false), ImeComposition::Inactive);
+}
+
+/// A key the input method declined while it composes is the field's when it acts
+/// on text, as a Bluetooth keyboard's or a barcode scanner's letters are; Escape,
+/// the modifiers and the volume keys leave the composition open.
+#[test]
+fn a_declined_key_that_acts_on_text_is_the_fields() {
+    const DIGIT_0: i32 = 7;
+    const ARROW_LEFT: i32 = 21;
+    const VOLUME_UP: i32 = 24;
+    const A: i32 = 29;
+    const Z: i32 = 54;
+    const SHIFT_LEFT: i32 = 59;
+    const SPACE: i32 = 62;
+    const ENTER: i32 = 66;
+    const BACKSPACE: i32 = 67;
+    const ESCAPE: i32 = 111;
+    const CTRL_LEFT: i32 = 113;
+    const NUMPAD_ENTER: i32 = 160;
+    const BACK: i32 = 4;
+
+    for key in [
+        DIGIT_0,
+        ARROW_LEFT,
+        A,
+        Z,
+        SPACE,
+        ENTER,
+        BACKSPACE,
+        NUMPAD_ENTER,
+    ] {
+        assert!(edits_text(key), "key code {key} acts on the text");
+    }
+    for key in [VOLUME_UP, SHIFT_LEFT, ESCAPE, CTRL_LEFT, KEYCODE_MENU, BACK] {
+        assert!(!edits_text(key), "key code {key} leaves the composition");
+    }
 }
 
 /// A stand-in for a device key map's dead-character table: acute and

@@ -192,6 +192,10 @@ mod hooks {
             event: &android_activity::input::MotionEvent<'_>,
         ) -> Option<(i32, f32, f32)>;
 
+        /// Whether `event` presses a key that acts on a field's text or caret:
+        /// one the input method declined ends its composition.
+        fn edits_text(&self, event: &android_activity::input::KeyEvent<'_>) -> bool;
+
         /// What `event` means; `composing` says whether the input method
         /// composes now, so a key it passed on is still its own.
         fn key(

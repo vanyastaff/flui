@@ -55,6 +55,31 @@ pub mod keys {
         }
     }
 
+    /// Whether the key of `keycode` acts on a field's text or caret: it types,
+    /// deletes, breaks the line, or moves the caret or the focus.
+    ///
+    /// Android offers a key to the input method first, so one that arrives
+    /// while it composes is one it declined, which a `TextView` takes. Such a
+    /// key ends the composition and is then the field's. Every other key keeps
+    /// it: Escape belongs to the composition, and a modifier or a volume key
+    /// has nothing to do with the text.
+    #[must_use]
+    pub const fn edits_text(keycode: i32) -> bool {
+        matches!(
+            keycode,
+            // The digits, `*`, `#` and the arrows.
+            7..=22
+            // The letters, comma and period; Tab and Space.
+            | 29..=56 | 61 | 62
+            // Enter, Backspace, the punctuation keys and `@`; Plus.
+            | 66..=77 | 81
+            // Page Up and Down, Delete, Home and End.
+            | 92 | 93 | 112 | 122 | 123
+            // The numeric keypad, and the yen and ro keys of a JIS keyboard.
+            | 144..=163 | 216 | 217
+        )
+    }
+
     /// The physical key of a key event whose `KeyEvent.getScanCode` is
     /// `scan_code`: the one the kernel's code names, or `by_key_code` where it
     /// names none, as for an event an input method or a tool made (0).
@@ -1762,6 +1787,11 @@ impl ActivityInput for AndroidInput {
             u32::from(event.source()),
         )?;
         Some((code, pointer.x(), pointer.y()))
+    }
+
+    fn edits_text(&self, event: &android_activity::input::KeyEvent<'_>) -> bool {
+        event.action() == KeyAction::Down
+            && i32::try_from(u32::from(event.key_code())).is_ok_and(keys::edits_text)
     }
 
     fn key(

@@ -742,6 +742,9 @@ impl AndroidLoop {
                             any_handled && !by_finger
                         }
                         InputEvent::KeyEvent(key) => {
+                            if self.java_view.composing() && self.input.edits_text(key) {
+                                self.java_view.input_method().key_declined(&*window);
+                            }
                             if let Some(platform_input) =
                                 self.input.key(&self.app, key, self.java_view.composing())
                             {

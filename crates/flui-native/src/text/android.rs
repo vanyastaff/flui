@@ -1088,6 +1088,15 @@ mod input {
                 input.offer_pen(at);
             }
         }
+
+        fn key_declined(&self, window: &dyn ActivityWindow) {
+            if let Some(input) = input_of(window)
+                && let Some(store) = input.focused()
+                && let Err(error) = mirror_host::complete(&*input, &store)
+            {
+                tracing::debug!(?error, "the composition a key ends was not committed");
+            }
+        }
     }
 
     /// What one window holds of the text feature: its field, which the input
