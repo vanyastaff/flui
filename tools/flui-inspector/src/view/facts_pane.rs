@@ -115,6 +115,8 @@ impl FactsPaneState {
             }
         };
         section("Time", frame.work.map_or_default(frame::time));
+        section("Raster", frame::raster(frame));
+        section("Memory", frame::memory(frame));
         section("Input", frame::inputs(frame));
         section(
             "Gestures",

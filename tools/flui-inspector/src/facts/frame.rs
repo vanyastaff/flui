@@ -6,7 +6,7 @@ use flui_driver::protocol::trail::TrailEntry;
 
 use super::{Property, number};
 use crate::subject::Code;
-use crate::timeline::{Frame, GestureTurn, Turn};
+use crate::timeline::{Frame, GestureTurn, Turn, raster_work_us};
 
 /// `frame` in one line.
 pub(crate) fn summary(frame: &Frame) -> String {
@@ -17,8 +17,15 @@ pub(crate) fn summary(frame: &Frame) -> String {
             Some(over_us) => format!("{}, {} late", ms(work.took_us), ms(over_us)),
         },
     };
+    let raster = match frame.raster {
+        Some(raster) if frame.is_late_in_raster() => {
+            format!(", raster {}, late", ms(raster_work_us(raster)))
+        }
+        Some(raster) => format!(", raster {}", ms(raster_work_us(raster))),
+        None => String::new(),
+    };
     let shown = if frame.presented { "" } else { ", not shown" };
-    format!("Frame {}: {took}{shown}", frame.number)
+    format!("Frame {}: {took}{raster}{shown}", frame.number)
 }
 
 /// What the parts of `work` took.
@@ -42,6 +49,53 @@ pub(crate) fn rest_us(work: FrameWork) -> u64 {
     [work.build_us, work.layout_us, work.paint_us]
         .into_iter()
         .fold(work.took_us, u64::saturating_sub)
+}
+
+/// What `frame`'s raster took, the steps it ran in their order, and what the GPU took of it.
+pub(crate) fn raster(frame: &Frame) -> Vec<Property> {
+    let mut parts = Vec::new();
+    if let Some(raster) = frame.raster {
+        parts.push(Property::new("work", ms(raster_work_us(raster))));
+        let steps = raster.steps.named().into_iter();
+        parts.extend(steps.filter_map(|(name, us)| Some(Property::new(name, ms(us?)))));
+        parts.push(Property::new("waited for its thread", ms(raster.waited_us)));
+        if raster.built_pipelines() {
+            let built = format!("{}, each compiles a shader", raster.pipelines_built);
+            parts.push(Property::new("pipelines built", built));
+        }
+    }
+    if let Some(gpu_us) = frame.gpu_us {
+        parts.push(Property::new("on the GPU", ms(gpu_us)));
+    }
+    parts
+}
+
+/// What the app held after `frame`.
+pub(crate) fn memory(frame: &Frame) -> Vec<Property> {
+    let heap = frame
+        .heap_bytes
+        .map(|held| Property::new("heap", bytes(held)));
+    let gpu = frame.raster.and_then(|raster| raster.gpu_memory_bytes);
+    let gpu = gpu.map(|held| Property::new("engine, on the GPU", bytes(held)));
+    heap.into_iter().chain(gpu).collect()
+}
+
+/// `count` bytes in the unit a person reads them in.
+fn bytes(count: u64) -> String {
+    const KIB: u64 = 1 << 10;
+    const MIB: u64 = 1 << 20;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a person reads one digit behind the point"
+    )]
+    let of = |unit: u64| count as f64 / unit as f64;
+    if count >= MIB {
+        format!("{:.1} MiB", of(MIB))
+    } else if count >= KIB {
+        format!("{:.1} KiB", of(KIB))
+    } else {
+        format!("{count} B")
+    }
 }
 
 /// By how much `work` took longer than there was time for it.
@@ -227,6 +281,20 @@ mod tests {
             ("app::Contact", "Contact"),
         ] {
             assert_eq!(gesture_name(recognizer), name);
+        }
+    }
+
+    #[test]
+    fn bytes_are_told_in_the_unit_a_person_reads() {
+        for (count, told) in [
+            (0, "0 B"),
+            (1_023, "1023 B"),
+            (1_024, "1.0 KiB"),
+            (1_048_575, "1024.0 KiB"),
+            (1_048_576, "1.0 MiB"),
+            (13 * 1_048_576 + 524_288, "13.5 MiB"),
+        ] {
+            assert_eq!(bytes(count), told);
         }
     }
 }
