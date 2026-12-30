@@ -4,7 +4,8 @@
 //! Validates untrusted `.glb` headers, `JSON` (`0x4E4F534A`) and `BIN`
 //! (`0x004E4942`) chunks, `bufferViews`, `accessors`, node hierarchies (`matrix`
 //! and `translation`/`rotation`/`scale` TRS), skins, morph targets, `pbrMetallicRoughness` materials,
-//! embedded `KTX2` textures, `KHR_lights_punctual` lights and the integers of `KHR_mesh_quantization` without pulling
+//! embedded `KTX2` textures, `KHR_lights_punctual` lights, the integers of `KHR_mesh_quantization` and the
+//! views `KHR_meshopt_compression` packs without pulling
 //! `gltf` or `serde_json` into production dependencies.
 
 mod animations;
