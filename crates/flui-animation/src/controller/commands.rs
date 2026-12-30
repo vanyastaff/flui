@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::run::{RepeatRun, RunMode, Settle, SimulationRun};
 use super::{
     AnimationController, AnimationControllerInner, FLING_TOLERANCE, Opaque, RetiredSources,
-    ValueChange, default_fling_spring,
+    RunStart, ValueChange, default_fling_spring,
 };
 use crate::AnimationRunFuture;
 use crate::animation::AnimationDirection;
@@ -376,7 +376,13 @@ impl AnimationController {
     ) -> Result<AnimationRunFuture, AnimationError> {
         self.reported(
             "AnimationController::animate_to",
-            self.drive_to(target, duration, AnimationDirection::Forward, None),
+            self.drive_to(
+                target,
+                duration,
+                AnimationDirection::Forward,
+                None,
+                RunStart::Fresh,
+            ),
         )
     }
 
@@ -406,7 +412,13 @@ impl AnimationController {
     ) -> Result<AnimationRunFuture, AnimationError> {
         self.reported(
             "AnimationController::animate_back",
-            self.drive_to(target, duration, AnimationDirection::Reverse, None),
+            self.drive_to(
+                target,
+                duration,
+                AnimationDirection::Reverse,
+                None,
+                RunStart::Fresh,
+            ),
         )
     }
 
@@ -434,6 +446,36 @@ impl AnimationController {
                 duration,
                 AnimationDirection::Forward,
                 Some(Rc::new(curve)),
+                RunStart::Fresh,
+            ),
+        )
+    }
+
+    /// Like [`animate_to_curved`](Self::animate_to_curved), for a run that answers an input: its
+    /// first frame already moves.
+    ///
+    /// Any other run begins with the first frame that ticks it, which so shows the value it starts
+    /// from. After an input that is a frame in which nothing answers. This one is taken to have
+    /// begun one [frame interval](crate::MotionClock::set_frame_interval) before, and ends as much
+    /// sooner; while the interval is not known it begins as any other.
+    ///
+    /// # Errors
+    ///
+    /// As [`animate_to_curved`](Self::animate_to_curved).
+    pub fn animate_to_at_once(
+        &self,
+        target: f64,
+        duration: Option<Duration>,
+        curve: impl Curve + 'static,
+    ) -> Result<AnimationRunFuture, AnimationError> {
+        self.reported(
+            "AnimationController::animate_to_at_once",
+            self.drive_to(
+                target,
+                duration,
+                AnimationDirection::Forward,
+                Some(Rc::new(curve)),
+                RunStart::AtOnce,
             ),
         )
     }
@@ -462,6 +504,7 @@ impl AnimationController {
                 duration,
                 AnimationDirection::Reverse,
                 Some(Rc::new(curve)),
+                RunStart::Fresh,
             ),
         )
     }
@@ -484,6 +527,7 @@ impl AnimationController {
         duration: Option<Duration>,
         direction: AnimationDirection,
         curve: Option<Rc<dyn Curve>>,
+        start: RunStart,
     ) -> Result<AnimationRunFuture, AnimationError> {
         let mut curve = Opaque::new(curve);
         let mut retired = RetiredSources::new();
@@ -545,6 +589,7 @@ impl AnimationController {
             &mut retired,
         );
 
+        inner.run_start = start;
         let status = inner.status;
         self.deliver_transition(
             status,

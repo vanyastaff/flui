@@ -2024,7 +2024,7 @@ impl ScrollOwner {
             self.course_to(target),
             &mut failure,
         );
-        let started = self.fling.animate_to_curved(
+        let started = self.fling.animate_to_at_once(
             target,
             Some(duration),
             Rc::new(flui_animation::curves::EASE_OUT),

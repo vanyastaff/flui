@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-17)
 - **Date:** 2026-10-17
+- **Revised:** 2026-12-30: the frame tick carries the interval, read by a run that answers an input (decision 8)
 - **Superseded-by:** [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md), decision 8 only: the tick may be the
   frame's vsync instant, a sampled time; it is still not shifted to the presentation time.
 - **Superseded-by:** [ADR-0244](ADR-0244-os-version-floors-and-gates.md), decision 9's version and
@@ -108,13 +109,16 @@ resume. No backend delivered a display change.
    interval the link actually received, published only when it leaves a hysteresis band. The Web
    keeps the browser's frame callback. A deadline-paced wake is not added where a platform frame
    source already paces: a second pacer would fight the first.
-8. **The frame tick is not shifted to the presentation time, and carries no period.** A constant
-   offset cancels in controllers (a run is anchored at its first tick), a change of offset at a 60 to
-   120 Hz switch stalls or jumps an animation by about a frame through the clock's monotone hold, and
-   no production code compares the tick with an absolute time. This can return with a consumer that
-   starts from an absolute time (a fling from the pointer-up timestamp) and a defined clock domain.
-   The period is read where it has a reader: pointer resampling (the interpolation window of the
-   frame-aligned policy follows the period) and the refresh interval of ADR-0212.
+8. **The frame tick is not shifted to the presentation time; beside the time it carries the frame
+   interval.** A constant offset cancels in controllers (a run is anchored at its first tick), a
+   change of offset at a 60 to 120 Hz switch stalls or jumps an animation by about a frame through the
+   clock's monotone hold, and no production code compares the tick with an absolute time. This can
+   return with a consumer that starts from an absolute time (a fling from the pointer-up timestamp)
+   and a defined clock domain. The interval has one reader among controllers: a run that answers an
+   input (`AnimationController::animate_to_at_once`, a notch of a wheel) is anchored one interval
+   before its first tick, so that its first frame moves. Outside them the period is read by pointer
+   resampling (the interpolation window of the frame-aligned policy follows the period) and the
+   refresh interval of ADR-0212.
 9. **Version and capability checks are typed.** Each backend reads its OS version once at startup and
    keeps it typed in the platform instance. A capability check returns a typed handle rather than a
    bare number: an API-gated NDK function resolved through `dlsym` only when present (so a binary

@@ -208,6 +208,7 @@ impl RegisteredController {
                         elapsed: last.elapsed.saturating_sub(elapsed),
                     }
                 }
+                (RunStart::AtOnce, _) => RunAnchor::Resume(tick.interval(probe.behavior)),
                 _ => RunAnchor::Fresh,
             };
         }

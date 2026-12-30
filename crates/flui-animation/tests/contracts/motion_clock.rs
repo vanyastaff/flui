@@ -1854,3 +1854,79 @@ proptest! {
         prop_assert!(stepped.now().as_duration().as_nanos().abs_diff(once.now().as_duration().as_nanos()) <= 1);
     }
 }
+
+/// A run that answers an input is one frame under way when it is first shown, on the timeline it
+/// runs on. A run of 160 ms, frames 16 ms apart: what it shows in its first frame and its second.
+///
+/// Red-check:
+/// ```diff
+/// src/vsync.rs
+/// -                (RunStart::AtOnce, _) => RunAnchor::Resume(tick.interval(probe.behavior)),
+/// +                (RunStart::AtOnce, _) => RunAnchor::Fresh,
+/// ```
+#[test]
+fn a_run_that_answers_an_input_moves_in_its_first_frame() {
+    use flui_platform::MotionPreference;
+    let shown = |interval: u64, playback: f64, scale: f64| {
+        let driver = VsyncDriver::new();
+        let run = AnimationController::builder(ms(1)).build_on(Some(driver.vsync()));
+        let mut clock = MotionClock::new();
+        clock.set_rate(rate(playback));
+        let system = MotionPreference::from_duration_scale(scale).expect("a scale");
+        clock.set_system_motion(system);
+        clock.set_frame_interval(ms(interval));
+        // The window stood still for a second before the input.
+        driver.tick_all(&clock.frame(ms(1000)));
+        let answers =
+            run.controller()
+                .animate_to_at_once(1.0, Some(ms(160)), flui_animation::curves::LINEAR);
+        answers.expect("the run is admitted");
+        let mut at = |raw| {
+            driver.tick_all(&clock.frame(ms(raw)));
+            run.controller().value()
+        };
+        (at(2000), at(2016))
+    };
+    for (told, (first, second)) in [
+        (shown(16, 1.0, 1.0), (0.1, 0.2)),
+        (shown(8, 1.0, 1.0), (0.05, 0.15)),
+        (shown(16, 0.5, 1.0), (0.05, 0.1)),
+        (shown(16, 1.0, 2.0), (0.05, 0.1)),
+        // Time that stands, and an interval nobody told.
+        (shown(16, 0.0, 1.0), (0.0, 0.0)),
+        (shown(0, 1.0, 1.0), (0.0, 0.1)),
+        // A display that shows its next frame after the run's end shows the end.
+        (shown(200, 1.0, 1.0), (1.0, 1.0)),
+    ] {
+        assert!((told.0 - first).abs() < 1e-9, "{told:?} for {first}");
+        assert!((told.1 - second).abs() < 1e-9, "{told:?} for {second}");
+    }
+}
+
+/// The first step of such a run is no longer than the time since the frame before it: none at the
+/// same instant, and what passed at a display that shows frames sooner than it states.
+///
+/// Red-check:
+/// ```diff
+/// src/motion.rs
+/// -        let interval = scale(self.interval.min(self.gap), self.rate);
+/// +        let interval = scale(self.interval, self.rate);
+/// ```
+#[test]
+fn a_run_that_answers_an_input_is_not_ahead_of_the_time_that_passed() {
+    for (passed, shown) in [(0, 0.0), (4, 0.025), (16, 0.1), (500, 0.1)] {
+        let driver = VsyncDriver::new();
+        let run = AnimationController::builder(ms(1)).build_on(Some(driver.vsync()));
+        let mut clock = MotionClock::new();
+        clock.set_frame_interval(ms(16));
+        driver.tick_all(&clock.frame(ms(1000)));
+        let line = flui_animation::curves::LINEAR;
+        let answers = run
+            .controller()
+            .animate_to_at_once(1.0, Some(ms(160)), line);
+        answers.expect("the run is admitted");
+        driver.tick_all(&clock.frame(ms(1000 + passed)));
+        let value = run.controller().value();
+        assert!((value - shown).abs() < 1e-9, "{passed} ms: {value}");
+    }
+}

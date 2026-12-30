@@ -2505,10 +2505,10 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
     let mut t = show(300.0, 300.0, long_list(&scroll));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
-    assert_eq!(
-        scroll.pixels(),
-        0.0,
-        "notches start a trajectory without jumping"
+    let begun = scroll.pixels();
+    assert!(
+        begun > 0.0 && begun < 50.0,
+        "notches start a trajectory and do not jump: {begun}"
     );
     t.pump_for(Duration::from_millis(75));
     assert!(
@@ -2536,6 +2536,37 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
         "a healthy next wheel trajectory completes"
     );
     t.finish();
+}
+
+/// Each notch of a wheel is answered by the first frame after it, whether the page stood or was
+/// still on its way.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -        let started = self.fling.animate_to_at_once(
+/// +        let started = self.fling.animate_to_curved(
+/// ```
+pub(crate) fn a_notch_of_a_wheel_moves_the_page_in_the_next_frame() {
+    let notches = |count: u32| {
+        let scroll = ScrollController::new();
+        let mut t = show(300.0, 300.0, long_list(&scroll));
+        // A frame goes by after each notch before the next one comes.
+        let mut wheel = Wheel::at(pt(150.0, 100.0)).notched();
+        for _ in 0..count {
+            wheel = wheel.scroll(0.0, 50.0).hold(FRAME);
+        }
+        t.perform(&Gesture::new().wheel(wheel).build());
+        let moved = scroll.pixels();
+        t.pump_for(Duration::from_millis(150));
+        assert_eq!(scroll.pixels(), 50.0 * f64::from(count));
+        t.finish();
+        moved
+    };
+    // A run of 150 ms that eases out is more than a ninth of its way after one frame.
+    let (one, four) = (notches(1), notches(4));
+    assert!(one > 50.0 / 9.0, "{one}");
+    assert!(four > 4.0 * one, "{four} after four, {one} after one");
 }
 
 /// A click while a notched wheel's easing runs reaches the content as a tap
@@ -2761,10 +2792,11 @@ pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independen
     let mut independent = show(300.0, 300.0, long_list(&other));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
     independent.perform(&typed_wheel(ScrollPrecision::Notched, 200.0));
+    let begun = other.pixels();
     t.pump_for(Duration::from_millis(60));
     assert_eq!(
         other.pixels(),
-        0.0,
+        begun,
         "another owner's clock has not advanced"
     );
     let grabbed = scroll.pixels();
