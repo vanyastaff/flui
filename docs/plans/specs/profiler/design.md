@@ -2,7 +2,9 @@
 
 The decisions that outlive the feature are in
 [ADR-0603](../../../adr/ADR-0603-a-window-keeps-one-time-line-of-its-owners-work-while-a-perf-span-asks.md):
-where the work of single nodes is recorded, who owns it, how it is read, and the file.
+where the work of single nodes is recorded, who owns it and how it is read, and in
+[ADR-0625](../../../adr/ADR-0625-a-saved-time-line-is-a-chrome-trace-the-driver-writes-and-reads-back-as-it-was.md):
+the file.
 
 ## The parts
 
@@ -12,7 +14,8 @@ where the work of single nodes is recorded, who owns it, how it is read, and the
 | The writers | `flui-view` (build), `flui-rendering` (layout, paint), `flui-runtime` (phases) | four places, ADR-0603 §2 |
 | The journal of frames | `flui-runtime`, through `FrameSink` | what became of each segment's frame, and the engine's sets, in the order learned |
 | Reading | `flui-protocol` `perf.start { timeline }`, `perf.read`; `flui-runtime` `agent_perf` | three journals |
-| The screen | `tools/flui-inspector` | the tab of the time line, the tables of a range, the file |
+| The time line of a client, and its file | `flui_driver::time_line` | the journals joined, added up, written and read |
+| The screen | `tools/flui-inspector` | the tab of the time line, the tables of a range, a saved file |
 
 ## The screen
 

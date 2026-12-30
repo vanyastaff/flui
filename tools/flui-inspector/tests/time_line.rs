@@ -1,12 +1,17 @@
 //! A person records the time line of the app's work and goes through its segments.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use flui::geometry::Rect;
+use flui::services::system::dialog::{PickedFile, SaveLocation, SaveResult};
+use flui::services::system::testing::{ScriptedFileDialogs, ScriptedLauncher, ScriptedSystem};
 use flui::testing::LogicalPoint;
 use flui::testing::scenario::gesture::tap_at;
-use flui::testing::scenario::matcher::{checked, exists, focused};
+use flui::testing::scenario::matcher::{checked, exists, focused, gone};
 use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_inspector::SavedTimeLine;
+use tempfile::TempDir;
 
 use crate::app::LookedInto;
 use crate::window::{eventually, filled, fills};
@@ -526,4 +531,81 @@ fn the_inputs_of_a_recording_are_on_its_time_line() {
     eventually(&mut t, &counted, exists);
     let told = t.read(&counted).name.unwrap_or_default();
     assert!(told.ends_with(" events, 2 inputs"), "{told}");
+}
+
+/// The app's and the inspector's windows, where the inspector's file dialogs are answered by a
+/// script, with the time line recording.
+fn recording_with_dialogs() -> (LookedInto, Tester, ScriptedFileDialogs) {
+    let dialogs = ScriptedFileDialogs::new();
+    let system = ScriptedSystem::new(ScriptedLauncher::new(), dialogs.clone());
+    let (app, inspector) = LookedInto::inspected();
+    let window = TestWindow::new(WindowSpec::new(1200, 700)).plugin(system);
+    let mut t = Tester::mount_in(inspector, window);
+    t.settle();
+    t.tap(&find::id("tab-Time line"));
+    t.tap(&find::id("record"));
+    eventually(&mut t, &find::text("0 segments, 0 events"), exists);
+    (app, t, dialogs)
+}
+
+/// The person who names `path` in the dialog.
+fn chooses(path: &Path) -> SaveResult {
+    let file = PickedFile::try_new(path).expect("an absolute path");
+    Ok(Some(SaveLocation::new(file, None)))
+}
+
+/// What was recorded is written where the person says, and opened from there it is the same time
+/// line, all of it on the chart, with no app to record.
+#[test]
+fn a_recording_is_saved_to_a_file_and_shown_from_it() {
+    let (mut app, mut t, dialogs) = recording_with_dialogs();
+    some_frames(&mut app, &mut t);
+    t.tap(&find::id("record"));
+    t.pump_for(Duration::from_millis(600));
+    let told = |t: &mut Tester| {
+        let said = t.read(&find::text_containing(" segments, "));
+        said.name.unwrap_or_default()
+    };
+    let recorded = told(&mut t);
+
+    let dir = TempDir::new().expect("a directory");
+    let path = dir.path().join("slow.json");
+    dialogs.answer_next_save(chooses(&path));
+    t.tap(&find::id("Save"));
+    eventually(&mut t, &find::text_containing("slow.json"), exists);
+
+    let saved = SavedTimeLine::open(&path).expect("it was written");
+    let mut t = Tester::mount_in(saved, TestWindow::new(WindowSpec::new(1200, 700)));
+    t.settle();
+    assert_eq!(told(&mut t), recorded);
+    for control in ["record", "follow-work", "Save"] {
+        t.expect(&find::id(control), gone());
+    }
+    let chart = t.rect(&find::id("work"));
+    // Several frames are on it and none fills it, as the last one does while an app is followed.
+    let widest = filled(&mut t, chart)
+        .iter()
+        .map(Rect::width)
+        .fold(0.0, f64::max);
+    assert!(
+        widest > 0.0 && widest < chart.width / 2.0,
+        "all the frames are shown: {widest}"
+    );
+}
+
+/// A dialog that was called off leaves nothing said, and one that failed says why.
+#[test]
+fn a_file_that_was_not_written_is_told() {
+    let (mut app, mut t, dialogs) = recording_with_dialogs();
+    work_until_charted(&mut app, &mut t);
+    dialogs.answer_next_save(Ok(None));
+    t.tap(&find::id("Save"));
+    t.pump_for(Duration::from_millis(300));
+    t.expect(&find::text_containing("aved"), gone());
+
+    let dir = TempDir::new().expect("a directory");
+    dialogs.answer_next_save(chooses(&dir.path().join("none").join("slow.json")));
+    t.tap(&find::id("Save"));
+    eventually(&mut t, &find::text_containing("Not saved: "), exists);
+    assert_eq!(dialogs.requests().len(), 2);
 }

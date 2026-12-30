@@ -823,3 +823,6 @@ app's trees, frames and input, and this crate composes that with what only the O
   asks each journal for 64 answers at most. A segment
   is behind an `Arc` that is replaced when more is learned of it, so a reader that kept the
   segments of an earlier moment still holds them as they were.
+- **A saved time line reads back as it was, and a viewer nests it right** (`time_line::file`,
+  ADR-0625). What a viewer draws a bar from is laid out so that nothing covers what ran before it;
+  the measured number stands in the arguments wherever that is another, and a reading takes it.

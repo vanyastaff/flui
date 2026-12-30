@@ -25,6 +25,7 @@ use flui_driver::time_line::{Bar, Breakdown, Segment, Share};
 use super::Notice;
 use super::along::leap;
 use super::ledger_pane::{self, Ledger, Table};
+use super::saving::Saving;
 use super::skin::{self, Toggle, line};
 use super::timeline_pane::Inks;
 use crate::desk::Desk;
@@ -85,6 +86,7 @@ pub(super) struct WorkPaneState {
     kept: ledger_pane::Kept,
     /// The segments on the chart, as they were told last.
     extent: LastExtent,
+    saving: Rc<Saving>,
 }
 
 impl StatefulView for WorkPane {
@@ -101,6 +103,7 @@ impl StatefulView for WorkPane {
             table: ctx.signal(Table::Frame),
             kept: ledger_pane::Kept::new(ctx),
             extent: Rc::default(),
+            saving: Saving::new(ctx),
         }
     }
 }
@@ -126,6 +129,9 @@ impl ViewState<WorkPane> for WorkPaneState {
                 Column::new(parts)
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .boxed()
+            }
+            None if sheet.as_ref().is_some_and(Sheet::is_saved) => {
+                Notice::new("The app did nothing while this was recorded.").boxed()
             }
             None => Notice::new(
                 "Record, and what the window's owners do appears here: every build, layout and \
@@ -198,11 +204,11 @@ impl Place {
     }
 
     /// What a chart `width` wide shows of `sheet`: what the person moved to, or else the frame
-    /// chosen in the strip, or else the last one that did something.
+    /// chosen in the strip, or else the last one that did something, or all of a file.
     fn shown(self, sheet: &Sheet, kept: Kept<Shown>, width: f64) -> Option<Shown> {
         self.holds(kept)
             .or_else(|| sheet.segment_shown(self.frame?, width))
-            .or_else(|| sheet.followed(width))
+            .or_else(|| sheet.followed(width).filter(|_| !sheet.is_saved()))
             .or_else(|| Some(Shown::whole_of(sheet.span_us()?, width)))
     }
 }
@@ -402,12 +408,16 @@ impl WorkPaneState {
                     .iter()
                     .map(|segment| segment.bars.len())
                     .sum();
-                let mut lost = match sheet.dropped {
+                let mut lost = match sheet.read.dropped() {
                     0 => String::new(),
                     dropped => format!(", {dropped} entries were gone before they were read"),
                 };
-                if sheet.untold > 0 {
-                    let _ = write!(lost, ", {} events were lost on the way", sheet.untold);
+                if sheet.read.untold() > 0 {
+                    let _ = write!(
+                        lost,
+                        ", {} events were lost on the way",
+                        sheet.read.untold()
+                    );
                 }
                 let inputs = match sheet.tracks.inputs().len() {
                     0 => String::new(),
@@ -443,19 +453,37 @@ impl WorkPaneState {
                     hands.show(ctx, to, 0.0, hands.width.get())
                 })
         };
+        let is_saved = sheet.is_some_and(Sheet::is_saved);
+        // What a file shows is recorded and written already.
+        let mut parts: Vec<BoxedView> = Vec::new();
+        if !is_saved {
+            parts.extend([record.boxed(), follow.boxed()]);
+        }
+        let line = |text: String, color| {
+            Text::new(text)
+                .max_lines(1)
+                .overflow(TextOverflow::Ellipsis)
+                .style(TextStyle::new().with_font_size(13.0).with_color(color))
+        };
+        parts.push(Expanded::new(line(state, color)).boxed());
+        if let Some(sheet) = sheet.filter(|_| !is_saved) {
+            let saved = self.saving.saved.get(ctx);
+            if let Some((_, saved)) = saved.filter(|(take, _)| *take == sheet.take) {
+                let (told, color) = match saved {
+                    Ok(place) => (place, colors.on_surface_variant),
+                    Err(why) => (why, colors.error),
+                };
+                parts.push(Flexible::new(line(told.to_string(), color)).boxed());
+            }
+            let (saving, sheet) = (Rc::clone(&self.saving), sheet.clone());
+            let save = sheet.span_us().is_some();
+            let save = save.then_some(move |ctx: &mut EventContext<'_>| saving.save(ctx, &sheet));
+            parts.push(leap("Save", colors, save));
+        }
         Padding::symmetric(12.0, 6.0).child(
-            Row::new((
-                record,
-                follow,
-                Expanded::new(
-                    Text::new(state)
-                        .max_lines(1)
-                        .overflow(TextOverflow::Ellipsis)
-                        .style(TextStyle::new().with_font_size(13.0).with_color(color)),
-                ),
-            ))
-            .spacing(8.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center),
+            Row::new(parts)
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
         )
     }
 
