@@ -389,7 +389,6 @@ impl<'a> Run<'a> {
             Step::Key(key) if is_open => self.key(key),
             Step::Drag(tenths) if is_open => self.drag(tenths, false),
             Step::Fling(tenths) if is_open => self.drag(tenths, true),
-            Step::Key(_) | Step::Drag(_) | Step::Fling(_) => {}
             Step::Resize(size) => {
                 self.size = size;
                 self.is_open = true;
@@ -420,7 +419,7 @@ impl<'a> Run<'a> {
                 }
                 self.replace();
             }
-            Step::Pages(_) => {}
+            Step::Key(_) | Step::Drag(_) | Step::Fling(_) | Step::Pages(_) => {}
             Step::Controller(page) => {
                 self.controller = controller(page, self.shape.fraction);
                 self.go_to(page);
