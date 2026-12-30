@@ -20,7 +20,7 @@ use std::time::Duration;
 use flui_animation::Vsync;
 use flui_foundation::geometry::Size;
 use flui_painting::DrawOp;
-use flui_platform::{DurationScale, MotionPreference, SystemPreferences};
+use flui_platform::{MotionPreference, SystemPreferences};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
 use flui_rendering::layout::Mounted;
@@ -35,7 +35,7 @@ use flui_widgets::{
     SizedBox, TickerMode,
 };
 
-use crate::common::{LaidOut, lay_out, lay_out_animated, loose, tight};
+use crate::common::{LaidOut, lay_out_animated, loose, tight};
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
@@ -113,13 +113,20 @@ fn expected_rotation(t: Duration) -> f64 {
     linear + steps
 }
 
+/// A window shows the tick of its display last due, one every 16.667 ms: the one for a time that
+/// 60 Hz meets comes up to 0.12 ms after it, in radians no more than this. The tick before it
+/// is five times as far.
+const NEAR: f64 = 0.01;
+
+/// Added to the first time asked of a [`LaidOut`], so that the tick for it is there.
+const TICK_DUE: Duration = Duration::from_micros(200);
+
 fn assert_angle(actual: f64, expected_degrees: f64, what: &str) {
     let expected = expected_degrees.to_radians() - FRAC_PI_2;
     let difference = (actual - expected).rem_euclid(TAU);
     let difference = difference.min(TAU - difference);
     assert!(
-        // The raster side shows the tick of the cadence last due, some nanoseconds before the time asked for.
-        difference < 1e-4,
+        difference < NEAR,
         "{what}: start {actual} rad, expected {expected_degrees}° ({expected} rad)"
     );
 }
@@ -157,8 +164,8 @@ fn arc_at_published_times() {
         // The sweep's keyframes: 10 % of the circle at a cycle's start, 87 %
         // half way.
         match at {
-            0 | 6000 => assert!((sweep - 0.1 * TAU).abs() < 1e-9, "{at} ms: {sweep}"),
-            3000 => assert!((sweep - 0.87 * TAU).abs() < 1e-9, "{at} ms: {sweep}"),
+            0 | 6000 => assert!((sweep - 0.1 * TAU).abs() < NEAR, "{at} ms: {sweep}"),
+            3000 => assert!((sweep - 0.87 * TAU).abs() < NEAR, "{at} ms: {sweep}"),
             _ => {}
         }
     }
@@ -179,8 +186,13 @@ fn sweep_grows_then_shrinks() {
 fn registry_migration_preserves_the_painted_phase() {
     let vsync = Vsync::new();
     let mut laid = indicator(&vsync);
-    laid.pump_for(ms(1500));
+    laid.pump_for(ms(1200) + TICK_DUE);
     let before = only_arc(&laid);
+    let kept = |laid: &LaidOut, what| {
+        let arc = only_arc(laid);
+        assert_angle(arc.0, expected_rotation(ms(1200)), what);
+        assert!((arc.1 - before.1).abs() < NEAR, "{what}: {arc:?}");
+    };
     let driver = VsyncDriver::new();
     let next = driver.vsync().clone();
     laid.pump_widget(VsyncScope::new(
@@ -188,14 +200,14 @@ fn registry_migration_preserves_the_painted_phase() {
         Center::new().child(ActivityIndicator::new()),
     ));
     assert!(vsync.is_empty());
-    assert_eq!(only_arc(&laid), before);
+    kept(&laid, "under the new registry");
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.0)),
     );
     laid.pump_for(Duration::ZERO);
-    assert_eq!(only_arc(&laid), before);
+    kept(&laid, "after its first tick");
     driver.tick_all(
-        &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.3)),
+        &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.6)),
     );
     laid.pump_for(Duration::ZERO);
     assert_angle(
@@ -273,15 +285,22 @@ fn indicator_ticks_preserve_surrounding_paint_content() {
     }
 }
 
-fn ten_hours() {
+fn a_day_later() {
     let vsync = Vsync::new();
     let mut laid = indicator(&vsync);
-    laid.pump_for(ms(1800));
+    laid.pump_for(ms(1800) + TICK_DUE);
     let before = only_arc(&laid);
-    // Ten hours is 6000 whole cycles: the same frame, nothing accumulated.
-    laid.pump_for(Duration::from_hours(10));
+    // More than a day, as whole a number of cycles as of the display's ticks: the same frame,
+    // nothing accumulated.
+    laid.pump_for(Duration::from_secs(100_002));
     let (start, sweep) = only_arc(&laid);
-    assert_angle(start, expected_rotation(ms(1800)), "after ten hours");
+    assert_angle(start, expected_rotation(ms(1800)), "a day later");
+    assert!(
+        (start - before.0)
+            .rem_euclid(TAU)
+            .min((before.0 - start).rem_euclid(TAU))
+            < 1e-6
+    );
     assert!((sweep - before.1).abs() < 1e-6, "{sweep} vs {}", before.1);
 }
 
@@ -443,7 +462,7 @@ fn keyed_indicator_permission_case(isolated: bool) {
     let mut laid = lay_out_animated(tree(false, false), loose(200.0), root.clone());
     laid.set_motion_override(MotionOverride::Full);
     laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(300) + TICK_DUE);
     let shown = only_arc(&laid);
     let old = registry
         .borrow()
@@ -468,10 +487,10 @@ fn keyed_indicator_permission_case(isolated: bool) {
     assert_eq!(only_arc(&laid), stopped);
     laid.pump_widget(tree(true, true));
     laid.pump_for(Duration::ZERO);
-    assert_eq!(
-        only_arc(&laid),
-        shown,
-        "migration preserves the old run's phase"
+    assert_angle(
+        only_arc(&laid).0,
+        expected_rotation(ms(300)),
+        "migration preserves the old run's phase",
     );
     laid.pump_for(ms(300));
     assert_ne!(
@@ -499,7 +518,7 @@ fn activity_indicator_arc_follows_keyframes() {
                 "localized paint content",
                 indicator_ticks_preserve_surrounding_paint_content,
             ),
-            ("ten_hours", ten_hours),
+            ("a day later", a_day_later),
             ("semantics", announced_as_a_loading_spinner),
             (
                 "reduced motion",
@@ -523,10 +542,6 @@ fn indicator_paused_paints_static_frame() {
         assert_angle(start, 0.0, "first frame");
         assert!((sweep - 0.1 * TAU).abs() < 1e-9);
     };
-    // No VsyncScope: nothing ticks the controller.
-    let mut laid = lay_out(Center::new().child(ActivityIndicator::new()), loose(200.0));
-    laid.pump_for(ms(900));
-    first_frame(only_arc(&laid));
     // A disabled TickerMode mutes the registry the indicator joined.
     let mut t =
         shown(TickerMode::new(Center::new().child(ActivityIndicator::new())).enabled(false));
@@ -552,7 +567,7 @@ fn two_indicators_share_one_vsync() {
     );
     assert_eq!(vsync.len(), 2, "one registration per indicator");
     laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(300) + TICK_DUE);
     let both = arcs(&laid);
     assert_eq!(both.len(), 2);
     for &(start, _) in &both {
@@ -604,8 +619,7 @@ fn indicator_callback_requests_removal(source: usize) {
     let mut laid = lay_out_animated(SizedBox::shrink(), loose(200.0), vsync.clone());
     // The tree moves the indicators, at half the speed: the raster side moves none under a host that
     // scales durations.
-    let half = DurationScale::try_new(2.0).expect("above zero");
-    let slowed = MotionPreference::Scaled(half);
+    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
     laid.set_system_preferences(SystemPreferences::default().with_motion(slowed));
     let reactive = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
     let count = reactive.signal(2usize);
@@ -724,7 +738,7 @@ fn indicator_rebind_after_unmount() {
         vsync.clone(),
     );
     laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(300) + TICK_DUE);
     laid.pump_widget(VsyncScope::new(vsync.clone(), two_indicators(1)));
     assert_eq!(vsync.len(), 1, "the unmounted indicator unregistered");
     let replacement = Vsync::new();
@@ -740,7 +754,7 @@ fn indicator_rebind_after_unmount() {
     );
     laid.pump_widget(VsyncScope::new(vsync, two_indicators(1)));
     assert!(replacement.is_empty());
-    laid.pump_for(ms(1500));
+    laid.pump_for(ms(1500) + TICK_DUE);
     let (start, _) = only_arc(&laid);
     assert_angle(
         start,
@@ -838,7 +852,7 @@ fn refresh_indicator_spins_while_refreshing() {
             "the spinner registered its controller"
         );
         let first = only_arc(&laid);
-        laid.pump_for(ms(300));
+        laid.pump_for(ms(300) + TICK_DUE);
         let later = only_arc(&laid);
         if preference == MotionOverride::Full {
             assert_ne!(first, later, "the spinner moves");

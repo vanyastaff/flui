@@ -1879,6 +1879,20 @@ mod lines {
         assert_eq!(unlit((0.0, 1.0), none), []);
     }
 
+    /// Read at each tick of an indicator, on the thread that draws.
+    #[test]
+    fn the_rest_of_a_line_asks_the_heap_for_nothing() {
+        use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+        assert!(CountingAllocator::is_installed());
+        let (heap, pieces) = HeapCounts::during(|| {
+            LitLine::unlit([(0.5, 0.75), (0.0, 0.25)], 0.05)
+                .map(|(from, to)| to - from)
+                .sum::<f64>()
+        });
+        assert!((pieces - 0.35).abs() < 1e-12, "{pieces}");
+        assert_eq!(heap.allocations, 0, "{heap:?}");
+    }
+
     /// A circle's part is at most once round, a level line's is cut to it, and one that runs backward is not shown.
     #[test]
     fn the_parts_of_a_line_keep_to_it() {

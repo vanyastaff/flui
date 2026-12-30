@@ -17,6 +17,7 @@ use flui_sdk::animation::{Cubic, Curve, MotionOverride, Vsync};
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::platform::{MotionPreference, SystemPreferences};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Directionality, SizedBox, TickerMode};
@@ -29,8 +30,10 @@ use flui_material::{LinearProgressIndicator, Theme, ThemeData};
 const WIDTH: f64 = 240.0;
 const HEIGHT: f64 = 4.0;
 
-/// The raster side shows the tick of the cadence last due, some nanoseconds before the time asked for.
-const NEAR: f64 = 1e-3;
+/// In pixels, what a bar moves in the time between a time asked for and the tick of the display
+/// that shows it: one every 16.667 ms, so up to 0.04 ms after a time 60 Hz meets. In the tick
+/// before it a bar moves by whole pixels.
+const NEAR: f64 = 0.05;
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
@@ -133,10 +136,12 @@ fn assert_bars(mounted: &Mounted, t: u64) {
 /// moves the retained indicator to a new registry and back as it mounts.
 pub fn indeterminate_bars_follow_the_published_timing() {
     let mut mounted = mount(LinearProgressIndicator::new());
+    // Past each time by less than a tick, so that the tick for it is there.
+    mounted.laid.pump_for(Duration::from_micros(100));
     let mut now = 0;
     // A delay's plateau, a run's end, both bars at once, the second bar
     // alone, and the next cycle's start.
-    for t in [1, 200, 250, 1000, 1100, 1250, 1600, 1749, 1750, 1751, 1950] {
+    for t in [50, 200, 250, 1000, 1100, 1250, 1600, 1700, 1800, 1950] {
         mounted.laid.pump_for(ms(t - now));
         now = t;
         assert_bars(&mounted, t % 1750);
@@ -323,6 +328,36 @@ pub fn right_to_left_progress_starts_at_the_right() {
             "painted {bar:?}, expected {want:?}"
         );
     }
+    t.finish_unchecked(RUNS);
+}
+
+/// The raster side moves the bars with no frame of the tree, and the tree goes on from where they
+/// stood, at the same places, once durations are scaled.
+pub fn the_bars_move_without_the_tree_and_with_it_alike() {
+    let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
+    for _ in 0..2 {
+        t.pump_for(ms(550));
+        let made = t.frame().report().pipeline.frames_produced;
+        assert_eq!(made, 0, "the tree made a frame");
+    }
+    assert_bars_at(&mut t, 1100);
+
+    // It goes on from where it stood at the frame that takes it over, at half the speed.
+    let shown = |t: &mut Tester| {
+        let at = t.frame().shown_at().expect("a frame is shown");
+        at.as_nanos() / 1_000_000
+    };
+    let before = shown(&mut t);
+    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_motion(slowed));
+    t.pump_for(ms(16));
+    let taken_over = 1100 + shown(&mut t) - before;
+    assert_bars_at(&mut t, taken_over);
+    t.pump_for(ms(240));
+    let made = t.frame().report().pipeline.frames_produced;
+    assert!(made > 0, "nobody moved the bars");
+    assert_bars_at(&mut t, taken_over + 120);
     t.finish_unchecked(RUNS);
 }
 

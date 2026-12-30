@@ -1397,6 +1397,10 @@ fn linear_progress_indeterminate_keyframes() {
             progress_indicator::indeterminate_bars_follow_the_published_timing,
         ),
         (
+            "the bars move without the tree and with it alike",
+            progress_indicator::the_bars_move_without_the_tree_and_with_it_alike,
+        ),
+        (
             "progress_indicator::the track is cut around both indeterminate bars",
             progress_indicator::the_track_is_cut_around_both_indeterminate_bars,
         ),

@@ -1692,7 +1692,8 @@ impl LaidOut {
                     ops.extend(picture.picture().iter().map(|command| command.to_buf()));
                 }
                 flui_layer::Layer::PictureMotion(moving) => {
-                    let at = self.host.shown_at().unwrap_or(flui_layer::TrackTime::REST);
+                    let shown = self.host.ui_runtime().shown_at();
+                    let at = shown.unwrap_or(flui_layer::TrackTime::REST);
                     ops.extend(moving.picture_at(at).iter().map(|command| command.to_buf()));
                 }
                 _ => {}

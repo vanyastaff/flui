@@ -43,7 +43,7 @@ are shared by an `Arc`. The phase comes from one even `RepeatTrack` from 0 to 1,
 that track would have to be carried through what it does besides, ending, scaling and stepping, and each end of a line
 would have a clock of its own.
 
-`PhaseKeys::with_even(total)` adds an even motion of `total` a round. A leg by a cubic with an even motion added is
+`PhaseKeys::try_with_even(total)` adds an even motion of `total` a round. A leg by a cubic with an even motion added is
 a cubic with the same time controls and its value controls moved along the line, so a leg keeps its controls in the unit of
 its value and the sum is exact, also where the two cancel. The arc of an indicator turns evenly and jerks by a quarter four
 times a round: one table of keys, not two.
@@ -62,7 +62,7 @@ from either end to the other, and a circle as one arc: the primitives the tree d
 points swapped.
 
 **§3 One layer for a picture of time.** `PictureMotionLayer` takes the place of `DecorationMotionLayer`. It holds a
-`MovingPicture`, a closed enum of the decoration of a box and a `LineTrack` (a `LitLine` and the `RepeatTrack` of its phase),
+`MovingPicture`, the decoration of a box or a `LineTrack` (a `LitLine` and the `RepeatTrack` of its phase) at an origin,
 and answers for either: `picture_at(at)`, `reach()`, `settles_at()` and `moves_between(from, to)`. The engine, the damage and
 the audit ask the layer and do not know which it is. The old name is gone.
 
@@ -75,7 +75,7 @@ the same keys.
 ### Consequences
 
 - Good, because an indicator goes on while the UI thread is held, and shows for hours with no frame of the tree.
-- Good, because the next moving picture is a variant of an enum in one crate.
+- Good, because the next moving picture is a variant of `MovingPicture`, in one crate.
 - Bad, because a line that waves or a shape that turns into another is not a line lit in parts: the wavy indicators and the
   morphing one stay with the tree.
 - Bad, because a tick records its picture into a list of its own, a few small allocations, as that of a decoration does; the target of
@@ -86,8 +86,8 @@ the same keys.
 
 - `flui-layer`: keys against the curve of each leg, a rest, a jump, an even motion added and the seam between two rounds; every
   refusal; the picture of a line at the ends of its parts, the gaps and the rest; `reach()` holds `picture_at` over a round.
-- `flui-widgets` and `flui-material`: each indicator makes no frame of the tree while its track runs, and shows at each phase
-  what the controller shows there.
+- `flui-widgets` and `flui-material`: an arc and a bar make no frame of the tree while its track runs, and show at each phase
+  what the controller shows there, or the published motion.
 
 ## Pros and cons of the options
 
