@@ -1469,6 +1469,31 @@ that lays a focused row out beyond the band is not needed for it.
 
 ## Context menus
 
+### A tooltip shows for a reason, and one place weighs them
+
+**Choice:** everything that happens to a `RawTooltip` changes one of its reasons to show (the pointer on
+the view or on the tip, a focus that shows, a finger that holds the view, assistive technology that
+asked) and calls `Tip::reconsider`, which alone opens, waits and closes. A press and Escape dismiss the
+tip until a new reason comes, so one that stays does not bring it back.
+
+The tip is an entry of the nearest `Overlay`, pinned to a leader around the view: it moves with a page
+that scrolls. The overlay keeps the one tip that is open and when the last one closed, so the next along
+a toolbar shows without a wait. A tooltip gives itself to those below it (`provide`), and the
+inner one covers the outer for the pointer and the focus separately.
+
+Escape is heard by a key handler of the focus manager that lives as long as the tip shows, before
+the focused view: the key takes the tip away and is used up, so the dialog around stays open.
+
+Against Flutter's `RawTooltip` (flutter/flutter@3.50.4
+`packages/flutter/lib/src/widgets/raw_tooltip.dart`), the tip also shows for the keyboard and for assistive
+technology, and the pointer rests before the first.
+
+**Semantics:** the words are an annotation the child's node takes; the tip itself is left out of the
+tree. A leaf that nothing else names is published with them as its name, and words that are
+already the name are not published twice.
+
+**Tests:** `tests/tooltip.rs`.
+
 ### `ContextMenuArea` shows its menu as a popup route
 
 `ContextMenuArea` is the theme-free menu: it mounts `GestureAlternatives`
