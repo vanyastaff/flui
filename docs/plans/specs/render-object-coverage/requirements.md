@@ -1541,8 +1541,8 @@ Each item is absent for a stated reason, not by omission:
 | `SnapshotWidget` | An optimisation the retained scene and repaint boundaries already give (ADR-0304). Its custom snapshot painter has no FLUI counterpart | A repaint boundary |
 | `SliverPrototypeExtentList` | It needs an element-side prototype slot beside the lazy children | `SliverFixedExtentList` with a measured extent, or `SliverList` |
 | `SizeChangedLayoutNotifier` | It reports through a notification. `flui-view` has the transport (`element/notification.rs`) and no production listener widget or sender ("The notification transport has no production listener or sender", [gaps.md](../../../gaps.md)) | `GeometryObserver` (R19), or `LayoutBuilder` |
-| `_RenderSliverEnsureSemantics` | Owned by the gap "A list that fills part of its viewport publishes its whole cache to a screen reader" | — |
-| `_RenderScrollSemantics`, `_RenderSemanticsClipper` | The same gap: it closes with the scroll semantics node formed inside the viewport's clip | — |
+| `_RenderSliverEnsureSemantics` | A node says by itself that it clips its children, from what the clips leave of each (`PendingSemanticsNode::form`), so no sliver has to be kept in the tree by hand | Nothing to do |
+| `_RenderScrollSemantics`, `_RenderSemanticsClipper` | The same rule: the clip may stand below the scroll view's node | Nothing to do |
 | `_RenderExclusiveMouseRegion` | Private to Flutter's tooltip; it belongs to a tooltip spec, with the tooltip widget FLUI does not have | `MouseRegion::opaque` |
 | `_RenderCompositionCallback` | Flutter's way to track a text field's transform for the IME; FLUI's cursor-area loop is ADR-0030's | — |
 | Material and cupertino private render objects | Catalog work; the design lists the primitives they need | — |

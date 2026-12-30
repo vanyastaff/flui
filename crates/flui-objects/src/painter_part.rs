@@ -108,6 +108,7 @@ impl PainterPlace {
 
 impl RenderConfig for PainterPlace {
     type Recall = ();
+    type Left = ();
 
     /// Takes over the painter of `next`, and stops listening to the one it replaces. A comparison
     /// that panics leaves both as they are.

@@ -338,6 +338,7 @@ fn a_moved_subtree_keeps_its_marks_and_the_baselines_read_inside_it() {
             if marked == Marked::WhileDetached {
                 move_lines(&mut run);
             }
+            let before = run.owner().counters();
             for (parent, child, token) in parts {
                 append_child(run.owner_mut(), parent, child);
                 run.owner_mut()
@@ -346,6 +347,11 @@ fn a_moved_subtree_keeps_its_marks_and_the_baselines_read_inside_it() {
             }
             run.pump();
             if marked == Marked::After {
+                assert_eq!(
+                    run.owner().counters().since(before).nodes_laid_out,
+                    4,
+                    "the three rows and the moved box laid out, nothing in it (split: {split})"
+                );
                 let before = run.owner().counters();
                 move_lines(&mut run);
                 run.pump();

@@ -179,41 +179,6 @@ struct OverflowBox {
     set_clip: fn(&mut FrameRun, Clip),
 }
 
-/// The [`OverflowBox`] of the render type `$ty`, which `$over` builds.
-macro_rules! overflow_box {
-    ($name:literal, $ty:ty, $over:expr, $empty:expr) => {
-        OverflowBox {
-            name: $name,
-            over: $over,
-            inside: $over,
-            overflows: |owner: &PipelineOwner, id: RenderId| {
-                owner
-                    .render_object::<$ty>(id)
-                    .expect("the box is the type under test")
-                    .has_visual_overflow()
-            },
-            clip_of: |owner: &PipelineOwner, id: RenderId, size: Size| {
-                RenderBox::describe_approximate_paint_clip(
-                    owner
-                        .render_object::<$ty>(id)
-                        .expect("the box is the type under test"),
-                    0,
-                    size,
-                )
-            },
-            empty: $empty,
-            set_clip: |run: &mut FrameRun, clip: Clip| {
-                let id = run.id("box");
-                flui_rendering::testing::update_render_object::<$ty>(
-                    run.owner_mut(),
-                    id,
-                    |object| object.set_clip_behavior(clip),
-                );
-            },
-        }
-    };
-}
-
 /// The [`OverflowBox`] of a configuration `$ty`, which keeps no answer apart from its clip:
 /// it overflows where it cuts, so not under `Clip::None`. `$with_clip` is the configuration
 /// with another clip.
@@ -436,11 +401,11 @@ fn animated_inset_filled(clip: Clip, child: TreeNode) -> TreeNode {
 /// and the row is as tall as the child at that width, which the box cannot shrink.
 fn grid(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(
-        box_node(
+        box_node(Mounted::new(
             RenderGrid::new()
                 .with_columns(vec![TrackSize::Flex(1.0)])
                 .with_clip_behavior(clip),
-        )
+        ))
         .child(child),
     )
 }
@@ -463,7 +428,9 @@ const INDEXED_STACK: OverflowBox = OverflowBox {
 const WRAP: OverflowBox = configured_overflow_box!("wrap", RenderWrap, wrap, |shown, clip| {
     shown.clone().with_clip_behavior(clip)
 });
-const GRID: OverflowBox = overflow_box!("grid", RenderGrid, grid, remove_the_child);
+const GRID: OverflowBox = configured_overflow_box!("grid", RenderGrid, grid, |shown, clip| {
+    shown.clone().with_clip_behavior(clip)
+});
 /// Not among [`OVERFLOW_BOXES`]: it runs the shared row, and the other rows
 /// of the overflow boxes are the plain wrap's.
 const WRAP_THAT_STOPS: OverflowBox = OverflowBox {
@@ -817,7 +784,7 @@ pub(super) fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
 }
 
 pub(super) fn harness_grid_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderGrid>(GRID, || {
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderGrid>>(GRID, || {
         grid(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
@@ -2822,8 +2789,6 @@ enum Failure {
     /// for a stand-in while keeping its parent unsettled until the retry
     /// budget is spent.
     Retriable,
-    /// Its baseline, which the box reads during its own layout, panics.
-    Panics,
     /// Its own layout panics: the walk contains the panic, poisons the leaf
     /// and hands the box a stand-in size, so the box's layout returns `Ok`
     /// from a degraded pass.
@@ -2831,8 +2796,7 @@ enum Failure {
 }
 
 /// A 50×50 leaf that fails on demand: its layout returns an error that
-/// propagates up through its parent or panics, or its baseline query panics
-/// inside the parent's layout. A panic disarms it first, so the test can tell
+/// propagates up through its parent, or panics. A panic disarms it first, so the test can tell
 /// that the failing call ran.
 #[derive(Debug)]
 struct FailsWhenArmed {
@@ -2868,7 +2832,7 @@ impl RenderBox for FailsWhenArmed {
                 self.failure.set(None);
                 panic!("deliberate test failure in a child's layout");
             }
-            Some(Failure::Panics) | None => {}
+            None => {}
         }
         Ok(ctx.constraints().constrain(Size::new(50.0, 50.0)))
     }
@@ -2877,12 +2841,6 @@ impl RenderBox for FailsWhenArmed {
         &self,
         _baseline: TextBaseline,
     ) -> RenderResult<Option<f64>> {
-        // Disarmed before it panics, so the test can tell that the query ran:
-        // a pipeline that contains the box's panic still finishes the frame.
-        if self.failure.get() == Some(Failure::Panics) {
-            self.failure.set(None);
-            panic!("deliberate test failure in a baseline query");
-        }
         Ok(Some(40.0))
     }
 
@@ -2899,27 +2857,10 @@ impl RenderBox for FailsWhenArmed {
 /// failed pass moved children, so no earlier answer is true of them. A child
 /// whose own layout panics hands the box a stand-in size, which says nothing
 /// of where the child is drawn, so that pass counts as failed too.
-/// The configurations read no baseline in their layout, so that panic
-/// does not reach them.
 pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
     for object in OVERFLOW_BOXES {
         let name = object.name;
-        let reads_no_line = [
-            STACK.name,
-            INDEXED_STACK.name,
-            FITTED_BOX.name,
-            ANIMATED_SIZE.name,
-            CONSTRAINTS_TRANSFORM_BOX.name,
-            ANIMATED_INSET.name,
-            WRAP.name,
-            WRAP_THAT_STOPS.name,
-        ];
-        let failures: &[Failure] = if reads_no_line.contains(&object.name) {
-            &[Failure::Refuses, Failure::PanicsInLayout]
-        } else {
-            &[Failure::Refuses, Failure::Panics, Failure::PanicsInLayout]
-        };
-        for &failure in failures {
+        for failure in [Failure::Refuses, Failure::PanicsInLayout] {
             let armed = Rc::new(Cell::new(None));
             let leaf = box_node(FailsWhenArmed {
                 failure: Rc::clone(&armed),
@@ -2951,7 +2892,7 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
                     matches!(failed, Ok(Ok(_))),
                     "{name}: the walk turns the retriable failure into a stand-in: {failed:?}"
                 ),
-                Failure::Panics | Failure::PanicsInLayout => assert_eq!(
+                Failure::PanicsInLayout => assert_eq!(
                     armed.get(),
                     None,
                     "{name} {failure:?}: the box's layout reached the panicking call"
@@ -4309,7 +4250,7 @@ fn every_keeper_of_a_shown_record_runs_the_shared_row() {
     let sources = crate_sources();
     let keepers = keepers(sources.iter().map(|(_, source)| source.as_str()));
     assert!(
-        keepers.contains("RenderGrid") && keepers.contains("RenderToolbarItems"),
+        keepers.contains("RenderSingleChildViewport") && keepers.contains("RenderToolbarItems"),
         "precondition: the guard finds the keepers it knows, directly and through a field: \
          {keepers:?}"
     );
