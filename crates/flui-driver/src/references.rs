@@ -1,4 +1,4 @@
-//! What the runs of a project's tests would change in the files they hold, its goldens and layouts: read,
+//! What the runs of a project's tests would change in its references, the files they hold a result to: read,
 //! shown, taken and refused (ADR-0610).
 //!
 //! [`Pending`] is the one reader of the store, and every way to it goes through it: the prompt and the page
@@ -342,9 +342,16 @@ fn each(
             "`{method}` names no change: `references.list` has their ids",
         ));
     }
-    if ids.len() > MAX_IDS {
+    // A model has a line of each it named, since what was taken is taken: more than can be told are refused
+    // before the first.
+    let most = if within.text.is_some() {
+        MAX_LISTED
+    } else {
+        MAX_IDS
+    };
+    if ids.len() > most {
         return refused(format!(
-            "`{method}` names {} changes, and the most is {MAX_IDS}",
+            "`{method}` names {} changes, and the most is {most}: name the rest in another call",
             ids.len()
         ));
     }
@@ -353,18 +360,31 @@ fn each(
     let changes = walk(pending)?;
     let mut outcome = ReferencesOutcome::default();
     outcome.project = pending.project();
-    let room = (within.text).map_or(Room::WHOLE, |_| Room::of(LISTED_BYTES));
+    let room = match within.text {
+        Some(bytes) => bytes.saturating_sub(bytes_of(&outcome)?) / ids.len(),
+        None => usize::MAX,
+    };
     for id in ids {
-        if let Err(why) = within.ask_to_go_on() {
-            outcome.failed.push(ReferenceFailed::new(id, why));
-            continue;
-        }
-        let done = changes
-            .find(id)
-            .and_then(|change| what(pending, change).map(|()| file_of(pending, change, room)));
+        let done = within.ask_to_go_on().and_then(|()| {
+            let done = changes
+                .find(id)
+                .and_then(|change| what(pending, change).map(|()| change));
+            done.map_err(|why| refusal(&why))
+        });
         match done {
-            Ok(reference) => outcome.done.push(ReferenceDone::new(id, reference)),
-            Err(why) => outcome.failed.push(ReferenceFailed::new(id, refusal(&why))),
+            Ok(change) => {
+                let mut done = ReferenceDone::new(id, String::new());
+                let left = room.saturating_sub(bytes_of(&done)?);
+                done.reference = last_of(&pending.name_of(change.reference()), left);
+                outcome.done.push(done);
+            }
+            Err(mut why) => {
+                let message = std::mem::take(&mut why.message);
+                let mut failed = ReferenceFailed::new(id, why);
+                let left = room.saturating_sub(bytes_of(&failed)?);
+                failed.error.message = first_of(&message, left);
+                outcome.failed.push(failed);
+            }
         }
     }
     written(&outcome)

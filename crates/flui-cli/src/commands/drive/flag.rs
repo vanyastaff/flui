@@ -37,7 +37,7 @@ enum Notation {
     ElementId,
     /// An entry of the application's trail.
     TrailEntry,
-    /// A change of a golden or a layout.
+    /// A change of a reference.
     Change,
     /// A dialog of a window.
     Dialog,

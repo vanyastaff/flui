@@ -8,7 +8,7 @@
 //! app's agent does not answer; one the run serves (`app.reload`, `app.process`, `app.explore`, `app.check`) goes to the
 //! run's own endpoint.
 //!
-//! What the tests of the project would change in its goldens and layouts (`flui drive references`) is
+//! What the tests of the project would change in its references (`flui drive references`) is
 //! answered from the project in the working directory, with no app and no session.
 //!
 //! What a call leaves in a window (a clock's rate, a recording, a contact down) is held by the

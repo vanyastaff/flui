@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-cli`**: `flui test --review` shows each golden and layout a run found to differ, with its numbers
+- **`flui-cli`**: `flui test --review` shows each reference (a golden, a layout) a run found to differ, with its numbers
   and the files of before, after and difference, and accepts or refuses it alone, without running a test.
   What is accepted is what was shown, byte for byte what `--bless` writes. Under CI or without a terminal it
   lists them and exits 1 while any waits
