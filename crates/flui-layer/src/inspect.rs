@@ -16,7 +16,7 @@ use flui_foundation::geometry::Offset;
 use flui_foundation::inspect::{Fields, Inspect, Level, Shared, Unit, Untyped, Value};
 
 use crate::track::TrackTime;
-use crate::{Layer, LeaderPart};
+use crate::{Layer, LeaderPart, MovingPicture};
 
 impl Inspect for Layer {
     fn kind(&self) -> &'static str {
@@ -164,10 +164,16 @@ impl Inspect for Layer {
                 out.field("rows", &rest.rows());
                 out.field("moving", &!layer.track().is_still());
             }
-            Layer::DecorationMotion(layer) => {
-                out.field("rect", &layer.rect()).unit(Unit::LogicalPx);
-                out.field("moving", &!layer.track().is_still());
-            }
+            Layer::PictureMotion(layer) => match layer.picture() {
+                MovingPicture::Decoration(moving) => {
+                    out.field("rect", &moving.rect()).unit(Unit::LogicalPx);
+                    out.field("moving", &!moving.track().is_still());
+                }
+                MovingPicture::Line { .. } => {
+                    out.field("rect", &layer.reach()).unit(Unit::LogicalPx);
+                    out.field("moving", &true);
+                }
+            },
             Layer::OverPopups(_) => {}
             Layer::Crossing(layer) => {
                 if !layer.is_space() {
