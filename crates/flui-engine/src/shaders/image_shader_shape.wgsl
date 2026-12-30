@@ -65,14 +65,17 @@ fn sampledPoint(in: VertexOutput) -> vec2<f32> {
     return in.shader_pos;
 }
 
-fn shapeCoverage(in: VertexOutput, centered: vec2<f32>, derivatives: ScreenDerivatives) -> f32 {
+fn shapeCoverage(in: VertexOutput) -> f32 {
     if (!cut_by_box) {
         return 1.0;
     }
+    let half = img_u.bounds.zw * 0.5;
+    let middle = mat2x2<f32>(img_u.transform.xy, img_u.transform.zw) * half + img_u.transform_translate.xy;
+    let place = placeInBox(stepsThrough(img_u.transform), middle, in.world_pos);
     return ellipticalRoundedBoxCoverage(
-        centered,
-        derivatives,
-        img_u.bounds.zw * 0.5,
+        place.p,
+        place.derivatives,
+        half,
         img_u.corner_radii,
         img_u.corner_radii_y,
     );

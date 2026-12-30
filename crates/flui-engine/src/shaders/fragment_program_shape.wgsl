@@ -22,14 +22,17 @@ fn withVertexColor(in: VertexOutput, color: vec4<f32>) -> vec4<f32> {
 }
 
 // Triangles are their own coverage.
-fn shapeCoverage(in: VertexOutput, centered: vec2<f32>, derivatives: ScreenDerivatives) -> f32 {
+fn shapeCoverage(in: VertexOutput) -> f32 {
     if (flui_host.flags.z != 0u) {
         return 1.0;
     }
+    let half = flui_host.bounds.zw * 0.5;
+    let middle = mat2x2<f32>(flui_host.transform.xy, flui_host.transform.zw) * half + flui_host.transform_translate.xy;
+    let place = placeInBox(stepsThrough(flui_host.transform), middle, in.world_pos);
     return ellipticalRoundedBoxCoverage(
-        centered,
-        derivatives,
-        flui_host.bounds.zw * 0.5,
+        place.p,
+        place.derivatives,
+        half,
         flui_host.corner_radii,
         flui_host.corner_radii_y,
     );

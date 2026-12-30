@@ -260,12 +260,10 @@ fn fs_filter(in: FilterVertexOutput) -> @location(0) vec4<f32> {
 }
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    let centered_pos = in.local_pos - flui_host.bounds.zw * 0.5;
     // The derivatives come before user code, which may branch, and `flui_fragment` runs
     // in uniform control flow, before `clipAlpha`'s discard and the box's field,
     // which branches per fragment, so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint
     // uniform.
-    let box_derivatives = screenDerivatives(centered_pos);
     // Of `uv` before it is clamped, which would leave a pixel at the edge no step.
     flui_uv_step_x = dpdx(in.uv);
     flui_uv_step_y = dpdy(in.uv);
@@ -275,7 +273,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     user_color.a = user_color.a * flui_host.paint_meta.x;
 
     let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, flui_host.clip);
-    let shape_alpha = shapeCoverage(in, centered_pos, box_derivatives);
+    let shape_alpha = shapeCoverage(in);
 
     var shaded: ShadedFragment;
     shaded.color = user_color;

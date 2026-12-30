@@ -147,8 +147,10 @@ struct InstanceInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) @interpolate(flat) rect_size: vec2<f32>,
+    // `stepsThrough` the map of the box.
+    @location(1) @interpolate(flat) steps: vec4<f32>,
+    // The width and height of the box, then where its middle lies in device pixels.
+    @location(2) @interpolate(flat) size_and_middle: vec4<f32>,
     @location(3) @interpolate(flat) radii_x: vec4<f32>,
     @location(4) @interpolate(flat) radii_y: vec4<f32>,
     @location(5) world_pos: vec2<f32>,
@@ -206,10 +208,9 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.color = instance.color;
-    // The expanded coordinate, so `(uv - 0.5) * rect_size` is the true
-    // centred local position on the fringe too.
-    out.uv = corner.uv;
-    out.rect_size = instance.bounds.zw;
+    out.steps = stepsThrough(instance.transform);
+    let centre = m * (instance.bounds.xy + 0.5 * instance.bounds.zw) + instance.transform_translate;
+    out.size_and_middle = vec4<f32>(instance.bounds.zw, centre);
     out.radii_x = instance.radii_x;
     out.radii_y = instance.radii_y;
     out.world_pos = device_pos;
@@ -225,20 +226,17 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let p = (in.uv - 0.5) * in.rect_size;
+    let rect_size = in.size_and_middle.xy;
+    let place = placeInBox(in.steps, in.size_and_middle.zw, in.world_pos);
+    let p = place.p;
     let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
     let ring = (in.shape_flags & ELLIPTICAL_FLAG_RING) != 0u;
     let stroked = in.stroke_width > 0.0;
     // A stroke's bounds are its ink: the contour it is centred on lies half
     // the width inside them.
     let half_stroke = in.stroke_width * 0.5;
-    let half = in.rect_size * 0.5 - half_stroke;
-    // Every derivative is taken here, before the first branch on a
-    // per-fragment value: the fields below branch per fragment
-    // (`ellipticalCorner`) and on the instance's form, and the clip may
-    // discard. The hole's position differs from `p` by a flat offset, so it
-    // has `p`'s derivatives.
-    let derivatives = screenDerivatives(p);
+    let half = rect_size * 0.5 - half_stroke;
+    let derivatives = place.derivatives;
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     let sided = (in.shape_flags & ELLIPTICAL_FLAG_SIDES) != 0u;
     if (in.shape_flags & BOX_FLAG_MIDDLE) != 0u && !sided {
@@ -248,7 +246,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var hole_box = in.inner_box;
     var corners = HoleCorners(bitcast<vec4<f32>>(in.hole_x), bitcast<vec4<f32>>(in.hole_y));
     if (sided) {
-        hole_box = holeBox(in.rect_size, in.inner_box);
+        hole_box = holeBox(rect_size, in.inner_box);
         corners = cornersInside(in.radii_x, in.radii_y, in.inner_box);
         color = bandColor(p, half, in.inner_box, in.hole_x, in.hole_y, derivatives);
     }
@@ -295,7 +293,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         field.x - half_stroke,
         in.stroke_width,
         p,
-        in.rect_size * 0.5,
+        rect_size * 0.5,
         derivatives,
         field.yz,
         isUneven(derivatives),

@@ -30,9 +30,11 @@ struct InstanceInput {
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec2<f32>,      // World space position
-    @location(1) local_pos: vec2<f32>,      // Local position within bounds
+    /// `stepsThrough` the map of the box.
+    @location(1) @interpolate(flat) steps: vec4<f32>,
     @location(2) @interpolate(flat) linear_parameter: vec4<f32>,
-    @location(4) rect_size: vec2<f32>,
+    /// The width and height of the box, then where its middle lies in device pixels.
+    @location(4) @interpolate(flat) size_and_middle: vec4<f32>,
     @location(5) @interpolate(flat) corner_radii: vec4<f32>,
     @location(6) @interpolate(flat) stop_count: u32,
     @location(7) @interpolate(flat) stop_offset: u32,
@@ -72,9 +74,10 @@ fn vertexStage(
         instance.corner_radii,
         instance.corner_radii_y,
     );
-    let local_pos = corner.uv * instance.bounds.zw;
-    let local_absolute = local_pos + instance.bounds.xy;
-    let world_pos = mat2x2<f32>(instance.transform.xy, instance.transform.zw) * local_absolute + instance.transform_translate.xy;
+
+    let local = corner.uv * instance.bounds.zw + instance.bounds.xy;
+    let linear = mat2x2<f32>(instance.transform.xy, instance.transform.zw);
+    let world_pos = linear * local + instance.transform_translate.xy;
 
     // Convert to clip space
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
@@ -83,9 +86,10 @@ fn vertexStage(
     out.clip_position = vec4<f32>(clip_x, clip_y, instance.transform_translate.z, 1.0);
     out.world_pos = world_pos;
     out.clip_place = placeInClip(instance.stops_and_clip.z, world_pos);
-    out.local_pos = local_pos;
+    out.steps = stepsThrough(instance.transform);
     out.linear_parameter = instance.geometry;
-    out.rect_size = instance.bounds.zw;
+    let middle = instance.bounds.xy + 0.5 * instance.bounds.zw;
+    out.size_and_middle = vec4<f32>(instance.bounds.zw, linear * middle + instance.transform_translate.xy);
     out.corner_radii = instance.corner_radii;
     out.corner_radii_y = instance.corner_radii_y;
     out.stop_count = corner.word;
@@ -104,10 +108,10 @@ fn vertexStage(
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    // Evaluate derivatives in uniform control flow before the clip, the box's
-    // field and the tile and stop branches, each of which branches per fragment.
-    let centered_pos = in.local_pos - in.rect_size * 0.5;
-    let box_derivatives = screenDerivatives(centered_pos);
+    let half = 0.5 * in.size_and_middle.xy;
+    let place = placeInBox(in.steps, in.size_and_middle.zw, in.world_pos);
+    // From the top left corner, as the parameters of the gradient are.
+    let local_pos = place.p + half;
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
@@ -116,15 +120,15 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     );
     let edge_alpha = gradientEdgeCoverage(
         in.stop_count,
-        centered_pos,
-        box_derivatives,
-        in.rect_size * 0.5,
+        place.p,
+        place.derivatives,
+        half,
         in.corner_radii,
         in.corner_radii_y,
     );
 
     let flags = in.clip_and_flags.y;
-    let t = linearParameter(in.local_pos, in.linear_parameter.xyz);
+    let t = linearParameter(local_pos, in.linear_parameter.xyz);
     let parameter = tiledParameter(t, 1.0, flags & 3u);
     let color = interpolateGradientInSpace(
         parameter.x,

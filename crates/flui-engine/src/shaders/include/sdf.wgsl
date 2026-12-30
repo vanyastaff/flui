@@ -211,20 +211,47 @@ fn concentricBand(d: f32, width: f32) -> f32 {
     return select(d, abs(d + half_width) - half_width, width > 0.0);
 }
 
-/// The screen derivatives `dpdx(p)` and `dpdy(p)` of a local position `p`.
-/// WebGPU's uniformity analysis (Tint, in every browser) admits a derivative
-/// only in uniform control flow, and a field that branches per fragment
-/// (`ellipticalCorner`, `sdRoundedSuperellipse`) or a clip that may discard
-/// (`clipAlpha`) can precede the coverage that reads it. A shader takes these
-/// first, before its first branch on a per-fragment value, and every coverage
-/// below reads them instead of taking a derivative of its own.
+/// How far a step of one device pixel to the right and one down move the place in a box, in the
+/// box's units.
 struct ScreenDerivatives {
     dx: vec2<f32>,
     dy: vec2<f32>,
 }
 
-fn screenDerivatives(p: vec2<f32>) -> ScreenDerivatives {
-    return ScreenDerivatives(dpdx(p), dpdy(p));
+/// The steps of a box that the 2x2 map `linear` (column by column) takes to the screen, `dx` in
+/// `xy` and `dy` in `zw`: the columns of the map's inverse. A map onto a line has none, and its
+/// steps lead past any shape.
+fn stepsThrough(linear: vec4<f32>) -> vec4<f32> {
+    let area = linear.x * linear.w - linear.y * linear.z;
+    let safe = select(area, 1e-12, abs(area) < 1e-12);
+    return vec4<f32>(linear.w, -linear.y, -linear.z, linear.x) / safe;
+}
+
+/// The centre of the pixel a fragment is shaded for, from its interpolated place `at` in device
+/// pixels. A pass begins on a whole pixel, so the centre is known, and a card may interpolate up
+/// to a sixteenth of a pixel beside it (Direct3D's WARP, in a pass a scissor cuts).
+fn pixelCentre(at: vec2<f32>) -> vec2<f32> {
+    return floor(at) + vec2<f32>(0.5);
+}
+
+/// Where a pixel lies in a box.
+struct PlaceInBox {
+    /// From the middle of the box, in its units.
+    p: vec2<f32>,
+    derivatives: ScreenDerivatives,
+}
+
+/// Where the pixel at `at`, in device pixels, lies in a box whose middle is at `middle` and whose
+/// steps are `steps` (`stepsThrough`).
+///
+/// It rests on the pixel's centre and on flat values alone. A place the card interpolates, or
+/// steps taken of it by `dpdx`, are a little off, by other amounts in a pass over the whole target
+/// and one over a part: the pixels along a side that stands on the grid would then let what lies
+/// beneath through.
+fn placeInBox(steps: vec4<f32>, middle: vec2<f32>, at: vec2<f32>) -> PlaceInBox {
+    let derivatives = ScreenDerivatives(steps.xy, steps.zw);
+    let across = pixelCentre(at) - middle;
+    return PlaceInBox(derivatives.dx * across.x + derivatives.dy * across.y, derivatives);
 }
 
 /// Local units per device pixel along `normal`: the length of the screen
@@ -329,7 +356,7 @@ struct SubpixelShape {
 /// under a rotation. The edges `p.x = ±half.x` lie `2 * half.x / |grad p.x|`
 /// device pixels apart under any affine map, so the shape's own axes measure
 /// it whatever the rotation, skew or scale. `derivatives` are
-/// `p`'s (`screenDerivatives`).
+/// `p`'s.
 fn subpixelShape(
     p: vec2<f32>,
     derivatives: ScreenDerivatives,

@@ -22,7 +22,8 @@ struct InstanceInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    @location(1) uv: vec2<f32>,
+    /// Where the middle of the box lies, in device pixels.
+    @location(1) @interpolate(flat) middle: vec2<f32>,
     @location(2) @interpolate(flat) rect_size: vec2<f32>,
     @location(3) @interpolate(flat) corner_radii: vec4<f32>,
     @location(4) world_pos: vec2<f32>,
@@ -69,9 +70,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.position = vec4<f32>(clip_x, clip_y, instance.depth_z, 1.0);
     out.color = instance.color;
-    // Recomputed from the clamped position, so the clamp moves no texel's
-    // place on the shape.
-    out.uv = (device_pos - instance.bounds.xy) / max(instance.bounds.zw, vec2<f32>(1e-6));
+    out.middle = instance.bounds.xy + 0.5 * instance.bounds.zw;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     out.world_pos = device_pos;
@@ -83,8 +82,8 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let p = (in.uv - 0.5) * in.rect_size;
-    let derivatives = screenDerivatives(p);
+    let p = pixelCentre(in.world_pos) - in.middle;
+    let derivatives = ScreenDerivatives(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0));
     let clip_alpha =
         clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_and_flags.x, in.clip_place);
     if (in.clip_and_flags.y & BOX_FLAG_MIDDLE) != 0u {

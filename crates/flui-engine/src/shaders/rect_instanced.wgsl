@@ -14,12 +14,10 @@
 //   M         = mat2x2(transform.xy, transform.zw)   // column-major 2×2
 //   device    = M * local_pos + transform_translate.xy
 //
-// The SDF fragment evaluates distance in LOCAL space (via `uv` / `rect_size`);
-// `bandCoverage` carries the local normal through `dpdx(p)`/`dpdy(p)`
-// (`normalPixel`) to measure how fast that local distance moves per device
-// pixel, yielding ~1-device-px AA
-// under ANY affine (rotation/skew/anisotropic scale); L1/fwidth would
-// overestimate diagonal edges by up to √2.
+// The fragment measures the distance in LOCAL space, at the centre of its pixel
+// (`placeInBox`); `bandCoverage` measures along the local normal how fast it moves
+// per device pixel, yielding ~1-device-px AA under ANY affine (rotation/skew/
+// anisotropic scale); L1/fwidth would overestimate diagonal edges by up to √2.
 //
 // For the baked-AABB fast path (axis-aligned SrcOver):
 //   transform           = [1, 0, 0, 1]   (identity 2×2)
@@ -28,7 +26,7 @@
 //
 // Antialiasing and clipping:
 // - The edge is about one device pixel wide at any zoom and under rotation: coverage
-//   comes from the L2 screen-space gradient of the local distance.
+//   comes from the length of the local distance's gradient on the screen.
 // - A box or a band thinner than one device pixel covers its area: it is drawn
 //   one pixel wide and its coverage scaled (`subpixelShape`, `bandCoverage`).
 // - A rounded-rect clip is evaluated here from the clip table, with no stencil buffer.
@@ -55,8 +53,10 @@ struct InstanceInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
-    @location(1) uv: vec2<f32>,
-    @location(2) @interpolate(flat) rect_size: vec2<f32>,
+    /// `stepsThrough` the map of the box.
+    @location(1) @interpolate(flat) steps: vec4<f32>,
+    /// The width and height of the box, then where its middle lies in device pixels.
+    @location(2) @interpolate(flat) size_and_middle: vec4<f32>,
     @location(3) @interpolate(flat) corner_radii: vec4<f32>,
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) clip_id: u32,
@@ -122,14 +122,9 @@ fn vs_main(
 
     out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.color = instance.color;
-    // UV carries the EXPANDED normalized coordinate so that the fragment's
-    // `(uv - 0.5) * rect_size` recovers the TRUE centered local position even on
-    // the expanded fringe (uv ranges slightly outside [0,1] there). This keeps
-    // the SDF distance measured to the true rect regardless of quad expansion.
-    out.uv = corner.uv;
-    // rect_size = local width x height; the SDF evaluates distance in this space.
-    // `bandCoverage` scales the local distance to device pixels for a ~1 device-px AA band.
-    out.rect_size = instance.bounds.zw;
+    out.steps = stepsThrough(instance.transform);
+    let middle = m * (instance.bounds.xy + 0.5 * instance.bounds.zw) + instance.transform_translate;
+    out.size_and_middle = vec4<f32>(instance.bounds.zw, middle);
     out.corner_radii = instance.corner_radii;
     // world_pos is the device-pixel position, used by the SDF clip test.
     out.world_pos = device_pos;
@@ -147,20 +142,19 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Convert UV [0,1] to centered coordinates [-size/2, size/2]
-    let p = (in.uv - 0.5) * in.rect_size;
+    let rect_size = in.size_and_middle.xy;
+    let place = placeInBox(in.steps, in.size_and_middle.zw, in.world_pos);
+    let p = place.p;
+    let derivatives = place.derivatives;
     let is_superellipse = (in.shape_flags & RECT_FLAG_SUPERELLIPSE) != 0u;
     let aliased = (in.shape_flags & RECT_FLAG_ALIASED) != 0u;
     let band = in.stroke_width > 0.0;
-    // Screen derivatives are taken in uniform control flow, before branching on
-    // `aliased`, `band` or `is_superellipse`.
-    let derivatives = screenDerivatives(p);
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
     if (in.shape_flags & BOX_FLAG_MIDDLE) != 0u {
         return vec4<f32>(in.color.rgb, in.color.a * clip_alpha);
     }
 
-    let half_raw = in.rect_size * 0.5;
+    let half_raw = rect_size * 0.5;
     var alpha = 0.0;
     if (aliased) {
         var shape_dist = 0.0;

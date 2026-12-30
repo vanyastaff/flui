@@ -33,7 +33,7 @@ fn programUv(in: VertexOutput) -> vec2<f32> {
     return clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
 }
 
-fn shapeCoverage(in: VertexOutput, centered: vec2<f32>, derivatives: ScreenDerivatives) -> f32 {
+fn shapeCoverage(in: VertexOutput) -> f32 {
     return pathCoverage(in.in_reach, in.half_box, in.pieces);
 }
 

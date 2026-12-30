@@ -112,7 +112,6 @@ fn rangedImage(color: vec4<f32>, read: Footprint, headroom: f32) -> vec4<f32> {
 
 // What a pixel of the fill is, at the fill's opacity.
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
     let canvas_pt = sampledPoint(in) + img_u.bounds.xy;
     let img_px = vec2<f32>(
         img_u.inv_row0.x * canvas_pt.x + img_u.inv_row0.y * canvas_pt.y + img_u.inv_row0.z,
@@ -122,11 +121,10 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // which branches on the fragment and may `discard`, before the box's field,
     // which branches per fragment, and before any branch below. They are of the
     // image's pixel before it is tiled, so a repeat's wrap is no step in them.
-    let box_derivatives = screenDerivatives(centered_pos);
     let dpx_dx = dpdx(img_px);
     let dpx_dy = dpdy(img_px);
     let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, img_u.clip);
-    let coverage = clip_alpha * shapeCoverage(in, centered_pos, box_derivatives);
+    let coverage = clip_alpha * shapeCoverage(in);
 
     let img_size = max(img_u.image_meta.xy, vec2<f32>(1.0));
     let uv = img_px / img_size;
