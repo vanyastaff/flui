@@ -2466,6 +2466,7 @@ dependencies = [
  "flui-rendering",
  "flui-semantics",
  "insta",
+ "proptest",
  "rustc-hash 2.1.5",
  "serde",
  "serde_json",

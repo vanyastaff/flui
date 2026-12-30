@@ -140,6 +140,8 @@ mod sliver_hit_direction_matrix;
 #[path = "sliver_to_box_adapter.rs"]
 mod sliver_to_box_adapter;
 #[path = "structural_invalidation.rs"]
+mod strategies;
+
 mod structural_invalidation;
 #[path = "subtree_removal.rs"]
 mod subtree_removal;

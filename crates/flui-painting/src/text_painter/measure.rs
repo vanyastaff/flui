@@ -130,7 +130,18 @@ impl TextPainter {
 
     /// The box metrics a shaped result gives under the width constraints.
     pub(super) fn metrics_from(result: &TextLayoutResult, min_width: f64) -> LayoutMetrics {
-        let width = result.width.max(min_width);
+        // The shaper takes the least width as an `f32`. Lines that fill it are as wide as that
+        // rounding, and the text is as wide as the width asked.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the rounding the shaper was given, to know its width by"
+        )]
+        let filled = result.width == f64::from(min_width as f32);
+        let width = if filled {
+            min_width
+        } else {
+            result.width.max(min_width)
+        };
         LayoutMetrics {
             size: Size::new(width, result.height),
             alphabetic_baseline: result.alphabetic_baseline,

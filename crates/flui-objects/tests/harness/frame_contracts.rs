@@ -18,11 +18,13 @@ use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::frame::subtree;
+use flui_rendering::testing::strategy::bounded_constraints;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderGeometry, RenderTester, TreeNode, box_node, seam,
 };
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 
+use super::any_constraints::each_row;
 use super::configuration::{BuildTree, ROWS, constraints};
 
 /// Each row under each of the table's constraints.
@@ -71,6 +73,65 @@ fn unsound(geometry: &RenderGeometry) -> Option<String> {
     (size || sliver || placed).then(|| format!("{geometry:?}"))
 }
 
+/// What the frame of row `name` under `constraints` gets wrong, and what the frame after it does.
+fn wrong_in_a_frame(name: &str, tree: BuildTree, constraints: BoxConstraints) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut run = RenderTester::mount(tree())
+        .with_constraints(constraints)
+        .run_frame();
+    for line in geometries(&run).iter().filter_map(unsound) {
+        failures.push(format!("{name} under {constraints:?} committed {line}"));
+    }
+    for command in &run.draw_list() {
+        let corner = command
+            .transform
+            .transform_rect(&Rect::from_origin_size(Point::ZERO, Size::new(1.0, 1.0)));
+        if !corner.is_finite() {
+            failures.push(format!(
+                "{name} under {constraints:?} placed {:?} by {:?}",
+                command.op, command.transform
+            ));
+        }
+    }
+    let next = run.pump();
+    if next.painted || next.dirty {
+        failures.push(format!(
+            "{name} under {constraints:?} did work in a frame nothing changed before: painted {}, \
+             dirty {}",
+            next.painted, next.dirty
+        ));
+    }
+    failures
+}
+
+/// The nodes that a layout under `first` lays out otherwise after one under `second` between them,
+/// and whether the one between laid the tree out otherwise.
+fn changed_by_a_layout_between(
+    tree: BuildTree,
+    [first, second]: [BoxConstraints; 2],
+) -> (Vec<String>, bool) {
+    let mut run = RenderTester::mount(tree())
+        .with_constraints(first)
+        .run_layout();
+    let before = geometries(&run);
+    run.owner_mut().set_root_constraints(Some(second));
+    run.relayout();
+    let between = geometries(&run);
+    run.owner_mut().set_root_constraints(Some(first));
+    run.relayout();
+    let after = geometries(&run);
+    assert_eq!(before.len(), after.len(), "a layout adds no node");
+    let differing = before
+        .iter()
+        .zip(&after)
+        .filter(|(before, after)| {
+            (before.size.is_some() || before.sliver.is_some()) && before != after
+        })
+        .map(|(before, after)| format!("  {before:?}\n  then {after:?}"))
+        .collect();
+    (differing, before != between)
+}
+
 /// Every type's frame commits finite geometry and records commands placed finitely, and the
 /// frame after it, of a tree nothing changed, paints nothing and leaves nothing dirty.
 ///
@@ -81,31 +142,7 @@ fn unsound(geometry: &RenderGeometry) -> Option<String> {
 fn every_frame_is_finite_and_the_next_one_is_idle() {
     let mut failures = Vec::new();
     for (name, tree, constraints) in cases() {
-        let mut run = RenderTester::mount(tree())
-            .with_constraints(constraints)
-            .run_frame();
-        for line in geometries(&run).iter().filter_map(unsound) {
-            failures.push(format!("{name} under {constraints:?} committed {line}"));
-        }
-        for command in &run.draw_list() {
-            let corner = command
-                .transform
-                .transform_rect(&Rect::from_origin_size(Point::ZERO, Size::new(1.0, 1.0)));
-            if !corner.is_finite() {
-                failures.push(format!(
-                    "{name} under {constraints:?} placed {:?} by {:?}",
-                    command.op, command.transform
-                ));
-            }
-        }
-        let next = run.pump();
-        if next.painted || next.dirty {
-            failures.push(format!(
-                "{name} under {constraints:?} did work in a frame nothing changed before: \
-                 painted {}, dirty {}",
-                next.painted, next.dirty
-            ));
-        }
+        failures.extend(wrong_in_a_frame(name, tree, constraints));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -120,37 +157,63 @@ fn every_frame_is_finite_and_the_next_one_is_idle() {
 /// order of the layouts and not on the constraints.
 #[test]
 fn a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it() {
-    let [first, second] = constraints();
     let mut failures = Vec::new();
     for (name, tree) in ROWS {
-        let mut run = RenderTester::mount(tree())
-            .with_constraints(first)
-            .run_layout();
-        let before = geometries(&run);
-        run.owner_mut().set_root_constraints(Some(second));
-        run.relayout();
-        let between = geometries(&run);
-        run.owner_mut().set_root_constraints(Some(first));
-        run.relayout();
-        let after = geometries(&run);
-        let differing = before
-            .iter()
-            .zip(&after)
-            .filter(|(before, after)| {
-                (before.size.is_some() || before.sliver.is_some()) && before != after
-            })
-            .map(|(before, after)| format!("  {before:?}\n  then {after:?}"))
-            .collect::<Vec<String>>();
+        let (differing, otherwise) = changed_by_a_layout_between(*tree, constraints());
         if !differing.is_empty() {
             failures.push(format!("{name}:\n{}", differing.join("\n")));
         }
-        assert_eq!(before.len(), after.len(), "{name}: a layout adds no node");
-        assert_ne!(
-            before, between,
+        assert!(
+            otherwise,
             "{name}: the second constraints lay the row's tree out otherwise"
         );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Fails if a type breaks the contract of [`every_frame_is_finite_and_the_next_one_is_idle`] under
+/// constraints within a window of 400 by 300 logical pixels, printing the smallest ones found.
+#[test]
+fn every_frame_is_finite_and_the_next_one_is_idle_under_any_constraints() {
+    let window = bounded_constraints(Size::new(400.0, 300.0));
+    each_row(&window, |name, tree, constraints| {
+        let failures = wrong_in_a_frame(name, tree, constraints);
+        failures
+            .is_empty()
+            .then_some(())
+            .ok_or_else(|| failures.join("\n"))
+    });
+}
+
+/// The types whose row is scrolled, and whose offset a window with room for all the content sets
+/// back to the start: the offset is the scroll's state, which no later layout restores.
+const HOLDS_AN_OFFSET: &[&str] = &[
+    "RenderViewport",
+    "RenderShrinkWrappingViewport",
+    "RenderSingleChildViewport",
+];
+
+/// Fails if a type breaks the contract of
+/// [`a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it`] under two constraints
+/// within a window of 400 by 300 logical pixels, printing the smallest ones found; or if a type
+/// listed as holding an offset keeps the contract under a window with room for its content.
+#[test]
+fn a_layout_depends_on_its_constraints_alone_under_any_constraints() {
+    let window = bounded_constraints(Size::new(400.0, 300.0));
+    each_row(&(window.clone(), window), |name, tree, (first, second)| {
+        let roomy = [
+            BoxConstraints::tight(Size::new(60.0, 0.0)),
+            BoxConstraints::tight(Size::new(60.0, 300.0)),
+        ];
+        let listed = HOLDS_AN_OFFSET.contains(&name);
+        let pair = if listed { roomy } else { [first, second] };
+        let (differing, _) = changed_by_a_layout_between(tree, pair);
+        match (listed, differing.is_empty()) {
+            (false, false) => Err(differing.join("\n")),
+            (true, true) => Err("holds no offset now, so it leaves the list".to_owned()),
+            _ => Ok(()),
+        }
+    });
 }
 
 /// The points a row is probed at: a grid over the root's box, and one point past each edge.
