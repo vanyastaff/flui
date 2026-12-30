@@ -63,7 +63,8 @@
 - **Revised:** 2026-12-28: a child of the editable keeps its place in the text as its offset, and
   its readers take the scroll off (§5, step 4); the field hands its text with the placeholders'
   offsets and builds no spans, and what a chip's child keeps through an undo is stated by frame
-  (§11)
+  (§11). 2026-12-30: an end that a key takes to an end of the line is one in the text with no
+  host (§6)
 - **Sources:** `flutter/flutter@fd84ba6d` (3.50.4; `paragraph.dart`, `editable.dart`, `text.dart`,
   `text_painter.dart`, `widget_span.dart` and `editable_text.dart` are under
   `packages/flutter/lib/src/` in `rendering/`, `painting/` and `widgets/`),

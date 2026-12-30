@@ -5,6 +5,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::EdgeInsets;
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
 use flui_painting::typography::{TextOverflow, TextSpan, TextWrap};
@@ -16,7 +17,8 @@ use flui_testing::scenario::{Headless, Target, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, LifecycleContext, ViewExt};
 use flui_widgets::{
-    Column, IndexedStack, InlineContentBuilder, Padding, RichText, Row, SizedBox, Text,
+    Column, Directionality, IndexedStack, InlineContentBuilder, Padding, RichText, Row, SizedBox,
+    Text,
 };
 
 use crate::selection_area_input::{Scene, shifted};
@@ -210,6 +212,34 @@ fn the_keys_step_through_a_text_in_a_chip() {
         (Some(0..2), None),
     ];
     walk(&mut scene, "Control+Shift+ArrowLeft", &back);
+    scene.t.finish();
+}
+
+/// A selection that begins in a chip's text of the other direction goes by the text around it.
+///
+/// Red-check: go by the chip's own direction.
+/// ```diff
+/// src/text/selection_area/input.rs
+/// -let (outer, _) = ordered.outermost(rank, anchor.byte());
+/// +let outer = rank;
+/// ```
+#[test]
+fn an_arrow_from_a_chip_goes_to_a_side_of_the_text_around_it() {
+    let mut scene = Scene::over(alone(Text::rich(
+        InlineContentBuilder::new()
+            .text("a ")
+            .widget(Directionality::new(TextDirection::Rtl, Text::new("אב")))
+            .text(" d")
+            .build(),
+    )));
+    let chip = scene.index_of("אב");
+    let at = scene.at(chip, 0.5);
+    scene.clicks(at, 2);
+    assert_eq!(scene.selected().as_deref(), Some("אב"));
+    for _ in 0..2 {
+        scene.key("Shift+ArrowRight");
+    }
+    assert_eq!(scene.selected().as_deref(), Some("אב "));
     scene.t.finish();
 }
 

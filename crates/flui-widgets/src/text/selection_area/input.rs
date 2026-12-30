@@ -84,6 +84,9 @@ pub(super) struct CaretMemory {
     /// The horizontal place, in render-root coordinates, that consecutive
     /// line steps keep to across shorter lines.
     column: Option<f64>,
+    /// The way Left and Right go, by the text the selection began in. A key that keeps all that
+    /// was selected can leave that text at the end that moves.
+    sides: Option<TextDirection>,
 }
 
 impl CaretMemory {
@@ -94,6 +97,7 @@ impl CaretMemory {
         Self {
             upstream: at.affinity == TextAffinity::Upstream,
             column: Some(column),
+            sides: None,
         }
     }
 
@@ -104,6 +108,7 @@ impl CaretMemory {
         Self {
             upstream: *extent == hit.at && hit.affinity == TextAffinity::Upstream,
             column: None,
+            sides: None,
         }
     }
 }
@@ -667,11 +672,12 @@ impl SelectionModel {
             return KeyEventResult::Ignored;
         }
         let platform = self.platform.get();
-        let direction = self.sides_direction(&ordered, selection.anchor());
+        let mut memory = self.caret.get();
+        let direction =
+            (memory.sides).unwrap_or_else(|| self.sides_direction(&ordered, selection.anchor()));
         let Some(step) = KeyStep::of(key, modifiers, platform, direction) else {
             return KeyEventResult::Ignored;
         };
-        let mut memory = self.caret.get();
         let last_moved = selection.focus();
         let (mut anchor, mut moving) = (selection.anchor(), selection.focus());
         if is_apple(platform)
@@ -732,6 +738,7 @@ impl SelectionModel {
                 // The other end is there already: the one moved last goes on moving.
                 return KeyEventResult::Handled;
             }
+            next_memory.sides = Some(direction);
             let selection = DocumentSelection::new(anchor.clone(), focus);
             self.commit(
                 ctx,

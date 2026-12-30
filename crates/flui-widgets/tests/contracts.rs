@@ -1333,6 +1333,7 @@ fn selection_area_input() {
             ("selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction", crate::selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction),
             ("selection_area_keys::the_end_a_key_moved_to_its_side_moves_next", crate::selection_area_keys::the_end_a_key_moved_to_its_side_moves_next),
             ("selection_area_keys::an_end_at_a_wrap_stays_on_its_line", crate::selection_area_keys::an_end_at_a_wrap_stays_on_its_line),
+            ("selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places", crate::selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places),
         ],
     );
 }
@@ -2841,6 +2842,32 @@ fn motion_tracks() {
             (
                 "motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests",
                 crate::motion_tracks::a_fade_to_nothing_draws_its_child_until_the_track_rests,
+            ),
+        ],
+    );
+}
+
+/// A text an input method composes, and what else acts on the field meanwhile.
+#[test]
+fn text_field_composing() {
+    run_cases(
+        "text_field_composing",
+        &[
+            (
+                "editable_text_composing::a_key_leaves_a_composition_or_edits_its_text",
+                crate::editable_text_composing::a_key_leaves_a_composition_or_edits_its_text as fn(),
+            ),
+            (
+                "editable_text_composing::a_selection_made_with_the_mouse_commits_a_composition",
+                crate::editable_text_composing::a_selection_made_with_the_mouse_commits_a_composition,
+            ),
+            (
+                "editable_text_composing::a_text_the_application_sets_ends_a_composition",
+                crate::editable_text_composing::a_text_the_application_sets_ends_a_composition,
+            ),
+            (
+                "editable_text_composing::the_focus_that_leaves_commits_a_composition_as_one_step",
+                crate::editable_text_composing::the_focus_that_leaves_commits_a_composition_as_one_step,
             ),
         ],
     );
