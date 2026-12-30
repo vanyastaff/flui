@@ -363,11 +363,13 @@ impl<'a> CustomPaintContext<'a> {
     /// around it. The loan borrows this context: shape first, then draw on
     /// [`Self::canvas`].
     ///
-    /// A text laid out through the loan is in the language of the application's
-    /// locale where neither its painter nor its style names one.
-    /// One laid out elsewhere and kept in the painter's own
-    /// fields is as it was laid out: name its language, and answer
-    /// [`should_repaint`](CustomPainter::should_repaint) for it.
+    /// A text laid out through the loan is in the language of the application's locale where neither
+    /// its painter nor its style names one. A
+    /// [`ParagraphSpec`](flui_painting::parley_text::ParagraphSpec) given to
+    /// [`shape_fixed`](TextContextMut::shape_fixed) has its own language alone.
+    ///
+    /// One laid out elsewhere and kept in the painter's own fields is as it was laid out: name its
+    /// language, and answer [`should_repaint`](CustomPainter::should_repaint) for it.
     ///
     /// # Errors
     ///

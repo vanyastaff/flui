@@ -209,8 +209,8 @@ pub(crate) fn a_painter_is_set_a_language() {
 ///
 /// ```diff
 /// src/text_painter/long_text.rs
-/// -            && self.language == language
-/// +
+/// -        self.fonts.matches(fonts) && self.sizing.matches(sizing) && self.language == language
+/// +        self.fonts.matches(fonts) && self.sizing.matches(sizing)
 /// ```
 pub(crate) fn a_measurement_gives_a_text_its_language() {
     let mut context = context();
@@ -259,7 +259,40 @@ pub(crate) fn a_measurement_gives_a_text_its_language() {
         assert_eq!(glyphs, cedilla, "the {name}'s own holds");
     }
 
-    // One measured in a language and laid out in another.
+    // What is kept of a text answers a question in its own language alone.
+    let constraints = TextConstraints::of_width(0.0, 100.0);
+    for (around, shaped) in [(turkish, 0), (romanian, 1)] {
+        // A context for each, as one text shaped twice is kept by the context itself.
+        let mut context = self::context();
+        let mut one = text(&roboto);
+        TextMeasurement::new(&mut context, &sizing)
+            .default_language(Some(turkish))
+            .layout(&mut one, constraints)
+            .expect("the fixture text lays out");
+        let before = text_context_shapings(&context);
+        TextMeasurement::new(&mut context, &sizing)
+            .default_language(Some(around))
+            .max_intrinsic_width(&one)
+            .expect("the fixture text is measured");
+        assert_eq!(text_context_shapings(&context) - before, shaped, "{around}");
+
+        let mut context = self::context();
+        let mut blocks = LongTextPainter::new(CEDILLA, roboto.clone(), TextDirection::Ltr);
+        let mut laid = TextMeasurement::new(&mut context, &sizing).default_language(Some(turkish));
+        blocks
+            .layout(&mut laid, 0.0, 100.0)
+            .expect("the fixture text lays out");
+        let before = text_context_shapings(&context);
+        let mut asked = TextMeasurement::new(&mut context, &sizing).default_language(Some(around));
+        blocks
+            .dry_size(&mut asked, 0.0, 100.0)
+            .expect("the fixture text is measured");
+        let shapings = text_context_shapings(&context) - before;
+        assert_eq!(shapings, shaped, "blocks, {around}");
+    }
+
+    // One measured in a language and laid out in another, by a context that keeps neither yet.
+    let mut context = self::context();
     let mut measured = text(&roboto);
     TextMeasurement::new(&mut context, &sizing)
         .default_language(Some(romanian))
