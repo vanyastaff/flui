@@ -509,8 +509,8 @@ impl Listenable for Shared {
 ///   binds it to, so reduced motion settles it on the next frame and a
 ///   subtree with no clock settles it at once.
 /// - **A `TabBarView` attached** — the view's `PageController::page()`. A tap
-///   commits `index` and animates the pager; a swipe moves the pager
-///   directly, and `index` commits only once the pager stops scrolling, to
+///   commits `index` and animates the pager; a swipe or a key moves the pager
+///   directly, and `index` commits only once the pager rests, to
 ///   the page it rests on. During a drag `index` does not change. Reduced
 ///   motion does not affect a swipe: following the finger is direct
 ///   manipulation, not animation.
