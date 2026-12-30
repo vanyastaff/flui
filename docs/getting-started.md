@@ -117,6 +117,7 @@ flui = { path = "…" }
 | `cupertino-icons` | off | the Cupertino Icons face, for an application that draws `"CupertinoIcons"` with `Icon`; the `cupertino` catalog does not bring it |
 | `localizations` | off | nothing: deprecated and empty; the global widgets localizations are in `flui::widgets` |
 | `testing` | off | `flui::testing` for headless application tests; add it to the development dependency, as the counter template does |
+| `draco` | off | reads the meshes of a `.glb` or a `.gltf` that Draco packed |
 | `serde` | off | serialization for supported geometry, painting, locale, layout, interaction, and animation values |
 | `animation-diagnostics` | off | structured animation transition events and CPU spans through `tracing`; devtools `profiling` also enables them |
 | `native` | off | `flui::native`, the escape hatch: `with_window` and what one operating system's windows offer beyond the window contract (`flui::native::windows`, `flui::native::macos`, Liquid Glass among it); Evolving, not Stable |

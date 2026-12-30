@@ -76,9 +76,10 @@ use crate::track::{BlurTrack, ClipTrack, ColorTrack, MotionTrack, TrackTime, Tra
 /// Hot-path payloads (`Picture`, `ClipRect`, `Offset`, `Transform`, `Opacity`,
 /// `Leader`) sit inline with `TransformLayer`'s 2D affine fast-path, and so do
 /// `ColorFilter` and `ImageFilter`, which share their filter with whoever
-/// states it, so steady animation ticks and `SceneWriter::with_effects`
-/// updates allocate nothing; the eight larger clip, mask, backdrop, follower,
-/// annotation and surface payloads sit behind `Arc` so a [`Layer`] and an
+/// states it, and the rounded clips, whose corners share one radius or sit behind `Arc`
+/// ([`LayerClip`]), so steady animation ticks and `SceneWriter::with_effects`
+/// updates allocate nothing; the seven larger path clip, mask, backdrop, follower,
+/// annotation, surface and popup payloads sit behind `Arc` so a [`Layer`] and an
 /// [`Effect`] fit in one 64-byte cache line and clone without heap allocation.
 ///
 /// ```rust
@@ -105,11 +106,11 @@ pub enum Layer {
     /// Clips the subtree to a rectangle.
     ClipRect(ClipRectLayer),
     /// Clips the subtree to a rounded rectangle.
-    ClipRRect(Arc<ClipRRectLayer>),
+    ClipRRect(ClipRRectLayer),
     /// Clips the subtree to a path.
     ClipPath(Arc<ClipPathLayer>),
     /// Clips the subtree to a superellipse (iOS-style squircle).
-    ClipSuperellipse(Arc<ClipSuperellipseLayer>),
+    ClipSuperellipse(ClipSuperellipseLayer),
     /// Translates the subtree.
     Offset(OffsetLayer),
     /// Transforms the subtree by a matrix.
@@ -399,6 +400,8 @@ layer_from_impls! {
     inline {
         Picture => PictureLayer;
         ClipRect => ClipRectLayer;
+        ClipRRect => ClipRRectLayer;
+        ClipSuperellipse => ClipSuperellipseLayer;
         Offset => OffsetLayer;
         Transform => TransformLayer;
         Opacity => OpacityLayer;
@@ -411,9 +414,7 @@ layer_from_impls! {
         OverPopups => OverPopupsLayer;
     }
     shared {
-        ClipRRect => ClipRRectLayer;
         ClipPath => ClipPathLayer;
-        ClipSuperellipse => ClipSuperellipseLayer;
         ShaderMask => ShaderMaskLayer;
         BackdropFilter => BackdropFilterLayer;
         Follower => FollowerLayer;
@@ -481,6 +482,15 @@ mod tests {
             "size_of::<OpacityLayer>() must be <= 40 bytes, got {}",
             std::mem::size_of::<OpacityLayer>()
         );
+        for clip in [
+            std::mem::size_of::<ClipRRectLayer>(),
+            std::mem::size_of::<ClipSuperellipseLayer>(),
+        ] {
+            assert!(
+                clip <= 56,
+                "a rounded clip layer must be <= 56 bytes, got {clip}"
+            );
+        }
         // Exact round-trip for both 2D affine and full 3D perspective matrices.
         let affine = flui_foundation::geometry::Matrix4::translation(12.5, -7.25, 0.0)
             * flui_foundation::geometry::Matrix4::rotation_z(0.35);

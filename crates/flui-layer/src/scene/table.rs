@@ -1,15 +1,18 @@
 //! The persistent table under a scene version (ADR-0304 §1).
 //!
 //! A trie over a `u64` key: the leaf level consumes three bits and holds the
-//! values, each level above it consumes five, and every node sits under an
+//! values, each level above it consumes four, and every node sits under an
 //! [`Arc`]. A write copies the path from the root to its leaf
 //! ([`Arc::make_mut`] on each level) and shares every other subtree with the
 //! table it was cloned from, so cloning a table is one reference-count
 //! increment and a write costs its height in copied nodes. Writes that land
 //! in one leaf share that path: the first copies it, the rest find it already
-//! unshared. A leaf holds eight values, not thirty-two, because its values
-//! are stored inline and a write copies all of them: a narrow leaf keeps that
-//! copy to a few cache lines, while the wide branches above keep the height.
+//! unshared. A leaf holds eight values, half of what a branch has children,
+//! because its values are stored inline and a write copies all of them: a narrow
+//! leaf keeps that copy to a few cache lines. A branch has sixteen children and not
+//! thirty-two: a write counts one reference up for each child it copies, and one down when
+//! the version it left is taken apart, which costs a small change more than the level a table
+//! past 2048 keys is higher for it.
 //!
 //! The height is the fewest levels whose capacity holds the largest key
 //! written; it grows by one new root per level when a key passes the
@@ -22,14 +25,14 @@ use smallvec::SmallVec;
 use flui_foundation::panic::FirstPanic;
 
 /// Bits of the key each branch level consumes.
-const BITS: u32 = 5;
+const BITS: u32 = 4;
 /// Children per branch.
 const FANOUT: usize = 1 << BITS;
 /// Bits of the key the leaf level consumes.
 const LEAF_BITS: u32 = 3;
 /// Values per leaf.
 const LEAF_FANOUT: usize = 1 << LEAF_BITS;
-/// Levels that index a full `u64` key: the leaf, then `ceil(61 / 5)`.
+/// Levels that index a full `u64` key: the leaf, then `ceil(61 / 4)`.
 const MAX_HEIGHT: u32 = 1 + (u64::BITS - LEAF_BITS).div_ceil(BITS);
 
 /// What writes cost a table: the nodes copied because another version still
@@ -599,7 +602,7 @@ impl<'a, T: Clone> Reader<'a, T> {
     }
 }
 
-/// Levels an [`Iter`] walks without the heap: keys below 2^38, which every table of slots and
+/// Levels an [`Iter`] walks without the heap: keys below 2^31, which every table of slots and
 /// minted ids stays under. A scene asked at each raster tick when its tracks settle walks one
 /// (ADR-0439, "Targets").
 const ITER_INLINE_LEVELS: usize = 8;
@@ -822,13 +825,13 @@ mod tests {
     fn growing_past_the_capacity_adds_one_node_per_level() {
         let mut table = Table::<u32>::default();
         let mut spares = Spares::default();
-        for k in 0..256u64 {
+        for k in 0..128u64 {
             table.insert(k, 0, &mut spares);
         }
         assert_eq!(table.height(), 2);
         let shared = table.clone();
         let mut spares = Spares::default();
-        table.insert(256, 0, &mut spares);
+        table.insert(128, 0, &mut spares);
         assert_eq!(table.height(), 3);
         // The new root, a branch for the new second level and the new leaf.
         assert_eq!(
@@ -842,7 +845,7 @@ mod tests {
             panic!("a grown table has a branch root");
         };
         let old_root = children.0[0].as_ref().expect("the old root");
-        assert!(old_root.is_shared_with(shared.root.as_ref().expect("256 keys")));
+        assert!(old_root.is_shared_with(shared.root.as_ref().expect("128 keys")));
     }
 
     /// Removing the last key of a subtree prunes it, and a table emptied by

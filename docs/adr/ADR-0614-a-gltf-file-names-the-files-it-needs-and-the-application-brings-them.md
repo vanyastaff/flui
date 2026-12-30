@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
+- **Revised:** 2026-12-30: the pictures of a file have a limit together (§2).
 - **Related:** [ADR-0588](ADR-0588-a-model-keeps-its-nodes-and-an-animation-answers-a-scene-for-each-moment.md)
   (the model a file is read as)
 - **Sources:** glTF, `KhronosGroup/glTF@748284ce8a88a147e7369ac404963d561a80b44f`
@@ -75,7 +76,8 @@ valid name and leaves it, so `try_new_in("models/chair", bytes)` says where the 
 application chose, and the paths are from that root: `models/textures/oak.png`.
 
 A buffer out of reach refuses the file (`GlbError::UnreachableFile`), since no model can be read without it. A
-picture out of reach is left out, as one that cannot be decoded is.
+picture out of reach is left out, as is one that cannot be decoded and one past what the pictures of a file may take
+decoded: 2 GiB together, and 1 GiB where a program can address no more than four.
 
 ### §3 The size is judged before the bytes are read
 
@@ -112,6 +114,7 @@ application may show the shape first, bring the pictures and read the model agai
   `a_file_is_asked_for_once_and_only_where_it_is_read`,
   `buffers_past_the_limit_are_refused_before_one_is_read`, `a_picture_leaves_the_buffers_their_room`,
   `a_model_shares_its_pictures_with_those_beside_its_folder`, `a_picture_named_in_two_ways_is_one`,
+  `pictures_past_the_limit_of_a_file_are_left_out`,
   `a_model_in_several_files_moves`, `a_container_read_by_itself_holds_what_its_uris_hold`,
   `json_of_another_version_is_refused`.
 - `scene3d_glb_packed`: `a_packed_view_is_read_from_a_file_beside_the_model`.

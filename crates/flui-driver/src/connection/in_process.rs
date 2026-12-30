@@ -129,7 +129,7 @@ impl InProcess {
         connection.run(0, &mut PendingReply::default(), |heard| match heard {
             Heard::Hello(reply) => hello = Some(reply),
             Heard::Answer(Err(error)) => refused = Some(error),
-            Heard::Answer(Ok(_)) | Heard::Event(_) | Heard::Other => {}
+            Heard::Answer(Ok(_)) | Heard::Queued | Heard::Event(_) | Heard::Other => {}
         })?;
         if let Some(error) = refused.or_else(|| connection.gone()) {
             return Err(error);
@@ -209,8 +209,9 @@ impl InProcess {
 }
 
 impl Transport for InProcess {
-    fn call(&mut self, call: Call) -> Result<Reply> {
+    fn call(&mut self, mut call: Call) -> Result<Reply> {
         let (id, line) = self.requests.line(&call)?;
+        let mut queued = call.queued.take();
         let mut awaited = PendingReply::answer_to(id);
         self.send(ToApp::Line(line))?;
         let mut waited = Duration::ZERO;
@@ -221,6 +222,11 @@ impl Transport for InProcess {
             let mut broken = None;
             self.run(frames, &mut awaited, |heard| match heard {
                 Heard::Answer(outcome) => answer = Some(outcome),
+                Heard::Queued => {
+                    if let Some(queued) = queued.take() {
+                        queued.tell();
+                    }
+                }
                 Heard::Hello(_) => {
                     broken = Some(Error::Protocol {
                         message: "the app said hello again".into(),

@@ -656,7 +656,8 @@ impl SceneOwner {
     }
 
     /// Chains to the surface every apply so far read for the boundaries it
-    /// placed: one in either version for a run of them in one parent.
+    /// placed: for a run of them in one parent one in either version, or one for both where the
+    /// patch left the way to it.
     #[cfg(feature = "testing")]
     #[must_use]
     pub fn placed_chains(&self) -> u64 {
