@@ -262,6 +262,7 @@ impl ParagraphLayout {
             coords: painting.coords,
             fills: fills.placed(self),
             spans,
+            turns: None,
         }
     }
 }
@@ -537,10 +538,7 @@ pub(super) fn synthesis_of(
         }
         _ => 0,
     };
-    Synthesis {
-        embolden_weight,
-        skew_degrees,
-    }
+    Synthesis::new(embolden_weight, skew_degrees)
 }
 
 /// A glyph id past `u16` has no raster key; the glyph is skipped. A sound face holds
@@ -566,10 +564,14 @@ pub(super) struct FaceTraits {
 
 impl FaceTraits {
     pub(super) fn of(font: &FontData) -> Self {
+        Self::read(font.data.data(), font.index)
+    }
+
+    fn read(font: &[u8], index: u32) -> Self {
         use skrifa::MetadataProvider;
         use skrifa::raw::TableProvider;
 
-        let Ok(face) = skrifa::FontRef::from_index(font.data.data(), font.index) else {
+        let Ok(face) = skrifa::FontRef::from_index(font, index) else {
             return Self {
                 em_bounds: None,
                 weight: None,
@@ -671,6 +673,21 @@ fn ink_of<'l>(
     ink.finish()
 }
 
+/// The box any glyph of `face` inks within around its pen, set at `size` in `synthesis`; `None`
+/// where the face gives no bounds.
+pub(crate) fn ink_around_a_pen(
+    face: &FontFace,
+    size: f32,
+    synthesis: Synthesis,
+) -> Option<Rect<f64>> {
+    let traits = FaceTraits::read((**face.blob().bytes()).as_ref(), face.key().index);
+    let mut pen = Pens::NONE;
+    pen.add(0.0, 0.0);
+    let mut ink = InkBounds::default();
+    ink.add(traits.em_bounds, pen, size, synthesis);
+    ink.rect
+}
+
 /// The union of every glyph's ink box, relative to the paragraph's origin.
 #[derive(Default)]
 struct InkBounds {
@@ -722,7 +739,8 @@ impl InkBounds {
         // skewed too.
         let slant = f64::from(skew_slant(synthesis.skew_degrees))
             * (y_max.abs().max(y_min.abs()) * logical_size + bold);
-        let margin = f64::from(GLYPH_INK_MARGIN) + 0.05 * logical_size + bold;
+        let halo = f64::from(synthesis.halo_width(size));
+        let margin = f64::from(GLYPH_INK_MARGIN) + 0.05 * logical_size + bold + halo;
         let rect = Rect::from_ltrb(
             f64::from(pens.min_x) + x_min * logical_size - slant - margin,
             f64::from(pens.min_y) - y_max * logical_size - margin,

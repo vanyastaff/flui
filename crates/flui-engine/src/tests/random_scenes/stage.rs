@@ -378,6 +378,16 @@ fn draw(canvas: &mut Canvas, ink: Ink, contents: &Contents) {
         ),
         // It has no blend mode: it covers what is under it.
         Shape::Land => canvas.draw_area_mesh(&land(area), color),
+        // It has no blend mode either: a colour one sees through is that of the glyphs.
+        Shape::Street => {
+            let words = &contents.words;
+            let (wide, tall) = (words.size().width + 8.0, words.size().height);
+            let line = [(0.0, 0.0), (0.4, 0.5), (1.0, 0.7)]
+                .map(|(x, y)| area.min + Offset::new(x * wide, y * wide / 2.0));
+            let (street, at) = (words.along(&line, 2.0, tall / 2.0)).expect("a line longer than it");
+            canvas.draw_paragraph(&Arc::new(street.halo(1.5)), at, Color::WHITE);
+            canvas.draw_paragraph(&Arc::new(street), at, color);
+        }
         Shape::Turned => {
             canvas.save();
             canvas.clip_rrect(RRect::from_rect_circular(area, 6.0));

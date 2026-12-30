@@ -219,7 +219,10 @@ impl FlatSegment {
     }
 }
 
-pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<GlyphImage> {
+/// The field of `outline`, or of the shape that reaches `halo` texels past it with round corners:
+/// such a shape is a distance to the same outline, so it needs no path of its own and no channels
+/// that tell its corners.
+pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32, halo: f32) -> Option<GlyphImage> {
     if outline.is_empty() {
         return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Msdf, Vec::new()).ok();
     }
@@ -264,9 +267,9 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
 
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "px_range is a small positive constant around 4.0"
+        reason = "px_range is about 4 and a halo at most a third of an em"
     )]
-    let pad = (px_range.ceil() as i32).max(2);
+    let pad = ((px_range.ceil() + halo.ceil()) as i32).max(2);
     let min_x_f = f64::from(min_x).floor();
     let min_y_f = f64::from(min_y).floor();
     let max_x_f = f64::from(max_x).ceil();
@@ -317,6 +320,7 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
             width: width as usize,
             height: height as usize,
             inv_range: 1.0 / px_range.max(1.0),
+            halo,
         },
     );
 
@@ -765,7 +769,7 @@ mod tests {
             ],
         };
 
-        let img = generate_msdf(&outline, 4.0).expect("MSDF generates for square outline");
+        let img = generate_msdf(&outline, 4.0, 0.0).expect("MSDF generates for square outline");
         assert_eq!(img.content(), GlyphContent::Msdf);
 
         // 1. Diagonal `(17.5, 17.5)` (`(1, 1)` outside the `(16.5, 16.5)` right-angle apex):
@@ -822,7 +826,7 @@ mod tests {
             ],
         };
         assert!(
-            generate_msdf(&outline, 4.0).is_none(),
+            generate_msdf(&outline, 4.0, 0.0).is_none(),
             "coordinates outside i32 range must return None rather than saturating to i32::MAX"
         );
         // 2^31 (`2_147_483_648.0_f32`) rounds to `i32::MAX` in `f32`, so checking in
@@ -845,7 +849,7 @@ mod tests {
             ],
         };
         assert!(
-            generate_msdf(&boundary_outline, 4.0).is_none(),
+            generate_msdf(&boundary_outline, 4.0, 0.0).is_none(),
             "2^31 boundary must return None instead of saturating to i32::MAX"
         );
     }

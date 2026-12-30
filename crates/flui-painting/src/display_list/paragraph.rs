@@ -105,6 +105,60 @@ pub struct ShapedGlyph {
     pub dy: f32,
 }
 
+/// Which way a glyph of a paragraph set along a line stands ([`ShapedParagraph::along`]): turned
+/// about its pen, clockwise as the screen is seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphTurn {
+    cos: f32,
+    sin: f32,
+}
+
+impl GlyphTurn {
+    /// Turned from the way to the right to the way of `(x, y)`; not turned where that is none.
+    pub(crate) fn toward(x: f64, y: f64) -> Self {
+        let length = x.hypot(y);
+        let (cos, sin) = if length > 0.0 && length.is_finite() {
+            (x / length, y / length)
+        } else {
+            (1.0, 0.0)
+        };
+        #[expect(clippy::cast_possible_truncation, reason = "both are from -1 to 1")]
+        let (cos, sin) = (cos as f32, sin as f32);
+        Self { cos, sin }
+    }
+
+    /// The cosine and the sine of the angle.
+    #[must_use]
+    pub const fn cos_sin(self) -> (f32, f32) {
+        (self.cos, self.sin)
+    }
+
+    /// `offset` from the pen, turned with the glyph.
+    pub(crate) fn turned(self, offset: Offset<f64>) -> Offset<f64> {
+        let (cos, sin) = (f64::from(self.cos), f64::from(self.sin));
+        Offset::new(
+            cos * offset.dx - sin * offset.dy,
+            sin * offset.dx + cos * offset.dy,
+        )
+    }
+
+    /// The box around `rect`, which is about the pen, turned with the glyph.
+    pub(crate) fn box_of(self, rect: Rect<f64>) -> Rect<f64> {
+        let middle = self.turned(rect.center().into());
+        let (cos, sin) = (f64::from(self.cos.abs()), f64::from(self.sin.abs()));
+        let half = Size::new(
+            (cos * rect.width() + sin * rect.height()) / 2.0,
+            (sin * rect.width() + cos * rect.height()) / 2.0,
+        );
+        Rect::from_ltrb(
+            middle.dx - half.width,
+            middle.dy - half.height,
+            middle.dx + half.width,
+            middle.dy + half.height,
+        )
+    }
+}
+
 /// What a run holds besides its glyphs; indices into the paragraph's
 /// tables.
 #[derive(Clone, Debug)]
@@ -265,7 +319,13 @@ pub struct ShapedParagraph {
     pub(crate) spans: SmallVec<[SpanDescription; INLINE_SPANS]>,
     /// What the spans are painted with that have a fill of their own.
     pub(crate) fills: PlacedFills,
+    /// One for each glyph where the paragraph is set along a line ([`Self::along`]).
+    pub(crate) turns: Option<Box<GlyphTurns>>,
 }
+
+/// Which way each glyph of a paragraph stands, behind one word: hardly any paragraph has them.
+#[derive(Clone)]
+pub(crate) struct GlyphTurns(pub(crate) Vec<GlyphTurn>);
 
 // Each capacity is sized so the inline table costs no more bytes than the
 // boxed slice and heap block it replaces for a short one-line label: a
@@ -284,9 +344,8 @@ pub(crate) const INLINE_COORDS: usize = 8;
 pub(crate) const INLINE_SPANS: usize = 1;
 
 // Every text on a page is painted as one of these, kept while it is shown.
-// Its `Arc` puts two words before it, and the 408 bytes together take the 416-byte block that
-// 400 would.
-const _: () = assert!(size_of::<ShapedParagraph>() <= 392);
+// Its `Arc` puts two words before it, and the 416 bytes together fill their block.
+const _: () = assert!(size_of::<ShapedParagraph>() <= 400);
 
 impl ShapedParagraph {
     /// The whole text the paragraph was shaped from: what an ellipsis stands for and what a line
@@ -453,6 +512,48 @@ impl ShapedParagraph {
         self.largest_font_size
     }
 
+    /// The shape that reaches `width` logical pixels past the glyphs on every side, with round corners:
+    /// drawn in the colour of the ground under the paragraph itself, it keeps a word legible over
+    /// whatever it lies on. At most a third of a run's size, and a colour glyph has none.
+    ///
+    /// All of it takes the fill it is drawn with, whatever fills the spans have.
+    #[must_use]
+    pub fn halo(&self, width: f64) -> Self {
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        let mut halo = self.clone();
+        let mut widest: f32 = 0.0;
+        for run in &mut halo.runs {
+            let parts = width / f64::from(run.font_size) * f64::from(Synthesis::HALO_PARTS);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "held to a byte; a size of zero makes no number, and that no halo"
+            )]
+            let parts = parts.round().clamp(0.0, 255.0) as u8;
+            run.synthesis.halo = parts;
+            run.fill = None;
+            widest = widest.max(run.synthesis.halo_width(run.font_size));
+        }
+        for span in &mut halo.spans {
+            span.fill = None;
+        }
+        halo.fills = PlacedFills::default();
+        let by = f64::from(widest);
+        halo.ink = (self.ink).map(|ink| InkBox::around(ink.rect().inflate(by, by)));
+        halo.reach = self.reach.map(|reach| reach.widened(widest.next_up()));
+        halo
+    }
+
+    /// Whether its glyphs stand each its own way ([`Self::along`]).
+    #[must_use]
+    pub const fn is_along(&self) -> bool {
+        self.turns.is_some()
+    }
+
     /// The paragraph with its lines `by` further down its box, which is that much
     /// taller.
     pub(crate) fn lowered(mut self, by: f32) -> Self {
@@ -530,6 +631,13 @@ impl<'a> ShapedRun<'a> {
     pub fn glyphs(&self) -> &'a [ShapedGlyph] {
         let range = self.data.glyphs.start as usize..self.data.glyphs.end as usize;
         &self.paragraph.glyphs[range]
+    }
+
+    /// Which way each of [`Self::glyphs`] stands; `None` where all stand upright.
+    #[must_use]
+    pub fn turns(&self) -> Option<&'a [GlyphTurn]> {
+        let range = self.data.glyphs.start as usize..self.data.glyphs.end as usize;
+        (self.paragraph.turns.as_ref()).map(|turns| &turns.0[range])
     }
 
     /// Every glyph of the run placed in device pixels, keyed for an atlas.
