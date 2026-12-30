@@ -1050,14 +1050,16 @@ fn a_contest_waits_for_every_member_that_holds_it() {
 
 fn a_holder_that_goes_away_holds_nothing() {
     // The first of two holders goes without letting go, before the second lets go or after it.
+    // Two others are left: a member left alone would win by default, held or not.
     for goes_first in [true, false] {
         let arena = GestureArena::new();
         let pointer = PointerId::new(std::num::NonZeroU64::MIN);
         let gone = Rc::new(Verdicts::default());
-        let [waits, tap]: [_; 2] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let [waits, tap, other]: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
         let gone_entry = arena.add(pointer, &gone);
         let waits_entry = arena.add(pointer, &waits);
         arena.add(pointer, &tap);
+        arena.add(pointer, &other);
         arena.close(pointer);
         gone_entry.hold();
         waits_entry.hold();
@@ -1071,6 +1073,7 @@ fn a_holder_that_goes_away_holds_nothing() {
         drop(gone);
         arena.drain_deferred_resolutions();
         assert_eq!(tap.get(), (1, 0), "the holder went first: {goes_first}");
+        assert_eq!(other.get(), (0, 1));
         assert!(arena.is_empty());
     }
 }
