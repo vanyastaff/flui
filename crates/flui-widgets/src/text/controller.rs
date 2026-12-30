@@ -127,7 +127,7 @@ impl Selection {
 
     /// The caret an edit leaves at `offset` of `text`, the value after it: beside what it `wrote`
     /// up to there, or before a line break, whose own place is the end of the line. After a
-    /// deletion it stands beside the text that follows, so at a soft wrap it keeps its line.
+    /// deletion it stands beside the text that follows, at a soft wrap on the lower line.
     pub(super) fn after_edit(text: &str, offset: usize, wrote: bool) -> Self {
         let is_after = wrote || text[offset..].starts_with(is_line_break);
         Self {
@@ -146,7 +146,7 @@ impl Selection {
     }
 
     /// Whether this is a caret at `offset`, beside either text.
-    const fn is_caret_at(self, offset: usize) -> bool {
+    pub(super) const fn is_caret_at(self, offset: usize) -> bool {
         self.is_collapsed() && self.caret == offset
     }
 
@@ -817,9 +817,17 @@ impl TextEditingController {
                 let end = if end > at { end - MARK_LEN } else { end };
                 clamp_to_grapheme_boundary(text, end)
             };
+            let caret = guard.selection.caret;
+            let after = moved(caret);
+            let affinity = if caret == at || caret == at + MARK_LEN {
+                Selection::after_edit(text, after, false).affinity
+            } else {
+                guard.selection.affinity
+            };
             guard.selection = Selection {
                 anchor: moved(guard.selection.anchor),
-                ..Selection::collapsed(moved(guard.selection.caret))
+                caret: after,
+                affinity,
             };
             guard.composing = None;
             removed = true;

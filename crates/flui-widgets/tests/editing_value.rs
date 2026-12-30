@@ -1518,26 +1518,38 @@ fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
     }
 }
 
-/// A session leaves the caret beside the text it wrote up to there. One that deletes, or edits
-/// elsewhere, leaves it at the text after it, and one that ends a composition where it stood.
+/// A session leaves the caret beside the text it wrote there, and at the text after a deletion. One
+/// that writes elsewhere, or only ends a composition, leaves it on the side it stood on.
 ///
-/// Red-check: put the caret of every edit beside the text before it.
+/// Red-check: leave the caret at the text after what was written.
 /// ```diff
 /// src/text/text_store.rs
-/// -controller::Selection::after_edit(doc.text.as_str(), doc.caret, is_after)
-/// +controller::Selection::after_edit(doc.text.as_str(), doc.caret, true)
+/// -Beside::Written => edited(true),
+/// +Beside::Written => edited(false),
+/// ```
+/// Red-check: put the caret of a deletion beside the text before it.
+/// ```diff
+/// src/text/text_store.rs
+/// -Beside::Changed => edited(false),
+/// +Beside::Changed => edited(true),
+/// ```
+/// Red-check: turn the caret when a word is corrected at another place.
+/// ```diff
+/// src/text/text_store.rs
+/// -Beside::Kept(place) if wrote && held.is_caret_at(place) => held.affinity,
+/// +Beside::Kept(place) if false && held.is_caret_at(place) => held.affinity,
 /// ```
 /// Red-check: turn the caret when only the composition ends.
 /// ```diff
 /// src/text/text_store.rs
-/// -} else if !wrote && held.selects_as(selects) {
-/// +} else if false {
+/// -if !wrote && held.selects_as(selection) {
+/// +if false {
 /// ```
-/// Red-check: go by what the session changed, which a commit of the composed text does not.
+/// Red-check: take a refused line break for written text.
 /// ```diff
 /// src/text/text_store.rs
-/// -let selection = if doc.anchor == doc.caret && (is_after || wrote) {
-/// +let selection = if doc.anchor == doc.caret && wrote {
+/// -replaced.record(&range, kept.len());
+/// +
 /// ```
 #[test]
 fn a_session_leaves_the_caret_beside_what_it_wrote() {
@@ -1549,7 +1561,7 @@ fn a_session_leaves_the_caret_beside_what_it_wrote() {
             .expect("in range");
         session.set_selection(caret(4)).expect("in range");
     }
-    let rows: [(&str, &[Lock], usize, TextAffinity); 6] = [
+    let rows: [(&str, &[Lock], usize, TextAffinity); 8] = [
         (
             "written",
             &[|session| {
@@ -1601,6 +1613,30 @@ fn a_session_leaves_the_caret_beside_what_it_wrote() {
             TextAffinity::Downstream,
         ),
         (
+            "corrected before the caret",
+            &[
+                |session| {
+                    session.insert_at_selection("x").expect("in range");
+                },
+                |session| {
+                    session.replace(units(0..1), "yz").expect("in range");
+                    session.set_selection(caret(4)).expect("in range");
+                },
+            ],
+            4,
+            TextAffinity::Upstream,
+        ),
+        (
+            "breaks refused",
+            &[|session| {
+                session.replace(units(0..0), "\n\n").expect("in range");
+                session.replace(units(7..7), "x").expect("in range");
+                session.set_selection(caret(4)).expect("in range");
+            }],
+            2,
+            TextAffinity::Downstream,
+        ),
+        (
             "moved",
             &[|session| session.set_selection(caret(3)).expect("in range")],
             3,
@@ -1623,13 +1659,20 @@ fn a_session_leaves_the_caret_beside_what_it_wrote() {
     }
 }
 
-/// A placeholder put in the field has the caret beside it, as text has.
+/// A placeholder put in the field has the caret beside it, as text has, and one taken out elsewhere
+/// leaves the caret on its side.
 ///
 /// Red-check: leave the caret at the text after the placeholder.
 /// ```diff
 /// src/text/controller.rs
 /// -guard.selection.affinity = TextAffinity::Upstream;
 /// +guard.selection.affinity = TextAffinity::Downstream;
+/// ```
+/// Red-check: turn the caret when a placeholder goes elsewhere.
+/// ```diff
+/// src/text/controller.rs
+/// -let affinity = if caret == at || caret == at + MARK_LEN {
+/// +let affinity = if true {
 /// ```
 #[test]
 fn a_placeholder_leaves_the_caret_beside_it() {
@@ -1642,4 +1685,19 @@ fn a_placeholder_leaves_the_caret_beside_it() {
     field.harness.tick();
     let after = TextPosition::upstream(1 + MARK.len_utf8());
     assert_eq!(painted_caret(&field), after);
+
+    let mut field = Field::new("1abc");
+    let end = marked("1ab").len();
+    field.controller.set_caret_byte_offset(end);
+    field.controller.insert_str("x");
+    let chip = field
+        .controller
+        .value()
+        .placeholders()
+        .map(|chip| chip.id())
+        .next();
+    let chip = chip.expect("the value holds the chip");
+    assert!(field.controller.remove_placeholder(chip));
+    field.harness.tick();
+    assert_eq!(painted_caret(&field), TextPosition::upstream(3));
 }

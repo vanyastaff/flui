@@ -83,7 +83,7 @@ use super::editable_text::{
 };
 use super::editing_text::{EditingSnapshot, Orphans};
 use super::placeholder_press::PlaceholderPress;
-use super::replaced::Replaced;
+use super::replaced::{Beside, Replaced};
 
 /// The committed `RenderEditable` under `inner_anchor` and its transform to
 /// the render root, handed to `f`; `None` when the field is not mounted or
@@ -193,10 +193,11 @@ impl Doc {
 
     /// Takes the line breaks a session wrote as a field of `lines` takes them
     /// from any other outside source ([`admitted`]). `replaced` holds what it
-    /// wrote; every other break is the application's own and stays.
-    fn admit_breaks(&mut self, lines: FieldLines, replaced: &Replaced, since: &mut Replaced) {
+    /// wrote, and what is left of it after; every other break is the application's own and stays.
+    fn admit_breaks(&mut self, lines: FieldLines, replaced: &mut Replaced, since: &mut Replaced) {
         // The last first, so the places before it are still the ones the session wrote at.
-        for range in replaced.written().rev() {
+        let written: Vec<_> = replaced.written().rev().collect();
+        for range in written {
             let written = &self.text.as_str()[range.clone()];
             let Cow::Owned(kept) = admitted(written, lines) else {
                 continue;
@@ -216,6 +217,7 @@ impl Doc {
             }
             (self.anchor, self.caret) = (anchor, caret);
             since.record(&range, kept.len());
+            replaced.record(&range, kept.len());
             // A replace of all that was written could take out a placeholder between two breaks.
             self.text.rewrite(range, |text| admitted(text, lines));
         }
@@ -692,7 +694,6 @@ impl EditableTextStore {
                     replaced: Replaced::default(),
                     since: Replaced::default(),
                     breaks: false,
-                    wrote_to: None,
                 };
                 body(&session);
                 self.orphans.borrow_mut().let_go(session.doc.text);
@@ -707,16 +708,14 @@ impl EditableTextStore {
                     replaced: Replaced::default(),
                     since,
                     breaks: false,
-                    wrote_to: None,
                 };
                 body(&mut session);
                 let Session {
                     mut doc,
                     ledger,
-                    replaced,
+                    mut replaced,
                     since,
                     breaks,
-                    wrote_to,
                     ..
                 } = session;
                 doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
@@ -730,8 +729,8 @@ impl EditableTextStore {
                         generation,
                         doc,
                         since,
-                        breaks.then_some(&replaced),
-                        wrote_to,
+                        &mut replaced,
+                        breaks,
                         &original,
                     )
                 };
@@ -752,9 +751,8 @@ impl EditableTextStore {
     /// platform hears of the edit once the lock is released (ADR-0142
     /// item 3). A controller whose edit count ran out drops every session.
     ///
-    /// `breaks` is what a session wrote that holds a line break, which the field may
-    /// not take, and `wrote_to` where the text it wrote last ends in `doc`: a caret there stands
-    /// beside that text.
+    /// `replaced` is what the session wrote. It `breaks` where that holds a line break, which the
+    /// field may not take.
     ///
     /// The listeners and `on_changed` are owed, not called: they run in
     /// [`Self::settle`], after the lock is released. `None` for a session that changed nothing or
@@ -765,8 +763,8 @@ impl EditableTextStore {
         generation: EditGeneration,
         mut doc: Doc,
         mut since: Replaced,
-        breaks: Option<&Replaced>,
-        wrote_to: Option<usize>,
+        replaced: &mut Replaced,
+        breaks: bool,
         original: &Doc,
     ) -> Option<Written> {
         // A grant that unmounted the field (its owner code detached the
@@ -774,13 +772,12 @@ impl EditableTextStore {
         if !self.alive.get() || !self.controller.borrow().is_same_controller(controller) {
             return None;
         }
-        let is_after = wrote_to == Some(doc.caret);
         // A break written over a break of the field leaves the document as it was, and may still go.
         let as_it_was = doc == *original;
         // The platform holds what it wrote; the settle tells it of a break the
         // field did not take, as of any other change it did not make.
         let reported = Told::of(&doc);
-        if let Some(replaced) = breaks {
+        if breaks {
             doc.admit_breaks(self.lines.get(), replaced, &mut since);
         }
         if as_it_was && doc == *original {
@@ -792,20 +789,27 @@ impl EditableTextStore {
         let committed_after =
             (wrote || doc.composing != original.composing || doc.origin != original.origin)
                 .then(|| doc.committed());
-        let selects = controller::Selection {
+        let held = controller.with_inner(|inner| inner.selection);
+        let caret = doc.caret;
+        let edited =
+            |wrote| controller::Selection::after_edit(doc.text.as_str(), caret, wrote).affinity;
+        let mut selection = controller::Selection {
             anchor: doc.anchor,
-            caret: doc.caret,
+            caret,
             affinity: TextAffinity::Downstream,
         };
-        let held = controller.with_inner(|inner| inner.selection);
-        let selection = if doc.anchor == doc.caret && (is_after || wrote) {
-            controller::Selection::after_edit(doc.text.as_str(), doc.caret, is_after)
-        } else if !wrote && held.selects_as(selects) {
+        if !wrote && held.selects_as(selection) {
             // Only the composition changed: the caret stands where it stood.
-            held
-        } else {
-            selects
-        };
+            selection = held;
+        } else if doc.anchor == caret {
+            selection.affinity = match replaced.beside(caret) {
+                Beside::Written => edited(true),
+                Beside::Changed => edited(false),
+                // The keyboard corrected the word at another place of it than the caret's.
+                Beside::Kept(place) if wrote && held.is_caret_at(place) => held.affinity,
+                Beside::Kept(_) => TextAffinity::Downstream,
+            };
+        }
         let origin = doc.origin;
         let write = SessionWrite {
             text: doc.text,
@@ -1125,8 +1129,6 @@ struct Session<'a> {
     since: Replaced,
     /// Whether the session wrote a line break.
     breaks: bool,
-    /// Where the text the session wrote last ends, in bytes. `None` until it writes any.
-    wrote_to: Option<usize>,
 }
 
 impl Session<'_> {
@@ -1474,12 +1476,8 @@ impl TextStoreEdit for Session<'_> {
     fn replace(&mut self, range: Utf16Range, text: &str) -> Result<TextChange, TextStoreError> {
         let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
         self.since.record(&bytes, text.len());
-        let wrote_to = bytes.start + text.len();
         self.ledger.replace(self.doc.text.as_str(), bytes, text);
         let change = self.doc.replace(range, text, &mut self.replaced)?;
-        if !text.is_empty() {
-            self.wrote_to = Some(wrote_to);
-        }
         self.breaks |= text.contains(['\n', '\r']);
         Ok(change)
     }
@@ -1551,7 +1549,7 @@ mod tests {
             let before = ids(&doc);
             let mut whole = Replaced::default();
             whole.record(&(0..0), doc.text.as_str().len());
-            doc.admit_breaks(lines, &whole, &mut Replaced::default());
+            doc.admit_breaks(lines, &mut whole, &mut Replaced::default());
             let text = format!(
                 "{}{}é",
                 format!("a\u{FFFC}{kept}").repeat(chips),
