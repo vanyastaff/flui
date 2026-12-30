@@ -372,13 +372,14 @@ fn a_list_reads_apart_by_the_shape_of_what_it_shows() {
 fn weights_past_the_numbers_of_a_shader_are_not_finite() {
     assert!(seen(shown(&[1e37, 1e37])).is_finite());
     assert!(!seen(shown(&[0.0, 3e38])).is_finite());
-    // Two that take a corner as far apart: added up it stands where it did, and on the way nowhere.
+    // Two that take the whole as far apart: added up it stands where it did, and on the way nowhere.
     let far = |x: f32| {
-        let corner = VertexOffset3d {
+        let offset = |vertex| VertexOffset3d {
+            vertex,
             position: [x, 0.0, 0.0],
             ..VertexOffset3d::default()
         };
-        MorphTarget3d::new([corner])
+        MorphTarget3d::new((0..4).map(offset))
     };
     let apart = Mesh3d::quad(1.0, 1.0).with_morph_targets(vec![far(1e38), far(-1e38)]);
     let apart = apart.expect("targets of the mesh");
@@ -748,9 +749,9 @@ fn a_file_has_no_more_offsets_than_a_detailed_face() {
     assert_eq!(read(1_024, 1_024), None);
     assert_eq!(read(1_024, 1_025), Some(GlbError::InvalidAccessor));
 
-    // 1 048 575 vertices, which each target moves.
+    // 1 048 575 vertices, which each target moves, of a mesh no node shows.
     let dense = |targets: usize| {
-        let mut file = File::new(r#"{"mesh":0}"#);
+        let mut file = File::new("{}");
         let still = file.state(format!(r#"{{"count":1048575,{VEC3}}}"#));
         let moved = file.push(1_048_575, VEC3, &vec![1.0; 3 * 1_048_575]);
         let tangents = r#"{"count":1048575,"componentType":5126,"type":"VEC4"}"#;
@@ -762,7 +763,7 @@ fn a_file_has_no_more_offsets_than_a_detailed_face() {
         );
         file.read().err()
     };
-    assert_eq!(dense(4), None);
+    assert_eq!(dense(4), Some(GlbError::EmptyScene));
     assert_eq!(dense(5), Some(GlbError::InvalidAccessor));
 
     // 67 108 864 vertices and indices looked at in all, though no target moves one.
