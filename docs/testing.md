@@ -1623,6 +1623,24 @@ new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what sta
 `Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
 a page kept out of sight is the one that was mounted, with no other left beside it.
 
+### A deep run of the models
+
+A pull request draws a model's usual cases: 1 024 for the Router and the tabs, 4 096 for the text
+controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
+`models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
+failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
+`flui_foundation::testing::goals::cases`, which wraps the usual count in the property's configuration:
+
+```bash
+FLUI_CASES_TIMES=64 cargo test --locked -p flui-widgets --test widgets_it -- --exact \
+  router_model::a_router_does_what_the_model_of_its_stack_says
+```
+
+A model of a mounted tree is not a target of [Fuzzing](#fuzzing): under coverage counters and the sanitizer
+the Router's ran 1 to 2 cases a second (measured 2026-12-30), against some 180 as a plain property. A new
+model of a widget wraps its count in `cases` and joins the job's list, and the count of models beside it. The raster
+executor's model keeps its count: its cases start threads, and `raster_schedules.rs` explores their orders.
+
 ### Where random cases have to get
 
 A property holds of every case that never gets near the state in question, so a test over random or
@@ -2239,7 +2257,7 @@ nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
 `deps` job's advisories step against main and keeps the "RustSec advisory on
-main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every
+main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets and [the models](#a-deep-run-of-the-models) every
 night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.

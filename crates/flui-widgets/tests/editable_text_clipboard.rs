@@ -1083,3 +1083,44 @@ pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
     assert!(!press(&mut harness, NamedKey::Insert, Modifiers::SHIFT));
     assert_eq!(harness.clipboard().text(), None);
 }
+
+/// Outside macOS and iOS a field leaves Alt with an arrow to what is around it, with Shift too:
+/// Alt+Left goes back a page.
+///
+/// Red-check: step by a character whatever else is held.
+/// ```diff
+/// src/text/editable_text/key_handler.rs
+/// -if by_word || !has_any_command_modifier(modifiers) =>
+/// +if by_word || !modifiers.contains(Modifiers::CONTROL) =>
+/// ```
+pub(crate) fn alt_and_an_arrow_are_left_to_the_route_outside_apple() {
+    use flui_interaction::events::NamedKey;
+    use flui_platform::TargetPlatform;
+
+    let press = |harness: &mut crate::common::harness::Harness, key, modifiers| {
+        let mut event = named_key(key);
+        event.modifiers = modifiers;
+        let handled = harness
+            .focus_manager()
+            .dispatch_key_event(&event)
+            .is_handled();
+        harness.tick();
+        handled
+    };
+    for platform in [
+        TargetPlatform::Linux,
+        TargetPlatform::Windows,
+        TargetPlatform::Android,
+    ] {
+        let controller = TextEditingController::with_text("one two");
+        let (mut harness, _node) = mount_field_on(&controller, |field| field, platform);
+        controller.set_caret_byte_offset(5);
+        for key in [NamedKey::ArrowLeft, NamedKey::ArrowRight] {
+            for modifiers in [Modifiers::ALT, Modifiers::ALT | Modifiers::SHIFT] {
+                let handled = press(&mut harness, key, modifiers);
+                assert!(!handled, "{key:?} with {modifiers:?} on {platform:?}");
+                assert_eq!(controller.selection(), 5..5);
+            }
+        }
+    }
+}

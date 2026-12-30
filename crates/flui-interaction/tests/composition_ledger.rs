@@ -13,7 +13,7 @@
 
 use std::ops::Range;
 
-use flui_foundation::testing::goals::Goals;
+use flui_foundation::testing::goals::{Goals, cases};
 use flui_interaction::text_input::{CompositionLedger, committed_text};
 use proptest::prelude::*;
 
@@ -1046,15 +1046,6 @@ fn start() -> impl Strategy<Value = (String, Option<(u8, u8)>, usize)> {
         .prop_map(|(text, composition, origin)| (text.to_owned(), composition, origin))
 }
 
-/// The property's case count: `PROPTEST_CASES` when set, for a deeper run,
-/// and 3000 otherwise.
-fn cases() -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|cases| cases.parse().ok())
-        .unwrap_or(3000)
-}
-
 #[test]
 fn the_ledger_follows_the_reference() {
     let goals = Goals::new();
@@ -1062,7 +1053,7 @@ fn the_ledger_follows_the_reference() {
     let edited = goals.must("an edit left a composition with text to give back");
     let moved = goals.must("a mark moved a composition with text to give back");
     let config = ProptestConfig {
-        cases: cases(),
+        cases: cases(3000),
         failure_persistence: None,
         ..ProptestConfig::default()
     };

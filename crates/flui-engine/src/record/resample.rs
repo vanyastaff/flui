@@ -77,13 +77,6 @@ impl ResampleFilter {
     pub(crate) fn fetches(self, samples: usize) -> Option<usize> {
         samples.checked_mul(self.taps())
     }
-
-    pub(crate) fn filter_mode(self) -> wgpu::FilterMode {
-        match self {
-            Self::Nearest => wgpu::FilterMode::Nearest,
-            Self::Linear | Self::Mean | Self::Cubic(_) => wgpu::FilterMode::Linear,
-        }
-    }
 }
 
 /// `transform`, given in the space the 4x4 column-major `matrix` maps to

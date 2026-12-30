@@ -72,6 +72,39 @@ pub(crate) fn a_step_is_a_word_a_paste_or_a_run_of_deletions() {
     assert_eq!(undone(&controller), ["abc"]);
 }
 
+/// A letter typed over a selection begins the word that is typed on: one undo brings back what was
+/// selected, also where the letter is like a part of it. It joins no word typed before.
+///
+/// Red-check: leave the letter a step of its own.
+/// ```diff
+/// src/text/edit_history.rs
+/// -            grows: true,
+/// +            grows: false,
+/// ```
+pub(crate) fn a_word_typed_over_a_selection_is_one_step() {
+    for (selected, word) in [
+        ((0, 3), "two"),
+        ((3, 0), "ox"),
+        ((0, 3), "nap"),
+        ((0, 3), "even"),
+    ] {
+        let controller = TextEditingController::with_text("one more");
+        controller.set_selection(selected.0, selected.1);
+        typed(&controller, word);
+        assert_eq!(controller.text(), format!("{word} more"));
+        assert_eq!(undone(&controller), ["one more"], "{word}");
+        assert_eq!(controller.selection(), 0..3);
+        assert!(controller.redo());
+        assert_eq!(controller.text(), format!("{word} more"));
+    }
+
+    let controller = TextEditingController::new();
+    typed(&controller, "one");
+    controller.set_selection(2, 3);
+    typed(&controller, "ly two");
+    assert_eq!(undone(&controller), ["only ", "one", ""]);
+}
+
 /// Undo puts back the selection that was replaced and redo the caret after it; an edit after an
 /// undo leaves nothing to redo, and typing on after one is a step of its own.
 pub(crate) fn undo_restores_the_selection_and_an_edit_ends_redo() {

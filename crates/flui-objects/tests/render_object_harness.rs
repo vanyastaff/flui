@@ -606,6 +606,8 @@ struct RemovalNotifierState {
     fail: Rc<Cell<bool>>,
     before: Rc<Cell<bool>>,
     fail_add: Rc<Cell<bool>>,
+    /// The most listeners it had at once.
+    most: Cell<usize>,
     name: &'static str,
 }
 
@@ -636,6 +638,7 @@ impl RemovalNotifier {
                 fail: Rc::new(Cell::new(fail)),
                 before: Rc::new(Cell::new(false)),
                 fail_add: Rc::new(Cell::new(false)),
+                most: Cell::new(0),
                 name,
             }),
         })
@@ -645,6 +648,9 @@ impl RemovalNotifier {
     /// machinery: the inner channel subscription stays in the source, named
     /// by its slot.
     fn hold(&self, inner: flui_foundation::Subscription) -> flui_foundation::Subscription {
+        self.state
+            .most
+            .set(self.state.most.get().max(self.state.source.len()));
         let slot = {
             let mut held = self.state.held.borrow_mut();
             held.push(Some(inner));
@@ -823,6 +829,27 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
             assert_eq!(new.source.len(), 0);
         }
     }
+}
+
+/// A page that builds again brings another painter over the same listenable. The list of listeners has
+/// room for one in itself, so an update that has two of them there at once allocates.
+///
+/// Red-check: let the replaced painter listen until it is dropped, and two listen at once.
+/// ```diff
+/// src/painter_part.rs
+/// -            replaced.silence(&mut failure);
+/// +            let _ = replaced;
+/// ```
+fn harness_custom_paint_a_replaced_painter_leaves_their_listenable_first() {
+    let shared = RemovalNotifier::new("shared", false);
+    let idle = RemovalNotifier::new("idle", false);
+    let mut run = listening_custom_paint(&shared, &idle);
+    let root = run.root();
+    let next: Rc<dyn CustomPainter> = Rc::new(ListeningPainter(shared.clone(), Color::BLUE));
+    show_painters(&mut run, root, Some(next), None);
+    assert_eq!((shared.source.len(), shared.most.get()), (1, 1));
+    shared.source.notify_listeners();
+    assert!(run.pump().painted, "the painter shown now is listened to");
 }
 
 #[derive(Debug)]
@@ -1032,20 +1059,16 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
                     node.update(&mut next)
                 });
             }));
-            let expected = if register_then_panic {
+            // The replaced painter leaves its listenable before the other is asked for its own.
+            let expected = if old_cancellation_fails {
+                "old removal"
+            } else if register_then_panic {
                 "new registration"
             } else {
                 "repaint getter"
             };
             assert_eq!(caught_failure(outcome), expected);
-            // The replaced painter is the caller's to let go of.
-            let retired =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(next)));
-            if old_cancellation_fails {
-                assert_eq!(caught_failure(retired), "old removal");
-            } else {
-                assert!(retired.is_ok());
-            }
+            drop(next);
             assert!(run.pump().painted);
             new.source.notify_listeners();
             assert!(
@@ -5901,14 +5924,8 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// Red-check: leave the report out of a paint, and the tint stays.
 /// ```diff
 /// src/painter_part.rs
-/// -        CustomPaintContext::paint_with(ctx, self.painter.as_ref(), self.settled);
-/// +        CustomPaintContext::paint_with(ctx, self.painter.as_ref(), None);
-/// ```
-/// Red-check: keep the report from a painter that arrives after it, and its track is stated.
-/// ```diff
-/// src/painter_part.rs
-/// -                    arrived.settled = self.settled;
-/// +                    arrived.settled = None;
+/// -            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled);
+/// +            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), None);
 /// ```
 /// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
 /// after the settled one stands at 5.
@@ -23065,6 +23082,10 @@ fn family_recovery() {
             (
                 "custom_paint_owner_release_preserves_first_retirement_failure",
                 harness_custom_paint_owner_release_preserves_first_retirement_failure,
+            ),
+            (
+                "custom_paint_a_replaced_painter_leaves_their_listenable_first",
+                harness_custom_paint_a_replaced_painter_leaves_their_listenable_first,
             ),
             (
                 "custom_paint_failed_replacement_commits_new_painter_and_revokes_old_relay",

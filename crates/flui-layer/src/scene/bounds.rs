@@ -25,7 +25,7 @@ use super::content::{Entry, EntryIndex};
 use super::footprint::PatchFacts;
 use super::geometry::{Geometry, Links, Reach, Scope};
 use super::id::{NodeKey, SceneVersionId};
-use super::table::TableCost;
+use super::table::Spares;
 use super::version::{Address, NodeRecord, VersionInner};
 
 /// The nodes whose stored bounds a patch may have changed, deepest first, so
@@ -71,7 +71,7 @@ impl BoundsRefit {
         next: &mut VersionInner,
         facts: &PatchFacts<'_>,
         moved: &[(Address, Address)],
-        table: &mut TableCost,
+        spares: &mut Spares<NodeRecord>,
         reads: &mut u64,
     ) {
         self.waiting.clear();
@@ -141,7 +141,7 @@ impl BoundsRefit {
                 continue;
             }
             next.nodes
-                .get_mut(node.table_key(), table)
+                .get_mut(node.table_key(), spares)
                 .expect("BUG: a node whose bounds are refitted is in the table")
                 .set_scope(drawn);
             self.push_parent(next, node);

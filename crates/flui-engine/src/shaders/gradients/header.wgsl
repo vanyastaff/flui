@@ -27,13 +27,13 @@ fn gradientHeader(header: u32) -> GradientHeader {
     );
 }
 
-// The colour `gradient` has at `at` in its box, straight alpha, dithered at the fragment
-// `fragment`.
+// The colour `gradient` has at `at` in its box, straight alpha, dithered in the pixel
+// `world_pos` lies in.
 //
 // Ink outside the box takes the colour of the nearest place in it. That place is kept off
 // the box's edges by a share of its size, since a box's far edge is where a gradient that
 // repeats begins again and one that is cut off ends.
-fn gradientColorAt(gradient: GradientHeader, at: vec2<f32>, fragment: vec2<f32>) -> vec4<f32> {
+fn gradientColorAt(gradient: GradientHeader, at: vec2<f32>, world_pos: vec2<f32>) -> vec4<f32> {
     let edge = gradient.box_size * 0.00006103515625;
     let place = clamp(at, edge, gradient.box_size - edge);
     let flags = gradient.ramp.x;
@@ -53,7 +53,7 @@ fn gradientColorAt(gradient: GradientHeader, at: vec2<f32>, fragment: vec2<f32>)
         gradient.ramp.y,
         gradient.ramp.z,
         gradientEncoding(flags),
-        fragment,
+        world_pos,
     );
     return vec4<f32>(color.rgb, color.a * parameter.y);
 }
