@@ -15,7 +15,7 @@
 use flui_platform::input::keyboard::Modifiers;
 use flui_platform::input::pointer::{PointerButton, PointerKind};
 
-use crate::input::assembly::{NativeContact, NativeReading, ReadingAction};
+use crate::input::assembly::{NativeContact, NativeReading, NativeSurface, ReadingAction};
 
 /// The mouse's click with Control held, where there is one: Control may be let
 /// go before the button is.
@@ -24,16 +24,17 @@ use crate::input::assembly::{NativeContact, NativeReading, ReadingAction};
 /// one meaning: both are read as they are.
 #[derive(Debug, Default)]
 pub struct ControlClick {
-    click: Option<NativeContact>,
+    /// The contact and the surface it went down on.
+    click: Option<(NativeContact, NativeSurface)>,
     /// The mouse's own secondary button, which holds the page's as the click does.
     secondary_is_down: bool,
 }
 
 impl ControlClick {
-    /// `reading` as the page hears it; a pointer `locked` in place opens no
-    /// menu, so a press of it stays the primary one. Every reading of the
-    /// mouse goes through here on its way to
-    /// [`decode`](crate::input::assembly::decode).
+    /// `reading` as the page hears it. A pointer `locked` in place opens no
+    /// menu, so a press of it stays the primary one, but where Firefox names it
+    /// the secondary one itself. A mouse event goes through here on
+    /// its way to [`decode`](crate::input::assembly::decode).
     #[must_use]
     pub fn read(&mut self, mut reading: NativeReading, locked: bool) -> NativeReading {
         use ReadingAction::{Cancel, Move, Press, Release};
@@ -43,12 +44,13 @@ impl ControlClick {
         if reading.kind != PointerKind::Mouse {
             return reading;
         }
+        let mine = (reading.contact, reading.surface);
         let holds = |button| reading.buttons.map(|held| held.contains(button));
         let (primary, secondary) = (holds(PRIMARY), holds(SECONDARY));
         match reading.action {
-            Cancel(_) => self.forget(),
+            Cancel(_) => *self = Self::default(),
             Press(SECONDARY) if primary == Some(true) && secondary == Some(false) => {
-                self.click = Some(reading.contact);
+                self.click = Some(mine);
             }
             Press(SECONDARY) => self.secondary_is_down = true,
             Release(SECONDARY) => self.secondary_is_down = false,
@@ -62,13 +64,13 @@ impl ControlClick {
                 let clicks = !locked
                     && !self.secondary_is_down
                     && reading.modifiers.contains(Modifiers::CONTROL);
-                self.click = clicks.then_some(reading.contact);
+                self.click = clicks.then_some(mine);
             }
             // The release never came.
             Press(_) | Move if primary == Some(false) => self.click = None,
             _ => {}
         }
-        if self.click != Some(reading.contact) {
+        if !self.is_of(reading.contact) {
             return reading;
         }
         match reading.action {
@@ -98,16 +100,22 @@ impl ControlClick {
     /// The button the page hears `button` of `contact` as, while it is held.
     #[must_use]
     pub fn heard(&self, contact: NativeContact, button: PointerButton) -> PointerButton {
-        if self.click == Some(contact) && button == PointerButton::PRIMARY {
+        if self.is_of(contact) && button == PointerButton::PRIMARY {
             PointerButton::SECONDARY
         } else {
             button
         }
     }
 
-    /// The presses of the mouse ended with no reading of it: its window went.
-    pub fn forget(&mut self) {
-        *self = Self::default();
+    /// `surface` went away, and a click that began on it with no reading of the release.
+    pub fn forget(&mut self, surface: NativeSurface) {
+        if self.click.is_some_and(|(_, began)| began == surface) {
+            *self = Self::default();
+        }
+    }
+
+    fn is_of(&self, contact: NativeContact) -> bool {
+        self.click.is_some_and(|(clicking, _)| clicking == contact)
     }
 }
 
@@ -156,7 +164,7 @@ mod tests {
     /// Red-check:
     /// ```diff
     /// src/input/control_click.rs
-    /// -                self.click = clicks.then_some(reading.contact);
+    /// -                self.click = clicks.then_some(mine);
     /// +                self.click = None.filter(|_| clicks);
     /// ```
     #[test]
@@ -260,7 +268,10 @@ mod tests {
         assert_eq!(click.heard(press.contact, LEFT), LEFT);
 
         let _pressed = click.read(press, false);
-        click.forget();
+        // A menu closes under the click.
+        click.forget(NativeSurface(9));
+        assert_eq!(click.heard(press.contact, LEFT), RIGHT);
+        click.forget(press.surface);
         assert_eq!(click.heard(press.contact, LEFT), LEFT);
     }
 

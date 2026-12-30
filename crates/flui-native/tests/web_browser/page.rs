@@ -515,7 +515,7 @@ fn a_control_click_on_a_mac_is_a_secondary_click() {
             match input {
                 PlatformInput::Pointer(PointerEvent::Down(press)) => held.push(press.button()),
                 PlatformInput::Pointer(PointerEvent::Move(moved)) => {
-                    let buttons = moved.current().buttons;
+                    let buttons = moved.buttons;
                     held.extend(
                         [PointerButton::PRIMARY, PointerButton::SECONDARY]
                             .into_iter()

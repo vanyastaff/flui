@@ -48,7 +48,7 @@ fn on_apple() -> bool {
     )
 }
 
-/// The contacts of the canvas, and how the presses of its mouse and pen are read on their way there.
+/// The contacts of the canvas, and how the presses of its mouse are read on their way there.
 struct Pointers {
     contacts: RefCell<ContactRegistry>,
     /// On a Mac, where a click with Control held is a secondary one; `None` elsewhere.
