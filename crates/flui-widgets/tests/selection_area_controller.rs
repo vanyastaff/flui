@@ -452,8 +452,8 @@ fn named(names: &[&'static str]) -> BoxedView {
 /// Red-check: go from the end as it is.
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -selection.and_then(|it| self.registry.snap(&it))
-/// +selection
+/// -        let Some(selection) = selection.and_then(|it| self.registry.snap(&it)) else {
+/// +        let Some(selection) = selection else {
 /// ```
 pub(crate) fn an_end_inside_a_new_character_stands_before_it() {
     let shown = |words| Column::new(vec![Text::new(words).boxed()]).boxed();
@@ -575,8 +575,8 @@ pub(crate) fn a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in() {
 /// Red-check: leave the drag on a text that is gone.
 /// ```diff
 /// src/text/selection_area/mod.rs
-/// -holds_an_end(text) || self.drag_began_in(text)
-/// +holds_an_end(text)
+/// -            TextsChange::Left(text) => holds_an_end(text) || self.drag_began_in(text),
+/// +            TextsChange::Left(text) => holds_an_end(text),
 /// ```
 pub(crate) fn a_drag_goes_on_from_a_selection_its_first_text_held_no_end_of() {
     let mut scene = Scene::new();

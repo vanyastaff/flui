@@ -326,8 +326,8 @@ pub(crate) fn a_text_that_leaves_its_area_publishes_no_end() {
 /// Red-check: give the parts anew for the words of a text with widgets alone.
 /// ```diff
 /// src/text/selection_area/membership.rs
-/// -(hosts || hosted_before || is_covered)
-/// +(hosts || hosted_before)
+/// -        if is_other && (hosts || hosted_before || is_covered) {
+/// +        if is_other && (hosts || hosted_before) {
 /// ```
 /// Red-check: end the selection at the byte inside the new character.
 /// ```diff
