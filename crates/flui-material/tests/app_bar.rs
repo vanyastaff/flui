@@ -9,6 +9,7 @@ use std::rc::Rc;
 use flui_material::{AppBar, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{PageHandle, Restore, Routable, Router, RouterHandle, Text};
@@ -38,7 +39,7 @@ enum Screen {
 /// page has no layout, so it contributes none.
 fn leading_icon_buttons(t: &mut Tester) -> usize {
     t.frame()
-        .render_all::<RenderPhysicalModel>()
+        .render_all::<Mounted<RenderPhysicalModel>>()
         .iter()
         .filter(|surface| surface.size == Some(Size::new(40.0, 40.0)))
         .count()

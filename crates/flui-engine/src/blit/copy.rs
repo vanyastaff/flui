@@ -187,25 +187,28 @@ impl SurfaceBlitter {
             .clone();
 
         {
-            let mut blit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Intermediate Blit Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: surface_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        // The frame's clear colour (ADR-0469 §2); the blit
-                        // covers every texel, so the clear decides only what an
-                        // uncovered texel would show.
-                        load: wgpu::LoadOp::Clear(clear.wgpu()),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut blit_pass = encoder.begin_render_pass(
+                "Intermediate Blit Pass",
+                &wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: surface_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            // The frame's clear colour (ADR-0469 §2); the blit
+                            // covers every texel, so the clear decides only what an
+                            // uncovered texel would show.
+                            load: wgpu::LoadOp::Clear(clear.wgpu()),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                },
+            );
             blit_pass.set_pipeline(&pipeline);
             blit_pass.set_bind_group(0, &bind_group, &[]);
             blit_pass.draw(0..3, 0..1);

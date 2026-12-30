@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use flui_foundation::{
-    DebugOverlays, FrameStamp, PresentGrant, SwapMode,
+    DebugOverlays, FrameStamp, FrameTiming, PresentGrant, SwapMode,
     geometry::{DeviceRect, DeviceSize},
     memory::MemoryPressureLevel,
     panic::CaughtPanic,
@@ -304,6 +304,21 @@ pub trait RasterBackend {
     /// slot and hands them to the owner.
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime>;
 
+    /// Keep the time line of `slot`'s frames from the next one on, or stop: when each step ran on the CPU
+    /// and each pass on the GPU ([`Self::take_timing`]). A frame nobody asked it of keeps none. A backend
+    /// that draws no pixels keeps the default, which does nothing.
+    fn time_frames(&mut self, slot: SlotId, asked: bool) {
+        let _ = (slot, asked);
+    }
+
+    /// A part of the time lines of `slot`'s frames that nobody took yet, the steps of its last frame before
+    /// the passes of earlier ones; `None` once none is
+    /// left, or while [`Self::time_frames`] is off.
+    fn take_timing(&mut self, slot: SlotId) -> Option<FrameTiming> {
+        let _ = slot;
+        None
+    }
+
     /// Counters from the last rendered frame of `slot`, if the backend records them.
     fn take_last_counters(
         &mut self,
@@ -567,6 +582,14 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime> {
         (**self).take_gpu_time(slot)
+    }
+
+    fn time_frames(&mut self, slot: SlotId, asked: bool) {
+        (**self).time_frames(slot, asked);
+    }
+
+    fn take_timing(&mut self, slot: SlotId) -> Option<FrameTiming> {
+        (**self).take_timing(slot)
     }
 
     fn take_last_counters(

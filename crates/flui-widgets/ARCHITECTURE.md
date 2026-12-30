@@ -1075,12 +1075,12 @@ put it on something the widget owns — reached through ADR-0086's lane payload.
   `on_long_press` through these handlers, so they run synchronously in the
   drain, like a raw `Semantics` handler.
 
-**A rebuild with a fresh closure costs no semantics update.** The
-configuration compares handlers with `Rc::ptr_eq`
-(`crates/flui-semantics/src/configuration.rs`). The per-node ticket handler is
+**A rebuild with a fresh closure costs no semantics update.** The routed
+actions compare their one handler by identity (`RoutedActions`,
+`crates/flui-objects/src/proxy/semantics.rs`). The per-node ticket handler is
 minted once, at mount, and reused by every update, which replaces only the
 lane's table under the same ticket; so a closure literal in `build` leaves the
-mounted configuration equal and `set_configuration` answers `NONE`, and the
+declared actions equal and the update marks nothing, and the
 action runs the rebuilt closure
 (`rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_the_new_one`).
 

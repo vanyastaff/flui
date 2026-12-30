@@ -4,6 +4,7 @@
 //! [`WindowSlot`], and its [`SlotRecord`] keeps that target with the rest of
 //! the slot's state, indexed by the [`SlotId`] minted by its owner.
 
+use flui_foundation::RasterSteps;
 use std::sync::Arc;
 
 use crate::device::error_scopes::ScopeAnswers;
@@ -133,6 +134,8 @@ pub(crate) struct SlotRecord {
     pub(crate) timestamps: Option<Box<GpuTimestamps>>,
     /// What the slot's last frame did, until the executor takes it.
     pub(crate) unread_counters: Option<RasterCounters>,
+    /// The time line of the slot's frames (ADR-0459 §5); `None` while its owner does not ask for one.
+    pub(crate) time_line: Option<TimeLine>,
     /// The still 3D scenes' images the slot keeps between frames, lent to
     /// the painter the windows share for each draw and memory pass
     /// (ADR-0473).
@@ -151,6 +154,13 @@ pub(crate) struct SlotRecord {
     pub(crate) formats: Option<SlotFormats>,
 }
 
+/// What a slot keeps for an owner that asked for the time line of its frames.
+#[derive(Default)]
+pub(crate) struct TimeLine {
+    /// When each step of the slot's last frame ran, until the executor takes it.
+    pub(crate) unread_steps: Option<RasterSteps>,
+}
+
 impl SlotRecord {
     fn new(target: ContextSlot) -> Self {
         Self {
@@ -159,6 +169,7 @@ impl SlotRecord {
             textures_of: None,
             timestamps: None,
             unread_counters: None,
+            time_line: None,
             scene_images: SceneImageCache::default(),
             poisoned: PoisonedEntries::default(),
             left_out_panic: LeftOutPanic::default(),
@@ -175,6 +186,9 @@ impl SlotRecord {
     pub(crate) fn leave_device(&mut self) {
         self.timestamps = None;
         self.unread_counters = None;
+        if let Some(line) = &mut self.time_line {
+            line.unread_steps = None;
+        }
         self.scene_images = SceneImageCache::default();
         self.poisoned.leave_device();
         let waker = self.scope_answers.waker();

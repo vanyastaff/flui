@@ -258,7 +258,7 @@ pub(crate) struct VersionInner {
 
 /// The most emptied version records a [`VersionSpares`] keeps: an apply
 /// takes one.
-const SPARE_VERSIONS: usize = 2;
+pub(super) const SPARE_VERSIONS: usize = 2;
 
 /// What versions nobody reads any more held alone, emptied, for the next
 /// applies to write into before allocating (ADR-0304 §7).
@@ -270,7 +270,7 @@ pub(crate) struct VersionSpares {
     nodes: Spares<NodeRecord>,
     links: Spares<LinkUsers>,
     textures: Spares<TextureUsers>,
-    holders: HolderSpares,
+    pub(super) holders: HolderSpares,
     /// Version records whose tables were taken out.
     versions: SmallVec<[Arc<VersionInner>; SPARE_VERSIONS]>,
 }
@@ -737,7 +737,6 @@ impl VersionInner {
         self.nodes.lend_spares(&mut spares.nodes);
         self.links.lend_spares(&mut spares.links);
         self.textures.lend_spares(&mut spares.textures);
-        self.holders.lend_spares(&mut spares.holders);
     }
 
     /// Hands back the spares the tables' writes left.
@@ -745,7 +744,6 @@ impl VersionInner {
         self.nodes.return_spares(&mut spares.nodes);
         self.links.return_spares(&mut spares.links);
         self.textures.return_spares(&mut spares.textures);
-        self.holders.return_spares(&mut spares.holders);
     }
 
     /// The record `key` names, `None` for an empty slot or another
@@ -800,7 +798,14 @@ impl VersionInner {
     }
 
     /// Puts `node`'s entries in `content` into the indexes.
-    pub(crate) fn index(&mut self, node: NodeKey, content: &BoundaryContent, cost: &mut TableCost) {
+    /// `spares` holds what the tables were not lent.
+    pub(crate) fn index(
+        &mut self,
+        node: NodeKey,
+        content: &BoundaryContent,
+        spares: &mut VersionSpares,
+        cost: &mut TableCost,
+    ) {
         // Each bucket is unshared once and extended in place, so entries that
         // share a link or a texture cost one copy, not one per entry.
         for (link, role, entry) in content.links() {
@@ -820,7 +825,8 @@ impl VersionInner {
                 .get_or_default(texture.get(), cost)
                 .push(Address { node, entry });
         }
-        self.holders.insert(node, content, cost);
+        self.holders
+            .insert(node, content, &mut spares.holders, cost);
     }
 }
 

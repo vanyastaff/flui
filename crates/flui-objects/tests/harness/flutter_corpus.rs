@@ -1,11 +1,7 @@
 //! Flutter's layout numbers, ADR-0406's independent source for layout geometry: each case of
-//! `tests/fixtures/flutter-3.50.1/cases.json` is a tree of boxes under constraints, and the Dart
-//! test in `generator/` writes `layout.json` beside it on a machine with that Flutter: Flutter
-//! 3.50.1's answer, the offset from the case's root and the size of every node.
-//!
-//! Until `layout.json` is written, only the reader is held: every case builds its boxes and lays
-//! them out (`every_corpus_case_builds_its_boxes`); the comparison with Flutter
-//! (`every_corpus_case_lays_out_as_flutter_does`) is ignored and holds no number yet.
+//! `tests/fixtures/flutter-3.50.4/cases.json` is a tree of boxes under constraints, and the Dart
+//! test in `generator/` writes `layout.json` beside it, run by that Flutter: Flutter
+//! 3.50.4's answer, the offset from the case's root and the size of every node.
 //!
 //! A node is one render box: `SizedBox`, `ConstrainedBox`, `Padding`, `Align`, `AspectRatio`,
 //! `IntrinsicWidth`, `IntrinsicHeight`, `Flex`, `Stack` or `Wrap`, named as the widget whose
@@ -29,10 +25,10 @@ use flui_rendering::testing::{LayoutRun, RenderTester, TreeNode, box_node, inspe
 use serde_json::{Map, Value};
 
 /// The cases, as the generator reads them.
-const CASES: &str = include_str!("../fixtures/flutter-3.50.1/cases.json");
+const CASES: &str = include_str!("../fixtures/flutter-3.50.4/cases.json");
 
 /// Where the generator writes Flutter's answers, below the crate's directory.
-const ANSWERS: &str = "tests/fixtures/flutter-3.50.1/layout.json";
+const ANSWERS: &str = "tests/fixtures/flutter-3.50.4/layout.json";
 
 /// The path of [`ANSWERS`]: the run's `CARGO_MANIFEST_DIR` first, which a nextest archive run
 /// on another machine sets to where the sources are, the compiled-in path as the fallback.
@@ -381,15 +377,13 @@ fn every_corpus_case_builds_its_boxes() {
     }
 }
 
-/// Every case of the corpus lays out as Flutter 3.50.1 does: each node at Flutter's offset from
+/// Every case of the corpus lays out as Flutter 3.50.4 does: each node at Flutter's offset from
 /// the root and of Flutter's size; a case that departs from Flutter on purpose names why, and
 /// still departs.
 ///
 /// Fails naming each case, node and number that differ from Flutter's, or a case listed as
 /// departing whose layout now agrees.
 #[test]
-#[ignore = "layout.json is written by the Dart test in generator/ on a machine with Flutter \
-            3.50.1, a run the owner's device list holds; this test runs once the file lands"]
 fn every_corpus_case_lays_out_as_flutter_does() {
     let path = answers_path();
     let answers = std::fs::read_to_string(&path)
@@ -448,7 +442,7 @@ fn every_corpus_case_lays_out_as_flutter_does() {
     }
     assert!(
         differing.is_empty(),
-        "{} case(s) part from Flutter 3.50.1:\n{}",
+        "{} case(s) part from Flutter 3.50.4:\n{}",
         differing.len(),
         differing.join("\n")
     );

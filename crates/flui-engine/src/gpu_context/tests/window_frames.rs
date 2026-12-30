@@ -343,7 +343,7 @@ fn a_window_frame_without_a_texture_answers_its_acquisition() {
 /// lowers, replays, blits, submits and presents, draws no overlay, and its
 /// steps add up to no more than the render call.
 ///
-/// Red-check: drop the `Phase::Blit` time in `encode_frame` and the frame
+/// Red-check: drop the `RasterStep::Blit` time in `encode_frame` and the frame
 /// reports no blit.
 #[test]
 fn a_window_frame_reports_the_phases_it_ran() {

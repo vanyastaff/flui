@@ -282,7 +282,7 @@ impl HeadlessRenderer {
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active.
     #[cfg(feature = "testing")]
-    pub(crate) fn take_pass_times(&self) -> Result<Vec<crate::device::timestamps::PassTime>> {
+    pub(crate) fn take_pass_times(&self) -> Result<Vec<flui_foundation::GpuPassTime>> {
         let mut capture = self
             .capture
             .try_borrow_mut()
@@ -290,7 +290,8 @@ impl HeadlessRenderer {
         let Some(slot) = capture.last_slot else {
             return Ok(Vec::new());
         };
-        Ok(capture.context.take_pass_times(slot).1)
+        let times = capture.context.take_pass_times(slot);
+        Ok(times.map_or_else(Vec::new, |times| times.passes))
     }
 
     /// Borrows the underlying [`GpuContext`] and [`SlotMint`] for

@@ -245,6 +245,8 @@ windows-collections = "0.3"
 # The matrices `DirectComposition` takes, which `windows` 0.62 names and does
 # not re-export. The version it resolves, so no second copy.
 windows-numerics = "0.3"
+# Edge's WebView2, over the same `windows` line.
+webview2-com = "0.39.1"
 
 # COLLECTIONS - Used by multiple crates
 smallvec = { version = "1.13", features = ["union", "const_generics", "const_new"] }
