@@ -1162,6 +1162,22 @@ fn camera_damage() {
                 "a_follower_through_a_camera_damages_where_it_is_shown",
                 d::a_follower_through_a_camera_damages_where_it_is_shown,
             ),
+            (
+                "a_page_that_holds_a_card_damages_where_it_shows",
+                d::a_page_that_holds_a_card_damages_where_it_shows,
+            ),
+            (
+                "the_clips_around_a_card_page_cut_its_damage",
+                d::the_clips_around_a_card_page_cut_its_damage,
+            ),
+            (
+                "what_stands_beside_a_card_counts_with_the_page_alone",
+                d::what_stands_beside_a_card_counts_with_the_page_alone,
+            ),
+            (
+                "a_card_page_with_no_bound_damages_the_window",
+                d::a_card_page_with_no_bound_damages_the_window,
+            ),
         ],
     );
 }

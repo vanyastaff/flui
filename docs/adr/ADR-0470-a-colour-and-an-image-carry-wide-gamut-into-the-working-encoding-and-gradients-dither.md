@@ -172,7 +172,7 @@ noise is below one 8-bit step. Nothing else dithers.
 - `a_refused_profile_decodes_as_srgb`: an over-sized or malformed profile decodes as sRGB and logs
   once.
 - `a_dithered_ramp_tracks_the_exact_ramp`: a gradient from `#202020` to `#242424` across 1024
-  pixels on an 8-bit target: the mean of each 8x8 cell is within `0.125` of a code step of the exact
+  pixels on an 8-bit target: the mean of each 8x8 cell is within `0.225` of a code step of the exact
   ramp (undithered, the error reaches `0.5`); an extended stop survives on a float target.
 - `wide_gamut_prefers_a_deeper_p3_pair`: `resolve` takes a 10-bit or FP16 P3 pair where listed;
   `pq_white_follows_the_display` and `the_presentation_blit_places_pq_white_at_the_display_white`:

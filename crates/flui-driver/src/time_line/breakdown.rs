@@ -1,6 +1,6 @@
 //! What a segment's time went to, with nothing in it counted twice.
 
-use std::collections::BTreeMap;
+use rustc_hash::FxHashMap;
 
 use flui_protocol::timeline::WorkKind;
 
@@ -49,47 +49,137 @@ pub struct Share {
     /// How long it took in all, with the work it held: one that held another of the same kind and
     /// subject is counted once, and never more than the whole segment took.
     pub spent_us: f64,
+    /// The one that took the longest.
+    pub longest: Longest,
+}
+
+/// The one piece of work of several that took the longest, with the work it held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Longest {
+    /// The number of the segment it is of.
+    pub segment: u64,
+    /// Its place among the [`bars`](Segment::bars) of that segment.
+    pub bar: usize,
+    /// How long it took.
+    pub spent_us: f64,
+}
+
+impl Longest {
+    /// The bar at `index` of `segment`.
+    pub(super) fn at(segment: &Segment, index: usize) -> Self {
+        Self {
+            segment: segment.number,
+            bar: index,
+            spent_us: segment.bars[index].spent_us,
+        }
+    }
+
+    /// The longer of the two, the earlier met where they took the same.
+    pub(super) fn or(self, other: Self) -> Self {
+        if other.spent_us > self.spent_us {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// One of the [`bars`](Segment::bars) of a segment, as [`Segment::in_order`] lists it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Placed {
+    /// Its place among the bars.
+    pub bar: usize,
+    /// How long it took without the bars it held.
+    pub own_us: f64,
+}
+
+impl Breakdown {
+    /// What the time of `segments` went to together.
+    #[must_use]
+    pub fn of<'a>(segments: impl IntoIterator<Item = &'a Segment>) -> Self {
+        let mut told = Self::default();
+        let mut shares: FxHashMap<Key, Share> = FxHashMap::default();
+        for segment in segments {
+            for (at, (bar, place)) in segment.bars.iter().zip(places(&segment.bars)).enumerate() {
+                *match bar.kind {
+                    WorkKind::Build => &mut told.build_us,
+                    WorkKind::Layout => &mut told.layout_us,
+                    WorkKind::Paint => &mut told.paint_us,
+                    WorkKind::Semantics => &mut told.semantics_us,
+                    WorkKind::Scene => &mut told.scene_us,
+                    _ => &mut told.rest_us,
+                } += place.own_us;
+                if bar.kind == WorkKind::Phase {
+                    continue;
+                }
+                let longest = Longest::at(segment, at);
+                let share = shares.entry(key(bar)).or_insert(Share {
+                    kind: bar.kind,
+                    subject: bar.subject,
+                    times: 0,
+                    own_us: 0.0,
+                    spent_us: 0.0,
+                    longest,
+                });
+                share.times += 1;
+                share.own_us += place.own_us;
+                share.longest = share.longest.or(longest);
+                if place.is_outermost {
+                    share.spent_us += bar.spent_us;
+                }
+            }
+            for step in segment.first_steps() {
+                *match step.lane {
+                    Lane::Raster => &mut told.raster_us,
+                    Lane::Gpu => &mut told.gpu_us,
+                } += step.spent_us as f64;
+            }
+        }
+        told.shares = shares.into_values().collect();
+        // Two that took the same stand in one order whichever way the map gave them.
+        told.shares.sort_unstable_by(|one, other| {
+            (other.own_us.total_cmp(&one.own_us)).then_with(|| {
+                (one.kind.name(), one.subject).cmp(&(other.kind.name(), other.subject))
+            })
+        });
+        told
+    }
 }
 
 impl Segment {
     /// What the time of this segment went to.
     #[must_use]
     pub fn breakdown(&self) -> Breakdown {
-        let mut told = Breakdown::default();
-        let mut shares: BTreeMap<(&str, u64), Share> = BTreeMap::new();
-        for (bar, place) in self.bars.iter().zip(places(&self.bars)) {
-            *match bar.kind {
-                WorkKind::Build => &mut told.build_us,
-                WorkKind::Layout => &mut told.layout_us,
-                WorkKind::Paint => &mut told.paint_us,
-                WorkKind::Semantics => &mut told.semantics_us,
-                WorkKind::Scene => &mut told.scene_us,
-                _ => &mut told.rest_us,
-            } += place.own_us;
-            if bar.kind == WorkKind::Phase {
-                continue;
-            }
-            let share = shares.entry(key(bar)).or_insert(Share {
-                kind: bar.kind,
-                subject: bar.subject,
-                times: 0,
-                own_us: 0.0,
-                spent_us: 0.0,
-            });
-            share.times += 1;
-            share.own_us += place.own_us;
-            if place.is_outermost {
-                share.spent_us += bar.spent_us;
-            }
+        Breakdown::of([self])
+    }
+
+    /// The [`bars`](Self::bars) in the order they began, each before the ones it held.
+    #[must_use]
+    pub fn in_order(&self) -> Vec<Placed> {
+        let places = places(&self.bars);
+        // They stand in the order they ended, which for those one bar held is the order they began:
+        // from the last one back each is put before the ones already found beside it.
+        let mut first_held: Vec<Option<usize>> = vec![None; places.len()];
+        let mut beside: Vec<Option<usize>> = vec![None; places.len()];
+        let mut first = None;
+        for (at, place) in places.iter().enumerate().rev() {
+            let first = match place.holder {
+                Some(holder) => &mut first_held[holder],
+                None => &mut first,
+            };
+            beside[at] = first.replace(at);
         }
-        told.shares = shares.into_values().collect();
-        let by_own = |one: &Share, other: &Share| other.own_us.total_cmp(&one.own_us);
-        told.shares.sort_by(by_own);
-        for step in self.first_steps() {
-            *match step.lane {
-                Lane::Raster => &mut told.raster_us,
-                Lane::Gpu => &mut told.gpu_us,
-            } += step.spent_us as f64;
+        let mut told = Vec::with_capacity(places.len());
+        let mut left: Vec<usize> = first.into_iter().collect();
+        while let Some(at) = left.pop() {
+            told.push(Placed {
+                bar: at,
+                own_us: places[at].own_us,
+            });
+            left.extend(beside[at]);
+            left.extend(first_held[at]);
         }
         told
     }
@@ -103,26 +193,29 @@ impl Segment {
 
 /// A bar as its segment holds it.
 #[derive(Clone, Copy)]
-struct Place {
+pub(super) struct Place {
     /// How long it took without the bars it held.
-    own_us: f64,
+    pub(super) own_us: f64,
     /// Whether it is in no other bar of the same kind and subject.
     is_outermost: bool,
+    /// The bar that holds it, among the bars of its segment.
+    pub(super) holder: Option<usize>,
 }
 
 /// Where each of `bars` stands among them, in their order.
 ///
 /// They are in the order they ended, so from the last one back each comes after what held it.
-fn places(bars: &[Bar]) -> Vec<Place> {
+pub(super) fn places(bars: &[Bar]) -> Vec<Place> {
     let place = |bar: &Bar| Place {
         own_us: bar.spent_us,
         is_outermost: true,
+        holder: None,
     };
     let mut places: Vec<Place> = bars.iter().map(place).collect();
     // The bars that hold the one that is looked at, the outermost first, and how many of them are
     // of each kind and subject.
     let mut open: Vec<usize> = Vec::new();
-    let mut around: BTreeMap<(&str, u64), u32> = BTreeMap::new();
+    let mut around: FxHashMap<Key, u32> = FxHashMap::default();
     for (at, bar) in bars.iter().enumerate().rev() {
         while let Some(last) = open.pop_if(|&mut last| !holds(&bars[last], bar)) {
             if let Some(count) = around.get_mut(&key(&bars[last])) {
@@ -131,6 +224,7 @@ fn places(bars: &[Bar]) -> Vec<Place> {
         }
         if let Some(&holder) = open.last() {
             places[holder].own_us -= bar.spent_us;
+            places[at].holder = Some(holder);
         }
         let count = around.entry(key(bar)).or_insert(0);
         places[at].is_outermost = *count == 0;
@@ -144,9 +238,12 @@ fn places(bars: &[Bar]) -> Vec<Place> {
     places
 }
 
+/// What was timed and what it was about.
+pub(super) type Key = (WorkKind, u64);
+
 /// What tells the pieces of work of one [`Share`] from the others.
-fn key(bar: &Bar) -> (&'static str, u64) {
-    (bar.kind.name(), bar.subject)
+pub(super) fn key(bar: &Bar) -> Key {
+    (bar.kind, bar.subject)
 }
 
 /// Whether `outer`, which ended after `bar`, held it.

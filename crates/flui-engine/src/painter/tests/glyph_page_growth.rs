@@ -271,6 +271,8 @@ fn text_whose_page_shrinks_between_frames_is_the_same() {
         }
         canvas.painter.memory_mut().set_explicit_budget(Some(1));
         canvas.painter.reclaim(MemoryPressureLevel::Moderate);
+        let raised = canvas.painter.domain().frame_errors().take_log();
+        assert_eq!(raised.len(), usize::from(lost), "the copies: {raised:?}");
         assert_eq!(
             canvas.painter.glyph_atlas.page_bytes(),
             if lost { 0 } else { 2 * cell },
