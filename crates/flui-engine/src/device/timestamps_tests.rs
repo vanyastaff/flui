@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 #[cfg(feature = "testing")]
-use flui_foundation::FrameEpoch;
+use flui_foundation::{FrameEpoch, GpuPassTime};
 
 #[cfg(feature = "testing")]
 use super::{ENTRY_BYTES, PASS_PAIRS, Stamped};
@@ -98,9 +98,43 @@ fn stamped(epoch: u64, generation: u64, passes: u32) -> Stamped {
         offered: true,
         sequence: 0,
         faulted: false,
-        #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
-        submitted_at: None,
+        submitted_at: Some(web_time::Instant::now()),
     }
+}
+
+/// A pass the driver left without a stamp, and one more than the frame has
+/// pairs for, are told as missing, so that a reader does not take what is
+/// left for the whole frame.
+#[cfg(feature = "testing")]
+#[test]
+fn a_pass_without_a_time_leaves_the_list_incomplete() {
+    let submitted_at = web_time::Instant::now();
+    let list = |stamped: Stamped, passes: &[(&'static str, u64, u64)]| {
+        super::pass_times(stamped, submitted_at, passes.iter().copied(), 1.0)
+    };
+    let labels = |times: &flui_foundation::GpuPassTimes| -> Vec<&'static str> {
+        times.passes.iter().map(|pass| pass.label).collect()
+    };
+
+    let whole = list(stamped(3, 0, 2), &[("second", 30, 40), ("first", 10, 20)]);
+    assert!(whole.is_complete);
+    assert_eq!(whole.epoch, FrameEpoch::from_raw(3));
+    assert_eq!(whole.submitted_at, submitted_at);
+    assert_eq!(labels(&whole), ["first", "second"], "in the order they ran");
+    assert_eq!(whole.passes[1].begin, std::time::Duration::from_nanos(20));
+
+    let unstamped = list(stamped(3, 0, 2), &[("first", 10, 20), ("lost", 0, 0)]);
+    assert!(!unstamped.is_complete);
+    assert_eq!(labels(&unstamped), ["first"]);
+
+    let crowded = Stamped {
+        overflowed: true,
+        ..stamped(3, 0, 1)
+    };
+    assert!(!list(crowded, &[("first", 10, 20)]).is_complete);
+
+    let none = list(stamped(3, 0, 1), &[("lost", 0, 0)]);
+    assert!(none.passes.is_empty() && !none.is_complete);
 }
 
 /// A ring on the no-op backend, which offers timestamp queries, so the
@@ -391,12 +425,12 @@ fn a_pass_that_draws_owes_its_end() {
         .expect("a free entry");
     clear_pass(&mut encoder, &view);
     {
-        let mut pass = encoder.begin_render_pass(&desc);
+        let mut pass = encoder.begin_render_pass("Test Pass", &desc);
         pass.set_pipeline(&pipeline);
         pass.draw(0..3, 0..1);
     }
     {
-        let mut pass = encoder.begin_render_pass(&desc);
+        let mut pass = encoder.begin_render_pass("Test Pass", &desc);
         pass.set_pipeline(&pipeline);
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..3, 0, 0..1);
@@ -420,19 +454,22 @@ fn a_pass_that_draws_owes_its_end() {
 /// Begins a pass over one texel of `view`, drawing nothing.
 #[cfg(feature = "testing")]
 fn clear_pass(encoder: &mut crate::device::encoder::FrameEncoder, view: &wgpu::TextureView) {
-    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: None,
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    });
+    let _pass = encoder.begin_render_pass(
+        "Test Pass",
+        &wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        },
+    );
 }
 
 /// A frame with more passes than an entry has pairs is submitted and read
@@ -556,7 +593,7 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
     ring.arm_pass_scopes(false);
     assert_eq!(
         ring.take_pass_times(),
-        (None, Vec::new()),
+        None,
         "disarming drops untaken pass scopes at once"
     );
     ring.arm_pass_scopes(true);
@@ -566,7 +603,7 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
     );
     assert_eq!(
         ring.take_pass_times(),
-        (None, Vec::new()),
+        None,
         "re-arming starts with no earlier arm's pass scopes"
     );
 
@@ -574,7 +611,7 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
     ring.read(0, stamped(2, earlier, 1), &resolved(&[(4_000, 5_000)]));
     assert_eq!(
         ring.take_pass_times(),
-        (None, Vec::new()),
+        None,
         "the earlier arm's pass is not read"
     );
 
@@ -585,13 +622,18 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
         stamped(3, current, 2),
         &resolved(&[(5_000, 6_000), (2_000, 3_000)]),
     );
-    let (epoch, times) = ring.take_pass_times();
-    assert_eq!(epoch.map(FrameEpoch::get), Some(3));
+    let times = ring.take_pass_times().expect("the frame is read");
+    assert_eq!(times.epoch.get(), 3);
+    let ns = std::time::Duration::from_nanos;
     assert_eq!(
-        times.iter().map(|time| time.label).collect::<Vec<_>>(),
-        ["earlier in gpu time", "later pass"],
-        "pass times read back in GPU execution order"
+        times.passes,
+        [
+            GpuPassTime::new("earlier in gpu time", ns(0), ns(1_000)),
+            GpuPassTime::new("later pass", ns(3_000), ns(4_000)),
+        ],
+        "in the order they began, from the first begin"
     );
+    assert!(times.is_complete);
 
     while ring.take().is_some() {}
     ring.entries[2].in_use = Use::Encoded(stamped(4, current, 1));
@@ -606,7 +648,7 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
     assert_eq!(ring.take(), None, "a faulted frame publishes no GPU time");
     assert_eq!(
         ring.take_pass_times(),
-        (None, Vec::new()),
+        None,
         "a faulted frame publishes no pass times"
     );
 }
