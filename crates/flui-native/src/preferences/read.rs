@@ -69,8 +69,18 @@ impl From<SystemPreferences> for Sample {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 impl Sample {
+    #[cfg(test)]
+    pub(crate) fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    #[cfg(test)]
+    pub(crate) fn values(&self) -> &SystemPreferences {
+        &self.values
+    }
+
     /// A read about to ask the system value by value, holding what the answer
     /// before it had.
     pub(crate) fn over(previous: Option<&SystemPreferences>) -> Self {
