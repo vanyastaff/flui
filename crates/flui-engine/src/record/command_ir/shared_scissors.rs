@@ -197,43 +197,38 @@ impl DrawSegment {
                 cut_spans(&mut self.placed_glyph_scissors, range, within);
             }
             DrawRun::LinearGradient(range) => {
-                cut_spans(&mut self.linear_gradient_runs, range, within)
+                cut_spans(&mut self.linear_gradient_runs, range, within);
             }
             DrawRun::RadialGradient(range) => {
-                cut_spans(&mut self.radial_gradient_runs, range, within)
+                cut_spans(&mut self.radial_gradient_runs, range, within);
             }
             DrawRun::SweepGradient(range) => {
-                cut_spans(&mut self.sweep_gradient_runs, range, within)
+                cut_spans(&mut self.sweep_gradient_runs, range, within);
             }
             DrawRun::Tess(range) => {
-                let batches = &mut self.tess_batches[range.clone()];
-                batches
-                    .iter_mut()
-                    .for_each(|batch| cut(&mut batch.scissor, within));
+                for batch in &mut self.tess_batches[range.clone()] {
+                    cut(&mut batch.scissor, within);
+                }
             }
             DrawRun::ResidentMesh(range) | DrawRun::PathTiles(range) => {
-                let batches = &mut self.resident_mesh_batches[range.clone()];
-                batches
-                    .iter_mut()
-                    .for_each(|batch| cut(&mut batch.scissor, within));
+                for batch in &mut self.resident_mesh_batches[range.clone()] {
+                    cut(&mut batch.scissor, within);
+                }
             }
             DrawRun::CachedImage(range) => {
-                let draws = &mut self.cached_images[range.clone()];
-                draws
-                    .iter_mut()
-                    .for_each(|draw| cut(&mut draw.scissor, within));
+                for draw in &mut self.cached_images[range.clone()] {
+                    cut(&mut draw.scissor, within);
+                }
             }
             DrawRun::ExternalImage(range) | DrawRun::ReadingImage(range) => {
-                let images = &mut self.external_images[range.clone()];
-                images
-                    .iter_mut()
-                    .for_each(|image| cut(&mut image.scissor, within));
+                for image in &mut self.external_images[range.clone()] {
+                    cut(&mut image.scissor, within);
+                }
             }
             DrawRun::ShaderFill(range) => {
-                let fills = &mut self.shader_fills[range.clone()];
-                fills
-                    .iter_mut()
-                    .for_each(|fill| cut(&mut fill.scissor, within));
+                for fill in &mut self.shader_fills[range.clone()] {
+                    cut(&mut fill.scissor, within);
+                }
             }
         }
     }

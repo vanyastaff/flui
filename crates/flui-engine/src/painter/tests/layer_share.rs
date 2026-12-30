@@ -1349,8 +1349,8 @@ fn a_card_shows_no_more_of_a_wider_layer_than_it_holds() {
 /// ```
 /// ```diff
 /// src/record/command_ir/shared_scissors.rs
-/// -.for_each(|draw| cut(&mut draw.scissor, within));
-/// +.for_each(|draw| drop((draw, within)));
+/// -cut(&mut draw.scissor, within);
+/// +let _ = (draw, within);
 /// ```
 #[test]
 fn what_goes_past_a_layer_shows_in_no_neighbour() {
