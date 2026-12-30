@@ -73,7 +73,7 @@ fn fittedCuts(cuts: vec4<f32>, room: vec2<f32>) -> vec4<f32> {
 
 /// The scale of a box along each of its axes under the 2x2 map `linear`.
 fn boxScale(linear: vec4<f32>) -> vec2<f32> {
-    return max(vec2<f32>(length(linear.xy), length(linear.zw)), vec2<f32>(1e-6));
+    return max(vec2<f32>(length(linear.xy), length(linear.zw)), vec2<f32>(1e-18));
 }
 
 /// `BOX_FRINGE` in the units of a box under `linear`, in the direction in which it is widest.
@@ -81,8 +81,11 @@ fn boxScale(linear: vec4<f32>) -> vec2<f32> {
 /// the length of the other side.
 fn boxFringe(linear: vec4<f32>) -> f32 {
     let scale = boxScale(linear);
-    let area = abs(linear.x * linear.w - linear.y * linear.z);
-    return BOX_FRINGE * max(scale.x, scale.y) / max(area, 1e-12);
+    // Its largest term first, as in `stepsThrough`: the area of a tiny map underflows.
+    let widest = max(scale.x, scale.y);
+    let turn = linear / widest;
+    let area = abs(turn.x * turn.w - turn.y * turn.z);
+    return BOX_FRINGE / (widest * max(area, 1e-12));
 }
 
 struct BoxCorner {

@@ -69,8 +69,7 @@ fn gradientStopCount(word: u32) -> u32 {
 }
 
 /// The primitive's own edge coverage: the rounded box's, and full in the middle of one and in
-/// a mesh. `derivatives` are `p`'s screen derivatives, taken in uniform
-/// control flow (`ScreenDerivatives`) before the clip and this call.
+/// a mesh. `derivatives` are `p`'s steps on the screen.
 fn gradientEdgeCoverage(
     word: u32,
     p: vec2<f32>,
