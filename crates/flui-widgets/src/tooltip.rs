@@ -184,7 +184,9 @@ impl StatefulView for RawTooltip {
             let (Some(tip), Some(node)) = (weak.upgrade(), around.upgrade()) else {
                 return;
             };
-            let is_focused = node.has_focus() && node.has_visible_focus();
+            // The node around is never the primary one, which alone knows whether its focus shows.
+            let is_focused = node.has_focus()
+                && (tip.primary_focus()).is_some_and(|primary| primary.has_visible_focus());
             tip.because(|reasons| reasons.focused = is_focused);
         });
         RawTooltipState {
@@ -196,6 +198,10 @@ impl StatefulView for RawTooltip {
 }
 
 impl ViewState<RawTooltip> for RawTooltipState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.did_change_dependencies(ctx);
+    }
+
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         let outgoing = self.tip.site.replace(Some(Site {
             overlay: Overlay::maybe_of(ctx),
@@ -237,12 +243,14 @@ impl ViewState<RawTooltip> for RawTooltipState {
             .on_action(SemanticsAction::ShowTooltip, move |_ctx, _call| shows())
             .on_action(SemanticsAction::HideTooltip, move |_ctx, _call| hides())
             .child(view.child.clone());
-        let focus = Focus::with_external_node(Rc::clone(&self.node), described)
+        let focus = Focus::new(described)
+            .focus_node(Rc::clone(&self.node))
             .can_request_focus(false)
             .skip_traversal(true)
             .include_semantics(false);
         let held = RawGestureDetector::new()
             .behavior(HitTestBehavior::DeferToChild)
+            .gestures_offered_by("ShowTooltip, and the focus of the keyboard")
             .recognizer(Hold(Rc::downgrade(&self.tip)))
             .child(focus);
         let told = Listener::new()

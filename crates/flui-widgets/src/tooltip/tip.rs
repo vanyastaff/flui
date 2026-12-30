@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use flui_foundation::TextDirection;
 use flui_foundation::panic::FirstPanic;
-use flui_interaction::focus::{FocusManager, GlobalKeyRegistration, KeyEventResult};
+use flui_interaction::focus::{FocusManager, FocusNode, GlobalKeyRegistration, KeyEventResult};
 use flui_layer::LayerLink;
 use flui_objects::SubtreeAnchor;
 use flui_platform::input::keyboard::{ImeComposition, Key, KeyState, NamedKey};
@@ -164,6 +164,11 @@ impl Tip {
             }
         }
         self.reconsider(before);
+    }
+
+    /// The node that has the focus in the presentation of the view.
+    pub(super) fn primary_focus(&self) -> Option<Rc<FocusNode>> {
+        self.site.borrow().as_ref()?.focus.primary_focus()
     }
 
     fn around(&self) -> Option<Rc<Tip>> {
