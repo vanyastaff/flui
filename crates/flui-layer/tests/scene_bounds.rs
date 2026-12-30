@@ -727,14 +727,18 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
             // Again and again: the runs of a long list are read by then.
             for _ in 0..2 {
                 list.reads_to_show(&[(rows / 2, wide)]);
-                let read = if rows < 64 {
-                    entries
+                // One neighbour on each side is asked first, four where no runs are kept.
+                let (beside, read) = if rows < 64 {
+                    (8, entries)
                 } else {
-                    16 + u64::try_from(over.len() + 1).expect("a few effects")
+                    (
+                        2,
+                        16 + u64::try_from(over.len() + 1).expect("a few effects"),
+                    )
                 };
                 assert_eq!(
                     list.reads_to_show(&[(rows / 2, inset)]),
-                    8 + read + 1,
+                    beside + read + 1,
                     "{rows} rows under {named}: the row draws back again"
                 );
             }
