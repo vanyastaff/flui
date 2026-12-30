@@ -57,7 +57,7 @@ pub(super) struct BackStacks {
     /// draws from, so two stacks never share one.
     activations: IdMint<NonZeroU64>,
     /// Whether a hidden scope covers this navigator.
-    hidden: Cell<bool>,
+    hidden: Rc<Cell<bool>>,
     /// A node around the navigator's overlay that neither takes focus nor
     /// joins traversal: it tells whether the focus is in this subtree.
     focus: Rc<FocusNode>,
@@ -147,10 +147,15 @@ impl BackStacks {
             inner: RefCell::new(Vec::new()),
             activated: Cell::new(None),
             activations: IdMint::new(),
-            hidden: Cell::new(false),
+            hidden: Rc::new(Cell::new(false)),
             focus,
             predictive_back: RefCell::new(PredictiveBackSession::Idle),
         }
+    }
+
+    /// Whether a hidden scope covers this navigator, as it stands when read.
+    pub(super) fn hidden(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.hidden)
     }
 
     /// The node the navigator's build places around its overlay.
@@ -304,7 +309,8 @@ pub(super) fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
     }
 }
 
-/// The shown stacks built in `page`, in the order the descent asks them:
+/// The shown stacks built in `page`, but those whose pages their stack let go,
+/// in the order the descent asks them:
 /// the one whose subtree holds the focus, then by activation, latest first.
 fn candidates(navigator: &NavigatorHandle, page: RouteId) -> Vec<NavigatorHandle> {
     let mut shown: Vec<NavigatorHandle> = navigator
@@ -314,7 +320,7 @@ fn candidates(navigator: &NavigatorHandle, page: RouteId) -> Vec<NavigatorHandle
         .iter()
         .filter(|entry| entry.page == page)
         .filter_map(|entry| entry.stack.upgrade())
-        .filter(|stack| !stack.back().hidden.get())
+        .filter(|stack| !stack.back().hidden.get() && !stack.is_released())
         .collect();
     // Mount order is registration order and the sort is stable, so two
     // stacks no one activated since they mounted keep tree order.

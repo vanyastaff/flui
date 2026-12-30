@@ -622,6 +622,9 @@ impl<R: Routable> RouterShared<R> {
             .take_while(|((_, have), (want, _))| have == want)
             .count();
         for (shown, route) in &desired[common..] {
+            if current[common..].iter().any(|(_, have)| have == shown) {
+                continue;
+            }
             let page = self.level_page(level.map(|(_, placement)| placement), *shown, route);
             prepared.insert(*shown, page);
         }
@@ -933,6 +936,27 @@ impl<R: Routable> RouterShared<R> {
                     self.dismiss_popups(navigator, &mut first);
                 }
                 first.resume();
+                continue;
+            }
+            // A page that stays, a shell whose tabs the edit went to from over
+            // other pages, keeps its state: those under it leave from there.
+            let stays = current[common..]
+                .iter()
+                .position(|(_, have)| *have == desired[common].0);
+            if let Some(under) = stays {
+                if !dismissed {
+                    dismissed = true;
+                    let covered = navigator.current();
+                    let mut first = FirstPanic::new();
+                    self.dismiss_popups(navigator, &mut first);
+                    first.resume();
+                    moved |= navigator.current() != covered;
+                    continue;
+                }
+                for (id, _) in &current[common..common + under] {
+                    navigator.take_off(*id, None);
+                }
+                moved = true;
                 continue;
             }
             let added = &desired[common..];

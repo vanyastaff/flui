@@ -401,6 +401,48 @@ impl NavigatorShared {
         failure.resume();
     }
 
+    /// End the transitions under way, each at its end, when this navigator is
+    /// still out of sight after the frame: its tickers stand still, so a page
+    /// popped in it would stay mounted, with all it holds, until it is shown
+    /// again. A build may not move an animation, and an edit made in the turn
+    /// that shows the navigator finds it still hidden.
+    fn finish_unseen_transitions(&self) {
+        let hidden = self.back.hidden();
+        if !hidden.get() {
+            return;
+        }
+        let mut runs: Vec<(RouteId, Rc<dyn Fn()>)> = {
+            let peers = self.registries.peers.borrow();
+            let moving = peers.iter().filter(|(_, peer)| {
+                let animation = peer.animation.as_ref();
+                animation.is_some_and(|animation| animation.is_animating())
+            });
+            moving
+                .map(|(id, peer)| (*id, Rc::clone(&peer.finish_run)))
+                .collect()
+        };
+        if runs.is_empty() {
+            return;
+        }
+        runs.sort_short_by_key(|(id, _)| *id);
+        let Some(post_frame) = self.post_frame.borrow().clone() else {
+            return;
+        };
+        let scheduled = post_frame.schedule(move |_timing| {
+            if !hidden.get() {
+                return;
+            }
+            let mut failure = flui_foundation::panic::FirstPanic::new();
+            for (_, finish) in runs {
+                failure.contain(|| finish());
+            }
+            failure.resume();
+        });
+        if let Err(error) = scheduled {
+            tracing::warn!(?error, "a hidden navigator keeps its transitions");
+        }
+    }
+
     /// Apply what a flush left behind, in this order:
     ///
     /// 1. remove each disposed route's overlay entries;
@@ -551,6 +593,7 @@ impl NavigatorShared {
             failure.contain(|| self.overlay.rearrange(&ordered));
         }
         failure.retire(outcome);
+        failure.contain(|| self.finish_unseen_transitions());
         // Last: a task that waits for a result, or the value's own `Drop`, may
         // navigate, and finds the navigator and its stack settled.
         for left in leaving {
@@ -1965,6 +2008,11 @@ impl NavigatorHandle {
         stack.popup_host().filter(NavigatorHandle::is_mounted)
     }
 
+    /// Whether a stack let this navigator's pages go: they only play their exit.
+    pub(super) fn is_released(&self) -> bool {
+        matches!(&*self.shared.pages_of.borrow(), PagesOf::Released)
+    }
+
     /// The stack this navigator's pages belong to.
     pub(super) fn page_stack(&self) -> Option<Rc<dyn super::page_stack::PageStack>> {
         self.shared.page_stack()
@@ -2372,6 +2420,7 @@ impl NavigatorState {
             .and_then(|page| Some((page.navigator_handle()?, page.route())));
         super::back_root::place(&navigator, ctx.url_owner().as_ref(), enclosing);
         super::back_root::set_hidden(&navigator, HiddenScope::is_hidden(ctx));
+        self.shared.finish_unseen_transitions();
     }
 
     /// The owned capability `Navigator::of` hands out. **This is the only thing a

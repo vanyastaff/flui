@@ -92,6 +92,8 @@ mod blend_group;
 mod block_semantics;
 #[path = "branches.rs"]
 mod branches;
+#[path = "branches_model.rs"]
+mod branches_model;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
