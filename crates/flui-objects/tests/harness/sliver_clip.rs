@@ -646,13 +646,6 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
 /// is widened to, at the scroll offset the viewport is scrolled to and in the direction it is
 /// flipped to, in the clip it reports to the walks. The clip keeps its whole rectangle
 /// (`ClipOverlapBehavior::None`), so the shape is the maximum paint rectangle.
-///
-/// Red-check: keep the constraints of the serving pass for a child that was laid out in others.
-/// ```diff
-/// /crates/flui-rendering/src/layout/node.rs
-/// -                constraints: ctx.served_child_constraints(0).unwrap_or(constraints),
-/// +                constraints,
-/// ```
 pub(super) fn harness_sliver_clip_follows_the_constraints_over_a_degraded_child() {
     for axis in AXES {
         for degraded in Degraded::ALL {
@@ -702,6 +695,12 @@ pub(super) fn harness_sliver_clip_follows_the_constraints_over_a_degraded_child(
 /// /crates/flui-rendering/src/layout/node.rs
 /// -        self.begin_layout();
 ///          if ctx.child_count() == 0 {
+/// ```
+/// Red-check: build the clip over the serving pass's constraints, not those the child kept.
+/// ```diff
+/// /crates/flui-rendering/src/layout/node.rs
+/// -                constraints: ctx.served_child_constraints(0).unwrap_or(constraints),
+/// +                constraints,
 /// ```
 pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
     const CONTENT: f64 = 60.0;
