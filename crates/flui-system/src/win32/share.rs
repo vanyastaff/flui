@@ -28,6 +28,7 @@ use windows::Win32::UI::Shell::IDataTransferManagerInterop;
 use windows::core::{HSTRING, Interface as _};
 use windows_collections::IIterable;
 
+use super::shell_form::shell_form;
 use super::threads::{ApartmentKind, ShellPool};
 use super::{Owner, ShellThreads, failure};
 use crate::share::{ShareBackend, ShareCapability, ShareError, ShareRequest, ShareResult};
@@ -55,7 +56,7 @@ impl Payload {
                     scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http");
                 (uri.as_str().to_owned(), web)
             }),
-            files: request.files.clone(),
+            files: request.files.iter().map(|file| shell_form(file)).collect(),
         }
     }
 }
@@ -428,6 +429,21 @@ mod tests {
             Some(Ok(()))
         );
         assert_eq!(sheets.0.borrow()[1].files, std::slice::from_ref(&present));
+
+        // As the sheet reads it, whichever way the application wrote it.
+        let verbatim = std::fs::canonicalize(&present).expect("the file is there");
+        let slashed = present.to_string_lossy().replace('\\', "/");
+        for written in [verbatim, slashed.into()] {
+            let request = ShareRequest::new().file(&written);
+            assert_eq!(shared(&owner, &share, request), Some(Ok(())));
+            let shown = sheets.0.borrow_mut().pop().expect("a sheet");
+            let named = shown.files[0].to_string_lossy();
+            assert!(
+                !named.starts_with(r"\\?\") && !named.contains('/'),
+                "{named}"
+            );
+            assert!(shown.files[0].is_file(), "{named}");
+        }
         let _ = std::fs::remove_file(&present);
     }
 

@@ -635,7 +635,8 @@ trait depends on `flui-platform` instead.
   `clipboard::patience` (the schedule on which the Win32 clipboard tries again
   to open a clipboard another process holds),
   `clipboard::cf_html` (the form HTML takes on Windows, in the clipboard and in
-  a drag), `drag::offers` (the offer table every data-transfer source mints its
+  a drag), `drag::file_drop` (the form a list of files takes there, `CF_HDROP`),
+  `drag::offers` (the offer table every data-transfer source mints its
   ids in, `TransferUri`,
   a URI list as the hosts that read paths or URIs write it, and what a media
   type offers and its bytes carry, shared
@@ -3365,6 +3366,10 @@ just inside it still waits its own call to Win32, so the worst case is
   into it directly, so a write that cannot be made whole leaves the clipboard as
   it was; after `EmptyClipboard` only `SetClipboardData` itself can fail, which
   leaves the clipboard with what went before the refused format.
+- **A list of files goes in two formats.** A `text/uri-list` is written in the
+  format of its name, and its local files as `CF_HDROP` beside it, which
+  Explorer pastes (`drag::file_drop`); a read takes the list, else the files
+  another application copied.
 - **Two waits are another process's.** `OpenClipboard` fails while another
   window holds the clipboard (clipboard managers and `rdpclip.exe` open it
   after every change): the request tries again on `clipboard::patience`'s

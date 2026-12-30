@@ -17,7 +17,8 @@ use std::time::Duration;
 use flui_platform::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
-    capability::Resolver, transfer::data::TransferPayload,
+    capability::Resolver,
+    transfer::data::{TransferLimits, TransferPayload},
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -33,7 +34,8 @@ use crate::host::{
 };
 use crate::owner::apple::IOSLoop;
 
-use super::uti::{uti_for_format, uti_for_mime};
+use super::markup::{HTML, marked, unmarked, unmarked_text};
+use super::uti::{one_uri, uti_for_format, uti_for_mime};
 use crate::clipboard::lane::thread::QueuedClipboard;
 
 /// iOS clipboard backed by `UIPasteboard.generalPasteboard` on the process's
@@ -101,15 +103,33 @@ impl ServedClipboard for IOSPasteboard {
                         admit_payload_bytes(data.len() as u64, ask.limits())?;
                         let html = String::from_utf8(data.to_vec())
                             .map_err(|_| ClipboardError::Malformed)?;
+                        let html = unmarked_text(html);
                         return Ok(Some(TransferPayload::Html(html)));
                     }
                     ClipboardFormat::Media(mime) => {
+                        if mime.essence() == "text/uri-list"
+                            // A list of several, as `write` leaves it, is one entry that no URL
+                            // reads: its bytes are taken below as they are.
+                            && !holds_a_list(&pasteboard, uti_str, ask.limits())?
+                            && let Some(list) = copied_uris(&pasteboard, ask.limits())?
+                        {
+                            return Ok(Some(TransferPayload::Custom {
+                                mime: mime.clone(),
+                                bytes: Arc::from(list.into_bytes()),
+                            }));
+                        }
                         let uti = NSString::from_str(uti_str);
                         let Some(data) = pasteboard.dataForPasteboardType(&uti) else {
                             continue;
                         };
                         admit_payload_bytes(data.len() as u64, ask.limits())?;
-                        let bytes = Arc::<[u8]>::from(data.to_vec());
+                        let data = data.to_vec();
+                        let bytes = if uti_str == HTML {
+                            unmarked(&data)
+                        } else {
+                            &data
+                        };
+                        let bytes = Arc::<[u8]>::from(bytes);
                         return Ok(Some(TransferPayload::Custom {
                             mime: mime.clone(),
                             bytes,
@@ -156,14 +176,19 @@ impl ServedClipboard for IOSPasteboard {
                     TransferPayload::Html(html) => {
                         keys.push(NSString::from_str("public.html"));
                         vals.push(Retained::into_super(Retained::into_super(
-                            NSData::with_bytes(html.as_bytes()),
+                            NSData::with_bytes(&marked(html.as_bytes())),
                         )));
                     }
                     TransferPayload::Custom { mime, bytes } => {
-                        keys.push(NSString::from_str(uti_for_mime(&mime)));
-                        vals.push(Retained::into_super(Retained::into_super(
-                            NSData::with_bytes(&bytes),
-                        )));
+                        let name = uti_for_mime(&mime);
+                        let one = one_uri(&mime, &bytes);
+                        let data = match one {
+                            _ if name == HTML => NSData::with_bytes(&marked(&bytes)),
+                            Some((_, uri)) => NSData::with_bytes(uri.as_bytes()),
+                            None => NSData::with_bytes(&bytes),
+                        };
+                        keys.push(NSString::from_str(one.map_or(name, |(name, _)| name)));
+                        vals.push(Retained::into_super(Retained::into_super(data)));
                     }
                 }
             }
@@ -229,6 +254,46 @@ impl ServedClipboard for IOSPasteboard {
             }
         })
     }
+}
+
+/// Whether the entry of `uti` is a URI list whole, as a write of several leaves it.
+///
+/// # Errors
+///
+/// [`ClipboardError::TooLarge`] past `limits`, before its bytes are copied.
+fn holds_a_list(
+    pasteboard: &UIPasteboard,
+    uti: &str,
+    limits: TransferLimits,
+) -> Result<bool, ClipboardError> {
+    let Some(data) = pasteboard.dataForPasteboardType(&NSString::from_str(uti)) else {
+        return Ok(false);
+    };
+    admit_payload_bytes(data.len() as u64, limits)?;
+    Ok(data.to_vec().contains(&b'\n'))
+}
+
+/// The files and links `pasteboard` holds as another application copies them, one for each of its
+/// items, as a URI list (`text/uri-list`, RFC 2483); `None` where UIKit reads no URL.
+///
+/// # Errors
+///
+/// [`ClipboardError::TooLarge`] past `limits`.
+fn copied_uris(
+    pasteboard: &UIPasteboard,
+    limits: TransferLimits,
+) -> Result<Option<String>, ClipboardError> {
+    // SAFETY: `URLs` is a documented getter on `UIPasteboard`.
+    let urls = unsafe { pasteboard.URLs() };
+    let mut list = String::new();
+    for uri in urls.iter().flatten().filter_map(|url| url.absoluteString()) {
+        // Measured before it is copied: a UTF-16 unit is a byte of the list or more.
+        admit_payload_bytes((list.len() + uri.length()) as u64, limits)?;
+        list.push_str(&uri.to_string());
+        list.push_str("\r\n");
+        admit_payload_bytes(list.len() as u64, limits)?;
+    }
+    Ok((!list.is_empty()).then_some(list))
 }
 
 impl IOSClipboard {

@@ -29,6 +29,7 @@ use objc2_foundation::{NSArray, NSData, NSObject, NSPoint, NSRect, NSSize, NSStr
 
 use super::super::session::{Ending, Provider, Told, items};
 use super::MARK;
+use crate::clipboard::apple::markup::marked;
 use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::bitmap;
 use crate::owner::apple::macos::content_view::FluiContentView;
@@ -227,9 +228,8 @@ impl DragSession {
         // The target's application bounds what it reads.
         let everything = TransferLimits::default().with_max_bytes(u64::MAX);
         Some(match drag.serve(*index, everything).ok()? {
-            TransferPayload::Text(text) | TransferPayload::Html(text) => {
-                NSData::with_bytes(text.as_bytes())
-            }
+            TransferPayload::Html(markup) => NSData::with_bytes(&marked(markup.as_bytes())),
+            TransferPayload::Text(text) => NSData::with_bytes(text.as_bytes()),
             TransferPayload::Custom { bytes, .. } => NSData::with_bytes(&bytes),
         })
     }

@@ -59,7 +59,7 @@ use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWN
 use windows::core::{PCWSTR, w};
 
 use super::dialogs::shell_item;
-use super::verbatim::without_verbatim;
+use super::shell_form::shell_form;
 use super::{Owner, ShellThreads, os_code, wide};
 
 /// A file opened to be judged, and kept open while it is handed on.
@@ -251,16 +251,14 @@ impl LauncherBackend for WindowsLauncher {
 
     fn reveal_path(&self, path: PathBuf, answer: Resolver<LaunchResult>) {
         self.run(answer, move |system| {
-            system
-                .reveal(&without_verbatim(&path))
-                .map_err(launch_error)
+            system.reveal(&shell_form(&path)).map_err(launch_error)
         });
     }
 
     fn trash_path(&self, path: PathBuf, answer: Resolver<LaunchResult>) {
         let owner = self.owner();
         self.run(answer, move |system| {
-            trash(system, &without_verbatim(&path), owner)
+            trash(system, &shell_form(&path), owner)
         });
     }
 }
@@ -271,7 +269,7 @@ impl LauncherBackend for WindowsLauncher {
 /// (`\\?\UNC\server\share\…` is `\\server\share\…`), so the locality judge
 /// still refuses it.
 fn held_name(answered: &Path) -> PathBuf {
-    without_verbatim(answered)
+    shell_form(answered)
 }
 
 /// The process the foreground right goes to after `ShellExecuteExW`: the

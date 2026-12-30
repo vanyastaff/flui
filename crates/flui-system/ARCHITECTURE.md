@@ -314,14 +314,15 @@ asks for hidden files adds `FOS_FORCESHOWHIDDEN`.
 
 A dialog and the box are owned by the widget's window, which is what makes them modal to it: a
 window whose handle names no Win32 window answers `NoWindow`, and nothing is shown unowned. The
-folder a dialog opens in is named to it as a shell item, and the shell's parser does not read a
-verbatim path, so `win32::verbatim` gives `\\?\C:\…` and `\\?\UNC\server\share\…` their plain form
-first, where that names the same file; the launcher hands the shell every path the same way. A
-folder that is not there (the shell answers file or path not found, an invalid drive, a drive not
-ready, a share that does not answer) is left out and the dialog opens where the system would, as
-every host does with a remembered folder that has gone since. A folder the shell cannot name for
-another reason fails the request with the shell's code before anything is shown. The check is the
-shell's own, on the dialog's thread: no file system call runs on the owner thread (ADR-0360 §2).
+folder a dialog opens in is named to it as a shell item, and the shell's parser reads neither a
+verbatim path nor a `/`, so `win32::shell_form` gives `\\?\C:\…`, `\\?\UNC\server\share\…` and
+`C:/…` their plain form first, where that names the same file; the launcher and the share sheet hand
+over every path the same way. A folder that is not there (the shell answers file or path not found,
+an invalid drive, a drive not ready, a share that does not answer) is left out and the dialog opens
+where the system would, as every host does with a remembered folder that has gone since. A folder
+the shell cannot name for another reason fails the request with the shell's code before anything is
+shown. The check is the shell's own, on the dialog's thread: no file system call runs on the owner
+thread (ADR-0360 §2).
 
 The message box is `MessageBoxW`, which has one text, a caption and a fixed set of buttons. The
 detail goes below the message after an empty line; a request without a title gets an empty caption,
