@@ -342,7 +342,9 @@ process a test started. A process a test leaves behind keeps the desktop and run
 Task Manager's Details tab lists it under the test binary's name, and ending it frees the desktop.
 A window there is never shown and no mouse or keyboard reaches it, while activation, focus,
 messages, hooks, DPI, the monitors, DWM, DXGI presentation, OLE's drop targets and the text
-services work as on the user's desktop. No window there is in the foreground: the system moves
+services work as on the user's desktop. No window there is in the foreground, and
+`SetForegroundWindow` is refused though nobody holds it, so a case about a granted foreground runs
+on the input desktop (`windows_foreground::`). The system moves
 the activation among a process's shown windows when one of them enters a modal loop, so a case
 that counts what ran during an idle modal loop runs in a process with no other shown window
 (`windows_window_commands::native_idle_modal_loops`). A window the activation moves to goes
