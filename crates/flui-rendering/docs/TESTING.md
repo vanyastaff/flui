@@ -472,7 +472,7 @@ assert!(wrap.fact_as::<bool>("has_visual_overflow")?);   // a child 100 high in 
 ```
 
 A box answers `true` after a layout that a descendant degraded: it then clips to the size it
-keeps. The boxes that keep an `OverflowClip` answer it by their own `has_visual_overflow()`, and `true`
+keeps. The boxes that keep an `OverflowClip` answer `true`
 before their first layout and after one that failed too. The rows of
 [`flui-objects/tests/harness/shown.rs`](../../flui-objects/tests/harness/shown.rs) read the
 answer for each such box.

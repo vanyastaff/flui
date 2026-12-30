@@ -4,7 +4,7 @@ use std::fmt;
 
 use flui_foundation::geometry::{Matrix4, Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
 
-use super::{KeepsPlace, Kept, One, Render, Through};
+use super::{KeepsPlace, Kept, One, Render, RenderConfig, Through};
 use crate::constraints::{SliverConstraints, SliverFrame, SliverGeometry};
 use crate::protocol::{BoxProtocol, MainAxisPosition};
 use crate::traits::PaintTransform;
@@ -13,27 +13,30 @@ use crate::traits::PaintTransform;
 /// its last layout committed.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct Shown<'a, T> {
+pub struct Shown<'a, T: RenderConfig> {
     /// The configuration.
     pub node: &'a T,
     /// The size of the box, or the absolute paint size of the sliver.
     pub size: Size,
     child: ChildPlace,
     laid: Option<&'a SliverLaid>,
+    left: &'a T::Left,
 }
 
-impl<'a, T> Shown<'a, T> {
+impl<'a, T: RenderConfig> Shown<'a, T> {
     pub(super) const fn new(
         node: &'a T,
         size: Size,
         child: ChildPlace,
         laid: Option<&'a SliverLaid>,
+        left: &'a T::Left,
     ) -> Self {
         Self {
             node,
             size,
             child,
             laid,
+            left,
         }
     }
 }
@@ -76,6 +79,19 @@ impl<T: Render<Children: KeepsPlace>> Shown<'_, T> {
                 .child
                 .rect
                 .is_some_and(|child| leaves(self.size, child))
+    }
+}
+
+/// Of a node whose layout leaves something for its hooks: `#[keeps(G)]`.
+impl<T, G: 'static> Shown<'_, T>
+where
+    T: RenderConfig<Left = Option<G>>,
+{
+    /// What the last layout that had an end gave to [`Cx::keep`](super::Cx::keep). `None` before the
+    /// first one, and after one that left nothing.
+    #[must_use]
+    pub const fn kept(&self) -> Option<&G> {
+        self.left.as_ref()
     }
 }
 

@@ -39,9 +39,9 @@ that read it, and what is the rest of the baseline contract it sits in?
 - A parent's layout reads the child's size and its baseline; both are its inputs, and a change of
   either must reach it in the same frame, whatever boundary lies between them.
 - A relayout boundary keeps its benefit for the marks no reader depends on, and for the marks
-  under a reader whose line held. A grid and a theater read every
-  child's baseline in each of their layouts to record their own line, so a rule that lays the
-  reader out whenever a read child is marked spends their children's boundaries.
+  under a reader whose line held. A theater reads every
+  child's baseline in each of its layouts to record its own line, so a rule that lays the
+  reader out whenever a read child is marked spends its children's boundaries.
 - A render node is at its slot budget (`render_node_slot_stays_within_its_budget` bounds
   `RenderNode` at 192 bytes, 200 with the creation site), so a per-node field raises an
   expectation every control pays.

@@ -3,6 +3,7 @@
 use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{RenderTable, TrackSize};
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::ViewExt;
@@ -28,7 +29,7 @@ pub(crate) fn table_mounts_render_table_and_lays_out_a_grid_row_major() {
     );
 
     t.frame()
-        .only::<RenderTable>()
+        .only::<Mounted<RenderTable>>()
         .expect("a Table forms one RenderTable");
     let cells: Vec<(Option<Size>, Offset)> = boxes_under_fixture(&mut t)
         .into_iter()

@@ -2,13 +2,16 @@
 //! `RenderGrid`.
 
 use std::fmt;
+use std::rc::Rc;
 
 use flui_foundation::CreationSite;
 use flui_objects::{GridParentData, RenderGrid, TrackSize};
+use flui_painting::AlignmentGeometry;
 use flui_painting::paint::Clip;
-use flui_painting::{AlignmentDirectional, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{BoxedView, IntoView, ParentDataView, ViewExt, ViewSeq, impl_parent_data_view};
+use flui_view::{
+    BoxedView, ConfiguredView, IntoView, ParentDataView, ViewExt, ViewSeq, impl_parent_data_view,
+};
 
 use crate::Directionality;
 use crate::support::generic_render_view_element;
@@ -39,7 +42,7 @@ use crate::support::generic_render_view_element;
 /// # Example
 ///
 /// ```no_run
-/// # use flui_view::{BoxedView, IntoView, ViewExt};
+/// # use flui_view::{BoxedView, ConfiguredView, IntoView, ViewExt};
 /// # use flui_widgets::prelude::*;
 /// # use flui_objects::TrackSize;
 /// # use flui_widgets::{Grid, GridCell};
@@ -55,14 +58,8 @@ use crate::support::generic_render_view_element;
 /// ```
 #[derive(Clone)]
 pub struct Grid<C = Vec<BoxedView>> {
+    render: RenderGrid,
     children: C,
-    columns: Vec<TrackSize>,
-    rows: Vec<TrackSize>,
-    implicit_track: TrackSize,
-    column_gap: f64,
-    row_gap: f64,
-    alignment: AlignmentGeometry,
-    clip_behavior: Clip,
     site: CreationSite,
 }
 
@@ -71,75 +68,65 @@ impl<C> Grid<C> {
     #[track_caller]
     pub fn new(children: C) -> Self {
         Self {
+            render: RenderGrid::new(),
             children,
-            columns: Vec::new(),
-            rows: Vec::new(),
-            implicit_track: TrackSize::Intrinsic { flex: None },
-            column_gap: 0.0,
-            row_gap: 0.0,
-            alignment: AlignmentGeometry::Directional(AlignmentDirectional::TOP_START),
-            clip_behavior: Clip::HardEdge,
             site: CreationSite::here(),
         }
     }
 
     /// The declared column tracks, from the start edge.
     #[must_use]
-    pub fn columns(mut self, columns: Vec<TrackSize>) -> Self {
-        self.columns = columns;
-        self
+    pub fn columns(self, columns: impl Into<Rc<[TrackSize]>>) -> Self {
+        self.with(|render| render.with_columns(columns))
     }
 
     /// The declared row tracks, from the top.
     #[must_use]
-    pub fn rows(mut self, rows: Vec<TrackSize>) -> Self {
-        self.rows = rows;
-        self
+    pub fn rows(self, rows: impl Into<Rc<[TrackSize]>>) -> Self {
+        self.with(|render| render.with_rows(rows))
     }
 
     /// The size of each track a child adds past the declared ones (content-sized by default).
     #[must_use]
-    pub fn implicit_track(mut self, track: TrackSize) -> Self {
-        self.implicit_track = track;
-        self
+    pub fn implicit_track(self, track: TrackSize) -> Self {
+        self.with(|render| render.with_implicit_track(track))
     }
 
     /// The gap between neighbouring tracks on both axes, in logical pixels. A gap that is
     /// negative or not finite is zero.
     #[must_use]
-    pub fn gap(mut self, gap: f64) -> Self {
-        self.column_gap = gap;
-        self.row_gap = gap;
-        self
+    pub fn gap(self, gap: f64) -> Self {
+        self.column_gap(gap).row_gap(gap)
     }
 
     /// The gap between neighbouring columns.
     #[must_use]
-    pub fn column_gap(mut self, gap: f64) -> Self {
-        self.column_gap = gap;
-        self
+    pub fn column_gap(self, gap: f64) -> Self {
+        self.with(|render| render.with_column_gap(gap))
     }
 
     /// The gap between neighbouring rows.
     #[must_use]
-    pub fn row_gap(mut self, gap: f64) -> Self {
-        self.row_gap = gap;
-        self
+    pub fn row_gap(self, gap: f64) -> Self {
+        self.with(|render| render.with_row_gap(gap))
     }
 
     /// The alignment of a child in its cell when its [`GridCell`] names none. An
-    /// [`AlignmentDirectional`] follows the ambient [`Directionality`].
+    /// [`AlignmentDirectional`](flui_painting::AlignmentDirectional) follows the ambient
+    /// [`Directionality`].
     #[must_use]
-    pub fn alignment(mut self, alignment: impl Into<AlignmentGeometry>) -> Self {
-        let alignment: AlignmentGeometry = alignment.into();
-        self.alignment = alignment;
-        self
+    pub fn alignment(self, alignment: impl Into<AlignmentGeometry>) -> Self {
+        self.with(|render| render.with_alignment(alignment.into()))
     }
 
     /// How children that lie outside the grid are clipped (`Clip::HardEdge` by default).
     #[must_use]
-    pub fn clip_behavior(mut self, clip_behavior: Clip) -> Self {
-        self.clip_behavior = clip_behavior;
+    pub fn clip_behavior(self, clip_behavior: Clip) -> Self {
+        self.with(|render| render.with_clip_behavior(clip_behavior))
+    }
+
+    fn with(mut self, change: impl FnOnce(RenderGrid) -> RenderGrid) -> Self {
+        self.render = change(self.render);
         self
     }
 }
@@ -147,48 +134,27 @@ impl<C> Grid<C> {
 impl<C: ViewSeq> fmt::Debug for Grid<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Grid")
+            .field("render", &self.render)
             .field("children", &self.children.len())
-            .field("columns", &self.columns)
-            .field("rows", &self.rows)
-            .field("column_gap", &self.column_gap)
-            .field("row_gap", &self.row_gap)
             .finish_non_exhaustive()
     }
 }
 
-impl<C> flui_view::RenderView for Grid<C>
+impl<C> ConfiguredView for Grid<C>
 where
     C: ViewSeq + Clone + 'static,
 {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderGrid;
+    type Render = RenderGrid;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> RenderGrid {
-        RenderGrid::new()
-            .with_columns(self.columns.clone())
-            .with_rows(self.rows.clone())
-            .with_implicit_track(self.implicit_track.clone())
-            .with_column_gap(self.column_gap)
-            .with_row_gap(self.row_gap)
-            .with_alignment(self.alignment)
-            .with_clip_behavior(self.clip_behavior)
-            .with_text_direction(Directionality::of_render_object(ctx))
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderGrid,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = render_object.set_columns(self.columns.clone());
-        impact |= render_object.set_rows(self.rows.clone());
-        impact |= render_object.set_implicit_track(self.implicit_track.clone());
-        impact |= render_object.set_column_gap(self.column_gap);
-        impact |= render_object.set_row_gap(self.row_gap);
-        impact |= render_object.set_alignment(self.alignment);
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_text_direction(Directionality::of_render_object(ctx));
-        impact
+        _shown: Option<&RenderGrid>,
+    ) -> RenderGrid {
+        self.render
+            .clone()
+            .with_text_direction(Directionality::of_render_object(ctx))
     }
 
     fn has_children(&self) -> bool {
