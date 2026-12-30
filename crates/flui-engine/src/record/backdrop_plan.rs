@@ -601,6 +601,7 @@ mod tests {
             blend: flui_painting::paint::BlendMode::SrcOver,
             lens: None,
             group: None,
+            is_group_given: false,
             region_pass: 0,
             ends_a_rect: false,
             stage: None,

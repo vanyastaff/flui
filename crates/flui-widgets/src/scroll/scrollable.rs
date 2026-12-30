@@ -2465,11 +2465,14 @@ fn scroll_semantics(
 /// A plain mouse wheel only reports vertical ticks. With Shift held, a tick
 /// that carries no horizontal component scrolls horizontally instead, the
 /// desktop convention on Windows and Linux; a vertical scrollable then takes
-/// nothing from it, so an enclosing horizontal one can. A device that already
-/// reports horizontal motion (a trackpad, a tilt wheel, or macOS, which swaps
+/// nothing from it, so an enclosing horizontal one can. Fingers on a trackpad
+/// choose the direction themselves: a step of their gesture, which has a phase,
+/// keeps its axis, or a straight one would jump to the other. A device that already
+/// reports horizontal motion (a tilt wheel, or macOS, which swaps
 /// the axes itself) is passed through unchanged.
 fn wheel_axis_part(axis: Axis, data: &ScrollEvent) -> f64 {
-    let shifted = data.modifiers.contains(Modifiers::SHIFT) && data.delta.x() == 0.0;
+    let shifted =
+        data.phase.is_none() && data.modifiers.contains(Modifiers::SHIFT) && data.delta.x() == 0.0;
     match axis {
         Axis::Vertical if shifted => 0.0,
         Axis::Vertical => data.delta.y(),

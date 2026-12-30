@@ -17,7 +17,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::*;
 use flui_view::{
     BoxedView, Child, ConfiguredView, RebuildHandle, RebuildReason, RenderObjectContext,
-    WindowPopup, WindowSubscription,
+    WindowPopup, WindowSubscription, impl_inherited_view,
 };
 
 use super::page_handle::PageHandle;
@@ -302,7 +302,7 @@ impl ViewState<AnchoredPage> for AnchoredPageState {
         let page = PopupSurface {
             popup: on.popup.id(),
             shown: !matches!(room, PopupRoom::Output { placed: None, .. }),
-            page: Child::some(view.page.clone()),
+            page: Child::some(OnPopupSurface(view.page.clone())),
         };
         CustomSingleChildLayout::new(layout.on_popup(&on.popup, room)).child(page)
     }
@@ -363,3 +363,33 @@ impl ConfiguredView for PopupSurface {
 }
 
 flui_view::impl_render_view!(PopupSurface);
+
+/// Above a page drawn on a popup's surface, which is transparent and has nothing
+/// of the window behind it.
+#[derive(Clone)]
+pub(crate) struct OnPopupSurface(BoxedView);
+
+impl OnPopupSurface {
+    /// Whether what `ctx` builds is drawn on a popup's surface, not in the window.
+    pub(crate) fn of(ctx: &dyn BuildContext) -> bool {
+        ctx.depend_on::<Self, _>(|_| ()).is_some()
+    }
+}
+
+impl InheritedView for OnPopupSurface {
+    type Data = ();
+
+    fn data(&self) -> &Self::Data {
+        &()
+    }
+
+    fn child(&self) -> &BoxedView {
+        &self.0
+    }
+
+    fn update_should_notify(&self, _old: &Self) -> bool {
+        false
+    }
+}
+
+impl_inherited_view!(OnPopupSurface);

@@ -602,6 +602,7 @@ fn the_hints_say_what_a_call_leaves() {
         ("element_tap", [false, true, false, true]),
         ("perf_start", [false, false, false, false]),
         ("clock_set", [false, true, false, true]),
+        ("app_check", [false, true, false, true]),
         ("app_explore", [false, true, false, true]),
         ("app_reload", [false, true, false, true]),
         ("app_process", [true, false, true, false]),
@@ -3011,6 +3012,7 @@ fn the_instructions_name_listed_tools_only() {
         "`app_reload`",
         "`app_process`",
         "`app_trail`",
+        "`app_check`",
         "`app_explore`",
     ] {
         assert!(control.contains(tool), "{tool}: {control}");
