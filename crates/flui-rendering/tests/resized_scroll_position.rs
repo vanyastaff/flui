@@ -178,3 +178,24 @@ fn an_offset_written_after_a_correction_is_the_users() {
     assert!(position.apply_content_dimensions(0.0, 500.0));
     assert_eq!(position.pixels(), 540.0);
 }
+
+/// A viewport opened on a page the content does not reach is at the end of the content, also where the
+/// content ends as it did.
+///
+/// Red-check: take the page's offset for where the user stood.
+/// ```diff
+/// src/view/scroll_position.rs
+/// -                    && self.viewport_dimension == 0.0)
+/// +                    && self.viewport_dimension < 0.0)
+/// ```
+#[test]
+fn a_viewport_opened_on_a_page_past_the_content_is_at_its_end() {
+    let mut position = half_pages();
+    let _ = position.apply_content_dimensions(0.0, 0.0);
+    let _ = position.apply_viewport_dimension(0.0);
+    let _ = position.apply_content_dimensions(0.0, 0.0);
+    assert!(position.set_cached_page_while_collapsed(1.0));
+    let _ = position.apply_viewport_dimension(400.0);
+    let _ = position.apply_content_dimensions(0.0, 0.0);
+    assert_eq!(position.pixels(), 0.0);
+}
