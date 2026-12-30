@@ -15,12 +15,11 @@
 //! Like its parts, it stores only data-plane identities (ADR-0027): the
 //! handlers live with the element that owns it.
 
-use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Through};
 
 use super::{FocusRingStyle, RenderListener, RenderMouseRegion};
-use crate::{RenderSemanticsAnnotations, SubtreeAnchor};
+use crate::{RenderSemanticsAnnotations, SubtreeAnchor, SurfaceOutline};
 
 /// A single-child box of its child's size that is hit as its pointer part
 /// says, carries the targets of its pointer and mouse parts on one hit
@@ -38,7 +37,7 @@ pub struct RenderInteractive {
     #[affects(part = semantics)]
     semantics: Option<Box<RenderSemanticsAnnotations>>,
     #[affects(paint)]
-    focus_ring: Option<Box<FocusRingStyle>>,
+    focus_ring: Option<Box<(FocusRingStyle, SurfaceOutline)>>,
     #[affects(none)]
     anchor: Option<SubtreeAnchor>,
 }
@@ -73,11 +72,11 @@ impl RenderInteractive {
         self
     }
 
-    /// The same, with a focus ring in `style` painted over the child, inside
-    /// the box.
+    /// The same, with a focus ring in the style given painted over the child,
+    /// inside the outline given.
     #[must_use]
-    pub fn with_focus_ring(mut self, style: Option<FocusRingStyle>) -> Self {
-        self.focus_ring = style.map(Box::new);
+    pub fn with_focus_ring(mut self, ring: Option<(FocusRingStyle, SurfaceOutline)>) -> Self {
+        self.focus_ring = ring.map(Box::new);
         self
     }
 
@@ -140,14 +139,13 @@ impl Render for RenderInteractive {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .fills_without_child()
-        // The ring is painted after the child and inside the box, so a
+        // The ring is painted after the child and inside its outline, so a
         // neighbour painted later cannot cover it.
         .paint(|shown, ctx| {
             ctx.paint_child();
-            if let Some(style) = shown.node.focus_ring.as_deref() {
-                let rect = Rect::from_origin_size(Point::ZERO, shown.size);
+            if let Some((style, outline)) = shown.node.focus_ring.as_deref() {
                 let ratio = ctx.device_pixel_ratio();
-                style.paint_inside(ctx.canvas(), rect, ratio);
+                style.paint_inside(ctx.canvas(), outline.resolve(shown.size), ratio);
             }
         })
         .hit(|node| Hit::behind_child(node.pointer.behavior()))

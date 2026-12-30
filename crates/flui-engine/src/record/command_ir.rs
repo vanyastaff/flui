@@ -655,6 +655,11 @@ impl SealedSegment {
         self.0
     }
 
+    /// [`DrawSegment::cut_to`].
+    pub(crate) fn cut_to(&mut self, target: PixelBox, on: PixelBox) {
+        self.0.cut_to(target, on);
+    }
+
     /// [`DrawSegment::append`], once nothing is recorded into either any more.
     pub(crate) fn append(&mut self, other: &Self) -> bool {
         self.0.append(&other.0)
@@ -1821,6 +1826,9 @@ pub(crate) struct BackdropOp {
     /// The filter's device passes, in the order they run over the one copy
     /// of the backdrop (ADR-0468); inline for the usual single step.
     pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
+    /// What its quad does to the texels the chain makes: the matrix of colours that ended the chain, of a pane drawn
+    /// over what is there with no lens, whose shader reads no filter.
+    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
     pub(crate) blend: BlendMode,
     /// How the pane bends what it shows, if it is one of glass. It is then drawn over what is there,
     /// whatever `blend` says.

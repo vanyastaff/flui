@@ -1,11 +1,11 @@
-//! What a surface paints beside its outline: the fill, the shadow's colour and the elevation, as one
-//! source of repaints.
+//! What a surface paints beside its outline: the fill, the side, the shadow's colour and the
+//! elevation, as one source of repaints.
 
 use std::rc::Rc;
 
 use flui_foundation::{Listenable, Subscription};
 use flui_painting::PaintValue;
-use flui_painting::styling::Color;
+use flui_painting::styling::{BorderSide, Color};
 use flui_rendering::layout::Source;
 use flui_rendering::{RenderUpdateImpact, pipeline::LocalRenderInvalidationHandle};
 
@@ -19,7 +19,7 @@ pub(super) fn shadow_elevation(elevation: f64) -> f64 {
     }
 }
 
-/// The three painted values of a surface, each fixed or read at paint from a source.
+/// The four painted values of a surface, each fixed or read at paint from a source.
 ///
 /// Values read from one source are listened to once, since a source tells of a change of any of its
 /// fields. Two of these are the same source when each value paints alike.
@@ -29,6 +29,7 @@ pub(super) struct SurfacePaint {
     shadow_color: PaintValue<Color>,
     /// Fixed, it is as [`shadow_elevation`] paints it, so two requests that paint alike are equal.
     elevation: PaintValue<f64>,
+    side: PaintValue<BorderSide>,
 }
 
 impl SurfacePaint {
@@ -37,6 +38,7 @@ impl SurfacePaint {
             color,
             shadow_color: PaintValue::Fixed(Color::BLACK),
             elevation: PaintValue::Fixed(0.0),
+            side: PaintValue::Fixed(BorderSide::NONE),
         }
     }
 
@@ -56,6 +58,15 @@ impl SurfacePaint {
             live @ PaintValue::Live(_) => live,
         };
         self
+    }
+
+    pub(super) fn with_side(mut self, side: PaintValue<BorderSide>) -> Self {
+        self.side = side;
+        self
+    }
+
+    pub(super) fn side(&self) -> BorderSide {
+        self.side.get()
     }
 
     pub(super) fn color(&self) -> Color {
@@ -92,6 +103,7 @@ impl Source for SurfacePaint {
             self.color.listenable(),
             self.shadow_color.listenable(),
             self.elevation.listenable(),
+            self.side.listenable(),
         ];
         sources
             .iter()

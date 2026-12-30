@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [first_frame_1000_rows]
-allocated_bytes = 5954336
+allocated_bytes = 6018848
 allocations = 4460
 canvases_measured = 0
 frames_produced = 1

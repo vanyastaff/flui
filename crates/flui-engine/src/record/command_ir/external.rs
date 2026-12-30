@@ -5,10 +5,11 @@ use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
 use super::{
-    BackdropOp, BlendMode, DrawRun, DrawSegment, FilterOp, GroupClip, ImageFilterPass,
-    PathShadowOp, PendingOpacityLayer, RecordedRun, ScissorRect, SealedSegment,
+    BackdropOp, BlendMode, DrawRun, DrawSegment, FilterOp, GroupClip, PathShadowOp,
+    PendingOpacityLayer, RecordedRun, ScissorRect, SealedSegment,
 };
 use crate::{
+    error::Result,
     record::{
         clip_chain::{ClipChain, ClipForm, pixels_centred_in},
         clip_slot::ClipSlot,
@@ -16,6 +17,7 @@ use crate::{
         ink::PixelBox,
         instancing::TextureInstance,
         lens::PaneLens,
+        run_order::{cut_alike, extend},
         spatial::SpatialOp,
         stage_geometry::ShadowTile,
         texel_read::TexelRead,
@@ -113,10 +115,13 @@ impl SealedSegment {
         let segment = &mut *self.0;
         let quads = std::mem::take(&mut segment.shown_beneath);
         if quads > 0 {
-            segment.runs.rotate_left(1);
-            let (runs, images) = (segment.runs.len(), segment.external_images.len());
-            segment.runs.truncate_unbounded(runs - 1);
-            segment.external_images.truncate_unbounded(images - quads);
+            let images = segment.external_images.len() - quads;
+            let of_panes = |run: &&RecordedRun| matches!(&run.kind, DrawRun::ExternalImage(range) if range.start >= images);
+            let runs = segment.runs.iter().take_while(of_panes).count();
+            segment.runs.rotate_left(runs);
+            let left = segment.runs.len() - runs;
+            segment.runs.truncate_unbounded(left);
+            segment.external_images.truncate_unbounded(images);
         }
     }
 
@@ -131,42 +136,91 @@ impl SealedSegment {
             "BUG: a segment is given what is beneath it once"
         );
         let segment = &mut *self.0;
-        let first = segment.external_images.len();
-        let mut run = segment.run_of_quads(false);
+        let (first, own) = (segment.external_images.len(), segment.runs.len());
         for (op, shown) in beneath {
-            let chain = &op.clip.chain;
-            let (form, slot) = chain.cut_over(shown.output);
-            if form == ClipForm::Mask || op.blend != BlendMode::SrcOver {
+            if op.blend != BlendMode::SrcOver {
                 break;
             }
+            let chain = &op.clip.chain;
             let quad = Quad {
                 texture: ExternalSource::Backdrop(shown),
                 output: shown.output,
                 blend: BlendMode::SrcOver,
                 reads_beneath: false,
-                coloring: ImageColoring::PLAIN,
-                clip: slot.map(|slot| (Some(slot), chain)),
+                coloring: op.coloring(),
+                clip: cut_by(chain, shown.output),
                 lens: op.lens.as_ref(),
                 scissor: op.scissor,
             };
+            let mut run = segment.run_of_quads(false);
             if !segment.push_quad(quad, &mut run) {
                 break;
             }
-        }
-        let quads = segment.external_images.len() - first;
-        if quads > 0 {
-            segment.external_images[first..].reverse();
-            run.kind = DrawRun::ExternalImage(first..first + quads);
+            let ink = PixelBox::of(shown.output);
             segment.runs.push_unbounded(run);
-            segment.runs.rotate_right(1);
-            segment.shown_beneath = quads;
+            let at = segment.runs.len() - 1;
+            if at > own && cut_alike(&segment.runs[at - 1], &segment.runs[at]) {
+                extend(&mut segment.runs, at - 1, at, ink);
+                segment.runs.truncate_unbounded(at);
+            }
         }
-        quads
+        let end = segment.external_images.len();
+        // The last of the panes was added first.
+        segment.external_images[first..].reverse();
+        let panes = &mut segment.runs[own..];
+        panes.reverse();
+        for run in panes {
+            let range = run.kind.range();
+            run.kind = DrawRun::ExternalImage(first + end - range.end..first + end - range.start);
+        }
+        let runs = segment.runs.len() - own;
+        segment.runs.rotate_right(runs);
+        segment.shown_beneath = end - first;
+        segment.shown_beneath
     }
 
     /// [`DrawSegment::show_contents`], once nothing is recorded into the segment any more.
     pub(crate) fn show_contents(&mut self, contents: &[ShownQuads], first: bool) -> bool {
         self.0.show_contents(contents, first)
+    }
+}
+
+impl BackdropOp {
+    fn coloring(&self) -> ImageColoring {
+        (self.coloring.as_deref())
+            .copied()
+            .unwrap_or(ImageColoring::PLAIN)
+    }
+}
+
+impl DrawSegment {
+    /// Has the segment, an empty one, hold a pane of glass that no segment after it draws.
+    pub(crate) fn hold_a_pane(
+        &mut self,
+        op: &BackdropOp,
+        shown: ShownBackdrop,
+        on: Onto,
+    ) -> Result<()> {
+        op.clip.chain.root_pixels()?;
+        let on = Onto {
+            pixels: on.pixels.within(op.scissor),
+            ..on
+        };
+        let over = Mixed::by(op.blend, Some(&op.clip));
+        let quads = PlacedQuad::of(shown.output, over, op.coloring(), on)
+            .expect("BUG: only a pane drawn over what is there has a colouring");
+        for placed in &quads {
+            let output = placed.output;
+            let quad = Quad {
+                lens: op.lens.as_ref(),
+                ..placed.showing(ExternalSource::Backdrop(ShownBackdrop { output, ..shown }))
+            };
+            let mut run = self.run_of_quads(placed.reads_beneath);
+            let is_shown = self.push_quad(quad, &mut run);
+            debug_assert!(is_shown, "BUG: an empty table of clips has room for a pane");
+            self.runs.push_unbounded(run);
+        }
+        Ok(())
     }
 }
 
@@ -206,14 +260,9 @@ impl FilterOp {
     /// matrix of colours: they apply it to the pixels they write, and what the step before made is
     /// all they need. One that colours transparency reads past what that holds.
     pub(crate) fn color_in_its_quad(&mut self, quads: &mut PlacedQuads) {
-        let [_, .., ImageFilterPass::ColorMatrix(matrix)] = self.passes.as_slice() else {
+        let Some(coloring) = ImageColoring::take_matrix_of(&mut self.passes) else {
             return;
         };
-        if matrix.modifies_transparent_black() {
-            return;
-        }
-        let coloring = ImageColoring::through_matrix(matrix);
-        self.passes.pop();
         self.pass_frames.truncate(self.passes.len());
         for quad in quads {
             quad.coloring = coloring;
@@ -280,6 +329,20 @@ impl<'a> Mixed<'a> {
 }
 
 impl PlacedQuad {
+    /// The quad that shows its part of `texture`.
+    fn showing(&self, texture: ExternalSource) -> Quad<'_> {
+        Quad {
+            texture,
+            output: self.output,
+            blend: self.blend,
+            reads_beneath: self.reads_beneath,
+            coloring: self.coloring,
+            clip: self.clip.as_ref().map(|(slot, chain)| (*slot, chain)),
+            lens: None,
+            scissor: None,
+        }
+    }
+
     /// The quad over `bounds` of a content mixed and cut as `over` says, cut to the pixels of `on`: none where it
     /// writes no pixel. `None` where the clip has no finite bounds, which replay reports, and where a filter would
     /// colour what a copy is mixed with.
@@ -306,9 +369,8 @@ impl PlacedQuad {
         let Some(output) = output else {
             return Some(PlacedQuads::new());
         };
-        let (form, slot) = chain.map_or((ClipForm::Scissor, None), |chain| chain.cut_over(output));
-        let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
-        let is_cut_smoothly = is_cut && chain.is_some_and(ClipChain::has_antialias);
+        let cut = chain.and_then(|chain| cut_by(chain, output));
+        let is_cut_smoothly = cut.is_some_and(|(_, chain)| chain.has_antialias());
         let reads_beneath = !on.sources.draws_in_place(blend)
             || (is_cut_smoothly && !never_clamps && on.sources.needs_portable(blend));
         // A layer has a colour filter or a mode of its own, and the shader that mixes reads no filter.
@@ -320,9 +382,16 @@ impl PlacedQuad {
             blend,
             reads_beneath,
             coloring,
-            clip: (chain.filter(|_| is_cut)).map(|chain| (slot, chain.clone())),
+            clip: cut.map(|(slot, chain)| (slot, chain.clone())),
         }]))
     }
+}
+
+/// The one shape of `chain` that cuts a quad over `output`, or none where only a mask can, and the chain; `None` where
+/// a scissor is all that cuts it.
+fn cut_by(chain: &ClipChain, output: Rect<f64>) -> Option<(Option<ClipSlot>, &ClipChain)> {
+    let (form, slot) = chain.cut_over(output);
+    matches!(form, ClipForm::Slot | ClipForm::Mask).then_some((slot, chain))
 }
 
 /// A quad over a texture made in the frame, read texel by texel.
@@ -351,16 +420,7 @@ impl DrawSegment {
         );
         for ShownQuads { content, quads } in contents {
             for placed in quads {
-                let quad = Quad {
-                    texture: ExternalSource::Content(*content, placed.output),
-                    output: placed.output,
-                    blend: placed.blend,
-                    reads_beneath: placed.reads_beneath,
-                    coloring: placed.coloring,
-                    clip: (placed.clip.as_ref()).map(|(slot, chain)| (*slot, chain)),
-                    lens: None,
-                    scissor: None,
-                };
+                let quad = placed.showing(ExternalSource::Content(*content, placed.output));
                 // Each in a run of its own, which has one clip until runs are joined.
                 let mut run = self.run_of_quads(placed.reads_beneath);
                 if !self.push_quad(quad, &mut run) {

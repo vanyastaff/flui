@@ -14,7 +14,7 @@ use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::painting::{CustomPaintContext, CustomPainter};
-use flui_sdk::rendering::objects::CrossAxisAlignment;
+use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
 use flui_sdk::semantics::{SemanticsAnchor, SemanticsRole};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::handler::{ValueCallback, value_callback};
@@ -23,8 +23,8 @@ use flui_sdk::view::{BoxedView, RebuildHandle};
 use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
     Center, Column, CompanionRegistration, Container, CustomPaint, DefaultTextStyle,
-    Directionality, Expanded, IgnorePointer, Padding, Positioned, PreferredSizeView, Row,
-    Semantics, SizedBox, Stack, Text, WidgetState, WidgetStateConstraint, WidgetStateProperty,
+    Directionality, Expanded, IconTheme, IgnorePointer, Padding, Positioned, PreferredSizeView,
+    Row, Semantics, SizedBox, Stack, Text, WidgetState, WidgetStateConstraint, WidgetStateProperty,
 };
 
 use crate::ink_well::InkWell;
@@ -181,6 +181,7 @@ impl StatelessView for Tab {
                 icon_margin().child(icon.clone()).boxed(),
                 label_view(label),
             ])
+            .main_axis_size(MainAxisSize::Min)
             .boxed(),
             TabContent::Icon(icon) => icon.clone(),
         };
@@ -279,12 +280,6 @@ impl PreferredSizeView for Tab {
 ///   table, whose label colors are plain `Color`s).
 ///   `overlayColor` — the hover/press/focus ramp — IS state-resolved (a
 ///   genuine `WidgetStateProperty`), since the M3 default table needs it.
-/// - **Icon recoloring** — a full tab bar wraps tab content in
-///   `IconTheme.merge` so a bare `Icon` child inherits the resolved
-///   label/icon color. This crate wraps only in
-///   [`flui_sdk::widgets::DefaultTextStyle`] (text recoloring); a caller-supplied
-///   icon keeps whatever color it was given. No test in this unit's
-///   acceptance list exercises icon color.
 /// - **`labelPadding`/`TabBarThemeData` overrides for it** — fixed at
 ///   [`kTabLabelPadding`](Self) (`16.0` horizontal), no widget or theme
 ///   override surface yet.
@@ -675,6 +670,7 @@ impl ViewState<TabBar> for TabBarState {
             .enumerate()
             .map(|(index, tab)| {
                 build_tab_cell(
+                    ctx,
                     index,
                     &anchors[index],
                     tab,
@@ -839,6 +835,7 @@ impl CustomPainter for TabIndicatorPainter {
 /// that dispatches taps to `controller`/`on_tap`.
 #[expect(clippy::too_many_arguments, reason = "internal helper, not public API")]
 fn build_tab_cell(
+    ctx: &dyn BuildContext,
     index: usize,
     anchor: &SemanticsAnchor,
     tab: &Tab,
@@ -860,7 +857,14 @@ fn build_tab_cell(
 
     let padded = Padding::new(label_padding(tab, bar_has_mixed_tabs))
         .child(Center::new().child(tab.clone()));
-    let styled = DefaultTextStyle::new(label_style.with_color(label_color), padded);
+    // An icon that names no colour takes the label's.
+    let icons = IconTheme::maybe_of(ctx)
+        .unwrap_or_default()
+        .color(label_color);
+    let styled = DefaultTextStyle::new(
+        label_style.with_color(label_color),
+        IconTheme::new(icons, padded),
+    );
 
     let band = SizedBox::height(indicator_weight);
 

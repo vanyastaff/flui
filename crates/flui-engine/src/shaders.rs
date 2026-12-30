@@ -158,6 +158,9 @@ const WEIGHTED_MODES: ShaderText = wgsl_source!("include/weighted_modes.wgsl");
 /// The entry point that keeps the paint of a shader fill and its coverage apart.
 const FRAGMENT_ISOLATED: ShaderText = wgsl_source!("include/fragment_isolated.wgsl");
 
+/// The texel a read that shows one texel shows.
+const NEAREST: ShaderText = wgsl_source!("include/nearest.wgsl");
+
 /// The weights of the cubic kernels.
 const CUBIC: ShaderText = wgsl_source!("cubic.wgsl");
 
@@ -255,6 +258,7 @@ macro_rules! texture_shader {
     };
     (@image $read:ident, $source:ident) => {
         assembly![
+            NEAREST,
             CUBIC,
             CUBIC_FETCH,
             wgsl_source!("texture_instanced.wgsl"),
@@ -292,6 +296,7 @@ const GRADIENT_HEADER: ShaderText = wgsl_source!("gradients/header.wgsl");
 /// The colour of an image at each pixel of a shape, which another piece gives with its coverage.
 const IMAGE_FILL: ShaderText = assembly![
     CLIP_CARRIED,
+    NEAREST,
     CUBIC,
     CUBIC_FETCH,
     TILED_READ,
@@ -827,8 +832,14 @@ pub(crate) const FRAGMENT_PROGRAM_TILES_PREFIX: ShaderText = assembly![
 ];
 
 /// What the host of a program calls.
-const PROGRAM_HOST_BELOW: ShaderText =
-    assembly![CLIP_CARRIED, COVERAGE, CUBIC, CUBIC_FETCH, TILED_READ,];
+const PROGRAM_HOST_BELOW: ShaderText = assembly![
+    CLIP_CARRIED,
+    COVERAGE,
+    NEAREST,
+    CUBIC,
+    CUBIC_FETCH,
+    TILED_READ,
+];
 
 const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 

@@ -32,6 +32,10 @@
 //! `MotionTrack`, `RepeatTrack`, `TransformTrack` and `TrackError` are what one that grows, moves,
 //! turns or fades its drawing names, and `LineTrack`, `LitLine` with its `LineFigure` and `LitPart`s,
 //! `PhaseKeys` and `PhaseLeg` what one that lights parts of a line names (ADR-0606).
+//! `painting::PainterLanguage` is what a render object that lends a painter its text says the
+//! language with (ADR-0574 §2).
+//! `widgets::scene` is what a scene with rules of its own is made of, and `images` loads and decodes
+//! the pictures a package keeps by itself, as `flui-map` does both (ADR-0613 §2, §8).
 //! `custom_recognizer` proves the extension surface with a recognizer written
 //! against the SDK alone, and `behavioural_widget` a gesture widget whose
 //! gesture and alternatives perform one intent, checked by
@@ -179,8 +183,8 @@ mod measured {
     use flui_sdk::painting::{
         ColorTrack as _, CubicBezier as _, CubicBezierTrack as _, CustomPainter as _,
         InkMotion as _, LineFigure as _, LineTrack as _, LitLine as _, LitPart as _,
-        MotionTrack as _, PhaseKeys as _, PhaseLeg as _, RepeatTrack as _, TrackError as _,
-        TrackTime as _, TransformTrack as _,
+        MotionTrack as _, PainterLanguage as _, PhaseKeys as _, PhaseLeg as _, RepeatTrack as _,
+        TrackError as _, TrackTime as _, TransformTrack as _,
     };
     use flui_sdk::platform::capability::{
         Activity as _, ActivityResult as _, DataRefused as _, IntentFrame as _,
@@ -203,9 +207,10 @@ mod measured {
     use flui_sdk::rendering::objects::{
         CarouselLayout as _, CrossAxisAlignment as _, FloatingHeaderSnapConfiguration as _,
         FocusRingStyle as _, HitShape as _, MainAxisAlignment as _, MainAxisSize as _,
-        StackFit as _, TrackSize as _, WheelDiameterRatio as _, WheelItemExtent as _,
-        WheelMagnification as _, WheelOffAxisFraction as _, WheelOpacity as _,
-        WheelParameterError as _, WheelPerspective as _, WheelShape as _, WheelSqueeze as _,
+        OverflowBarAlignment as _, StackFit as _, TrackSize as _, WheelDiameterRatio as _,
+        WheelItemExtent as _, WheelMagnification as _, WheelOffAxisFraction as _,
+        WheelOpacity as _, WheelParameterError as _, WheelPerspective as _, WheelShape as _,
+        WheelSqueeze as _,
     };
     use flui_sdk::rendering::{
         BoxConstraints as _, BoxProtocol as _, HitTestBehavior as _, RenderError as _,
@@ -313,6 +318,21 @@ mod measured {
     };
     use flui_sdk::widgets::{
         AnimatedIcon as _, AnimatedIconData as _, IconCommand as _, IconPath as _,
+    };
+    // What a scene with rules of its own is made of, and the pictures a package keeps itself
+    // (ADR-0613 §2, §8).
+    #[cfg(feature = "images")]
+    use flui_sdk::images::{
+        DecodedImage as _, Http as _, HttpCapability as _, HttpError as _, HttpUrl as _,
+        ImageCache as _, ImageCacheConfig as _, ImageLoad as _, ImageLoadError as _,
+        ImageLoadErrorKind as _, ImageRequest as _, ImageSource as _, Keep as _, LoadPriority as _,
+        LoadServices as _, SharedPriority as _,
+    };
+    use flui_sdk::widgets::MatrixTransition as _;
+    use flui_sdk::widgets::scene::{
+        DoubleTap as _, SceneController as _, SceneGestures as _, SceneInput as _,
+        SceneReading as _, SceneRoute as _, SceneRules as _, SceneStep as _, SceneStretch as _,
+        Taken as _,
     };
     use flui_sdk::widgets::{
         CollapsingHeader as _, CollapsingHeaderState as _, HeaderExtents as _,
@@ -588,6 +608,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub mod drag {",
         "pub mod haptics {",
         "pub mod hooks {",
+        "pub mod images {",
         "pub mod input_capabilities {",
         "pub mod interaction {",
         "pub mod objects {",
@@ -601,6 +622,15 @@ fn the_public_surface_is_the_measured_list() {
         "pub mod text_store {",
         "pub mod view {",
         "pub use flui_animation::*;",
+        "pub use flui_assets::ImageCache;",
+        "pub use flui_assets::ImageCacheConfig;",
+        "pub use flui_assets::ImageLoad;",
+        "pub use flui_assets::ImageLoadError;",
+        "pub use flui_assets::ImageLoadErrorKind;",
+        "pub use flui_assets::ImageSource;",
+        "pub use flui_assets::LoadPriority;",
+        "pub use flui_assets::LoadServices;",
+        "pub use flui_assets::SharedPriority;",
         "pub use flui_foundation as foundation;",
         "pub use flui_foundation::geometry;",
         "pub use flui_interaction::drag::AllowedActions;",
@@ -710,6 +740,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_objects::HitShape;",
         "pub use flui_objects::MainAxisAlignment;",
         "pub use flui_objects::MainAxisSize;",
+        "pub use flui_objects::OverflowBarAlignment;",
         "pub use flui_objects::StackFit;",
         "pub use flui_objects::TrackSize;",
         "pub use flui_objects::WheelDiameterRatio;",
@@ -737,6 +768,8 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::PaintValue;",
         "pub use flui_painting::RecordField;",
         "pub use flui_painting::TextSizing;",
+        "pub use flui_painting::paint::DecodedImage;",
+        "pub use flui_painting::paint::ImageRequest;",
         "pub use flui_painting::{paint, scene3d, styling, typography};",
         "pub use flui_platform::AdmissionError;",
         "pub use flui_platform::Availability;",
@@ -826,6 +859,11 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::haptics::PatternPlayback;",
         "pub use flui_platform::haptics::Sharpness;",
         "pub use flui_platform::haptics::UnitRangeError;",
+        "pub use flui_platform::http::Http;",
+        "pub use flui_platform::http::HttpCapability;",
+        "pub use flui_platform::http::HttpError;",
+        "pub use flui_platform::http::HttpUrl;",
+        "pub use flui_platform::http::Keep;",
         "pub use flui_platform::input::capabilities::InputCapabilities;",
         "pub use flui_platform::input::capabilities::PointerKindSet;",
         "pub use flui_platform::input::pointer::ButtonChange;",
@@ -846,6 +884,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_rendering::delegates::InkMotion;",
         "pub use flui_rendering::delegates::MultiChildLayoutContext;",
         "pub use flui_rendering::delegates::MultiChildLayoutDelegate;",
+        "pub use flui_rendering::delegates::PainterLanguage;",
         "pub use flui_rendering::delegates::SingleChildLayoutDelegate;",
         "pub use flui_rendering::layout;",
         "pub use flui_rendering::parent_data::TableCellVerticalAlignment;",

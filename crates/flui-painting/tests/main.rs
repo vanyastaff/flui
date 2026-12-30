@@ -678,6 +678,10 @@ fn text_overflow_contract() {
                 to::the_ellipsis_is_painted_as_the_root_is,
             ),
             (
+                "what_is_drawn_behind_hanging_space_is_measured",
+                to::what_is_drawn_behind_hanging_space_is_measured,
+            ),
+            (
                 "a_box_keeps_the_lines_it_is_high_for",
                 to::a_box_keeps_the_lines_it_is_high_for,
             ),
@@ -868,6 +872,10 @@ fn text_rewrap_contract() {
             (
                 "a_text_taken_to_another_box_is_what_a_fresh_one_is",
                 tr::a_text_taken_to_another_box_is_what_a_fresh_one_is,
+            ),
+            (
+                "an_ellipsis_that_hides_nothing_changes_nothing",
+                tr::an_ellipsis_that_hides_nothing_changes_nothing,
             ),
             (
                 "a_paragraph_nobody_reads_is_laid_out_by_addition",
@@ -3036,6 +3044,10 @@ fn text_language_contract() {
             (
                 "a_painter_is_set_a_language",
                 tl::a_painter_is_set_a_language,
+            ),
+            (
+                "a_measurement_gives_a_text_its_language",
+                tl::a_measurement_gives_a_text_its_language,
             ),
             #[cfg(feature = "serde")]
             (

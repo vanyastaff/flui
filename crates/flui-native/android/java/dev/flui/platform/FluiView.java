@@ -432,7 +432,6 @@ public final class FluiView extends View {
         info.imeOptions = imeOptions | EditorInfo.IME_FLAG_NO_FULLSCREEN;
         info.initialSelStart = Selection.getSelectionStart(editable);
         info.initialSelEnd = Selection.getSelectionEnd(editable);
-        info.initialCapsMode = 0;
         if (Build.VERSION.SDK_INT >= 30) {
             Api30.surroundingText(info, editable);
         }
@@ -445,6 +444,8 @@ public final class FluiView extends View {
         // A new connection: the previous one's monitor request ended with it.
         extractedMonitor = null;
         connection = new FluiInputConnection(this);
+        // The keyboard opens on capitals where a sentence or a word starts.
+        info.initialCapsMode = connection.getCursorCapsMode(inputType);
         return connection;
     }
 

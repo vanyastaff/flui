@@ -2,7 +2,9 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
-- **Revised:** 2026-12-30: the vertices of a mesh have a part in the alpha (ADR-0607).
+- **Revised:** 2026-12-30: the vertices of a mesh have a part in the alpha (ADR-0607); the shader names the samples of a
+  cut-out (ADR-0619).
+- **Superseded-by:** [ADR-0619](ADR-0619-a-cut-out-names-the-samples-it-covers-each-by-where-it-lies.md) §1 and §2 only for how a share becomes samples
 - **Supersedes:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   §2 only for what is covered where a texture is read past its first level
 - **Related:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
@@ -79,11 +81,10 @@ one, it is the alpha itself over `whole`, which is the share of the pixel that i
 
 ### §3 The shader says how many samples a share is
 
-Devices turn an alpha into samples each in its own way: some round it, some spread it by place. A share
-that is not a whole number of samples would be lost on one and doubled on another, so past the first level
-the alpha is a whole number of the four: `floor(4 * share + t) / 4`, where `t` is one of sixteen
-thresholds by the place of the pixel in a square of four. Of a wide surface of which a tenth is there, a
-tenth of the samples is.
+A share that is not a whole number of samples would be lost or doubled if it were rounded, so from the second level on
+a pixel has `floor(4 * share + t)` samples, where `t` is one of sixteen thresholds by the place of the pixel in a
+square of four. Of a wide surface of which a tenth is there, a tenth of the samples is. ADR-0619 says which samples
+they are, and how WebGL2 is told their number.
 
 At one sample a pixel is covered or not. Its share is compared with one half at the first level, which is
 the cutoff, and past it with the same thresholds.
@@ -91,7 +92,8 @@ the cutoff, and past it with the same thresholds.
 ### Consequences
 
 - Good, because leaves that cover a tenth of an image cover a tenth of the view from near and from a
-  distance where a pixel holds a whole leaf, on every device.
+  distance where a pixel holds a whole leaf, on every device whose
+  samples the shader names (ADR-0619).
 - Good, because a far leaf has the colour of leaves, not that of the texels between them.
 - Bad, because an image that is a cut-out and is also drawn otherwise has two textures, and one more for
   each cutoff, one without a transparent texel included: the key is made before the texels are read.

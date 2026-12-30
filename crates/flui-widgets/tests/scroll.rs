@@ -5923,7 +5923,7 @@ pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomput
 /// Red-check: take every drag; pass the choice on to no viewport.
 /// ```diff
 /// src/scroll/single_child_scroll_view.rs
-/// -        .steps_aside_when_it_fits(wraps_first)
+/// -        .steps_aside_when_it_fits(wraps_first || self.part_of_menu)
 /// ```
 /// ```diff
 /// src/scroll/scrollable.rs

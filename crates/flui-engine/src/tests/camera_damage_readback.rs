@@ -7,7 +7,8 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
     BoundaryContent, Chunk, ClipRectLayer, DamageRegion, Effect, FullReason, ImageFilterLayer,
-    Placement, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
+    OpacityLayer, Placement, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey,
+    TransformLayer,
 };
 use flui_painting::paint::{Clip, FilterLength, ImageFilter, Paint, TileMode};
 use flui_painting::{Canvas, styling::Color};
@@ -89,7 +90,7 @@ fn effects(rng: &mut Rng, case: u64, turn: f64) -> Vec<Effect> {
     effects
 }
 
-/// A striped page with the card over it.
+/// Stripes over the window with a page on them, in a node of its own, that holds the card.
 struct Page {
     owner: SceneOwner,
     parts: Parts,
@@ -97,6 +98,7 @@ struct Page {
 
 /// What a patch of a [`Page`] names.
 struct Parts {
+    page: SceneNodeId,
     icon: SceneNodeId,
     stripes: Arc<Chunk>,
     card: Arc<Chunk>,
@@ -104,9 +106,14 @@ struct Parts {
 
 impl Page {
     fn new(effects: &[Effect], at: Offset) -> Self {
+        Self::under(&[], effects, at)
+    }
+
+    /// The page under `over`.
+    fn under(over: &[Effect], effects: &[Effect], at: Offset) -> Self {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
-        let icon = writer.mint_node();
+        let (page, icon) = (writer.mint_node(), writer.mint_node());
         let stripes = drawn(&mut writer, 1, |canvas| {
             for y in (0..SIDE).step_by(8) {
                 let color = if y % 16 == 0 {
@@ -133,11 +140,13 @@ impl Page {
             content: Arc::new(content.finish()),
         });
         let parts = Parts {
+            page,
             icon,
             stripes,
             card,
         };
         parts.publish(&mut writer, effects);
+        parts.publish_root(&mut writer, over);
         parts.place(&mut writer, at);
         owner.apply(SURFACE).expect("the page applies");
         Self { owner, parts }
@@ -145,15 +154,14 @@ impl Page {
 }
 
 impl Parts {
-    /// Queues the root with the card under `effects`.
-    fn publish(&self, writer: &mut SceneWriter<'_>, effects: &[Effect]) {
+    /// Queues the root with the page under `over`.
+    fn publish_root(&self, writer: &mut SceneWriter<'_>, over: &[Effect]) {
         let mut content = BoundaryContent::builder();
         content.chunk(Arc::clone(&self.stripes));
-        for (at, effect) in (10..).zip(effects) {
+        for (at, effect) in (40..).zip(over) {
             content.push_effect(effect.clone(), RenderId::new(at), 0);
         }
-        content.chunk(Arc::clone(&self.card));
-        content.slot(self.icon);
+        content.slot(self.page);
         let node = writer.current().root();
         writer.push(SceneOp::Publish {
             node,
@@ -161,8 +169,26 @@ impl Parts {
         });
     }
 
+    /// Queues the page with the card under `effects`.
+    fn publish(&self, writer: &mut SceneWriter<'_>, effects: &[Effect]) {
+        let mut content = BoundaryContent::builder();
+        for (at, effect) in (10..).zip(effects) {
+            content.push_effect(effect.clone(), RenderId::new(at), 0);
+        }
+        content.chunk(Arc::clone(&self.card));
+        content.slot(self.icon);
+        writer.push(SceneOp::Publish {
+            node: self.page,
+            content: Arc::new(content.finish()),
+        });
+    }
+
     fn place(&self, writer: &mut SceneWriter<'_>, at: Offset) {
-        let (node, placement) = (self.icon, Placement::try_new(at).expect("a finite offset"));
+        Self::put(writer, self.icon, at);
+    }
+
+    fn put(writer: &mut SceneWriter<'_>, node: SceneNodeId, at: Offset) {
+        let placement = Placement::try_new(at).expect("a finite offset");
         writer.push(SceneOp::Place { node, placement });
     }
 }
@@ -300,4 +326,68 @@ fn a_card_shows_ink_just_past_its_clip() {
     let (partial, differ) = page.drawn_alike(&renderer, |parts, writer| parts.place(writer, away));
     assert!(partial, "the oval leaves: a whole frame");
     assert!(differ.is_empty(), "the oval leaves: {differ:?} differ");
+}
+
+/// What a frame changes of a page.
+type Change<'a> = &'a dyn Fn(&Parts, &mut SceneWriter<'_>);
+
+/// A page that holds a card fades, slides and is mapped otherwise as a whole. No bound of it is
+/// stored, and the partial frame of where its parts show draws what a full one does, at every scale
+/// of the page, under a clip around it and under a blur above it.
+#[test]
+fn a_partial_frame_of_a_page_that_holds_a_card_draws_what_a_full_one_does() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let mut partial = 0;
+    for case in 0..24 {
+        let mut rng = Rng(200 + case);
+        let turn = rng.between(-0.9, 0.9);
+        let around = effects(&mut rng, case, turn);
+        let scale = [0.05, 0.3, 0.6][case as usize % 3];
+        let map = Matrix4::translation(rng.between(10.0, 60.0), rng.between(10.0, 60.0), 0.0)
+            * Matrix4::rotation_z(rng.between(-0.5, 0.5))
+            * Matrix4::scaling(scale, scale * rng.between(0.7, 1.3), 1.0);
+        let window = Rect::from_ltrb(4.0, 4.0, rng.between(90.0, 188.0), 188.0);
+        let over = |alpha: f64, by: f64| {
+            let mut over = vec![Effect::from(OpacityLayer::new(alpha))];
+            if case % 2 == 1 {
+                let clip = ClipRectLayer::new(window, Clip::AntiAlias);
+                over.insert(0, Effect::from(clip));
+            }
+            let map = Matrix4::translation(by, 0.0, 0.0) * map;
+            if case % 5 == 2 {
+                let sigma = FilterLength::new(3.0);
+                let blur = ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Decal);
+                over.push(Effect::from(ImageFilterLayer::new(blur)));
+            }
+            over.push(Effect::from(TransformLayer::at_rest(map)));
+            over
+        };
+        let at = Offset::new(rng.between(0.0, 76.0), rng.between(0.0, 60.0));
+        let slid = Offset::new(rng.between(5.0, 30.0), rng.between(-20.0, 20.0));
+        let mut page = Page::under(&over(1.0, 0.0), &around, at);
+        let changes: [(&str, Change<'_>); 3] = [
+            ("fades", &|parts, writer| {
+                parts.publish_root(writer, &over(0.4, 0.0));
+            }),
+            ("slides", &|parts, writer| {
+                Parts::put(writer, parts.page, slid);
+            }),
+            ("is mapped", &|parts, writer| {
+                parts.publish_root(writer, &over(0.4, 11.3));
+            }),
+        ];
+        for (named, change) in changes {
+            let (part, differ) = page.drawn_alike(&renderer, change);
+            assert!(
+                differ.is_empty(),
+                "case {case}, the page {named}: {} pixels differ, {:?} first",
+                differ.len(),
+                differ[0]
+            );
+            partial += usize::from(part);
+        }
+    }
+    assert!(partial >= 48, "only {partial} of 72 frames were partial");
 }
