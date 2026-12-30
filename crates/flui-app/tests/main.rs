@@ -466,6 +466,10 @@ fn runner_windows() {
                 runner_windows::a_quit_closes_a_window_on_ready_opened as fn(),
             ),
             (
+                "runner_windows::an_open_the_host_defers_fails",
+                runner_windows::an_open_the_host_defers_fails as fn(),
+            ),
+            (
                 "runner_windows::an_open_from_the_last_window_keeps_the_loop",
                 runner_windows::an_open_from_the_last_window_keeps_the_loop as fn(),
             ),

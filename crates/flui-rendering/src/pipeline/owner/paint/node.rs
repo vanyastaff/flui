@@ -314,12 +314,10 @@ impl PipelineOwner {
             recorder.move_to(inside.origin, anchor);
             render_node.paint_raw(recorder, text, children);
             let start = recorder.end();
-            own_effect_layers(
-                render_node.paint_effects(),
-                site.origin,
-                render_node.laid_out_size(),
-                own_effects,
-            );
+            if let Some(effects) = render_node.paint_effects() {
+                let size = render_node.laid_out_size();
+                own_effect_layers(effects, site.origin, size, own_effects);
+            }
             (start, OwnReach::of(own_effects), inside)
         });
         drop(work);

@@ -1671,11 +1671,9 @@ impl RenderBox for Tight {
         own(ctx, 1);
     }
 
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        match self.moved {
-            Some(map) => PaintEffects::NONE.with_transform(PaintTransform::at_rest(map)),
-            None => PaintEffects::NONE,
-        }
+    fn paint_effects(&self, _size: Size) -> Option<PaintEffects> {
+        self.moved
+            .map(|map| PaintEffects::NONE.with_transform(PaintTransform::at_rest(map)))
     }
 
     fn hit_test(&self, _ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {

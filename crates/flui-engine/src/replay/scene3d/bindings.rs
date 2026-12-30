@@ -8,8 +8,9 @@
 //! by every resource it names: a replaced buffer, view or attachment misses
 //! and creates a new group.
 
-use std::hash::Hash;
+use std::{cell::OnceCell, hash::Hash};
 
+use flui_painting::scene3d::TextureWrap;
 use rustc_hash::FxHashMap;
 
 use super::pipelines::Scene3dPipelines;
@@ -20,10 +21,11 @@ const MAX_IDLE_FRAMES: u64 = 60;
 /// end drops every group that frame did not bind.
 const MAX_CACHED_GROUPS: usize = 256;
 
-/// The views a material binds; instances that bind the same views and image
+/// What a material binds; instances that bind the same views, sampler and image
 /// range share one bind group, and their batches one material index.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct MaterialBinding {
+    pub(super) sampling: MaterialSampling,
     pub(super) base: wgpu::TextureView,
     pub(super) range: crate::resources::image_range::ImageRangeBinding,
     pub(super) metallic_roughness: wgpu::TextureView,
@@ -53,13 +55,58 @@ pub(super) struct SceneBinding {
 /// level of its width. A device without anisotropic reads takes the level of its length.
 const MATERIAL_ANISOTROPY: u16 = 8;
 
+/// How the textures of a material are read: past their sides, and from near.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct MaterialSampling {
+    pub(super) wrap: [TextureWrap; 2],
+    pub(super) pixelated: bool,
+}
+
+impl MaterialSampling {
+    /// How many there are.
+    const COUNT: usize = 18;
+
+    /// The place of this one among all of them.
+    fn index(self) -> usize {
+        let [along_u, along_v] = self.wrap.map(|wrap| match wrap {
+            TextureWrap::Clamp => 1,
+            TextureWrap::Mirror => 2,
+            _ => 0,
+        });
+        (along_u * 3 + along_v) * 2 + usize::from(self.pixelated)
+    }
+
+    /// Trilinear, and anisotropic for faces that turn from the camera, which no device has for squares.
+    fn sampler(self, device: &wgpu::Device) -> wgpu::Sampler {
+        let [along_u, along_v] = self.wrap.map(|wrap| match wrap {
+            TextureWrap::Clamp => wgpu::AddressMode::ClampToEdge,
+            TextureWrap::Mirror => wgpu::AddressMode::MirrorRepeat,
+            _ => wgpu::AddressMode::Repeat,
+        });
+        let (mag_filter, anisotropy_clamp) = if self.pixelated {
+            (wgpu::FilterMode::Nearest, 1)
+        } else {
+            (wgpu::FilterMode::Linear, MATERIAL_ANISOTROPY)
+        };
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("FLUI Scene3d Material Sampler"),
+            address_mode_u: along_u,
+            address_mode_v: along_v,
+            mag_filter,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp,
+            ..Default::default()
+        })
+    }
+}
+
 /// The samplers of the scenes' groups, which live as long as the painter.
 pub(super) struct SceneSamplers {
     /// Compares against a shadow atlas.
     shadow: wgpu::Sampler,
-    /// Trilinear, repeating and anisotropic: a material's textures, on faces that turn from the
-    /// camera.
-    material: wgpu::Sampler,
+    /// Those of the materials seen so far, each at its [`MaterialSampling::index`].
+    materials: [OnceCell<wgpu::Sampler>; MaterialSampling::COUNT],
     /// Trilinear and clamped to the edge: the DFG table and the environment map.
     clamped: wgpu::Sampler,
 }
@@ -76,16 +123,7 @@ impl SceneSamplers {
                 compare: Some(wgpu::CompareFunction::LessEqual),
                 ..Default::default()
             }),
-            material: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("FLUI Scene3d Trilinear Repeat Sampler"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::Repeat,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: MATERIAL_ANISOTROPY,
-                ..Default::default()
-            }),
+            materials: std::array::from_fn(|_| OnceCell::new()),
             clamped: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("FLUI Scene3d Trilinear Clamp Sampler"),
                 mag_filter: wgpu::FilterMode::Linear,
@@ -94,6 +132,10 @@ impl SceneSamplers {
                 ..Default::default()
             }),
         }
+    }
+
+    fn material(&self, device: &wgpu::Device, sampling: MaterialSampling) -> &wgpu::Sampler {
+        self.materials[sampling.index()].get_or_init(|| sampling.sampler(device))
     }
 }
 
@@ -258,6 +300,7 @@ impl BindGroupCache {
             return cached.group.clone();
         }
         let [range_map, range_params] = material.range.entries();
+        let sampler = layouts.samplers.material(device, material.sampling);
         let group = self.create(
             device,
             &wgpu::BindGroupDescriptor {
@@ -266,7 +309,7 @@ impl BindGroupCache {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::Sampler(&layouts.samplers.material),
+                        resource: wgpu::BindingResource::Sampler(sampler),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,

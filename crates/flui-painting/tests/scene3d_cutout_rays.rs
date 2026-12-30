@@ -6,7 +6,9 @@ use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_painting::{
     Canvas,
     paint::{Image, ImagePixels, Ktx2Format, Ktx2Image},
-    scene3d::{AlphaMode, Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, Vertex3d},
+    scene3d::{
+        AlphaMode, Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, TextureWrap, Vertex3d,
+    },
     styling::Color,
 };
 
@@ -132,22 +134,22 @@ fn a_ray_goes_through_a_hole_to_the_instance_behind_it() {
 /// Red-check: the alpha of the texel the point is in
 /// ```diff
 /// src/scene3d/alpha.rs
-/// -    let between = |from: f64, to: f64, part: f64| (to - from).mul_add(part, from);
-/// +    let between = |from: f64, to: f64, part: f64| if part < 0.5 { from } else { to };
+/// -    (to - from).mul_add(part, from)
+/// +    if part < 0.5 { from } else { to }
 /// ```
 ///
 /// Red-check: a row is not mixed with the one below it
 /// ```diff
 /// src/scene3d/alpha.rs
-/// -    Some(between(row(top)?, row(bottom)?, down))
-/// +    Some(between(row(top)?, row(bottom)?, down.floor()))
+/// -        Some(between(row(top)?, row(top + 1.0)?, down))
+/// +        Some(between(row(top)?, row(top + 1.0)?, down.floor()))
 /// ```
 ///
 /// Red-check: the image ends at its sides
 /// ```diff
-/// src/scene3d/alpha.rs
-/// -        let texel = |step: f64| (at.floor() + step).rem_euclid(side) as u32;
-/// +        let texel = |step: f64| (at.floor() + step).clamp(0.0, side - 1.0) as u32;
+/// src/scene3d/texture_wrap.rs
+/// -            Self::Repeat => at.rem_euclid(count),
+/// +            Self::Repeat => at.clamp(0.0, count - 1.0),
 /// ```
 ///
 /// Red-check: the alpha of the base colour left out
@@ -190,8 +192,69 @@ fn a_ray_finds_the_edge_where_the_picture_has_it() {
     }
 }
 
+/// Past the sides of an image a ray finds what the material shows there, and of a pixelated one the texel it is in.
+///
+/// Red-check: a turned image begins with the texel after its last
+/// ```diff
+/// src/scene3d/texture_wrap.rs
+/// -                there_and_back.min(2.0 * count - 1.0 - there_and_back)
+/// +                there_and_back.min(2.0 * count - there_and_back)
+/// ```
+///
+/// Red-check: an image that ends goes on with its first texel
+/// ```diff
+/// src/scene3d/texture_wrap.rs
+/// -            Self::Clamp => at.clamp(0.0, count - 1.0),
+/// +            Self::Clamp => at.clamp(0.0, count) % count,
+/// ```
+///
+/// Red-check: a ray mixes the texels of a pixelated surface
+/// ```diff
+/// src/scene3d/alpha.rs
+/// -        if self.shows_pixels() {
+/// +        if false {
+/// ```
+#[test]
+fn a_ray_finds_what_is_past_the_sides_of_a_picture() {
+    let image = Image::from_rgba8(8, 4, texels(32, |at| 25 + 25 * (at % 8)));
+    let texel = |at: f64| 25.0 * (at + 1.0) / 255.0;
+    let edge = (0.43 / texel(0.0) - 0.5) / 8.0;
+    let plain = PbrMaterial::default()
+        .base_color_image(image)
+        .alpha_mode(AlphaMode::Cutout { cutoff: 0.43 });
+    let wrapped = |wrap| plain.clone().wrap(wrap, TextureWrap::Repeat);
+    let pixelated = plain.clone().pixelated(true);
+    let mirrored = wrapped(TextureWrap::Mirror);
+    let ending = wrapped(TextureWrap::Clamp);
+    for (what, material, range, met, missed) in [
+        ("turned", &mirrored, [1.0, 2.0], 0.99 - edge, 1.01 - edge),
+        (
+            "turned twice",
+            &mirrored,
+            [-2.0, -1.0],
+            edge + 0.01,
+            edge - 0.01,
+        ),
+        ("as it is", &mirrored, WHOLE, edge + 0.01, edge - 0.01),
+        ("its last texel", &ending, [0.0, 2.0], 0.9, 0.1),
+        ("its first texel", &ending, [-1.0, 1.0], 0.9, 0.49),
+        ("squares", &pixelated, WHOLE, 0.51, 0.49),
+    ] {
+        let scene = scene(&leaves(&[(0.0, range, WHOLE)]), [material.clone()]);
+        assert!(self::met(&scene, met).is_some(), "{what}");
+        assert!(self::met(&scene, missed).is_none(), "{what}");
+    }
+}
+
 /// A cutoff no texel reaches leaves nothing to meet. An image in blocks and a live surface, whose texels the processor
-/// does not have, is met whole.
+/// does not have, is met whole, and so is one without a texel.
+///
+/// Red-check: a texel is looked for where there is none
+/// ```diff
+/// src/scene3d/alpha.rs
+/// -        if image.width() == 0 || image.height() == 0 {
+/// +        if false {
+/// ```
 #[test]
 fn a_ray_meets_nothing_of_what_is_not_there_and_all_of_what_is_not_known() {
     let mesh = leaves(&[(0.0, WHOLE, WHOLE)]);
@@ -211,4 +274,56 @@ fn a_ray_meets_nothing_of_what_is_not_there_and_all_of_what_is_not_known() {
     let blocks = Ktx2Image::encode(Ktx2Format::Bc3RgbaUnorm, 4, 4, &[&block]).expect("one block");
     let blocks = Image::from_ktx2_bytes(&blocks).expect("a container");
     assert!(meets(PbrMaterial::default().base_color_image(blocks)));
+
+    let empty = PbrMaterial::default().base_color_image(Image::from_rgba8(0, 0, Vec::new()));
+    for wrap in [TextureWrap::Repeat, TextureWrap::Mirror, TextureWrap::Clamp] {
+        let empty = empty.clone().wrap(wrap, wrap);
+        assert!(meets(empty.clone()), "{wrap:?}");
+        assert!(meets(empty.pixelated(true)), "{wrap:?}");
+    }
+}
+
+/// A tap past the side of an interface lands where the picture there is from: on its side, or, where the material
+/// says that it repeats, on the part of it that shows.
+///
+/// Red-check: a tap lands on the side of every interface
+/// ```diff
+/// src/scene3d/scene.rs
+/// -            along_u.part_at(f64::from(uv[0])) * size.width,
+/// +            f64::from(uv[0].clamp(0.0, 1.0)) * size.width,
+/// ```
+///
+/// Red-check: the last pixel of an interface in tiles is its first
+/// ```diff
+/// src/scene3d/texture_wrap.rs
+/// -            at.ceil() - 1.0
+/// +            at.floor()
+/// ```
+#[test]
+fn a_tap_past_the_side_of_an_interface_lands_on_what_shows_there() {
+    let surface = PbrMaterial::default()
+        .try_live_2d_surface(Arc::new(Canvas::new().finish()), 200, 100, Color::WHITE)
+        .expect("one surface deep");
+    let at = |material: &PbrMaterial, [u, v]: [f32; 2]| {
+        let leaf = leaves(&[(0.0, [u; 2], [v; 2])]);
+        let scene = scene(&leaf, [material.clone()]);
+        let hit = scene.raycast(Point::new(50.0, 30.0), VIEWPORT);
+        let at = hit.and_then(|hit| hit.surface_2d_point);
+        at.map(|at| (at.x, at.y)).expect("a point of the interface")
+    };
+    let mixed = (surface.clone()).wrap(TextureWrap::Repeat, TextureWrap::Mirror);
+    for (material, uv, expected) in [
+        (&surface, [1.25, -0.25], (200.0, 0.0)),
+        (&mixed, [1.25, 1.25], (50.0, 75.0)),
+        (&mixed, [-0.25, -0.25], (150.0, 25.0)),
+        (&mixed, [1.0, 1.0], (200.0, 100.0)),
+        (&mixed, [2.0, 2.0], (200.0, 0.0)),
+        (&mixed, [0.25, 0.75], (50.0, 75.0)),
+    ] {
+        let (x, y) = at(material, uv);
+        assert!(
+            (x - expected.0).abs() < 1e-3 && (y - expected.1).abs() < 1e-3,
+            "{uv:?}: {x}, {y}"
+        );
+    }
 }

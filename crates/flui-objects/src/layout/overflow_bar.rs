@@ -1,35 +1,15 @@
-//! `RenderOverflowBar` — its children in one row when the row fits the width it is given, and
-//! otherwise in one column of the same children.
-//!
-//! # Layout
-//!
-//! Each child is laid out once, under the bar's constraints loosened, so no child is wider
-//! than the bar may be. The row is the children's widths plus `spacing` between each two; it
-//! fits when it is no wider than the maximum width, within `PRECISION_ERROR_TOLERANCE` (a sum
-//! of fractional widths a rounding error past the maximum is still a row). A row that fits
-//! places its children by the main-axis alignment and centres each vertically on the tallest.
-//! Otherwise the bar is as wide as the maximum width and stacks its children with
-//! `overflow_spacing` between them, in child order from the top (`VerticalDirection::Down`) or
-//! from the bottom (`Up`), each placed across the width by `overflow_alignment`. The reading
-//! direction mirrors both forms: a row starts at the right in a right-to-left bar, and `Start`
-//! and `End` name the reading edges.
-//!
-//! The bar does not clip: a column taller than a bounded height paints below the bar, and hit
-//! testing stops at the bar's own size. Its baseline is the highest of its children's where
-//! they are placed, in a layout and in a dry layout alike.
+//! [`RenderOverflowBar`] lays its children out in one row where the row fits its width, and in one
+//! column where it does not.
 
-use flui_foundation::geometry::{Offset, PRECISION_ERROR_TOLERANCE, Size};
-use flui_foundation::{TextDirection, Variable};
-use flui_rendering::{
-    RenderResult, RenderUpdateImpact,
-    constraints::BoxConstraints,
-    context::{
-        BoxDryBaselineContext, BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext,
-        BoxLayoutContext, PaintContext,
-    },
-    parent_data::BoxParentData,
-    traits::{ContentFit, RenderBox, TextBaseline},
+use flui_foundation::TextDirection;
+use flui_foundation::geometry::{Axis, Offset, PRECISION_ERROR_TOLERANCE, Size};
+use flui_foundation::inspect::{Fields, Inspect, Unit};
+use flui_rendering::RenderResult;
+use flui_rendering::layout::{
+    BoxLayout, Cx, End, Hooks, KidsOf, Laid, Limit, Line, Many, Render, RenderConfig, Room,
 };
+use flui_rendering::protocol::BoxProtocol;
+use smallvec::SmallVec;
 
 use super::flex::MainAxisAlignment;
 use super::gap::gap;
@@ -48,35 +28,62 @@ pub enum OverflowBarAlignment {
     Center,
 }
 
-/// Lays its children out in a row when the row fits the maximum width, and in a column when it
-/// does not (the module documentation gives the rule).
+/// The children of a dialog's bar that are laid out without an allocation.
+const INLINE: usize = 8;
+
+/// Lays its children out in a row where the row fits the width it may take, and in a column of the
+/// same children where it does not.
 ///
-/// Children carry [`BoxParentData`], so a child that brings flex parent data (an `Expanded`, a
-/// `Flexible` or a `Spacer`) is refused when it is mounted under the bar. Every field but the
-/// reported baselines is configuration, which `update_configuration` takes whole.
-#[derive(Debug, Clone)]
+/// Each child is laid out once, no larger than the bar may be. A row is as long as its children and
+/// the spacing between them, and each stands in the middle of the tallest. A column is as wide as
+/// the bar may be. A row past the width by no more than a rounding error still is one.
+///
+/// The bar has the highest line of text of its children. It does not clip: a column taller than the
+/// height it may take goes on below the bar, and is hit inside the bar alone.
+///
+/// ```
+/// use flui_foundation::geometry::Size;
+/// use flui_objects::{RenderColoredBox, RenderOverflowBar};
+/// use flui_rendering::constraints::BoxConstraints;
+/// use flui_rendering::layout::Mounted;
+/// use flui_rendering::testing::{Probe, RenderTester, box_node};
+///
+/// let size_in = |width| {
+///     let bar = RenderOverflowBar::new().with_spacing(10.0).with_overflow_spacing(5.0);
+///     let run = RenderTester::mount(
+///         box_node(Mounted::new(bar))
+///             .child(box_node(RenderColoredBox::red(40.0, 20.0)))
+///             .child(box_node(RenderColoredBox::blue(30.0, 20.0))),
+///     )
+///     .with_constraints(BoxConstraints::new(0.0, width, 0.0, 200.0))
+///     .run_frame();
+///     run.box_geometry(run.root())
+/// };
+/// assert_eq!(size_in(100.0), Size::new(80.0, 20.0));
+/// assert_eq!(size_in(60.0), Size::new(60.0, 45.0));
+/// ```
+#[derive(Debug, Clone, Copy, RenderConfig)]
 pub struct RenderOverflowBar {
-    /// The gap between two children of the row, in logical pixels.
+    #[affects(layout)]
     spacing: f64,
-    /// How the row places its children. `None` sizes the row to its children and places them
-    /// as `Start` does; `Some` makes the row as wide as the maximum width, where that is finite.
+    #[affects(layout)]
     alignment: Option<MainAxisAlignment>,
-    /// The gap between two children of the column, in logical pixels.
+    #[affects(layout)]
     overflow_spacing: f64,
-    /// Where each child of the column sits across the width.
+    #[affects(layout)]
     overflow_alignment: OverflowBarAlignment,
-    /// Which end of the column the first child takes.
+    #[affects(layout)]
     overflow_direction: VerticalDirection,
-    /// The reading direction, which mirrors the row and names the column's edges.
+    /// Says at which side the row begins, and which edge of the column is the leading one.
+    #[affects(layout)]
     text_direction: TextDirection,
-    /// The highest alphabetic and ideographic baselines of the children, where the last layout
-    /// placed them: `None` before a layout, after one that failed or a changed configuration,
-    /// and where no child has one.
-    reported_baselines: [Option<f64>; 2],
 }
 
-impl Default for RenderOverflowBar {
-    fn default() -> Self {
+impl RenderOverflowBar {
+    /// A bar without spacing, its row as long as the children and its column begun at the top, with
+    /// the children at the leading edge.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             spacing: 0.0,
             alignment: None,
@@ -84,350 +91,119 @@ impl Default for RenderOverflowBar {
             overflow_alignment: OverflowBarAlignment::Start,
             overflow_direction: VerticalDirection::Down,
             text_direction: TextDirection::Ltr,
-            reported_baselines: [None; 2],
         }
     }
-}
 
-/// The form a bar's children take at one set of constraints.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Form {
-    /// One row, as wide as `width` (the children and their spacing), as tall as
-    /// `tallest_child`.
-    Row { width: f64, tallest_child: f64 },
-    /// One column.
-    Column,
-}
-
-/// What one pass measured: the bar's size, the form its children take, and their sizes in
-/// child order.
-struct Measured {
-    size: Size,
-    form: Form,
-    child_sizes: Vec<Size>,
-}
-
-impl RenderOverflowBar {
-    /// A left-to-right bar with no spacing, a row sized to its children and a column that
-    /// starts at the top and the leading edge.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Builder: the gap between two children of the row, in logical pixels. A negative or
-    /// non-finite gap is taken as 0, in every build profile.
+    /// The same bar, with `spacing` between two children of the row. One that is negative or not
+    /// finite is none.
     #[must_use]
     pub fn with_spacing(mut self, spacing: f64) -> Self {
         self.spacing = gap(spacing);
         self
     }
 
-    /// Builder: how the row places its children. `None` sizes the row to its children; `Some`
-    /// makes it as wide as the maximum width, where that is finite.
+    /// The same bar, its row as wide as the bar may be, where that has an end, with the children put
+    /// in it by `alignment`. With `None` the row is as wide as its children.
     #[must_use]
-    pub fn with_alignment(mut self, alignment: Option<MainAxisAlignment>) -> Self {
+    pub const fn with_alignment(mut self, alignment: Option<MainAxisAlignment>) -> Self {
         self.alignment = alignment;
         self
     }
 
-    /// Builder: the gap between two children of the column, in logical pixels. A negative or
-    /// non-finite gap is taken as 0, in every build profile.
+    /// The same bar, with `spacing` between two children of the column. One that is negative or not
+    /// finite is none.
     #[must_use]
-    pub fn with_overflow_spacing(mut self, overflow_spacing: f64) -> Self {
-        self.overflow_spacing = gap(overflow_spacing);
+    pub fn with_overflow_spacing(mut self, spacing: f64) -> Self {
+        self.overflow_spacing = gap(spacing);
         self
     }
 
-    /// Builder: where each child of the column sits across the width.
+    /// The same bar, with each child of the column put across it by `alignment`.
     #[must_use]
-    pub fn with_overflow_alignment(mut self, overflow_alignment: OverflowBarAlignment) -> Self {
-        self.overflow_alignment = overflow_alignment;
+    pub const fn with_overflow_alignment(mut self, alignment: OverflowBarAlignment) -> Self {
+        self.overflow_alignment = alignment;
         self
     }
 
-    /// Builder: which end of the column the first child takes.
+    /// The same bar, with the column begun at the edge `direction` starts from.
     #[must_use]
-    pub fn with_overflow_direction(mut self, overflow_direction: VerticalDirection) -> Self {
-        self.overflow_direction = overflow_direction;
+    pub const fn with_overflow_direction(mut self, direction: VerticalDirection) -> Self {
+        self.overflow_direction = direction;
         self
     }
 
-    /// Builder: the reading direction.
+    /// The same bar in text of `text_direction`.
     #[must_use]
-    pub fn with_text_direction(mut self, text_direction: TextDirection) -> Self {
+    pub const fn with_text_direction(mut self, text_direction: TextDirection) -> Self {
         self.text_direction = text_direction;
         self
     }
 
-    /// Takes the configuration of `configured`, reporting a layout when any of it differs. A
-    /// changed configuration drops the recorded baselines, which the layout it reports records
-    /// again.
-    pub fn update_configuration(&mut self, configured: RenderOverflowBar) -> RenderUpdateImpact {
-        if self.same_configuration(&configured) {
-            return RenderUpdateImpact::NONE;
-        }
-        *self = RenderOverflowBar {
-            reported_baselines: [None; 2],
-            ..configured
+    /// Puts `children` in a row `length` long and `depth` deep, in a bar `width` wide.
+    fn place_row(&self, children: Seats<'_>, length: f64, depth: f64, width: f64) {
+        let from_far = self.text_direction.is_rtl();
+        // A row can be longer than the bar by the tolerance.
+        let free = (width - length).max(0.0);
+        let (mut along, between) =
+            self.alignment
+                .unwrap_or_default()
+                .share(free, children.len(), from_far);
+        let place = |child: Laid<'_>| {
+            let own = child.size();
+            child.place(Offset::new(along, (depth - own.height) / 2.0));
+            along += own.width + self.spacing + between;
         };
-        RenderUpdateImpact::LAYOUT
-    }
-
-    /// Whether `other` is configured as this bar is. The destructuring names every field, so a
-    /// field added to the bar is a compile error here until it is compared or set aside.
-    fn same_configuration(&self, other: &RenderOverflowBar) -> bool {
-        let RenderOverflowBar {
-            spacing,
-            alignment,
-            overflow_spacing,
-            overflow_alignment,
-            overflow_direction,
-            text_direction,
-            reported_baselines: _,
-        } = self;
-        *spacing == other.spacing
-            && *alignment == other.alignment
-            && *overflow_spacing == other.overflow_spacing
-            && *overflow_alignment == other.overflow_alignment
-            && *overflow_direction == other.overflow_direction
-            && *text_direction == other.text_direction
-    }
-
-    /// The width of a row of children `widths` wide, with `spacing` between each two.
-    fn row_width(&self, widths: f64, child_count: usize) -> f64 {
-        widths + self.spacing * child_count.saturating_sub(1) as f64
-    }
-
-    /// The height of a column of children `heights` tall, with `overflow_spacing` between each
-    /// two.
-    fn column_height(&self, heights: f64, child_count: usize) -> f64 {
-        heights + self.overflow_spacing * child_count.saturating_sub(1) as f64
-    }
-
-    /// Whether a row `row_width` wide fits `max_width`. Layout, dry layout and the intrinsic
-    /// heights all decide by this; the intrinsic heights measure the row by other widths (see
-    /// [`Self::intrinsic_height`]).
-    fn fits(row_width: f64, max_width: f64) -> bool {
-        row_width - max_width <= PRECISION_ERROR_TOLERANCE
-    }
-
-    /// Measures the children with `measure` (a layout or a dry layout) and decides the form
-    /// and the bar's size.
-    fn measure(
-        &self,
-        constraints: BoxConstraints,
-        child_count: usize,
-        mut measure: impl FnMut(usize, BoxConstraints) -> RenderResult<Size>,
-    ) -> RenderResult<Measured> {
-        if child_count == 0 {
-            return Ok(Measured {
-                size: constraints.smallest(),
-                form: Form::Column,
-                child_sizes: Vec::new(),
-            });
+        if from_far {
+            children.into_iter().rev().for_each(place);
+        } else {
+            children.into_iter().for_each(place);
         }
-        let child_constraints = constraints.loosen();
-        let mut child_sizes = Vec::with_capacity(child_count);
-        let mut widths = 0.0_f64;
-        let mut heights = 0.0_f64;
-        let mut tallest_child = 0.0_f64;
-        for index in 0..child_count {
-            let size = measure(index, child_constraints)?;
-            widths += size.width;
-            heights += size.height;
-            tallest_child = tallest_child.max(size.height);
-            child_sizes.push(size);
-        }
-        let row_width = self.row_width(widths, child_count);
-        let (size, form) = if Self::fits(row_width, constraints.max_width) {
-            // An aligned row takes the whole width, which an unbounded width does not give.
-            let width = if self.alignment.is_some() && constraints.max_width.is_finite() {
-                constraints.max_width
-            } else {
-                row_width
+    }
+
+    /// Puts `children` in a column in a bar `width` wide.
+    fn place_column(&self, children: Seats<'_>, width: f64) {
+        let is_rtl = self.text_direction.is_rtl();
+        let mut down = 0.0;
+        let place = |child: Laid<'_>| {
+            let own = child.size();
+            let left = width - own.width;
+            let across = match self.overflow_alignment {
+                OverflowBarAlignment::Center => left / 2.0,
+                OverflowBarAlignment::Start if is_rtl => left,
+                OverflowBarAlignment::End if !is_rtl => left,
+                OverflowBarAlignment::Start | OverflowBarAlignment::End => 0.0,
             };
-            (
-                constraints.constrain(Size::new(width, tallest_child)),
-                Form::Row {
-                    width: row_width,
-                    tallest_child,
-                },
-            )
-        } else {
-            // A row that does not fit has a finite maximum width to overflow.
-            (
-                constraints.constrain(Size::new(
-                    constraints.max_width,
-                    self.column_height(heights, child_count),
-                )),
-                Form::Column,
-            )
+            child.place(Offset::new(across, down));
+            down += own.height + self.overflow_spacing;
         };
-        Ok(Measured {
-            size,
-            form,
-            child_sizes,
-        })
-    }
-
-    /// Visits each child's offset, in child order for the row and from the top for the column.
-    fn place(&self, measured: &Measured, mut visit: impl FnMut(usize, Offset)) {
-        let child_count = measured.child_sizes.len();
-        let bar_width = measured.size.width;
-        let right_to_left = matches!(self.text_direction, TextDirection::Rtl);
-        match measured.form {
-            Form::Row {
-                width,
-                tallest_child,
-            } => {
-                let (leading, between) = distribute(
-                    self.alignment.unwrap_or(MainAxisAlignment::Start),
-                    // A row that fits is at most the tolerance wider than the bar.
-                    bar_width - width,
-                    self.spacing,
-                    child_count,
-                );
-                let mut cursor = leading;
-                for (index, size) in measured.child_sizes.iter().enumerate() {
-                    let left_to_right_x = cursor;
-                    cursor += size.width + between;
-                    // A right-to-left row is the left-to-right one mirrored in the bar's width.
-                    let x = if right_to_left {
-                        bar_width - left_to_right_x - size.width
-                    } else {
-                        left_to_right_x
-                    };
-                    visit(index, Offset::new(x, (tallest_child - size.height) / 2.0));
-                }
-            }
-            Form::Column => {
-                let mut y = 0.0_f64;
-                let mut place_child = |index: usize| {
-                    let size = measured.child_sizes[index];
-                    let x = match (self.overflow_alignment, right_to_left) {
-                        (OverflowBarAlignment::Start, false)
-                        | (OverflowBarAlignment::End, true) => 0.0,
-                        (OverflowBarAlignment::Start, true)
-                        | (OverflowBarAlignment::End, false) => bar_width - size.width,
-                        (OverflowBarAlignment::Center, _) => (bar_width - size.width) / 2.0,
-                    };
-                    visit(index, Offset::new(x, y));
-                    y += size.height + self.overflow_spacing;
-                };
-                match self.overflow_direction {
-                    VerticalDirection::Down => (0..child_count).for_each(&mut place_child),
-                    VerticalDirection::Up => (0..child_count).rev().for_each(&mut place_child),
-                }
-            }
-        }
-    }
-
-    /// Each child's index with its offset, as [`Self::place`] visits them.
-    fn offsets(&self, measured: &Measured) -> Vec<(usize, Offset)> {
-        let mut offsets = Vec::with_capacity(measured.child_sizes.len());
-        self.place(measured, |index, offset| offsets.push((index, offset)));
-        offsets
-    }
-
-    /// The bar's height at `width` from each child's height at that width (`child_height`).
-    /// The form is decided by a row of each child's maximum intrinsic width bounded by `width`,
-    /// as the loosened constraints bound it: an intrinsics query cannot ask a child for its dry
-    /// layout. A layout decides by the widths the children take, so the two forms differ when
-    /// a child takes another width than that bound, as a line of words that breaks narrower
-    /// than its maximum intrinsic width does.
-    fn intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-        mut child_height: impl FnMut(&mut BoxIntrinsicsContext<'_>, usize, f64) -> RenderResult<f64>,
-    ) -> RenderResult<f64> {
-        let child_count = ctx.child_count();
-        if child_count == 0 {
-            return Ok(0.0);
-        }
-        let mut widths = 0.0_f64;
-        for index in 0..child_count {
-            widths += ctx
-                .child_max_intrinsic_width(index, f64::INFINITY)?
-                .min(width);
-        }
-        let row = Self::fits(self.row_width(widths, child_count), width);
-        let mut tallest = 0.0_f64;
-        let mut heights = 0.0_f64;
-        for index in 0..child_count {
-            let height = child_height(ctx, index, width)?;
-            tallest = tallest.max(height);
-            heights += height;
-        }
-        Ok(if row {
-            tallest
-        } else {
-            self.column_height(heights, child_count)
-        })
-    }
-}
-
-/// The baselines a layout records, in the order of [`baseline_slot`].
-const BASELINES: [TextBaseline; 2] = [TextBaseline::Alphabetic, TextBaseline::Ideographic];
-
-/// Where `baseline` is kept in the reported baselines.
-const fn baseline_slot(baseline: TextBaseline) -> usize {
-    match baseline {
-        TextBaseline::Alphabetic => 0,
-        TextBaseline::Ideographic => 1,
-    }
-}
-
-/// The higher of `highest` and a child's baseline `child` (from the child's top) placed `dy`
-/// down the bar, a non-finite one left out.
-fn higher(highest: Option<f64>, child: Option<f64>, dy: f64) -> Option<f64> {
-    match child
-        .map(|child| child + dy)
-        .filter(|placed| placed.is_finite())
-    {
-        Some(placed) => Some(highest.map_or(placed, |highest| highest.min(placed))),
-        None => highest,
-    }
-}
-
-/// The leading gap and the gap between two of `child_count` children placed by `alignment`
-/// in a row with `free` width left over after the children and their `spacing`.
-fn distribute(
-    alignment: MainAxisAlignment,
-    free: f64,
-    spacing: f64,
-    child_count: usize,
-) -> (f64, f64) {
-    match alignment {
-        MainAxisAlignment::Start => (0.0, spacing),
-        MainAxisAlignment::End => (free, spacing),
-        MainAxisAlignment::Center => (free / 2.0, spacing),
-        MainAxisAlignment::SpaceBetween if child_count < 2 => (0.0, spacing),
-        MainAxisAlignment::SpaceBetween => (0.0, spacing + free / (child_count - 1) as f64),
-        MainAxisAlignment::SpaceAround => {
-            let share = free / child_count as f64;
-            (share / 2.0, spacing + share)
-        }
-        MainAxisAlignment::SpaceEvenly => {
-            let share = free / (child_count + 1) as f64;
-            (share, spacing + share)
+        match self.overflow_direction {
+            VerticalDirection::Down => children.into_iter().for_each(place),
+            VerticalDirection::Up => children.into_iter().rev().for_each(place),
         }
     }
 }
 
-impl flui_foundation::inspect::Inspect for RenderOverflowBar {
+/// The children laid out, by slot.
+type Seats<'p> = SmallVec<[Laid<'p>; INLINE]>;
+
+impl Default for RenderOverflowBar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Inspect for RenderOverflowBar {
     fn kind(&self) -> &'static str {
         "RenderOverflowBar"
     }
 
-    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect(&self, out: &mut Fields<'_>) {
         out.field("spacing", &self.spacing)
-            .unit(flui_foundation::inspect::Unit::LogicalPx)
+            .unit(Unit::LogicalPx)
             .default(&0.0_f64);
         out.field("alignment", &self.alignment);
         out.field("overflow_spacing", &self.overflow_spacing)
-            .unit(flui_foundation::inspect::Unit::LogicalPx)
+            .unit(Unit::LogicalPx)
             .default(&0.0_f64);
         out.field("overflow_alignment", &self.overflow_alignment)
             .default(&OverflowBarAlignment::Start);
@@ -437,143 +213,57 @@ impl flui_foundation::inspect::Inspect for RenderOverflowBar {
     }
 }
 
-impl RenderBox for RenderOverflowBar {
-    type Arity = Variable;
-    type ParentData = BoxParentData;
+impl Render for RenderOverflowBar {
+    type Children = Many<BoxProtocol>;
+    const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
+        .line(|_, _| Line::Highest)
+        .holds_children();
+}
 
-    /// `hit_test` misses outside the size before anything else, and the type
-    /// has no hit-test transform or expanded hit area (ADR-0440).
-    const HIT_TEST_STAYS_IN_SIZE: bool = true;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Variable, BoxParentData>,
+impl BoxLayout for RenderOverflowBar {
+    fn layout(
+        &self,
+        room: Room,
+        children: KidsOf<'_, Self>,
+        _: &mut Cx<'_, Self>,
     ) -> RenderResult<Size> {
-        // A layout that fails reports no baseline rather than the last pass's.
-        self.reported_baselines = [None; 2];
-        let constraints = *ctx.constraints();
-        let measured = self.measure(
-            constraints,
-            ctx.child_count(),
-            |index, child_constraints| ctx.layout_child(index, child_constraints),
-        )?;
-        let mut highest = [None; 2];
-        for (index, offset) in self.offsets(&measured) {
-            ctx.position_child(index, offset);
-            for (slot, baseline) in BASELINES.into_iter().enumerate() {
-                let child = ctx.child_distance_to_actual_baseline(index, baseline)?;
-                highest[slot] = higher(highest[slot], child, offset.dy);
-            }
+        let own_room = room.loosen();
+        let mut seats: Seats<'_> = SmallVec::with_capacity(children.len());
+        let (mut widths, mut heights) = (0.0, 0.0);
+        let (mut widest, mut tallest) = (0.0_f64, 0.0_f64);
+        for child in children {
+            let child = child.layout(own_room)?;
+            let own = child.size();
+            widths += own.width;
+            heights += own.height;
+            widest = widest.max(own.width);
+            tallest = tallest.max(own.height);
+            seats.push(child);
         }
-        self.reported_baselines = highest;
-        Ok(measured.size)
-    }
+        let between = seats.len().saturating_sub(1) as f64;
+        let row = widths + self.spacing * between;
+        let column = heights + self.overflow_spacing * between;
 
-    fn content_fit(&self, _size: Size) -> ContentFit {
-        ContentFit::HoldsChildren
-    }
-
-    fn compute_distance_to_actual_baseline(
-        &self,
-        baseline: TextBaseline,
-    ) -> RenderResult<Option<f64>> {
-        Ok(self.reported_baselines[baseline_slot(baseline)])
-    }
-
-    fn compute_dry_baseline(
-        &self,
-        constraints: BoxConstraints,
-        baseline: TextBaseline,
-        ctx: &mut BoxDryBaselineContext<'_>,
-    ) -> RenderResult<Option<f64>> {
-        let measured = self.measure(
-            constraints,
-            ctx.child_count(),
-            |index, child_constraints| ctx.child_dry_layout(index, child_constraints),
-        )?;
-        let child_constraints = constraints.loosen();
-        let mut highest = None;
-        for (index, offset) in self.offsets(&measured) {
-            let child = ctx.child_dry_baseline(index, child_constraints, baseline)?;
-            highest = higher(highest, child, offset.dy);
+        let limit = room.limit(Axis::Horizontal);
+        // How wide the column is, where the children stand in one. The content is narrowest so, and
+        // widest in a row.
+        let column_width = match limit {
+            Limit::At(most) if row - most > PRECISION_ERROR_TOLERANCE => Some(most),
+            Limit::Content(End::Least) => Some(widest),
+            Limit::At(_) | Limit::Open | Limit::Content(End::Most) => None,
+        };
+        if let Some(width) = column_width {
+            let size = room.clamp(Size::new(width, column));
+            self.place_column(seats, size.width);
+            Ok(size)
+        } else {
+            let width = match limit {
+                Limit::At(most) if self.alignment.is_some() => most,
+                _ => row,
+            };
+            let size = room.clamp(Size::new(width, tallest));
+            self.place_row(seats, row, tallest, size.width);
+            Ok(size)
         }
-        Ok(highest)
-    }
-
-    fn compute_dry_layout(
-        &self,
-        constraints: BoxConstraints,
-        ctx: &mut BoxDryLayoutContext<'_>,
-    ) -> RenderResult<Size> {
-        Ok(self
-            .measure(
-                constraints,
-                ctx.child_count(),
-                |index, child_constraints| ctx.child_dry_layout(index, child_constraints),
-            )?
-            .size)
-    }
-
-    /// The widest child's minimum intrinsic width, so the bar leaves each child room for its
-    /// own minimum in either form. It decides no form: at this width the bar is a row when the
-    /// children fit beside each other and a column otherwise.
-    fn compute_min_intrinsic_width(
-        &self,
-        _height: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> RenderResult<f64> {
-        (0..ctx.child_count()).try_fold(0.0_f64, |widest, index| {
-            Ok(widest.max(ctx.child_min_intrinsic_width(index, f64::INFINITY)?))
-        })
-    }
-
-    /// The row's: the children's maximum intrinsic widths and the spacing between them. The
-    /// bar is a row at this width; it can be a row at a narrower one too, since a child wider
-    /// than the bar is laid out as wide as the bar.
-    fn compute_max_intrinsic_width(
-        &self,
-        _height: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> RenderResult<f64> {
-        let child_count = ctx.child_count();
-        let mut widths = 0.0_f64;
-        for index in 0..child_count {
-            widths += ctx.child_max_intrinsic_width(index, f64::INFINITY)?;
-        }
-        Ok(self.row_width(widths, child_count))
-    }
-
-    fn compute_min_intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> RenderResult<f64> {
-        self.intrinsic_height(width, ctx, |ctx, index, width| {
-            ctx.child_min_intrinsic_height(index, width)
-        })
-    }
-
-    fn compute_max_intrinsic_height(
-        &self,
-        width: f64,
-        ctx: &mut BoxIntrinsicsContext<'_>,
-    ) -> RenderResult<f64> {
-        self.intrinsic_height(width, ctx, |ctx, index, width| {
-            ctx.child_max_intrinsic_height(index, width)
-        })
-    }
-
-    fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        ctx.paint_children();
-    }
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Variable, BoxParentData>) -> bool {
-        if !ctx.is_within_own_size() {
-            return false;
-        }
-        // The last child paints on top, so it is asked first.
-        (0..ctx.child_count())
-            .rev()
-            .any(|index| ctx.hit_test_child_at_layout_offset(index))
     }
 }

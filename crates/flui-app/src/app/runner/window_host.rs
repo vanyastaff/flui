@@ -84,6 +84,12 @@ impl LoopWindows {
         let table = Rc::new(WindowTable::new(Rc::clone(&host) as Rc<dyn WindowHost>));
         Self { table, host }
     }
+
+    /// Fail every open of this table still waiting, as [`cancel_waiting_opens`]
+    /// does for the loop on this thread: for a loop that is letting its table go.
+    pub(super) fn cancel_waiting_opens(&self) {
+        self.host.cancel_waiting_opens();
+    }
 }
 
 /// The capability over the loop's table, while a desktop loop runs on this
@@ -181,6 +187,19 @@ pub(super) fn mounting_addresses() -> Vec<PresentationAddress> {
     })
 }
 
+/// Have the opens waiting for an owner turn remember their placement under
+/// `name`, which no window opened through [`Windows`] does
+/// ([`opened_window_config`]), for a test of an open its placement read holds.
+#[cfg(all(test, feature = "testing"))]
+pub(super) fn waiting_opens_remember(name: &flui_platform::StorageName) {
+    let host = loop_host().expect("a desktop loop runs on this thread");
+    for open in host.waiting.borrow().iter() {
+        let mut config = open.config.borrow_mut();
+        let config = config.as_mut().expect("a waiting open keeps its config");
+        config.placement = Some(*name);
+    }
+}
+
 /// Whether an open waits for an owner turn: to start, or to be answered
 /// after its window's first frame.
 pub(super) fn opens_waiting() -> bool {
@@ -207,27 +226,32 @@ pub(super) fn ask_turn_if_opens_wait() {
 /// restart retires the application that asked for them. A mounting window is
 /// closed by the quit or the restart, as every window of the application.
 pub(super) fn cancel_waiting_opens() {
-    let Some(host) = loop_host() else {
-        return;
-    };
-    let waiting = std::mem::take(&mut *host.waiting.borrow_mut());
-    let mounting = std::mem::take(&mut *host.mounting.borrow_mut());
-    let mut first = FirstPanic::new();
-    for open in waiting {
-        // The table's answer runs the wakers of the open's record; contained,
-        // the first failure kept.
-        first.contain(|| open.fail(OpenError::Quitting));
-        // The root's destructor is user code; contained, the first failure
-        // kept.
-        first.contain(|| drop(open.root.borrow_mut().take()));
-        first.retire(open);
+    if let Some(host) = loop_host() {
+        host.cancel_waiting_opens();
     }
-    for Mounting { open, handle, .. } in mounting {
-        first.retire(handle);
-        first.contain(|| open.fail(OpenError::Quitting));
-        first.retire(open);
+}
+
+impl RunnerWindowHost {
+    fn cancel_waiting_opens(&self) {
+        let waiting = std::mem::take(&mut *self.waiting.borrow_mut());
+        let mounting = std::mem::take(&mut *self.mounting.borrow_mut());
+        let mut first = FirstPanic::new();
+        for open in waiting {
+            // The table's answer runs the wakers of the open's record; contained,
+            // the first failure kept.
+            first.contain(|| open.fail(OpenError::Quitting));
+            // The root's destructor is user code; contained, the first failure
+            // kept.
+            first.contain(|| drop(open.root.borrow_mut().take()));
+            first.retire(open);
+        }
+        for Mounting { open, handle, .. } in mounting {
+            first.retire(handle);
+            first.contain(|| open.fail(OpenError::Quitting));
+            first.retire(open);
+        }
+        first.resume();
     }
-    first.resume();
 }
 
 /// Close the window at `address` without asking, as a guard that let the
@@ -274,7 +298,9 @@ impl WindowHost for RunnerWindowHost {
         // A refusal keeps no record in the table, and `root` drops on return.
         let (table, loop_identity, reservations) = APP_RUNTIME.with(|slot| {
             let runtime = slot.try_borrow().map_err(|_| OpenError::LoopGone)?;
-            let desktop = runtime.desktop_loop.as_ref().ok_or(OpenError::LoopGone)?;
+            // The capability still reaches this table while the loop that held
+            // it lets it go, which a quit does: its opens fail as this one.
+            let desktop = runtime.desktop_loop.as_ref().ok_or(OpenError::Quitting)?;
             if runtime.quit_notification != crate::app::runtime::QuitNotification::Active {
                 return Err(OpenError::Quitting);
             }

@@ -2158,7 +2158,7 @@ fn layout_and_render_object_wiring() {
             ("single_child_layout::painting_transforms_hand_their_options_to_the_render_object", crate::single_child_layout::painting_transforms_hand_their_options_to_the_render_object),
             ("table::table_mounts_render_table_and_lays_out_a_grid_row_major", crate::table::table_mounts_render_table_and_lays_out_a_grid_row_major),
             ("table::table_defaults_reach_the_render_table", crate::table::table_defaults_reach_the_render_table),
-            ("layout_options::list_body_options_reach_the_render_list_body", crate::layout_options::list_body_options_reach_the_render_list_body),
+            ("layout_options::list_body_options_reach_its_flex", crate::layout_options::list_body_options_reach_its_flex),
             ("layout_options::flow_options_reach_the_render_flow", crate::layout_options::flow_options_reach_the_render_flow),
             ("layout_options::intrinsic_width_steps_reach_the_render_object", crate::layout_options::intrinsic_width_steps_reach_the_render_object),
             ("layout_options::sized_overflow_box_options_reach_the_render_object", crate::layout_options::sized_overflow_box_options_reach_the_render_object),

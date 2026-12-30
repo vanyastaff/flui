@@ -165,6 +165,8 @@ mod editing_value;
 mod equal_views;
 #[path = "field_chips.rs"]
 mod field_chips;
+#[path = "field_model.rs"]
+mod field_model;
 #[path = "filtered.rs"]
 mod filtered;
 #[path = "first_click.rs"]
