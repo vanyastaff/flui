@@ -222,7 +222,7 @@ fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto, mut spare: Opt
             texels: held,
         });
         if let SharedTarget::Holds { texels, .. } = shared {
-            // The layers inside may have come to share targets of more texels since it was counted.
+            // It may have been counted for a list around it that has joined others since.
             *texels = held;
         }
         near.push(at);
