@@ -59,6 +59,10 @@ pub trait EnginePage: 'static {
     /// [`MountedNativeView::focus`](crate::native_view::MountedNativeView::focus) of its container.
     fn focus(&self, _from: FocusSide) {}
 
+    /// [`MountedNativeView::unfocus`](crate::native_view::MountedNativeView::unfocus) of its
+    /// container.
+    fn unfocus(&self) {}
+
     /// [`MountedNativeView::message`](crate::native_view::MountedNativeView::message) of its
     /// container.
     fn message(&self, _message: &NativeViewMessage) -> Option<isize> {
