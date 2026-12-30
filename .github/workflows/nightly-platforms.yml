@@ -248,10 +248,10 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         run: cargo nextest run -p flui-system --locked --features testing --no-fail-fast
 
-      # The engine of web pages (`src/edge.rs`), over Edge's WebView2 runtime, which the runner's
-      # image has. No Linux job compiles it.
+      # The engines of web pages, over real ones: Edge's WebView2 runtime, which the runner's image
+      # has, and `WKWebView`. No Linux job compiles them.
       - name: cargo nextest run -p flui-webview
-        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        if: ${{ !cancelled() }}
         run: cargo nextest run -p flui-webview --locked --no-fail-fast
 
       # What a build tool started, after the tool exits and after its build is

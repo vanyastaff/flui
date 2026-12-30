@@ -322,7 +322,8 @@ impl WebPage {
         debug_assert!(shown.is_ok(), "BUG: an address is no text that is too long");
     }
 
-    /// Shows the HTML `text`.
+    /// Shows the HTML `text`. On macOS and iOS it is not in the history of the page:
+    /// [`go_back`](Self::go_back) from the next address leads past it.
     ///
     /// # Errors
     /// [`TextTooLong`] past [`HeldPage::MAX_TEXT_LEN`], and the page is as it was.
