@@ -109,7 +109,7 @@ mod stand_in_renderer;
 mod terminal;
 #[cfg(test)]
 pub(crate) use terminal::RunRaising;
-#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 mod uncovered_color;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod way_back;

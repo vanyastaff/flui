@@ -108,6 +108,7 @@ Ctrl+Enter and Cmd+Enter are left to the shortcuts above the field. A line break
 | Home, End | scroll to the text's end; with Shift, select to it | the line's end; with Ctrl, the text's |
 | Cmd+arrow | the line's end, the text's end | |
 | Option+Up, Option+Down | the paragraph's end | |
+| Ctrl+Up, Ctrl+Down | | the paragraph's start, or the one on that side of it |
 
 A caret at a soft wrap has two places on screen, so the controller keeps the caret's affinity: End
 stays on the line it was pressed in.

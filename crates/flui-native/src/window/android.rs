@@ -730,6 +730,13 @@ impl crate::host_window::HostWindow for AndroidWindow {
         flui_platform::OccludedSurface::Discarded
     }
 
+    /// The Activity's window shows nothing beside its frames; the system bars over it take the
+    /// icons that are seen on the colour.
+    fn set_uncovered_color(&self, color: flui_painting::styling::OpaqueColor) {
+        // A closed window's bars are those of the window that has replaced it.
+        let _ = self.ask_screen(|screen| screen.stand_on(color));
+    }
+
     fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
         Some(Rc::clone(&self.facets.accessibility) as _)
     }

@@ -179,6 +179,7 @@ mod debug_overlays;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod durable;
 mod frame_stamp;
+mod frame_timing;
 mod gpu_fault;
 mod gpu_frame_time;
 mod raster_counters;
@@ -269,6 +270,7 @@ pub use creation_site::CreationSite;
 pub use debug_overlays::DebugOverlays;
 pub use epoch::{FrameEpoch, SurfaceGeneration};
 pub use frame_stamp::FrameStamp;
+pub use frame_timing::{FrameTiming, GpuPassTime, GpuPassTimes, RasterStep, RasterSteps, StepSpan};
 pub use gpu_fault::GpuFault;
 pub use gpu_frame_time::GpuFrameTime;
 pub use id::{

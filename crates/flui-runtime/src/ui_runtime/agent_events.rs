@@ -26,8 +26,8 @@ use flui_foundation::MonotonicClock as _;
 use flui_protocol::act::JournalSpan;
 use flui_protocol::events::{
     Announcement, AnnouncementEvent, AnnouncementsParams, Event, EventFilter, EventName,
-    FrameEvent, FrameWork, SemanticsEvent, SubscribeParams, Subscription, SubscriptionNumber,
-    WindowEvent,
+    FrameEvent, FrameGpuTime, FrameRaster, FrameWork, RasterSteps, SemanticsEvent, SubscribeParams,
+    Subscription, SubscriptionNumber, WindowEvent,
 };
 use flui_protocol::method;
 use flui_protocol::session::Empty;
@@ -114,6 +114,9 @@ pub(crate) struct EventHub {
     /// The number of the last announcement a `window.announcement_added` event told.
     announced: u64,
     shown: ShownCuts,
+    /// The GPU times of frames that were told before the GPU answered, the earliest first: each
+    /// goes out with a later frame's event. Bounded by the frames whose numbers are still kept.
+    gpu_times: VecDeque<FrameGpuTime>,
 }
 
 /// How much of what led to frames the ones that were shown hold.
@@ -192,6 +195,8 @@ pub(crate) struct SettledFrame {
     /// When the sink answered.
     pub(super) submit_at: Instant,
     pub(super) cut: FrameCut,
+    /// What its raster took, where the sink's backend counted it.
+    pub(super) raster: Option<flui_foundation::RasterCounters>,
 }
 
 impl SettledFrame {
@@ -208,6 +213,33 @@ impl SettledFrame {
         work.period_us = presentation.pace.interval().map(us);
         Some(work)
     }
+}
+
+/// What a backend counted of a frame's raster, as an agent is told it.
+fn raster_told(counted: &flui_foundation::RasterCounters) -> FrameRaster {
+    let mut raster = FrameRaster::new(counted.raster_cpu_us, counted.inbox_wait_us);
+    let phases = counted.phases;
+    let mut steps = RasterSteps::none();
+    steps.plan_us = phases.plan.micros();
+    steps.record_us = phases.record.micros();
+    steps.lower_us = phases.lower.micros();
+    steps.replay_us = phases.replay.micros();
+    steps.blit_us = phases.blit.micros();
+    steps.overlay_us = phases.overlay.micros();
+    steps.submit_us = phases.submit.micros();
+    steps.present_us = phases.present.micros();
+    raster.steps = steps;
+    raster.pipelines_built = counted.pipeline_builds;
+    let memory = counted.memory;
+    // A ledger always reports its budget, so a snapshot without one is no reading.
+    raster.gpu_memory_bytes = (memory != flui_foundation::EngineMemory::default()).then(|| {
+        memory
+            .pinned
+            .saturating_add(memory.cache)
+            .saturating_add(memory.transient)
+            .saturating_add(memory.retained)
+    });
+    raster
 }
 
 /// `span` in microseconds.
@@ -314,6 +346,20 @@ impl PresentationState {
         };
     }
 
+    /// The GPU answered for the frame handed over under `epoch`: its time waits for the next
+    /// frame's event. A frame that was not counted, or whose number is no longer kept, has none
+    /// to be told under.
+    pub(crate) fn note_gpu_time(&self, epoch: flui_foundation::FrameEpoch, took: Duration) {
+        let Some(number) = self.shown_frame_number(epoch) else {
+            return;
+        };
+        let mut hub = self.agent_events.borrow_mut();
+        if hub.gpu_times.len() == RECENT_SHOWN_CAP {
+            hub.gpu_times.pop_front();
+        }
+        hub.gpu_times.push_back(FrameGpuTime::new(number, us(took)));
+    }
+
     /// How far the window's input journal and the application's trail have come. Input the window
     /// holds has reached no code yet, so it ends before the first of it.
     pub(super) fn frame_cut(&self) -> FrameCut {
@@ -338,7 +384,10 @@ impl PresentationState {
         if let Some(settled) = settled {
             told.time_us = Some(clock_us(settled.submit_at, self));
             told.work = settled.work(self);
+            told.raster = settled.raster.as_ref().map(raster_told);
+            told.heap_bytes = flui_foundation::heap::held();
             let mut hub = self.agent_events.borrow_mut();
+            told.gpu = hub.gpu_times.pop_front();
             let shown = hub.shown.cut();
             told.inputs = settled.cut.inputs_since(shown);
             told.trail = settled.cut.trail_since(shown);

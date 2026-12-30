@@ -22,7 +22,7 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::BoxProtocol;
 use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::view::prelude::*;
-use flui_sdk::view::{Child, RenderView, impl_render_view};
+use flui_sdk::view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 use flui_sdk::widgets::DefaultTextStyle;
 
 use crate::color_scheme::ColorScheme;
@@ -286,32 +286,20 @@ struct MaterialSurface {
     child: Child,
 }
 
-impl RenderView for MaterialSurface {
+impl ConfiguredView for MaterialSurface {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderPhysicalModel;
+    type Render = RenderPhysicalModel;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_sdk::view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderPhysicalModel>,
+    ) -> RenderPhysicalModel {
         RenderPhysicalModel::new(self.color.clone())
             .with_elevation(self.elevation.clone())
             .with_shadow_color(self.shadow_color.clone())
             .with_clip_behavior(self.clip_behavior)
             .with_outline(self.shape.outline())
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_sdk::view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_sdk::rendering::RenderUpdateImpact {
-        let mut impact = render_object.set_color(self.color.clone());
-        impact |= render_object.set_elevation(self.elevation.clone());
-        impact |= render_object.set_shadow_color(self.shadow_color.clone());
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_outline(self.shape.outline());
-        impact
     }
 
     flui_sdk::view::single_child_view_children!();

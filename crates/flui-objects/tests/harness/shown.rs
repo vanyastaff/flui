@@ -1672,7 +1672,7 @@ impl SliverClipKeeper {
                 RenderSizedBox::new(Some(CLIPPED_ITEM.width()), Some(PINNED_HEADER)),
             )),
         );
-        let clip = sliver_node(RenderSliverClipRRect::new())
+        let clip = sliver_node(Mounted::new(RenderSliverClipRRect::new()))
             .label("clip")
             .child(
                 sliver_node(RenderSliverToBoxAdapter::new())
@@ -1709,9 +1709,9 @@ impl Keeper for SliverClipKeeper {
             Offset::ZERO,
             "sliver_clip_rrect: the clip lies at the viewport's origin"
         );
-        RenderSliver::describe_approximate_paint_clip(
+        flui_rendering::traits::RenderObject::<flui_rendering::protocol::SliverProtocol>::describe_approximate_paint_clip(
             run.owner()
-                .render_object::<RenderSliverClip<RRect>>(id)
+                .render_object::<Mounted<RenderSliverClip<RRect>>>(id)
                 .expect("the clip is the type under test"),
             0,
             Size::ZERO,
@@ -1737,14 +1737,16 @@ impl Keeper for SliverClipKeeper {
 
     fn empty(self, run: &mut FrameRun) {
         let id = run.id("clip");
-        run.update::<RenderSliverClip<RRect>>(id, |clip| {
-            let _impact = clip.set_border_radius(BorderRadius::circular(f64::NAN));
+        run.update::<Mounted<RenderSliverClip<RRect>>>(id, |clip| {
+            let endless = BorderRadius::circular(f64::NAN);
+            let _impact =
+                clip.update(&mut RenderSliverClipRRect::new().with_border_radius(endless));
         });
     }
 }
 
 pub(super) fn harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints() {
-    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverClip<RRect>>(
+    hits_and_publishes_a_child_only_where_it_paints::<Mounted<RenderSliverClip<RRect>>>(
         SliverClipKeeper,
         SliverClipKeeper::shows,
     );
@@ -4088,7 +4090,7 @@ pub(super) fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_onl
 // ============================================================================
 
 /// The record types whose keepers must run the shared row.
-const RECORD_TYPES: [&str; 4] = ["OverflowClip", "SliverParts", "ShownClip", "InlineParts"];
+const RECORD_TYPES: [&str; 3] = ["OverflowClip", "SliverParts", "InlineParts"];
 
 /// The shared row's generic function; a call names the keeper it runs as its
 /// type argument.

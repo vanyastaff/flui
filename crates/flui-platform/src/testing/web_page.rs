@@ -1,5 +1,8 @@
 //! The double of the system's engine of web pages (ADR-0154 §10, ADR-0597 §4).
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod conformance;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -29,6 +32,8 @@ pub enum PageCall {
     Labelled(String),
     /// [`EnginePage::focus`].
     Focused(FocusSide),
+    /// [`EnginePage::unfocus`].
+    Unfocused,
     /// The page was dropped.
     Dropped,
 }
@@ -343,6 +348,10 @@ impl EnginePage for Made {
 
     fn focus(&self, from: FocusSide) {
         self.0.called(PageCall::Focused(from));
+    }
+
+    fn unfocus(&self) {
+        self.0.called(PageCall::Unfocused);
     }
 
     fn message(&self, _message: &NativeViewMessage) -> Option<isize> {

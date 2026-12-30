@@ -334,6 +334,9 @@ pub enum SlotChange {
     /// Post-composition debug overlays drawn on the slot from now on
     /// (ADR-0459 §4).
     DebugOverlays(DebugOverlays),
+    /// Whether the time lines of the slot's frames are kept from now on
+    /// (ADR-0459 §5), for [`RasterSender::drain_timings`](super::RasterSender::drain_timings).
+    TimeLine(bool),
 }
 
 /// Whether a slot's presentation reaches the screen: the window's visible,

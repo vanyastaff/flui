@@ -63,9 +63,8 @@ const FRACTIONAL: Edge = Edge {
 
 /// A sliver clip of shape `S` at `clip`, around a red box `extent` long.
 fn clipped<S: SliverClipGeometry>(clip: Clip, extent: f64) -> TreeNode {
-    let mut sliver = RenderSliverClip::<S>::default();
-    let _ = sliver.set_clip_behavior(clip);
-    sliver_node(sliver).child(
+    let sliver = RenderSliverClip::<S>::default().with_clip_behavior(clip);
+    sliver_node(Mounted::new(sliver)).child(
         sliver_node(RenderSliverToBoxAdapter::new())
             .child(box_node(RenderColoredBox::red(f64::from(SIDE), extent))),
     )
@@ -75,12 +74,12 @@ fn clipped<S: SliverClipGeometry>(clip: Clip, extent: f64) -> TreeNode {
 /// decoration's alone.
 fn decorated(extent: f64) -> TreeNode {
     let red = Color::rgba(RED[0], RED[1], RED[2], RED[3]);
-    sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(red))).child(
-        sliver_node(RenderSliverToBoxAdapter::new()).child(box_node(RenderSizedBox::new(
-            Some(f64::from(SIDE)),
-            Some(extent),
-        ))),
-    )
+    sliver_node(Mounted::new(RenderDecoratedSliver::new(
+        BoxDecoration::with_color(red),
+    )))
+    .child(sliver_node(RenderSliverToBoxAdapter::new()).child(box_node(
+        RenderSizedBox::new(Some(f64::from(SIDE)), Some(extent)),
+    )))
 }
 
 /// The middle column's pixels, top to bottom, of the backdrop under a viewport scrolled to

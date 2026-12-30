@@ -35,6 +35,7 @@ mod shader_mask;
 mod shimmer_mask;
 mod skeleton;
 mod subtree_anchor;
+mod surface_paint;
 mod visibility;
 
 pub use animated_backdrop_blur::RenderAnimatedBackdropBlur;
