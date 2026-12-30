@@ -385,4 +385,18 @@ impl WindowContext {
             tracing::warn!(handle = ?hwnd, ?error, "a fullscreen window does not cover its monitor");
         }
     }
+
+    /// The displays changed: read them again, cover the monitor a fullscreen window is on, and
+    /// publish the window as they place it now. A change of another monitor alone can move the
+    /// corner this window's position is measured from.
+    pub(super) fn follow_displays(&self, hwnd: HWND) {
+        self.displays_post.taken();
+        if let Err(error) = self.displays.snapshot() {
+            tracing::warn!(%error, "the displays could not be read after they changed");
+        }
+        self.cover_monitor(hwnd);
+        if self.still_owns(hwnd) {
+            self.publish_window_state(hwnd);
+        }
+    }
 }

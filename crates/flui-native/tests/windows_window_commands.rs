@@ -1502,11 +1502,13 @@ fn a_fullscreen_window_covers_a_monitor_that_changed() {
     };
     old_size();
     send(&window, WM_DISPLAYCHANGE, 32, 0);
+    settle();
     assert!(covers_its_monitor(&window), "shown");
 
     old_size();
     apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
     send(&window, WM_DISPLAYCHANGE, 32, 0);
+    settle();
     assert_eq!(window.state().mode, WindowMode::Minimized);
     // SAFETY: as above.
     let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };

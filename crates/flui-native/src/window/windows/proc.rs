@@ -86,6 +86,11 @@ pub(crate) const CLOSE_WINDOW: u32 = WM_APP + 4;
 /// delivers what waits in the window's FIFO when it takes the message.
 pub(crate) const DELIVER_QUEUED: u32 = WM_APP + 5;
 
+/// Posted by a window that heard the displays changed: the broadcast reaches it before the monitors
+/// are read again, and may come inside a COM call, so the window follows them in a turn of its own
+/// ([`WindowContext::follow_displays`]).
+pub(crate) const FOLLOW_DISPLAYS: u32 = WM_APP + 9;
+
 /// One kind of work a window posts to itself from any thread, posted at most
 /// once until the window takes it: a burst of asks is one message, and one
 /// item for the owner's turn when the queue refuses it ([`OwnerQueue`]).
@@ -249,6 +254,8 @@ pub(crate) struct WindowContext {
     /// Posted by the off-owner occlusion worker when the window's desktop
     /// covering boolean changes.
     pub(crate) covering_post: WindowPost,
+    /// The window's request to follow a change of the displays ([`FOLLOW_DISPLAYS`]).
+    pub(super) displays_post: WindowPost,
     /// The popups of the window (`window::windows::popups`).
     pub(crate) popups: super::popups::Popups,
     /// Asks for the turn that brings them up to date.
@@ -930,7 +937,7 @@ impl WindowMessages for WindowProc {
             | WM_STYLECHANGED | WM_GETMINMAXINFO | REQUEST_FRAME | WM_SETCURSOR | WM_SETFOCUS
             | WM_KILLFOCUS | WM_ACTIVATE | WM_NCACTIVATE | WM_SETTINGCHANGE | WM_NCCALCSIZE
             | WM_NCHITTEST | WM_GETDPISCALEDSIZE | WM_DISPLAYCHANGE | SETTLE_POPUPS
-            | FOLLOW_NATIVE_VIEWS => true,
+            | FOLLOW_NATIVE_VIEWS | FOLLOW_DISPLAYS => true,
             WM_TIMER => wparam.0 == MODAL_DEADLINE_TIMER,
             WM_POWERBROADCAST => wparam.0 == PBT_APMRESUMESUSPEND as usize,
             WM_SYSCOMMAND => {
@@ -1504,6 +1511,15 @@ impl WindowProc {
                     LRESULT(0)
                 }
 
+                FOLLOW_DISPLAYS => {
+                    if let Some(ctx) = ctx
+                        && ctx.identity.halves() == (wparam.0, lparam.0)
+                    {
+                        ctx.follow_displays(hwnd);
+                    }
+                    LRESULT(0)
+                }
+
                 FOLLOW_NATIVE_VIEWS => {
                     if let Some(ctx) = ctx
                         && ctx.identity.halves() == (wparam.0, lparam.0)
@@ -1744,7 +1760,8 @@ impl WindowProc {
                 // and the pointer the window holds is clipped where the
                 // displays now show its client area, or let go. Only a
                 // let-go publishes: a window holding nothing samples no state
-                // inside the broadcast, which can arrive inside a COM call.
+                // inside the broadcast, which can arrive inside a COM call. The rest
+                // follows in a turn of its own (`FOLLOW_DISPLAYS`).
                 WM_DISPLAYCHANGE => {
                     if let Some(ctx) = ctx {
                         ctx.app_bars_may_have_changed(hwnd);
@@ -1753,7 +1770,8 @@ impl WindowProc {
                         if held && ctx.pointer_hold.get().is_none() {
                             ctx.publish_window_state(hwnd);
                         }
-                        ctx.cover_monitor(hwnd);
+                        ctx.displays.invalidate();
+                        ctx.displays_post.ask();
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }

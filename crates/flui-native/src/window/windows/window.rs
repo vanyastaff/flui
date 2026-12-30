@@ -582,6 +582,12 @@ impl WindowsWindow {
                 super::occlusion::COVERING_CHANGED,
                 queue.clone(),
             );
+            let displays_post = super::proc::WindowPost::new(
+                hwnd,
+                identity,
+                super::proc::FOLLOW_DISPLAYS,
+                queue.clone(),
+            );
             let composition = super::native_views::composition_of(hwnd);
             let views_post = super::proc::WindowPost::new(
                 hwnd,
@@ -628,6 +634,7 @@ impl WindowsWindow {
                 queue: queue.clone(),
                 deliveries,
                 covering_post,
+                displays_post,
                 popups: super::popups::Popups::default(),
                 popup_post: super::proc::WindowPost::new(
                     hwnd,

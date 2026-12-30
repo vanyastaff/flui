@@ -92,7 +92,7 @@ mod vk {
     pub const OEM_PERIOD: u16 = 0xBE;
     pub const OEM_2: u16 = 0xBF;
     pub const OEM_3: u16 = 0xC0;
-    /// The key beside the right Shift of a Brazilian keyboard's number pad.
+    /// The separator of a Brazilian keyboard's number pad.
     pub const ABNT_C2: u16 = 0xC2;
     pub const OEM_4: u16 = 0xDB;
     pub const OEM_5: u16 = 0xDC;

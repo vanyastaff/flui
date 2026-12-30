@@ -2078,7 +2078,8 @@ mod native_windows {
 
     /// A Control chord on a punctuation key is named by what the thread's
     /// layout puts on the key: on a German layout the key right of "ü" is "+",
-    /// under Shift "*", and the one right of "l" is "ö".
+    /// under Shift "*", and the one right of "l" is "ö". An accent that still waits
+    /// for its letter is no part of the name.
     #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
     fn a_control_chord_is_named_by_the_layout() {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
@@ -2098,12 +2099,25 @@ mod native_windows {
             DispatchEventResult::resolved(true, false)
         });
         let _layout = ThreadLayout::activate("00000407");
-        for (vk, scan, shift, typed) in [
-            (0xBB_usize, 0x1B_isize, false, "+"),
-            (0xBB, 0x1B, true, "*"),
-            (0xC0, 0x27, false, "\u{f6}"),
-            (0x31, 0x02, false, "1"),
+        let press = |vk: usize, scan: isize| {
+            let down = LPARAM(1 | (scan << 16));
+            // SAFETY: integer key data for the fixture's own HWND on this
+            // thread's queue.
+            unsafe { PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(vk), down) }
+                .expect("queue key message");
+            pump_translated(hwnd);
+        };
+        for (vk, scan, shift, after_accent, typed) in [
+            (0xBB_usize, 0x1B_isize, false, false, "+"),
+            (0xBB, 0x1B, true, false, "*"),
+            (0xC0, 0x27, false, false, "\u{f6}"),
+            (0x31, 0x02, false, false, "1"),
+            (0xBB, 0x1B, false, true, "+"),
         ] {
+            // The accent of the dead key right of "ß" waits for a letter.
+            if after_accent {
+                press(0xDD, 0x0D);
+            }
             let _held = ThreadKeyboardState::with_keys(&[
                 (VK_CONTROL, true),
                 (VK_LCONTROL, true),
@@ -2111,18 +2125,15 @@ mod native_windows {
                 (VK_LSHIFT, shift),
                 (VK_MENU, false),
             ]);
-            let down = LPARAM(1 | (scan << 16));
-            // SAFETY: integer key data for the fixture's own HWND on this
-            // thread's queue.
-            unsafe { PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(vk), down) }
-                .expect("queue key message");
-            pump_translated(hwnd);
+            press(vk, scan);
             assert_eq!(
                 pressed.borrow_mut().pop(),
                 Some(flui_platform::input::keyboard::Key::character(typed)),
                 "Ctrl+{typed}"
             );
         }
+        // A space takes the accent, so no later key of the thread meets it.
+        press(0x20, 0x39);
         window.close_now();
     }
 

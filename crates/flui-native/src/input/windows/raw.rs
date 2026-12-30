@@ -711,7 +711,11 @@ fn typed_without_control(message: KeyMessage, shift: bool) -> Option<Key> {
         )
     };
     let count = usize::try_from(units.unsigned_abs()).ok()?;
-    keys::wm_char_text(typed.get(..count)?).map(Key::character)
+    let text = keys::wm_char_text(typed.get(..count)?)?;
+    // An accent that waits and does not join the key comes first.
+    text.chars()
+        .next_back()
+        .map(|own| Key::character(own.to_string()))
 }
 
 /// Convert WM_KEYDOWN to W3C KeyboardEvent.
