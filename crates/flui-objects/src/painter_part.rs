@@ -14,8 +14,7 @@ use flui_rendering::{
 
 use crate::subscription::RenderSubscription;
 
-/// What a painter can mark: it draws, and may describe
-/// regions of what it drew.
+/// What a painter can mark: it draws, and may describe regions of what it drew.
 const PAINTER_MARKS: RenderUpdateImpact =
     RenderUpdateImpact::PAINT.union(RenderUpdateImpact::SEMANTICS);
 

@@ -3,7 +3,7 @@
 
 [chip_over_text]
 allocations = 99
-bytes = 14319
+bytes = 14263
 elements = 15
 reallocations = 1
 render_nodes = 8
