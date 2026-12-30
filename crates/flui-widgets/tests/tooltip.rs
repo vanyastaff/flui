@@ -251,7 +251,7 @@ fn the_pointer_may_rest_on_the_tip() {
 /// Both stand for a moment.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -            failure.contain(|| open.hide());
+/// -            failure.contain(|| open.give_way());
 /// +            let _ = open;
 /// ```
 #[test]
@@ -532,4 +532,35 @@ fn a_tip_says_what_it_says_now() {
     t.pump_for(FRAME);
     assert_eq!(*said.borrow(), "Pause");
     t.finish();
+}
+
+/// The tip the pointer brings takes the place of the keyboard's, which does not come back as its
+/// view is built anew.
+///
+/// Red-check: the two take turns.
+/// ```diff
+/// src/tooltip/tip.rs
+/// -        if self.is_wanted() {
+/// -            self.is_dismissed.set(true);
+/// -        }
+/// ```
+#[test]
+fn a_tip_that_gave_way_does_not_come_back() {
+    let shown = Shown::default();
+    let app = || {
+        WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(Row::new((
+            shown.tip("Cut", button()),
+            shown.tip("Copy", button()),
+        ))))
+    };
+    let mut scene = Scene::toolbar();
+    scene.shown = shown.clone();
+    scene.t.replace_root(app());
+    scene.press("Tab");
+    scene.point(150.0, 20.0);
+    assert_eq!(scene.words(), ["Copy"]);
+    scene.t.replace_root(app());
+    scene.wait(ms(1000));
+    assert_eq!(scene.words(), ["Copy"]);
+    scene.t.finish();
 }

@@ -17,8 +17,8 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
+use flui_foundation::{CreationSite, TextDirection};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::gesture::LongPressGestureRecognizer;
 use flui_interaction::pointer::HitTestBehavior;
@@ -131,7 +131,8 @@ impl RawTooltip {
         Said {
             message: Rc::clone(&self.message),
             look: Rc::clone(&self.look),
-            direction: Directionality::of(ctx),
+            // A tip needs one, and a view that shows none may stand where there is none.
+            direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
             hover_delay: self.hover_delay,
             reading_time: self.reading_time,
         }

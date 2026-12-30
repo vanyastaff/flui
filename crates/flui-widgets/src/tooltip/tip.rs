@@ -73,6 +73,8 @@ pub(super) struct Said {
 }
 
 struct Shown {
+    /// Where it stands, whatever the view sees above it now.
+    overlay: OverlayHandle,
     entry: OverlayEntry,
     /// Hears Escape before the focused view does.
     _escape: Option<GlobalKeyRegistration>,
@@ -191,6 +193,11 @@ impl Tip {
     fn let_go(&self, axis: usize) {
         let count = &self.covered[axis];
         count.set(count.get().saturating_sub(1));
+        self.wait_to_show();
+    }
+
+    /// Shows the tip after a wait if it is wanted and does not show: never in the build that runs.
+    fn wait_to_show(&self) {
         if self.is_wanted() && !self.is_shown() {
             let delay = self.said.borrow().hover_delay.max(WAY_TO_THE_TIP);
             self.after(delay, Then::Show);
@@ -302,7 +309,7 @@ impl Tip {
         };
         let mut failure = FirstPanic::new();
         if let Some(open) = overlay.tips().open(&self.this) {
-            failure.contain(|| open.hide());
+            failure.contain(|| open.give_way());
         }
         let tip = Weak::clone(&self.this);
         let entry = OverlayEntry::new(move |ctx| layer::shown(&tip, placed, ctx));
@@ -320,6 +327,7 @@ impl Tip {
             }
         }));
         drop(self.shown.replace(Some(Shown {
+            overlay: overlay.clone(),
             entry: entry.clone(),
             _escape: escape.ok(),
         })));
@@ -350,6 +358,15 @@ impl Tip {
         self.reconsider(self.reasons.get());
     }
 
+    /// Another tip opens. This one does not come back for a reason it has had all along, or the two
+    /// would take turns.
+    fn give_way(&self) {
+        if self.is_wanted() {
+            self.is_dismissed.set(true);
+        }
+        self.hide();
+    }
+
     fn hide(&self) {
         drop(self.wait.take());
         let Some(shown) = self.shown.take() else {
@@ -359,12 +376,9 @@ impl Tip {
         let mut reasons = self.reasons.get();
         reasons.reading = false;
         self.reasons.set(reasons);
-        if let Some(site) = self.site.borrow().as_ref()
-            && let Some(overlay) = &site.overlay
-        {
-            let now = site.clock.as_ref().map(|(_, timer)| timer.now());
-            overlay.tips().closed(&self.this, now);
-        }
+        let now = (self.site.borrow().as_ref())
+            .and_then(|site| site.clock.as_ref().map(|(_, timer)| timer.now()));
+        shown.overlay.tips().closed(&self.this, now);
         shown.entry.remove();
     }
 
@@ -376,6 +390,8 @@ impl Tip {
             self.hide();
         } else if let Some(shown) = &*self.shown.borrow() {
             shown.entry.mark_needs_build();
+        } else {
+            self.wait_to_show();
         }
     }
 

@@ -378,7 +378,7 @@ type FilterChipSelectCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>,
 /// - **Custom `delete_icon` widget override** — the delete affordance
 ///   always renders the M3 default glyph (`cancel` for [`Chip`], `clear` for
 ///   [`FilterChip`]).
-/// - **`delete_button_tooltip_message`** — the delete button's tooltip and name are always the
+/// - **`delete_button_tooltip_message`**: the delete button's tooltip and name are always the
 ///   ambient [`WidgetsLocalizations::delete_button_tooltip`].
 /// - **`focus_node`/`autofocus`** — [`InkWell`] itself has no `autofocus`
 ///   hook yet, matching every other selection-control's own deferred list.
