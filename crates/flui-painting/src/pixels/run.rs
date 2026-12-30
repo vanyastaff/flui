@@ -38,7 +38,8 @@ pub enum Held {
     /// The frame is within the tolerance of its reference.
     Matches,
     /// Drawn on another adapter than the named one, the frame is as like its reference as the
-    /// record asks: the report says how like. A run that requires goldens fails instead.
+    /// record asks: the report says how like. A run that requires goldens fails instead, as one
+    /// that cannot verify the frame.
     Alike(String),
     /// The frame was written as its reference.
     Blessed(PathBuf),
@@ -151,6 +152,9 @@ impl GoldenRun {
         let name = frame.name();
         let outcome = if self.run.bless {
             store.bless(adapter, frame)
+        } else if self.run.require && adapter != store.adapter() {
+            // A likeness would not be enough, and the new references are drawn from this report.
+            Ok(store.cannot_verify(adapter))
         } else {
             store.compare(adapter, frame)
         }
@@ -158,16 +162,9 @@ impl GoldenRun {
         self.run.log(told(&outcome), &store.reference_path(name));
         match outcome {
             GoldenOutcome::Matches { .. } => Ok(Held::Matches),
-            GoldenOutcome::Alike { likeness } => {
-                let report = format!("{name}: like its reference of another adapter: {likeness}");
-                if self.run.require {
-                    return Err(HoldFailure(format!(
-                        "{report}\nThe run requires goldens ({REQUIRE} is set), and only the \
-                         named adapter verifies one."
-                    )));
-                }
-                Ok(Held::Alike(report))
-            }
+            GoldenOutcome::Alike { likeness } => Ok(Held::Alike(format!(
+                "{name}: like its reference of another adapter: {likeness}"
+            ))),
             GoldenOutcome::Unchanged => Ok(Held::Unchanged),
             GoldenOutcome::Blessed { path } => Ok(Held::Blessed(path)),
             GoldenOutcome::Differs(mismatch) => {
@@ -368,6 +365,33 @@ mod tests {
             !dir.path().join("dot.png").exists(),
             "a bless off the named adapter writes no reference"
         );
+    }
+
+    /// Red-check: compare the frame whatever the run requires, and the failure names no adapter to
+    /// put into the record.
+    #[test]
+    fn a_frame_alike_on_another_adapter_verifies_nothing_where_goldens_are_required() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        store_in(dir.path())
+            .bless(&adapter(NAMED), &frame(&RED))
+            .expect("blesses");
+        let record = dir.path().join("goldens.toml");
+        let text = std::fs::read_to_string(&record).expect("the record");
+        std::fs::write(
+            &record,
+            format!("{text}\n[likeness]\nbeyond = 4\ndrift = 4.0\n"),
+        )
+        .expect("the record is written");
+        let store = GoldenStore::open(dir.path()).expect("the record opens");
+        let other = adapter("another card");
+
+        let alike = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
+        assert!(matches!(alike, Ok(Held::Alike(_))), "{alike:?}");
+        let failed = run(&[REQUIRE], dir.path())
+            .hold(&store, &other, &frame(&RED))
+            .expect_err("the run requires a verified frame");
+        assert!(failed.to_string().contains("another card"), "{failed}");
+        assert!(dir.path().join("failures/dot.actual.png").is_file());
     }
 
     #[test]

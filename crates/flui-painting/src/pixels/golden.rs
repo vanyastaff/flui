@@ -618,7 +618,8 @@ impl GoldenStore {
         Ok(GoldenOutcome::Blessed { path })
     }
 
-    fn cannot_verify(&self, run: &AdapterIdentity) -> GoldenOutcome {
+    /// That a frame drawn on `run` is not verified by its reference.
+    pub(super) fn cannot_verify(&self, run: &AdapterIdentity) -> GoldenOutcome {
         GoldenOutcome::CannotVerify {
             named: self.adapter.clone(),
             run: run.clone(),

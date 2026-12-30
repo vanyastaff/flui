@@ -2029,7 +2029,7 @@ ffmpeg -y -framerate 30 -i target/film/%04d.png -c:v libwebp_anim -q:v 92 -compr
 vector width), its driver info (the Mesa and LLVM versions), the backend and the rasteriser
 thread count, with the per-channel tolerance measured for it. The store and the metric are
 `flui_painting::pixels` (`GoldenStore`, `compare_rgba8`, feature `pixels`), and `GoldenRun`
-reads the run's variables below for every holder. A frame drawn on any other adapter is
+reads the run's variables below for every holder. A frame drawn on any other adapter is by default
 `CannotVerify`: the test skips and prints why, and fails when `FLUI_REQUIRE_GOLDENS` is set.
 
 A `goldens.toml` with a `[likeness]` table, as the engine's is, holds such a frame too, to look alike
@@ -2039,7 +2039,7 @@ around it, and `drift` the most the mean of a channel may differ in any square o
 that falls to the other side of a pixel moves neither by much; a lost line moves the first, and a shift, a
 fade or a wrong blend the second. So a card's own defect fails the test on the machine that has the card,
 and the nightly run holds the engine's goldens on Metal and Direct3D 12. Such a frame still verifies
-nothing on the named adapter: under `FLUI_REQUIRE_GOLDENS` it fails, and it is never blessed.
+nothing: under `FLUI_REQUIRE_GOLDENS` it is `CannotVerify` as before, and it is never blessed.
 
 ```sh
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's "Goldens on lavapipe" step does
