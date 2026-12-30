@@ -149,7 +149,7 @@ impl Scene {
     }
 
     /// What `read` answers of the field.
-    fn read<T>(&mut self, read: fn(&RenderEditable) -> T) -> T {
+    pub(crate) fn read<T>(&mut self, read: fn(&RenderEditable) -> T) -> T {
         let (_, value) = self
             .t
             .frame()

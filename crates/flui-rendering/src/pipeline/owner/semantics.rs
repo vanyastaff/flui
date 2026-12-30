@@ -315,9 +315,11 @@ struct BuiltSemanticsNode<'f> {
     reveal_rect: Rect<f64>,
     /// A child past `rect` is off screen: see [`PendingSemanticsNode::form`].
     clips_children: bool,
-    /// Everything below the node, merged content included, lies inside the
+    /// Everything shown below the node, merged content included, lies inside the
     /// rect of the node above it: see [`PendingSemanticsNode::form`].
     contained: bool,
+    /// The paint clips leave something of `rect`: see [`ClippedRect::is_shown`].
+    is_shown: bool,
     /// See [`PendingSemanticsNode::is_popup`].
     is_popup: bool,
     /// The label is read in parts, which are the children: the first stands for the node where it is
@@ -377,6 +379,21 @@ impl SemanticsChild<'_> {
         }
     }
 
+    fn is_shown(&self) -> bool {
+        match self {
+            Self::Built(built) => built.is_shown,
+            Self::Kept(kept) => kept.facts.is_shown,
+        }
+    }
+
+    /// Whether AccessKit's filter, leaving the node out with all below it where it lies outside
+    /// `rect`, leaves out nothing painted in `rect`.
+    fn may_be_left_out_of(&self, rect: &Rect<f64>) -> bool {
+        !is_nothing(self.rect())
+            && (!self.is_shown() || is_inside(self.rect(), rect))
+            && self.contained()
+    }
+
     fn holds_popup(&self) -> bool {
         match self {
             Self::Built(built) => built.holds_popup,
@@ -421,7 +438,7 @@ struct PendingSemanticsNode<'f> {
     /// clip inside its rect.
     clip_inside: bool,
     children: FrameVec<'f, SemanticsChild<'f>>,
-    /// The content merged into the node, which has no node of its own, lies
+    /// The content merged into the node, which has no node of its own, lies, where it is shown,
     /// inside its rect.
     absorbed_inside: bool,
     /// What is read in place of the node's label where the node is formed; merged into an ancestor,
@@ -430,6 +447,8 @@ struct PendingSemanticsNode<'f> {
     /// The node is the page of a popup, shown past whatever holds it (ADR-0536 §6): no node
     /// above clips its children, nor is hidden with it.
     is_popup: bool,
+    /// The paint clips leave something of `rect`: see [`ClippedRect::is_shown`].
+    is_shown: bool,
     /// The clips hide this node's own rect. The hidden flag belongs to the
     /// node it forms, not to its configuration: merged into an ancestor, it
     /// says nothing about the ancestor, whose own rect decides.
@@ -437,32 +456,32 @@ struct PendingSemanticsNode<'f> {
 }
 
 impl<'f> PendingSemanticsNode<'f> {
-    /// The node as published. It clips its children when everything below it
-    /// lies under a paint clip inside its rect and each child has an area and is
-    /// contained: everything below the child, at any depth, merged content
-    /// included, lies inside the rect of the node above it. That is a
-    /// scrollable's content past its viewport, which Flutter marks
+    /// The node as published. It clips its children when every child has an area
+    /// and is contained, the shown ones lie inside the rect of the node, and
+    /// either a child is past the paint clip or the clip itself lies inside the
+    /// rect. A child is contained when everything shown below it, at any depth,
+    /// merged content included, lies inside the rect of the node above it. That
+    /// is a scrollable's content past its viewport, which Flutter marks
     /// `isHidden`, and AccessKit's filter leaves it out of navigation except
     /// the first child past each edge, which a reader moves to in order to
     /// scroll it in.
     ///
-    /// The clip of the slot of the node a descendant sits under holds it, as
-    /// clips only narrow on the way down. AccessKit leaves out the whole
-    /// subtree of a node whose bounds miss its clipping parent's, and it
-    /// judges a node against its nearest ancestor that its filter keeps,
-    /// looking through generic containers. Containment makes any node it
-    /// leaves out lie, with everything below it, outside the node's rect,
-    /// which holds the clip, so nothing it leaves out is painted, however the
-    /// filter flattens the tree. Content laid out in a row past the edge but
-    /// translated back into view, or text a row merges that overflows it,
-    /// keeps the flag off. So does a list that fills only part of its
-    /// viewport (under a header, inside padding), whose rect is smaller than
-    /// the viewport's clip
-    /// ([gaps](../../../../../docs/gaps.md#a-list-that-fills-part-of-its-viewport-publishes-its-whole-cache-to-a-screen-reader)).
+    /// AccessKit leaves out the whole subtree of a node whose bounds miss its
+    /// clipping parent's, and it judges a node against its nearest ancestor
+    /// that its filter keeps, looking through generic containers. A shown node
+    /// lies, up to the clipping one, in shown nodes only, as clips only narrow
+    /// on the way down and a node's rect is what the clip leaves of it. So a
+    /// node outside the rect has nothing shown below it, however the filter
+    /// flattens the tree. The clip itself may reach past the rect: that of a
+    /// list under a header or inside padding does. Content laid out in a row
+    /// past the edge but translated back into view, or text a row merges that is
+    /// shown past it, keeps the flag off.
     ///
     /// A child with an empty or non-finite rect keeps the flag off: AccessKit
     /// counts a child with no area as outside its clipping parent and drops
-    /// it unless a sibling next to it lies inside.
+    /// it unless a sibling next to it lies inside. For the same reason one child at
+    /// least is shown: where none is, no child has such a sibling, and a reader would
+    /// find nothing to move to.
     fn form(mut self) -> SemanticsChild<'f> {
         let label_in_parts = !self.label_parts.is_empty();
         if label_in_parts {
@@ -481,19 +500,14 @@ impl<'f> PendingSemanticsNode<'f> {
         if self.hidden_by_clip && !holds_popup {
             self.config.set_hidden(true);
         }
-        let contained = self.absorbed_inside
-            && !holds_popup
-            && self.children.iter().all(|child| {
-                !is_nothing(child.rect())
-                    && is_inside(child.rect(), &self.rect)
-                    && child.contained()
-            });
-        let clips_children = self.clip_inside
-            && !self.children.is_empty()
-            && self
-                .children
-                .iter()
-                .all(|child| !is_nothing(child.rect()) && child.contained());
+        let holds_all_shown = self
+            .children
+            .iter()
+            .all(|child| child.may_be_left_out_of(&self.rect));
+        let contained = self.absorbed_inside && !holds_popup && holds_all_shown;
+        let clips_children = holds_all_shown
+            && self.children.iter().any(SemanticsChild::is_shown)
+            && (self.clip_inside || self.children.iter().any(|child| !child.is_shown()));
         let arena = *self.children.allocator();
         let node = BuiltSemanticsNode {
             source: self.source,
@@ -502,6 +516,7 @@ impl<'f> PendingSemanticsNode<'f> {
             reveal_rect: self.reveal_rect,
             clips_children,
             contained,
+            is_shown: self.is_shown,
             label_in_parts,
             is_popup: self.is_popup,
             holds_popup,
@@ -918,6 +933,7 @@ fn build_semantics_fragments_impl<'f>(
                     reveal_rect: Rect::ZERO,
                     clips_children: false,
                     contained: true,
+                    is_shown: true,
                     label_in_parts: false,
                     is_popup: false,
                     holds_popup: false,
@@ -962,6 +978,7 @@ fn build_semantics_fragments_impl<'f>(
             Rect::ZERO,
             ClippedRect {
                 rect: Rect::ZERO,
+                is_shown: false,
                 hidden: false,
                 dropped: true,
             },
@@ -1277,6 +1294,7 @@ fn build_semantics_fragments_impl<'f>(
         label_parts,
         absorbed_inside,
         is_popup: node.is_popup_boundary(),
+        is_shown: clipped.is_shown,
         hidden_by_clip: clipped.hidden,
     };
 
@@ -1452,6 +1470,7 @@ fn append_region_fragments<'f>(
             label_parts: Vec::new_in(regions.built),
             absorbed_inside: true,
             is_popup: false,
+            is_shown: clipped.is_shown,
             hidden_by_clip: clipped.hidden,
         };
         fragments.push(if decisions.forms_node {
@@ -1515,7 +1534,8 @@ fn merge_child_fragments<'f>(
             }
             SemanticsFragment::Pending(pending) => {
                 fold.absorb(&pending.config);
-                absorbed_inside &= pending.absorbed_inside && is_inside(&pending.rect, host);
+                absorbed_inside &= pending.absorbed_inside
+                    && (!pending.is_shown || is_inside(&pending.rect, host));
                 if children.capacity() == 0 {
                     // Nothing is listed yet, so `children` holds no memory: take this list over
                     // with room for the fragments still to come.

@@ -112,11 +112,10 @@ impl RenderBox for Measured {
 }
 
 /// A table of one row of two cells, whose columns are as wide as their content.
-fn row(content: Option<&Rc<ColumnContent>>, first: &Rc<Knobs>, second: &Rc<Knobs>) -> TreeNode {
-    let mut table =
-        RenderTable::new(2).with_default_column_width(TrackSize::Intrinsic { flex: None });
-    let _ = table.set_shared_content(content.cloned());
-    box_node(table)
+fn row(content: Option<&ColumnContent>, first: &Rc<Knobs>, second: &Rc<Knobs>) -> TreeNode {
+    let table = RenderTable::new(vec![TrackSize::Intrinsic { flex: None }; 2])
+        .with_shared_content(content.cloned());
+    box_node(Mounted::new(table))
         .child(box_node(Measured(first.clone())))
         .child(box_node(Measured(second.clone())))
 }
@@ -160,7 +159,7 @@ fn lay_out_again(run: &mut FrameRun, at: &str) {
 
 #[test]
 fn tables_of_one_record_line_up_whichever_of_them_grew_it() {
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     let cells = [30.0, 20.0, 10.0, 50.0].map(Knobs::wide);
     let mut run = shown([
         row(Some(&content), &cells[0], &cells[1]),
@@ -192,7 +191,7 @@ fn tables_of_one_record_line_up_whichever_of_them_grew_it() {
 
 #[test]
 fn a_width_no_column_can_have_widens_none() {
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
     let mut run = shown([
         row(Some(&content), &cells[0], &cells[1]),
@@ -222,7 +221,7 @@ fn a_width_no_column_can_have_widens_none() {
 /// The answer of one cell takes no width from the other rows of its table.
 #[test]
 fn a_width_no_column_can_have_leaves_the_other_rows_theirs() {
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     let cells = [30.0, 20.0, f64::INFINITY, 40.0].map(Knobs::wide);
     let mut table = row(Some(&content), &cells[0], &cells[1]);
     for cell in &cells[2..] {
@@ -237,7 +236,7 @@ fn a_width_no_column_can_have_leaves_the_other_rows_theirs() {
 #[test]
 fn a_cell_that_fails_to_measure_widens_no_column() {
     for (failure, starts) in [(Failure::Contained, 90.0), (Failure::EndsTheLayout, 30.0)] {
-        let content = Rc::new(ColumnContent::new());
+        let content = ColumnContent::new();
         let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
         let mut run = shown([
             row(Some(&content), &cells[0], &cells[1]),
@@ -263,7 +262,7 @@ fn a_cell_that_fails_to_measure_widens_no_column() {
 /// The host's wake runs in the layout of the table that grew a column: its panic fails no table.
 #[test]
 fn a_wake_that_panics_fails_no_table() {
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
     let mut run = shown([
         row(Some(&content), &cells[0], &cells[1]),
@@ -292,7 +291,7 @@ fn a_wake_that_panics_fails_no_table() {
 /// A table moved with its element, as a `GlobalKey` moves it, is told of a column again.
 #[test]
 fn a_table_moved_in_the_tree_joins_its_record_again() {
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
     let mut run = shown([
         row(Some(&content), &cells[0], &cells[1]),
@@ -316,7 +315,7 @@ fn a_table_moved_in_the_tree_joins_its_record_again() {
 
 #[test]
 fn a_closed_record_asks_no_cell_for_an_intrinsic_width() {
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
     let mut run = shown([
         row(Some(&content), &cells[0], &cells[1]),
@@ -340,7 +339,7 @@ fn a_closed_record_asks_no_cell_for_an_intrinsic_width() {
 
 #[test]
 fn a_dry_layout_writes_no_record() {
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
     let mut run = shown([
         row(Some(&content), &cells[0], &cells[1]),
@@ -368,7 +367,7 @@ fn told(content: &ColumnContent) -> String {
 
 #[test]
 fn a_detached_table_leaves_the_record() {
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
     let mut run = shown([
         row(Some(&content), &cells[0], &cells[1]),
@@ -383,17 +382,23 @@ fn a_detached_table_leaves_the_record() {
     assert_eq!(columns(&run, "a"), (70.0, 90.0));
 }
 
+/// `table`, with its columns shared by `content`.
+fn sharing(table: &Mounted<RenderTable>, content: Option<&ColumnContent>) -> RenderTable {
+    let table = table.configuration().clone();
+    table.with_shared_content(content.cloned())
+}
+
 /// Gives the table `at` another record.
-fn share(run: &mut FrameRun, at: RenderId, content: Option<&Rc<ColumnContent>>) {
-    update_render_object::<RenderTable>(run.owner_mut(), at, |table| {
-        table.set_shared_content(content.cloned())
+fn share(run: &mut FrameRun, at: RenderId, content: Option<&ColumnContent>) {
+    update_render_object::<Mounted<RenderTable>>(run.owner_mut(), at, |table| {
+        table.update(&mut sharing(table, content))
     });
     run.pump();
 }
 
 #[test]
 fn another_record_moves_the_table_to_it() {
-    let [first, second] = [(); 2].map(|()| Rc::new(ColumnContent::new()));
+    let [first, second] = [(); 2].map(|()| ColumnContent::new());
     let cells = [30.0, 20.0, 10.0, 10.0].map(Knobs::wide);
     let mut run = shown([
         row(Some(&first), &cells[0], &cells[1]),
@@ -404,8 +409,8 @@ fn another_record_moves_the_table_to_it() {
     assert_eq!(columns(&run, "b"), (10.0, 20.0), "by its own cells alone");
     assert_eq!((told(&first), told(&second)), ("1".into(), "1".into()));
 
-    let same = edit_render_object::<RenderTable, _>(run.owner_mut(), b, |table| {
-        table.set_shared_content(Some(second.clone()))
+    let same = edit_render_object::<Mounted<RenderTable>, _>(run.owner_mut(), b, |table| {
+        table.update(&mut sharing(table, Some(&second)))
     });
     assert_eq!(same, flui_rendering::RenderUpdateImpact::NONE);
 
@@ -420,8 +425,8 @@ fn another_record_moves_the_table_to_it() {
     share(&mut run, b, None);
     assert_eq!(told(&second), "0");
     assert_eq!(columns(&run, "b"), (80.0, 90.0));
-    let same = edit_render_object::<RenderTable, _>(run.owner_mut(), b, |table| {
-        table.set_shared_content(None)
+    let same = edit_render_object::<Mounted<RenderTable>, _>(run.owner_mut(), b, |table| {
+        table.update(&mut sharing(table, None))
     });
     assert_eq!(same, flui_rendering::RenderUpdateImpact::NONE);
 }
@@ -429,18 +434,17 @@ fn another_record_moves_the_table_to_it() {
 #[test]
 fn a_table_of_one_row_fills_a_tight_height_only_with_a_shared_record() {
     use flui_rendering::parent_data::TableCellVerticalAlignment::Bottom;
-    let content = Rc::new(ColumnContent::new());
+    let content = ColumnContent::new();
     for (content, rows, top) in [
         (Some(&content), 1, 38.0),
         (None, 1, 0.0),
         (Some(&content), 2, 0.0),
     ] {
-        let mut table = RenderTable::new(1).with_default_vertical_alignment(Bottom);
-        if content.is_some() {
-            let _ = table.set_shared_content(content.cloned());
-        }
+        let table = RenderTable::new([TrackSize::Flex(1.0)])
+            .with_vertical_alignment(Bottom)
+            .with_shared_content(content.cloned());
         let cell = || box_node(Measured(Knobs::wide(30.0)));
-        let mut node = box_node(table).child(cell().label("cell"));
+        let mut node = box_node(Mounted::new(table)).child(cell().label("cell"));
         for _ in 1..rows {
             node = node.child(cell());
         }

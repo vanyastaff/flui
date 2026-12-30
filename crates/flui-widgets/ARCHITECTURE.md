@@ -1809,6 +1809,23 @@ to a plain model of the controller.
 pause and undoes whatever happened to fall in it; and recording in the key handler, which misses the
 edits of an input method.
 
+### A caret goes to a side of the screen, a selection along the text
+
+Left and Right without Shift move the caret of a field to the side they name, over whatever is
+painted there: on in the text or back in it, by the direction of the word
+(`TextPainter::step_to_side`). By word a step stops where the text turns. An arrow leaves a selection on
+one line at the end painted on that side, and one over several lines at its end in the text; a word key
+goes on from the caret, on Apple platforms from that end. Flutter 3.50.4 steps by offset, so over English
+in a Hebrew line Left goes right; GTK 4 and Firefox move as FLUI does.
+
+With Shift the moving end goes by offset, in a field and in a `SelectionArea` alike: what is selected
+is one stretch of the text, and an end stepped by what is painted makes it jump where the text turns.
+Firefox extends by offset too (`bidi.edit.caret_movement_style` 2). Which side is on in the text is how
+the paragraph of the anchor reads (`TextPainter::reading_direction`): the way of its words and numbers
+where they all read one way, and the application's in one that turns. So English in a right-to-left
+application is selected as English is, and Left and Shift+Left can differ only over text painted against
+its paragraph. The keys to an end of the line follow the paragraph the same way.
+
 ### An Apple field answers the keys of the Cocoa text system
 
 On macOS and iOS a field takes the keys every text field of the system takes: Command with

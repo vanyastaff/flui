@@ -3,7 +3,8 @@
 //! and input-region walks read the reported clip.
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
-//! one of them lies outside it (`RenderGrid`, `RenderSingleChildViewport`). A box written as its
+//! one of them lies outside it (`RenderSingleChildViewport`, `RenderToolbarItems`,
+//! `RenderToolbarPages`). A box written as its
 //! configuration (ADR-0521) keeps none: its node keeps where the child lies, or whether it holds the
 //! several it shows (`Kept`), and its hook
 //! `clip` answers from that through [`clip_to_box`]. [`SliverParts`] is the answer of a sliver
@@ -204,12 +205,6 @@ impl OverflowClip {
     /// The box's rectangle when it must clip and `behavior` clips, else `None`.
     pub(crate) fn clip(&self, behavior: Clip, size: Size) -> Option<Rect> {
         (self.clips && behavior != Clip::None).then(|| Rect::from_origin_size(Point::ZERO, size))
-    }
-
-    /// Whether the box must clip: a child of the last committed layout lies outside it, or no
-    /// layout has committed an answer since the last one began.
-    pub(crate) const fn clips(&self) -> bool {
-        self.clips
     }
 }
 

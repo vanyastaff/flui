@@ -320,7 +320,7 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
         },
         |t| {
             t.frame()
-                .only::<flui_objects::RenderTable>()
+                .only::<Mounted<flui_objects::RenderTable>>()
                 .expect("one table")
                 .render
         },

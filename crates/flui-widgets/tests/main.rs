@@ -139,6 +139,8 @@ mod editable_text_clicks;
 mod editable_text_clipboard;
 #[path = "editable_text_composing.rs"]
 mod editable_text_composing;
+#[path = "editable_text_directions.rs"]
+mod editable_text_directions;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

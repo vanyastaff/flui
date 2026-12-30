@@ -166,6 +166,14 @@ impl PixelBox {
         self.left >= self.right || self.top >= self.bottom
     }
 
+    /// Its sides in whole pixels.
+    pub(crate) fn size(self) -> (u32, u32) {
+        (
+            (self.right - self.left) as u32,
+            (self.bottom - self.top) as u32,
+        )
+    }
+
     /// The pixels the box holds.
     pub(crate) fn area(self) -> f64 {
         (f64::from(self.right) - f64::from(self.left)).max(0.0)

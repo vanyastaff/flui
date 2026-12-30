@@ -1569,6 +1569,22 @@ impl flui_native::AppHandler for RunnerHandler {
         });
     }
 
+    /// The links of `opened` the application declares no scheme or domain
+    /// for ([`OpenRouting::refused_links`](super::opened::OpenRouting::refused_links)).
+    /// `None` when asking panics (a log subscriber's panic while a link is
+    /// parsed): this run then ends, and the launch belongs to the process
+    /// that asked.
+    fn refused_links(
+        &self,
+        _: &flui_native::OwnerPlatform,
+        opened: &flui_platform::Opened,
+    ) -> Option<flui_native::RefusedLinks> {
+        contained(None, "application links", || {
+            self.route(|routes| routes.opened.clone())
+                .map(|routing| routing.refused_links(opened))
+        })
+    }
+
     fn session_end(
         &self,
         _: &flui_native::OwnerPlatform,
