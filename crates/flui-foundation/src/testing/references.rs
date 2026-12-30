@@ -1,4 +1,5 @@
-//! What a test run does with the files its tests hold something against: golden pictures and layouts.
+//! What a test run does with the files its tests hold something against: golden pictures, layouts and the
+//! captures of the driver.
 //! One policy for every kind, so `flui test --bless` writes them all and says which, and one store in
 //! which what differs waits for `flui test --review` (ADR-0610).
 

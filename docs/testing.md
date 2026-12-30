@@ -2181,6 +2181,14 @@ runs no script and loads nothing. `flui drive references list`, `show`, `accept`
 script, and `references_list` and `references_show` of `flui mcp --caps pixels` for a model, which takes a change only
 under `--allow references`. Nothing is taken where `CI` is set, whichever of them asks.
 
+A capture of a running application waits there as a golden does. `flui-driver`'s `Window::expect_baseline`, with the
+feature `testing`, holds a stable capture to `<directory>/<name>/<source>-<backend>-<os>.png`: `flui test --bless`
+writes the baselines that are missing or have other pixels, and without it one that differs, or is missing for this
+source, backend and system, fails its test, writes nothing into the repository and waits for the review.
+
+A golden that this machine cannot verify does not fail its test without `--goldens`, so the report says of which test
+it is: `unverified` of `test.case`, and in the file of `--junit` the property `flui.unverified` of the test's case.
+
 `cargo nextest run` and an editor leave their changes in the same store once the project names it in
 `.cargo/config.toml`; without the variable nothing waits:
 

@@ -5,8 +5,8 @@
   and `Window::expect_stable_for`; masks by locator or region (`Mask`); pixelmatch's YIQ metric
   with a threshold, a pixel or ratio budget and opt-in anti-aliasing excuse (`metric`,
   `Tolerance`); PNG baselines keyed by source, backend and OS (`Baselines`,
-  `Window::expect_baseline`) that leave `.new.png` and `.diff.png` for review, with the update modes
-  `none`, `missing`, `changed` and `all` (`FLUI_DRIVER_UPDATE_BASELINES`, refused under `CI`); and
+  `Window::expect_baseline`) behind the feature `testing`, held by the policy of the
+  other references (`flui test --bless` writes one, and what differs waits for `flui test --review`); and
   predicates on one capture (`expect_color_at`, `expect_uniform`, `expect_same_as`,
   `expect_differs_from`). A PNG is bounded by its file length and declared size before it is
   decoded.

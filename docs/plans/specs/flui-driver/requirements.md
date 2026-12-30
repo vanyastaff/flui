@@ -216,10 +216,9 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   id and source.
 - **R22.** Baseline comparison captures until two consecutive frames match. It masks regions by
   locator, compares with a per-pixel YIQ threshold plus a pixel-count or ratio budget, and keys
-  baselines by backend and OS. On failure it writes `.new` and `.diff` images. The update modes are
-  `none` (the default), `missing` (create absent baselines only), `changed` (rewrite failing ones)
-  and `all`, the same set Playwright uses. None of them runs implicitly in CI. A missing baseline
-  is a failure, never a pass, and a run that only created baselines still fails. Every comparison
+  baselines by backend and OS. A baseline is a reference of the project as a golden is: one policy says whether a run
+  writes it (`flui test --bless`) or holds to it, and what differs waits for a review (ADR-0610). A missing baseline
+  is a failure, never a pass, and a test that fails writes nothing into the repository. Every comparison
   records the renderer (adapter and backend), the font set and the scale factor, because
   environment drift is the main flake source Argos and Playwright document.
 - **R23.** Baseline-free predicates: colour at a point within tolerance, region differs from or
@@ -478,7 +477,7 @@ needs none of them. Everything comes in the box.
   command that installs it, never a silent download. The driver opens no network
   connection beyond loopback and the `adb` forward.
 - **R48.** What paid services sell is built in:
-  - **Visual and layout review:** `flui test --review` shows every golden and layout a run found to differ
+  - **Visual and layout review:** `flui test --review` shows every reference a run found to differ
     or to be new, but for the first golden of a crate, whose `goldens.toml` a bless writes, with its numbers and
     the files of before, after and difference, and each is
     accepted or refused alone, which writes the reference or leaves it (ADR-0610). `--page` writes the pictures
@@ -698,7 +697,6 @@ corrected three draft errors:
 
 It also added, from shipped tools:
 - finding outcomes (`needs_review`, `suppressed`) and a text-scale audit (R41, R41a);
-- Playwright's update modes (R22);
 - dropped and janky frames reported apart, with INP's phases and iteration rules (R37, R37a);
 - token budgets and narrowing hints for agents (R15, R16, R28a);
 - Windows isolation candidates that must pass a spike (R14b);

@@ -118,7 +118,7 @@ pub(super) fn dialog(text: &str) -> Result<Value, String> {
     })
 }
 
-/// A change of a golden or a layout.
+/// A change of a reference.
 pub(super) fn change(text: &str) -> Result<Value, String> {
     let id = text.parse::<ChangeId>().map_err(|_| {
         format!(

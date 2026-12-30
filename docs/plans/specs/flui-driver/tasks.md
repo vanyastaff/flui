@@ -47,7 +47,7 @@
 | FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; what breaks as the text grows by `audit.text_scale` (ADR-0605, `crates/flui-protocol/src/client/text_scale.rs`); near-miss edges and waivers are missing |
 | FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `Settled::expect_layout`, `window.layout_shifts` |
 | FD25 | Parity coverage | partly | the matrix is held by `crates/flui-native/src/testing/parity.rs`; the sections without `held_nightly`, and a check that the named tests ran, are missing |
-| FD26 | Self-contained: review of changed references | partly | ADR-0610: `crates/flui-driver/src/references.rs`, `tests/references.rs`; `flui test --review`, `flui drive references`, `references_*` of `flui mcp`; the driver's own pixel baselines and the JUnit property of an unverified reference are missing |
+| FD26 | Self-contained: review of changed references | done | ADR-0610: `crates/flui-driver/src/references.rs`, `tests/references.rs`; `flui test --review`, `flui drive references`, `references_*` of `flui mcp`; captures: `a_capture_that_differs_waits_and_is_what_a_bless_writes` (`crates/flui-driver/tests/pixels.rs`); JUnit: `a_passing_test_says_in_the_report_what_it_did_not_verify` (`crates/flui-cli/tests/cli_test_goldens.rs`) |
 | FD27 | `Inspect` core | done | #1773; `crates/flui-foundation/tests/inspect.rs` |
 | FD28 | Migration onto `Inspect`; `Diagnosticable` deleted | done | #2163, #2168 |
 | FD29 | Tracing conventions and one span stream | done | #2184, #2189 |
@@ -282,18 +282,6 @@ graph LR
     `flui-native` reads the host and nextest's JUnit file of the night from two variables and fails for a
     name that is absent or skipped. The nightly job of each host runs it last, which the owner starts.
 - **Done when:** every section is `held_nightly`, and a night without one of its tests is red.
-
-### FD26. Self-contained
-
-- **Changes:**
-  - built (ADR-0610): what differs from a golden or a layout waits in one store
-    (`flui_foundation::testing::references`), which `flui_driver::references` reads for `flui test --review`,
-    its page (`--page FILE`), `flui drive references` and the rows `references.*`, the two that write listed
-    by `flui mcp` only under `--allow references`;
-  - left: the driver's own pixel baselines (`pixels/baseline.rs`) leave their candidates in that store,
-    and their variable and `.new.png` files go;
-  - left: in the JUnit file of `flui test`, a property for each reference a passing test could not verify.
-- **Done when:** no `.new.png` is written, and a passing test that verified nothing says so in the JUnit file.
 
 ### FD30. Creation sites and tree context on errors
 
