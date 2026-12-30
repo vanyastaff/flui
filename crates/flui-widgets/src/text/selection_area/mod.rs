@@ -777,7 +777,8 @@ impl SelectionModel {
 
     /// The area's texts changed as `change` says, in a build or as it ends. While something is
     /// selected, the selection is settled over them after the frame, once they are laid out: see
-    /// [`settle_selection`](Self::settle_selection). A text that holds no end leaves nothing to
+    /// [`settle_selection`](Self::settle_selection). A text that holds no end, and in which no drag
+    /// under way began, leaves nothing to
     /// settle. A text that moved takes the edge of its host's part along at once, in the build that
     /// moved it.
     /// Without a post-frame lane a selection keeps naming a departed
@@ -796,7 +797,7 @@ impl SelectionModel {
                 }
                 self.selection.borrow().is_some()
             }
-            TextsChange::Left(text) => holds_an_end(text),
+            TextsChange::Left(text) => holds_an_end(text) || self.drag_began_in(text),
         };
         if !settles || self.settle_pending.replace(true) {
             return;
@@ -834,15 +835,19 @@ impl SelectionModel {
         if !self.mounted.get() {
             return;
         }
-        let Some(selection) = self.selection.borrow().clone() else {
-            return;
-        };
-        if self.registry.snap(&selection).is_some() {
+        let selection = self.selection.borrow().clone();
+        let stays = (selection.as_ref()).is_none_or(|it| self.registry.snap(it).is_some());
+        if stays {
+            // The ends are where they were, though a drag may have begun in a text that left.
+            self.rebase_drag(|at| self.registry.holds(at.text()), selection.as_ref());
             let mut failure = FirstPanic::new();
             self.republish_ends(&mut failure);
             failure.resume();
             return;
         }
+        let Some(selection) = selection else {
+            return;
+        };
         let ordered = self.ordered();
         let held = |at: &DocumentPosition| ordered.rank_of(at).is_some();
         let (anchor_held, focus_held) = (held(selection.anchor()), held(selection.focus()));
@@ -1004,6 +1009,12 @@ impl SelectionRegistry {
         if let Some(on_change) = self.on_change.borrow().as_ref() {
             on_change(change);
         }
+    }
+
+    /// Whether `text` is one of the area's.
+    fn holds(&self, text: &SemanticsAnchor) -> bool {
+        let entries = self.entries.borrow();
+        entries.iter().any(|entry| entry.anchor == *text)
     }
 
     /// `selection` with each end in a registered text, its byte clamped to

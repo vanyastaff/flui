@@ -27,7 +27,7 @@ use flui_painting::typography::{LineMetrics, TextAffinity, TextPosition};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers};
 use flui_rendering::pipeline::PipelineOwner;
-use flui_semantics::{DocumentPosition, DocumentSelection};
+use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 
@@ -557,6 +557,12 @@ impl SelectionModel {
         if drag.as_ref().is_some_and(|drag| drag.input == input) {
             *drag = None;
         }
+    }
+
+    /// Whether the drag in progress started in `text`.
+    pub(super) fn drag_began_in(&self, text: &SemanticsAnchor) -> bool {
+        let drag = self.pointer.drag.borrow();
+        drag.as_ref().is_some_and(|drag| drag.start.text() == text)
     }
 
     /// A text the drag in progress started on left: the drag goes on from
