@@ -413,7 +413,7 @@ impl<'a> Menu<'a> {
             TextDirection::Rtl => ("ArrowLeft", "ArrowRight"),
         };
         let is_submenu = matches!(self.at(depth)[line].of, Of::Submenu(_));
-        let mut go = |menu: &mut Self, key: &str, to: usize| {
+        let go = |menu: &mut Self, key: &str, to: usize| {
             menu.key(key);
             menu.close_from(depth);
             menu.focus = (depth, to);
