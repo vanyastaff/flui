@@ -298,8 +298,8 @@ pub(crate) fn a_click_with_shift_after_a_click_is_no_double_click() {
 /// Red-check: scroll to the caret, which stands on the next line.
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -let within = unit == PressUnit::Paragraph
-/// +let within = false
+/// -if stays && ctrl.caret_byte_offset() == to.offset {
+/// +if false {
 /// ```
 pub(crate) fn a_third_click_on_the_last_line_shown_scrolls_nothing() {
     let mut scene = Scene::on(
@@ -393,5 +393,55 @@ pub(crate) fn a_finger_that_slides_ends_the_run() {
     press_again(&mut scene, &finger, 5);
     assert_eq!(scene.controller.selection(), 5..5);
     finger.release(&mut scene.t);
+    scene.t.finish();
+}
+
+/// A drag by paragraph past the bottom of the field scrolls it, from a paragraph on the last
+/// line it shows too.
+pub(crate) fn a_drag_by_paragraph_past_the_edge_scrolls() {
+    let mut scene = Scene::on(
+        TargetPlatform::Windows,
+        "a\nb\nc\nd\ne\nf",
+        FieldLines::many(3..=3),
+    );
+    let mouse = HeldPointer::mouse();
+    let (top, line) = (scene.before(0).y, scene.before(2).y - scene.before(0).y);
+    press(&mut scene, &mouse, 4);
+    press_again(&mut scene, &mouse, 4);
+    press_again(&mut scene, &mouse, 4);
+    let at = scene.before(4);
+    for below in 1..4 {
+        let to = LogicalPoint::new(at.x + f64::from(below), at.y + line);
+        mouse.move_to(&mut scene.t, to);
+        scene.settle();
+    }
+    assert_eq!(scene.controller.selection(), 4..11);
+    assert!(scene.before(0).y < top - line, "the text went up");
+    mouse.release(&mut scene.t);
+    scene.t.finish();
+}
+
+/// A press the platform takes away ends the run: the next click places the caret.
+///
+/// Red-check: count on after it.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -.is_some_and(|run| contact == Some(run.pointer.id))
+/// +.is_some_and(|_| contact.is_none())
+/// ```
+pub(crate) fn a_press_taken_away_ends_the_run() {
+    let mut scene = Scene::on(
+        TargetPlatform::Windows,
+        "one two three four",
+        FieldLines::ONE,
+    );
+    let mouse = HeldPointer::mouse();
+    press(&mut scene, &mouse, 5);
+    press_again(&mut scene, &mouse, 5);
+    mouse.cancel(&mut scene.t);
+    scene.t.pump_for(BETWEEN);
+    press(&mut scene, &mouse, 5);
+    assert_eq!(scene.controller.selection(), 5..5);
+    mouse.release(&mut scene.t);
     scene.t.finish();
 }

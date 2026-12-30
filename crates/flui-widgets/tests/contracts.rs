@@ -494,6 +494,14 @@ fn text_field_clicks() {
                 "editable_text_clicks::a_finger_that_slides_ends_the_run",
                 crate::editable_text_clicks::a_finger_that_slides_ends_the_run,
             ),
+            (
+                "editable_text_clicks::a_drag_by_paragraph_past_the_edge_scrolls",
+                crate::editable_text_clicks::a_drag_by_paragraph_past_the_edge_scrolls,
+            ),
+            (
+                "editable_text_clicks::a_press_taken_away_ends_the_run",
+                crate::editable_text_clicks::a_press_taken_away_ends_the_run,
+            ),
         ],
     );
 }

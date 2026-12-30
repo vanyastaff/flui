@@ -886,7 +886,8 @@ pub struct EditableTextState {
     /// shows of it to the scroll view around the field.
     chip_reveal: Rc<ScrollReveal>,
     /// Whether the focused field brings its caret into view: not while a
-    /// contact in the field gave it the focus, until the caret moves, so a
+    /// contact in the field gave it the focus or selected a paragraph whose break
+    /// alone is below the view, until the caret moves, so a
     /// press does not scroll the text from under the finger.
     reveals_caret: Rc<Cell<bool>>,
     /// What the field asks of the input method, read by the text store's

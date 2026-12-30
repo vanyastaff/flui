@@ -60,15 +60,23 @@ fn shift_anchor(
     }
 }
 
-/// How far below the top of the field a point of the root is; `None` for a field no frame laid
-/// out.
-fn y_in_field(owner: &PipelineCell, anchor: &SubtreeAnchor, global: Offset<f64>) -> Option<f64> {
-    with_editable_global(owner, anchor, |_, to_root| {
-        let (_, y) = to_root
-            .try_inverse()?
-            .unproject_to_plane(global.dx, global.dy)?;
-        Some(y)
+/// Whether the caret at `end`, past the break that ends a paragraph, is below the last line a
+/// field `height` tall shows, and the break itself is on that line.
+fn only_the_break_is_past_the_view(
+    owner: &PipelineCell,
+    anchor: &SubtreeAnchor,
+    end: usize,
+    height: f64,
+) -> bool {
+    with_editable_global(owner, anchor, |editable, _| {
+        let shown = |offset: usize| {
+            let caret = editable.caret_rect_at(TextPosition::downstream(offset))?;
+            // Half a pixel of rounding.
+            Some(caret.top() >= -0.5 && caret.bottom() <= height + 0.5)
+        };
+        Some(shown(end.checked_sub(1)?)? && !shown(end)?)
     })
+    .unwrap_or(false)
 }
 
 impl EditableTextState {
@@ -173,26 +181,25 @@ impl EditableTextState {
         };
 
         // Selects from `from` to `to`, what a press or a move at a point of the field selected.
-        // The caret of a paragraph stands under it, at the start of the next one. Below the
-        // last line the field shows it is not scrolled to while the pointer is in the field:
-        // the text would move under the pointer, which would then select what came there.
+        // The caret of a paragraph stands past its break, at the start of the next one. When
+        // that alone is below what the field shows, the field does not scroll to it: the text
+        // would move under the pointer, whose next move would select what came there.
         let select = {
             let controller = Rc::clone(&controller);
             let (owner, anchor) = (self.pipeline_owner.clone(), self.inner_anchor.clone());
             let scroll = self.scroll.clone();
-            move |unit: PressUnit, pointer: Offset<f64>, from: usize, to: TextPosition| {
+            move |unit: PressUnit, from: usize, to: TextPosition| {
                 let ctrl = controller.borrow().clone();
-                let within = unit == PressUnit::Paragraph
-                    && (!scrolls
-                        || owner.as_ref().is_some_and(|owner| {
-                            surface_point_in_root(owner, &anchor, pointer)
-                                .and_then(|at| y_in_field(owner, &anchor, at))
-                                .is_some_and(|y| {
-                                    (0.0..=scroll.viewport_dimension_pixels()).contains(&y)
-                                })
-                        }));
+                let stays = scrolls
+                    && unit == PressUnit::Paragraph
+                    && to.offset > from
+                    && owner.as_ref().is_some_and(|owner| {
+                        let height = scroll.viewport_dimension_pixels();
+                        only_the_break_is_past_the_view(owner, &anchor, to.offset, height)
+                    });
                 ctrl.select_to(from, to);
-                if within {
+                // A listener that moved the caret elsewhere has it shown.
+                if stays && ctrl.caret_byte_offset() == to.offset {
                     reveals_caret.set(false);
                 }
             }
@@ -251,7 +258,7 @@ impl EditableTextState {
                         } else if admitted.unit == PressUnit::Character {
                             ctrl.move_caret_to(to, false);
                         } else {
-                            select(admitted.unit, position, range.start, to);
+                            select(admitted.unit, range.start, to);
                         }
                     }
                 });
@@ -314,7 +321,7 @@ impl EditableTextState {
                 let Some(provisional) = resolve(position) else {
                     return;
                 };
-                // Shift keeps where the selection began, so its press belongs to no run.
+                // Shift keeps where the selection began, so its press counts as a first one.
                 let extends = press.modifiers.contains(Modifiers::SHIFT);
                 let count = presses_before
                     .filter(|run| !extends && run.goes_on_with(press, position, &settings))
@@ -412,9 +419,9 @@ impl EditableTextState {
                 // neither moved, which a move stream reports constantly.
                 if drag.unit != PressUnit::Character && range.start < anchor.0 {
                     let start = TextPosition::downstream(range.start);
-                    select(drag.unit, position, anchor.1, start);
+                    select(drag.unit, anchor.1, start);
                 } else {
-                    select(drag.unit, position, anchor.0, end);
+                    select(drag.unit, anchor.0, end);
                 }
             }
         };
