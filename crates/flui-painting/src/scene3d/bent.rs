@@ -41,35 +41,45 @@ impl MeshInstance3d {
     /// where it is not [bent](Self::is_bent).
     #[must_use]
     pub fn bent_vertices(&self) -> Option<impl ExactSizeIterator<Item = Vertex3d> + '_> {
-        let mut morph = (self.changes()).map(|(targets, weights)| targets.walk(weights));
         let bends = self.bends();
-        if morph.is_none() && bends.is_none() {
+        if self.changes().is_none() && bends.is_none() {
             return None;
         }
-        let vertices = self.mesh.vertices().iter().enumerate();
-        Some(vertices.map(move |(at, vertex)| {
-            let vertex = match &mut morph {
-                Some(morph) => morph.moved(at, vertex),
-                None => *vertex,
-            };
-            match bends {
-                Some((skin, pose)) => skin.bend(at, &vertex, pose),
-                None => vertex,
-            }
+        let made = self.changed_vertices();
+        Some((0..made.len()).map(move |at| match bends {
+            Some((skin, pose)) => skin.bend(at, &made[at], pose),
+            None => made[at],
         }))
     }
 
-    /// Whether each vertex, where it is shown, has a place an `f32` holds.
+    /// Whether each vertex, where it is shown and on its way there, has a place an `f32` holds.
     pub(super) fn has_finite_vertices(&self) -> bool {
         let (low, high) = self.bounds();
-        low.iter().chain(&high).all(|part| part.is_finite())
+        let (made_low, made_high) = self.mesh.bounds();
+        let made = made_low.iter().chain(&made_high);
+        let made = made.fold(0.0_f64, |far, end| far.max(f64::from(*end).abs()));
+        let way = self.changes();
+        let way = way.map_or(0.0, |(targets, weights)| targets.way(weights));
+        low.iter().chain(&high).all(|part| part.is_finite()) && ((made + way) as f32).is_finite()
     }
 
     /// The vertices as they are shown, before `transform`.
     pub(super) fn vertices(&self) -> Cow<'_, [Vertex3d]> {
+        if self.bends().is_none() {
+            return self.changed_vertices();
+        }
         match self.bent_vertices() {
             Some(bent) => Cow::Owned(bent.collect()),
             None => Cow::Borrowed(self.mesh.vertices()),
+        }
+    }
+
+    /// The vertices of the mesh where its targets take them, before its joints.
+    fn changed_vertices(&self) -> Cow<'_, [Vertex3d]> {
+        let vertices = self.mesh.vertices();
+        match self.changes() {
+            Some((targets, weights)) => Cow::Owned(targets.moved(vertices, weights)),
+            None => Cow::Borrowed(vertices),
         }
     }
 

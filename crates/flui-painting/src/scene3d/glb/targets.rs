@@ -10,10 +10,41 @@ use super::{
     json::{JsonObject, JsonValue, whole_number},
 };
 
-/// The offsets the targets of a file may state together, one for each vertex of each target, and the
-/// instances of its scene go through in a frame: 52 shapes of a face of 80 000 vertices. Many targets
-/// may name one accessor, and many nodes one mesh, so the bytes of a file do not bound it.
+/// The offsets that move a vertex the targets of a file may have together, and those the instances of its
+/// scene go through in a frame: 52 shapes of a face of 80 000 vertices, each moved in all of them. Many
+/// targets may name one accessor, and many nodes one mesh, so the bytes of a file do not bound it.
 pub(super) const MAX_MORPH_OFFSETS: usize = 4_194_304;
+
+/// The vertices of all targets of a file that are looked at, whether they move or not, and the
+/// indices where normals or tangents are computed with them.
+const MAX_TARGET_READS: usize = 67_108_864;
+
+/// What the targets of a file may still take of its limits.
+pub(super) struct TargetAllowance {
+    offsets: usize,
+    reads: usize,
+}
+
+impl TargetAllowance {
+    pub(super) const fn new() -> Self {
+        Self {
+            offsets: MAX_MORPH_OFFSETS,
+            reads: MAX_TARGET_READS,
+        }
+    }
+
+    fn take_reads(&mut self, count: usize) -> Result<(), GlbError> {
+        let left = self.reads.checked_sub(count);
+        self.reads = left.ok_or(GlbError::InvalidAccessor)?;
+        Ok(())
+    }
+
+    fn take_offsets(&mut self, count: usize) -> Result<(), GlbError> {
+        let left = self.offsets.checked_sub(count);
+        self.offsets = left.ok_or(GlbError::InvalidAccessor)?;
+        Ok(())
+    }
+}
 
 /// A primitive as it stands without its targets.
 pub(super) struct Rest<'a> {
@@ -25,27 +56,32 @@ pub(super) struct Rest<'a> {
     pub(super) computes_tangents: bool,
 }
 
-/// The targets of `primitive`, `names` those of its mesh, their offsets taken from the `left` ones.
+/// The targets of `primitive`, `names` those of its mesh.
 pub(super) fn read_targets(
     primitive: &JsonObject,
     names: &[JsonValue],
     rest: &Rest<'_>,
     buffers: &Buffers<'_>,
-    left: &mut usize,
+    allowance: &mut TargetAllowance,
 ) -> Result<Vec<MorphTarget3d>, GlbError> {
     let listed = primitive.get("targets").and_then(JsonValue::as_arr);
+    let listed = listed.unwrap_or(&[]);
+    let computes = rest.computes_normals || rest.computes_tangents;
+    let indices = if computes { rest.indices.len() } else { 0 };
+    allowance.take_reads(listed.len().saturating_mul(rest.vertices.len() + indices))?;
+
     let read = |(at, target): (usize, &JsonValue)| {
-        let after = left.checked_sub(rest.vertices.len());
-        *left = after.ok_or(GlbError::InvalidAccessor)?;
         let target = target.as_obj().ok_or(GlbError::MalformedChunk)?;
-        let target = MorphTarget3d::new(read_offsets(target, rest, buffers)?);
+        let offsets = read_offsets(target, rest, buffers)?;
+        let target = MorphTarget3d::new(offsets);
+        allowance.take_offsets(target.offsets().len())?;
         let name = names.get(at).and_then(JsonValue::as_str);
         Ok(match name {
             Some(name) => target.named(name),
             None => target,
         })
     };
-    let listed = listed.unwrap_or(&[]).iter().enumerate();
+    let listed = listed.iter().enumerate();
     listed.map(read).collect()
 }
 
@@ -78,6 +114,10 @@ fn read_offsets(
         stated("TANGENT")?
     };
 
+    if positions.is_empty() && normals.is_empty() && tangents.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let of = |offsets: &[[f32; 3]], at: usize| offsets.get(at).copied().unwrap_or_default();
     let vertices = rest.vertices.iter().enumerate();
     let mut offsets: Vec<VertexOffset3d> = vertices
@@ -89,13 +129,19 @@ fn read_offsets(
             tangent: of(&tangents, at),
         })
         .collect();
-    if !rest.computes_normals && !rest.computes_tangents {
+    let computes = rest.computes_normals || rest.computes_tangents;
+    if !computes || (positions.is_empty() && normals.is_empty()) {
         return Ok(offsets);
     }
 
     let moved = |(offset, vertex): (&VertexOffset3d, &Vertex3d)| Vertex3d {
         position: sum(vertex.position, offset.position),
-        normal: unit(sum(vertex.normal, offset.normal), vertex.normal),
+        // The same to the bit where it stays, or a computed tangent would differ from the one it had.
+        normal: if offset.normal == [0.0; 3] {
+            vertex.normal
+        } else {
+            unit(sum(vertex.normal, offset.normal), vertex.normal)
+        },
         ..*vertex
     };
     let mut moved: Vec<Vertex3d> = offsets.iter().zip(rest.vertices).map(moved).collect();

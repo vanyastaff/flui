@@ -12,3 +12,5 @@
 
 - **`flui-painting`**: the sparse accessors of a `.glb` are read. They were passed over, and the mesh was drawn
   with the values under them.
+- **`flui-painting`**: a 3D model whose pose alone changes is drawn anew. A repaint compared the instances of a
+  scene without their poses and kept the picture before, so an animated model could stand still on screen.

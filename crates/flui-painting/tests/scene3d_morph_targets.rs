@@ -2,9 +2,12 @@
 //! them, and the morph targets of a `.glb`.
 
 use flui_foundation::geometry::{Matrix4, Point, Rect};
-use flui_painting::scene3d::{
-    Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MorphTarget3d, MorphWeights3d,
-    PbrMaterial, Scene3d, SkinPose3d, Vertex3d, VertexJoints, VertexOffset3d,
+use flui_painting::{
+    CommandValues,
+    scene3d::{
+        Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MorphTarget3d, MorphWeights3d,
+        PbrMaterial, Scene3d, SkinPose3d, Vertex3d, VertexJoints, VertexOffset3d,
+    },
 };
 
 use crate::scene3d_animations::{File, SCALAR, VEC3, after};
@@ -63,15 +66,15 @@ fn assert_near<const N: usize>(is: [f32; N], expected: [f32; N], case: &str) {
 /// Red-check: a target is all there or not at all
 /// ```diff
 /// src/scene3d/morph.rs
-/// -                    moved.position[axis] += target.weight * offset.position[axis];
-/// +                    moved.position[axis] += offset.position[axis];
+/// -                    vertex.position[axis] += weight * offset.position[axis];
+/// +                    vertex.position[axis] += offset.position[axis];
 /// ```
 ///
 /// Red-check: the first vertex stated is the only one moved
 /// ```diff
 /// src/scene3d/morph.rs
-/// -                target.left = left;
-/// +                target.left = &left[left.len()..];
+/// -            for offset in &*target.offsets {
+/// +            for offset in &target.offsets[..1] {
 /// ```
 #[test]
 fn a_vertex_goes_as_far_as_the_weights_of_its_targets_say() {
@@ -108,14 +111,14 @@ fn a_vertex_goes_as_far_as_the_weights_of_its_targets_say() {
 /// Red-check: a vertex no target moves is taken to a normal of one
 /// ```diff
 /// src/scene3d/morph.rs
-/// -        if !is_moved {
-/// +        if false && !is_moved {
+/// -            if moved == vertex {
+/// +            if false && moved == vertex {
 /// ```
 ///
 /// Red-check: a normal is as long as its parts add up to
 /// ```diff
 /// src/scene3d/morph.rs
-/// -        moved.normal = unit(moved.normal, vertex.normal);
+/// -            moved.normal = unit(moved.normal, vertex.normal);
 /// ```
 #[test]
 fn a_normal_turns_with_its_target() {
@@ -154,8 +157,8 @@ fn a_normal_turns_with_its_target() {
 /// Red-check: the joints move the mesh as it was made
 /// ```diff
 /// src/scene3d/bent.rs
-/// -                Some((skin, pose)) => skin.bend(at, &vertex, pose),
-/// +                Some((skin, pose)) => skin.bend(at, &self.mesh.vertices()[at], pose),
+/// -            Some((skin, pose)) => skin.bend(at, &made[at], pose),
+/// +            Some((skin, pose)) => skin.bend(at, &self.mesh.vertices()[at], pose),
 /// ```
 ///
 /// Red-check: a mesh given joints has no targets
@@ -290,11 +293,98 @@ fn meshes_with_other_targets_are_other_meshes() {
     }
 }
 
+/// A recorded scene is drawn anew where its weights, its pose, its joints or its targets are others, and not
+/// where they are the same: a face whose weights alone change is seen to move.
+///
+/// Red-check: a list with other weights draws as the one before
+/// ```diff
+/// src/display_list/fingerprint.rs
+/// -                    self.f32(weight);
+/// +                    self.f32(0.0 * weight);
+/// ```
+///
+/// Red-check: one with another pose does
+/// ```diff
+/// src/display_list/fingerprint.rs
+/// -                    self.f32(part);
+/// +                    self.f32(0.0 * part);
+/// ```
+///
+/// Red-check: a mesh goes by its vertices alone
+/// ```diff
+/// src/display_list/fingerprint.rs
+/// -                mesh.id().get()
+/// +                mesh.vertices().as_ptr().addr() as u64
+/// ```
+#[test]
+fn a_list_reads_apart_by_the_shape_of_what_it_shows() {
+    let list = |instance: &MeshInstance3d| {
+        flui_painting::testing::record(|canvas| canvas.draw_scene3d(VIEW, seen(instance.clone())))
+    };
+    let turned = |angle: f64| SkinPose3d::new([Matrix4::rotation_x(angle)]);
+    let jointed = sheet().with_joints(vec![VertexJoints::whole(0); 4]);
+    let jointed = jointed.expect("a joint for each vertex");
+    let first = jointed.morph_targets()[..1].to_vec();
+    let first = jointed
+        .clone()
+        .with_morph_targets(first)
+        .expect("one of them");
+    let is = shown_of(jointed.clone(), &[0.5, 0.0]).posed(turned(0.5));
+    let mut values = CommandValues::default();
+    for (case, other, is_alike) in [
+        ("itself", is.clone(), true),
+        (
+            "no weights",
+            {
+                let still = MeshInstance3d::new(jointed.clone(), is.material.clone(), is.transform);
+                still.posed(turned(0.5))
+            },
+            false,
+        ),
+        (
+            "other weights",
+            is.clone().morphed(MorphWeights3d::new([0.5, 0.1])),
+            false,
+        ),
+        ("no pose", shown_of(jointed, &[0.5, 0.0]), false),
+        ("another pose", is.clone().posed(turned(0.6)), false),
+        (
+            "other targets",
+            shown_of(first, &[0.5, 0.0]).posed(turned(0.5)),
+            false,
+        ),
+    ] {
+        let (is, other) = (list(&is), list(&other));
+        assert_eq!(is.draws_as(&other, &mut values), is_alike, "{case}");
+        assert_eq!(is.fingerprint() == other.fingerprint(), is_alike, "{case}");
+    }
+}
+
 /// Weights that take a vertex past an `f32` make a scene that is not drawn.
+///
+/// Red-check: the sum of the targets is all that is looked at
+/// ```diff
+/// src/scene3d/bent.rs
+/// -        low.iter().chain(&high).all(|part| part.is_finite()) && ((made + way) as f32).is_finite()
+/// +        low.iter().chain(&high).all(|part| part.is_finite()) && made.is_finite()
+/// ```
 #[test]
 fn weights_past_the_numbers_of_a_shader_are_not_finite() {
     assert!(seen(shown(&[1e37, 1e37])).is_finite());
     assert!(!seen(shown(&[0.0, 3e38])).is_finite());
+    // Two that take a corner as far apart: added up it stands where it did, and on the way nowhere.
+    let far = |x: f32| {
+        let corner = VertexOffset3d {
+            position: [x, 0.0, 0.0],
+            ..VertexOffset3d::default()
+        };
+        MorphTarget3d::new([corner])
+    };
+    let apart = Mesh3d::quad(1.0, 1.0).with_morph_targets(vec![far(1e38), far(-1e38)]);
+    let apart = apart.expect("targets of the mesh");
+    let scene = |weight: f32| seen(shown_of(apart.clone(), &[weight; 2]));
+    assert!(scene(1.0).is_finite());
+    assert!(!scene(4.0).is_finite());
 }
 
 /// A target that names no vertex of the mesh, or an offset that is no number, makes no mesh. What a target
@@ -610,7 +700,10 @@ fn a_target_gltf_does_not_allow_refuses_the_file() {
         "primitives of other counts of targets"
     );
 
-    for (case, count, is_read) in [("a row each", 4, true), ("a weight too few", 3, false)] {
+    for (case, count, is_read) in [
+        ("a row each", 4, true),
+        ("a weight for each key alone", 2, false),
+    ] {
         let mut file = two_targets(node, "");
         let times = file.push(2, SCALAR, &[0.0, 1.0]);
         let weights = file.push(count, SCALAR, &vec![0.0; count]);
@@ -632,8 +725,8 @@ fn a_target_gltf_does_not_allow_refuses_the_file() {
 /// Red-check: those of the targets are not
 /// ```diff
 /// src/scene3d/glb/targets.rs
-/// -        *left = after.ok_or(GlbError::InvalidAccessor)?;
-/// +        *left = after.unwrap_or(0);
+/// -        self.offsets = left.ok_or(GlbError::InvalidAccessor)?;
+/// +        self.offsets = left.unwrap_or(0);
 /// ```
 #[test]
 fn a_file_has_no_more_offsets_than_a_detailed_face() {
@@ -655,16 +748,95 @@ fn a_file_has_no_more_offsets_than_a_detailed_face() {
     assert_eq!(read(1_024, 1_024), None);
     assert_eq!(read(1_024, 1_025), Some(GlbError::InvalidAccessor));
 
-    let zeros = |targets: usize| {
+    // 1 048 575 vertices, which each target moves.
+    let dense = |targets: usize| {
         let mut file = File::new(r#"{"mesh":0}"#);
-        let many = file.state(format!(r#"{{"count":1048575,{VEC3}}}"#));
-        let targets = vec!["{}"; targets].join(",");
+        let still = file.state(format!(r#"{{"count":1048575,{VEC3}}}"#));
+        let moved = file.push(1_048_575, VEC3, &vec![1.0; 3 * 1_048_575]);
+        let tangents = r#"{"count":1048575,"componentType":5126,"type":"VEC4"}"#;
+        let tangents = file.state(tangents.to_owned());
+        let targets = vec![format!(r#"{{"POSITION":{moved}}}"#); targets].join(",");
         file.mesh = format!(
-            r#""primitives":[{{"attributes":{{"POSITION":{many},"NORMAL":{many},"TANGENT":{}}},"targets":[{targets}]}}]"#,
-            file.state(r#"{"count":1048575,"componentType":5126,"type":"VEC4"}"#.to_owned())
+            r#""primitives":[{{"attributes":{{"POSITION":{still},"NORMAL":{still},"TANGENT":{tangents}}},
+            "targets":[{targets}]}}]"#
         );
         file.read().err()
     };
-    assert_eq!(zeros(4), None);
-    assert_eq!(zeros(5), Some(GlbError::InvalidAccessor));
+    assert_eq!(dense(4), None);
+    assert_eq!(dense(5), Some(GlbError::InvalidAccessor));
+
+    // 67 108 864 vertices and indices looked at in all, though no target moves one.
+    let looked_at = |targets: usize, attributes: &str, indices: &str| {
+        let mut file = File::new(r#"{"mesh":0}"#);
+        let many = file.state(format!(r#"{{"count":1048575,{VEC3}}}"#));
+        let corners = file.push_bytes(
+            1_048_575,
+            r#""componentType":5121,"type":"SCALAR""#,
+            &vec![0; 1_048_575],
+        );
+        let tangents = r#"{"count":1048575,"componentType":5126,"type":"VEC4"}"#;
+        let tangents = file.state(tangents.to_owned());
+        let of = |stated: &str| {
+            let stated = stated.replace("many", &many.to_string());
+            let stated = stated.replace("corners", &corners.to_string());
+            stated.replace("tangents", &tangents.to_string())
+        };
+        file.mesh = format!(
+            r#""primitives":[{{"attributes":{{{}}}{},"targets":[{}]}}]"#,
+            of(attributes),
+            of(indices),
+            vec!["{}"; targets].join(",")
+        );
+        file.read().err()
+    };
+    let stated = r#""POSITION":many,"NORMAL":many,"TANGENT":tangents"#;
+    assert_eq!(looked_at(64, stated, ""), None);
+    assert_eq!(looked_at(65, stated, ""), Some(GlbError::InvalidAccessor));
+    let (computed, indices) = (r#""POSITION":0"#, r#","indices":corners"#);
+    assert_eq!(looked_at(63, computed, indices), None);
+    assert_eq!(
+        looked_at(64, computed, indices),
+        Some(GlbError::InvalidAccessor)
+    );
+}
+
+/// A target keeps the vertices it moves and no others, also where the file leaves the tangents to be computed
+/// and a normal of the mesh is not one to the last bit.
+///
+/// Red-check: a vertex a target leaves gets a new normal, and an offset with it
+/// ```diff
+/// src/scene3d/glb/targets.rs
+/// -        normal: if offset.normal == [0.0; 3] {
+/// +        normal: if false {
+/// ```
+#[test]
+fn a_target_keeps_the_vertices_it_moves() {
+    let mut file = File::new(r#"{"mesh":0}"#);
+    // Four triangles apart from each other, their normals aslant. The target moves the first alone.
+    let corner = |at: usize| match at % 3 {
+        0 => [0.0, 0.0, 0.0],
+        1 => [1.0, 0.0, 0.0],
+        _ => [0.0, 1.0, 0.0],
+    };
+    let corners: Vec<[f32; 3]> = (0..12).map(corner).collect();
+    let aslant = |at: usize| {
+        let [x, y, z] = [1.0 + at as f32, 2.0, 3.0];
+        let length = (x * x + y * y + z * z).sqrt();
+        [x / length, y / length, z / length]
+    };
+    let normals: Vec<[f32; 3]> = (0..12).map(aslant).collect();
+    let lift = |at: usize| [0.0, 0.0, if at < 3 { corner(at)[0] } else { 0.0 }];
+    let lifts: Vec<[f32; 3]> = (0..12).map(lift).collect();
+    let positions = file.push(12, VEC3, corners.as_flattened());
+    let normals = file.push(12, VEC3, normals.as_flattened());
+    let lifts = file.push(12, VEC3, lifts.as_flattened());
+    file.mesh = format!(
+        r#""primitives":[{{"attributes":{{"POSITION":{positions},"NORMAL":{normals}}},
+        "targets":[{{"POSITION":{lifts}}}]}}]"#
+    );
+    let scene = file.read().expect("the file reads").scene();
+    let targets = scene.instances()[0].mesh.morph_targets();
+    let moved: Vec<u32> = targets[0].offsets().iter().map(|one| one.vertex).collect();
+    assert!(moved.contains(&1), "the corner that is lifted: {moved:?}");
+    assert!(moved.iter().all(|&at| at < 3), "{moved:?}");
 }

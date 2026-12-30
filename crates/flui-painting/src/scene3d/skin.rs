@@ -99,6 +99,11 @@ impl SkinPose3d {
         }
     }
 
+    /// The numbers of the maps of its joints, by their order.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = f32> + '_ {
+        self.joints.iter().flatten().flatten().copied()
+    }
+
     /// How many joints it places.
     #[must_use]
     pub fn joint_count(&self) -> usize {

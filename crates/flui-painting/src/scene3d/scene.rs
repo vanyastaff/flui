@@ -27,7 +27,7 @@ use super::{
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
-    mesh::{Mesh3d, Vertex3d},
+    mesh::Mesh3d,
     morph::MorphWeights3d,
     radiance::RadianceSh9,
     skin::SkinPose3d,
@@ -785,8 +785,8 @@ impl Scene3d {
             .unwrap_or(0)
     }
 
-    /// Whether camera, lights, environment, and instance transforms, poses and materials are finite
-    /// and representable in `f32` GPU world coordinates.
+    /// Whether camera, lights, environment, and instance transforms, poses, morph weights and materials are
+    /// finite and representable in `f32` GPU world coordinates.
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.camera.is_finite()
@@ -870,15 +870,14 @@ impl MeshInstance3d {
             (false, false) => (-1.0, Sides::Both),
         };
         let is_there = |uv| self.material.is_there(uv);
-        let local_hit = match self.bent_vertices() {
-            Some(vertices) => {
-                if !local_ray.meets(self.bounds()) {
-                    return None;
-                }
-                let vertices: Vec<Vertex3d> = vertices.collect();
-                intersect_each(&vertices, self.mesh.indices(), local_ray, sides, is_there)?
+        let local_hit = if self.is_bent() {
+            if !local_ray.meets(self.bounds()) {
+                return None;
             }
-            None => self.mesh.raycast_where(local_ray, sides, is_there)?,
+            let vertices = self.vertices();
+            intersect_each(&vertices, self.mesh.indices(), local_ray, sides, is_there)?
+        } else {
+            self.mesh.raycast_where(local_ray, sides, is_there)?
         };
         let world_point = self
             .transform

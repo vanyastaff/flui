@@ -36,8 +36,8 @@ is shown?
 
 ## Considered options
 
-1. A target holds the offsets of the vertices it moves, ascending by vertex. A walk through the vertices takes
-   the offsets of each shown target beside them.
+1. A target holds the offsets of the vertices it moves, ascending by vertex. A frame adds those of the shown
+   targets to the vertices, one target after another.
 2. A texture of the offsets of every vertex in every target, read by the vertex shader.
 3. The offsets of all targets gathered by vertex.
 4. The application mixes, and makes a new mesh.
@@ -58,15 +58,24 @@ finite, and a target past the last weight, show nothing: there are no weights th
 The targets come first and the joints after them, as glTF has it. A normal and a tangent are taken back to a
 length of one, and a vertex no shown target moves is that of the mesh to the bit.
 
-### §2 The walk of ADR-0592 has one more step
+### §2 The targets come before the joints of ADR-0592
 
 `MeshInstance3d::bent_vertices` answers the vertices with their targets mixed in and their joints followed,
-and `is_bent` whether either moves them. An instance whose weights are all zero is not bent, and is drawn
-with the buffers of its mesh. No shader, pipeline or pass knows of targets.
+and `is_bent` whether either moves them. The targets shown are added one after another to a copy of the
+vertices, so a frame costs the vertices and the offsets shown, however many targets share them. An instance
+whose weights are all zero is not bent, and is drawn with the buffers of its mesh.
 
 `MeshInstance3d::bounds` adds to the box of the mesh, or of each joint, the least and the greatest offset of
 each target times its weight. The box holds the mesh at every weight; it is wider than it where targets move
 different vertices.
+
+Two targets may take a vertex far apart and leave it near where it was. A scene is finite, and drawn, only
+where an `f32` holds the way there too: the box of the mesh and the longest offset of each target times its
+weight.
+
+A recorded scene is another where its weights are: the comparison of display lists reads every field of an
+instance by its name, its pose and its weights with them, and names a mesh by its id, which tells its joints
+and targets apart as well.
 
 ### §3 The targets of a file
 
@@ -83,17 +92,22 @@ a model beside those of its nodes.
 no view, whose elements are zeros. Indices without a view stay refused.
 
 Targets of unlike number in the primitives of one mesh, weights that are not one for each target and values
-that are not a row for each key refuse the file. So do more than 4 194 304 offsets, counted one for each
-vertex of each target, and again for each instance that goes through them: a small file may name one accessor
-in many targets and one mesh in many nodes.
+that are not a row for each key refuse the file.
+
+A small file may name one accessor in many targets and one mesh in many nodes, so three sums are bounded, and
+a file past one is refused: 4 194 304 offsets that move a vertex in all its targets, as many in all the
+instances that have weights, and 67 108 864 vertices looked at in all its targets, with the indices where normals
+or tangents are computed. Before this record targets were passed over, so a file past those was shown without
+them.
 
 ### Consequences
 
 - Good, because a frame costs what it shows: 10 000 vertices with five of 52 dense targets shown take
   0.25 ms on one core of a virtual machine, optimized as a release is, and with all 52 shown 1.3 ms.
-- Good, because nothing is allocated for a vertex: a walk keeps one place in each shown target.
+- Good, because an instance takes one buffer of its vertices in a frame, whatever the number of its targets.
 - Good, because the hit test, a child on the mesh and the shadow go with the shape without a line of their own.
-- Bad, because an offset takes 40 bytes, a target that moves positions alone too.
+- Bad, because an offset takes 40 bytes, a target that moves positions alone too: the targets of a file may
+  hold 168 MB.
 - Bad, because the raster thread pays for it in each frame that draws the scene anew, as for joints, and a
   ray mixes the mesh again on the UI thread.
 - Bad, because a shadow is fitted to a box wider than the mesh where many targets are shown.
@@ -103,7 +117,8 @@ in many targets and one mesh in many nodes.
 - `scene3d_morph_targets`: `a_vertex_goes_as_far_as_the_weights_of_its_targets_say`,
   `a_normal_turns_with_its_target`, `joints_bend_what_the_targets_made`,
   `the_box_of_a_changed_mesh_holds_all_of_it`, `weights_are_a_part_of_what_a_scene_shows`,
-  `meshes_with_other_targets_are_other_meshes`, `weights_past_the_numbers_of_a_shader_are_not_finite`,
+  `meshes_with_other_targets_are_other_meshes`, `a_list_reads_apart_by_the_shape_of_what_it_shows`,
+  `weights_past_the_numbers_of_a_shader_are_not_finite`, `a_target_keeps_the_vertices_it_moves`,
   `a_target_that_does_not_fit_a_mesh_is_refused`, `a_node_says_how_much_of_each_target_is_shown`,
   `an_animation_changes_the_shape_of_a_node`, `offsets_stated_for_a_few_vertices_are_read`,
   `normals_a_file_leaves_out_go_with_its_targets`, `a_target_gltf_does_not_allow_refuses_the_file`,
@@ -117,12 +132,12 @@ in many targets and one mesh in many nodes.
 
 - Good, because a target nobody shows is not read, and one that lifts a brow is as long as the brow.
 - Good, because each target is one run in the order of the vertices, read once from its start.
-- Bad, because a frame with every target shown looks at each of them for each vertex.
+- Bad, because a vertex that several shown targets move is written once for each.
 
 ### Option 2: a texture read by the vertex shader
 
 - Good, because the device mixes in parallel. three.js, Bevy and Filament do so.
-- Bad, because it holds every vertex of every target, moved or not (three.js `WebGLMorphtargets.js:46`): 52
+- Bad, because it holds every vertex of every target, moved or not (three.js `WebGLMorphtargets.js:50`): 52
   targets of 10 000 vertices with normals are 16 MB.
 - Bad, because each pass mixes again, a pipeline gets a twin, and the CPU mixes besides for a ray, as
   ADR-0592 found for joints.

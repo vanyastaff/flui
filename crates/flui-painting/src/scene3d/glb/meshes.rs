@@ -11,7 +11,7 @@ use super::{
     buffers::Buffers,
     json::{JsonObject, JsonValue, whole_number},
     materials::gltf_default_material,
-    targets::{MAX_MORPH_OFFSETS, Rest, read_targets, read_weights, target_names},
+    targets::{Rest, TargetAllowance, read_targets, read_weights, target_names},
 };
 
 /// The `mode` of a primitive of triangles, which is what one without a `mode` is.
@@ -64,8 +64,8 @@ impl Parts {
 struct Allowance {
     primitives: usize,
     vertices: usize,
-    /// The offsets of morph targets, one for each vertex of each target.
-    offsets: usize,
+    /// What its morph targets take.
+    targets: TargetAllowance,
 }
 
 impl Allowance {
@@ -95,7 +95,7 @@ pub(super) fn read_meshes(
     let mut allowance = Allowance {
         primitives: MAX_GLB_PRIMITIVES,
         vertices: MAX_GLB_TOTAL_VERTICES,
-        offsets: MAX_MORPH_OFFSETS,
+        targets: TargetAllowance::new(),
     };
     let mut read = Vec::new();
     for mesh in meshes.ok_or(GlbError::EmptyScene)? {
@@ -189,7 +189,7 @@ fn read_triangles(
         computes_normals,
         computes_tangents,
     };
-    let targets = read_targets(primitive, names, &rest, buffers, &mut allowance.offsets)?;
+    let targets = read_targets(primitive, names, &rest, buffers, &mut allowance.targets)?;
     let mesh = Mesh3d::try_new(vertices, indices);
     let mesh = if targets.is_empty() {
         mesh

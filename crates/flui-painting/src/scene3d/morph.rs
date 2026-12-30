@@ -221,64 +221,52 @@ impl MorphTargets {
         self.shown(weights).next().is_some()
     }
 
-    /// The vertices of the mesh as `weights` show them, to be asked for in their order.
-    pub(super) fn walk<'a>(&'a self, weights: &'a MorphWeights3d) -> MorphWalk<'a> {
-        MorphWalk {
-            shown: self.shown(weights).collect(),
-        }
-    }
-
-    fn shown<'a>(&'a self, weights: &'a MorphWeights3d) -> impl Iterator<Item = Shown<'a>> {
-        let weighted = self.targets.iter().zip(weights.weights());
-        let shown = |(target, &weight): (&'a MorphTarget3d, &f32)| Shown {
-            weight,
-            left: &target.offsets,
+    /// How far from where it was made a vertex may be on its way, the targets shown by `weights` added one
+    /// after another: of two that take it far apart the sum alone may be near.
+    pub(super) fn way(&self, weights: &MorphWeights3d) -> f64 {
+        let farthest = |(low, high): &Extent| {
+            let ends = low.iter().chain(high);
+            ends.fold(0.0_f64, |far, end| far.max(end.abs()))
         };
-        weighted
-            .map(shown)
-            .filter(|shown| shown.weight != 0.0 && !shown.left.is_empty())
+        let weighted = self.extents.iter().zip(weights.weights());
+        let ways = weighted.map(|(extent, &weight)| farthest(extent) * f64::from(weight).abs());
+        ways.sum()
     }
-}
 
-/// One target of a mesh on the way through its vertices.
-struct Shown<'a> {
-    weight: f32,
-    /// The offsets of the vertices not met yet.
-    left: &'a [VertexOffset3d],
-}
-
-/// A walk through the vertices of a mesh and, beside them, through the offsets of each target shown, which
-/// stand in the same order: a target of no weight costs nothing, and nothing is kept for a vertex.
-pub(super) struct MorphWalk<'a> {
-    shown: Vec<Shown<'a>>,
-}
-
-impl MorphWalk<'_> {
-    /// `vertex`, that of the mesh at `at`, where the targets take it. Each call asks for a later one.
-    pub(super) fn moved(&mut self, at: usize, vertex: &Vertex3d) -> Vertex3d {
-        let mut moved = *vertex;
-        let mut is_moved = false;
-        for target in &mut self.shown {
-            while let Some((offset, left)) = target.left.split_first()
-                && offset.vertex as usize == at
-            {
-                target.left = left;
-                is_moved = true;
+    /// `vertices`, those of the mesh, where the targets take them. It costs the vertices and the offsets of
+    /// the targets shown.
+    pub(super) fn moved(&self, vertices: &[Vertex3d], weights: &MorphWeights3d) -> Vec<Vertex3d> {
+        let mut moved = vertices.to_vec();
+        for (target, weight) in self.shown(weights) {
+            for offset in &*target.offsets {
+                let vertex = &mut moved[offset.vertex as usize];
                 for axis in 0..3 {
-                    moved.position[axis] += target.weight * offset.position[axis];
-                    moved.normal[axis] += target.weight * offset.normal[axis];
-                    moved.tangent[axis] += target.weight * offset.tangent[axis];
+                    vertex.position[axis] += weight * offset.position[axis];
+                    vertex.normal[axis] += weight * offset.normal[axis];
+                    vertex.tangent[axis] += weight * offset.tangent[axis];
                 }
             }
         }
-        if !is_moved {
-            return moved;
+        for (moved, vertex) in moved.iter_mut().zip(vertices) {
+            // One that no target moves stays as it was made, whatever the length of its normal.
+            if moved == vertex {
+                continue;
+            }
+            moved.normal = unit(moved.normal, vertex.normal);
+            let along = |[x, y, z, _]: [f32; 4]| [x, y, z];
+            let [x, y, z] = unit(along(moved.tangent), along(vertex.tangent));
+            moved.tangent = [x, y, z, vertex.tangent[3]];
         }
-        moved.normal = unit(moved.normal, vertex.normal);
-        let along = |[x, y, z, _]: [f32; 4]| [x, y, z];
-        let [x, y, z] = unit(along(moved.tangent), along(vertex.tangent));
-        moved.tangent = [x, y, z, vertex.tangent[3]];
         moved
+    }
+
+    /// The targets that `weights` show, and the weight of each.
+    fn shown<'a>(
+        &'a self,
+        weights: &'a MorphWeights3d,
+    ) -> impl Iterator<Item = (&'a MorphTarget3d, f32)> {
+        let weighted = self.targets.iter().zip(weights.weights().iter().copied());
+        weighted.filter(|(target, weight)| *weight != 0.0 && !target.offsets.is_empty())
     }
 }
 

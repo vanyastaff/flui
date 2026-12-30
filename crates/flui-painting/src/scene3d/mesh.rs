@@ -235,9 +235,13 @@ impl Mesh3d {
     /// [`MeshError::OffsetOutOfBounds`] for a vertex the mesh does not have,
     /// [`MeshError::NonFiniteAttribute`] for an offset that is not finite.
     pub fn with_morph_targets(self, targets: Vec<MorphTarget3d>) -> Result<Self, MeshError> {
-        let morph = Arc::new(MorphTargets::try_new(&self.vertices, targets)?);
+        let morph = if targets.is_empty() {
+            None
+        } else {
+            Some(Arc::new(MorphTargets::try_new(&self.vertices, targets)?))
+        };
         let skin = self.skin.clone();
-        self.bending_by(skin, Some(morph))
+        self.bending_by(skin, morph)
     }
 
     /// The mesh whose vertices `skin` and `morph` move, in place of those it has.
@@ -247,18 +251,20 @@ impl Mesh3d {
         morph: Option<Arc<MorphTargets>>,
     ) -> Result<Self, MeshError> {
         let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
-        let mut hasher = FxHasher::default();
-        self.geometry_hash.hash(&mut hasher);
-        skin.as_ref()
-            .map(|skin| skin.content_hash())
-            .hash(&mut hasher);
-        morph
-            .as_ref()
-            .map(|morph| morph.content_hash())
-            .hash(&mut hasher);
+        let moved_by = (
+            skin.as_deref().map(MeshSkin::content_hash),
+            morph.as_deref().map(MorphTargets::content_hash),
+        );
+        let content_hash = if moved_by == (None, None) {
+            self.geometry_hash
+        } else {
+            let mut hasher = FxHasher::default();
+            (self.geometry_hash, moved_by).hash(&mut hasher);
+            hasher.finish()
+        };
         Ok(Self {
             id,
-            content_hash: hasher.finish(),
+            content_hash,
             skin,
             morph,
             ..self
