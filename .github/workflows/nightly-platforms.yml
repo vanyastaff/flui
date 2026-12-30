@@ -198,7 +198,7 @@ jobs:
           FLUI_REQUIRE_INPUT_DESKTOP: "1"
         run: >-
           cargo nextest run -p flui-native --locked --all-features --no-fail-fast
-          -E 'test(=contract::test_window_lifecycle_contract) | test(/^windows_foreground::/) | test(/^windows_test_desktop::/) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'
+          -E 'test(=contract::test_window_lifecycle_contract) | test(/^windows_foreground::/) | test(/^windows_test_desktop::/) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows) | test(=windows_native_views::win32_a_visual_sets_the_cursor)'
 
       # On macOS the AppKit activation case needs a second application to take
       # the front from the run's; where none could, it said it could not
