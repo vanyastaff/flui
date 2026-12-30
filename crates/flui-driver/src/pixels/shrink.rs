@@ -1,4 +1,4 @@
-//! An image made smaller by the mean of the pixels each of its own covers.
+//! An image made smaller by the mean of the pixels each of its own covers, and one laid over another.
 
 use super::Image;
 use crate::error::{Error, Result};
@@ -50,6 +50,19 @@ impl Image {
             }
         }
         Self::try_new(width, height, rgba)
+    }
+
+    /// Copies `image` over this one with its top left corner at (`x`, `y`), as far as it reaches.
+    pub(crate) fn paste(&mut self, image: &Self, x: u32, y: u32) {
+        let (left, across) = (x as usize * 4, self.width as usize * 4);
+        let wide = (image.width as usize * 4).min(across.saturating_sub(left));
+        if wide == 0 {
+            return;
+        }
+        let rows = self.rgba.chunks_exact_mut(across).skip(y as usize);
+        for (row, line) in rows.zip(image.rgba.chunks_exact(image.width as usize * 4)) {
+            row[left..left + wide].copy_from_slice(&line[..wide]);
+        }
     }
 }
 

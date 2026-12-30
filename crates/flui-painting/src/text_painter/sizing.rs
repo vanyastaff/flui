@@ -39,7 +39,7 @@ impl TextSizingSource {
     /// Observe this capture's numeric answers without admission authority.
     #[must_use]
     pub fn policy(&self) -> TextSizing {
-        TextSizing(Policy::Exact(self.clone()), None)
+        TextSizing(Policy::unlimited(self.clone()), None)
     }
 }
 
@@ -81,16 +81,24 @@ pub enum TextSizingKind {
 pub(super) enum Policy {
     Fixed,
     Linear(f64),
-    Exact(TextSizingSource),
+    /// The answers of a source, none of them more than this many times the size it was asked for. In
+    /// single precision, which leaves the policy as large as a linear one: a paragraph keeps two.
+    Exact(TextSizingSource, f32),
 }
 
 impl Policy {
+    const fn unlimited(source: TextSizingSource) -> Self {
+        Self::Exact(source, f32::INFINITY)
+    }
+
     /// Whether `sizing` resolves every size as this does, whatever attempt it belongs to.
     pub(super) fn matches(&self, sizing: &TextSizing) -> bool {
         match (self, &sizing.0) {
             (Self::Fixed, Self::Fixed) => true,
             (Self::Linear(a), Self::Linear(b)) => a.to_bits() == b.to_bits(),
-            (Self::Exact(a), Self::Exact(b)) => a == b,
+            (Self::Exact(a, most), Self::Exact(b, other)) => {
+                a == b && most.to_bits() == other.to_bits()
+            }
             _ => false,
         }
     }
@@ -444,6 +452,34 @@ fn unique_answers(
     Ok(unique)
 }
 
+/// `most` in single precision, rounded down, so that nothing it limits passes the limit asked for.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "rounded down: a factor past the range of `f32` becomes its largest, whose limit no size of text reaches, and one below it becomes zero, at which no size resolves"
+)]
+fn single_below(most: f64) -> f32 {
+    let single = most as f32;
+    if f64::from(single) > most {
+        single.next_down()
+    } else {
+        single
+    }
+}
+
+/// `answer`, or `most` times the size `request` asked for where the answer is larger: the size, and the
+/// failure, a linear policy of that factor resolves the request to.
+fn at_most(
+    answer: TextSize,
+    request: TextSizeRequest,
+    most: f64,
+) -> Result<TextSize, crate::TextLayoutError> {
+    let limit = request.size.value() * most;
+    if answer.value() <= limit {
+        return Ok(answer);
+    }
+    TextSize::try_new(limit).map_err(|_| crate::TextLayoutError::InvalidFontSize { size: limit })
+}
+
 impl Default for TextSizing {
     fn default() -> Self {
         Self::fixed()
@@ -466,13 +502,36 @@ impl TextSizing {
         }
     }
 
+    /// This policy, with no size answered larger than `most` times the size it was asked for: what a
+    /// text whose room does not grow with the user's setting is sized by. A captured source is asked as
+    /// before, and an answer of it past the limit counts as the limit.
+    ///
+    /// A size whose limit is too small to shape fails to resolve, as it does under a linear policy.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidScale`](crate::TextLayoutError::InvalidScale) for a factor that is not finite and
+    /// positive.
+    pub fn at_most(&self, most: f64) -> Result<Self, crate::TextLayoutError> {
+        let limit = Self::linear(most)?;
+        Ok(match &self.0 {
+            Policy::Fixed if most >= 1.0 => self.clone(),
+            Policy::Linear(factor) if most >= *factor => self.clone(),
+            Policy::Fixed | Policy::Linear(_) => Self(limit.0, self.1.clone()),
+            Policy::Exact(source, before) => Self(
+                Policy::Exact(source.clone(), before.min(single_below(most))),
+                self.1.clone(),
+            ),
+        })
+    }
+
     /// How this policy sizes text.
     #[must_use]
     pub const fn kind(&self) -> TextSizingKind {
         match &self.0 {
             Policy::Fixed => TextSizingKind::Fixed,
             Policy::Linear(factor) => TextSizingKind::Linear(*factor),
-            Policy::Exact(_) => TextSizingKind::Exact,
+            Policy::Exact(..) => TextSizingKind::Exact,
         }
     }
 
@@ -495,7 +554,10 @@ impl TextSizing {
                 state.warm.put(request, answer);
             }
         }
-        Ok(Self(Policy::Exact(TextSizingSource(Rc::new(store))), None))
+        Ok(Self(
+            Policy::unlimited(TextSizingSource(Rc::new(store))),
+            None,
+        ))
     }
 
     /// Create a captured store and its sole owner-local admission capability.
@@ -504,7 +566,7 @@ impl TextSizing {
     pub fn captured() -> (Self, TextSizingAdmission) {
         let source = TextSizingSource(Rc::new(ExactAnswers::new(256)));
         (
-            Self(Policy::Exact(source.clone()), None),
+            Self(Policy::unlimited(source.clone()), None),
             TextSizingAdmission { source },
         )
     }
@@ -563,7 +625,7 @@ impl TextSizing {
     }
 
     pub(super) fn retain_resolved(&self, answers: &[TextResolvedSize]) {
-        if let Policy::Exact(source) = &self.0
+        if let Policy::Exact(source, _) = &self.0
             && let Some(attempt) = self.1.as_ref().and_then(AttemptRef::upgrade)
         {
             let cohort = attempt.pins(source);
@@ -603,7 +665,7 @@ impl TextSizing {
                     })
                     .collect()
             }
-            Policy::Exact(source) => {
+            Policy::Exact(source, most) => {
                 let store = &source.0;
                 let cohort = self
                     .1
@@ -622,7 +684,7 @@ impl TextSizing {
                     for request in requests {
                         if let Some(answer) = state.indexed.get(request).and_then(Weak::upgrade) {
                             resolved.push(TextResolvedSize {
-                                size: answer.size,
+                                size: at_most(answer.size, *request, f64::from(*most))?,
                                 answer_lease: Some(Rc::clone(&answer)),
                             });
                             retained.push((*request, answer));

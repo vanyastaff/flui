@@ -32,7 +32,7 @@ fn drawn(
         let over = box_node(Mounted::new(RenderPadding::new(EdgeInsets::all(4.0)))).child(
             box_node(RenderColoredBox::new([0.0, 0.0, 1.0, 1.0], Size::ZERO)),
         );
-        box_node(RenderStack::new().with_fit(StackFit::Expand))
+        box_node(Mounted::new(RenderStack::new().with_fit(StackFit::Expand)))
             .child(under)
             .child(over)
             .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(

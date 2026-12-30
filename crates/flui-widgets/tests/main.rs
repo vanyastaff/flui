@@ -38,10 +38,12 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
+mod no_alternative;
 mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;
 mod refresh_indicator;
+mod reorder_model;
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
@@ -128,6 +130,7 @@ mod directionality_dependency;
 mod dismissible;
 #[path = "drag_and_drop.rs"]
 mod drag_and_drop;
+mod drag_model;
 #[path = "editable_text.rs"]
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
@@ -136,6 +139,10 @@ mod editable_text_apple_keys;
 mod editable_text_clicks;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
+#[path = "editable_text_composing.rs"]
+mod editable_text_composing;
+#[path = "editable_text_directions.rs"]
+mod editable_text_directions;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -162,6 +169,8 @@ mod editing_value;
 mod equal_views;
 #[path = "field_chips.rs"]
 mod field_chips;
+#[path = "field_model.rs"]
+mod field_model;
 #[path = "filtered.rs"]
 mod filtered;
 #[path = "first_click.rs"]
@@ -182,6 +191,8 @@ mod geometry_observer;
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]
 mod gesture_detector_advanced;
+#[path = "gesture_model.rs"]
+mod gesture_model;
 #[path = "grid.rs"]
 mod grid;
 mod haptics;
@@ -223,6 +234,8 @@ mod lazy_grid;
 #[path = "lazy_list.rs"]
 mod lazy_list;
 mod lazy_window_cap;
+#[path = "list_model.rs"]
+mod list_model;
 #[path = "list_wheel.rs"]
 mod list_wheel;
 #[path = "listenable_relays.rs"]

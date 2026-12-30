@@ -11,11 +11,11 @@ use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec, filter_chai
 use crate::{
     device::RenderTarget,
     error::Result,
-    filters::blur::{BlurEncoder, apply_blurs},
+    filters::sheet::{SheetEncoder, apply_sheet},
     graph::PassTarget,
     record::blur_plan::MAX_PASSES,
-    record::blur_sheet::{BlurInput, SharedBlur, SharesPasses},
     record::command_ir::{ChainStep, DrawItem, FilterFrame, FilterOp, ImageFilterPass},
+    record::filter_sheet::{SharedPasses, SharesPasses, SheetInput},
     resources::GpuResources,
 };
 
@@ -32,7 +32,7 @@ impl GpuReplay {
     ) -> Result<()> {
         match op.shares_passes() {
             SharesPasses::No => {}
-            SharesPasses::First => return self.replay_blurs(op, items, ctx),
+            SharesPasses::First => return self.replay_sheet(op, items, ctx),
             SharesPasses::DrawnBefore => return Ok(()),
         }
         // Admission refuses a frame past the device's texture limit before
@@ -96,18 +96,18 @@ impl GpuReplay {
         Ok(())
     }
 
-    /// Draws the passes of the blurs that share those of `op`, the first of `items`: what they blur, then
-    /// every pass of the blurs, all in it at once.
-    fn replay_blurs(
+    /// Draws the passes of the filters that share those of `op`, the first of `items`: what they read, then
+    /// every pass, all in it at once.
+    fn replay_sheet(
         &mut self,
         op: &FilterOp,
         items: &[DrawItem],
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
-        let Some(SharedBlur { sheet, members, .. }) = op.shared else {
+        let Some(SharedPasses { sheet, members, .. }) = op.shared else {
             panic!("BUG: a filter that shares passes says with which");
         };
-        let blurs = || {
+        let filters = || {
             (items.iter())
                 .filter_map(move |item| match item {
                     DrawItem::Filter(op) if op.shared.as_ref()?.sheet == sheet => Some(&**op),
@@ -115,17 +115,17 @@ impl GpuReplay {
                 })
                 .take(members as usize)
         };
-        for op in blurs() {
+        for op in filters() {
             let steps = op.steps().map_err(crate::error::Error::from)?;
             admit_foreground_filter(ctx.device, ctx.resources, op.fb_dim, &op.passes, &steps)?;
         }
-        let holders = blurs().filter_map(|op| match &op.shared.as_ref()?.input {
-            BlurInput::Holds { frame, .. } => Some((op, *frame)),
-            BlurInput::Of(_) => None,
+        let holders = filters().filter_map(|op| match &op.shared.as_ref()?.input {
+            SheetInput::Holds { frame, .. } => Some((op, *frame)),
+            SheetInput::Of(_) => None,
         });
         for (at, (holder, frame)) in holders.enumerate() {
             let graph = ctx.replay_resources.frame_graph();
-            let input = graph.target(graph.blurs(op.stage).inputs[at]);
+            let input = graph.target(graph.sheet(op.stage).inputs[at]);
             self.render_filter_input(holder, frame, &input, ctx)?;
         }
         let ReplayContext {
@@ -136,11 +136,11 @@ impl GpuReplay {
             encoder,
             ..
         } = ctx.reborrow();
-        apply_blurs(
+        apply_sheet(
             replay_resources.frame_graph(),
             op.stage,
-            BlurEncoder {
-                pipeline: pipelines.filters(device).blur(),
+            SheetEncoder {
+                filters: pipelines.filters(device),
                 uniform_pool: resources.uniform_pool_mut(),
                 device,
                 encoder,

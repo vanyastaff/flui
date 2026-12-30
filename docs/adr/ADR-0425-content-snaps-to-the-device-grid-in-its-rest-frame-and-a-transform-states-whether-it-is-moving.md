@@ -9,7 +9,8 @@
   unit of the content, and no boundary keeps a factor
 - **Date:** 2026-12-08
 - **Revised:** 2026-12-28: §3, a chunk's fraction stands on a lattice; §6, an offset at an end stays there, and a range
-  that moves the place an attempt was laid out at asks for one more
+  that moves the place an attempt was laid out at asks for one more;
+  2026-12-30: §2, the motion of a viewer is told by its controller
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
   border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -311,7 +312,7 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 | `SlideTransition`, `ScaleTransition`, `RotationTransition` and what is built from them: `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `Animate`'s effects (`motion/animate.rs:520-528`), symbol effects (`icon/symbol_effect.rs:732-737`), the parallax page transition (`navigator/parallax_transition.rs:217-221`), Material's fade-forwards, zoom and fade-through pages and the settling run of its drawer (`crates/flui-material/src/page_transitions.rs:266-302`, `:379`; `drawer.rs:953`); the anchored drag (`scroll/anchored_drag.rs:1249`) | `RenderAnimatedTransform` | `moving` while its source's `is_animating()` is true, `at_rest` otherwise, read with the value |
 | Material's shared-axis page (`page_transitions.rs:335-347`), the reorderable lift (`crates/flui-widgets/src/reorderable/session.rs:684-700`) | a `Transform` rebuilt per tick | `Transform::motion(Motion::when(…))` from the animations the builder listens to: the route's two, the lift's |
 | `AnimatedContainer` (`animated/animated_container.rs:285-289`) | a `Container` rebuilt per tick | `Container::transform_motion(Motion::when(progress.is_animating()))` |
-| `InteractiveViewer` (`scroll/interactive_viewer/state.rs:474`) | a `Transform` rebuilt per change | `Transform::motion`, from a held gesture or a live fling: state of the viewer's own, so it builds on a notifier of its own (below) |
+| `InteractiveViewer` (`scroll/interactive_viewer.rs`, over `scroll/scene_gestures/controller.rs`) | a `RenderAnimatedMatrix` | the animation of the place: moving while a gesture or a run of any view moves the controller |
 | A gesture that writes a controller with `set_value`: the drawer's drag (`drawer.rs:679`), the back swipe (`back_gesture.rs:125`) | `RenderAnimatedTransform` | `at_rest` on every frame of the drag, because the write ends the run (`controller.rs:974`); the run that settles the panel after the release is `moving`. The gesture's owner stating the hold is a later change |
 | any other `Transform`, a `Container`'s transform with no statement, `RotatedBox`, `FittedBox`, the caret's offset (`crates/flui-objects/src/text/paragraph.rs:268`, `editable.rs:429`), `RenderFlow` and any other caller of `PaintContext::with_transform` | `RenderTransform`, `RenderContainer` or a transform scope | `at_rest` |
 | the flexible space bar's title (`crates/flui-material/src/flexible_space_bar.rs:277`) | a `Transform` rebuilt as its bar collapses | `at_rest`: its scale follows a scroll offset, which is layout (§6) |
@@ -352,8 +353,8 @@ impl RenderTransform {
     pub fn with_motion(self, motion: Motion) -> Self;
 }
 impl RenderContainer {
-    /// The same statement for the container's transform.
-    pub fn with_transform_motion(self, motion: Motion) -> Self;
+    /// The transform with the same statement in it.
+    pub fn with_transform(self, transform: impl Into<Arc<PaintTransform>>) -> Self;
 }
 // flui-widgets
 impl Transform { pub fn motion(self, motion: Motion) -> Self; }
@@ -433,11 +434,9 @@ of its place, and a frozen moving scale is antialiased, as `main` draws every sc
 predicate of a `Transform::motion` reads an `Animation`, the builder listens to that animation
 and the rule above delivers the run's end with nothing to subscribe to. When it reads state of
 the view's own, the view owns a notifier, fires it wherever that state changes, and builds on
-it. The viewer is the case in the repository: neither a release at zero speed nor the end of a
-fling writes the controller it builds on. Its state gains a `ChangeNotifier` that relays the
-controller's listenable, as `AnimatedContainer` and a modal route relay theirs, and that the
-core fires at a gesture's start and end, at a fling's start and in `FocalRun::finish`
-(`fling.rs:333`).
+it. Neither a release at zero speed nor the end of a fling writes the place an interactive viewer
+is looked at from, so its controller counts what moves it and tells of the first mover and of the
+last (`scene_gestures/controller.rs`); a render object follows it, and nothing is built.
 
 ### §3 The engine holds the grid in one value with the transform
 
@@ -869,7 +868,7 @@ below. Each change's tests are the rows of "Targets" with its name and its list 
   listeners are notified).
 - **The statement change** builds the rest of §2: `Motion`, `TransformLayer`,
   `PaintTransform` and their exports, the sample, `PaintTransform::needs_layer` and its callers,
-  every driver's statement, the viewer's notifier. The engine reads a layer's matrix and not
+  every driver's statement, the motion of the viewer's controller. The engine reads a layer's matrix and not
   yet its motion, so no pixel moves; a moving translation of `RenderTransform` and
   `RenderContainer` becomes a layer. It rewrites `crates/flui-objects/ARCHITECTURE.md:596-617`
   and `crates/flui-rendering/ARCHITECTURE.md:713-720` (the translation rule §2 narrows).

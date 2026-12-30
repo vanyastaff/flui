@@ -90,8 +90,8 @@ app's trees, frames and input, and this crate composes that with what only the O
   connection's window; a tool on the host that hung is the lane's failure, `CallError::Failed` with its
   message.
 - **A gesture the app's agent serves is the agent's, whole; its path is the driver's.** Every
-  entry to a gesture, the method table's dispatch and the `Window`, `Element` and `ElementLocator`
-  handles alike, asks `compose::choose_path` over the call's `via`, the session's policy, the
+  entry to a gesture, a call by name or by type and `Window::act` alike, goes through the method
+  table's dispatch and asks `compose::choose_path` over the call's `via`, the session's policy, the
   gesture's forms and the lane, and refuses there what the policy requires and the gesture or the
   session lacks. When the agent's hello lists the gesture and the path chosen is not `os`, the
   gesture goes to the agent with that path as its `via`, required when the policy requires it
@@ -113,6 +113,11 @@ app's trees, frames and input, and this crate composes that with what only the O
   it answers `NotFound`, for the session's `timeout`, before input goes out, and `Window::on_lane`
   runs a capture, a read of the OS tree or an activation that found nothing once more when the
   window came. What is not found in a window on the screen is answered at once.
+- **The audit of larger text is a method the driver composes.** `audit.text_scale` runs
+  `flui_protocol::client::audit_text_scale` with the driver as its connection, on the window the call
+  names (`Driver::connected_to`), and the window the connection had stands again after it, a panic
+  included. What the window emulated before is given back though the caller stopped waiting
+  (`Connection::give_back` outlasts an interrupt): `an_audit_its_caller_leaves_gives_back_what_it_found`.
 - **OS input rules are held at the seam, not by each lane.** `compose::choose_path` never falls
   back to the OS path; `lane::admit` (over `os_input::admit`, the guard's one source being
   `Lane::guard`) refuses OS input in process, and on the shared desktop or a physical device
@@ -766,6 +771,13 @@ app's trees, frames and input, and this crate composes that with what only the O
   record of what it showed.
 - **Every request names its run** (`connection::Requests`): the epoch of the hello its connection
   read, so the app itself refuses one that reached another run, and nothing is asked before a hello.
+- **Changed references have one reader, and it needs no app** (`references`, feature `references`, ADR-0610).
+  `references::Pending` reads the store the tests of a project left, and takes or refuses a change; that nothing
+  is taken under `CI` is held there, for whoever calls. `references::answer` answers the four rows `references.*`, and
+  `flui drive` and the MCP server's session hand it their parameters before anything would connect. A row
+  whose authority was not granted is not listed, and so never called. A file's length and
+  the size its header declares are held to a bound before `references::picture` decodes it. `references::page` is
+  the review as one HTML file: everything a test wrote goes through its `escape`.
 - **A call holds up no other request** (`mcp::calls`). One thread makes the calls in the order they
   came and owns the two kept connections; the serving loop answers the rest, keeps the calls that wait (64,
   the next is refused `busy`), and says what a lost connection held on the first result it sends,
@@ -802,3 +814,9 @@ app's trees, frames and input, and this crate composes that with what only the O
 - **An image is sent in the window's points** (`mcp::image`, ADR-0486 §2): the capture's rows averaged
   down to the logical size and to what a model reads whole, encoded once, and announced with the
   size, scale and length of what is sent.
+- **A client's time line is bounded and never changes what was read** (`time_line`, ADR-0603 §3). A
+  `TimeLine` keeps as many bars and steps as the app's own ring has events, and 4096 steps a
+  segment; a fact of the journal of frames waits for its segment among 4096 at most, and one read
+  asks each journal for 64 answers at most. A segment
+  is behind an `Arc` that is replaced when more is learned of it, so a reader that kept the
+  segments of an earlier moment still holds them as they were.

@@ -45,7 +45,7 @@ pub use child_sized_header::{
 pub use floating_header_state::{FloatingHeaderSnapConfiguration, SnapAction, SnapCommand};
 pub use item_effect::{ItemAppearance, ItemEffect, ItemProgress};
 pub use item_extent::{EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions};
-pub use placement::{Placement, PlacementSlot};
+pub use placement::{PlacedBand, Placement, PlacementSlot};
 pub use sliver_clip::{
     ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
     SliverClipGeometry,

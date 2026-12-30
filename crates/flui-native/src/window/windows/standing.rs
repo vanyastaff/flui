@@ -120,6 +120,11 @@ mod tests {
     /// window in front as it came (2026-12-23). Red-check: leave `behind` out,
     /// and the window that opened behind another has the keyboard from the
     /// start, so nothing changes when the user brings it to the front.
+    /// ```diff
+    /// src/window/windows/standing.rs
+    /// -        self.behind = behind;
+    /// +        let _ = behind;
+    /// ```
     #[test]
     fn a_window_has_the_keyboard_only_in_front() {
         for (what, messages, expected) in [
@@ -167,6 +172,10 @@ mod tests {
     /// screen reader's tree, a held pointer and a held button all end with it.
     /// Red-check: take the loss from `WM_KILLFOCUS` alone, and a window left
     /// with its thread's focus is never heard to lose it.
+    /// ```diff
+    /// src/window/windows/standing.rs
+    /// -            (true, false) => Some(Keyboard::Lost),
+    /// ```
     #[test]
     fn a_change_of_the_keyboard_is_heard_whichever_message_tells() {
         let hears = |messages: &[(Told, bool)]| -> Vec<Option<Keyboard>> {

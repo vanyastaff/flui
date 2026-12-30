@@ -45,7 +45,7 @@ impl Row {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .children(links.iter().map(leader))
                 .children(links.iter().map(follower))
                 .child(turning(square())),

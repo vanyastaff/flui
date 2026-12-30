@@ -941,6 +941,13 @@ mod speculation {
     /// Red-check: with the record unlocked across the send, the drop lands on
     /// the speculative `Released`, which ignores it, and the withdrawal puts
     /// the hold back to `Held`.
+    /// ```diff
+    /// src/executor/sender.rs
+    /// -        let sent = self.shared.send_lifecycle(Lifecycle::Release { slot });
+    /// +        drop(state);
+    /// +        let sent = self.shared.send_lifecycle(Lifecycle::Release { slot });
+    /// +        let mut state = inbox.lock();
+    /// ```
     #[test]
     fn a_surface_drop_during_a_refused_release_still_asks_for_a_new_surface() {
         let explored = Schedules::new(300).run(|| {

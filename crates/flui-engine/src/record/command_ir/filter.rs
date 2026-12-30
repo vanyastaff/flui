@@ -6,7 +6,7 @@ use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
 use super::{DrawItem, GroupClip, SealedSegment, ShownContent, StageId};
-use crate::record::blur_sheet::SharedBlur;
+use crate::record::filter_sheet::SharedPasses;
 use crate::record::resample::{Homography, ResampleFilter};
 
 /// Direction of the sRGB gamma transfer function.
@@ -391,13 +391,14 @@ impl ImageFilterPass {
 pub(crate) struct ProjectivePass {
     /// From an output point to the input point it shows, in root device
     /// pixels: the subtree as the transform outside the layer draws it, scaled
-    /// by the supersampling the painter chose.
+    /// by the supersampling the painter chose and moved to about where it shows.
     pub(crate) map: Homography,
     /// How the input is read between texels.
     pub(crate) filter: ResampleFilter,
     /// The input this pass may read, in root device pixels: a square of the
-    /// device's texture limit about the layer's origin, so the preimage of an
-    /// output near the plane's horizon never asks for a texture past it.
+    /// device's texture limit that holds what shows of the layer's box, or its near part, or about its
+    /// origin without one, so the preimage of an output near the plane's horizon never asks for a
+    /// texture past it.
     pub(crate) input_limit: Rect<f64>,
 }
 
@@ -544,8 +545,8 @@ pub(crate) struct FilterOp {
     /// Its number where a segment draws its quad (`record::content_place`), so that its own turn draws
     /// what it makes alone.
     pub(crate) shown_as: Option<ShownContent>,
-    /// How its passes are drawn with those of others (`record::blur_sheet`).
-    pub(crate) shared: Option<SharedBlur>,
+    /// How its passes are drawn with those of others (`record::filter_sheet`).
+    pub(crate) shared: Option<SharedPasses>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,
@@ -827,6 +828,12 @@ mod tests {
     /// map shrinks while it enlarges the other included.
     ///
     /// Red-check: charge the area of the input.
+    /// ```diff
+    /// src/record/command_ir/filter.rs
+    /// -        (mean * frame.width() * frame.height()).ceil() as usize
+    /// +        let _ = mean;
+    /// +        (self.input_limit.width() * self.input_limit.height()).ceil() as usize
+    /// ```
     #[test]
     fn a_projective_pass_is_charged_the_samples_it_takes() {
         let output = FilterFrame {

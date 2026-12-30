@@ -48,7 +48,7 @@ impl Scene {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(box_node(RenderSizedBox::fixed(0.0, 10.0)).label("lead"))
                 .child(around(
                     box_node(Mounted::new(RenderLeaderLayer::new(link)))
@@ -1740,7 +1740,7 @@ impl RowOfLeaders {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .children(links.iter().map(leader))
                 .child(turning(square())),
         );

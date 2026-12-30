@@ -43,7 +43,7 @@ use crate::interaction::actions::{
     ActionChain, ActivateIntent, ActivationPressIntent, AppleTextKeyIntent,
     CopySelectionTextIntent, CutInFieldIntent, DismissIntent, EnclosingActions, FocusRecord,
     PasteTextIntent, SelectAllTextIntent, ShowContextMenuIntent, TextHistoryIntent, erased_action,
-    layered_chain,
+    layered_chain, shared_action,
 };
 use crate::scroll::ScrollReveal;
 use crate::support::command_modifiers;
@@ -59,6 +59,7 @@ use flui_view::handler::ref_callback;
 mod apple_keys;
 mod clipboard;
 mod cursor_area;
+mod drag_claim;
 mod edit_commands;
 mod edit_observer;
 mod field_semantics;
@@ -81,6 +82,7 @@ use edit_commands::{HistoryAction, SelectAllTextAction};
 use input_requests::{CompositionCommit, KeyboardRequest};
 use platform_selection::PlatformSelection;
 
+use drag_claim::FieldDragClaim;
 pub use handles::{CaretHandle, LongPressSelection};
 use handles::{FieldHandles, FieldLongPress, HandleParts};
 
@@ -241,7 +243,7 @@ pub type SubmitCallback = Rc<dyn Fn(&mut EventContext<'_>, &str)>;
 ///
 /// A drag of a mouse or a pen selects. A double click selects a word and a third one a
 /// paragraph, a line on Linux and all of a field of one line, and a mouse drag from there
-/// goes on by as much. A click with Shift selects from where the selection began, on macOS
+/// goes on by as much, a finger's from a double tap by word. A click with Shift selects from where the selection began, on macOS
 /// and iOS from its farther end. A touch shows handles.
 ///
 /// # Not supported
@@ -519,7 +521,7 @@ impl EditableText {
     /// - Up, Down, Page Up and Page Down move the caret by the lines on
     ///   screen, keeping its x through shorter ones; Home and End, and the
     ///   chords with Cmd or Ctrl, follow the platform (ADR-0485).
-    /// - A mouse or a pen drag selects; a finger scrolls the field and places
+    /// - A mouse or a pen drag selects, and a finger's after a double tap; any other finger scrolls the field and places
     ///   the caret with a tap.
     ///
     /// ```
@@ -928,11 +930,12 @@ pub struct EditableTextState {
     /// modifier and the chords left to the route.
     platform: Rc<Cell<TargetPlatform>>,
     /// The direction the field laid its line out in as of its last build,
-    /// which the key handler reads at dispatch: Left and Right step toward
-    /// the side of the line they name.
+    /// which the key handler reads at dispatch: the way Left and Right go
+    /// while the text is not laid out, or shows a mask.
     direction: Rc<Cell<TextDirection>>,
     /// The touch long press that selects a word and shows its handles.
     long_press: FieldLongPress,
+    drag_claim: FieldDragClaim,
     /// Whether the host serving the field draws its selection UI, which the
     /// field then draws and recognizes none of.
     platform_selection: Rc<PlatformSelection>,
@@ -996,6 +999,7 @@ impl StatefulView for EditableText {
             platform: Rc::new(Cell::new(TargetPlatform::Unknown)),
             direction: Rc::new(Cell::new(TextDirection::Ltr)),
             long_press: FieldLongPress::new(),
+            drag_claim: FieldDragClaim::default(),
             platform_selection: Rc::new(PlatformSelection::new(ctx.rebuild_handle())),
             on_submitted: Rc::new(RefCell::new(self.on_submitted.clone())),
             on_changed: Rc::new(RefCell::new(self.on_changed.clone())),
@@ -1043,9 +1047,11 @@ impl EditableTextState {
             flui_view::environment::VsyncScope::maybe_of(ctx),
             ctx.haptics(),
         );
+        let policy = flui_view::environment::GesturePolicy::of(ctx);
+        self.drag_claim.build(policy.clone(), &self.selection_drag);
         let drag = Rc::downgrade(&self.selection_drag);
         self.long_press.build(
-            flui_view::environment::GesturePolicy::of(ctx),
+            policy,
             &self.touch_handles,
             // A long press takes its contact from the field's own drag.
             Rc::new(move || {
@@ -1306,13 +1312,15 @@ impl EditableTextState {
         {
             return;
         }
-        let action = self.clipboard_action();
+        // One action answers several intents, and is made once.
+        let clipboard = Rc::new(self.clipboard_action());
+        let kept = Rc::new(KeptByTheField);
         let chain = layered_chain(
             enclosing.clone(),
             Rc::new(vec![
-                erased_action::<CopySelectionTextIntent>(action.clone()),
-                erased_action::<CutInFieldIntent>(action.clone()),
-                erased_action::<PasteTextIntent>(action),
+                shared_action::<CopySelectionTextIntent, _>(&clipboard),
+                shared_action::<CutInFieldIntent, _>(&clipboard),
+                shared_action::<PasteTextIntent, _>(&clipboard),
                 erased_action::<SelectAllTextIntent>(self.select_all_action()),
                 erased_action::<TextHistoryIntent>(self.history_action()),
                 erased_action::<AppleTextKeyIntent>(self.apple_text_keys()),
@@ -1320,9 +1328,9 @@ impl EditableTextState {
                     field: Rc::clone(&self.spelling),
                     edits: self.edit_observer(),
                 }),
-                erased_action::<ActivateIntent>(KeptByTheField),
-                erased_action::<ActivationPressIntent>(KeptByTheField),
-                erased_action::<DismissIntent>(KeptByTheField),
+                shared_action::<ActivateIntent, _>(&kept),
+                shared_action::<ActivationPressIntent, _>(&kept),
+                shared_action::<DismissIntent, _>(&kept),
                 erased_action::<ShowContextMenuIntent>(ShowSelectionMenu::new(
                     self.touch_handles.menu(),
                     enclosing.as_ref(),

@@ -57,7 +57,7 @@ pub enum DropHover {
 
 /// Answers whether a drop of the drag would be taken, and with which actions;
 /// asked at every enter and move.
-type AcceptFn = Rc<dyn Fn(&DragView<'_>) -> Option<TransferActions>>;
+type AcceptFn = Rc<dyn Fn(&DragView<'_>, DragPoint) -> Option<TransferActions>>;
 /// Called with the drop.
 type DropFn = Rc<dyn Fn(&mut EventContext<'_>, &DragView<'_>, DragPoint, TransferActions)>;
 /// Told that a drag left the target without dropping, as the drag machinery
@@ -150,7 +150,7 @@ impl DropTarget {
     ) -> Result<Self, GestureAlternativesError> {
         Ok(Self {
             alternatives: Some(commands.alternatives()?),
-            accept: Rc::new(accept),
+            accept: Rc::new(move |drag, _at| accept(drag)),
             builder: Rc::new(builder),
             on_drop: None,
             on_leave: None,
@@ -164,7 +164,7 @@ impl DropTarget {
     /// alternatives its drops need (a reorderable row's moves).
     #[track_caller]
     pub(crate) fn bare(
-        accept: impl Fn(&DragView<'_>) -> Option<TransferActions> + 'static,
+        accept: impl Fn(&DragView<'_>, DragPoint) -> Option<TransferActions> + 'static,
         builder: impl Fn(DropHover) -> BoxedView + 'static,
     ) -> Self {
         Self {
@@ -295,9 +295,9 @@ impl TargetReceiver {
 
     /// Ask `accept`, narrowed by what the drag allows here, and record the
     /// hover's standing.
-    fn answer(&self, drag: &DragView<'_>) -> DropFeedback {
+    fn answer(&self, drag: &DragView<'_>, at: DragPoint) -> DropFeedback {
         let accept = Rc::clone(&self.config.borrow().accept);
-        let answer = accept(drag)
+        let answer = accept(drag, at)
             .map(|actions| actions & drag.allowed())
             .filter(|actions| !actions.is_empty());
         let key = drag.identity();
@@ -326,12 +326,12 @@ impl TargetReceiver {
 }
 
 impl DropReceiver for TargetReceiver {
-    fn drag_entered(&self, drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
-        self.answer(drag)
+    fn drag_entered(&self, drag: &DragView<'_>, at: DragPoint) -> DropFeedback {
+        self.answer(drag, at)
     }
 
-    fn drag_moved(&self, drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
-        self.answer(drag)
+    fn drag_moved(&self, drag: &DragView<'_>, at: DragPoint) -> DropFeedback {
+        self.answer(drag, at)
     }
 
     fn drag_left(&self, drag: &DragView<'_>) {

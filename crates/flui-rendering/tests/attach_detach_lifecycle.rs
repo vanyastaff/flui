@@ -673,7 +673,7 @@ fn a_split_batch_attaches_its_parts_in_either_order() {
 
     for rest_first in [false, true] {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let row = || Box::new(flui_objects::RenderFlex::row()) as BoxedRenderObject;
+        let row = || Box::new(Mounted::new(flui_objects::RenderFlex::row())) as BoxedRenderObject;
         let insert = |owner: &mut PipelineOwner, parent, object| {
             owner
                 .insert_child_render_object(parent, object)
@@ -767,7 +767,8 @@ pub(crate) fn a_relocated_child_leaves_its_old_offset_behind() {
             .insert_child_render_object(parent, object)
             .expect("live parent")
     };
-    let root = owner.set_root_render_object(Box::new(RenderFlex::column()) as BoxedRenderObject);
+    let root = owner
+        .set_root_render_object(Box::new(Mounted::new(RenderFlex::column())) as BoxedRenderObject);
     let padding = insert(
         &mut owner,
         root,

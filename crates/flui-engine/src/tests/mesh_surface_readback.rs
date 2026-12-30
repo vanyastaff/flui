@@ -417,6 +417,11 @@ fn two_surfaces_of_a_scene_cross_by_depth() {
 /// its own size has a texel of the edge over seven pixels (ADR-0568).
 ///
 /// Red-check: leave the layer's zoom out of `begin_mesh_surface`.
+/// ```diff
+/// src/painter/mesh_surface.rs
+/// -        let [zoom_x, zoom_y] = layer.zoom();
+/// +        let [zoom_x, zoom_y] = [1.0; 2];
+/// ```
 #[test]
 fn a_magnified_surface_keeps_its_edges() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

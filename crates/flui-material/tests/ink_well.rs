@@ -1262,6 +1262,10 @@ pub fn each_press_of_a_well_reaches_its_own_handler() {
         }
         t.pump_for(Duration::from_millis(400));
         assert_eq!(log.borrow().as_slice(), expected, "{name}");
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoAlternative,
+            "the well alone hears the double tap",
+        );
         t.finish();
     }
 }
@@ -1307,6 +1311,12 @@ pub fn a_well_with_only_another_press_is_enabled() {
             None,
             "a well without a tap handler offers no click"
         );
+        if name != "long press" {
+            t.expect_finding(
+                flui_protocol::audit::AuditRule::NoAlternative,
+                "the press is the well's one way",
+            );
+        }
         t.finish();
     }
 }
@@ -1343,6 +1353,10 @@ pub fn a_press_the_well_does_not_take_reaches_the_detector_around_it() {
         act(&mut t);
         t.pump_for(Duration::from_millis(400));
         assert_eq!(log.borrow().as_slice(), ["outer"], "{name}");
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoAlternative,
+            "only the presses are under test",
+        );
         t.finish();
     }
 }
@@ -1402,6 +1416,10 @@ pub fn a_rebuild_changes_the_presses_a_well_answers() {
             "tap"
         ],
         "each press reaches the well exactly while the view gives it a handler"
+    );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoAlternative,
+        "only the presses are under test",
     );
     t.finish();
 }

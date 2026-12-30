@@ -39,6 +39,8 @@
   (a restart composes the application again);
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md)
   (how a new read reaches the runtime)
+- **Revised:** 2026-12-30 (§1: the group `references` of [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md) §6; of the reserved names `baseline`, `device` and `report` go, by its §5)
+- **Revised:** 2026-12-30 (§1, §6: the group `emulation` and the audit `audit.text_scale` of [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md), and `Environment::emulated`)
 - **Revised:** 2026-12-29 (§6: `app.memory`, what the application holds on its heap)
 - **Revised:** 2026-12-29 (§1: the group `layout` of [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
 - **Revised:** 2026-12-28 (§1, §5: the group `dialog`, `window.dialog` and two events of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
@@ -165,11 +167,13 @@ pub const GROUPS: &[(&str, GroupKind)];
 | `events` | instrument | the connection's event streams | `subscribe`, `unsubscribe` |
 | `clock` | instrument | a window's animation clock, the presentation's `MotionClock` (ADR-0176) | `set` |
 | `dialog` | instrument | answers what a window asks a person | `answer`, `answer_path`, `set_answerer` |
+| `emulation` | instrument | the user's preferences a client sets for a window in its host's place (ADR-0605) | `set_preferences` |
 | `overlay` | instrument | what development tools draw over a window | `show_build_status` |
 | `perf` | instrument | frame performance over a span | `start`, `stop`, `expect` |
 | `recording` | instrument | the input recording of ADR-0215: what a runtime applied, row by row | `start`, `stop` |
+| `references` | subject | the files a project holds its tests to, as its runs would change them (ADR-0610) | `list`, `show`, `accept`, `refuse` |
 | `inspect` | examination (`InspectReading`) | the framework's own trees | `widget_tree`, `render_tree`, `layer_tree` |
-| `audit` | examination (`AuditReport`) | rule checks that answer findings | `screen`; the spec's `text_scale` and `alternatives`, which act |
+| `audit` | examination (`AuditReport`) | rule checks that answer findings | `screen`; `text_scale` (ADR-0605) and the spec's `alternatives`, which act |
 | `layout` | examination (`LayoutReading`) | where an element stands and by whose doing ([ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md)) | `explain` |
 | `wait` | examination (`WaitOutcome`) | a request held until a condition answers | `until`, `settled`, `frames` |
 
@@ -178,14 +182,13 @@ record that lands its first row:
 
 | Group | For |
 |-------|-----|
-| `os`, `device` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection`; `device.list` and the device's lifecycle |
-| `emulation` | overrides of what the platform reports, `emulation.set_preferences` first |
+| `os` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection` |
 | `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's own log; the device's clipboard, documents and displays |
-| `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
+| `pixels`, `trace`, `explore` | the driver spec's facilities |
 
 A contributor places a new method by these steps, taking the first that applies:
 
-1. A lane serves it: `os`, or `device` for the device itself.
+1. A lane serves it: `os`.
 2. It only draws over a window (`MethodEffect::Annotates`): `overlay`.
 3. Its output is an examination group's output type: that group, whatever its effect. An
    audit that performs gestures or changes a preference to judge the result is still `audit`'s,
@@ -608,6 +611,10 @@ pub struct Environment {
     pub motion: MotionPolicy,
     pub text_sizing: TextSizing,
 
+    /// The preferences the window's driver emulates (ADR-0605), as it set them: every field above
+    /// that one of them names answers it, not the host.
+    pub emulated: Option<EmulatedPreferences>,
+
     pub view_insets: LogicalInsets,
     pub system_gesture_insets: LogicalInsets,
 }
@@ -687,8 +694,9 @@ impl Service {
   nothing for a field, answers that field absent, never the default the root fills in for it.
   `motion` and `text_sizing` come from the presentation's root media query, which holds what
   the application's override and policy made of the observation, and `brightness` from the
-  window's state. The read has no record of which value a development override set: the root
-  keeps one merged value for each. `Placement` loses `platform` in the same version; the size,
+  window's state. `emulated` says which of them the window's driver set (ADR-0605); for any other value
+  the read has no record of who set it, since the root keeps one merged value for each. `Placement`
+  loses `platform` in the same version; the size,
   scale and safe area stay there.
 - **Where the parts come from.** The policy's kind is `flui_painting::TextSizing::kind`, whose
   answer of a factor or of none is all a reader outside measurement may have. The mapping from
@@ -758,10 +766,10 @@ impl Service {
   runtime cannot name and which differs by element. Its home is `inspect.inherited`, the
   inherited values in effect at an element as inspected nodes, which needs a walk `flui-view`
   does not expose and an `Inspect` description the theme types do not have.
-- **Overrides are `emulation`'s, when it is built.** The runtime has one cell for the motion
-  override, which the application also writes (`UiRuntime::motion_override`), so a client's
-  override and its end need a layer the runtime does not have. That, and a read of what an override set,
-  are decided with `emulation`.
+- **Overrides are `emulation`'s** (ADR-0605). What a client sets lies in a layer of the window over
+  its host's report and under the application's own motion override
+  (`UiRuntime::motion_override`), so the two never write one cell, and the layer ends with the
+  client's lease. `window.environment` reads it back as `emulated`.
 
 A read added later is a window method served in `agent_serve`, or a value a host hands the
 service. It adds no call from the runtime's own paths (ADR-0402 §1), and its row and type state
@@ -814,7 +822,8 @@ shipped server have it until the record named in "Context" decides it.
 ### Confirmation
 
 Two changes built this record: the names, events and conventions with protocol 0.43, and
-`window.environment`, `app.build` and `app.config` with 0.67. `app.memory` came with 0.95 and `app.check` with 0.97.
+`window.environment`, `app.build` and `app.config` with 0.67. `app.memory` came with 0.95, `app.check` with 0.97,
+`emulation.set_preferences` and `audit.text_scale` with 0.101, and `references` with 0.103.
 `docs/gaps.md` has a bullet for the `Tester` verb table of §3, one for §5 and one for the version of the
 application in §6.
 

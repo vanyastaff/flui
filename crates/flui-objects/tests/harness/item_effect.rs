@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{Axis, Matrix4, Point, Rect, Size};
+use flui_layer::Layer;
 use flui_objects::{
     ItemAppearance, ItemEffect, ItemExtentDelegate, ItemExtentDimensions, ItemProgress, Placement,
     RenderColoredBox, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
@@ -676,5 +677,32 @@ pub(super) fn harness_item_effect_past_the_edge_of_short_content_is_clipped() {
                 );
             }
         }
+    }
+}
+
+/// An item tilted under a camera states its box, which says how large it is drawn.
+pub(super) fn harness_item_effect_states_the_box_of_a_tilted_item() {
+    let tilted = by(|_| {
+        let tilt = Matrix4::camera_at(600.0) * Matrix4::rotation_x(0.4);
+        ItemAppearance::default().with_transform(tilt)
+    });
+    for kind in KINDS {
+        let run = tester(kind, AxisDirection::TopToBottom, 0.0, Some(&tilted)).run_frame();
+        let tree = run.layer_tree().expect("a painted frame");
+        let extents: Vec<_> = tree
+            .iter()
+            .filter_map(|(_, node)| match node.layer() {
+                Layer::Transform(layer) if layer.transform().has_perspective_row() => {
+                    Some(layer.extent())
+                }
+                _ => None,
+            })
+            .collect();
+        let item = Rect::from_xywh(0.0, 0.0, CROSS / kind.across() as f64, ITEM);
+        assert!(!extents.is_empty(), "{kind:?}");
+        assert!(
+            extents.iter().all(|&extent| extent == Some(item)),
+            "{kind:?}: {extents:?}"
+        );
     }
 }

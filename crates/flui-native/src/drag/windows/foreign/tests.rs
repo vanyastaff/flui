@@ -250,6 +250,16 @@ fn a_source_that_outlives_its_drag_is_told_when_the_drop_is_done() {
 /// A source hears of a move only where the target has the data, by the drop's own answer
 /// or, where it serves on, by its operation's end: one told of a move deletes its own.
 /// Red-check: answer every drop with its effect, and a failed move is told as done.
+/// ```diff windows
+/// src/drag/windows.rs
+/// -        match self.conclusion.get() {
+/// -            Some(DropConclusion::Taken) => effect,
+/// -            None if outlives => effect,
+/// -            Some(DropConclusion::Failed) | None => DROPEFFECT_NONE,
+/// -        }
+/// +        let _ = outlives;
+/// +        effect
+/// ```
 fn a_source_is_told_what_became_of_its_drop() {
     use DropConclusion::{Failed, Taken};
     let _apartment = ComApartment::enter().expect("an apartment");
@@ -300,6 +310,12 @@ fn a_source_is_told_what_became_of_its_drop() {
 /// A source that refuses calls for now is asked again whether it outlives its
 /// drag, until the drop returns, and keeps serving once it said so.
 /// Red-check: take the refusal for a no, and no operation starts.
+/// ```diff windows
+/// src/drag/windows/foreign.rs
+/// -        let started = unless_busy(unsettled, || {
+/// +        let mut once = true;
+/// +        let started = unless_busy(|| unsettled() && std::mem::take(&mut once), || {
+/// ```
 fn a_busy_source_is_asked_again_whether_it_outlives_its_drag() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let thread = SourceThread::start(Conduct {
@@ -319,6 +335,11 @@ fn a_busy_source_is_asked_again_whether_it_outlives_its_drag() {
 /// starting it hears of the drop as its operation ends.
 /// Red-check: start the operation whatever became of the drop, and the first
 /// source is told of a move it has already finished.
+/// ```diff windows
+/// src/drag/windows/foreign.rs
+/// -                let starts = capability.GetAsyncMode()?.as_bool() && unsettled();
+/// +                let starts = capability.GetAsyncMode()?.as_bool();
+/// ```
 fn an_operation_answered_after_the_drop_returned_ends_as_the_drop_did() {
     let _apartment = ComApartment::enter().expect("an apartment");
     let (asked, started) = (OperationCall::Question, OperationCall::Start);

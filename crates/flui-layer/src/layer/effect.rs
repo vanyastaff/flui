@@ -6,9 +6,9 @@ use flui_painting::paint::{ImageFilter, LocalReach};
 
 use super::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer, DecorationMotionLayer, FollowerLayer,
-    ImageFilterLayer, Layer, LeaderLayer, MeshMotionLayer, MeshSurfaceLayer, OffsetLayer,
-    OpacityLayer, OverPopupsLayer, PictureLayer, PopupLayer, ShaderMaskLayer, TransformLayer,
+    ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer, FollowerLayer, ImageFilterLayer, Layer,
+    LeaderLayer, MeshMotionLayer, MeshSurfaceLayer, OffsetLayer, OpacityLayer, OverPopupsLayer,
+    PictureLayer, PictureMotionLayer, PopupLayer, ShaderMaskLayer, TransformLayer,
 };
 
 /// A container layer: the clip, transform, filter, link or annotation a
@@ -95,7 +95,7 @@ impl Layer {
             | Self::ClipSuperellipse(_)
             | Self::Crossing(_)
             | Self::MeshMotion(_)
-            | Self::DecorationMotion(_)
+            | Self::PictureMotion(_)
             | Self::Offset(_)
             | Self::Leader(_)
             | Self::AnnotatedRegion(_) => EffectReach::Ink,
@@ -187,7 +187,7 @@ impl TryFrom<Layer> for Effect {
             | Layer::ColorFilter(_)
             | Layer::Crossing(_)
             | Layer::MeshMotion(_)
-            | Layer::DecorationMotion(_)
+            | Layer::PictureMotion(_)
             | Layer::ImageFilter(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
@@ -224,7 +224,7 @@ effect_from_impls!(
     ColorFilterLayer,
     CrossingLayer,
     MeshMotionLayer,
-    DecorationMotionLayer,
+    PictureMotionLayer,
     ImageFilterLayer,
     ShaderMaskLayer,
     BackdropFilterLayer,

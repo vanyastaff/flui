@@ -1,0 +1,483 @@
+//! The filters that one segment shows draw their passes together (ADR-0429 §4).
+//!
+//! A blurred picture takes a pass for what it holds and several for its blur, and a layer under a camera
+//! one for what it holds and one that turns it. The pictures a segment shows go through theirs side by
+//! side: pass by pass, each has a tile of the texture that pass writes. What they hold lies as it does on
+//! the screen, in one texture where the pictures lie apart. Each keeps a filter and a clip of its own.
+
+use smallvec::{SmallVec, smallvec};
+
+use super::{
+    blur_plan::{BlurPlan, MAX_PASSES},
+    command_ir::{DrawItem, FilterFrame, FilterOp, ShownContent},
+    ink::PixelBox,
+    layer_share::{are_cheaper_together, pixels_of},
+    resample::ResamplePlan,
+    sheet_layout::Tile,
+};
+use crate::pixel_space::AttachmentOrigin;
+
+/// How many inputs a picture is held against, the latest: a page of pictures fills one at a time.
+const MOST_INPUTS: usize = 4;
+
+/// Most pictures of one input: each that comes is held against all of them.
+const MOST_PARTS: usize = 256;
+
+/// The longest side any device gives a texture (that of WebGL 2).
+const SIDE_OF_ANY: u32 = 2048;
+
+/// The longest side of an input several pictures share, on an attachment as long as `side`: a page of
+/// cards turned under a camera is spread by as much as they come nearer, and takes some more than it. Its
+/// texels are counted by themselves.
+fn longest_beside(side: u32) -> u32 {
+    side.max((side + side / 4).min(SIDE_OF_ANY))
+}
+
+/// How a filter whose passes others share is drawn.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedPasses {
+    /// The filter whose turn draws all of them: the first.
+    pub(crate) sheet: ShownContent,
+    /// How many of the items from that one on share its passes, on the first; one while it is alone.
+    pub(crate) members: u32,
+    pub(crate) input: SheetInput,
+}
+
+/// The texture that holds what a filter reads.
+#[derive(Clone, Debug)]
+pub(crate) enum SheetInput {
+    /// One the filter draws into, over `frame`, with those that joined it.
+    Holds {
+        frame: FilterFrame,
+        /// Those pictures, its own first; none where others may not be drawn beside it.
+        parts: SmallVec<[InputPart; 1]>,
+    },
+    /// That of an earlier filter.
+    Of(ShownContent),
+}
+
+/// The filters whose passes the segment being placed shows. One of fewer passes than another is done in the
+/// first of them.
+#[derive(Clone, Debug)]
+pub(crate) struct OpenSheet {
+    sheet: ShownContent,
+    /// The place of the first among the items.
+    first: Option<usize>,
+    /// The places of the latest that hold an input.
+    inputs: SmallVec<[usize; MOST_INPUTS]>,
+    /// How many texels what its pictures hold takes, which is there until the first pass of all is drawn.
+    texels: f64,
+}
+
+impl OpenSheet {
+    /// The first of its sheet, `op`, which is `content`.
+    pub(crate) fn begin(op: &mut FilterOp, content: ShownContent) -> Self {
+        let input = op.take_held_input();
+        let texels = input.texels();
+        op.shared = Some(SharedPasses {
+            sheet: content,
+            members: 1,
+            input,
+        });
+        Self {
+            sheet: content,
+            first: None,
+            inputs: SmallVec::new(),
+            texels,
+        }
+    }
+
+    /// Has `op` share the passes, and what an earlier input among `items` holds too, where one may take it.
+    /// Answers whether it does: not where the inputs would hold more texels than `limit`, the attachment.
+    pub(crate) fn join(
+        &mut self,
+        op: &mut FilterOp,
+        items: &mut [DrawItem],
+        limit: (u32, u32),
+    ) -> bool {
+        let room = texels_of(limit) - self.texels;
+        let taken = self.inputs.iter().rev().find_map(|&at| {
+            let DrawItem::Filter(holder) = &mut items[at] else {
+                panic!("BUG: an input is of a filter");
+            };
+            let content = holder.shown_as?;
+            Some((holder.take_input_of(op, limit, room)?, content))
+        });
+        let texels = taken.map_or_else(|| op.held_texels(), |(grown, _)| grown);
+        if texels > room {
+            // It keeps what it holds for the sheet it begins.
+            return false;
+        }
+        let input = match taken {
+            Some((_, holder)) => SheetInput::Of(holder),
+            None => op.take_held_input(),
+        };
+        op.shared = Some(SharedPasses {
+            sheet: self.sheet,
+            members: 0,
+            input,
+        });
+        let first = self.first.map(|first| &mut items[first]);
+        let Some(DrawItem::Filter(first)) = first else {
+            panic!("BUG: a sheet begins at a filter");
+        };
+        let first = first.shared.as_mut();
+        first.expect("BUG: the first of a sheet counts it").members += 1;
+        self.texels += texels;
+        true
+    }
+
+    /// The latest filter of the sheet, `op`, stands at `at`.
+    pub(crate) fn placed(&mut self, at: usize, op: &DrawItem) {
+        self.first.get_or_insert(at);
+        let DrawItem::Filter(op) = op else {
+            panic!("BUG: a filter stands where it was placed");
+        };
+        let shared = op.shared.as_ref();
+        if !shared.is_some_and(|shared| matches!(shared.input, SheetInput::Holds { .. })) {
+            return;
+        }
+        if self.inputs.len() == MOST_INPUTS {
+            self.inputs.remove(0);
+        }
+        self.inputs.push(at);
+    }
+}
+
+/// Has the filters of `items`, whose passes the sheets of several lists drew until the lists were joined, share
+/// them anew, all in one sheet as long as its inputs hold no more texels than `attachment`.
+pub(crate) fn share_passes(items: &mut [DrawItem], attachment: (u32, u32)) {
+    let mut open: Option<OpenSheet> = None;
+    for at in 0..items.len() {
+        let (before, rest) = items.split_at_mut(at);
+        let Some(DrawItem::Filter(op)) = rest.first_mut() else {
+            continue;
+        };
+        let (Some(content), Some(shared)) = (op.shown_as, &op.shared) else {
+            continue;
+        };
+        if let SheetInput::Of(holder) = shared.input {
+            follow(op, holder, before);
+            continue;
+        }
+        if !(open.as_mut()).is_some_and(|open| open.join(op, before, attachment)) {
+            open = Some(OpenSheet::begin(op, content));
+        }
+        if let Some(open) = &mut open {
+            open.placed(at, &rest[0]);
+        }
+    }
+}
+
+/// Has `op`, whose picture the input of the earlier filter `holder` holds, go with it to the sheet and the input
+/// that one is of now.
+fn follow(op: &mut FilterOp, holder: ShownContent, before: &mut [DrawItem]) {
+    // The holder stands close before, the first of the sheet far.
+    let shared = shared_of(before.iter_mut().rev(), holder);
+    let sheet = shared.sheet;
+    let input = match shared.input {
+        SheetInput::Holds { .. } => holder,
+        SheetInput::Of(taken_by) => taken_by,
+    };
+    shared_of(before.iter_mut(), sheet).members += 1;
+    op.shared = Some(SharedPasses {
+        sheet,
+        members: 0,
+        input: SheetInput::Of(input),
+    });
+}
+
+/// How the filter that makes `content` is drawn.
+fn shared_of<'a>(
+    mut items: impl Iterator<Item = &'a mut DrawItem>,
+    content: ShownContent,
+) -> &'a mut SharedPasses {
+    items
+        .find_map(|item| match item {
+            DrawItem::Filter(op) if op.shown_as == Some(content) => op.shared.as_mut(),
+            _ => None,
+        })
+        .expect("BUG: a sheet and an input begin at an earlier filter")
+}
+
+impl SheetInput {
+    /// The texels it adds to a sheet.
+    fn texels(&self) -> f64 {
+        match self {
+            Self::Holds { frame, .. } => texels_of(frame.dim),
+            Self::Of(_) => 0.0,
+        }
+    }
+}
+
+fn texels_of((width, height): (u32, u32)) -> f64 {
+    f64::from(width) * f64::from(height)
+}
+
+impl FilterOp {
+    /// Whether its passes may be drawn with those of others: one filter with a plan of its own is all it does.
+    pub(crate) fn takes_a_sheet(&self) -> bool {
+        self.tile_plan(u32::MAX).is_some()
+    }
+
+    /// The passes of its one filter over its one frame, in textures of at most `limit` texels a side.
+    pub(crate) fn tile_plan(&self, limit: u32) -> Option<TilePlan> {
+        let [pass] = self.passes.as_slice() else {
+            return None;
+        };
+        let steps = self.steps().ok()?;
+        let step = steps.first()?;
+        (BlurPlan::of(pass, step, limit).map(TilePlan::Blur))
+            .or_else(|| ResamplePlan::of(pass, step).map(TilePlan::Resample))
+    }
+
+    fn input_frame(&self) -> FilterFrame {
+        FilterFrame {
+            origin: self.fb_origin,
+            dim: self.fb_dim,
+        }
+    }
+
+    /// The frame of the input it draws into and the pictures there: those of a sheet it is of already, or its
+    /// own. `None` where others may not be drawn beside them.
+    fn held_input(&self) -> Option<(FilterFrame, SmallVec<[InputPart; 1]>)> {
+        let (frame, parts) = match &self.shared {
+            Some(SharedPasses {
+                input: SheetInput::Holds { frame, parts },
+                ..
+            }) => (*frame, parts.clone()),
+            _ => (self.input_frame(), self.part().into_iter().collect()),
+        };
+        (!parts.is_empty()).then_some((frame, parts))
+    }
+
+    /// The input it draws into, with the pictures of others that are there already.
+    fn take_held_input(&mut self) -> SheetInput {
+        match self.shared.take() {
+            Some(SharedPasses {
+                input: input @ SheetInput::Holds { .. },
+                ..
+            }) => input,
+            _ => self.own_input(),
+        }
+    }
+
+    fn held_texels(&self) -> f64 {
+        match &self.shared {
+            Some(shared) => shared.input.texels(),
+            None => texels_of(self.fb_dim),
+        }
+    }
+
+    /// The input it draws into, as others may join it.
+    fn own_input(&self) -> SheetInput {
+        let frame = self.input_frame();
+        SheetInput::Holds {
+            frame,
+            parts: self.part().into_iter().collect(),
+        }
+    }
+
+    /// The pixels it reads, and all that what it draws covers, where that may be drawn beside others: in one
+    /// segment that no mask cuts.
+    fn part(&self) -> Option<InputPart> {
+        let guard = self.tile_plan(u32::MAX)?.guard();
+        let own = pixels_of(self.input_frame().bounds().inflate(guard, guard));
+        if !self.items.is_empty() || self.input.holds_a_mask() {
+            return None;
+        }
+        let ink = (self.input.runs.iter())
+            .map(|run| run.ink.unwrap_or_else(|| self.input.ink_of(&run.kind)))
+            .fold(own, PixelBox::union);
+        Some(InputPart { own, ink })
+    }
+
+    /// Draws what `other` reads into this input too, and answers how many texels that adds to it. It does
+    /// where neither draws on a pixel the other reads, they are cheaper together, one texture little longer than
+    /// `limit` or itself holds them, it adds no more than `room`, and one segment has room for both.
+    fn take_input_of(&mut self, other: &Self, limit: (u32, u32), room: f64) -> Option<f64> {
+        let (more, others) = other.held_input()?;
+        let Some(SharedPasses {
+            input: SheetInput::Holds { frame, parts },
+            ..
+        }) = &mut self.shared
+        else {
+            panic!("BUG: an input that others may join is held");
+        };
+        let both = frame.around(more);
+        let grown = texels_of(both.dim) - texels_of(frame.dim);
+        if parts.is_empty()
+            || parts.len() + others.len() > MOST_PARTS
+            || grown > room
+            || !are_cheaper_together(frame.bounds(), more.bounds())
+            || both.dim.0 > longest_beside(limit.0).max(frame.dim.0)
+            || both.dim.1 > longest_beside(limit.1).max(frame.dim.1)
+            || others
+                .iter()
+                .any(|other| parts.iter().any(|one| one.is_drawn_on_by(*other)))
+            || !self.input.append(&other.input)
+        {
+            return None;
+        }
+        *frame = both;
+        parts.extend(others);
+        Some(grown)
+    }
+}
+
+/// A picture of an input.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InputPart {
+    /// The pixels its filter reads. What it draws past them is seen by none.
+    own: PixelBox,
+    /// Those and all it draws on.
+    ink: PixelBox,
+}
+
+impl InputPart {
+    /// Whether one of the two draws on a pixel the other reads.
+    fn is_drawn_on_by(self, other: Self) -> bool {
+        self.own.meets(other.ink) || self.ink.meets(other.own)
+    }
+}
+
+impl FilterFrame {
+    /// The frame over both.
+    fn around(self, other: Self) -> Self {
+        let end = |start: i64, length: u32| start + i64::from(length);
+        let span = |one: (i64, u32), two: (i64, u32)| {
+            let start = one.0.min(two.0);
+            let length = end(one.0, one.1).max(end(two.0, two.1)) - start;
+            (start, u32::try_from(length).unwrap_or(u32::MAX))
+        };
+        let (left, width) = span((self.origin.x, self.dim.0), (other.origin.x, other.dim.0));
+        let (top, height) = span((self.origin.y, self.dim.1), (other.origin.y, other.dim.1));
+        Self {
+            origin: AttachmentOrigin { x: left, y: top },
+            dim: (width, height),
+        }
+    }
+}
+
+/// Where one pass of a filter writes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PassPlace {
+    extent: (u32, u32),
+    /// Its texture, counted from the first of its pass.
+    pub(crate) sheet: u32,
+    /// Its first texel there.
+    pub(crate) at: [u32; 2],
+}
+
+impl PassPlace {
+    pub(crate) fn new(extent: (u32, u32)) -> Self {
+        Self {
+            extent,
+            sheet: 0,
+            at: [0; 2],
+        }
+    }
+}
+
+impl Tile for PassPlace {
+    fn extent(&self) -> (u32, u32) {
+        self.extent
+    }
+
+    fn put(&mut self, sheet: u32, at: [u32; 2]) {
+        (self.sheet, self.at) = (sheet, at);
+    }
+}
+
+/// The passes of a filter that may share them.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the tiles of a frame lie in a list that keeps its room, where a box would be an allocation a frame"
+)]
+#[derive(Clone, Debug)]
+pub(crate) enum TilePlan {
+    Blur(BlurPlan),
+    /// One pass.
+    Resample(ResamplePlan),
+}
+
+impl TilePlan {
+    /// The place of each pass before it is laid out.
+    pub(crate) fn places(&self) -> SmallVec<[PassPlace; MAX_PASSES]> {
+        match self {
+            Self::Blur(plan) => (plan.passes().iter())
+                .map(|pass| PassPlace::new(pass.target.size()))
+                .collect(),
+            Self::Resample(plan) => smallvec![PassPlace::new(plan.size)],
+        }
+    }
+
+    /// How many texels past the frame its filter reads the reads reach: a blur holds its own to the frame.
+    fn guard(&self) -> f64 {
+        match self {
+            Self::Blur(_) => 0.0,
+            Self::Resample(plan) => plan.guard(),
+        }
+    }
+}
+
+/// One filter of a sheet.
+#[derive(Clone, Debug)]
+pub(crate) struct FilterTile {
+    pub(crate) plan: TilePlan,
+    /// Its input, counted from the first of the sheet's.
+    pub(crate) input: u32,
+    /// Where its frame begins there.
+    pub(crate) input_at: [u32; 2],
+    /// Where each of its passes writes.
+    pub(crate) places: SmallVec<[PassPlace; MAX_PASSES]>,
+}
+
+/// Whether the passes of a filter are drawn with others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SharesPasses {
+    /// It draws its own.
+    No,
+    /// It draws those of all.
+    First,
+    /// An earlier filter draws them.
+    DrawnBefore,
+}
+
+impl FilterOp {
+    pub(crate) fn shares_passes(&self) -> SharesPasses {
+        match &self.shared {
+            None | Some(SharedPasses { members: 1, .. }) => SharesPasses::No,
+            Some(shared) if Some(shared.sheet) == self.shown_as => SharesPasses::First,
+            Some(_) => SharesPasses::DrawnBefore,
+        }
+    }
+}
+
+/// The filters of the sheet that begins at the first of `items`, `members` of them, in their order.
+pub(crate) fn filters_of(
+    items: &mut [DrawItem],
+    sheet: ShownContent,
+    members: u32,
+) -> impl Iterator<Item = &mut FilterOp> {
+    items
+        .iter_mut()
+        .filter_map(move |item| match item {
+            DrawItem::Filter(op) if op.shared.as_ref()?.sheet == sheet => Some(&mut **op),
+            _ => None,
+        })
+        .take(members as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::longest_beside;
+
+    /// Past what every device holds, a shared input is as long as its attachment at the most: one
+    /// longer than the device's limit drops all the filters that read it.
+    #[test]
+    fn a_shared_input_is_longer_than_its_attachment_within_what_every_device_holds() {
+        let sides = [640, 1920, 2048, 2560];
+        assert_eq!(sides.map(longest_beside), [800, 2048, 2048, 2560]);
+    }
+}

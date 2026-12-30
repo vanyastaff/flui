@@ -407,6 +407,11 @@ mod tests {
     /// ends it and stays for the loop, as the time does.
     ///
     /// Red-check: wait for the signal alone, and none of them is served.
+    /// ```diff windows
+    /// src/owner/windows/deadline_wait.rs
+    /// -        QUEUE_STATUS_FLAGS(QS_ALLINPUT.0 & !QS_INPUT.0),
+    /// +        QUEUE_STATUS_FLAGS(0),
+    /// ```
     #[test]
     fn a_wait_inside_a_call_runs_the_threads_messages() {
         let _apartment = ComApartment::enter().expect("an apartment");

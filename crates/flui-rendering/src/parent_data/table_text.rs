@@ -1,9 +1,5 @@
 //! Specialized parent data types - Table layouts.
 
-use std::hash::{Hash, Hasher};
-
-use flui_foundation::geometry::{Offset, canonical_bits_f64};
-
 use super::ParentData;
 
 /// Where a `Table`/`RenderTable` cell should be placed vertically within its
@@ -36,93 +32,36 @@ pub enum TableCellVerticalAlignment {
     /// these cells stand at the top.
     Baseline,
 
-    /// Size the cell to the row's tallest cell.
+    /// Stretch content to fill the entire row height, and have the row at least as high as the content.
     ///
-    /// The difference from [`Fill`](Self::Fill) is which pass the cell takes
-    /// part in. An `IntrinsicHeight` cell is measured first, so its own
-    /// content contributes to how tall the row becomes, and is then stretched
-    /// to that height. A `Fill` cell is not measured at all — it only
-    /// stretches — so a row whose cells are all `Fill` has zero height, while
-    /// a row whose cells are all `IntrinsicHeight` is as tall as its tallest
-    /// cell and every cell in it ends up that tall.
+    /// The cell is asked how high it is before it is laid out, where a [`Fill`](Self::Fill) cell adds
+    /// nothing to its row: a row of `Fill` cells alone has no height. A cell that cannot be asked, such as
+    /// one that builds its content at layout, adds nothing either.
     IntrinsicHeight,
 }
 
-// ============================================================================
-// TABLE CELL PARENT DATA
-// ============================================================================
-
-/// Parent data for table cell children.
-///
-/// Extends `BoxParentData` with table-specific cell positioning and alignment.
-#[derive(Debug, Clone, PartialEq)]
+/// What a table is told of one of its cells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct TableCellParentData {
-    /// Offset from parent (table's top-left corner).
-    pub offset: Offset,
-
-    /// Column index (0-based), as of the cell's last layout.
-    pub x: usize,
-
-    /// Row index (0-based), as of the cell's last layout.
-    pub y: usize,
-
-    /// Vertical alignment within the cell.
-    ///
-    /// `None` defers to `RenderTable::default_vertical_alignment`, rather
-    /// than forcing `Top` on every unset cell.
+    /// How the cell stands in its row, or `None` for the way the table puts its cells.
     pub vertical_alignment: Option<TableCellVerticalAlignment>,
 }
 
 impl TableCellParentData {
-    /// Create with cell position and an explicit vertical alignment.
+    /// A cell that stands in its row as the table puts it.
     #[must_use]
-    pub const fn new(x: usize, y: usize, vertical_alignment: TableCellVerticalAlignment) -> Self {
+    pub const fn new() -> Self {
         Self {
-            offset: Offset::ZERO,
-            x,
-            y,
-            vertical_alignment: Some(vertical_alignment),
-        }
-    }
-
-    /// Create at cell (0, 0) with no explicit alignment (defers to the
-    /// table's `default_vertical_alignment`).
-    #[must_use]
-    pub const fn zero() -> Self {
-        Self {
-            offset: Offset::ZERO,
-            x: 0,
-            y: 0,
             vertical_alignment: None,
         }
     }
 
-    /// Builder: set an explicit vertical alignment, overriding the table's default.
+    /// The same cell, put in its row by `alignment`.
     #[must_use]
     pub const fn with_alignment(mut self, alignment: TableCellVerticalAlignment) -> Self {
         self.vertical_alignment = Some(alignment);
         self
-    }
-
-    /// Builder: set offset.
-    #[must_use]
-    pub const fn with_offset(mut self, offset: Offset) -> Self {
-        self.offset = offset;
-        self
-    }
-
-    /// Get cell position as tuple.
-    #[inline]
-    #[must_use]
-    pub const fn cell_position(&self) -> (usize, usize) {
-        (self.x, self.y)
-    }
-}
-
-impl Default for TableCellParentData {
-    fn default() -> Self {
-        Self::zero()
     }
 }
 
@@ -131,15 +70,5 @@ impl ParentData for TableCellParentData {
         if let Some(alignment) = &self.vertical_alignment {
             out.field("parent.vertical_alignment", alignment);
         }
-    }
-}
-
-impl Hash for TableCellParentData {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        canonical_bits_f64(self.offset.dx).hash(state);
-        canonical_bits_f64(self.offset.dy).hash(state);
-        self.x.hash(state);
-        self.y.hash(state);
-        self.vertical_alignment.hash(state);
     }
 }

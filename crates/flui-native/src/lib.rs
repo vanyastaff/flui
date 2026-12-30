@@ -272,6 +272,7 @@ mod platform;
 mod preferences;
 #[cfg(any(windows, unix))]
 mod process;
+mod refused_links;
 pub mod storage;
 #[cfg(test)]
 mod table_test;
@@ -344,6 +345,7 @@ pub use process::current_user_id;
 pub use process::current_user_sid;
 #[cfg(any(windows, unix))]
 pub use process::end_process;
+pub use refused_links::RefusedLinks;
 // The owner-thread capability (ADR-0039 §1): minted only by a backend,
 // handed to `on_ready`, never re-exported with a public minting seam.
 pub use owner::{
@@ -593,6 +595,10 @@ pub enum HostStart {
     /// Another process of the application runs in this user session and took what this launch
     /// opens: this process starts no host and ends, as GApplication's second instance does.
     Forwarded,
+    /// Another process of the application runs in this user session and took this launch, but
+    /// does not open these links of it: this process starts no host and ends as a failure, so
+    /// whoever started it learns what the running instance alone would have known.
+    Refused(RefusedLinks),
 }
 
 #[cfg(feature = "single-instance")]
@@ -601,6 +607,7 @@ impl std::fmt::Debug for HostStart {
         match self {
             Self::Started(platform) => f.debug_tuple("Started").field(&platform.name()).finish(),
             Self::Forwarded => f.write_str("Forwarded"),
+            Self::Refused(refused) => f.debug_tuple("Refused").field(refused).finish(),
         }
     }
 }
@@ -670,7 +677,8 @@ impl CurrentHost {
     /// serves a named pipe, both named by `app_id` and the session and granted to the current
     /// user alone. A later launch hands it what it opens, as
     /// [`Launch::Running`](flui_platform::Launch::Running), with its launcher's activation token
-    /// (Linux) or its right to the foreground (Windows), and ends ([`HostStart::Forwarded`]), or,
+    /// (Linux) or its right to the foreground (Windows), and ends ([`HostStart::Forwarded`], or
+    /// [`HostStart::Refused`] where the application does not open a link of it), or,
     /// where `when_running` says so, leaves it alone and starts beside it. A
     /// session that cannot keep one instance is warned about and the host starts as an instance
     /// of its own, so the launch is never lost. macOS, iOS and Android keep one instance
@@ -695,31 +703,44 @@ impl CurrentHost {
             // An application id is a D-Bus well-known name as it is.
             let bus_name = app_id.as_str();
             let hands_on = when_running == WhenRunning::HandOn;
+            // `Some(None)` opens more than the running instance would take.
             let launch = hands_on.then(|| {
-                Forwarded::of_launch(
-                    owner::launch_arguments::launched_by(
-                        owner::launch_arguments::process_arguments(),
-                    ),
-                    single_instance::launch_token(
-                        std::env::var_os("XDG_ACTIVATION_TOKEN"),
-                        std::env::var_os("DESKTOP_STARTUP_ID"),
-                    ),
-                )
+                owner::launch_arguments::handed_on(owner::launch_arguments::process_arguments())
+                    .map(|opened| {
+                        Forwarded::of_launch(
+                            opened,
+                            single_instance::launch_token(
+                                std::env::var_os("XDG_ACTIVATION_TOKEN"),
+                                std::env::var_os("DESKTOP_STARTUP_ID"),
+                            ),
+                        )
+                    })
+                    .filter(Forwarded::fits)
             });
-            if launch.as_ref().is_some_and(|launch| !launch.fits()) {
-                tracing::warn!(
-                    bus_name,
-                    "a path this launch opens is too long to hand over: it runs on its own"
-                );
-                return self
-                    .launch(executor, None, identified)
-                    .map(HostStart::Started);
-            }
-            let instance = match single_instance::claim(&executor, None, bus_name, launch) {
+            let too_much = matches!(launch, Some(None));
+            let instance = match single_instance::claim(&executor, None, bus_name, launch.flatten())
+            {
                 Ok(Claim::First(instance)) => Some(instance),
-                Ok(Claim::Forwarded) => {
+                Ok(Claim::Forwarded(refused)) if refused.is_empty() => {
                     tracing::info!(bus_name, "another instance took this launch");
                     return Ok(HostStart::Forwarded);
+                }
+                Ok(Claim::Forwarded(refused)) => {
+                    tracing::warn!(
+                        bus_name,
+                        links = refused.len(),
+                        reasons = %refused,
+                        "another instance took this launch and does not open links of it"
+                    );
+                    return Ok(HostStart::Refused(refused));
+                }
+                Ok(Claim::Held) if too_much => {
+                    tracing::warn!(
+                        bus_name,
+                        "what this launch opens is more than the running instance takes: this one runs \
+                         beside it"
+                    );
+                    None
                 }
                 Ok(Claim::Held) => {
                     tracing::info!(bus_name, "another instance runs: this one runs beside it");
@@ -745,28 +766,36 @@ impl CurrentHost {
             // An application id holds no character a mutex or pipe name reserves.
             let name = app_id.as_str();
             let hands_on = when_running == WhenRunning::HandOn;
+            // `Some(None)` opens more than the running instance would take.
             let launch = hands_on.then(|| {
-                Forwarded::of_launch(owner::launch_arguments::launched_by(
-                    owner::launch_arguments::process_arguments(),
-                ))
+                owner::launch_arguments::handed_on(owner::launch_arguments::process_arguments())
+                    .map(Forwarded::of_launch)
+                    .filter(|launch| launch.encode().is_some())
             });
-            if launch
-                .as_ref()
-                .is_some_and(|launch| launch.encode().is_none())
+            let too_much = matches!(launch, Some(None));
+            let instance = match single_instance::claim(&executor, name, launch.flatten().as_ref())
             {
-                tracing::warn!(
-                    name,
-                    "what this launch opens is too long to hand over: it runs on its own"
-                );
-                return self
-                    .launch(executor, None, identified)
-                    .map(HostStart::Started);
-            }
-            let instance = match single_instance::claim(&executor, name, launch.as_ref()) {
                 Ok(Claim::First(instance)) => Some(instance),
-                Ok(Claim::Forwarded) => {
+                Ok(Claim::Forwarded(refused)) if refused.is_empty() => {
                     tracing::info!(name, "another instance took this launch");
                     return Ok(HostStart::Forwarded);
+                }
+                Ok(Claim::Forwarded(refused)) => {
+                    tracing::warn!(
+                        name,
+                        links = refused.len(),
+                        reasons = %refused,
+                        "another instance took this launch and does not open links of it"
+                    );
+                    return Ok(HostStart::Refused(refused));
+                }
+                Ok(Claim::Held) if too_much => {
+                    tracing::warn!(
+                        name,
+                        "what this launch opens is more than the running instance takes: this one runs \
+                         beside it"
+                    );
+                    None
                 }
                 Ok(Claim::Held) => {
                     tracing::info!(name, "another instance runs: this one runs beside it");

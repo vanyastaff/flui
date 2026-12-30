@@ -14,7 +14,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
 use flui_foundation::trail::Trail;
 use flui_foundation::{ManualClock, MonotonicClock};
-use flui_platform::PlatformWindow;
+use flui_platform::{MotionPreference, PlatformWindow, SystemPreferences};
 use flui_protocol::method::{WaitFrames, WaitSettled, WaitUntil};
 use flui_protocol::wait::{
     ClearedBy, Condition, FramesParams, SettleScope, SettledParams, UnsettledReason, WaitEnd,
@@ -671,6 +671,9 @@ fn an_animation_whose_sink_is_full_waits_for_a_settlement() {
         flui_scheduler::ClockSource::Manual(clock.clone()),
         |host| host.with_floor_owed(|_| false),
     );
+    // The raster side does not move an indicator whose durations the host scales: a ticker does.
+    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+    runtime.apply_system_preferences_for_test(SystemPreferences::default().with_motion(slowed));
     runtime
         .attach_root_widget(&flui_widgets::ActivityIndicator::new())
         .expect("mount an indicator that turns for ever");

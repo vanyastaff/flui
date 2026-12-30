@@ -866,7 +866,7 @@ impl<S: Sink> Fingerprint<S> {
                 pose,
                 weights,
             } = inst;
-            // A mesh never changes once built: its id names it, its joints and its targets, as an image's
+            // A mesh never changes once built: its id names it, its joints, its targets and its colours, as an image's
             // allocation names the image.
             self.0.write_u64(if S::COMPARES {
                 mesh.id().get()
@@ -903,6 +903,10 @@ impl<S: Sink> Fingerprint<S> {
                 occlusion_texture,
                 occlusion_strength,
                 alpha_mode,
+                wrap,
+                pixelated,
+                second_maps,
+                unlit,
                 double_sided,
             } = material;
             for &v in base_color {
@@ -917,6 +921,10 @@ impl<S: Sink> Fingerprint<S> {
             if let crate::scene3d::AlphaMode::Cutout { cutoff } = alpha_mode {
                 self.f32(*cutoff);
             }
+            wrap.hash(&mut self.0);
+            self.bool(*pixelated);
+            second_maps.hash(&mut self.0);
+            self.bool(*unlit);
             self.bool(*double_sided);
             self.0.write_u32(surface_size.0);
             self.0.write_u32(surface_size.1);

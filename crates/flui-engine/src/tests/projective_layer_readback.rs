@@ -286,8 +286,25 @@ fn a_save_layer_under_a_perspective_row_with_a_destructive_blend_leaves_its_clip
 /// even grey wherever a pixel covers two lines or more, within half a line of one colour, and not a
 /// pattern of light and dark bands: receding up the screen, across it and along its diagonal.
 ///
-/// Red-check: read the projected picture through `ResampleFilter::Linear`, or in `mean_over_pixel`
-/// take one column of samples, or leave the grid unturned.
+/// Red-check: read the projected picture through `ResampleFilter::Linear`, and the far lines
+/// show bands.
+/// ```diff
+/// src/painter/projective.rs
+/// -                filter: ResampleFilter::Mean,
+/// +                filter: ResampleFilter::Linear,
+/// ```
+/// Red-check: take one column of samples in `mean_over_pixel`, and they show bands.
+/// ```diff
+/// src/shaders/effects/resample.wgsl
+/// -        columns = samples_over(most);
+/// +        columns = 1;
+/// ```
+/// Red-check: leave the grid unturned, and they show bands.
+/// ```diff
+/// src/shaders/effects/resample.wgsl
+/// -        along_most = vec2<f32>(cos(angle), sin(angle));
+/// +        along_most = vec2<f32>(1.0, 0.0);
+/// ```
 #[test]
 fn a_receding_plane_of_thin_lines_fades_to_an_even_grey() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -354,6 +371,11 @@ fn a_receding_plane_of_thin_lines_fades_to_an_even_grey() {
 /// as those across it, in every channel and with their alpha: opaque lines beside translucent ones.
 ///
 /// Red-check: take one row of samples in `mean_over_pixel`.
+/// ```diff
+/// src/shaders/effects/resample.wgsl
+/// -        rows = samples_over(least);
+/// +        rows = 1;
+/// ```
 #[test]
 fn a_far_plane_fades_evenly_across_its_lean() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -398,8 +420,23 @@ fn a_far_plane_fades_evenly_across_its_lean() {
 /// reaches, though its centre shows none: neither the centre alone nor its steps say what lies there,
 /// since the shown points run off without a bound inside the one pixel.
 ///
-/// Red-check: in `mean_over_pixel` return transparent where `centre.front` is false, or leave
-/// `z` and `sway` out of the test that nothing the grid reaches is content.
+/// Red-check: in `mean_over_pixel` return transparent where `centre.front` is false, and the
+/// crossed pixel shows nothing.
+/// ```diff
+/// src/shaders/effects/resample.wgsl
+/// +    if (!centre.front) {
+/// +        return vec4<f32>(0.0);
+/// +    }
+///      var along_most = vec2<f32>(1.0, 0.0);
+/// ```
+/// Red-check: leave `z` and `sway` out of the test that nothing the grid reaches is content.
+/// ```diff
+/// src/shaders/effects/resample.wgsl
+/// -        let past = abs(centre.source - nearest) * (z - sway);
+/// -        if (any(past > (abs(across) + abs(down)) * reach * z)) {
+/// +        let past = abs(centre.source - nearest);
+/// +        if (any(past > (abs(across) + abs(down)) * reach)) {
+/// ```
 #[test]
 fn a_pixel_the_horizon_crosses_shows_what_its_samples_reach() {
     use crate::filters::{pass::FilterSamplers, resample};
@@ -465,11 +502,14 @@ fn a_pixel_the_horizon_crosses_shows_what_its_samples_reach() {
         let mut encoder =
             crate::device::encoder::FrameEncoder::new(&device, Some("horizon pixel test"));
         resample::apply_resample(
-            map,
-            resample::ResampleFilter::Mean,
+            &resample::ResamplePlan {
+                map,
+                filter: resample::ResampleFilter::Mean,
+                decal: content,
+                source_size: (width, height),
+                size: (1, 1),
+            },
             white.view(),
-            (width, height),
-            content,
             &crate::graph::PassTarget::pooled(&shown),
             &pipeline,
             resources.uniform_pool_mut(),

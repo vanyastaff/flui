@@ -9,5 +9,5 @@ error: lifetime may not live long enough
   |     ^^^^^^^^^^^^^^^^^^^ assignment requires that `'1` must outlive `'static`
   |
   = note: requirement occurs because of the type `Kid<'_>`, which makes the generic argument `'_` invariant
-  = note: the struct `Kid<'p>` is invariant over the parameter `'p`
+  = note: the struct `Kid<'p, D>` is invariant over the parameter `'p`
   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

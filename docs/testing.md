@@ -35,6 +35,9 @@ gesture at a time (ADR-0410).
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
 pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
 shown by the rules of `audit.screen` it names: a finding, or a rule that did not run, fails it.
+`Tester::audit_text_scale(&[1.5, 2.0])` lays the window out at each scale and judges it there, each defect told once with the
+smallest scale that shows it, or with none where a smaller one was not judged whole, and `Tester::emulate` shows the window as for a user with larger text, a dark
+appearance, less motion or high contrast (ADR-0605).
 `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
@@ -726,14 +729,14 @@ places apart. A line `@@` starts another place of the same file, broken together
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
 The diff of a test that only one system builds says which as it opens, ` ```diff windows ` (or `macos`,
 `linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
-The function under the comment is a test, or a case that a test of the package runs from its table.
-A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
-`tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
-leaves the list with its last one. A break no single file holds is told without the word.
+The function under the comment is a test, a case that a test of the package runs from its table, or
+one that a test binary with a `main` of its own runs under the name of the function.
+A `Red-check:` in words alone is refused. A break that no single file holds, or that only a real
+graphics card shows, is told without the word.
 
 ```bash
 cargo run -p red-checks                      # each break; fails when a test does not notice its own
-cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
+cargo run -p red-checks -- flui-assets       # those whose package, file or function has this, or one of several, in its name
 cargo run -p red-checks -- --list            # name them and run none
 cargo run -p red-checks -- --part 2/3        # the second third of them
 cargo run -p red-checks -- --since main      # those the branch wrote or changed since it left main
@@ -743,9 +746,16 @@ cargo run -p red-checks -- --since main      # those the branch wrote or changed
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
-tracked files too. Each break builds, incrementally and unoptimized, only the binary that holds its
-test: about six seconds in a small crate, twenty in `flui-interaction`, whose tests build the crates
-over it. The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
+tracked files too.
+
+The breaks of a package are built once: where a break stays inside the bodies of functions, the
+broken body stands beside the one that is there, and the environment variable `RED_CHECK` of a run says
+which is on. A test then costs its own time and a second of cargo-nextest's. The others are applied one
+at a time, each with a build of its own of about twenty seconds: a break of a shader, of a constant or a type,
+of a `const fn`, of a function that returns an `impl Trait` and of a macro crate, one that does not compile
+beside the others, and one that went unnoticed, which is judged once more alone before it is told.
+
+The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
 alone, which builds nothing: code that moved away from a break fails it, and the same change writes
 what breaks the test now.
 
@@ -1302,6 +1312,8 @@ The constitution requires `///` doc comments on every public item and `//!` over
   refused line, and the step names the file.
 - **Property-based tests** use [`proptest`](https://docs.rs/proptest) for layout algorithms and geometric operations.
   Each says [where its cases have to get](#where-random-cases-have-to-get).
+  A strategy for a type of a crate is in its kit: `flui_rendering::testing::strategy` draws box constraints,
+  behind the feature `strategy`, so the kit alone links no `proptest`.
 - **No mocking frameworks.** Use trait-based test doubles. The headless host is the canonical test surface for platform-dependent code; its type (`HeadlessPlatform`), its window, its doubles (`FakeTextInput`, `FakeAccessibility`) and its `Headless*` controls are named at `flui_native::testing`, which `flui-native`'s `scripted` feature compiles and a crate whose tests drive it turns on in its dev-dependency.
 - **One window double.** A test that needs a window and not a host builds `flui_platform::testing::MockWindow` (the kit does not re-export it): standalone or over a host's window, with builders for what the test sets, recordings for what it reads back, an observer for code it runs at each call, and values it keeps that drop with the window. No test implements `PlatformWindow` itself; a test that needs something the double lacks adds a builder to it.
 
@@ -1387,7 +1399,10 @@ baseline. `tests/harness/frame_contracts.rs` holds each type's frame under two c
 geometry and the draw commands are finite and the frame after it is idle
 (`every_frame_is_finite_and_the_next_one_is_idle`), a layout depends on its constraints alone
 (`a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it`), and a hit names only
-boxes under the point (`a_hit_names_only_boxes_under_the_point`). A type a contract cannot hold of
+boxes under the point (`a_hit_names_only_boxes_under_the_point`). The predictions, the finite and idle
+frame and the layout by its constraints alone are asked again of each row under 256 constraints drawn at
+random (`any_constraints::each_row`), which names the smallest that break them; of a type that keeps a place,
+a scrolled viewport for one, the last asks the sizes alone. A type a contract cannot hold of
 is listed beside it with the reason. A new type's row in the table gives it all of them, and its
 hand-written rows hold what the type alone does.
 
@@ -1623,6 +1638,63 @@ new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what sta
 `Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
 a page kept out of sight is the one that was mounted, with no other left beside it.
 
+`crates/flui-widgets/tests/list_model.rs` does it for a mounted lazy list: one that measures its rows, one told their
+heights, two of them in one scroll view, one of even rows and a grid of one column, with sticky headers where the list
+has them, and reversed. The rows have their
+own heights and keys. Scrolls, rows put in, taken out, moved and resized, and a viewport that changes come one
+a frame. At rest the offset lies in its range, the rows in sight follow one another with no gap and reach the
+ends, a scroll moved them by what was asked, a header stood at the top until its section ended, and a row that stayed
+in sight kept its state.
+
+`crates/flui-widgets/tests/gesture_model.rs` holds three `GestureDetector`s, one in another, to what their
+callbacks promise. Two fingers and a mouse press, move, lift and are cancelled, with waits between them, while
+the slots of the detectors change and the detectors leave the tree and come back. Whatever a detector says
+began it says ended before the screen is still again, and a cleared slot is told nothing more. On the still
+screen a plain gesture (a tap, two quick ones, a hold, a stroke along an axis, a tap of two fingers, a pinch) is
+taken by the one detector the model names, but for a tap of two fingers over a double tap or a scale and a pinch
+over a drag, whose taker it leaves open. A new slot of the detector is a field of the model's `Slots`.
+
+`crates/flui-widgets/tests/field_model.rs` holds a mounted `EditableText` to a document that an input method, the
+keyboard, the application and the focus edit in turn. After each step the text store answers the model's text,
+selection and composition. The input method's copy, kept from its own edits and from what the observer is told, is
+that document, and the text the owner got from `on_changed` is the committed one. Of the breaks the input method
+writes the field takes what its lines allow, and keeps every break of the application that no write covered. At the
+end every step is undone and made again. A new edit of `TextStoreEdit` is an `Edit` of the model.
+
+`crates/flui-interaction/tests/focus_model.rs` holds a `FocusManager` to who has the focus, over random trees of nodes
+and scopes. Nodes come, go and move, stop taking the focus and take it again; requests, Tab either way and scopes
+entered move it. The manager's listener hears a chain of moves that ends where the focus is, and what a node's
+listener last read of it is still so. A new way to move the focus is a `Step` of the model.
+
+`crates/flui-widgets/tests/drag_model.rs` holds two `Draggable` cards over three `DropTarget`s, one inside another, to
+who takes what. Two fingers and a mouse carry the cards, a cut or a copy waits for a paste beside them, and cards and
+targets come, go and change what they take. After each step it compares the starts, drops and ends that were told, what
+each target shows and where the feedbacks are. A new way to end a drag is a `Step` of the model.
+
+`crates/flui-widgets/tests/reorder_model.rs` holds a `ReorderableList` down, along and from right to left, and a
+`ReorderableGrid`, to one rule: the gap opens at the place where its middle is nearest the finger, whatever the drag passed
+before. Three pointers drag while the rows are still on their way, and commands and the application move
+rows too. At rest the rows stand in the model's order, and at every step the application was asked for the model's
+moves and no row's state was made twice.
+
+### A deep run of the models
+
+A pull request draws a model's usual cases: 256 for the gestures, the drags and the reorderable list, 512 for the lazy list and the field, 1 024 for the Router and the tabs, 4 096 for the text
+controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
+`models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
+failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
+`flui_foundation::testing::goals::cases`, which wraps the usual count in the property's configuration:
+
+```bash
+FLUI_CASES_TIMES=64 cargo test --locked -p flui-widgets --test widgets_it -- --exact \
+  router_model::a_router_does_what_the_model_of_its_stack_says
+```
+
+A model of a mounted tree is not a target of [Fuzzing](#fuzzing): under coverage counters and the sanitizer
+the Router's ran 1 to 2 cases a second (measured 2026-12-30), against some 180 as a plain property. A new
+model of a widget wraps its count in `cases` and joins the job's list, and the count of models beside it. The raster
+executor's model keeps its count: its cases start threads, and `raster_schedules.rs` explores their orders.
+
 ### Where random cases have to get
 
 A property holds of every case that never gets near the state in question, so a test over random or
@@ -1813,6 +1885,10 @@ root, and its diagnosis names the directory (`StepCapture`).
 1. Where the test calls `Tester::recompute`, a retained result that a reassemble computes
    differently fails there, named by its seam and node (`TestError::Stale`), with both captures
    written. No second run is needed.
+   With `FLUI_TEST_RECOMPUTE=1` the end of every headless test does it, and fails its `recompute` check.
+   `weekly.yml` runs the three widget suites that way. A test whose tree parts from its recomputation by what
+   the test does on purpose (a build that panics once, a focus node made at each build) says so with
+   `common::is_not_for_recomputation`.
 2. Otherwise run the test again on a commit where it passes, with every step captured, and compare
    the two roots:
 
@@ -1849,7 +1925,7 @@ none of FLUI's drawing:
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
 | Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test; `Tester::expect_centred` and `Tester::expect_even_gaps` fail with it |
-| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `FLUI_BLESS=1` writes the file |
+| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `flui test --review` or `FLUI_BLESS=1` writes the file |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -2021,7 +2097,8 @@ An author runs them by `flui test` and sets no variable:
 ```sh
 flui test --bless     # takes the pictures and layouts that are missing or differ, and prints them
 flui test             # verifies them; on a machine without the named adapter it says which it did not verify
-flui test --goldens   # as above, and an unverified picture fails the run: CI
+flui test --review    # shows each one the last runs found to differ, and takes or refuses it alone
+flui test --goldens   # as `flui test`, and an unverified picture fails the run: CI
 ```
 
 The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on. It takes one that
@@ -2079,6 +2156,44 @@ which image moved and why. When the CI image moves the rasteriser, every pull re
 `goldens.toml` (the engine's, the facade's and the showcase's name one adapter) with the
 lines the failed run printed and takes the artifact's `<name>.actual.png` candidates as the
 references, renamed `<name>.png`.
+
+### What differs waits for a review
+
+A hold that differs leaves the bytes a bless would write, with what it was held to and the numbers, in the store
+`target/flui-pending` ([ADR-0610](adr/ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md)).
+`flui test` ends with `2 changes wait: flui test --review`, and that command, which runs no test, asks of each:
+
+- **accept** writes those bytes over the reference: what was shown, and not what another run would draw. The
+  first golden of a crate is still taken by `flui test --bless`, which writes `goldens.toml`;
+- **refuse** drops them, **skip** leaves them, **quit** leaves the rest;
+- a change whose reference or `goldens.toml` is no longer as the test read it is not taken: run the test
+  again. A test that passes again takes its change away by itself;
+- two tests of one file that disagree are two changes, and taking one makes the other out of date.
+
+Under `CI`, without a terminal, with `--non-interactive` or `--json`, the same is listed, nothing is taken, and
+the command exits 1 while something waits. A run drops no change because it did not come to its test: the review
+says who holds each and how old it is, and one whose test is gone is refused. A frame drawn off the named adapter leaves
+nothing, as a bless takes nothing there.
+
+`p` writes what waits as a page in the directory of the store and asks again; `flui test --review --page FILE` writes it to a file
+first. It is one HTML file with the pictures before, after and marked, the lines of a layout and the numbers, that
+runs no script and loads nothing. `flui drive references list`, `show`, `accept` and `refuse` are the same store for a
+script, and `references_list` and `references_show` of `flui mcp --caps pixels` for a model, which takes a change only
+under `--allow references`. Nothing is taken where `CI` is set, whichever of them asks.
+
+`cargo nextest run` and an editor leave their changes in the same store once the project names it in
+`.cargo/config.toml`; without the variable nothing waits:
+
+```toml
+[env]
+FLUI_PENDING_REFERENCES = { value = "<your target directory>/flui-pending", relative = true }
+```
+
+A test that makes a difference on purpose, by `try_golden` or `try_expect_layout`, leaves it to be taken as
+any other does, and the review names the test. Give such a hold a reference in a temporary directory: what is
+outside the workspace, or in cargo's directory, is counted and not shown, and once its directory is gone it goes
+a day after it was left.
+
 
 ## CI Expectations
 
@@ -2234,12 +2349,13 @@ A scheduled `weekly.yml` workflow (Mondays, or manually via
 moves every dependency to its newest compatible version at least 3 days old
 (`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
 workspace in the release profile, which no pull request compiles, builds a created project for the
-desktop, tries [the breaks that tests name](#a-break-a-test-names), proves the frame arena with Kani, and checks the workspace on
+desktop, tries [the breaks that tests name](#a-break-a-test-names), holds the end of every widget test to its
+recomputation, proves the frame arena with Kani, and checks the workspace on
 nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
 `deps` job's advisories step against main and keeps the "RustSec advisory on
-main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every
+main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets and [the models](#a-deep-run-of-the-models) every
 night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.

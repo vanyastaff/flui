@@ -165,9 +165,20 @@ mod tests {
     /// mode of its row the surface offers; a surface its compositor paces
     /// takes ADR-0356's order whatever was asked.
     ///
-    /// Red-check: let a compositor-paced surface follow the request and its
-    /// `Paced` row answers `Fifo`; drop `FifoRelaxed` from `Adaptive`'s row
-    /// and Vulkan's adaptive row answers `Fifo`.
+    /// Red-check: let a compositor-paced surface follow the request, and its
+    /// `Paced` row answers `Fifo`.
+    /// ```diff
+    /// src/surface/pacing.rs
+    /// -    if pacing == FramePacing::Compositor {
+    /// +    if false {
+    /// ```
+    /// Red-check: drop `FifoRelaxed` from `Adaptive`'s row, and Vulkan's adaptive row
+    /// answers `Fifo`.
+    /// ```diff
+    /// src/surface/pacing.rs
+    /// -        SwapMode::Adaptive => &[FifoRelaxed, Fifo],
+    /// +        SwapMode::Adaptive => &[Fifo],
+    /// ```
     #[test]
     fn a_swap_mode_resolves_against_the_pacing_and_the_offered_modes() {
         use SwapMode::{Adaptive, Newest, Paced, Tearing};
@@ -216,8 +227,18 @@ mod tests {
     /// A refused mode is skipped for good, the request changing or not; a
     /// mode is dropped once, and `Fifo` never.
     ///
-    /// Red-check: let `refuse` drop `Fifo`, and it answers that it dropped
-    /// it; let it drop a mode twice, and the second refusal answers so.
+    /// Red-check: let `refuse` drop `Fifo`, and it answers that it dropped it.
+    /// ```diff
+    /// src/surface/pacing.rs
+    /// -        let drops = mode != PresentMode::Fifo && !self.refused.contains(&mode);
+    /// +        let drops = !self.refused.contains(&mode);
+    /// ```
+    /// Red-check: let it drop a mode twice, and the second refusal answers so.
+    /// ```diff
+    /// src/surface/pacing.rs
+    /// -        let drops = mode != PresentMode::Fifo && !self.refused.contains(&mode);
+    /// +        let drops = mode != PresentMode::Fifo;
+    /// ```
     #[test]
     fn a_refused_mode_is_skipped_for_the_life_of_the_choice() {
         let mut choice = SwapChoice::new(SwapMode::Tearing);

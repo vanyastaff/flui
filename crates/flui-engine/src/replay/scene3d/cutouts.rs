@@ -16,8 +16,8 @@ use crate::device::{
 use super::{
     pipelines::{
         MeshPipelineState, MeshPipelines, SHADOW_INSTANCE_ATTRIBUTES, ShadowPipeline,
-        SidedPipelines, depth, instances, mesh_pipeline, premultiplied, shadow_depth, triangles,
-        vertices,
+        SidedPipelines, attribute, depth, instances, mesh_pipeline, premultiplied, shadow_depth,
+        triangles, vertices,
     },
     uniforms::{GpuVertex3d, MeshInstance},
 };
@@ -143,8 +143,8 @@ fn shadow_pipelines(
         )
     })
 }
-/// The place of a vertex and where it lies in the texture.
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
+/// The place of a vertex, where it lies in the texture, and its colour, whose alpha is read.
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] = [
     attribute(
         wgpu::VertexFormat::Float32x3,
         offset_of!(GpuVertex3d, position),
@@ -152,8 +152,13 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
     ),
     attribute(
         wgpu::VertexFormat::Float32x2,
-        offset_of!(GpuVertex3d, uv),
+        offset_of!(GpuVertex3d, uvs),
         3,
+    ),
+    attribute(
+        wgpu::VertexFormat::Unorm16x4,
+        offset_of!(GpuVertex3d, color),
+        14,
     ),
 ];
 
@@ -171,15 +176,3 @@ const ALPHA_ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
         11,
     ),
 ];
-
-const fn attribute(
-    format: wgpu::VertexFormat,
-    offset: usize,
-    shader_location: u32,
-) -> wgpu::VertexAttribute {
-    wgpu::VertexAttribute {
-        format,
-        offset: offset as wgpu::BufferAddress,
-        shader_location,
-    }
-}

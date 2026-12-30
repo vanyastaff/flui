@@ -540,6 +540,17 @@ impl UiRuntime {
             .map(|presentation| &presentation.media_query)
     }
 
+    /// The host observed `brightness` in presentation `id`'s window: the one the window shows,
+    /// which is another while one is emulated. `None` when this UI runtime no longer hosts `id`.
+    pub(crate) fn observe_brightness_for(
+        &self,
+        id: PresentationId,
+        brightness: flui_platform::Brightness,
+    ) -> Option<flui_platform::Brightness> {
+        (self.presentations.get(id))
+            .map(|presentation| presentation.emulation.observe_brightness(brightness))
+    }
+
     /// Hold `keyboard` as presentation `id`'s soft-keyboard inset: each frame
     /// samples it at its vsync while it moves (ADR-0277 §3); the window-state
     /// operation that holds it asks for the first of those frames. Nothing when

@@ -118,7 +118,7 @@ fn warm_hit_tests_reuse_their_result_storage() {
         )
         .expect("transform attaches");
     let row = owner
-        .insert_child_render_object(transform, Box::new(RenderFlex::row()))
+        .insert_child_render_object(transform, Box::new(Mounted::new(RenderFlex::row())))
         .expect("row attaches");
     let mut leaf = None;
     for _ in 0..4 {
@@ -320,7 +320,7 @@ fn a_warm_leader_watch_check_allocates_nothing() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(
                     box_node(Mounted::new(RenderOpacity::new(0.5)))
                         .label("over the leader")
@@ -403,7 +403,7 @@ fn a_frame_lets_go_of_the_leaders_nobody_watches() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .children(links.iter().map(leader))
                 .child(
                     box_node(Mounted::new(RenderOpacity::new(0.5)))
@@ -535,7 +535,8 @@ struct Repainted {
 impl Repainted {
     fn new(leaves: impl IntoIterator<Item = Lines>) -> Self {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let column = owner.set_root_render_object(Box::new(flui_objects::RenderFlex::column()));
+        let column = owner
+            .set_root_render_object(Box::new(Mounted::new(flui_objects::RenderFlex::column())));
         let leaves = leaves
             .into_iter()
             .map(|leaf| {
@@ -697,8 +698,8 @@ impl flui_rendering::traits::RenderBox for Stated {
         Ok(size)
     }
 
-    fn paint_effects(&self, _: Size) -> flui_rendering::traits::PaintEffects {
-        self.0.clone()
+    fn paint_effects(&self, _: Size) -> Option<flui_rendering::traits::PaintEffects> {
+        Some(self.0.clone())
     }
 }
 

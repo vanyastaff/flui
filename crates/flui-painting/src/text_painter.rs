@@ -34,13 +34,14 @@ mod measurement;
 mod paint;
 mod placeholders;
 mod probe;
+mod side_step;
 mod sizing;
 
 use placeholders::PlaceholderRects;
 use probe::NextShaping;
 
 pub use constraints::TextConstraints;
-pub use long_text::{LineLayouts, LongTextPainter};
+pub use long_text::{LineLayouts, LinesMemo, LongTextPainter};
 pub use measurement::TextMeasurement;
 pub use sizing::{
     RetiredTextSizingCohort, TextMeasurementError, TextPreparationPendingError, TextResolvedSize,

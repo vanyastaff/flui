@@ -215,7 +215,7 @@ impl ScopeReach {
             | FragmentScope::Tint(_)
             | FragmentScope::Crossing(_)
             | FragmentScope::MoveMesh(_)
-            | FragmentScope::MoveDecoration(_)
+            | FragmentScope::MovePicture(_)
             | FragmentScope::Fade(_) => Self::Through,
             FragmentScope::Move(_) => Self::Transformed,
             FragmentScope::Clip(clip) => match clip {
@@ -395,7 +395,7 @@ impl FragmentReach {
 
     /// What the walk learned of the whole fragment. Where a paint that read its anchor draws
     /// follows the anchor and not the node.
-    pub(super) fn finish(self, read_anchor: bool) -> Walked {
+    pub(super) fn finish(&self, read_anchor: bool) -> Walked {
         debug_assert!(
             self.open.is_empty(),
             "BUG: a fragment's scopes are balanced"

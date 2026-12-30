@@ -513,7 +513,13 @@ fn a_cached_chunk_draws_its_paths_at_four_samples() {
 /// replays every one of them from the cache, records the changed chunk alone,
 /// and draws what a capture that records everything draws.
 ///
-/// Red-check: paint mints a version for every chunk of a repainted boundary.
+/// Red-check: mint a version for every chunk of a repainted boundary, and every
+/// chunk records again.
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/paint/composer.rs
+/// -        let chunk = if let Some(chunk) = kept {
+/// +        let chunk = if let Some(chunk) = kept.filter(|_| false) {
+/// ```
 #[test]
 fn a_repainted_boundary_replays_the_chunks_that_did_not_change() {
     use flui_foundation::geometry::Size;
@@ -537,7 +543,7 @@ fn a_repainted_boundary_replays_the_chunks_that_did_not_change() {
         box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(square(red))
                     .child(square([0.0, 1.0, 0.0, 1.0]).label("changing"))
                     .child(square(red))
@@ -1181,7 +1187,13 @@ fn paint_crossing_strokes(canvas: &mut Canvas) {
 /// under cuts pixels otherwise than its own did, and is kept for it. A recording whose strokes take
 /// their steps under every clip is replayed.
 ///
-/// Red-check: let `ChunkRecording::stands_under` always answer `true`: the crossing blends twice.
+/// Red-check: let `ChunkRecording::stands_under` always answer `true`, and the
+/// crossing blends twice.
+/// ```diff
+/// src/record/cache/capture.rs
+/// -            .is_none_or(|is_cut| is_cut == chain.has_antialias())
+/// +            .is_none_or(|_| true)
+/// ```
 #[test]
 fn a_stroke_is_recorded_again_where_its_clip_begins_to_cut_pixels() {
     use flui_foundation::geometry::Point;
@@ -2003,9 +2015,19 @@ fn a_renderer_frame_of_another_owners_version_drops_the_first_owners_recordings(
 /// and each splice culls the ones outside its own scissor, which is the IR
 /// and the pixels a frame that records the chunk twice builds (ADR-0306 §2).
 ///
-/// Red-check: with the scissor in the key the chunk is kept twice; with the
-/// cull left at recording, the glyphs the first clip hides are missing
-/// under the second; with no cull at the splice the IR keeps them.
+/// Red-check: cull a captured chunk by the scissor it is entered under, and the
+/// glyphs the first clip hides are missing under the second; cull nothing at the
+/// splice, and the IR keeps them.
+/// ```diff
+/// src/painter.rs
+/// -                Some(window) => window.cull(shown),
+/// +                Some(_) => shown,
+/// ```
+/// ```diff
+/// src/record/cache/splice.rs
+/// -    if !leaves_out {
+/// +    if true {
+/// ```
 #[test]
 fn a_chunk_under_two_clips_draws_each_from_one_recording() {
     use flui_layer::{ClipRectLayer, Effect, FullReason};
@@ -2211,8 +2233,14 @@ fn publish_scrolled(
 /// for the cache is a few times what shows, however long the text. In a layer it is recorded whole,
 /// and that recording serves every scroll after it.
 ///
-/// Red-check: let `ChunkRecording::shows` always answer `true`: the text ends where the window
-/// does.
+/// Red-check: let `ChunkRecording::shows` always answer `true`, and the text ends
+/// where the window does.
+/// ```diff
+/// src/record/cache/capture.rs
+/// -        shown.is_some_and(|shown| shown.is_empty() || window.intersection(shown) == shown)
+/// +        let _ = (window, shown);
+/// +        true
+/// ```
 #[test]
 fn a_long_text_is_kept_where_it_shows() {
     use flui_layer::FullReason;
@@ -2299,7 +2327,14 @@ fn shows_ink(frame: &Drawn) -> bool {
 /// A chunk of several texts kept while one of them shows draws another once it scrolls into view:
 /// a text, or a shadow, the window holds none of is left out as one it cuts is.
 ///
-/// Red-check: answer `Whole` for a paragraph the cull rect misses: only the first text ever shows.
+/// Red-check: answer `Whole` for a paragraph the cull rect misses, and only the
+/// first text ever shows.
+/// ```diff
+/// src/record/batches/text.rs
+///          let Some((drawn, runs)) = shown.runs(paragraph) else {
+/// -            return ParagraphDrawn::Part;
+/// +            return ParagraphDrawn::Whole;
+/// ```
 #[test]
 fn a_text_outside_the_window_shows_once_scrolled_to() {
     use flui_layer::FullReason;
@@ -2339,7 +2374,13 @@ fn a_text_outside_the_window_shows_once_scrolled_to() {
 /// first and recorded for the second: neither draw pushes the other's recording out, so no frame
 /// captures it again.
 ///
-/// Red-check: answer `Elsewhere { drawn: true }` as the other: each frame captures it twice.
+/// Red-check: never say that this frame drew the recording already, and each
+/// frame captures the chunk again.
+/// ```diff
+/// src/record/cache.rs
+/// -                drawn: entry.last_rastered == frame,
+/// +                drawn: false,
+/// ```
 #[test]
 fn a_long_text_at_two_places_keeps_one_recording() {
     use flui_layer::FullReason;
@@ -2429,8 +2470,13 @@ fn paint_gradients(canvas: &mut Canvas) {
 /// meshes, and goes on with triangles of its own draws the shape too where it is replayed after
 /// something else.
 ///
-/// Red-check: let `splice_runs` ask the tessellated batches for the first batch first: the shape
-/// is in no run and is not drawn.
+/// Red-check: let `splice_runs` ask the tessellated batches for the first batch
+/// first, and the shape is in no run and is not drawn.
+/// ```diff
+/// src/record/cache/splice/runs.rs
+/// -        if mesh_grew || !tess.lead(self, at, &mut first) {
+/// +        if !tess.lead(self, at, &mut first) {
+/// ```
 #[test]
 fn a_kept_shape_that_joined_the_chunk_before_is_drawn_after_another() {
     use flui_foundation::geometry::Point;

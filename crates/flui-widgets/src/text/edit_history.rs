@@ -167,6 +167,9 @@ impl Step {
         after: Selection,
         replacement: Replacement,
     ) -> Self {
+        if let Some(step) = Self::typed_over(old_value, new_value, before, after, replacement) {
+            return step;
+        }
         let (old, new) = (old_value.as_str(), new_value.as_str());
         let selected = before.range().start.min(after.range().start);
         let shorter = old.len().min(new.len());
@@ -203,6 +206,45 @@ impl Step {
         }
     }
 
+    /// The change of a character typed over a selection, which the letters typed after it join.
+    /// It holds the whole of what was selected, also where a part of that is like the character:
+    /// what is typed next goes on from it. `None` for any other change.
+    fn typed_over(
+        old: &EditingText,
+        new: &EditingText,
+        before: Selection,
+        after: Selection,
+        replacement: Replacement,
+    ) -> Option<Self> {
+        let selected = before.range();
+        let written = selected.start..after.caret;
+        let written_there = Replacement {
+            removed: selected.len(),
+            inserted: written.len(),
+        };
+        // A caret that is not after what was typed there, or stands where all was deleted.
+        if selected.is_empty()
+            || after.caret <= selected.start
+            || after.anchor != after.caret
+            || replacement != written_there
+        {
+            return None;
+        }
+        let (head, tail) = old.alike(new);
+        if head < selected.start || tail < old.as_str().len() - selected.end {
+            return None;
+        }
+        let inserted = new.part(written);
+        (is_one_character(&inserted) && inserted.as_str() != "\n").then(|| Self {
+            at: selected.start,
+            removed: old.part(selected),
+            inserted,
+            before,
+            after,
+            grows: true,
+        })
+    }
+
     fn bytes(&self) -> usize {
         self.removed.bytes() + self.inserted.bytes()
     }
@@ -213,10 +255,11 @@ impl Step {
     }
 
     /// Joins `next` to this step where both are one run at one caret: letters typed one after
-    /// another up to the next word, or characters deleted one after another. `None` leaves `next`
+    /// another up to the next word, the first of them over a selection or not, or characters
+    /// deleted one after another. `None` leaves `next`
     /// a step of its own.
     fn join(&mut self, next: &Self) -> Option<()> {
-        if !(self.grows && next.grows) || self.after != next.before {
+        if !(self.grows && next.grows && self.after.selects_as(next.before)) {
             return None;
         }
         let is_space = |text: &str, last: bool| {
@@ -228,7 +271,8 @@ impl Step {
             character.is_some_and(char::is_whitespace)
         };
         let (removed, inserted) = (self.removed.as_str(), self.inserted.as_str());
-        if removed.is_empty() && next.removed.as_str().is_empty() {
+        let types = removed.is_empty() || !inserted.is_empty();
+        if types && next.removed.as_str().is_empty() {
             let typed = next.inserted.as_str();
             let begins_a_word = is_space(inserted, true) && !is_space(typed, false);
             if next.at != self.at + inserted.len() || begins_a_word {

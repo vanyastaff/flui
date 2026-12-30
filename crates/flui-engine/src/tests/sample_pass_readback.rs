@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_painting::{
-    Canvas,
     paint::{
         BlendMode, FilterQuality, Image, ImageShader, Paint, Path, Shader, TextureId, TileMode,
     },
@@ -325,29 +324,8 @@ fn filled_paragraph(
     Arc<flui_painting::ShapedParagraph>,
     flui_painting::GlyphFill,
 ) {
-    use flui_foundation::TextDirection;
-    use flui_painting::{TextPainter, typography::TextSpan};
-    let mut text = TextPainter::new()
-        .with_text(TextSpan::new(text).with_style(style))
-        .with_text_direction(TextDirection::Ltr);
-    text.layout(
-        &mut flui_painting::TextContext::new(fonts),
-        0.0,
-        f64::INFINITY,
-    )
-    .expect("the fixture's text lays out");
-    let mut canvas = Canvas::new();
-    text.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            flui_painting::DrawOp::Paragraph {
-                paragraph, fill, ..
-            } => Some((Arc::clone(paragraph), fill.clone())),
-            _ => None,
-        })
-        .expect("laid out text records a paragraph")
+    let text = flui_painting::typography::TextSpan::styled(text, style);
+    crate::tests::support::shaped_and_filled(fonts, text)
 }
 
 struct Drawn {
@@ -892,6 +870,12 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
 /// without the boxes (ADR-0461 §4).
 ///
 /// Red-check: admit the depth through `take` and the path draws at one sample.
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -            .take_spare_attachment(ctx.viewport_size, OCCLUDER_DEPTH, Samples::One);
+/// +            .take_pass_attachments(ctx.viewport_size.0, ctx.viewport_size.1, [OCCLUDER_DEPTH], Samples::One)
+/// +            .map(|[view]| view);
+/// ```
 #[test]
 fn a_granted_early_z_depth_refuses_no_later_pass() {
     let Some((device, queue)) =

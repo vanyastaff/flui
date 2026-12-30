@@ -6,6 +6,7 @@ use std::{cell::Cell, rc::Rc};
 use flui_foundation::geometry::{Axis, Bounds};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{Listenable, TextDirection};
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::text_input::{ClipboardCapability, TextInputClient};
 use flui_platform::input::capabilities::PointerKindSet;
@@ -707,6 +708,13 @@ impl ViewState<EditableText> for EditableTextState {
             .recognizer_when(&self.long_press.attachment, move |down| {
                 gestures && placeholders.is_the_fields(down)
             })
+            .recognizer_when(&self.drag_claim.attachment, move |_| gestures)
+            // The recognizer stays attached while the field admits no contact.
+            .told_gestures(if gestures {
+                PointerGestures::ALL
+            } else {
+                PointerGestures::NONE
+            })
             .child(crate::__private::AnchoredBox::new(
                 self.anchor.clone(),
                 AnimatedBuilder::new(
@@ -756,6 +764,8 @@ impl ViewState<EditableText> for EditableTextState {
             .controller(self.scroll.clone())
             .allowed_devices(PointerKindSet::TOUCH | PointerKindSet::TRACKPAD)
             .part_of_control()
+            // The caret does the same, and a reader is given the whole text.
+            .told_gestures(PointerGestures::NONE)
             .boxed()
     }
 
@@ -771,6 +781,7 @@ impl ViewState<EditableText> for EditableTextState {
         self.reports_edits.set(false);
         // The touch handles leave the overlay, and the long press its arena.
         self.long_press.dispose();
+        self.drag_claim.dispose();
         let handles = Rc::clone(&self.touch_handles);
         calls.run(|| {
             let mut failure = FirstPanic::new();

@@ -351,6 +351,14 @@ mod compile_fail;
 mod damage_extent;
 #[path = "decoration_unit.rs"]
 mod decoration_unit;
+#[path = "flutter_text_corpus.rs"]
+mod flutter_text_corpus;
+
+/// A text breaks into the lines Flutter breaks it into, and its carets and points lie as there.
+#[test]
+fn every_text_of_the_corpus_breaks_and_stands_as_in_flutter() {
+    flutter_text_corpus::every_text_of_the_corpus_breaks_and_stands_as_in_flutter();
+}
 #[path = "font_assets.rs"]
 mod font_assets;
 #[path = "font_registration.rs"]
@@ -420,12 +428,24 @@ mod scene3d_glb_layout;
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
 mod scene3d_glb_maps;
+#[path = "scene3d_glb_packed.rs"]
+mod scene3d_glb_packed;
+#[path = "scene3d_glb_quantized.rs"]
+mod scene3d_glb_quantized;
+#[path = "scene3d_gltf_files.rs"]
+mod scene3d_gltf_files;
+#[path = "scene3d_mesh_tree.rs"]
+mod scene3d_mesh_tree;
 #[path = "scene3d_morph_targets.rs"]
 mod scene3d_morph_targets;
 #[path = "scene3d_poses.rs"]
 mod scene3d_poses;
+#[path = "scene3d_second_uvs.rs"]
+mod scene3d_second_uvs;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
+#[path = "scene3d_vertex_colors.rs"]
+mod scene3d_vertex_colors;
 
 #[test]
 fn scene3d_contract() {
@@ -490,6 +510,8 @@ mod shape_cache;
 mod shapes_contract;
 #[path = "shared_text.rs"]
 mod shared_text;
+#[path = "side_steps.rs"]
+mod side_steps;
 #[path = "skip_ink.rs"]
 mod skip_ink;
 #[path = "soft_hyphen.rs"]
@@ -2096,6 +2118,7 @@ fn text_contract() {
         "text",
         &[
             ("exact_profiles_reach_every_measurement_and_painted_run", text_layout_pipeline::exact_profiles_reach_every_measurement_and_painted_run),
+            ("a_limit_holds_every_kind_of_sizing_to_its_factor", text_layout_pipeline::a_limit_holds_every_kind_of_sizing_to_its_factor),
             ("exact_frontier_is_complete_and_does_not_publish_stale_geometry", text_layout_pipeline::exact_frontier_is_complete_and_does_not_publish_stale_geometry),
             ("captured_answers_reach_retained_clones_without_reshaping_old_geometry", text_layout_pipeline::captured_answers_reach_retained_clones_without_reshaping_old_geometry),
             ("captured_live_geometry_rejects_conflicts_after_warm_eviction", text_layout_pipeline::captured_live_geometry_rejects_conflicts_after_warm_eviction),

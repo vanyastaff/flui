@@ -25,7 +25,11 @@ bind_java_type! {
 
 bind_java_type! {
     pub LocaleListApi24 => "android.os.LocaleList",
+    type_map = {
+        crate::android_sdk::android::os::LocaleListApi24 => "android.os.LocaleList",
+    },
     methods {
+        static fn get_default() -> crate::android_sdk::android::os::LocaleListApi24,
         fn to_language_tags() -> JString,
     },
 }

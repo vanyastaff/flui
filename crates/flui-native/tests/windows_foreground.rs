@@ -388,9 +388,8 @@ fn a_window_that_opens_behind_another_has_the_keyboard_once_in_front() {
 /// asks for attention, or is shown after it asked, until it takes the request
 /// back, is hidden or the user comes to it; in front it asks for nothing.
 ///
-/// Red-check: leave the button flashing as the window is hidden or comes to the
-/// front, take each `WM_ACTIVATE` for the user, or flash the button of a window
-/// in front.
+/// Leaving the button flashing as the window is hidden or comes to the front, taking each
+/// `WM_ACTIVATE` for the user, or flashing the button of a window in front fails it.
 #[test]
 fn a_window_asks_for_attention_from_behind_alone() {
     if !crate::input_desktop_for("a request for attention") {

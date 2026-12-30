@@ -134,7 +134,7 @@ pub(super) const PAGE: Page = Page {
             name: "A pane of glass: a lens bends what is behind its rim and lights its edge",
             build: || {
                 stage::cases(264.0, &LENSES, |glass| {
-                    let pane = SizedBox::new(144.0, 48.0).child(glass());
+                    let pane = SizedBox::new(144.0, 48.0).child(glass().child(SizedBox::shrink()));
                     stage::left(Stack::new((
                         stripes(),
                         Padding::only(24.0, 8.0, 0.0, 0.0).child(pane),

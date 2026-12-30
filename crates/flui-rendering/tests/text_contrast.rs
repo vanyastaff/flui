@@ -148,8 +148,8 @@ impl RenderBox for FullOpacity {
         ctx.layout_child(0, constraints)
     }
 
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        PaintEffects::NONE.with_opacity(PaintOpacity::new(1.0))
+    fn paint_effects(&self, _size: Size) -> Option<PaintEffects> {
+        Some(PaintEffects::NONE.with_opacity(PaintOpacity::new(1.0)))
     }
 }
 
@@ -1459,7 +1459,7 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                         &Paint::fill(Color::WHITE),
                     );
                 },
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(
                         box_node(Mounted::new(RenderLeaderLayer::new(follow))).child(box_node(
                             Mounted::new(RenderCustomPaint::new(None, None, Size::new(40.0, 40.0))),

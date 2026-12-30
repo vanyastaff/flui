@@ -300,6 +300,11 @@ fn a_gradient_shows_both_colors_of_a_hard_edge() {
 /// as in a box.
 ///
 /// Red-check: hold every channel to the alpha in `include/vertex_blend.wgsl`.
+/// ```diff
+/// src/shaders/include/vertex_blend.wgsl
+/// -    return vec4<f32>(clamp(sum.rgb, least, most), alpha);
+/// +    return vec4<f32>(clamp(sum.rgb, vec3<f32>(0.0), vec3<f32>(alpha)), alpha);
+/// ```
 #[test]
 fn a_gradient_leaves_srgb_no_further_than_its_colors() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -345,7 +350,7 @@ fn a_gradient_leaves_srgb_no_further_than_its_colors() {
                 let expected = over_white(ramp.color_at((f64::from(x) + 0.5) / ACROSS));
                 assert!(
                     (pixel.iter().zip(expected)).all(|(shown, expected)| {
-                        // Half a step of the dither, and the rounding of a half float.
+                        // The dither, 0.4 of a step, and the rounding of a half float.
                         (shown - expected).abs() < 0.004
                     }),
                     "{pair:?}, {alpha:?}, a mesh {meshed}: {pixel:?} at {x}, the ramp is {expected:?}"

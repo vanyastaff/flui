@@ -4,6 +4,7 @@
 //! only measures it take every node through both, so the two agree on what it draws.
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::{Offset, Point, Rect};
 
 use super::super::{PaintPanicSite, PipelineOwner};
 use super::caught::PassPaint;
@@ -298,15 +299,28 @@ impl PipelineOwner {
             crate::pipeline::RatioLender::new(self.device_pixel_ratio.get(), &self.ratio_readers),
         )
         .source(node_id);
+        // A paint that only measures is no work of the frame, and writes no event (ADR-0603 §2).
+        let work_track = (recorded_for != RecordedFor::Measure)
+            .then(|| self.work_track.upgrade())
+            .flatten();
+        let work = work_track.as_deref().map(|track| {
+            use flui_foundation::work_track::{SubjectKey, WorkKind};
+            let subject = track.subject(SubjectKey::Kind(kind), kind, None);
+            track.open(WorkKind::Paint, subject)
+        });
         let painted = flui_foundation::panic::catch(|| {
             let inside = site.inside(render_node);
             let anchor = inside.anchor.map(|frame| frame.at(inside.origin));
             recorder.move_to(inside.origin, anchor);
             render_node.paint_raw(recorder, text, children);
             let start = recorder.end();
-            own_effect_layers(render_node.paint_effects(), site.origin, own_effects);
+            if let Some(effects) = render_node.paint_effects() {
+                let size = render_node.laid_out_size();
+                own_effect_layers(effects, site.origin, size, own_effects);
+            }
             (start, OwnReach::of(own_effects), inside)
         });
+        drop(work);
         let (start, own, inside) = match painted {
             Ok(recorded) => {
                 // Of a paint: a measure calls no poisoned node.
@@ -358,6 +372,20 @@ impl PipelineOwner {
             read_anchor,
             inside,
         })
+    }
+
+    /// Where `parent` shows the child in a slot, painted at the offset given with it or at its own:
+    /// its box in the space of `parent`.
+    pub(super) fn box_of_child(
+        &self,
+        parent_id: RenderId,
+        parent: &RenderNode,
+        (slot, offset): (usize, Option<Offset>),
+    ) -> Option<Rect> {
+        let (_, child) = self.shown_child(parent_id, parent, slot)?;
+        let at = offset.unwrap_or_else(|| child.offset());
+        let there = Rect::from_origin_size(Point::ZERO, child.laid_out_size()?);
+        Some(there.translate_offset(at))
     }
 
     /// The child in `slot` of `parent` as a paint of it shows it, or `None` when there is

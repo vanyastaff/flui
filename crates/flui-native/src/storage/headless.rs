@@ -32,12 +32,23 @@ impl host::Storage<HeadlessLoop> for HeadlessData {
     fn data_store(owner: &HeadlessLoop, app: &AppDataDir) -> Option<DataStore> {
         Some(Self::store(owner, app))
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cache_folder(owner: &HeadlessLoop, app: &AppDataDir) -> Option<super::CacheFolder> {
+        owner.with_state(|state| {
+            let root = state.data_root.as_ref()?;
+            Some(super::CacheFolder::at(
+                root.join("cache").join(app.as_str()),
+            ))
+        })
+    }
 }
 
 #[cfg(feature = "scripted")]
 impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
     /// Keep each application's values on disk under `root`, in
-    /// `<root>/roaming/<app>` and `<root>/local/<app>`, for a test that reads
+    /// `<root>/roaming/<app>` and `<root>/local/<app>`, and what may be lost in
+    /// `<root>/cache/<app>`, for a test that reads
     /// back the bytes written. Without it the values stay in this platform's
     /// memory for as long as it lives; a headless platform never writes to
     /// the user's data directories.

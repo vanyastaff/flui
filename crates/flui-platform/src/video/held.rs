@@ -340,9 +340,8 @@ impl VideoShowing {
         })
     }
 
-    /// The window has no such views, and why: it shows the video no more. To be told before the
-    /// video is [seen](Self::sight) in it, so that no player begins for nobody.
-    pub fn refuse(&self, why: Unsupported) {
+    /// The window has no such views, and why: it shows the video no more.
+    fn refuse(&self, why: Unsupported) {
         {
             let mut state = self.core.state.borrow_mut();
             if let Some(own) = state.showing(self.id) {
@@ -355,8 +354,9 @@ impl VideoShowing {
 
     /// The window lost `view`, a number of [`view`](Self::view), or never made it.
     ///
-    /// One that has no such views shows the video no more. For any other reason the video gets
-    /// another player and another view.
+    /// One that has no such views shows the video no more; where it is told as the video is
+    /// [seen](Self::sight) there first, no player begins for nobody. For any other reason the
+    /// video gets another player and another view.
     pub fn went(&self, view: u64, why: &NativeViewError) {
         let events = {
             let mut state = self.core.state.borrow_mut();

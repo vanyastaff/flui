@@ -84,6 +84,9 @@ pub(super) struct CaretMemory {
     /// The horizontal place, in render-root coordinates, that consecutive
     /// line steps keep to across shorter lines.
     column: Option<f64>,
+    /// The way Left and Right go, by the paragraph the selection began in. A key that keeps all that
+    /// was selected can leave that text at the end that moves.
+    sides: Option<TextDirection>,
 }
 
 impl CaretMemory {
@@ -94,6 +97,7 @@ impl CaretMemory {
         Self {
             upstream: at.affinity == TextAffinity::Upstream,
             column: Some(column),
+            sides: None,
         }
     }
 
@@ -104,6 +108,7 @@ impl CaretMemory {
         Self {
             upstream: *extent == hit.at && hit.affinity == TextAffinity::Upstream,
             column: None,
+            sides: None,
         }
     }
 }
@@ -667,11 +672,12 @@ impl SelectionModel {
             return KeyEventResult::Ignored;
         }
         let platform = self.platform.get();
-        let direction = self.sides_direction(&ordered, selection.anchor());
+        let mut memory = self.caret.get();
+        let direction =
+            (memory.sides).unwrap_or_else(|| self.sides_direction(&ordered, selection.anchor()));
         let Some(step) = KeyStep::of(key, modifiers, platform, direction) else {
             return KeyEventResult::Ignored;
         };
-        let mut memory = self.caret.get();
         let last_moved = selection.focus();
         let (mut anchor, mut moving) = (selection.anchor(), selection.focus());
         if is_apple(platform)
@@ -732,6 +738,7 @@ impl SelectionModel {
                 // The other end is there already: the one moved last goes on moving.
                 return KeyEventResult::Handled;
             }
+            next_memory.sides = Some(direction);
             let selection = DocumentSelection::new(anchor.clone(), focus);
             self.commit(
                 ctx,
@@ -743,16 +750,18 @@ impl SelectionModel {
         KeyEventResult::Handled
     }
 
-    /// Which way Left and Right go: as in the text the selection began in, or the one around it
-    /// that it is nested in, and as the area while that is not laid out. The end that moves
-    /// crosses texts of either direction, and would turn back at the first of the other one.
+    /// Which way Left and Right go: as the paragraph the selection began in reads, or that of the
+    /// text around it when it is nested in one, and as the area while that is not laid out. The
+    /// end that moves crosses texts of either direction, and would turn back at the first of the
+    /// other one. A field extends its selection by the same rule.
     fn sides_direction(&self, ordered: &ReadingOrder, anchor: &DocumentPosition) -> TextDirection {
         ordered
             .rank_of(anchor)
             .and_then(|rank| {
-                let (outer, _) = ordered.outermost(rank, anchor.byte());
+                let (outer, byte) = ordered.outermost(rank, anchor.byte());
                 self.with_paragraph(&ordered[outer].entry, |paragraph, _, _| {
-                    paragraph.painter().text_direction()
+                    let at = TextPosition::downstream(byte);
+                    Some(paragraph.painter().reading_direction(at))
                 })
             })
             .unwrap_or_else(|| self.direction.get())
@@ -1171,6 +1180,7 @@ impl ViewState<SelectionGestures> for SelectionGesturesState {
         // start in a margin.
         let listener = Listener::new()
             .behavior(HitTestBehavior::Translucent)
+            .gestures_offered_by("the keys that select and copy, and the text a reader is given")
             .on_pointer_down(move |_ctx, dispatch| {
                 if let (Some(model), PointerEvent::Down(press)) = (shift.upgrade(), dispatch.local)
                 {

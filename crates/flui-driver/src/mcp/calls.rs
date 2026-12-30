@@ -167,7 +167,7 @@ fn make<H: Host>(asked: &Receiver<Turn>, events: &SyncSender<Event>, session: &m
             },
             Ok(None) => {
                 let call = turn.call;
-                let (answer, news) = session.call(row, &call.arguments, call.interrupt);
+                let (answer, news) = session.call(row, &call.arguments, budget, call.interrupt);
                 let _ = events.send(Event::News(news));
                 answer
             }

@@ -9,6 +9,7 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::Axis;
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{CreationSite, ViewKey};
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::pointer::{EventPropagation, PanZoomDispatch, SmartZoomDispatch};
 use flui_interaction::{
@@ -284,6 +285,7 @@ pub struct RawGestureDetector {
     pan_zoom_claim: Option<PanZoomClaim>,
     smart_zoom_claim: Option<SmartZoomClaim>,
     admission: Option<ContactAdmission>,
+    told_gestures: PointerGestures,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -307,6 +309,7 @@ impl Default for RawGestureDetector {
             pan_zoom_claim: None,
             smart_zoom_claim: None,
             admission: None,
+            told_gestures: PointerGestures::ALL,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -347,6 +350,39 @@ impl RawGestureDetector {
         factory: impl GestureRecognizerFactory,
     ) -> Self {
         self.factories.push(FactoryEntry::keyed(key, factory));
+        self
+    }
+
+    /// Say why nothing but the gesture can do what it does: drawing by hand, a signature. An audit of the
+    /// screen then asks for no other way (`audit.screen`'s `no_alternative`), of this one alone and of nothing
+    /// within it. Where another way can be, offer it instead: an action of the element
+    /// ([`Semantics::on_increment`](crate::Semantics::on_increment),
+    /// [`Semantics::custom_action`](crate::Semantics::custom_action)) or a
+    /// [`GestureAlternatives`](crate::GestureAlternatives).
+    #[must_use]
+    pub fn essential_gestures(mut self, why: &'static str) -> Self {
+        // For the reader of the call: held, it would cost every detector its place.
+        let _ = why;
+        self.told_gestures = PointerGestures::NONE;
+        self
+    }
+
+    /// Say what else on the screen does what the gestures do: the button that opens the drawer a strip of the edge
+    /// is swiped for. An audit takes the word, of this detector alone, and asks for no other way. An action of
+    /// the element or of one around it needs no word: the audit finds it by itself.
+    #[must_use]
+    pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
+        // As in `essential_gestures`.
+        let _ = what;
+        self.told_gestures = PointerGestures::NONE;
+        self
+    }
+
+    /// Answer an audit as `told` says: a recognizer stays mounted while
+    /// its owner passes over what it tells.
+    #[must_use]
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
+        self.told_gestures = told;
         self
     }
 
@@ -637,7 +673,9 @@ impl ViewState<RawGestureDetector> for RawGestureDetectorState {
     }
 
     fn build(&self, view: &RawGestureDetector, _ctx: &dyn BuildContext) -> impl IntoView {
-        let mut listener = Listener::new().behavior(view.behavior);
+        let mut listener = Listener::new()
+            .behavior(view.behavior)
+            .told_gestures(view.told_gestures);
         if view.contact_input {
             listener = listener.contact_recognizers();
         }

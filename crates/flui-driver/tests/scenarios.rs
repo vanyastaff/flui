@@ -35,6 +35,8 @@ use flui_driver::lane::ios_simulator::accessibility::HostScreen;
 use flui_driver::lane::ios_simulator::roles as ios_roles;
 use flui_driver::lane::macos::roles as ax_roles;
 use flui_driver::lane::windows::roles::{ROLES, expected_wire_role};
+use flui_driver::protocol::act::{Actionability, ActionabilityParams};
+use flui_driver::protocol::client::Connection;
 use flui_driver::protocol::geometry::{LogicalInsets, LogicalPoint};
 use flui_driver::protocol::input::{
     ActionSequence, DeviceClass, ImeAction, InputKind, InputSource, KeyAction, PointerAction,
@@ -44,14 +46,17 @@ use flui_driver::protocol::report::{Check, CheckFailure};
 use flui_driver::protocol::report::{Outcome, Report};
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::session::Platform;
-use flui_driver::protocol::tree::{Node, Place, Tree};
+use flui_driver::protocol::tree::{ElementRef, Node, Place, Tree};
 use flui_driver::protocol::verdict::Verdict;
-use flui_driver::protocol::wait::Expectation;
+use flui_driver::protocol::wait::{Condition, Expectation};
 use flui_driver::protocol::wire::Role;
 use flui_driver::testing::ScriptedSimulatorScreen;
-use flui_driver::{Driver, Error, InputPath, Launch, Locator, Result};
+use flui_driver::{
+    Driver, Error, GestureOptions, InputPath, InputPolicy, Launch, Locator, Result, TapParams,
+    method,
+};
 #[cfg(any(target_os = "linux", windows))]
-use flui_driver::{InputPolicy, Scenario, WindowSpec, os_input::OsDevice};
+use flui_driver::{Scenario, WindowSpec, os_input::OsDevice};
 use flui_foundation::geometry::EdgeInsets;
 use flui_platform::{TargetPlatform, WindowInsets};
 use flui_testing::scenario::matcher::{checked, focused, name, value};
@@ -102,13 +107,33 @@ pub fn press_keys(driver: &mut Driver, chords: &[&str]) {
         .expect("the keys reach the app");
 }
 
+/// The handle of the one element `locator` matches in the main window, once there is one.
+pub fn element_of(driver: &mut Driver, locator: Locator) -> Result<ElementRef> {
+    let limit = Connection::expect_limit(driver);
+    let mut window = driver.main_window()?;
+    let mut found = window.matches(locator.clone())?;
+    if found.is_empty() {
+        window.wait_until(Condition::Appears(locator.clone()), limit)?;
+        found = window.matches(locator.clone())?;
+    }
+    let [only] = found.as_slice() else {
+        return Err(Error::Expectation {
+            expected: format!("one element matching {locator}"),
+            actual: found.len().to_string(),
+        });
+    };
+    Ok(only.element)
+}
+
+/// What the one element `locator` matches passes of the checks before pointer input, and where it stands.
+pub fn facts_of(driver: &mut Driver, locator: Locator) -> Result<Actionability> {
+    let element = element_of(driver, locator)?;
+    driver.call::<method::ElementActionability>(ActionabilityParams::new(element))
+}
+
 /// Where the element `identifier` takes a pointer, once it is actionable.
 pub fn point_of(driver: &mut Driver, identifier: &str) -> Result<LogicalPoint> {
-    let mut window = driver.main_window()?;
-    let facts = window
-        .locate(Locator::identifier(identifier))
-        .resolve()?
-        .actionability()?;
+    let facts = facts_of(driver, Locator::identifier(identifier))?;
     facts
         .point
         .or_else(|| facts.rect.map(|rect| rect.center()))
@@ -300,11 +325,9 @@ pub fn accessibility(driver: &mut Driver, report: &mut Report) -> Result<()> {
         published(find(&tree, "subscribe"), Role::Switch, "Subscribe")
     });
     let _ = report.check("like is invoked through the semantic path", || {
-        let mut window = driver.main_window()?;
-        let outcome = window
-            .locate(Locator::identifier("like"))
-            .require(InputPath::Semantic)
-            .tap()?;
+        let semantic = GestureOptions::default().via(InputPolicy::require(InputPath::Semantic));
+        let like = TapParams::new(Locator::identifier("like")).options(semantic);
+        let outcome = driver.main_window()?.act::<method::ElementTap>(like)?;
         if outcome.via != InputPath::Semantic {
             return Err(Failed::from(Error::Expectation {
                 expected: "the semantic path".to_owned(),
@@ -669,11 +692,7 @@ pub fn safe_area(driver: &mut Driver, report: &mut Report) -> Result<()> {
                 });
             }
             let origin = |driver: &mut Driver, identifier: &str| -> Result<(f64, f64)> {
-                let rect = driver
-                    .main_window()?
-                    .locate(Locator::identifier(identifier))
-                    .resolve()?
-                    .actionability()?
+                let rect = facts_of(driver, Locator::identifier(identifier))?
                     .rect
                     .ok_or_else(|| Error::Expectation {
                         expected: format!("{identifier} to have bounds"),
@@ -819,10 +838,9 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
         let mut window = driver.main_window()?;
         // A text service's composition is out of an OS lane's reach: it goes through the app's
         // own input path whatever the session's, into the field focused by that path too.
-        window
-            .locate(Locator::identifier("note"))
-            .require(InputPath::Synthetic)
-            .tap()?;
+        let synthetic = GestureOptions::default().via(InputPolicy::require(InputPath::Synthetic));
+        let note = TapParams::new(Locator::identifier("note")).options(synthetic);
+        window.act::<method::ElementTap>(note)?;
         window.perform_via(
             ActionSequence::new(vec![InputSource::Ime {
                 actions: vec![
@@ -836,7 +854,7 @@ fn notes_with(driver: &mut Driver, report: &mut Report, select_all: &str) -> Res
                     },
                 ],
             }]),
-            flui_driver::InputPolicy::require(InputPath::Synthetic),
+            InputPolicy::require(InputPath::Synthetic),
         )?;
         steps(driver, |t| {
             t.try_expect(&find::id("note"), value("日本"))?;
@@ -947,7 +965,7 @@ pub fn web_input(driver: &mut Driver, report: &mut Report) -> Result<()> {
     input(driver, report)?;
     let _ = report.check("a composition into comment commits its conversion", || {
         let mut window = driver.main_window()?;
-        window.locate(Locator::identifier("comment")).tap()?;
+        window.act::<method::ElementTap>(TapParams::new(Locator::identifier("comment")))?;
         window.perform(ActionSequence::new(vec![InputSource::Ime {
             actions: vec![
                 ImeAction::SetComposition {

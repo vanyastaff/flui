@@ -1085,7 +1085,7 @@ impl UiRuntime {
                         flui_interaction::__runtime::wake_instant(presentation.gestures(), deadline)
                     }),
                 presentation.gesture_geometry.borrow().next_wake(),
-                presentation.text_preparation.borrow().next_wake(),
+                super::text_preparation::next_wake(presentation),
                 presentation.haptics().next_wake(),
             ];
             for at in deadlines.into_iter().flatten() {

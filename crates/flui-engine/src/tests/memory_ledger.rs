@@ -45,6 +45,10 @@ fn busy_scene() -> flui_layer::Scene {
 ///
 /// Red-check: leave the cache class out of `FramePainter::reclaim` at
 /// `Critical` and the ledger still holds the image.
+/// ```diff
+/// src/painter/memory.rs
+/// -                let _ = evict_class(ledger, holders, MemoryClass::Cache);
+/// ```
 #[test]
 fn critical_is_read_from_the_ledger_not_from_the_next_frames_counters() {
     let Some(renderer) = renderer_or_skip() else {
@@ -83,6 +87,11 @@ fn critical_is_read_from_the_ledger_not_from_the_next_frames_counters() {
 ///
 /// Red-check: drop the half-budget eviction from `FramePainter::reclaim`
 /// and the cache stays over half.
+/// ```diff
+/// src/painter/memory.rs
+/// -                let half = ledger.budget() / 2;
+/// -                let _ = evict_under_pressure(ledger, holders, half);
+/// ```
 #[test]
 fn moderate_leaves_the_cache_at_most_half_the_budget() {
     let Some(renderer) = renderer_or_skip() else {
@@ -122,6 +131,11 @@ fn moderate_leaves_the_cache_at_most_half_the_budget() {
 ///
 /// Red-check: charge a standalone texture at four bytes a pixel in
 /// `TextureCache` and the image's charge halves.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -        let level_zero = held_width as usize * held_height as usize * pixels.bytes_per_pixel();
+/// +        let level_zero = held_width as usize * held_height as usize * 4;
+/// ```
 #[test]
 fn a_float_image_is_charged_at_eight_bytes_a_pixel() {
     let Some(renderer) = renderer_or_skip() else {
@@ -161,9 +175,30 @@ fn a_float_image_is_charged_at_eight_bytes_a_pixel() {
 /// buffers, the uniform ring and the glyph tables take kilobytes in any scene,
 /// far under 5%, and only their presence is held.
 ///
-/// Red-check: double-count or omit an image atlas page, a multisample attachment
-/// or an offscreen target in `MemoryLedger`, and the ledger total diverges past
+/// Red-check: omit the image atlas pages, the multisample attachments
+/// or the offscreen targets from `MemoryLedger`, and the ledger total diverges past
 /// 5% from `device.get_internal_counters()`.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -        self.standalone_bytes.saturating_add(self.atlas_bytes)
+/// +        self.standalone_bytes
+/// ```
+/// ```diff
+/// src/resources/pass_attachments.rs
+/// -        report.held(kind, MemoryClass::Pinned, pinned);
+/// -        report.held(
+/// -            kind,
+/// -            MemoryClass::Transient,
+/// -            self.held_bytes.saturating_sub(pinned),
+/// -        );
+/// +        let _ = (kind, pinned);
+/// ```
+/// ```diff
+/// src/resources/memory.rs
+/// -        self.resize(&mut charge, bytes);
+/// +        self.resize(&mut charge, 0);
+///          self.offscreen = Some(charge);
+/// ```
 #[test]
 fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
     use flui_foundation::geometry::{Offset, Point};
@@ -291,6 +326,14 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
 /// before anything is drawn.
 ///
 /// Red-check: leave `memory_hints` or `max_non_sampler_bindings` out of one of the requests.
+/// ```diff
+/// src/device/recipe.rs
+/// -            memory_hints: memory_blocks(),
+/// ```
+/// ```diff
+/// src/device/adapter.rs
+/// -        max_non_sampler_bindings: MAX_BOUND_RESOURCES,
+/// ```
 #[test]
 fn a_device_holds_little_memory_before_a_frame_asks() {
     use crate::device::{adapter, recipe};
@@ -381,16 +424,57 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 ///
 /// Red-check: leave `reserve_prepared` out of `GpuReplay::prepare_image_fill`, of
 /// `GpuReplay::prepare_program_fill`, of
-/// `GpuReplay::flush_texture_batch_premultiplied_with_mode_and_clip`, of `ImageSourceFilter::upload`, of the filters of `flush_opacity_layer`
-/// or the shadows of `replay_path_shadows`, or of
-/// `GpuReplay::render_card_scene3d`, and the larger frame of its row is drawn.
+/// `GpuReplay::flush_texture_batch_premultiplied_with_mode_and_clip`, of the quads of a layer, of
+/// `ImageSourceFilter::upload`, of the filters of `flush_opacity_layer` or the shadows of
+/// `replay_path_shadows`, or of `GpuReplay::render_card_scene3d`, and the larger frame of its row is
+/// drawn.
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -        ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
+/// +        ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
+/// ```
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -        ctx.resources.reserve_prepared(PreparedCost::objects(2))?;
+/// +        ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
+/// ```
+/// ```diff
+/// src/replay/flush.rs
+/// -        if let Err(refused) = resources.reserve_prepared(PreparedCost::objects(1)) {
+/// +        if let Err(refused) = resources.reserve_prepared(PreparedCost::objects(0)) {
+/// ```
+/// ```diff
+/// src/replay/flush/external_images.rs
+/// -            ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
+/// +            ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
+/// ```
+/// ```diff
+/// src/record/image_source.rs
+/// -        resources.reserve_prepared(PreparedCost::objects(1))?;
+/// +        resources.reserve_prepared(PreparedCost::objects(0))?;
+/// ```
+/// ```diff
+/// src/replay/offscreen.rs
+/// -                        .checked_mul(6)
+/// +                        .checked_mul(0)
+/// ```
+/// ```diff
+/// src/replay/path_shadow.rs
+/// -            (passes.resources).reserve_prepared(crate::device::domain::PreparedCost::objects(4))?;
+/// +            (passes.resources).reserve_prepared(crate::device::domain::PreparedCost::objects(0))?;
+/// ```
+/// ```diff
+/// src/replay/scene3d/cards.rs
+/// -            .reserve_prepared(PreparedCost::objects(cards.len()))?;
+/// +            .reserve_prepared(PreparedCost::objects(0))?;
+/// ```
 #[test]
 fn a_frame_admits_what_its_draws_bind() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
 
     // The kind, a count that fits 64 objects, and one that does not: a program with its images takes
     // two of them, since it binds six resources and the device has room for four an object.
-    let kinds: [(&str, usize, usize, Draws); 7] = [
+    let kinds: [(&str, usize, usize, Draws); 8] = [
         ("fragment programs", 8, 40, |painter, fills| {
             let program = FragmentProgram::try_new(
                 "admitted",
@@ -445,7 +529,7 @@ fn a_frame_admits_what_its_draws_bind() {
                 painter.restore_layer();
             }
         }),
-        ("shadows of paths", 4, 40, |painter, shadows| {
+        ("shadows of paths", 4, 20, |painter, shadows| {
             let mut triangle = Path::new();
             triangle.move_to(Point::new(8.0, 8.0));
             triangle.line_to(Point::new(56.0, 16.0));
@@ -472,6 +556,24 @@ fn a_frame_admits_what_its_draws_bind() {
             });
             let mut canvas = Canvas::new();
             canvas.draw_card_scene3d(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), scene);
+            let list = canvas.finish();
+            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+            crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
+        }),
+        // Each binds its card and the picture it is composited by.
+        ("3D scenes of a card", 8, 40, |painter, scenes| {
+            let image = Image::from_rgba8(2, 2, vec![90; 16]);
+            let mut canvas = Canvas::new();
+            for _ in 0..scenes {
+                let card = Card3d::from_image(
+                    image.clone(),
+                    8.0,
+                    8.0,
+                    flui_foundation::geometry::Matrix4::identity(),
+                );
+                let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+                canvas.draw_card_scene3d(bounds, CardScene3d::new().with_card(card));
+            }
             let list = canvas.finish();
             let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
             crate::layers::routing::dispatch_commands(&list, &mut dispatcher);

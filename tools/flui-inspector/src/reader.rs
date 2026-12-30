@@ -17,6 +17,7 @@ use crate::look::{Chosen, SceneNow};
 use crate::subject::{Code, ReadError, Reading, Seen, Sight, Subject};
 use crate::timeline::{ChosenFrame, Strip, Timeline};
 use crate::tree::{Cure, Refusal};
+use crate::work::Sheet;
 
 /// How many times longer the app is left alone than its last reading took, up to [`LONGEST_REST`].
 /// A reading runs on the app's own thread, so an app that is animating spends a fifth of its time
@@ -33,6 +34,10 @@ const RETRY: Duration = Duration::from_secs(1);
 /// How long the strip of the frames stands before it shows the ones that came since: an app that
 /// is animating tells one for each turn of its display.
 const STRIP_REST: Duration = Duration::from_millis(100);
+
+/// How long the app is left alone between two readings of the time line it records, at the least:
+/// longer after a reading that took long, as [`REST`] says.
+const WORK_REST: Duration = Duration::from_millis(250);
 
 /// Why there is no app to read.
 pub(crate) type WhyNot = Box<dyn Error + Send + Sync>;
@@ -107,6 +112,9 @@ impl Reader {
         let mut is_due = None;
         // When the app may be read again.
         let mut rested = self.timer.now();
+        // Whether the app was asked to record the time line, and when what it wrote since is read.
+        let mut recording = false;
+        let mut work_is_due = self.timer.now();
         loop {
             let choice = self.choice()?;
             let told = *news.borrow_and_update();
@@ -116,7 +124,9 @@ impl Reader {
                 asked != Some(choice.sight) || (is_owed && self.timer.now() >= rested);
             let is_described =
                 described == choice.chosen && is_due.is_none_or(|is_due| self.timer.now() < is_due);
-            if !reads_window && is_described {
+            let work_is_owed =
+                choice.records != recording || (choice.records && self.timer.now() >= work_is_due);
+            if !reads_window && is_described && !work_is_owed {
                 tokio::select! {
                     biased;
                     () = self.desk.look.asked.notified() => {}
@@ -130,15 +140,24 @@ impl Reader {
                     }
                     () = self.timer.sleep_until(rested), if is_owed => {}
                     () = self.timer.sleep_until(is_due.unwrap_or(rested)), if is_due.is_some() => {}
+                    () = self.timer.sleep_until(work_is_due), if choice.records => {}
                 }
                 continue;
             }
 
             let began = self.timer.now();
-            let Choice { sight, chosen, .. } = choice;
+            let Choice {
+                sight,
+                chosen,
+                records,
+                ..
+            } = choice;
             // What a node says changes with the app. What led to a frame does not, and the app
             // holds it for so long only.
-            let asks_of_it = !is_described || !matches!(chosen, Some(Chosen::Frame(_)));
+            // A turn that only reads the time line asks nothing else.
+            let asks_of_it =
+                !is_described || (reads_window && !matches!(chosen, Some(Chosen::Frame(_))));
+            let records = work_is_owed.then_some(records);
             let has_its_frame =
                 asked == Some(sight) && seen.is_some_and(|seen| seen.has_its_frame(told));
             if reads_window {
@@ -152,6 +171,7 @@ impl Reader {
                         reads_window.then_some(sight),
                         chosen.as_ref(),
                         asks_of_it,
+                        records,
                     );
                     (subject, chosen, answer)
                 })
@@ -160,7 +180,20 @@ impl Reader {
             subject = back;
             let now = self.timer.now();
             match answer {
-                Ok((reading, told)) => {
+                Ok((reading, told, recorded)) => {
+                    if let Some(wanted) = records {
+                        recording = wanted;
+                        // An app that refused is asked again as one that could not be read is.
+                        // A reading runs on the app's own thread, as that of its window does.
+                        let rest = match &recorded {
+                            Some(Err(_)) => RETRY,
+                            Some(Ok(_)) | None => {
+                                ((now - began) * REST).clamp(WORK_REST, LONGEST_REST)
+                            }
+                        };
+                        work_is_due = now + rest;
+                        self.show_work(recorded)?;
+                    }
                     if let Some(Reading { seen: read, .. }) = reading {
                         let read = if has_its_frame {
                             read.after_its_frame()
@@ -205,6 +238,7 @@ impl Reader {
                 },
                 chosen: self.desk.look.chosen.peek(ctx, Clone::clone)?,
                 live: self.desk.live.peek(ctx, |live| *live)?,
+                records: self.desk.records.peek(ctx, |records| *records)?,
             })
         })
     }
@@ -245,6 +279,8 @@ impl Reader {
             if is_still && desk.strip.peek(ctx, has_frames_of_it)? {
                 return Ok(false);
             }
+            let period = strip.period_us().map(|period| (stage, period));
+            desk.period.set_if_changed(ctx, period)?;
             desk.strip.set(ctx, Some(strip))?;
             // A frame of another window or run is none of this strip.
             let is_gone = desk.look.chosen.peek(ctx, |chosen| match chosen {
@@ -282,6 +318,23 @@ impl Reader {
         })
     }
 
+    /// Puts the time line on the desk, or why the app records none. The last one stays when it
+    /// records no more.
+    fn show_work(&self, recorded: Option<Result<Sheet, Refusal>>) -> Result<(), SignalError> {
+        self.writer.write(|ctx| {
+            let why_not = match recorded {
+                Some(Ok(sheet)) => {
+                    self.desk.sheet.set_if_changed(ctx, Some(sheet))?;
+                    None
+                }
+                Some(Err(refusal)) => Some(refusal.why),
+                None => None,
+            };
+            self.desk.no_sheet.set_if_changed(ctx, why_not)?;
+            Ok(())
+        })
+    }
+
     fn set_status(&self, status: Status) {
         // Refused only once the inspector's element has gone, and this task goes with it.
         let _ = self
@@ -296,6 +349,8 @@ struct Choice {
     sight: Sight,
     chosen: Option<Chosen>,
     live: bool,
+    /// Whether the app is to record the time line of the window.
+    records: bool,
 }
 
 /// What the app told of the one that was chosen.
@@ -309,14 +364,19 @@ enum Told {
     Nothing,
 }
 
-/// The window `sight` names, if it is to be read, and then what the app tells of `chosen`, if it
-/// `asks_of_it`.
+/// What one turn of the reading brought: the window, what the app told of the chosen one, and the
+/// time line it records.
+type Turn = (Option<Reading>, Told, Option<Result<Sheet, Refusal>>);
+
+/// The window `sight` names, if it is to be read, then what the app tells of `chosen`, if it
+/// `asks_of_it`, and then the time line it `records`, if that is asked or called off.
 fn read(
     subject: &mut Subject,
     sight: Option<Sight>,
     chosen: Option<&Chosen>,
     asks_of_it: bool,
-) -> Result<(Option<Reading>, Told), ReadError> {
+    records: Option<bool>,
+) -> Result<Turn, ReadError> {
     let reading = sight.map(|sight| subject.read(sight)).transpose()?;
     let told = match chosen {
         _ if !asks_of_it => Told::Nothing,
@@ -324,5 +384,9 @@ fn read(
         Some(Chosen::Node(node)) => Told::OfNode(subject.read_facts(node)?),
         Some(Chosen::Frame(frame)) => Told::OfFrame(frame.clone(), subject.read_code(frame)?),
     };
-    Ok((reading, told))
+    let recorded = match records {
+        Some(wanted) => subject.record(wanted)?,
+        None => None,
+    };
+    Ok((reading, told, recorded))
 }

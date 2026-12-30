@@ -3503,6 +3503,53 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
     assert_eq!(window.gpu_times(), times, "and told once");
 }
 
+/// A window's sink tells its slot to keep the time lines of its frames when the runtime says so,
+/// and to stop when it says so (ADR-0603 §3).
+///
+/// Red-check: tell the slot nothing.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            .try_with(|host| host.follow_time_line(address, keep));
+/// +            .try_with(|_| (address, keep));
+/// ```
+#[test]
+fn a_windows_sink_asks_its_slot_for_the_time_lines_of_its_frames() {
+    let window = Arc::new(FakeWindow::new(1));
+    let target = Arc::clone(&window) as Arc<dyn flui_platform::SurfaceTarget>;
+    let (shared, _slots, _wakes) = threaded_host_over(target, address(), None);
+    let mut scene = TestScene::new(AT);
+    let (_, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    let told = || {
+        shared
+            .try_read(|host| {
+                host.placed
+                    .as_ref()
+                    .and_then(|placed| placed.slots.get(&address()))
+                    .map(|slot| slot.time_line)
+            })
+            .flatten()
+            .expect("the window holds a slot")
+    };
+    assert!(!told(), "a slot keeps none until it is asked");
+
+    let mut frame = super::SlotFrame::new(shared.clone(), address(), SIZE);
+    flui_runtime::sink::FrameSink::keep_frame_timings(&mut frame, true);
+    assert!(told());
+    scene.republish_child(AT, 3);
+    let (_, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    let mut timings = Vec::new();
+    flui_runtime::sink::FrameSink::take_frame_timings(&mut frame, &mut timings);
+    // The scripted slots time no frame, so the executor kept nothing to hand back.
+    assert_eq!(timings.len(), 0);
+
+    flui_runtime::sink::FrameSink::keep_frame_timings(&mut frame, false);
+    assert!(!told());
+}
+
 /// Raster counters with distinct non-zero counts and no timings.
 fn distinct_counters() -> flui_foundation::RasterCounters {
     let mut counters = flui_foundation::RasterCounters::default();

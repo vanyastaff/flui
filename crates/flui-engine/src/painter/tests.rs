@@ -7,8 +7,8 @@ use super::FramePainter;
 
 mod among_occluders;
 mod band_route;
+mod beneath;
 mod blend_in_place;
-mod blur_sheets;
 mod box_parts;
 mod card_pictures;
 mod chunk_scope;
@@ -22,6 +22,7 @@ mod elliptical_corners;
 mod external_surface;
 mod external_texture;
 mod far_content;
+mod filter_sheets;
 mod fonts;
 mod frame_graph;
 mod glass_order;
@@ -53,6 +54,7 @@ mod reading_quads;
 mod recording_limits;
 mod recycled_recordings;
 mod rounded_clip;
+mod scene_pictures;
 mod shown_contents;
 mod solid_parts;
 mod solid_shader;
@@ -712,6 +714,11 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 ///
 /// Red-check: leave the viewport to wgpu, which spans the target, and the marks are
 /// stretched over it.
+///
+/// ```diff
+/// src/blit/overlay.rs
+/// -pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+/// ```
 fn a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target() {
     use crate::blit::overlay::{OverlayDamage, OverlayPass};
     use crate::tests::support::{create_target, readback_bytes};

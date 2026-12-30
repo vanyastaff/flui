@@ -35,6 +35,7 @@ use flui_widgets::{RawButton, Text};
 use serde_json::json;
 
 use crate::fixtures::{Counter, Probe};
+use crate::scenarios::point_of;
 
 fn counter(probe: &Probe) -> Launch {
     let probe = probe.clone();
@@ -164,15 +165,7 @@ fn an_answer_that_did_not_arrive_releases_the_window_s_input() {
         .expect("a headless launch");
     let mut driver = Driver::launch(launch).expect("the headless app starts");
     let window = driver.windows().expect("the windows")[0];
-    let at = driver
-        .window(window)
-        .locate(Locator::identifier("increment"))
-        .resolve()
-        .expect("the button")
-        .actionability()
-        .expect("its facts")
-        .point
-        .expect("a point to tap");
+    let at = point_of(&mut driver, "increment").expect("a point to tap");
     let unanswered = Connection::call::<method::InputInject>(
         &mut driver,
         InputParams::new(
@@ -906,8 +899,7 @@ fn a_panic_of_the_last_window_s_end_ends_a_headless_app() {
     let _ = driver
         .main_window()
         .expect("its window")
-        .locate(Locator::identifier("quit"))
-        .tap();
+        .act::<method::ElementTap>(TapParams::new(Locator::identifier("quit")));
     let ended = driver
         .main_window()
         .map(|window| window.id())

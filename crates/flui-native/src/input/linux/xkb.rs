@@ -1114,6 +1114,29 @@ mod keyboard {
                 .filter_map(|keycode| self.key(keycode, KeyState::Up, time))
                 .collect()
         }
+
+        /// Whether a key is held here that `is_down` says is up.
+        #[cfg(x11_host)]
+        pub(crate) fn holds_any_but(&self, is_down: impl Fn(u32) -> bool) -> bool {
+            self.held.iter().any(|keycode| !is_down(*keycode))
+        }
+
+        /// The keys held here that `is_down` says are up: let go where this
+        /// window's events did not say, while another client had the keyboard.
+        /// Each is released, in the order they were pressed.
+        #[cfg(x11_host)]
+        pub(crate) fn release_all_but(
+            &mut self,
+            is_down: impl Fn(u32) -> bool,
+            time: EventTime,
+        ) -> Vec<(u32, KeyEvent)> {
+            let up: Vec<u32> = (self.held.iter().copied())
+                .filter(|keycode| !is_down(*keycode))
+                .collect();
+            up.into_iter()
+                .filter_map(|keycode| Some((keycode, self.key(keycode, KeyState::Up, time)?)))
+                .collect()
+        }
     }
 
     #[cfg(all(test, wayland_host))]

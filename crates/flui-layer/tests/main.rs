@@ -15,6 +15,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod annotations;
 #[path = "camera_damage.rs"]
 mod camera_damage;
+#[path = "clip_shapes.rs"]
+mod clip_shapes;
 #[path = "clipped_ink.rs"]
 mod clipped_ink;
 #[path = "composite.rs"]
@@ -1111,6 +1113,10 @@ fn camera_damage() {
             (
                 "a_change_under_a_camera_damages_where_it_is_shown",
                 d::a_change_under_a_camera_damages_where_it_is_shown,
+            ),
+            (
+                "another_box_of_a_card_damages_all_of_it",
+                d::another_box_of_a_card_damages_all_of_it,
             ),
             (
                 "a_card_that_turns_damages_both_its_places",

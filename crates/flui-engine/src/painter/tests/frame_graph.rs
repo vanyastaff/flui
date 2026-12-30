@@ -398,7 +398,8 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                 })
                 .with_blend_mode(BlendMode::Darken),
         );
-        nested_layers(painter, 56.0);
+        // It lies on the first, so they share no target.
+        nested_layers(painter, 30.0);
     });
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
@@ -1111,6 +1112,13 @@ fn blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage() 
 /// Red-check: remove `replay_resources.release_frame_graph(...)` on the
 /// `prepared_ahead` error exit of `GpuReplay::submit` and `bound_count()`
 /// stays non-zero after the failed submit.
+///
+/// ```diff
+/// src/replay.rs
+/// -            replay_resources.release_frame_graph();
+///              crate::replay::scene3d::join_scenes_ahead(ahead, encoder, replay_resources);
+///              return Err(error);
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
@@ -1119,12 +1127,14 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
     use flui_foundation::geometry::Matrix4;
     use flui_painting::{
         SpatialPlacement,
-        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+        scene3d::{
+            Camera3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial, Scene3d,
+        },
     };
 
     let (device, queue) = crate::tests::support::test_device_and_queue("Early-exit graph release");
-    // Enough prepared objects for the viewport binding, too few for the 3D
-    // scene's preparation so `prepare_scenes_ahead` fails after `lower_frame`.
+    // Enough prepared objects for the viewport binding, too few for the filter that the surface of
+    // the 3D scene holds: `prepare_scenes_ahead` draws that surface, after `lower_frame`.
     let domain = crate::device::domain::DeviceDomain::with_limits(
         Arc::clone(&device),
         Arc::clone(&queue),
@@ -1148,14 +1158,24 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
     // 1. An image filter so `lower_frame` binds physical transients on `FrameGraph`.
     chained_rect(&mut painter, 16.0);
 
-    // 2. A 3D scene so `prepare_scenes_ahead` runs and fails on the object limit.
+    // 2. A 3D scene over a surface that holds a filter of its own.
+    let id = MeshSurfaceId::mint();
+    let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+    let surface = flui_layer::MeshSurfaceLayer::new(id, bounds, bounds);
+    assert!(painter.begin_mesh_surface(&surface), "the surface opens");
+    chained_rect(&mut painter, 16.0);
+    painter.end_mesh_surface();
     let camera =
         Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 1.0).with_clip_planes(0.1, 10.0);
-    let scene = Arc::new(Scene3d::new(camera).with_instance(MeshInstance3d::new(
-        Mesh3d::quad(1.0, 1.0),
-        PbrMaterial::from_color(Color::RED, 0.5),
-        Matrix4::IDENTITY,
-    )));
+    let scene = Arc::new(
+        Scene3d::new(camera)
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::quad(1.0, 1.0),
+                PbrMaterial::from_color(Color::RED, 0.5),
+                Matrix4::IDENTITY,
+            ))
+            .with_layer_surface(0, LayerSurface::new(id, bounds.size())),
+    );
     let placement = SpatialPlacement::Scene3d(scene);
     crate::painter::scene3d::record_spatial_draw(
         &mut painter,
@@ -1163,6 +1183,7 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
         &placement,
         |_, _| {},
     );
+    painter.end_mesh_surfaces();
 
     let err = painter
         .render_to_view(&view, &mut encoder)

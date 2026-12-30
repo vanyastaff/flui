@@ -11,6 +11,10 @@
 use std::num::NonZeroU64;
 use std::panic::Location;
 
+use flui_protocol::client::SETTLE_LIMIT;
+use flui_protocol::report::{Check, Outcome, UnpassedCheck};
+use flui_protocol::wait::WaitEnd;
+
 use super::{CapturedImage, CapturedRenderer, Divergences, FrameCapture, Seam};
 use crate::scenario::{Headless, StepCapture, Target, TestError, Tester};
 
@@ -93,13 +97,7 @@ where
         // A window that would present nothing is refused before the reassemble is sent: one
         // applied unseen would make the frame the window presents once shown a frame computed
         // whole, which the next recomputation would take for the settled one.
-        let reassembled = self.connection_of_step().host_mut().is_ok_and(|host| {
-            host.primary_presents()
-                && host.try_ui_runtime().is_some_and(|ui_runtime| {
-                    ui_runtime.command_sender().request_reassemble().is_ok()
-                })
-        });
-        if !reassembled {
+        if !self.connection_of_step().send_reassemble() {
             return Err(Refused::Other(self.not_recomputed(&step)));
         }
         drop(self.try_settle()?);
@@ -185,6 +183,63 @@ where
     }
 }
 
+/// The variable that has the end of every headless test hold its tree to its recomputation.
+const AT_THE_END: &str = "FLUI_TEST_RECOMPUTE";
+
+impl<S> Headless<S> {
+    /// Send the reassemble a hot reload sends. `false`, with nothing sent, where the window would
+    /// present no frame for it or its command inbox is full.
+    fn send_reassemble(&mut self) -> bool {
+        self.host_mut().is_ok_and(|host| {
+            host.primary_presents()
+                && host.try_ui_runtime().is_some_and(|ui_runtime| {
+                    ui_runtime.command_sender().request_reassemble().is_ok()
+                })
+        })
+    }
+
+    /// The `recompute` check of a test's end, made with `FLUI_TEST_RECOMPUTE` set to anything but
+    /// an empty value: the settled frame is the frame a reassemble computes whole.
+    ///
+    /// A window that still has work, presents no frame, or whose renderer gives no image has
+    /// nothing to compare, and the checks of the end that read it say so.
+    pub(crate) fn stale_at_the_end(&mut self) -> Option<UnpassedCheck> {
+        if std::env::var_os(AT_THE_END).is_none_or(|asked| asked.is_empty())
+            || !self.host()?.unsettled().is_empty()
+        {
+            return None;
+        }
+        let drawn = |capture: &FrameCapture| {
+            !matches!(capture.taken_on().renderer, CapturedRenderer::Refused(_))
+        };
+        let settled = self.capture(0, CapturedImage::Kept);
+        if !drawn(&settled) || !self.send_reassemble() {
+            return None;
+        }
+        let waited = self.settle_on_host(SETTLE_LIMIT).ok()?;
+        let reason = if waited.end == WaitEnd::Satisfied {
+            let recomputed = self.capture(0, CapturedImage::FromNothing);
+            if !drawn(&recomputed) {
+                return None;
+            }
+            let parted = settled
+                .divergence(&recomputed)
+                .expect("BUG: a scenario's window keeps the size and scale it was built to");
+            if parted.blamed.is_empty() {
+                return None;
+            }
+            let lines = parted.blamed.iter().map(|parted| format!("\n{parted}"));
+            format!(
+                "the frame computed whole parts from the settled frame{}",
+                lines.collect::<String>()
+            )
+        } else {
+            format!("the application did not settle within {SETTLE_LIMIT:?} of its reassemble")
+        };
+        UnpassedCheck::try_from_check(Check::new("recompute", Outcome::Failed { reason }))
+    }
+}
+
 /// Why a recomputation answered no [`Recomputation`].
 enum Refused {
     /// The two captures parted: the error, and the captures it compared.
@@ -215,7 +270,13 @@ fn held(settled: &FrameCapture, recomputed: &FrameCapture, parted: &Divergences)
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
     use flui_painting::styling::Color;
+    use flui_protocol::wait::UnsettledReason;
+    use flui_view::background::{Background, BackgroundCapability};
+    use flui_view::prelude::*;
     use flui_widgets::{ColoredBox, SizedBox};
 
     use super::Seam;
@@ -257,5 +318,78 @@ mod tests {
         );
         drop(error);
         assert!(t.recompute().held.contains(&Seam::Scene), "mended");
+    }
+
+    /// Hands the test the background work of the application it is mounted in, and counts its
+    /// builds.
+    #[derive(Clone, StatefulView)]
+    struct Loads(Rc<Loading>);
+
+    #[derive(Default)]
+    struct Loading {
+        background: RefCell<Option<Background>>,
+        builds: Cell<u32>,
+    }
+
+    struct Loaded;
+
+    impl StatefulView for Loads {
+        type State = Loaded;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            *self.0.background.borrow_mut() = ctx.capability::<BackgroundCapability>().ok();
+            Loaded
+        }
+    }
+
+    impl ViewState<Loads> for Loaded {
+        fn build(&self, view: &Loads, _ctx: &dyn BuildContext) -> impl IntoView {
+            view.0.builds.set(view.0.builds.get() + 1);
+            SizedBox::new(40.0, 20.0)
+        }
+    }
+
+    /// Background work the test holds stays held through a recomputation: the verb's settle
+    /// ends as [`Tester::try_settle`] does, naming the work, before a reassemble is sent, and
+    /// the work runs once the test releases it.
+    ///
+    /// Fails if the verb runs the held work to have a settled frame, or if it reassembles and
+    /// compares over a settle that did not end.
+    #[test]
+    fn held_background_work_stays_held_through_a_recomputation() {
+        let loading = Rc::new(Loading::default());
+        let mut t = Tester::mount(Loads(Rc::clone(&loading)));
+        drop(t.settle());
+        t.connection_of_step()
+            .host_mut()
+            .expect("the window is open")
+            .hold_background();
+        let mut task = loading
+            .background
+            .borrow()
+            .as_ref()
+            .expect("the headless host runs background work")
+            .compute(|| 1);
+        let builds = loading.builds.get();
+
+        let error = t.try_recompute();
+        let Err(TestError::NotSettled { diagnosis, .. }) = &error else {
+            panic!("the recomputation answered {error:?}");
+        };
+        let reasons = diagnosis.unsettled.iter().map(|cause| cause.reason);
+        assert_eq!(
+            reasons.collect::<Vec<UnsettledReason>>(),
+            [UnsettledReason::Background]
+        );
+        assert_eq!(task.poll(), None, "the work is still held");
+        assert_eq!(loading.builds.get(), builds, "no reassemble was sent");
+
+        t.connection_of_step()
+            .host_mut()
+            .expect("the window is open")
+            .release_background();
+        assert!(t.recompute().held.contains(&Seam::Scene));
+        assert_eq!(task.poll(), Some(Ok(1)), "the released work ran");
+        assert_eq!(loading.builds.get(), builds + 1, "one reassemble");
     }
 }

@@ -261,7 +261,7 @@ impl PrintedIr {
         for (_, span) in segment.gradient_spans(run) {
             let (blend, coverage) = (span.blend, span.single_coverage);
             self.line(depth, format_args!("blend {blend:?} {coverage:?}"));
-            if let Some(indices) = &span.mesh {
+            if let Some(indices) = span.mesh() {
                 let indices = &segment.gradient_mesh_indices[in_memory(indices)];
                 let drawn = vertices_drawn(&segment.gradient_mesh_vertices, indices);
                 self.line(
@@ -491,7 +491,7 @@ impl PrintedIr {
             depth,
             format_args!(
                 "{kind} at={:?} {:?} viewport={:?} logical={:?} pixel_exact={} clamped={} \
-                 scissor={} clip={:?}",
+                 scissor={} clip={:?} shown_as={:?}",
                 op.origin_and_x,
                 op.axis_y,
                 op.viewport_px,
@@ -499,7 +499,8 @@ impl PrintedIr {
                 op.pixel_exact,
                 op.clamped,
                 Scissor(op.scissor),
-                op.clip
+                op.clip,
+                op.shown_as
             ),
         );
         match &op.payload {

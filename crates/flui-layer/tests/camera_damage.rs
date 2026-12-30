@@ -368,3 +368,39 @@ pub(crate) fn a_follower_through_a_camera_damages_where_it_is_shown() {
         assert!(covered(&damage, at), "{damage:?} leaves {at:?}");
     }
 }
+
+/// A turned card is drawn at the scale its box asks for, so another box is another picture of all of
+/// it: the damage is where the camera shows the card, not where it shows what changed in it. The
+/// same box damages what changed alone.
+pub(crate) fn another_box_of_a_card_damages_all_of_it() {
+    let map = Matrix4::translation(300.0, 200.0, 0.0) * turned(0.9, 500.0);
+    let holding = |right: f64| {
+        let own = Rect::from_ltrb(0.0, 0.0, right, 120.0);
+        [Effect::from(TransformLayer::at_rest(map).holding(own))]
+    };
+    let small = Card::new(&holding(200.0), INK).repaint(&holding(200.0), INK);
+    assert_fits("the same box, a part", small, seen(&[map], INK), LOOSE);
+
+    let mut owner = SceneOwner::new();
+    let root = owner.writer().current().root();
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let boxed = chunk(100, version, CARD);
+    let content = |right: f64| {
+        let mut content = BoundaryContent::builder();
+        let [effect] = holding(right);
+        content.push_effect(effect, RenderId::new(1), 0);
+        content.chunk(Arc::clone(&boxed));
+        content.finish()
+    };
+    writer.push(publish(root, content(200.0)));
+    owner.apply(SURFACE).expect("a card");
+    owner.writer().push(publish(root, content(260.0)));
+    owner.apply(SURFACE).expect("a wider card");
+    assert_fits(
+        "another box",
+        owner.patch_damage(),
+        seen(&[map], CARD),
+        LOOSE,
+    );
+}

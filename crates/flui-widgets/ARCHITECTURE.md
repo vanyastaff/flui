@@ -595,10 +595,11 @@ body remains a separate subtree; indicator direction uses the header allocation.
 ### Activity indicator paint isolation
 
 ActivityIndicator owns a repaint boundary around its animated CustomPaint.
-Its geometry and semantics stay unchanged while each tick updates only its
-boundary's content certificate. `indicator_ticks_preserve_surrounding_paint_content`
-observes a moving arc alongside an unchanged surrounding certificate through
-the mounted widget's submitted layer tree. The keyed permission-migration
+Its geometry and semantics stay unchanged while it moves. The raster side draws
+the arc at each tick and no content changes (ADR-0606). Where the tree paints it,
+under a clock slowed or paused, a tick changes the content version of its own
+boundary alone: `indicator_ticks_preserve_surrounding_paint_content` observes a
+moving arc beside an unchanged surrounding. The keyed permission-migration
 cases also exercise nested isolation across pause, relocation and resumption.
 
 ## Images
@@ -796,7 +797,9 @@ the lifecycle fault boundary retires both owners and a fresh collapse completes.
 `AnimatedContainer` uses the same independent property ownership for alignment,
 insets, Oklab color and both sizes. The color is a `TrackedMotion`, stated as a motion track where the
 raster side can draw it, and staged in one `MotionUpdate` with the others, so a refused motion leaves all of them
-as they were. Its transform has separate normalized motion
+as they were. Its decoration is a `SentMotion`, staged in the same update: a
+`DecorationTrack`, or the tree's where the borders inset the child differently, since the child moves
+with them (`a_container_moves_its_child_with_the_border_that_insets_it`). Its transform has separate normalized motion
 and a concrete `TransformTween` using ADR-0149 decomposition. Changing color
 does not restart size or transform. Matrix replacement guarantees C⁰ continuity;
 numeric components retain C¹ motion. Absent endpoints snap. Non-finite initial
@@ -1789,10 +1792,11 @@ technology are undone alike, and none of them records anything. A composition is
 it ends, so it is one step, and nothing is undone while one is active. A step keeps what stood at one
 place and what replaced it, found around the selections, so of two equal letters the typed one is
 taken back. The placeholders of the two are in the step with their ids and contents, so an undo puts
-back the one that was there, and a step that holds one joins no other. Letters typed up to the next
-word join into one step, as do characters deleted one after another: each write says how much it put
-in place of how much, so a word put in place of a word joins neither, though one letter tells them
-apart, where the host tells what was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
+back the one that was there, and a step that put one in or deleted one joins no other. Letters typed
+up to the next word join into one step, which holds the selection the first was typed over, as do
+characters deleted one after another: each write says how much it put in place of how much, so a word
+put in place of a word joins neither, though one letter tells them apart, where the host tells what
+was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
 A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_value` and
 `clear` put another value in the field and begin another history.
 
@@ -1804,6 +1808,23 @@ to a plain model of the controller.
 **Rejected:** a history of whole texts taken on a timer, which keeps a copy of the text for each
 pause and undoes whatever happened to fall in it; and recording in the key handler, which misses the
 edits of an input method.
+
+### A caret goes to a side of the screen, a selection along the text
+
+Left and Right without Shift move the caret of a field to the side they name, over whatever is
+painted there: on in the text or back in it, by the direction of the word
+(`TextPainter::step_to_side`). By word a step stops where the text turns. An arrow leaves a selection on
+one line at the end painted on that side, and one over several lines at its end in the text; a word key
+goes on from the caret, on Apple platforms from that end. Flutter 3.50.4 steps by offset, so over English
+in a Hebrew line Left goes right; GTK 4 and Firefox move as FLUI does.
+
+With Shift the moving end goes by offset, in a field and in a `SelectionArea` alike: what is selected
+is one stretch of the text, and an end stepped by what is painted makes it jump where the text turns.
+Firefox extends by offset too (`bidi.edit.caret_movement_style` 2). Which side is on in the text is how
+the paragraph of the anchor reads (`TextPainter::reading_direction`): the way of its words and numbers
+where they all read one way, and the application's in one that turns. So English in a right-to-left
+application is selected as English is, and Left and Shift+Left can differ only over text painted against
+its paragraph. The keys to an end of the line follow the paragraph the same way.
 
 ### An Apple field answers the keys of the Cocoa text system
 
@@ -2158,7 +2179,7 @@ handlers.
 **Choice:** `EditableTextState::wrap_double_tap_word_select` composes the
 generic `flui_widgets::GestureDetector` as the OUTER parent of
 `install_pointer_handlers`'s `Listener`-based field, not the reverse.
-`Listener` stays arena-free, so plain tap-to-place-caret and
+`Listener` acts before the arena decides, so plain tap-to-place-caret and
 drag-to-select are unaffected by the double-tap
 recognizer's presence next to them. `GestureDetector`'s
 `DoubleTapGestureRecognizer` watches the SAME pointer stream in parallel
@@ -2177,16 +2198,23 @@ position" with a different one. A double-tap and a keyboard word-jump can
 therefore disagree at the exact boundary between two segments; they are not
 unified behind one primitive.
 The same callback makes the contact go on by word: what the drag selected stays selected
-and grows word by word (`PressUnit`). A finger selects nothing more after it, since it is
-seldom still between down and up. The clicks after the second are counted in the field
+and grows word by word (`PressUnit`). A finger goes on as a long press of the word does, under
+the magnifier, once it has left the reach of a tap. The clicks after the second are counted in the field
 (`PressRun`), from the one this callback found and by the rule `TapAndDragGestureRecognizer`
 counts by, `GestureSettings::continues_taps`: a third selects a paragraph, or a line on
 Linux, and so on by platform (`PressUnit::of`).
 
 **Why the field counts on.** A press places its caret at once, though an ancestor holds the
 arena, so it goes through `Listener`; `TapAndDragGestureRecognizer` tells of a press only
-when it has won. The double tap stays in the arena, where it takes the contact from the
-scrollable around the field.
+when it has won.
+
+**Whose contact a drag is.** `SelectionClaim`, a recognizer on the same `Listener`, joins the
+arena for the field's contact and accepts it once it leaves a tap's reach while it selects
+(`SelectionDrag::takes_its_contact`): a mouse or a pen that drags, a finger that drags on from
+a double tap. A page that scrolls or a `SelectionArea` around the field then lose it. The
+double-tap recognizer cannot do that, since it gives up a contact that moves so far. A finger
+that has not tapped twice claims nothing, so it scrolls the page or the field. A second tap that
+rests until it is a long press goes on as that long press: on iOS it moves the caret.
 
 **Consequences, named rather than left to be discovered:**
 
@@ -3301,25 +3329,34 @@ the viewer's friction run covers only the axes it holds, each tick a `SideEffect
 at its boundary (it overshoots there, below): under the default remainder rule the ancestor
 moves on the next contact. Under `WheelScaleGate::CtrlWheel` a plain wheel packet pans as a step of
 the binding's latch, which the viewer starts only when it can move; arrows are a keyboard
-sequence per press whose repeats continue it. Everything the callbacks share lives in one
-`ViewerCore` in the element state, updated by `did_update_view`, so a rebuild between two
-events of a gesture keeps it. The constructor takes `GestureAlternatives`; the viewer
-answers `ZoomIntent` below them, its double tap performs their first command through a
+sequence per press whose repeats continue it. The constructor takes `GestureAlternatives`; the
+viewer answers `ZoomIntent` below them, its double tap performs their first command through a
 handle resolved under its own `Actions`, and its semantics node publishes the scale as a
 numeric range.
 
-Snap-back keeps the in-bounds transform and what shows past it apart: `ViewerCore` holds
+The viewer itself is a few pure functions over a matrix, `MatrixRules`. The gestures are
+`SceneGestures<R: SceneRules>` (`scroll/scene_gestures`), which knows no matrix: the rules say
+where a step leads from a place, how a place looks past its bounds and how large a scene is
+shown, and nothing in them changes while they are asked, so a wheel tick is judged before it is
+claimed (ADR-0613 §2). Everything the callbacks share lives in one
+`MountedScene` in the element state, updated by `did_update_view`, so a rebuild between two
+events of a gesture keeps it. The handlers are wired once for a configuration. A move of the
+scene builds nothing but its semantics node, and that only where the scale changed:
+`RenderAnimatedMatrix` follows the controller, which counts the gestures and the runs of every
+view that move it.
+
+Snap-back keeps the place inside the bounds and what shows past it apart: `MountedScene` holds
 the gesture's unresisted travel past the bounds (pixels per axis, the logarithm of the
-scale) and the overlay it shows (`interactive_viewer/stretch.rs`: travel through
+scale) and the stretch it shows (`scene_gestures/stretch.rs`: travel through
 `d · (1 − 1/(0.55·x/d + 1))` for a pan, `d` the viewport side, and the same curve with half
-an octave as `d` for a scale), and publishes the overlay over the in-bounds transform; a
+an octave as `d` for a scale), and publishes the stretch over the in-bounds place; a
 value written to the controller from outside replaces both. Only a contact pan on an axis
 the viewer already holds stretches, so the first motion at an edge still latches the
-ancestor. A release with an overlay runs a critically damped spring of the overlay's
+ancestor. A release with a stretch runs a critically damped spring of the stretch's
 fraction instead of inertia; a friction run the boundary stops records its velocity on the
 stopped axes and, at the next frame, becomes a spring overshoot out from the bound and back.
 Both are the sequence's last run and end it `Released`; a new contact preempts them and turns
-the overlay back into travel, and every path that is no gesture first collapses it. A pinch
+the stretch back into travel, and every path that is no gesture first collapses it. A pinch
 accumulates in logarithms, so two extreme cumulative native factors cannot overflow their
 ratio.
 
@@ -3570,11 +3607,13 @@ The tests of `tests/tree_sliver.rs` pin these through mounted trees.
 
 `ReorderableList` moves nothing itself. A row's move is a drag-and-drop session
 that stays in the window (`DragReach::Window`), carrying the row's list and its
-model key. Every row is a `DropTarget` that accepts only drags of its own list,
-so the row under the pointer says where a drop lands. The drop reports one
+model key. The list is one `DropTarget` that accepts only drags of its own rows and
+reads from their layout where a drop lands. The drop reports one
 `Reorder` with `to` counted after the item leaves `from`, and the app moves the
 item and rebuilds. Rows are keyed by the model key, so the element, the state
-and the focus follow the item.
+and the focus follow the item. A row alone in its list has no moves, and the menu around
+its content goes; the content is under a `GlobalKey` of the row's own, so its state and a drag
+by its handle stay (`a_row_left_alone_keeps_its_state_and_its_drag`).
 
 The handle drags on the list's axis (`MultiDragAxis`), which makes it the
 innermost same-axis member over the list's scroll, so it wins the contact
@@ -3623,10 +3662,15 @@ While a drag runs, the list shows its rows in a second order: the order of the m
 with the first running drag's item moved to where a drop would put it. That item's row
 stays mounted and laid out as the gap, painted at zero opacity through a wrapper every
 row has, so a row keeps its element and state when it becomes the gap and when it lands.
-A row under the pointer puts the item at its own place in that order, and the rows
-between make room. The row that just moved is not heard again until another row reports,
-because it slides away under a pointer that stays still; a move over the space after the
-last row keeps the gap where it is, and a drop there takes it.
+The gap opens where its middle is nearest the pointer, and the rows between make room.
+Each place is measured where the rows will be, not where a slide paints them now: the
+sliver tells the list which rows it placed and how far each is from its rest
+(`flui_objects::PlacedBand`). A gap's middle depends only on the rows before it, so a point
+of the list is one place wherever the gap is now and however the drag came there, beside a
+longer row and past the last one too. In a list only the distance along it counts. A second
+drag, whose item leaves no gap, is over the row that rests there.
+Rows that leave under a drag leave the gap last at most. `reorder_model.rs` holds a list
+each way and a grid to this with three pointers at once.
 
 Every slide is one FLIP placement (`flui_objects::Placement`, as `SliverAnimatedList`
 uses it): a placement record per item, kept by key across builds, one 250 ms clock for
@@ -3644,6 +3688,8 @@ presentation's frame registry, so under reduced motion the lift, the room, the l
 and a command's slide land on their next frame. A list that unmounts disposes its clocks,
 and the drag's own unmount takes the proxy with it in the same frame. Rows
 `a_dragged_row_lifts_and_the_rows_make_room`,
+`a_drag_goes_back_to_the_row_that_made_room`, `a_drag_over_a_longer_row_keeps_one_place`,
+`a_dragged_row_keeps_its_place_as_rows_leave`,
 `a_dropped_row_lands_from_where_it_was_let_go`,
 `a_cancelled_drag_returns_the_row_to_its_place`, `a_move_command_slides_the_rows`,
 `reduced_motion_moves_the_rows_at_once`, `a_drag_that_does_not_drop_moves_nothing` and

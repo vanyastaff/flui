@@ -1,7 +1,7 @@
 //! Mapping of recorded effect scopes and clips onto `flui-layer` layers, and the effect entries a
 //! node pushed in a content.
 
-use flui_foundation::geometry::{Matrix4, Offset};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
     ClipSuperellipseLayer, ColorFilterLayer, Effect, EntryIndex, MeshMotionLayer, MeshSurfaceLayer,
@@ -36,6 +36,8 @@ pub(super) const OWN_EFFECTS: usize = 4;
 /// without painting. Two copies of this construction would drift, and the
 /// drift would be a wrong-looking layer on a frame no test paints.
 ///
+/// `size` is that of the node, which a transform with a camera states as what it holds.
+///
 /// `origin` matters to the clip, an image filter's transform and the transform, not the opacity: a
 /// clip shape, a filter's map and a transform matrix are reported in the node's LOCAL
 /// coordinates while every run inside the layer space carries the
@@ -46,6 +48,7 @@ pub(super) const OWN_EFFECTS: usize = 4;
 pub(super) fn own_effect_layers(
     effects: PaintEffects,
     origin: Offset,
+    size: Option<Size>,
     layers: &mut impl Extend<Effect>,
 ) {
     if let Some(fade) = effects.fade {
@@ -65,6 +68,7 @@ pub(super) fn own_effect_layers(
     if let Some(filter) = effects.filter {
         layers.extend(Some(filter.layer(origin)));
     }
+    let held = size.map(|size| Rect::from_origin_size(Point::ZERO, size));
     if let Some(track) = effects.track {
         // The track is a motion of the node's own space, as the matrix is, so both are placed
         // at `origin` (ADR-0439 §2).
@@ -78,17 +82,26 @@ pub(super) fn own_effect_layers(
     } else if let Some(transform) = effects.transform {
         // Same math and same reason as the per-child `PushTransform` fragment
         // op (RenderFlow and friends).
-        layers.extend(Some(Effect::from(transform_layer(transform, origin))));
+        layers.extend(Some(Effect::from(transform_layer(transform, origin, held))));
     }
 }
 
 /// The layer of a node's `transform`, conjugated by its `origin` ([`conjugate`]), with the
-/// motion the node stated (ADR-0425 §2).
-pub(super) fn transform_layer(transform: PaintTransform, origin: Offset) -> TransformLayer {
+/// motion the node stated (ADR-0425 §2) and `extent`, the box of what is drawn under it, in the
+/// node's LOCAL coordinates too.
+pub(super) fn transform_layer(
+    transform: PaintTransform,
+    origin: Offset,
+    extent: Option<Rect>,
+) -> TransformLayer {
     let matrix = conjugate(*transform.matrix(), origin);
-    match transform.motion() {
+    let layer = match transform.motion() {
         Motion::AtRest => TransformLayer::at_rest(matrix),
         Motion::Moving => TransformLayer::moving(matrix),
+    };
+    match extent {
+        Some(extent) => layer.holding(extent.translate_offset(origin)),
+        None => layer,
     }
 }
 
@@ -140,7 +153,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         FragmentScope::Tint(track) => Effect::from(ColorFilterLayer::tint(track)),
         FragmentScope::Crossing(layer) => Effect::from(layer.translated(origin)),
         FragmentScope::MoveMesh(track) => Effect::from(MeshMotionLayer::new(track)),
-        FragmentScope::MoveDecoration(layer) => Effect::from(layer.translated(origin)),
+        FragmentScope::MovePicture(layer) => Effect::from(layer.translated(origin)),
         FragmentScope::Fade(track) => Effect::from(OpacityLayer::tracked(track, Offset::ZERO)),
         FragmentScope::Move(track) => Effect::from(TransformLayer::tracked(
             Matrix4::IDENTITY,

@@ -2,11 +2,11 @@
 
 use std::fmt;
 
-use flui_foundation::{CreationSite, TextDirection};
+use flui_foundation::CreationSite;
 use flui_objects::{MainAxisAlignment, OverflowBarAlignment, RenderOverflowBar, VerticalDirection};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::BoxedView;
-use flui_view::ViewSeq;
+use flui_view::{ConfiguredView, RenderObjectContext, ViewSeq};
 
 use crate::Directionality;
 use crate::support::generic_render_view_element;
@@ -46,11 +46,8 @@ use crate::support::generic_render_view_element;
 /// ```
 #[derive(Clone)]
 pub struct OverflowBar<C = Vec<BoxedView>> {
-    spacing: f64,
-    alignment: Option<MainAxisAlignment>,
-    overflow_spacing: f64,
-    overflow_alignment: OverflowBarAlignment,
-    overflow_direction: VerticalDirection,
+    /// Its text direction is that of the place the bar is built in.
+    render: RenderOverflowBar,
     children: C,
     site: CreationSite,
 }
@@ -61,11 +58,7 @@ impl<C> OverflowBar<C> {
     #[track_caller]
     pub fn new(children: C) -> Self {
         Self {
-            spacing: 0.0,
-            alignment: None,
-            overflow_spacing: 0.0,
-            overflow_alignment: OverflowBarAlignment::Start,
-            overflow_direction: VerticalDirection::Down,
+            render: RenderOverflowBar::new(),
             children,
             site: CreationSite::here(),
         }
@@ -75,7 +68,7 @@ impl<C> OverflowBar<C> {
     /// or non-finite gap is taken as 0.
     #[must_use]
     pub fn spacing(mut self, spacing: f64) -> Self {
-        self.spacing = spacing;
+        self.render = self.render.with_spacing(spacing);
         self
     }
 
@@ -84,7 +77,7 @@ impl<C> OverflowBar<C> {
     /// the row is as wide as its children and starts at the reading edge.
     #[must_use]
     pub fn alignment(mut self, alignment: MainAxisAlignment) -> Self {
-        self.alignment = Some(alignment);
+        self.render = self.render.with_alignment(Some(alignment));
         self
     }
 
@@ -92,14 +85,14 @@ impl<C> OverflowBar<C> {
     /// negative or non-finite gap is taken as 0.
     #[must_use]
     pub fn overflow_spacing(mut self, overflow_spacing: f64) -> Self {
-        self.overflow_spacing = overflow_spacing;
+        self.render = self.render.with_overflow_spacing(overflow_spacing);
         self
     }
 
     /// Where each child of the column sits across the width (`Start` by default).
     #[must_use]
     pub fn overflow_alignment(mut self, overflow_alignment: OverflowBarAlignment) -> Self {
-        self.overflow_alignment = overflow_alignment;
+        self.render = self.render.with_overflow_alignment(overflow_alignment);
         self
     }
 
@@ -107,52 +100,34 @@ impl<C> OverflowBar<C> {
     /// bottom with `Up`.
     #[must_use]
     pub fn overflow_direction(mut self, overflow_direction: VerticalDirection) -> Self {
-        self.overflow_direction = overflow_direction;
+        self.render = self.render.with_overflow_direction(overflow_direction);
         self
-    }
-
-    fn render_object(&self, text_direction: TextDirection) -> RenderOverflowBar {
-        RenderOverflowBar::new()
-            .with_spacing(self.spacing)
-            .with_alignment(self.alignment)
-            .with_overflow_spacing(self.overflow_spacing)
-            .with_overflow_alignment(self.overflow_alignment)
-            .with_overflow_direction(self.overflow_direction)
-            .with_text_direction(text_direction)
     }
 }
 
 impl<C: ViewSeq> fmt::Debug for OverflowBar<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OverflowBar")
-            .field("spacing", &self.spacing)
-            .field("alignment", &self.alignment)
-            .field("overflow_spacing", &self.overflow_spacing)
-            .field("overflow_alignment", &self.overflow_alignment)
-            .field("overflow_direction", &self.overflow_direction)
+            .field("render", &self.render)
             .field("children", &self.children.len())
             .finish_non_exhaustive()
     }
 }
 
-impl<C> flui_view::RenderView for OverflowBar<C>
+impl<C> ConfiguredView for OverflowBar<C>
 where
     C: ViewSeq + Clone + 'static,
 {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderOverflowBar;
+    type Render = RenderOverflowBar;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> RenderOverflowBar {
-        self.render_object(Directionality::of_render_object(ctx))
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderOverflowBar,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object
-            .update_configuration(self.render_object(Directionality::of_render_object(ctx)))
+        ctx: &RenderObjectContext<'_>,
+        _: Option<&RenderOverflowBar>,
+    ) -> RenderOverflowBar {
+        self.render
+            .with_text_direction(Directionality::of_render_object(ctx))
     }
 
     fn has_children(&self) -> bool {

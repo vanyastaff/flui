@@ -1,5 +1,5 @@
-//! The inspector's window: a bar, under it the tree, the picture and the properties, and the app's
-//! last frames under them.
+//! The inspector's window: a bar, under it the tree, the picture and the properties, or the time line
+//! of the window's work in their place, and the app's last frames under them.
 
 mod along;
 mod bar;
@@ -8,10 +8,12 @@ mod film_pane;
 mod picture_pane;
 mod player;
 mod scrolling;
+mod skin;
 mod step_pane;
 mod steps_pane;
 mod timeline_pane;
 mod tree_pane;
+mod work_pane;
 
 use std::sync::Arc;
 
@@ -19,13 +21,14 @@ use flui::painting::typography::{TextAlign, TextStyle};
 use flui::prelude::*;
 use flui::scheduler::TaskToken;
 
-use self::bar::Bar;
+use self::bar::{Bar, TreeChoice};
 use self::facts_pane::FactsPane;
 use self::picture_pane::PicturePane;
 pub use self::player::{Player, PlayerState};
 use self::timeline_pane::TimelinePane;
 use self::tree_pane::TreePane;
-use crate::desk::Desk;
+use self::work_pane::WorkPane;
+use crate::desk::{Desk, Tab};
 use crate::reader::{Connect, WhyNot};
 use crate::subject::Subject;
 
@@ -85,8 +88,8 @@ impl ViewState<Inspector> for InspectorState {
 /// `panes` as an application that is as light or as dark as the display.
 fn themed(panes: impl IntoView) -> impl IntoView {
     MaterialApp::new(panes)
-        .theme(ThemeData::light())
-        .dark_theme(ThemeData::dark())
+        .theme(skin::theme(Brightness::Light))
+        .dark_theme(skin::theme(Brightness::Dark))
         .theme_mode(ThemeMode::System)
 }
 
@@ -103,27 +106,42 @@ struct Panes {
 }
 
 impl StatelessView for Panes {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let desk = || self.desk.clone();
         let look = || self.desk.look.clone();
+        let panel = Theme::of(ctx).color_scheme.surface_container;
+        let rule = || Divider::new().height(1.0);
+        let frames = ColoredBox::new(panel).child(TimelinePane { desk: desk() });
+        // The frames stand over the time line of their work, and under the window they are of.
+        let panes = match self.desk.tab.get(ctx) {
+            Tab::Inspect => {
+                let trees = Column::new((
+                    TreeChoice { desk: desk() },
+                    rule(),
+                    Expanded::new(TreePane { look: look() }),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Stretch);
+                let facts = FactsPane { desk: desk() };
+                let row = Row::new((
+                    Expanded::new(ColoredBox::new(panel).child(trees)).flex(2),
+                    VerticalDivider::new().width(1.0),
+                    Expanded::new(PicturePane { look: look() }).flex(3),
+                    VerticalDivider::new().width(1.0),
+                    SizedBox::width(FACTS_WIDTH).child(ColoredBox::new(panel).child(facts)),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Stretch);
+                [Expanded::new(row).boxed(), rule().boxed(), frames.boxed()]
+            }
+            Tab::Work => {
+                let work = WorkPane { desk: desk() };
+                [frames.boxed(), rule().boxed(), Expanded::new(work).boxed()]
+            }
+        };
+        let bar = ColoredBox::new(panel).child(Bar { desk: desk() });
+        let parts = [bar.boxed(), rule().boxed()].into_iter().chain(panes);
         Scaffold::new().body(
-            Column::new((
-                Bar { desk: desk() },
-                Divider::new().height(1.0),
-                Expanded::new(
-                    Row::new((
-                        Expanded::new(TreePane { look: look() }).flex(2),
-                        VerticalDivider::new().width(1.0),
-                        Expanded::new(PicturePane { look: look() }).flex(3),
-                        VerticalDivider::new().width(1.0),
-                        SizedBox::width(FACTS_WIDTH).child(FactsPane { desk: desk() }),
-                    ))
-                    .cross_axis_alignment(CrossAxisAlignment::Stretch),
-                ),
-                Divider::new().height(1.0),
-                TimelinePane { desk: desk() },
-            ))
-            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            Column::new(parts.collect::<Vec<_>>())
+                .cross_axis_alignment(CrossAxisAlignment::Stretch),
         )
     }
 }

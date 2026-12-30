@@ -8,6 +8,9 @@
 //! app's agent does not answer; one the run serves (`app.reload`, `app.process`, `app.explore`, `app.check`) goes to the
 //! run's own endpoint.
 //!
+//! What the tests of the project would change in its goldens and layouts (`flui drive references`) is
+//! answered from the project in the working directory, with no app and no session.
+//!
 //! What a call leaves in a window (a clock's rate, a recording, a contact down) is held by the
 //! connection's lease, which ends with the command. A call that would only change such a hold is
 //! refused before anything is sent, unless `flui drive session start` runs: every command then
@@ -47,11 +50,12 @@ use serde_json::{Value, json};
 
 use crate::agent::drive_session::{self, Ended, Session, Traced};
 use crate::agent::{Credentials, find, run};
-use crate::error::{CliError, CliResult};
+use crate::error::{CliError, CliResult, ResultExt as _};
 use crate::{interrupt, ui};
 use command::{Call, Task};
+use flui_driver::references;
 use flui_driver::rows::{Arguments, Row, qualify_refusal};
-use trace::Kept;
+use trace::{Kept, printable};
 
 /// How long a command waits for the app to accept it: it may still be starting.
 const CONNECT_WAIT: Duration = Duration::from_secs(10);
@@ -83,6 +87,16 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
         params,
         output,
     } = call;
+    if references::answers(row.name) {
+        if session.is_some() {
+            return Err(CliError::Usage(format!(
+                "`{}` asks no app, so there is no session to name with `--session`: it answers for the \
+                 project in the working directory",
+                row.name
+            )));
+        }
+        return of_the_references(row, params, output.as_deref());
+    }
     let live = if goes_through_a_session(row) {
         drive_session::find(session)
             .map_err(|error| refused(row, &error, error.message.clone()))?
@@ -132,6 +146,54 @@ fn make(call: Call, session: Option<&Path>) -> CliResult<()> {
         answer::print(row, answer, run, output.as_deref())?;
         unmet.map_or(Ok(()), |why| Err(CliError::Refused(why)))
     });
+    ended(told)
+}
+
+/// Answers `row`, one of what the project's tests would change, from the project in the working
+/// directory: no app is asked, nor waited for. The picture of one goes to `output`. Ctrl-C ends it at the
+/// change it is at, and what became of those before it is printed.
+fn of_the_references(row: &Row, params: Value, output: Option<&Path>) -> CliResult<()> {
+    let params = params_for(row, &admit(row, params, false)?, None)?;
+    // Heard from here on, so that no signal ends the process between a file and its record.
+    let interrupt = interrupt::for_calls();
+    let directory = std::env::current_dir().context("failed to find the current directory")?;
+    let answered = super::test::pending_of(directory).and_then(|pending| {
+        references::answer(&pending, row.name, params, interrupt)
+            .map_err(|error| refused(row, &error, printable(&error.message)))
+    });
+    interrupt::ends_a_writer();
+    ended(answered.and_then(|(answer, png)| print_reference(row, answer, png, output)))
+}
+
+/// Prints `answer`, and writes the picture `png` that goes with it to `output`.
+fn print_reference(
+    row: &Row,
+    answer: Value,
+    png: Option<Vec<u8>>,
+    output: Option<&Path>,
+) -> CliResult<()> {
+    let is_shown = png.is_some();
+    let written = png.zip(output);
+    if let Some((png, file)) = &written {
+        std::fs::write(file, png).with_context(|| format!("failed to write {}", file.display()))?;
+    }
+    let unmet = flui_driver::rows::unmet(row.name, &answer);
+    answer::print(row, answer, None, written.map(|(_, file)| file))?;
+    if let Some(why) = unmet {
+        return Err(CliError::Refused(printable(&why)));
+    }
+    match output {
+        Some(file) if !is_shown => Err(CliError::Refused(format!(
+            "nothing was written to {}: the change is shown by no picture",
+            file.display()
+        ))),
+        None if is_shown => Ok(ui::info("`-o FILE` writes the picture to a PNG file")?),
+        _ => Ok(()),
+    }
+}
+
+/// How a command ends that came to `told`: interrupted where the user asked for that meanwhile.
+fn ended(told: CliResult<()>) -> CliResult<()> {
     if !interrupt::is_ending() {
         return told;
     }
@@ -421,6 +483,10 @@ mod tests {
             ("clock.set", json!({ "request": { "rate": 0.0 } })),
             ("dialog.set_answerer", json!({ "answerer": "client" })),
             (
+                "emulation.set_preferences",
+                json!({ "preferences": { "text_scale": 2.0 } }),
+            ),
+            (
                 "events.subscribe",
                 json!({ "events": [{ "event": "window.closed" }] }),
             ),
@@ -439,6 +505,7 @@ mod tests {
             ),
             ("input.release_actions", json!({})),
             ("overlay.show_build_status", json!({ "state": "building" })),
+            ("perf.read", json!({ "journal": "work" })),
             ("perf.start", json!({})),
             ("perf.stop", json!({})),
             ("recording.start", json!({ "layers": ["input"] })),
@@ -454,6 +521,13 @@ mod tests {
             .collect();
         assert_eq!(held.each_ref().map(|(name, _)| *name).as_slice(), holding);
         for (method, params) in held {
+            if method == "perf.read" {
+                // A read of a span's time line changes no hold: it is sent, and answered that
+                // the connection has no span.
+                let sent = admit(row(method), params, false).expect("a read changes no hold");
+                assert!(sent.repeats(), "{method}");
+                continue;
+            }
             let refused =
                 admit(row(method), params.clone(), false).expect_err("it would change a hold");
             assert_eq!(refused.exit_code(), 2, "{method}: {refused}");
@@ -474,6 +548,7 @@ mod tests {
         let sent = [
             ("clock.set", json!({ "request": { "step_ms": 16 } })),
             ("element.tap", json!({ "target": { "element": "e5@7f2m" } })),
+            ("audit.text_scale", json!({})),
             ("window.list", json!({})),
             ("app.reload", json!({})),
         ];

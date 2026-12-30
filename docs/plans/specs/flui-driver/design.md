@@ -167,12 +167,12 @@ placed by that record's procedure.
 | perf | instrument | `perf.start`, `perf.stop` (A: frame and journal samples over the span); `perf.expect` (D: budget assertion) |
 | recording | instrument | `recording.start`, `recording.stop` (A, for the input and native layers) |
 | inspect | examination | `inspect.widget_tree`, `inspect.render_tree`, `inspect.layer_tree` (A) |
-| audit | examination | `audit.screen` (A: every static rule, of accessibility and layout, with checked and not-checked lists); `audit.alternatives` (D, acts: performs each gesture's alternative and compares effects); `audit.text_scale` (D, acts: it changes the text scale and restores it) |
+| audit | examination | `audit.screen` (A: every static rule, of accessibility and layout, with checked and not-checked lists); `audit.text_scale` (D, acts: it emulates each text scale and gives back what it found) |
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
-| device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
 | layout | examination | `layout.explain` (A; ADR-0582); a whole layout is compared from the tree `window.snapshot` answers (ADR-0589); `window.layout_shifts` (D) answers what an edit moved |
-| pixels, baseline, trace, report | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write` (D) |
+| references | subject | `references.list`, `references.show`, `references.accept`, `references.refuse` (D: from the files of the project, with no app; ADR-0610) |
+| pixels, trace | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `trace.replay`, `trace.codegen` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
 `window.rendered_screenshot` the layer tree
@@ -225,7 +225,7 @@ pub struct PerfReport { pub frames: u64, pub frame_time: Distribution, pub dropp
                         pub refresh_period: Option<Duration>, pub input_to_present: Option<Latency>,
                         pub worst: Vec<FrameSample> }              // phase times per worst frame
 pub struct AuditFinding { pub rule: AuditRule, pub node: ElementRef, pub detail: String }
-pub enum AuditRule { Unnamed, FocusOrder, TargetSize, NoAlternative, AlternativeDiffers }
+pub enum AuditRule { Unnamed, FocusOrder, TargetSize, NoAlternative }
 
 pub enum Condition {
     Appears(Locator), Gone(Locator), Matches { locator: Locator, expect: Expectation },
@@ -475,9 +475,9 @@ increments(&mut t);
 The headless `#[test]` that `scenarios!` makes mounts its root with `Tester::mount_in` over
 `flui_testing::Headless`; `flui-driver` is not involved. Captures and baselines (`screenshot`,
 `expect_baseline`) join with the pixels task (FD10). The handle-chaining front end this spec first
-described (`Driver`, `Window`, `Element`, `ElementLocator`,
-`Launch::headless`) is replaced by this shape, and task TP18 of
-[the testing-platform spec](../testing-platform/tasks.md) deletes it.
+described is replaced by this shape: its element handles are gone, and task TP18 of
+[the testing-platform spec](../testing-platform/tasks.md) deletes the rest (`Driver`, `Window`,
+`Launch::headless`).
 
 - `Device` owns one launched target, its lanes and its connection, and implements
   `flui_protocol::client::Connection`. It is `Send` but not `Sync`; front ends wrap it in a worker
@@ -743,15 +743,13 @@ pure functions in `flui-semantics::audit`, the ones of layout and contrast in `f
   finding;
 - **target size:** an interactive node's hit area, its bounds grown to `GestureSettings::min_target`
   as the recognizers do, is below the minimum;
-- **no alternative:** a node whose gesture recognizers (from the arena's registry) offer an
-  interaction that no semantics action and no keyboard binding reaches.
+- **no alternative:** a gesture a detector takes that no action of its element or around it does the
+  same as, by the table of ADR-0596 §2.
 
-`flui-testing`'s `assert_gesture_alternatives` and its minimum-target checks move onto these
-functions, so the headless assertion and the driver share one implementation.
-`audit.alternatives` is the dynamic half, composed in the driver. For each gesture-only
-interaction it performs the gesture, records the snapshot delta, resets (relaunches or replays to
-the start state), performs the alternative, and compares the deltas. When they differ, the finding
-is `AlternativeDiffers`. An exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
+`flui-testing`'s minimum-target check admits a size by the same `MinimumTarget`; its
+`assert_gesture_alternatives` compares a typed model for each input path and is no part of the audit.
+Whether two ways do the same no method compares: an application has no reset (ADR-0596 §4). An
+exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
 
 ### Layout and design checks
 
@@ -806,12 +804,11 @@ Every finding has an outcome:
 
 These follow ATF's result types (ERROR, WARNING, NOT_RUN, SUPPRESSED) and axe's "incomplete".
 
-**Text scale** (`audit.text_scale`, D). The driver sets the app's text scale through the
-system-preferences override (`HeadlessHost::set_system_preferences` headless; the agent's
-`preferences` override live). It lays the window out at each scale of a list (default 1.0, 1.5,
-2.0 and the platform's largest accessibility size), runs the `text_cut`, `content_overflow`
-and `outside_window` rules at each, and restores the scale. Findings carry the scale at
-which they first appear.
+**Text scale** (`audit.text_scale`, D) is ADR-0605 §3: the window is laid out at each scale of a list (1, 1.5 and
+2 where the call names none), audited there by the rules a layout breaks as its text grows, and given back what
+it emulated before (`emulation.set_preferences`). Each defect is told once, with the smallest scale that shows
+it, or with none where a smaller one was not judged whole, and a scale the window was not laid out at keeps the
+report from a pass.
 
 **Benchmark.** The planted-defect fixtures (each defect with its corrected twin) live in
 `crates/flui-driver/benches/layout_defects/`, and `cargo xtask layout-benchmark` runs the lint over
@@ -833,17 +830,10 @@ keep the layout with `expect_layout`. The agent can only claim success with an
 
 ### Parity coverage
 
-Each scenario declares the parity rows it proves (`proves = ["pointer.touch", "ime.composition",
-…]`), using the row keys of `docs/platform-parity.md`. Then:
-
-- `flui drive report --parity` turns a passing report into the cells to update (environment, row,
-  ✅, scenario, date, host);
-- `cargo xtask parity` (a new gate in `checks`) parses the matrix and fails when a ✅ cell cites
-  no scenario run, or cites a scenario that does not exist or does not declare that row. It also
-  lists drivable rows with no scenario, as a warning until FD19 closes them and an error after;
-- each `docs/gaps.md` entry names its closing scenario.
-
-A green parity table is then a set of reports, not a set of claims.
+The matrix is rendered from `crates/flui-native/platform-parity.toml`. In a section that is
+`held_nightly` each cell names the tests that hold it, or says why none can, and tests of `flui-native`
+refuse a name that is not one test of the sources. No scenario declares rows, and no gate of its own reads
+the rendered table (ADR-0610 §5). FD25 has what is left.
 
 ### Exploration
 
@@ -980,7 +970,7 @@ What the driver relies on:
 | Render and layer `InspectTree`s | `flui-rendering`, `flui-layer` | `inspect.render_tree`, `inspect.layer_tree` |
 | `flui.<subsystem>` targets, phase spans including semantics/commit/submit, primitive fields, TRACE per-root spans | every framework crate | trace rows, perf phases |
 | One capture layer, `(target, name)` phase table, `X`-event export | `flui-devtools` (layer and exporter) and the in-app agent | `perf.*`, trace `event` rows, the inspector timeline |
-| `CreationSite` and `#[track_caller]` constructors | `flui-foundation`, `flui-widgets`, the widget derive | inspector "go to source", SARIF locations, findings, errors |
+| `CreationSite` and `#[track_caller]` constructors | `flui-foundation`, `flui-widgets`, the widget derive | inspector "go to source", findings, errors |
 | `TreeError<E>` with `TreeContext` | `flui-rendering` (pipeline owner), `flui-view` (build owner) | `platform` error details, trace rows, findings |
 
 The agent installs the capture layer per UI runtime only while a driver session subscribes, and it
@@ -998,33 +988,22 @@ enforced, not just intended.
 - **No model in a check.** No method in `METHODS` calls out to a model. The `vision` group serves
   images to an agent; it never sends them anywhere. R44's advisory rule keeps an agent's opinion
   out of verdicts.
-- **Review loop** (`baseline.list`, `baseline.accept`, `baseline.reject`, D; CLI
-  `flui drive baselines review`; the inspector's Review view):
-  - it walks the `.new` and `.diff` files a run left under the baseline directories, for pixel
-    baselines and layout files;
-  - it shows expected, actual and diff, the numeric layout diff, and the run's renderer, font set
-    and scale;
-  - accepting moves `.new` over the baseline, rejecting deletes the `.new`. Nothing is uploaded;
-    the review result is the git diff of the baseline files, reviewed in the PR like any change;
-  - in CI the same command only lists, since R22 forbids updates there.
-- **Reports** (`report.write{formats}`, D):
-  - `report.html` is one self-contained file: inline CSS and JS, captures as `data:` URIs within a
-    size cap, larger evidence linked relatively. It holds the checks, findings with
-    crops, perf charts and the trace's command list, and opens from disk;
-  - `junit.xml` gives one testcase per check, with `cannot_verify` as `skipped` carrying its
-    reason;
-  - `findings.sarif` holds the layout and accessibility findings with their rule ids and node
-    refs, plus source locations when a node's element records its creation site (debug builds).
-- **Devices** (`device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown`,
-  L):
-  - the Android lane drives `avdmanager`, `emulator` and `adb`; the iOS lane drives `simctl`;
-  - the code moves from `flui-cli/src/commands/emulators.rs` into the lanes, and the CLI keeps
-    `flui emulators` as a front end on it;
-  - a scenario matrix names devices by profile (`pixel-7-api-35`, `iphone-16-ios-26`), and the
-    driver creates missing ones.
-- **Flake triage.** `--repeat N` runs each scenario N times and reports a pass rate per check.
-  A check that both passed and failed is marked `flaky` in the report and the JUnit output, and its
-  verdict is the worst outcome, never the best. Nothing retries a failure into a pass.
+- **Review loop** (ADR-0610; `flui test --review`):
+  - it walks what the holds of a run left in the one store of changed references, goldens and layouts
+    alike;
+  - it shows the numbers in the hold's own words and the paths of before, after and difference;
+  - accepting writes the bytes shown over the reference, refusing deletes them. Nothing is uploaded; the
+    review result is the git diff of the references, reviewed in the PR like any change;
+  - in CI and without a terminal the same command only lists, since R22 forbids updates there;
+  - `flui test --review --page FILE` writes the pictures side by side as one HTML file, and the rows `references.list`,
+    `references.show`, `references.accept` and `references.refuse` (D) are the same for a script and a model.
+- **Reports.** Each command writes its own: `flui test --junit`, `flui check --save`. There is no
+  method that writes one, and no SARIF (ADR-0610 §5).
+- **Devices.** `flui emulators` lists and starts them. A lane creates none until a scenario matrix names
+  one.
+- **Flake triage.** `flui test --retries` names a test that passes when it is run again, in the summary
+  and in the JUnit file, and an exploration says how often its shortened steps failed again. Nothing retries
+  a failure into a silent pass.
 - **Licences.** `cargo xtask deps` already applies `deny.toml` to every workspace member, and the
   driver and inspector are members.
 
@@ -1131,8 +1110,6 @@ fixture, with an identifier on every interactive widget.
   - Snapshot: a 1 px glyph shift within tolerance passes, a 6 px move fails with a numeric diff.
   - `audit.screen` with an unavailable rule answers it under `not_checked`, and the report is not
     `pass`.
-  - `cargo xtask parity`: a self-test with planted cells (✅ with no scenario, a scenario not
-    declaring the row) and a clean matrix.
 - **Regression-proof.** Each fix and each new behaviour's test is run with the production hunk
   reverted in an isolated checkout and must fail for the intended reason (AGENTS.md).
 

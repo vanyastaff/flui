@@ -1170,7 +1170,8 @@ trait depends on `flui-platform` instead.
   `zwp_relative_pointer_v1`, AppKit's deltas, the web's `movementX/Y`).
 - **The application's handler is passed to `run` (ADR-0254 §4).**
   `AppHandler` (in `platform.rs`) has one method per obligation:
-  `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `session_end`,
+  `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `opened`,
+  `refused_links`, `session_end`,
   `host_notice`, `exit_policy`, `wake_deadline` and `turn_deadline`, each
   borrowing the owner capability. Every loop keeps one `owner::app_delivery::AppDelivery`
   (`!Send + !Sync`), which its sources report to on the owner thread from construction on: `run` binds the handler on the
@@ -5103,7 +5104,10 @@ connection open
 
 Each seat's keyboard has its own keymap, window and repeat (`SeatKey` on
 every keyboard wire, `keyboards::Keyboards`); a key repeats only while its
-keyboard is in a window, and the modifiers it held leave with it. The
+keyboard is in a window, and the modifiers it held leave with it; those the
+compositor tells after, with no window under the keyboard, hold for the seat's
+pointer until the next `wl_keyboard.modifiers`
+(`wayland_scripted::a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard`). The
 assembly knows each device's seat, so a removed seat ends every device of
 it, tablet tools included. A keymap past 8 MiB is refused.
 
@@ -5201,10 +5205,20 @@ for the host's input method, and the cursor is the input's (below).
 Commands go to the server (title, place, size, `WM_NORMAL_HINTS`,
 `_MOTIF_WM_HINTS`, map and the ICCCM withdraw) or to the window manager (the
 EWMH `_NET_WM_STATE`, `WM_CHANGE_STATE` and `_NET_ACTIVE_WINDOW` messages); a
-window not mapped yet asks its mode in its own `_NET_WM_STATE`, which the window
-manager reads as it maps it, so a window opened in a mode is mapped only once
-the property holds it. Logical numbers become 16-bit X11 coordinates and
+window not mapped keeps the mode and the level it is to be mapped with, and its
+place, in `ToMap`, since the window manager takes all three back as it lets go
+of a window that hides. It writes the level to its own `_NET_WM_STATE`, which the
+window manager reads as it maps the window, and the mode too where the window has
+no place of its own; one that has a place asks for its mode at `MapNotify`, after
+the window manager took that place as the one to return to
+(`a_window_hidden_and_shown_keeps_its_mode_level_and_place`,
+`a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be`). Logical
+numbers become 16-bit X11 coordinates and
 extents only when they are finite and fit (`window::linux::x11::placement`).
+
+A change of the desktop's scale (`Xft.dpi`) changes no X11 window by itself: the window asks for the
+logical content size it had, at the new scale and rounded to its pixels, once it is in normal mode
+(`a_window_keeps_its_logical_size_as_the_scale_changes`).
 
 The icon is `_NET_WM_ICON`, written before the window is mapped, at an icon theme's sizes up to
 256 pixels beside the sizes the application drew (`hints::net_wm_icon`), since a window manager
@@ -5297,7 +5311,11 @@ loop holds it by the hook `owner::linux::x11::LoopInput` and hands it every
 event before the windows. A core `FocusOut` the input follows and leaves to
 the window too, which hears it even when a handler panicked at what the input
 delivered first: the loop catches that panic, hands the window the event and
-raises the panic after. A window reaches the input through the loop as it
+raises the panic after. Another client's grab of the keyboard moves no focus and
+takes the key events, so at each `KeymapNotify`, which the server sends as the focus
+comes back from it too, the input releases the keys it holds that the server says are up
+(`a_key_let_go_under_a_grab_is_released_as_the_grab_ends`).
+A window reaches the input through the loop as it
 opens (its capabilities, then `window_opened` with an `InputTarget`: its
 `WindowRef`, its delivery and the `WindowScale` the window updates as it reads
 its display), as it closes (`window_closed`, keyed by identity, so an X id
@@ -6794,6 +6812,11 @@ A `Stack` under it opens one connection for one hop, and answers its head and it
 Linux, WinHTTP, `NSURLSession`, `HttpURLConnection`. The stack follows no redirect, keeps no
 cookie and caches nothing, since those rules are the contract's (ADR-0498).
 
+- **Kept answers.** A request that asks (`HttpRequest::keep`) goes to the disk first, as to one more
+  origin with places of its own (`blocking::serving`), and from there on to its server with the
+  question whether what is kept still holds. What may be kept and how long it holds are functions of
+  the contract; `blocking::kept` holds the files, one for an answer, whole or not there (ADR-0612).
+
 - **Threads and places.** At most 64 threads for a client, each kept for ten seconds without work
   (`blocking::workers`). An origin has six places of its own, and up to 32 while its connection
   carries many requests at once, which `Connection::multiplexes` says; what it takes past six comes
@@ -6977,8 +7000,9 @@ when a snapshot ends its composition or changes the composed text, and is told t
 (`updateSelection`, and `updateExtractedText` for a monitoring input method). The focused field's
 own tap asks for the soft keyboard (`TextStoreHost::show_keyboard`, `FluiView.showKeyboard`), and
 the keyboard's Cut and Copy reach the clipboard except from a protected field. A key the native queue delivers while
-the view reports a composition is marked composing (`key_composition`): Android pre-dispatches
-every key to the input method, so such a key is one it passed on. `drag::android::AndroidTransfer` is the
+the view reports a composition is one the input method declined, since Android pre-dispatches
+every key to it. One that acts on text ends the composition and is the field's (`keys::edits_text`,
+`InputMethod::key_declined`), any other is marked composing (`key_composition`). `drag::android::AndroidTransfer` is the
 platform's one `DragTransport`: drags over the view mint offers from their
 `ClipDescription` (`drag::android::clip::offered`) and drops are answered from the cached
 feedback. `FluiView` holds a taken drop's `ClipData` and URI permissions under the offer's key

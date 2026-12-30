@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-30 (§9: the authority `references` of [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md) §6, held by what the adapter lists since its rows open no connection)
+- **Revised:** 2026-12-30 (§1, §2, §3, §6: the hold `emulation` of [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Revised:** 2026-12-29 (§7, §9: a session starts with every authority and a front end takes away what was not granted, checked by `Driver`, there being no `Device`; an authority granted for no listed tool is refused at the start; what `session.close` does over MCP; what `app.launch` starts, and who ends it)
 - **Revised:** 2026-12-28 (§1, §3, §9: the hold `dialog` and the authority `files` of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
 - **Revised:** 2026-12-23 (§4, input paths: a key a screen reader sends on is the lane's; §4, withdrawal: a client that went, and a driver whose own budget ended, withdraw too, and what a session, a command and a run do with a `cancel` is stated; §5, §7, §8 and the rows on a run: the runs of an app are no longer counted, ADR-0502; §7, the end: a call a leaving client waits for is withdrawn, so its trace is whole, and a client that does not read holds up neither; §7, the adapter: a server that keeps traces has one connection, with a trace of each; §7, a drive session: `session.close` ends it, its file names no epoch, and it takes no recording or subscription; §8, the connection's sink: it takes an event, one it loses is counted with the events dropped, and a line that cannot be read ends its conversation), 2026-12-24 (§5: `ErrorObject` is one pointer wide itself, so nothing returns it in a `Box`; §7, the adapter: a wait goes over a connection of its own and holds up no call after it; §10: a client that asks is told that a call goes on, and why no call is answered with a task), 2026-12-25 (§3: one trait whose handler is handed `Held` of its row's kind, and what of a handler the compiler does not hold; §8, a filter: a wait is refused as a subscription is, and `window.announcement_added` is emitted)
@@ -208,6 +210,8 @@ vocabulary! {
         Overlay => "overlay",
         /// Who answers the window's dialogs (ADR-0558).
         Dialog => "dialog",
+        /// The preferences a client set for the window in its host's place (ADR-0605).
+        Emulation => "emulation",
     }
 }
 ```
@@ -258,6 +262,10 @@ struct ObserverHolds {
 struct DriverHolds {
     observed: ObserverHolds,
     clock: Option<PlaybackRate>,
+    /// Whether it answers the window's dialogs in the system's place (ADR-0558 §2).
+    dialogs: bool,
+    /// Whether it set the preferences the window emulates (ADR-0605); the window keeps which.
+    emulation: bool,
 }
 ```
 
@@ -282,9 +290,10 @@ lease, so they have one holder, and the release names them beside the fields of 
   until the conversation has passed them on, and `session.holds` asks only the leases not ended, so
   a window that closed leaves no entry past the next open or `session.holds` after its stream is
   read out. An in-process connection (ADR-0400) holds its leases the same way.
-- **An observer cannot hold input or a clock rate.** The type has no field for either. The
-  method table states the same from the other side: a row whose hold is `Input` or `Clock` has
-  an effect that changes the app, by a `const` assertion in the table's macro, and
+- **An observer cannot hold input, a clock rate, the dialogs or an emulation.** The type has no field
+  for any of them. The method table states the same from the other side: a row whose hold is `Input`,
+  `Clock`, `Dialog` or `Emulation` has an effect that changes the app, by a `const` assertion in the
+  table's macro, and
   `ClientRole::may_call` already refuses an observer such a row (ADR-0395 §1).
 - **The window reads a hold; nothing is restored.** The clock runs at the driver lease's rate
   while that lease holds one and at the presentation's own rate otherwise. The build status
@@ -410,14 +419,16 @@ sent with a permit or an end place always has room.
   held in the order `release_lease` (`ui_runtime/agent_lease.rs`) runs, which destructures
   `DriverHolds` and `ObserverHolds` with no `..`, so a kind added later does not build until its
   release is written. The window's own state is committed before any app code runs (ADR-0287):
-  the clock's rate is put back at the presentation's own (`restore_own_motion_rate`) and the
+  the clock's rate is put back at the presentation's own (`restore_own_motion_rate`), the emulated
+  preferences give way to the host's latest report (ADR-0605 §1) and the
   build status cleared when this lease set it (`BuildBanner::clear`), a window field the
   compiler does not tie to the lease, held by
   `a_lease_end_releases_every_hold_in_one_owner_turn`. Then, each item under one `FirstPanic`:
   contacts cancelled and keys lifted, the latest first, and the gesture under way taken back,
   the queued injections and held acts answered `gone`; its parked requests answered `gone` (a
   wait, a layer read parked for the next scene or staged in a pending frame), and a reading an
-  act of it owes answered without the reading, since the act ran; the span; each recording's
+  act of it owes answered without the reading, since the act ran; a dialog it was to answer handed to
+  the system; the root's host told of the preferences; the span; each recording's
   tap, with no `end` row, since its reader went with the holder; each subscription; and the
   lease's stream. Each item is released contact by contact, key by key, tap by tap, so a
   handler of the app that panics on one cancelled contact keeps neither the next contact nor
@@ -498,6 +509,8 @@ vocabulary! {
         Attach => "attach",
         /// Giving the application a path of its machine (ADR-0558).
         Files => "files",
+        /// Taking and refusing what the tests of the project would change in its files (ADR-0610).
+        References => "references",
     }
 }
 
@@ -536,6 +549,8 @@ in parentheses.
 | `clock.set` (`motion.set`) | touches `clock` | `Sets` with a rate, the presentation's own rate setting none; `Passes` with a step or neither |
 | `overlay.show_build_status` (`build.report`) | touches `overlay` | `Sets`: a report writes the window's one status for the caller, `succeeded` writing none, so a repeat leaves the same |
 | `dialog.set_answerer` | touches `dialog` | `Sets`: who answers is one value of the lease |
+| `emulation.set_preferences` | touches `emulation` | `Sets`: the whole set in the place of the one before it, the empty set ending it |
+| `audit.text_scale` | plays `emulation` | `Passes`: the set it found is set again on every return |
 | `dialog.answer_path` | nothing, needs `files` | the answer ends the dialog |
 | `perf.start`, `recording.start` (`record.start`), `events.subscribe` | makes `span`, `recording`, `subscription` | `Makes` |
 | `perf.stop`, `recording.stop` (`record.stop`), `events.unsubscribe` | touches the same | `Releases` |
@@ -736,6 +751,8 @@ pub struct WindowHolds {
     pub clock_rate: Option<f64>,
     pub span: bool,
     pub recordings: Vec<RecordingNumber>, pub subscriptions: Vec<SubscriptionNumber>,
+    /// The preferences the lease emulates in the window, absent where it emulates none.
+    pub emulated: Option<EmulatedPreferences>,
     /// The build status the window draws was set by this lease.
     pub build_status: bool,
 }
@@ -954,7 +971,7 @@ pub struct Grant {
     pub tiers: Vec<Tier>,            // --caps; `core` is always in
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
-    pub authorities: Vec<Authority>, // --allow launch,files; os and attach once a tool needs one
+    pub authorities: Vec<Authority>, // --allow launch,files,references; os and attach once a tool needs one
     pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8); not built
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None
@@ -976,6 +993,8 @@ pub struct Grant {
   included. The `os` path of a gesture is a parameter of a core row: with no lane it is
   refused `not_supported`, capability `os_input`, at the lane's seam for every row that plays
   input, and the listed schema of `via` leaves `os` out.
+- The rows of the group `references` go over no connection: the adapter answers them from the project
+  (ADR-0610 §6). One whose authority was not granted is not listed, and the adapter calls no tool it does not list.
 - A person is offered the authorities a tool of the server needs, and no other. One granted where no
   listed tool needs it (`--allow files` without `--caps control`) is refused as the server starts,
   naming the tools that do.
@@ -1271,7 +1290,7 @@ names one that exists.
 | Rule | Held by |
 |---|---|
 | A window's hold has one home, and an app subscription is the conversation's one other client state | the compiler: `Leases`, `ObserverHolds` and `DriverHolds` keep a window's holds and the release names each of the last two with no `..`; `Session::app_subscriptions` is the conversation's one other field of it; `an_app_subscription_holds_nothing_in_a_window_and_ends_with_its_conversation` |
-| An observer holds no input and no clock rate | the compiler (`ObserverHolds`), and `flui-protocol`'s `const` assertion that a row whose hold is `input` or `clock` changes the app |
+| An observer holds no input, no clock rate, no dialogs and no emulation | the compiler (`ObserverHolds`), and `flui-protocol`'s `const` assertion that a row whose hold is `input`, `clock`, `dialog` or `emulation` changes the app |
 | A lease's end releases everything in one owner turn | `flui-runtime`'s `a_lease_end_releases_every_hold_in_one_owner_turn`, a lease holding one of each kind, the overlay it set included, and another lease's overlay left drawn |
 | The end follows the lease's calls and precedes the next driver's | `a_lease_end_runs_after_every_call_the_lease_sent`; `a_new_driver_finds_nothing_the_last_one_held`, with the second driver's open and call enqueued before the owner's next turn |
 | A lease takes none of the inbox's 256 places, a runtime keeps an end place for each of at most 256 leases, and an end always has room | `a_runtime_admits_as_many_leases_as_it_keeps_end_places_for`: 257 windows open, 256 leased by drivers, the 257th open refused `busy`, the inbox still admits 256 commands and refuses the next, and an ended lease's place admits the open again; `a_lease_end_is_admitted_into_a_full_inbox`, after which the inbox admits its 256 commands again and refuses the next; `a_steady_stream_of_commands_allocates_nothing_in_the_inbox`; `sending_a_command_allocates_nothing_for_its_place` |

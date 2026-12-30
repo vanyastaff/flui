@@ -157,8 +157,18 @@ mod tests {
 
     /// The request follows the running system: `activate` from macOS 14,
     /// `activateIgnoringOtherApps:` with `NO` before it and while no version
-    /// is known. Red-check: move the gate (13.6 asks the call it lacks, or 14
-    /// the deprecated one).
+    /// is known. Red-check: move the gate down (13.6 asks the call it lacks).
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -    const SINCE: u64 = MacOSVersion::new(14, 0, 0).rank();
+    /// +    const SINCE: u64 = MacOSVersion::new(13, 0, 0).rank();
+    /// ```
+    /// Or up (14 asks the deprecated one).
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -    const SINCE: u64 = MacOSVersion::new(14, 0, 0).rank();
+    /// +    const SINCE: u64 = MacOSVersion::new(15, 0, 0).rank();
+    /// ```
     #[test]
     fn the_request_follows_the_system_version() {
         let cases = [
@@ -180,6 +190,12 @@ mod tests {
     /// Red-check: give each `Activate` a ticket of its own (refused ones less
     /// than the wait apart push the request back and never ask while they
     /// come).
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -        if self.owed.is_some() {
+    /// -            return None;
+    /// -        }
+    /// ```
     #[test]
     fn an_application_owes_one_request_for_attention_at_a_time() {
         let (first_window, second_window) = two_windows();
@@ -202,9 +218,25 @@ mod tests {
 
     /// A window put away asks no more, and the request stands while another
     /// window that asked is still out. Red-check: settle whatever window is
-    /// put away (an older window's refused `Activate` is dropped), keep the
-    /// window put away (a hidden window still bounces), or take the window a
-    /// request was made for as one that waits for the next.
+    /// put away (an older window's refused `Activate` is dropped).
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -        if !self.askers.iter().any(|asker| asker.waits) {
+    /// +        if true {
+    /// ```
+    /// Or keep the window put away (a hidden window still bounces).
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -        self.askers.retain(|asker| asker.window != window);
+    /// ```
+    /// Or take the window a request was made for as one that waits for the
+    /// next.
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -            for asker in &mut self.askers {
+    /// -                asker.waits = false;
+    /// -            }
+    /// ```
     #[test]
     fn a_window_put_away_takes_back_only_its_own_claim() {
         let (older, newer) = two_windows();
@@ -236,6 +268,13 @@ mod tests {
     ///
     /// Red-check: forget who asked as the request is made, and the window that
     /// takes its `Activate` back leaves the icon bouncing.
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -            for asker in &mut self.askers {
+    /// -                asker.waits = false;
+    /// -            }
+    /// +            self.askers.clear();
+    /// ```
     #[test]
     fn a_request_made_is_taken_back_with_the_last_window_that_asked() {
         let (older, newer) = two_windows();
@@ -259,6 +298,20 @@ mod tests {
     /// A window that asks again is counted once, so the windows a request
     /// answers are at most the application's. Red-check: count every
     /// `Activate` (a stream of them grows the list without a bound).
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -        match self.askers.iter_mut().find(|asker| asker.window == window) {
+    /// -            Some(asker) => asker.waits = true,
+    /// -            None => self.askers.push(Asker {
+    /// -                window,
+    /// -                waits: true,
+    /// -            }),
+    /// -        }
+    /// +        self.askers.push(Asker {
+    /// +            window,
+    /// +            waits: true,
+    /// +        });
+    /// ```
     #[test]
     fn a_window_that_asks_again_is_counted_once() {
         let (window, _) = two_windows();
@@ -273,6 +326,11 @@ mod tests {
     /// An application that issued every ticket owes nothing more: no ticket
     /// comes back. Red-check: wrap the count (an old follow-up would answer
     /// a new `Activate`).
+    /// ```diff
+    /// src/window/apple/activation.rs
+    /// -        let ticket = AttentionTicket(self.tickets.next().ok()?);
+    /// +        let ticket = AttentionTicket(self.tickets.next().unwrap_or(NonZeroU64::MIN));
+    /// ```
     #[test]
     fn an_application_that_issued_every_ticket_owes_nothing() {
         let (window, _) = two_windows();

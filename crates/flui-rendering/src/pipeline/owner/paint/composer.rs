@@ -1,6 +1,7 @@
 //! The composer that replays paint fragments into the contents of the boundaries a pass paints,
 //! and the outcome it hands to `run_paint`.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
@@ -109,7 +110,7 @@ impl BoundaryBuild {
 pub(super) struct PaintVisit {
     /// Which paint of the pass it is.
     id: u64,
-    owner: RenderId,
+    pub(super) owner: RenderId,
     /// Whether its chunks keep their recordings unread (ADR-0304 §2): the
     /// render object owes no paint work, is painted where it was, and read
     /// no paint anchor. A chunk of any other paint is kept when its run
@@ -209,6 +210,36 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     pub(super) fn note_measured(&mut self) {
         self.counts.nodes_measured += 1;
+    }
+
+    /// The children the operation at `at` splices, each at its laid-out place or at the one the
+    /// operation names; `None` for any other operation. They are read in place: an operation is
+    /// as large as a run, and most are this.
+    pub(super) fn children_at(&mut self, at: usize) -> Option<(Range<usize>, Option<Offset>)> {
+        match self.work.recorder.0.ops_mut().get(at)? {
+            FragmentOp::Children(slots) => Some((slots.clone(), None)),
+            &FragmentOp::ChildAt { index, offset } => Some((index..index + 1, Some(offset))),
+            _ => None,
+        }
+    }
+
+    /// The one child a transform scope opened at `at` holds, by itself or in groups of an opacity,
+    /// and the offset it is painted at in place of its own; `None` where the scope holds anything else.
+    pub(super) fn child_under_transform(&mut self, at: usize) -> Option<(usize, Option<Offset>)> {
+        let ops = self.work.recorder.0.ops_mut().get(at..)?;
+        let [FragmentOp::PushTransform(_), inside @ ..] = ops else {
+            return None;
+        };
+        let is_group = |op: &&FragmentOp| matches!(op, FragmentOp::Push(FragmentScope::Opacity(_)));
+        let groups = inside.iter().take_while(is_group).count();
+        let (slots, offset) = match inside.get(groups)? {
+            FragmentOp::Children(slots) => (slots.clone(), None),
+            &FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
+            _ => return None,
+        };
+        let mut after = inside[groups + 1..].iter().take(groups + 1);
+        let closes = after.len() == groups + 1 && after.all(|op| matches!(op, FragmentOp::Pop));
+        (slots.len() == 1 && closes).then_some((slots.start, offset))
     }
 
     /// Takes the operation at `at` of the fragment being replayed out of the pass's
@@ -599,15 +630,15 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// local to that run; a run of another paint seals the open chunk first,
     /// so a chunk's ordinal names its place in one paint of its owner. The
     /// recorder records the next run into the emptied buffer.
-    pub(super) fn append_run(&mut self, visit: &PaintVisit, mut run: DisplayList) {
+    pub(super) fn append_run(&mut self, visit: &PaintVisit, run: &mut DisplayList) {
         // An empty run draws nothing, so it seals nothing; it is still
         // appended for the refusal counts it carries.
         if !run.is_empty() && self.build().open_run.is_none_or(|open| open.id != visit.id) {
             self.seal_picture();
             self.build().open_run = Some(*visit);
         }
-        self.build().open.append_isolated(&mut run);
-        self.work.recorder.0.record_into(run);
+        self.build().open.append_isolated(run);
+        self.work.recorder.0.record_into(std::mem::take(run));
     }
 
     /// Seals the open run into a chunk: the one the boundary published

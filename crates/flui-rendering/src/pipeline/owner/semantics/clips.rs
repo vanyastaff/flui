@@ -51,6 +51,10 @@ pub(super) struct SemanticsClips {
 pub(super) struct ClippedRect {
     /// The rect to publish, already narrowed to the surviving part.
     pub(super) rect: Rect<f64>,
+    /// The paint clip leaves something of the node: whatever is painted below it and inside it
+    /// lies in `rect`, which is then the part left. An empty rect, of which a clip takes nothing,
+    /// counts as shown: its content may be painted past it.
+    pub(super) is_shown: bool,
     /// Authored occlusion or ordinary off-screen content makes the node hidden.
     pub(super) hidden: bool,
     /// Nothing of the node survives the semantics clip: publish no node for
@@ -84,6 +88,7 @@ impl SemanticsClips {
                 None if !was_empty => {
                     return ClippedRect {
                         rect,
+                        is_shown: false,
                         hidden: false,
                         dropped: true,
                     };
@@ -96,6 +101,7 @@ impl SemanticsClips {
         let Some(paint) = self.paint else {
             return ClippedRect {
                 rect,
+                is_shown: true,
                 hidden: false,
                 dropped: false,
             };
@@ -104,6 +110,7 @@ impl SemanticsClips {
         match intersect(&paint, &rect) {
             Some(visible) => ClippedRect {
                 rect: visible,
+                is_shown: true,
                 hidden: false,
                 dropped: false,
             },
@@ -111,6 +118,7 @@ impl SemanticsClips {
             // "scroll to" action has somewhere to aim, and flag it hidden.
             None => ClippedRect {
                 rect,
+                is_shown: was_empty,
                 hidden: !was_empty
                     && (!revealable
                         || self

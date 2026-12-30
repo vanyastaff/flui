@@ -29,7 +29,7 @@ use flui_rendering::{
 /// takes ONE child, so every boundary after the first would be unpainted and
 /// the test degenerate).
 fn spec(n: usize) -> TreeNode {
-    let mut root = box_node(RenderFlex::row());
+    let mut root = box_node(Mounted::new(RenderFlex::row()));
     for i in 0..n {
         // The opacity is not decoration: it makes each boundary's output a
         // NESTED layer rather than one flat picture. Without it a graft that
@@ -188,7 +188,7 @@ pub(crate) fn the_content_of_a_clean_boundary_is_not_repainted() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("dirty")
@@ -312,7 +312,7 @@ fn mount_opacity_under_boundary(
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(Mounted::new(RenderOpacity::new(opacity)))
@@ -396,7 +396,7 @@ pub(crate) fn a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderOpacity::new(0.5)))
                     .label("opacity")
@@ -459,7 +459,7 @@ fn mount_nested_under_opacity() -> (PipelineOwner, [flui_foundation::RenderId; 5
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("g")
@@ -474,13 +474,15 @@ fn mount_nested_under_opacity() -> (PipelineOwner, [flui_foundation::RenderId; 5
                                     box_node(Mounted::new(RenderOpacity::new(0.5)))
                                         .label("opacity")
                                         .child(
-                                            box_node(RenderFlex::column()).label("column").child(
-                                                box_node(Mounted::new(RenderRepaintBoundary))
-                                                    .label("inner")
-                                                    .child(box_node(RenderColoredBox::red(
-                                                        10.0, 10.0,
-                                                    ))),
-                                            ),
+                                            box_node(Mounted::new(RenderFlex::column()))
+                                                .label("column")
+                                                .child(
+                                                    box_node(Mounted::new(RenderRepaintBoundary))
+                                                        .label("inner")
+                                                        .child(box_node(RenderColoredBox::red(
+                                                            10.0, 10.0,
+                                                        ))),
+                                                ),
                                         ),
                                 ),
                         ),
@@ -757,7 +759,7 @@ pub(crate) fn a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecord
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("boundary")

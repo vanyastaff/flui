@@ -66,8 +66,18 @@ mod tests {
     /// ran: a run of input alone (which may arm a gesture deadline with no
     /// frame asked), a run of input and the state change raised inside it,
     /// and a frame's. Red-check: build the delivery with
-    /// `WindowDelivery::new`, without the hook, or with a hook that skips
-    /// runs of input alone.
+    /// `WindowDelivery::new`, without the hook.
+    /// ```diff
+    /// src/owner/apple/pump_delivery.rs
+    /// -        WindowDelivery::counting_frames(handler, capabilities, frames).after_each_run(look),
+    /// +        WindowDelivery::new(handler, capabilities),
+    /// ```
+    /// Or build it with its count and no hook.
+    /// ```diff
+    /// src/owner/apple/pump_delivery.rs
+    /// -        WindowDelivery::counting_frames(handler, capabilities, frames).after_each_run(look),
+    /// +        WindowDelivery::counting_frames(handler, capabilities, frames),
+    /// ```
     #[test]
     fn each_window_run_asks_the_pump_for_a_look() {
         let handler = RecordingWindowHandler::new();

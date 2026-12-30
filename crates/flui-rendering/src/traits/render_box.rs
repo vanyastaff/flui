@@ -9,7 +9,7 @@ use crate::{
     context::{BoxHitTestContext, BoxLayoutContext},
     parent_data::ParentData,
     protocol::BoxProtocol,
-    traits::{HitTestOutcome, PaintEffects, RenderObject, with_move},
+    traits::{HitTestOutcome, LineOwner, PaintEffects, RenderObject, with_move},
 };
 
 // ============================================================================
@@ -340,7 +340,7 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// This method exists because [`Self::compute_distance_to_actual_baseline`]
     /// takes no context and so cannot reach the child; the layout driver walks
     /// to the child on this object's behalf. See
-    /// [`RenderObject::forwards_baseline_to_only_child`].
+    /// [`RenderObject::line_owner`].
     ///
     /// An object that overrides `compute_distance_to_actual_baseline` to a real
     /// value, or deliberately to `None`, must
@@ -468,13 +468,13 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// This node's own paint effects (opacity, clip, filter and transform) as one
     /// value.
     ///
-    /// Default: [`PaintEffects::NONE`]. See [`RenderObject::paint_effects`]
+    /// Default: `None`. See [`RenderObject::paint_effects`]
     /// for the full contract (pure in `(self, size)`, no user code, also
     /// read by the default [`Self::apply_paint_transform`] outside any paint
     /// walk).
-    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
+    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> Option<PaintEffects> {
         let _ = size;
-        PaintEffects::NONE
+        None
     }
 
     /// How far this box's whole drawing, its children included, is shown from where the box
@@ -498,7 +498,8 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
         with_move(
-            <Self as RenderBox>::paint_effects(self, size).matrix_at_rest(),
+            <Self as RenderBox>::paint_effects(self, size)
+                .and_then(|effects| effects.matrix_at_rest()),
             <Self as RenderBox>::own_move(self, size),
         )
     }
@@ -519,7 +520,8 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     ) {
         let _ = child;
         if let Some(matrix) = with_move(
-            <Self as RenderBox>::paint_effects(self, size).matrix_at_rest(),
+            <Self as RenderBox>::paint_effects(self, size)
+                .and_then(|effects| effects.matrix_at_rest()),
             <Self as RenderBox>::own_move(self, size),
         ) {
             *transform *= matrix;
@@ -912,8 +914,12 @@ where
         T::compute_distance_to_actual_baseline(self, baseline)
     }
 
-    fn forwards_baseline_to_only_child(&self, baseline: TextBaseline) -> bool {
-        <T as RenderBox>::forwards_baseline_to_only_child(self, baseline)
+    fn line_owner(&self, baseline: TextBaseline) -> LineOwner {
+        if <T as RenderBox>::forwards_baseline_to_only_child(self, baseline) {
+            LineOwner::FirstChild
+        } else {
+            LineOwner::Itself
+        }
     }
 
     // Effect-layer and lifecycle forwards — mirror the `actual_baseline_raw`
@@ -935,7 +941,7 @@ where
         <T as RenderBox>::skip_paint(self, size)
     }
 
-    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
+    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> Option<PaintEffects> {
         <T as RenderBox>::paint_effects(self, size)
     }
 

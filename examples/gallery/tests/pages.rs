@@ -289,6 +289,148 @@ fn every_page_opens_at_its_route_and_settles() {
     assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
 }
 
+/// The findings of one kind a page has at twice the text and not at its own size, which stand for the
+/// reason beside them.
+struct StandsAtTwice {
+    /// The page and the width of its window, in logical pixels.
+    page: (&'static str, u32),
+    rule: AuditRule,
+    /// Words of the detail that name what is found.
+    names: &'static str,
+    /// How many findings hold these words: one more is a defect nobody gave a reason for.
+    count: usize,
+    reason: &'static str,
+}
+
+impl StandsAtTwice {
+    const fn new(
+        page: (&'static str, u32),
+        rule: AuditRule,
+        names: &'static str,
+        count: usize,
+        reason: &'static str,
+    ) -> Self {
+        Self {
+            page,
+            rule,
+            names,
+            count,
+            reason,
+        }
+    }
+}
+
+const CUT_ON_PURPOSE: &str = "the story shows what `max_lines` leaves out";
+const NOTHING_SCROLLS_IT: &str =
+    "a lazy table wider than its window has nothing to scroll it sideways (docs/gaps.md)";
+
+/// The one text of the page that `max_lines` cuts.
+const CUT_TEXT: &str = "the text \"A paragraph long enough to wrap onto a s…\" made at ";
+
+const STANDING: &[StandsAtTwice] = &[
+    StandsAtTwice::new(
+        ("text", 1_200),
+        AuditRule::TextCut,
+        CUT_TEXT,
+        1,
+        CUT_ON_PURPOSE,
+    ),
+    StandsAtTwice::new(
+        ("text", 390),
+        AuditRule::TextCut,
+        CUT_TEXT,
+        1,
+        CUT_ON_PURPOSE,
+    ),
+    StandsAtTwice::new(
+        ("data-table", 390),
+        AuditRule::ContentOverflow,
+        "a RenderTable of 358 × ",
+        7,
+        NOTHING_SCROLLS_IT,
+    ),
+    StandsAtTwice::new(
+        ("data-table", 390),
+        AuditRule::TargetSize,
+        "this cell's hit region is 14.92 × 48 ",
+        6,
+        "the last column stands past the window, as the table's overflow above",
+    ),
+];
+
+/// Every page at twice the text, in a window of a desktop and of a phone: nothing on it runs out of its
+/// room, the title in the page's bar among it, but what `STANDING` lists, as many findings of each entry
+/// as it counts. A control smaller than the platform's target at the authored size too is no matter of the
+/// text. A page is judged whole: no rule is left open and no finding uncounted.
+#[test]
+fn no_page_breaks_a_layout_rule_at_twice_the_text() {
+    let mut failures = Vec::new();
+    let mut found = vec![0_usize; STANDING.len()];
+    for page in flui_gallery::pages() {
+        for width in [1_200, 390] {
+            let mut t = Tester::mount_in(
+                Gallery::at(GalleryRoute::Page {
+                    slug: page.slug.to_owned(),
+                }),
+                TestWindow::new(WindowSpec::new(width, 16_000)),
+            );
+            let report = match t.try_audit_text_scale(&[1.0, 2.0]) {
+                Ok(report) => report,
+                Err(TestError::AuditFailed { report, .. }) => *report,
+                Err(other) => panic!("`{}` at {width} px: {other}", page.slug),
+            };
+            t.finish_unchecked("the page is checked at its own size by another test");
+            let at = format!("`{}` at {width} px", page.slug);
+            let scales: Vec<f64> = (report.text_scales.iter())
+                .map(|checked| checked.scale.get())
+                .collect();
+            assert_eq!(scales, [1.0, 2.0], "{at}: {report:?}");
+            for open in &report.not_checked {
+                failures.push(format!("{at}: `{}` {}", open.rule.name(), open.reason));
+            }
+            if report.truncated > 0 {
+                failures.push(format!(
+                    "{at}: {} findings are not listed",
+                    report.truncated
+                ));
+            }
+            for finding in report.findings {
+                let from_its_own_size = finding.text_scale.is_some_and(|scale| scale.get() <= 1.0);
+                let is_the_size_as_authored =
+                    finding.rule == AuditRule::TargetSize && from_its_own_size;
+                let on_purpose = (shows_on_purpose(page.slug).iter())
+                    .any(|(rule, _)| *rule == finding.rule && from_its_own_size);
+                let standing = STANDING.iter().position(|it| {
+                    !from_its_own_size
+                        && (it.page, it.rule) == ((page.slug, width), finding.rule)
+                        && finding.detail.contains(it.names)
+                });
+                if let Some(index) = standing {
+                    found[index] += 1;
+                }
+                if standing.is_none() && !is_the_size_as_authored && !on_purpose {
+                    let rule = finding.rule.name();
+                    let from = finding.text_scale;
+                    failures.push(format!("{at}: {rule} from {from:?}: {}", finding.detail));
+                }
+            }
+        }
+    }
+    for (it, found) in STANDING.iter().zip(found) {
+        if found != it.count {
+            let (slug, width) = it.page;
+            failures.push(format!(
+                "`{slug}` at {width} px has {found} {} of {:?}, and {} are listed: {}",
+                it.rule.name(),
+                it.names,
+                it.count,
+                it.reason
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
+}
+
 /// A view that panics when it is built.
 #[derive(Clone, StatelessView)]
 struct PanicsInBuild;

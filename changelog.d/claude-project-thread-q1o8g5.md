@@ -101,6 +101,23 @@
   assistive technology is told of.
 - **`flui-rendering`**: `()` as a kind of children, for a box that has none: its `BoxLayout` says its size,
   and it is hit in all of it until its hit hooks say otherwise.
+- **`flui-rendering`**: `Many<P, D, K>` names what a box is told of each child, `D`, which its body copies
+  by `Kid::data`, and with `Kept` its node knows whether a child it shows leaves it
+  (`Shown::overflows`). `Kid::prepare` lays out a child that is not shown now, and `Line::Highest` makes
+  the line of the box the highest of the children it shows.
+- **`flui-rendering`**: the hook `in_sequence`, for a box that places its children one after another: a hit
+  test searches them. The hook `holds_children`, for one whose children are meant to stand in it: an audit
+  of the screen reports the one past its edge. `Line::Child` of several children is the line of the first
+  that has one, and `Line::Of` that of the child in one slot. `testing::BoxQueryRun::baseline` reads the line of a box that is laid out.
+- **`flui-rendering`**: the hook `in_runs` with `layout::Runs`, for a box that places its children in runs:
+  a hit test finds where a run ends from the places of the children, so the box keeps no list of them.
+  `Kids` is read from its end too, for a last child that is not like the others.
+- **`flui-rendering`**: what a layout leaves for the hooks of its node, `#[keeps(G)]` on a configuration: the
+  body gives it to `Cx::keep`, and `Shown::kept` reads it with the size and the places of the same layout. The
+  hook `kept_line` reads the line of text of the box from it. `Kids::peek` asks a child about its size before
+  the body takes the children in turn.
+- **`flui-rendering`**: `Cx::contribute` with `Gathers`, a record that several nodes are laid out by and that
+  each adds what it measured to, inside the layout pass, so that they agree in the frame that is painted.
 
 ### Changed
 
@@ -245,6 +262,64 @@
   `Mounted::new(RenderSkeleton::new(base, band, phase))` with the animation in an `Rc`, and changed by
   `Mounted::update`. Its builders `with_corner_radius`, `with_width_factor` and `with_sweep` stand in
   place of the setters, and its getters but `phase` are gone.
+- **`flui-objects`**: `RenderStack` and `RenderIndexedStack` are configurations, mounted as
+  `Mounted::new(RenderStack::new())` and changed by `Mounted::update`. A `RenderIndexedStack` is built
+  over a `RenderStack` by `of`. A stack reads no
+  baseline in its layout, so a line that moves in a child of a fixed size lays out neither the stack
+  nor what is above it unless something above reads the line. A line past what an `f64` holds stands at
+  `f64::MAX`, where a stack had none. A positioned child an `IndexedStack` shows is no longer cut because
+  the layout of a child beside it failed.
+- **`flui-rendering`**: `RenderObject::line_owner` stands in place of
+  `RenderObject::forwards_baseline_to_only_child` and says whose line is that of the box: its own, its
+  first one of a child or the highest of its children's (`LineOwner`). The method of `RenderBox` is as it was.
+- **`flui-rendering`**: `Laid::is_sound` answers of the child it is asked of, and not of every child laid
+  out before it.
+- **`flui-objects`**: `RenderFlex` is a configuration, mounted as `Mounted::new(RenderFlex::row())` and changed
+  by `Mounted::update`; `along` takes the `FlexDirection`. It asks its children for no line of text in its layout
+  unless it is aligned by them, where it asked each for two, so a line that moves in a child of a fixed
+  size lays out neither the flex nor what is above it unless something above reads the line. A line past what
+  an `f64` holds stands at `f64::MAX`, where a flex had none. A row or a column of more than eight children
+  allocates once in a layout, not three times or four.
+- **`flui-objects`**: `RenderWrap` is a configuration, mounted as `Mounted::new(RenderWrap::new())` and
+  changed by `Mounted::update`. It reads no line of a child in its layout. The wake of a `WrapSplit` runs once a
+  frame, after its layout: one that panics leaves the children shown where they were laid out, and the
+  change is delivered again by the next frame.
+  A snapshot reads the room held for its indicator as `indicator_room`, and which children it shows off the
+  children. A line past what an `f64` holds stands at `f64::MAX`, where a wrap had none.
+- **`flui-rendering`**: a child that the last layout left out by name no longer makes a hit test of a box
+  with `in_runs` try its children one by one.
+- **`flui-objects`**: `RenderOverflowBar` is a configuration, mounted as
+  `Mounted::new(RenderOverflowBar::new())` and changed by `Mounted::update`. It reads no line of a child
+  in its layout, and a layout of up to eight children allocates nothing. A line past what an `f64` holds
+  stands at `f64::MAX`, where a bar had none, and a bar without children takes the width its `alignment`
+  asks for.
+- **`flui-widgets`**: `ListBody` holds a `RenderFlex`, as long as its children and with each stretched
+  across it. A body may stand in any parent: a debug build asked for one without an end along it and with
+  one across it. Without an end across it the children keep their own width. A layout of more than eight
+  children allocates once. One held longer than its
+  children keeps them at the edge it begins at, also where it is reversed; a reversed vertical one has
+  the line of text of its first child, which is the lowest, as a `Column` that goes up does. An
+  `Expanded` in it takes what it needs, as in any flex without an end. A body without children takes no
+  width, where it took all there is.
+- **`flui-objects`**: `RenderTable` is a configuration, mounted as `Mounted::new(RenderTable::new(columns))`
+  and changed by `Mounted::update`. It takes the size of every column in their order, in place of a count, a
+  map and a default; the other setters are the builders `with_vertical_alignment`, `with_shared_content`,
+  `with_rows_around` and `with_row_index` beside those it had. A `ColumnContent` is cloned to be shared, in
+  place of an `Rc` around it. A layout of up to five columns and one row allocates nothing for the lines of
+  the table; one of more rows allocates one block for them.
+  A cell of `IntrinsicHeight` is asked for its height and laid out once, where it was laid out twice: one that
+  answers no question about its size, as one that builds in layout, no longer makes its row taller. A child
+  count that is not a whole number of rows is no longer warned of by the render object; `Table::new` still
+  squares its rows up and says so.
+- **`flui-objects`**: `RenderGrid` is a configuration, mounted as `Mounted::new(RenderGrid::new())` and
+  changed by `Mounted::update`. It holds its tracks as `Rc<[TrackSize]>`, so a rebuild of the widget `Grid`
+  copies none. It reads no line of a child in its layout. Its `has_visual_overflow` is the field of that name
+  in a snapshot.
+- **`flui-widgets`**: `Grid::columns` and `Grid::rows` take anything that becomes an `Rc<[TrackSize]>`, an
+  array and a `Vec` among them.
+- **`flui-rendering`**: the hook `in_runs` reads `Shown` and answers an `Option`, for a box that learns from
+  its children whether they lie in runs. `TableCellParentData` holds the alignment of a cell alone: its
+  offset and its column and row, which nothing read, are gone, and `new` takes nothing.
 
 ### Fixed
 
@@ -300,6 +375,13 @@
   leaves the others of that node unheard, nor the node showing what it was before the update.
 - **`flui-rendering`**: a mark an animation or a subscription makes while the host is asked for a frame
   rides that frame. An animation that changed at each such request asked for another without end.
+- **`flui-objects`**: a row asked how high it is asks each child at the width the child takes while its height
+  is open, at the most its share of the row, and one without a flex factor in an open width, as its layout
+  does. It asked a loose child at its whole share, and one without a factor at its widest content.
+- **`flui-objects`**: the room a `Wrap` holds for its overflow indicator stays when only the room across its
+  runs changes.
+- **`flui-objects`**: an `OverflowBar` asked how high it is answers for the form its layout takes, also
+  where a child breaks narrower than its content is wide. It chose the form by the widths of the content.
 
 ### Removed
 
@@ -379,3 +461,15 @@
   baseline asks its child by `DryLayoutChildRequest`.
 - **`flui-objects`**: the setters of `RenderContainer`, and its `child_offset` and `inner_size`: the latter is
   the size of the node less `margin()`.
+- **`flui-objects`**: the setters of `RenderStack` and `RenderIndexedStack`, their `has_visual_overflow`,
+  and `PositionedSpec`, which nothing outside them took.
+- **`flui-objects`**: `RenderFlex::new`, which was `row`, and its `update_directions`,
+  `update_layout_configuration` and `set_vertical_direction`.
+- **`flui-objects`**: the setters of `RenderWrap`, its `update_configuration` and its `has_visual_overflow`.
+- **`flui-objects`**: the setters of `RenderTable` and `RenderGrid`, `RenderTable::baseline_distance`,
+  `with_column_widths`, `with_default_column_width` and `default_vertical_alignment`, and
+  `RenderGrid::has_visual_overflow`.
+- **`flui-objects`**: `RenderListBody`, in place of which stands `RenderFlex::column()` or `row()` with
+  `MainAxisSize::Min` and `CrossAxisAlignment::Stretch`; its `RightToLeft` is `with_text_direction`, its
+  `BottomToTop` `with_vertical_direction`.
+- **`flui-objects`**: `RenderOverflowBar::update_configuration`.

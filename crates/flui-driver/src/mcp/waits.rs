@@ -10,7 +10,7 @@ use std::time::Instant;
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 
 use super::calls::{CameTo, Made, Turn};
-use super::session::{self, Answer};
+use super::session::{self, Answer, Picture};
 use super::{Event, result, streams};
 use crate::Driver;
 
@@ -102,6 +102,7 @@ fn wait(turn: Turn, mut connection: Driver, events: &SyncSender<Event>) {
         Err(refusal) => result(Err(refusal)),
         Ok(Ok((value, image))) => {
             let run = Some(run);
+            let image = image.map(Picture::Screenshot);
             result(Ok(Answer { value, image, run }))
         }
         Ok(Err(error)) if call.goes_again && session::has_lost_the_app(&error) => {

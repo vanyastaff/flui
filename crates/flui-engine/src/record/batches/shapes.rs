@@ -1186,6 +1186,11 @@ mod tests {
 
     /// Red-check: drop the comparison of the sides, and a stroke drawn at the width of its left
     /// side ends a pixel away from where the ink's far edge fits to.
+    /// ```diff
+    /// src/record/batches/shapes.rs
+    /// -        .all(|other| (other - side).abs() <= side * 1e-6);
+    /// +        .all(|_| true);
+    /// ```
     #[test]
     fn a_stroke_whose_sides_fit_to_different_widths_is_left_as_recorded() {
         let state = GpuStateStack::new();
@@ -1200,6 +1205,11 @@ mod tests {
     }
 
     /// Red-check: fit the scaled translation in place of the fraction, and the far one differs.
+    /// ```diff
+    /// src/record/ctm.rs
+    /// -        self.whole[axis] + fit(self.scale[axis] * x + self.fraction[axis])
+    /// +        self.whole[axis] + fit(self.scale[axis] * x + self.whole[axis] + self.fraction[axis])
+    /// ```
     #[test]
     fn a_fitted_stroke_moves_by_whole_pixels_with_its_box() {
         let stroke = |by: f64| {

@@ -569,8 +569,19 @@ mod tests {
     /// one ring; every binding still ends inside the buffer it is made on.
     ///
     /// Red-check: with the ring moved on by the binding, the second table
-    /// starts 15360 bytes in; with room looked for by the data alone, the last
-    /// tables of the first ring are bound past its end.
+    /// starts 15360 bytes in.
+    /// ```diff
+    /// src/resources/uniform_pool.rs
+    /// -        let next_cursor = offset + stride;
+    /// +        let next_cursor = offset + bound;
+    /// ```
+    /// With room looked for by the data alone, the last tables of the first
+    /// ring are bound past its end.
+    /// ```diff
+    /// src/resources/uniform_pool.rs
+    /// -        let bound_end = self.ring_cursor.saturating_add(bound);
+    /// +        let bound_end = self.ring_cursor.saturating_add(stride);
+    /// ```
     #[test]
     fn a_clip_table_takes_the_ring_by_what_it_holds() {
         const HELD: usize = 2 * CLIP_UNIFORM_BYTES as usize;

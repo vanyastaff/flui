@@ -9,6 +9,9 @@
 - **Revised:** 2026-12-29: §4, the draws around a layer, a filter or a path shadow are one pass with its composite,
   layers that share no pixel share a target, the path shadows and the lone blurs of a segment share their passes, and the
   layers under modes that read what is under them share a copy of it
+- **Revised:** 2026-12-30: §4, the noise of a gradient does not depend on the target, and layers under a camera and pictures
+  under a map share the passes of the blurs, and so do the layers, filters and shadows inside layers that share a target,
+  and the picture of a 3D scene is drawn in the pass of the page
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -218,11 +221,34 @@ keep them apart. A layer joins one of the latest eight targets that is near enou
 no more pixels than the two and 131 072 more, the price of a pass, and no more than 256 layers. A target lives until its
 last quad, whatever passes stand between, so those that wait for a layer hold no more pixels together than the
 attachment, or are one: the oldest waits no longer. No layer joins past the end of a rect of a partial frame. A layer is left alone that holds items besides one
-segment, has a filter its quad does not apply, is cut by a mask, holds a program that masks it (one
+segment and the layers, filters and path shadows it shows, has a filter its quad does not apply, is cut by a mask, holds a program that masks it (one
 that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
-Of two targets whose contents need more clips than one segment's table holds each stays. The pattern that
-dithers a gradient starts at the corner of its target, so it lies differently in a shared one.
+Of two targets whose contents need more clips than one segment's table holds each stays. A gradient looks the
+same in a shared one: its noise is that of the pixels of the page (ADR-0525 §4).
+
+**The layers inside them share as well.** A layer drawn into a layer is a target made before the one that shows it, and a
+quad of that one's segment. Where layers that share a target hold such layers, their lists are joined with the segments, and
+the layers in the joined list share by the same rule, then those inside them. So 24 cards of a page that each hold a layer in a
+layer are 3 passes, in place of 49: one for each depth and one for the page. Layers of one card that lie on each other take
+a target each, as on a page. What a target is drawn from stands in its own list, so it is made first at every depth. A layer keeps
+its inner ones to itself, and its target, where one is wider than it or takes a pass of its own to composite, or where it
+holds a pane of glass. One segment shows all the targets of a joined list, so they are held together: they
+join only while they hold no more pixels than the target around them, or where a join adds none. Rejected:
+moving the inner layers out to the list of the page, where a target would have to be kept ahead of all that shows it by a rule
+of its own.
+
+**So do the blurs, maps and path shadows inside them.** Those of a joined list go through their passes in one sheet, or in the next where its inputs
+hold an attachment of texels already: the shadows take the sheet of the first, and the filters are held against its inputs
+again, with the pictures each holds already (`filter_sheet::share_passes`). 24 fading cards that hold a path shadow or a blur each
+are 5 passes. Layers join while the textures such a list makes, those of the layers in it among them, hold no more texels together than the attachment has
+pixels, which is the bound for a segment of the page too.
+
+**The picture of a 3D scene, or of a group of cards, is shown in the same way** where it lies on whole pixels
+([ADR-0473](ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) §3).
+It is no texture of the graph: replay hands it to the segment that shows it, and one lent by the pool goes back once that
+segment is drawn. One whose clips leave it no pixel is not drawn at all. A page of six still scenes, whose pictures are kept, is one pass, in place of 13. A scene that is
+magnified, turned or moved between pixels, or cut by a mask, is composited in a pass of its own.
 
 **The shadows one segment shows share their passes.** Their tiles lie side by side in a sheet
 (`record::shadow_sheet`), in rows of falling height: one pass draws every silhouette, each cut to its tile,
@@ -232,21 +258,26 @@ agree to 1/256 of a texel, are one tile that both show in their colours; each is
 before it. Tiles past the device's largest texture take another sheet, and so do those whose shapes are so unlike
 that more than half of one sheet, and more than 131 072 texels, would lie empty.
 
-**The blurs one segment shows share their passes.** The pictures whose chain is one blur go through it side by side
-(`record::blur_sheet`): what they hold is drawn in one pass, in one texture where the pictures lie apart, and each
-pass of the blurs writes one sheet with a tile for every picture, laid out like the shadows' (`record::sheet_layout`).
-A tile is a draw of its own, with its kernel and its uniforms, so pictures of any sigma and tile mode share: one whose
-blur takes fewer passes is done in the first of them. Past the first pass the shader clamps its reads to the tile it
-reads, as the sampler does at the edge of a texture. What a picture of no other filter blurs has a texture without the
+**The filters one segment shows share their passes.** The pictures whose chain is one blur, one map of an image
+filter or the camera of a turned layer (ADR-0437 §2) go through it side by side
+(`record::filter_sheet`): what they hold is drawn in one pass, in one texture where the pictures lie apart, and each
+pass of the filters writes one sheet with a tile for every picture, laid out like the shadows' (`record::sheet_layout`).
+A tile is a draw of its own, with its pipeline and its uniforms, so pictures of any sigma, tile mode and map share: one
+whose filter takes fewer passes is done in the first of them. Past the first pass of a blur the shader clamps its reads
+to the tile it reads, as the sampler does at the edge of a texture. A map takes its place in both textures into its
+matrix, and reads up to a texel past what its picture holds (four for a cubic): no other picture draws there.
+What a picture of no other filter blurs has a texture without the
 margin a kernel reaches: past it a decal blur reads transparency. A picture is held against the four latest inputs,
-and joins one of up to 256 by the rule of layers, where none draws on a pixel another blurs. The inputs of a sheet
-hold no more pixels together than the attachment, the empty ones between pictures counted, or are one: the picture
+and joins one of up to 256 by the rule of layers, where none draws on a pixel another reads. The inputs of a sheet
+hold no more pixels together than the attachment, the empty ones between pictures counted, or are one, and each may
+be a quarter longer than it up to 2048 texels, which every device holds, since what comes near a camera is spread past the edges of the window: the picture
 past that begins another sheet, which the same segment shows.
 
 A page of 24 cards that fade in is two passes, with the ground under them and the labels between, in
 place of 49. One of 24 bubbles with a path shadow each is four, in place of 121, and one of 24 cards blurred by a
 sigma of 6 is five, in place of 145: one for what they hold, three for the blur, which leaves the enlargement to the page's
-draw (ADR-0506 §3).
+draw (ADR-0506 §3). One of 24 cards turned under a camera is three, in place of 49, one sheet for them all,
+since each is drawn as large as it shows (ADR-0437 §2).
 
 Rejected: preparing each content by itself and drawing them all in one pass, which uploads and binds
 the arenas of every segment, where one segment has its runs joined

@@ -2,23 +2,34 @@
 
 use super::{
     clip_frames::Stage,
+    filter_sheets::turned,
     frame_graph::lowered_onto,
     held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
+    shown_contents::blurred,
     *,
 };
 use crate::{
     record::{
         clip_table::MAX_SEGMENT_CLIPS,
-        command_ir::{DrawItem, ExternalImage, ExternalSource, LayerFilter, SharedTarget},
+        command_ir::{
+            DrawItem, ExternalImage, ExternalSource, ImageFilterPass, ImageFilterSpec, LayerFilter,
+            PendingOpacityLayer, SharedTarget,
+        },
+        resample::ResampleFilter,
     },
     shaders::keys::BlendSources,
-    tests::support::Numbers,
+    tests::support::{Numbers, shaped_and_filled},
 };
-use flui_foundation::geometry::{Point, RRect, Vec2};
+use flui_foundation::geometry::{Offset, Point, RRect, Vec2};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
-    paint::{BlendMode, Clip, ColorMatrix, FilterLength, ImageFilter, Paint, Path},
-    styling::Color,
+    FontCollection, VertexMesh,
+    paint::{
+        BlendMode, Clip, ColorMatrix, FilterLength, ImageFilter, Paint, Path, Shader, TileMode,
+        VertexBlendMode, VertexMode,
+    },
+    styling::{Color, ColorRamp, LinearGradient, MeshGradient},
+    typography::{TextSpan, TextStyle},
 };
 
 /// A layer over `area` that fades by `opacity`, with draws that lie on each other, so that it is not
@@ -38,10 +49,31 @@ fn fading(painter: &mut FramePainter, area: Rect<f64>, opacity: f64) {
 /// Frames of layers and panes of glass on each other, under clips, with a draw of every kind in them and
 /// between them, are drawn alike by both routes and in fewer passes.
 ///
-/// Red-check: have `DrawSegment::append` leave any arena's offset as it was, let layers that meet draw in
-/// one target (`layer_share::join`), take a layer that draws past its bounds
-/// (`layer_share::may_share`), or leave the blur of a pane out of what is held until a segment draws it
-/// (`FrameGraphBuilder::show_panes`).
+/// Red-check: have `DrawSegment::append` leave the offset of the gradient stops as it was, let
+/// layers that meet draw in one target (`layer_share::join`), take a layer that draws past its
+/// bounds (`layer_share::may_share`), or leave the blur of a pane out of what is held until a
+/// segment draws it (`FrameGraphBuilder::show_panes`).
+/// ```diff
+/// src/record/command_ir/append.rs
+/// -let stops = self.current_gradient_stops.len() as u32;
+/// +let stops = 0;
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -&& are_apart(parts, more_parts)
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -parts.iter().any(|part| shown.cut_to(*part) == shown)
+/// +parts.iter().any(|part| shown.cut_to(*part) == shown) || true
+/// ```
+/// ```diff
+/// src/graph/frame.rs
+///  let texture = self.frame.filtered(run).texture;
+///  if !held.contains(&texture) {
+/// -held.push(texture);
+/// +let _ = texture;
+/// ```
 #[test]
 fn layers_in_one_target_look_as_in_their_own() {
     let mut stage = Stage::new(SIZE);
@@ -127,10 +159,9 @@ fn layers_in_one_target_look_as_in_their_own() {
         };
         let (own, shared) = (frame(true), frame(false));
         let worst = farthest(&own.pixels, &shared.pixels);
-        // A gradient is dithered by its place in the target, so two on each other may be two levels off.
         // A layer that reads what is under it is cut by a mask where it is composited apart, which
         // tells its coverage in steps of 1/64.
-        let most = if reads { 4 } else { 2 };
+        let most = if reads { 4 } else { 1 };
         assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
@@ -465,6 +496,11 @@ fn one_segment_holds_an_attachment_of_layers() {
 /// A target that an earlier segment shows counts among what a later one holds as well.
 ///
 /// Red-check: leave `texels` as they are in `Order::sharer`.
+/// ```diff
+/// src/record/content_place.rs
+/// -self.texels += target.texels;
+/// +let _ = target.texels;
+/// ```
 #[test]
 fn a_target_shown_by_two_segments_is_held_by_both() {
     let whole = Rect::from_xywh(0.0, 0.0, f64::from(WINDOW.0), f64::from(WINDOW.1));
@@ -491,6 +527,11 @@ fn a_target_shown_by_two_segments_is_held_by_both() {
 /// pile of large layers beside another keeps no canvas a layer until the last is drawn.
 ///
 /// Red-check: leave `together` out of what `layer_share::share_in` asks.
+/// ```diff
+/// src/record/layer_share.rs
+/// -while near.len() > 1 && (near.len() > MOST_NEAR || together > on.pixels.area()) {
+/// +while near.len() > 1 && near.len() > MOST_NEAR {
+/// ```
 #[test]
 fn targets_that_wait_for_a_layer_hold_an_attachment_together() {
     let (width, height) = (f64::from(WINDOW.0), f64::from(WINDOW.1));
@@ -510,6 +551,16 @@ fn targets_that_wait_for_a_layer_hold_an_attachment_together() {
 /// A layer is held against the latest targets alone.
 ///
 /// Red-check: move `MOST_NEAR`, or take the latest target from `near` in place of the oldest.
+/// ```diff
+/// src/record/layer_share.rs
+/// -const MOST_NEAR: usize = 8;
+/// +const MOST_NEAR: usize = 9;
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -let oldest = usize::from(grown == 0);
+/// +let oldest = near.len() - 1;
+/// ```
 #[test]
 fn a_layer_joins_one_of_the_latest_targets() {
     let left = |area: Rect<f64>| Rect::from_xywh(area.left(), area.top(), 40.0, 90.0);
@@ -530,6 +581,11 @@ fn a_layer_joins_one_of_the_latest_targets() {
 /// A target holds 256 layers at the most: each that comes is held against all of them.
 ///
 /// Red-check: leave `MOST_PARTS` out of what `layer_share::join` asks.
+/// ```diff
+/// src/record/layer_share.rs
+/// -if !(parts.len() + more_parts.len() <= MOST_PARTS
+/// +if !(parts.len() + more_parts.len() <= usize::MAX
+/// ```
 #[test]
 fn a_target_holds_so_many_layers() {
     let items = items_of(|painter| {
@@ -701,6 +757,21 @@ fn a_layer_is_under_the_pane_after_it_that_captures() {
 ///
 /// Red-check: draw the quad by the pipeline of `SrcOver`, leave its mode out of its read, or place a
 /// smoothly cut one without asking `BlendSources::needs_portable`.
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -blend: quad.blend,
+/// +blend: BlendMode::SrcOver,
+/// ```
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -TexelRead::WHOLE.blended(quad.blend)
+/// +TexelRead::WHOLE
+/// ```
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -|| (is_cut_smoothly && !never_clamps && on.sources.needs_portable(blend));
+/// +;
+/// ```
 #[test]
 fn a_blended_layer_is_drawn_in_the_pass_around_it() {
     for (two, sources) in [(false, BlendSources::One), (true, BlendSources::Two)] {
@@ -792,6 +863,11 @@ fn a_page_of_blended_layers_takes_two_passes() {
 /// its filter and is drawn in the pass of the page.
 ///
 /// Red-check: leave `placed_quads` out of `layer_share::may_share`.
+/// ```diff
+/// src/record/layer_share.rs
+/// -layer.placed_quads(on).is_some()
+/// +true
+/// ```
 #[test]
 fn a_layer_composited_apart_takes_no_neighbour_along() {
     let mut stage = Stage::new(SIZE);
@@ -859,5 +935,656 @@ fn a_layer_composited_apart_takes_no_neighbour_along() {
             worst.0 <= 1,
             "filtered first {filtered_first}: {worst:?} levels off, x, y"
         );
+    }
+}
+
+/// A gradient takes its noise from the pixel of the page: in a layer, whose texture begins at another
+/// pixel than the window, it has the bytes it has without one.
+///
+/// Red-check: hand `interpolateGradientInSpace`, `gradientColorAt` or `ditherGradientColor` the place in the attachment
+/// (`@builtin(position)`).
+/// ```diff
+/// src/shaders/gradients/linear.wgsl
+///          gradientEncoding(flags),
+/// -        in.world_pos,
+/// +        in.clip_position.xy,
+/// ```
+/// ```diff
+/// src/shaders/gradients/radial.wgsl
+///          gradientEncoding(flags),
+/// -        in.world_pos,
+/// +        in.clip_position.xy,
+/// ```
+/// ```diff
+/// src/shaders/path_fill_gradient.wgsl
+/// -    return gradientColorAt(gradient, input.place, input.world_pos);
+/// +    return gradientColorAt(gradient, input.place, input.clip_position.xy);
+/// ```
+/// ```diff
+/// src/shaders/gradient_patches.wgsl
+/// -    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.world_pos);
+/// +    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.clip_position.xy);
+/// ```
+#[test]
+fn a_gradient_in_a_layer_keeps_its_noise() {
+    let mut stage = Stage::new(SIZE);
+    let area = Rect::from_xywh(13.0, 9.0, 90.0, 50.0);
+    let ramp = ColorRamp::from([Color::rgb(20, 60, 90), Color::rgb(60, 80, 100)]);
+    let middle = Offset::new(area.left() + 41.3, area.top() + 23.3);
+    let [linear, radial, sweep] = [
+        Shader::simple_linear(
+            Offset::new(area.left(), 0.0),
+            Offset::new(area.right(), 9.0),
+            ramp.clone(),
+        ),
+        Shader::radial_gradient(middle, 60.0, ramp.clone(), TileMode::Clamp, None, None),
+        Shader::sweep_gradient(middle, ramp, TileMode::Clamp, 0.0, std::f64::consts::TAU),
+    ]
+    .map(|shader| Paint::fill(Color::BLACK).with_shader(shader));
+    let corners = [
+        Point::new(area.left(), area.top()),
+        Point::new(area.right(), area.top() + 20.0),
+        Point::new(area.left() + 10.0, area.bottom()),
+    ];
+    let wedge = Path::polygon(&corners);
+    let vertices = VertexMesh::new(
+        VertexMode::Triangles,
+        corners.to_vec(),
+        None,
+        None,
+        vec![0, 1, 2],
+    );
+    let colors = [20, 60, 30, 50].map(|level| Color::rgb(level, 80, 90));
+    let mesh = MeshGradient::try_even(2, colors.to_vec()).expect("two rows of two colours");
+    let style = TextStyle::new()
+        .with_font_size(64.0)
+        .with_gradient(LinearGradient::horizontal(colors));
+    let (text, fill) = shaped_and_filled(&FontCollection::new(), TextSpan::styled("HE", style));
+    type Draw<'a> = &'a dyn Fn(&mut FramePainter);
+    let draws: [(&str, Draw<'_>); 7] = [
+        ("linear", &|painter| painter.draw_rect(area, &linear)),
+        ("radial", &|painter| painter.draw_rect(area, &radial)),
+        ("sweep", &|painter| painter.draw_rect(area, &sweep)),
+        ("path", &|painter| painter.draw_path(&wedge, &linear)),
+        ("text", &|painter| {
+            painter.draw_paragraph(&text, area.min, fill.clone());
+        }),
+        ("vertices", &|painter| {
+            painter.draw_vertices(&vertices, VertexBlendMode::Src, &linear);
+        }),
+        ("mesh", &|painter| {
+            painter.draw_mesh_gradient(&mesh, area, &Paint::fill(Color::WHITE));
+        }),
+    ];
+    let mut moved = Vec::new();
+    for (kind, draw) in draws {
+        let mut frame = |layered: bool| {
+            stage
+                .frame(|painter| {
+                    if layered {
+                        let same = ImageFilterPass::Resample {
+                            map: glam::DAffine2::IDENTITY,
+                            filter: ResampleFilter::Nearest,
+                        };
+                        let chain = ImageFilterSpec::Chain(smallvec::smallvec![same]);
+                        painter.save_layer_with_image_filter(chain);
+                    }
+                    draw(painter);
+                    if layered {
+                        painter.restore_layer();
+                    }
+                })
+                .expect("the gradient renders")
+        };
+        let (layered, direct) = (frame(true), frame(false));
+        assert!(
+            layered.work.render_passes > direct.work.render_passes,
+            "{kind}: the layer has a target of its own"
+        );
+        let pairs = layered.pixels.as_chunks::<4>().0.iter();
+        let pairs = pairs.zip(direct.pixels.as_chunks::<4>().0);
+        let count = pairs.filter(|(a, b)| a != b).count();
+        let worst = farthest(&layered.pixels, &direct.pixels);
+        // The colour of a mesh is interpolated, and a tie may fall the other way in another target.
+        let ties = if kind == "mesh" { 4 } else { 0 };
+        if worst.0 > 1 || count > ties {
+            moved.push((kind, count, worst));
+        }
+    }
+    assert!(moved.is_empty(), "pixels, (levels off, x, y): {moved:?}");
+}
+
+/// The noise of a gradient leaves room for a card that rounds its own way: one of two equal colours is
+/// written as that colour.
+///
+/// Only a real card tells, since lavapipe rounds exactly: with a noise of half a step in
+/// `ditherGradientColor` an RTX 3070 Ti and a UHD 770 write some pixels a level lower.
+#[test]
+fn an_even_gradient_keeps_its_colour() {
+    let mut stage = Stage::new(SIZE);
+    let area = Rect::from_xywh(0.0, 0.0, f64::from(SIZE.0), f64::from(SIZE.1));
+    let mut moved = Vec::new();
+    for level in (0..=u8::MAX).step_by(17) {
+        let color = Color::rgb(level, level, level);
+        let even = Shader::simple_linear(
+            Offset::new(area.left(), 0.0),
+            Offset::new(area.right(), 0.0),
+            ColorRamp::from([color, color]),
+        );
+        let paint = Paint::fill(Color::BLACK).with_shader(even);
+        let frame = stage
+            .frame(|painter| painter.draw_rect(area, &paint))
+            .expect("the gradient renders");
+        let pixels = frame.pixels.as_chunks::<4>().0;
+        let others = pixels.iter().filter(|pixel| pixel[..3] != [level; 3]);
+        let count = others.count();
+        if count > 0 {
+            moved.push((level, count));
+        }
+    }
+    assert!(moved.is_empty(), "level, pixels of another: {moved:?}");
+}
+
+/// Cards that a gradient fades out towards an edge, as a list does its ends, share a target and the page's
+/// pass on every device: the mask ends between pixels, so nothing of it is mixed apart.
+///
+/// Red-check: take a gradient without an edge for one that has some.
+///
+/// ```diff
+/// src/replay/flush/coverage.rs
+/// -.any(|(_, span)| span.covers_in_part(run) && needs_portable(device, span.blend)),
+/// +.any(|(_, span)| needs_portable(device, span.blend)),
+/// ```
+#[test]
+fn a_page_of_masked_cards_takes_two_passes() {
+    let fade = |area: Rect<f64>| {
+        Shader::simple_linear(
+            Offset::new(area.left(), area.top()),
+            Offset::new(area.right(), area.top()),
+            ColorRamp::from([Color::BLACK, Color::TRANSPARENT]),
+        )
+    };
+    let stages = [true, false].map(|two| Stage::with_two_blend_sources(two, WINDOW));
+    for mut stage in stages.into_iter().flatten() {
+        for inset in [0.0, 0.3] {
+            let mut page = |apart: bool| {
+                let frame = stage.frame(|painter| {
+                    let graph = painter.replay_resources.frame_graph_mut();
+                    graph.keeps_composites_apart = apart;
+                    for at in 0..24 {
+                        let area = card(at).inflate(-inset, -inset);
+                        let mask = fade(area);
+                        assert!(painter.begin_shader_mask(area, &mask).expect("a mask"));
+                        painter.draw_rect(area, &Paint::fill(Color::rgb(200, 90, 40)));
+                        painter.draw_rect(area.inflate(-9.0, -9.0), &Paint::fill(Color::WHITE));
+                        (painter.end_shader_mask(area, &mask, BlendMode::DstIn)).expect("masked");
+                    }
+                });
+                frame.expect("the frame renders")
+            };
+            let (own, shared) = (page(true), page(false));
+            assert!(farthest(&own.pixels, &shared.pixels).0 <= 1, "{inset}");
+            let passes = (own.work.render_passes, shared.work.render_passes);
+            assert_eq!(passes, (49, 2), "inset by {inset}");
+        }
+    }
+}
+
+/// A card that holds a layer inside a layer, `depth` of them, each under a mode the blender mixes.
+fn nested(painter: &mut FramePainter, area: Rect<f64>, depth: u32) {
+    fading_with(painter, area, |painter| {
+        if depth > 1 {
+            nested(painter, area.inflate(-7.0, -7.0), depth - 1);
+        }
+    });
+}
+
+/// [`fading`] with what `inner` draws on top of its own draws.
+fn fading_with(painter: &mut FramePainter, area: Rect<f64>, inner: impl FnOnce(&mut FramePainter)) {
+    painter.save_layer(Some(area), &Paint::fill(Color::BLACK).with_opacity(0.7));
+    painter.draw_rect(area, &Paint::fill(Color::rgb(200, 90, 40)));
+    let within = area.inflate(-6.0, -6.0);
+    painter.draw_rect(within, &Paint::fill(Color::rgb(30, 60, 220)));
+    inner(painter);
+    painter.restore_layer();
+}
+
+/// A page of cards that hold layers in layers takes a pass for each depth and one for the page, however
+/// many cards it has.
+///
+/// Red-check: leave the layers inside those that share a target in targets of their own.
+/// ```diff
+/// src/record/layer_share.rs
+/// -if !holds_others || layer.items.len() < 2 {
+/// +if true || !holds_others || layer.items.len() < 2 {
+/// ```
+#[test]
+fn a_page_of_layers_in_layers_takes_a_pass_for_each_depth() {
+    let mut stage = Stage::new(WINDOW);
+    for depth in 1..=4 {
+        let mut page = |apart: bool| {
+            let frame = stage.frame(|painter| {
+                let graph = painter.replay_resources.frame_graph_mut();
+                graph.keeps_composites_apart = apart;
+                for at in 0..24 {
+                    nested(painter, card(at), depth);
+                }
+            });
+            frame.expect("the frame renders")
+        };
+        let (own, shared) = (page(true), page(false));
+        assert!(farthest(&own.pixels, &shared.pixels).0 <= 1, "{depth}");
+        assert_eq!(shared.work.render_passes, u64::from(depth) + 1);
+    }
+}
+
+/// Layers in layers at random, under clips, modes and fades, whose draws go past them or not,
+/// look alike whether they share targets or not.
+///
+/// Red-check: forget the numbers a target is shown by when it draws in an earlier one, or let a layer
+/// that draws past its bounds share a target.
+/// ```diff
+/// src/record/layer_share.rs
+/// -holder.shown_as.append(&mut drawn.shown_as);
+/// +let _ = (&holder, &drawn);
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -parts.iter().any(|part| shown.cut_to(*part) == shown)
+/// +parts.iter().any(|part| shown.cut_to(*part) == shown) || true
+/// ```
+#[test]
+fn layers_in_layers_look_as_in_targets_of_their_own() {
+    fn layer(
+        painter: &mut FramePainter,
+        random: &mut Numbers,
+        area: Rect<f64>,
+        depth: u32,
+        contents: &Contents,
+    ) {
+        let mode = match random.below(8) {
+            0 => BlendMode::Multiply,
+            1 => BlendMode::Overlay,
+            2 | 3 => BlendMode::DstIn,
+            _ => BlendMode::SrcOver,
+        };
+        let opacity = [0.4, 0.8, 1.0][random.below(3) as usize];
+        let cut = [0.0, 0.0, -2.5][random.below(3) as usize];
+        let paint = Paint::fill(Color::BLACK)
+            .with_opacity(opacity)
+            .with_blend_mode(mode);
+        painter.save();
+        if random.below(3) == 0 {
+            painter.clip_rrect(RRect::from_rect_circular(area, 5.0), Clip::AntiAlias);
+        }
+        painter.save_layer(Some(area.inflate(cut, cut)), &paint);
+        for _ in 0..=random.below(2) {
+            let color = Color::rgba(random.below(256) as u8, 90, random.below(256) as u8, 200);
+            let mut side = |most: f64| f64::from(random.below(8)) / 7.0 * most / 3.0;
+            let within = Rect::from_ltrb(
+                area.left() + side(area.width()),
+                area.top() + side(area.height()),
+                area.right() - side(area.width()),
+                area.bottom() - side(area.height()),
+            );
+            draw(painter, random.below(KINDS), within, color, contents);
+            match random.below(7) {
+                0 => blurred(painter, 1.0 + f64::from(random.below(4)), |painter| {
+                    painter.draw_rect(within, &Paint::fill(color));
+                }),
+                1 => painter.draw_shadow(&leaf(within), color, 3.0),
+                2 => turned(painter, within, [0.4, -0.3], |painter| {
+                    let own = Rect::from_xywh(0.0, 0.0, within.width(), within.height());
+                    painter.draw_rect(own, &Paint::fill(color));
+                }),
+                _ => {}
+            }
+            if depth > 0 && random.below(3) != 0 {
+                // One half or the other, so that two in one card may lie apart, or all of it.
+                let half = area.width() / 2.0;
+                let inner = match random.below(3) {
+                    side @ 0..2 if area.width() > 26.0 => {
+                        let left = area.left() + f64::from(side) * half;
+                        Rect::from_xywh(left, area.top(), half, area.height()).inflate(-1.0, -2.5)
+                    }
+                    _ => area.inflate(-2.5, -2.5),
+                };
+                layer(painter, random, inner, depth - 1, contents);
+            }
+        }
+        painter.restore_layer();
+        painter.restore();
+    }
+
+    // With one blend source a rounded clip is told in steps of 1/64 where a layer is composited apart, and
+    // two clips lie on each other here. The reading layers take such a mask on both.
+    let stages = [(true, 4), (false, 8)];
+    let stages = stages.map(|(two, most)| Some((Stage::with_two_blend_sources(two, SIZE)?, most)));
+    for (mut stage, most) in stages.into_iter().flatten() {
+        let contents = Contents::new(&mut stage);
+        let (mut own_passes, mut shared_passes) = (0, 0);
+        for seed in 1..=40 {
+            let mut frame = |apart: bool| {
+                let mut random = Numbers::new(seed);
+                let frame = stage.frame(|painter| {
+                    let graph = painter.replay_resources.frame_graph_mut();
+                    graph.keeps_composites_apart = apart;
+                    painter.draw_rect(
+                        Rect::from_xywh(0.0, 0.0, 110.0, 70.0),
+                        &Paint::fill(Color::rgb(40, 120, 220)),
+                    );
+                    for at in 0..12 {
+                        let (column, row) = (f64::from(at % 4), f64::from(at / 4));
+                        let (left, top) = (column * 36.0 + 0.1, row * 34.0 + 0.1);
+                        let side = 24.0 + f64::from(random.below(16));
+                        let area = Rect::from_xywh(left, top, side, side - 4.0);
+                        layer(painter, &mut random, area, 2, &contents);
+                    }
+                });
+                frame.expect("the frame renders")
+            };
+            let (own, shared) = (frame(true), frame(false));
+            let worst = farthest(&own.pixels, &shared.pixels);
+            assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
+            own_passes += own.work.render_passes;
+            shared_passes += shared.work.render_passes;
+        }
+        assert!(
+            shared_passes < own_passes,
+            "{shared_passes} passes where {own_passes} were"
+        );
+    }
+}
+
+/// Small layers piled in each card share targets as long as all of those hold no more pixels than the target
+/// around them, since one segment shows them all.
+///
+/// Red-check: let the targets inside grow like those of a page, which a segment holds a few of at a time.
+/// ```diff
+/// src/record/layer_share.rs
+/// -share_in(items, all, on, Some(spare));
+/// +let _ = spare;
+/// +share_in(items, all, on, None);
+/// ```
+#[test]
+fn piles_in_cards_hold_no_more_than_the_target_around_them() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..24 {
+            fading_with(painter, card(at), |painter| {
+                for step in 0..5 {
+                    let from = card(at).top_left();
+                    let aside = 8.0 + 8.0 * f64::from(step);
+                    let area = Rect::from_xywh(from.x + aside, from.y + aside, 40.0, 40.0);
+                    fading(painter, area, 0.5);
+                }
+            });
+        }
+    });
+    painter.release_frame_graph_for_test();
+    let Some(DrawItem::OpacityLayer(page)) = items.first() else {
+        panic!("the cards are layers");
+    };
+    let area = |layer: &PendingOpacityLayer| layer.target().width() * layer.target().height();
+    let held = page.items.iter().map(|item| match item {
+        DrawItem::OpacityLayer(inner) => area(inner),
+        _ => panic!("the cards hold layers alone"),
+    });
+    assert!(page.items.len() < 120, "some of them share");
+    assert!(held.sum::<f64>() <= area(page));
+}
+
+/// A clip opened inside a card lets the layer in it be wider than the card. Such cards keep their targets, each
+/// of which cuts the inner one to the card: the one around them all would leave it whole.
+///
+/// Red-check: let an inner layer of any size go along.
+/// ```diff
+/// src/record/layer_share.rs
+/// -&& parts_of(inner, &whole)
+/// -.iter()
+/// -.all(|part| stays_in_one(*part))
+/// ```
+#[test]
+fn a_card_with_a_wider_layer_in_it_keeps_its_target() {
+    let page = |wider: f64| {
+        items_of(|painter| {
+            for at in 0..2 {
+                fading_with(painter, card(at), |painter| {
+                    let around = card(at).inflate(wider, wider);
+                    painter.save();
+                    painter.clip_rrect(RRect::from_rect_circular(around, 9.0), Clip::AntiAlias);
+                    painter.save_layer(None, &Paint::fill(Color::BLACK).with_opacity(0.5));
+                    label(painter, around);
+                    label(painter, around.inflate(-9.0, -9.0));
+                    painter.restore_layer();
+                    painter.restore();
+                });
+            }
+        })
+    };
+    assert_eq!(page(-6.0), ["target of 2", "segment with 2"]);
+    assert_eq!(page(40.0), ["target of 1", "target of 1", "segment with 2"]);
+}
+
+/// A path with no analytic shadow, in `area`.
+fn leaf(area: Rect<f64>) -> Path {
+    let mut path = Path::new();
+    path.move_to(Point::new(area.left(), area.top()));
+    path.line_to(Point::new(area.right(), area.top() + 6.0));
+    path.line_to(Point::new(area.center().x, area.bottom()));
+    path.close();
+    path
+}
+
+/// The passes of a page of 24 cards that fade, with what `inner` draws in each, apart and together.
+fn passes_of_cards_with(inner: impl Fn(&mut FramePainter, Rect<f64>)) -> (u64, u64) {
+    let mut stage = Stage::new(WINDOW);
+    let mut page = |apart: bool| {
+        let frame = stage.frame(|painter| {
+            let graph = painter.replay_resources.frame_graph_mut();
+            graph.keeps_composites_apart = apart;
+            for at in 0..24 {
+                let area = card(at).inflate(-18.0, -18.0);
+                fading_with(painter, card(at), |painter| inner(painter, area));
+            }
+        });
+        frame.expect("the frame renders")
+    };
+    let (own, shared) = (page(true), page(false));
+    let worst = farthest(&own.pixels, &shared.pixels);
+    assert!(worst.0 <= 2, "{worst:?} levels off, x, y");
+    (own.work.render_passes, shared.work.render_passes)
+}
+
+/// A page of cards that each hold a path shadow, a blur or two apart costs the passes of one card: their tiles lie in
+/// the sheets of one list. Where each holds two blurs on each other, or a picture turned under a camera, their inputs hold
+/// more texels than the page has pixels, and what the first sheet has no room for begins another.
+///
+/// Red-check: leave each card's shadow, its blur, what the blur reads or its groups to itself.
+/// ```diff
+/// src/record/shadow_sheet.rs
+/// -shown.sheet = *sheet.get_or_insert(shown.content);
+/// +let _ = sheet.get_or_insert(shown.content);
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -filter_sheet::share_passes(items, around.size());
+/// +let _ = around;
+/// ```
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -parts.extend(others);
+/// -Some(grown)
+/// +let _ = others;
+/// +None
+/// ```
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -shared_of(before.iter_mut(), sheet).members += 1;
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -&& parts_of(inner, &whole)
+/// -.iter()
+/// -.all(|part| stays_in_one(*part))
+/// +&& stays_in_one(whole)
+/// ```
+#[test]
+fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
+    let shadow = |painter: &mut FramePainter, area: Rect<f64>| {
+        painter.draw_shadow(&leaf(area), Color::BLACK, 6.0);
+    };
+    let glow = |painter: &mut FramePainter, area: Rect<f64>, sigma: f64| {
+        blurred(painter, sigma, |painter| {
+            painter.draw_rect(area, &Paint::fill(Color::rgb(230, 220, 60)));
+        });
+    };
+    let blur = |painter: &mut FramePainter, area: Rect<f64>| glow(painter, area, 3.0);
+    let turn = |painter: &mut FramePainter, area: Rect<f64>| {
+        turned(painter, area, [0.4, -0.3], |painter| {
+            label(painter, Rect::from_xywh(0.0, 0.0, 40.0, 40.0));
+        });
+    };
+    let two_blurs = |painter: &mut FramePainter, area: Rect<f64>| {
+        glow(painter, area.inflate(-14.0, 0.0), 2.0);
+        glow(painter, area.inflate(-14.0, -9.0), 4.0);
+    };
+    // A half of each card is a group of its own, so the lists are joined within a card and then across the page.
+    let halves = |painter: &mut FramePainter, area: Rect<f64>| {
+        for left in [area.left() - 9.0, area.left() + 31.0] {
+            let half = Rect::from_xywh(left, area.top(), 32.0, area.height());
+            fading_with(painter, half, |painter| {
+                glow(
+                    painter,
+                    Rect::from_xywh(left + 4.0, area.top() + 4.0, 8.0, 40.0),
+                    1.0,
+                );
+                glow(
+                    painter,
+                    Rect::from_xywh(left + 20.0, area.top() + 4.0, 8.0, 40.0),
+                    1.0,
+                );
+            });
+        }
+    };
+    let apart = |painter: &mut FramePainter, area: Rect<f64>| {
+        glow(
+            painter,
+            Rect::from_xywh(area.left(), area.top(), 12.0, 50.0),
+            1.0,
+        );
+        glow(
+            painter,
+            Rect::from_xywh(area.right() - 12.0, area.top(), 12.0, 50.0),
+            1.0,
+        );
+    };
+    assert_eq!(passes_of_cards_with(shadow), (145, 5));
+    assert_eq!(passes_of_cards_with(blur), (145, 5));
+    assert_eq!(passes_of_cards_with(two_blurs), (265, 12));
+    assert_eq!(passes_of_cards_with(turn), (121, 10));
+    assert_eq!(passes_of_cards_with(apart), (241, 5));
+    assert_eq!(passes_of_cards_with(halves), (529, 6));
+    let groups = |painter: &mut FramePainter, area: Rect<f64>| {
+        for left in [area.left() - 9.0, area.left() + 31.0] {
+            let half = Rect::from_xywh(left, area.top(), 32.0, area.height());
+            fading_with(painter, half, |painter| {
+                fading(painter, half.inflate(-6.0, -6.0), 0.5);
+            });
+        }
+    };
+    assert_eq!(passes_of_cards_with(groups), (241, 4));
+}
+
+/// Cards whose shadows, with the layers in the cards beside them, make more texels together than the page has pixels take
+/// a target after another, since one segment shows all that are in one.
+///
+/// Red-check: join them whatever they hold, or count the shadows alone.
+/// ```diff
+/// src/record/layer_share.rs
+/// -&& *texels + more_texels <= on.pixels.area()
+/// ```
+/// ```diff
+/// src/record/layer_share.rs
+/// -DrawItem::OpacityLayer(inner) => pixels_of(inner.target()).cut_to(pixels).area(),
+/// +DrawItem::OpacityLayer(inner) => 0.0 * pixels_of(inner.target()).cut_to(pixels).area(),
+/// ```
+#[test]
+fn shadows_in_cards_hold_no_more_than_the_page() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..24 {
+            fading_with(painter, card(at), |painter| {
+                if at % 2 == 0 {
+                    painter.draw_shadow(&leaf(card(at)), Color::BLACK, 8.0);
+                } else {
+                    fading_with(painter, card(at), |painter| label(painter, card(at)));
+                }
+            });
+        }
+    });
+    painter.release_frame_graph_for_test();
+    let mut targets = 0;
+    for item in &items {
+        let DrawItem::OpacityLayer(target) = item else {
+            continue;
+        };
+        targets += 1;
+        let made = target.items.iter().map(|item| match item {
+            DrawItem::PathShadow(op) => op.shown_texels(),
+            DrawItem::OpacityLayer(inner) => inner.target().width() * inner.target().height(),
+            _ => panic!("the cards hold shadows and layers alone"),
+        });
+        assert!(made.sum::<f64>() <= f64::from(WINDOW.0) * f64::from(WINDOW.1));
+    }
+    assert_eq!(targets, 2);
+}
+
+fn layers(items: &[DrawItem]) -> impl Iterator<Item = &PendingOpacityLayer> {
+    items.iter().filter_map(|item| match item {
+        DrawItem::OpacityLayer(layer) => Some(layer),
+        _ => None,
+    })
+}
+
+/// Layers inside two halves of a card share a target that covers what lies between them as well, and it counts where
+/// the halves of all cards are then held against the target around them.
+///
+/// Red-check: keep what was counted before the layers inside shared.
+/// ```diff
+/// src/record/layer_share.rs
+/// -*texels = held;
+/// +let _ = texels;
+/// ```
+#[test]
+fn layers_that_came_to_share_count_as_they_are() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..22 {
+            fading_with(painter, card(at), |painter| {
+                let area = card(at);
+                if at < 10 {
+                    fading_with(painter, area, |painter| {
+                        painter.draw_shadow(&leaf(area), Color::BLACK, 8.0);
+                    });
+                    return;
+                }
+                for (half, edge) in [(0.0, 2.0), (46.0, 74.0)] {
+                    let half = Rect::from_xywh(area.left() + half, area.top(), 44.0, 90.0);
+                    let edge = Rect::from_xywh(area.left() + edge, area.top() + 5.0, 14.0, 80.0);
+                    fading_with(painter, half, |painter| fading(painter, edge, 0.5));
+                }
+            });
+        }
+    });
+    painter.release_frame_graph_for_test();
+    let area = |layer: &PendingOpacityLayer| layer.target().width() * layer.target().height();
+    for page in layers(&items) {
+        for group in layers(&page.items) {
+            let made = group.items.iter().map(|item| match item {
+                DrawItem::PathShadow(op) => op.shown_texels(),
+                DrawItem::OpacityLayer(inner) => area(inner),
+                _ => panic!("the groups hold shadows and layers alone"),
+            });
+            let made = made.sum::<f64>();
+            assert!(made <= area(page), "{made} texels in {}", area(page));
+        }
     }
 }

@@ -27,6 +27,7 @@ import android.text.Editable;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
 import android.view.DragEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -193,6 +194,8 @@ public final class FluiView extends View {
     private Object contrast;
     /** The node provider, while the native side has an accessibility bridge for this view. */
     private AccessibilityNodeProvider nodes;
+    /** The frame around the node a screen reader is on. */
+    private final FluiReaderFrame readerFrame;
     /** The system's accessibility manager; {@code null} where the context has none. */
     private final AccessibilityManager accessibility;
     /**
@@ -236,6 +239,7 @@ public final class FluiView extends View {
         };
         accessibility =
                 (AccessibilityManager) activity.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        readerFrame = new FluiReaderFrame(this);
         services = new AccessibilityManager.AccessibilityStateChangeListener() {
             @Override
             public void onAccessibilityStateChanged(boolean enabled) {
@@ -261,6 +265,9 @@ public final class FluiView extends View {
      * is not asked: other services read the tree without it.
      */
     void servicesChanged() {
+        if (accessibility == null || !accessibility.isEnabled()) {
+            readerFrame.hide();
+        }
         long handle = this.handle;
         if (handle != 0) {
             nativeAccessibilityServices(handle, accessibility != null && accessibility.isEnabled());
@@ -304,6 +311,7 @@ public final class FluiView extends View {
 
     @Override
     protected void onDetachedFromWindow() {
+        readerFrame.hide();
         stopObserving();
         super.onDetachedFromWindow();
     }
@@ -345,6 +353,7 @@ public final class FluiView extends View {
     public void detach() {
         handle = 0;
         nodes = null;
+        readerFrame.hide();
         setAccessibilityDelegate(null);
         stopObserving();
         editing = false;
@@ -374,6 +383,17 @@ public final class FluiView extends View {
         if (handle != 0) {
             nativePointerCaptureChanged(handle, hasCapture);
         }
+    }
+
+    /**
+     * Takes every touch the native input queue passes on, which the library
+     * has read by then. From Android 15 the decor view reads the progress of
+     * a back swipe from the touches it hands to a child, and it hands a move
+     * only to the child that took the press (ADR-0547).
+     */
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        return true;
     }
 
     /** Every view of the window hears the window's focus change. */
@@ -1128,8 +1148,20 @@ public final class FluiView extends View {
             servicesChanged();
         } else {
             nodes = null;
+            readerFrame.hide();
             setAccessibilityDelegate(null);
         }
+    }
+
+    /** The native side applied a change of the semantics tree. */
+    public void nodesChanged() {
+        readerFrame.moved();
+    }
+
+    /** The node of {@code virtualViewId} as a service sees it; {@code null} when there is none. */
+    AccessibilityNodeInfo node(int virtualViewId) {
+        AccessibilityNodeProvider nodes = this.nodes;
+        return nodes == null ? null : nodes.createAccessibilityNodeInfo(virtualViewId);
     }
 
     /** Hands the framework {@link #nodes}, while the native bridge lives. */
@@ -1162,8 +1194,12 @@ public final class FluiView extends View {
         @Override
         public boolean performAction(int virtualViewId, int action, Bundle arguments) {
             long handle = FluiView.this.handle;
-            return handle != 0
+            boolean taken = handle != 0
                     && nativePerformAction(handle, FluiView.this, virtualViewId, action, arguments);
+            if (taken) {
+                readerFrame.performed(virtualViewId, action);
+            }
+            return taken;
         }
     }
 

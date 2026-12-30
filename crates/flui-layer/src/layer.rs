@@ -18,7 +18,6 @@ mod clip_shape;
 mod clip_superellipse;
 mod color_filter;
 mod crossing;
-mod decoration_motion;
 mod effect;
 mod filter;
 mod follower;
@@ -30,6 +29,7 @@ mod offset;
 mod opacity;
 mod over_popups;
 mod picture;
+mod picture_motion;
 mod popup;
 mod shader_mask;
 mod transform;
@@ -45,7 +45,6 @@ pub use clip_shape::{LayerClip, RoundedShape};
 pub use clip_superellipse::ClipSuperellipseLayer;
 pub use color_filter::ColorFilterLayer;
 pub use crossing::{CrossingLayer, PlanePart};
-pub use decoration_motion::DecorationMotionLayer;
 pub use effect::{Effect, EffectReach};
 pub use filter::LayerFilter;
 use flui_foundation::geometry::{Offset, Point, Rect};
@@ -59,6 +58,7 @@ pub use offset::OffsetLayer;
 pub use opacity::{GroupComposite, OpacityLayer};
 pub use over_popups::OverPopupsLayer;
 pub use picture::PictureLayer;
+pub use picture_motion::{MovingDecoration, MovingPicture, PictureMotionLayer};
 pub use popup::PopupLayer;
 pub use shader_mask::ShaderMaskLayer;
 pub use transform::{Motion, TransformLayer};
@@ -76,9 +76,10 @@ use crate::track::{BlurTrack, ClipTrack, ColorTrack, MotionTrack, TrackTime, Tra
 /// Hot-path payloads (`Picture`, `ClipRect`, `Offset`, `Transform`, `Opacity`,
 /// `Leader`) sit inline with `TransformLayer`'s 2D affine fast-path, and so do
 /// `ColorFilter` and `ImageFilter`, which share their filter with whoever
-/// states it, so steady animation ticks and `SceneWriter::with_effects`
-/// updates allocate nothing; the eight larger clip, mask, backdrop, follower,
-/// annotation and surface payloads sit behind `Arc` so a [`Layer`] and an
+/// states it, and the rounded clips, whose corners share one radius or sit behind `Arc`
+/// ([`LayerClip`]), so steady animation ticks and `SceneWriter::with_effects`
+/// updates allocate nothing; the seven larger path clip, mask, backdrop, follower,
+/// annotation, surface and popup payloads sit behind `Arc` so a [`Layer`] and an
 /// [`Effect`] fit in one 64-byte cache line and clone without heap allocation.
 ///
 /// ```rust
@@ -105,11 +106,11 @@ pub enum Layer {
     /// Clips the subtree to a rectangle.
     ClipRect(ClipRectLayer),
     /// Clips the subtree to a rounded rectangle.
-    ClipRRect(Arc<ClipRRectLayer>),
+    ClipRRect(ClipRRectLayer),
     /// Clips the subtree to a path.
     ClipPath(Arc<ClipPathLayer>),
     /// Clips the subtree to a superellipse (iOS-style squircle).
-    ClipSuperellipse(Arc<ClipSuperellipseLayer>),
+    ClipSuperellipse(ClipSuperellipseLayer),
     /// Translates the subtree.
     Offset(OffsetLayer),
     /// Transforms the subtree by a matrix.
@@ -122,8 +123,8 @@ pub enum Layer {
     Crossing(CrossingLayer),
     /// Moves the points and colours of the subtree's mesh gradients.
     MeshMotion(MeshMotionLayer),
-    /// Draws the moving decoration of a box in place of its subtree.
-    DecorationMotion(DecorationMotionLayer),
+    /// Draws a picture that moves in place of its subtree (ADR-0606).
+    PictureMotion(PictureMotionLayer),
     /// Filters the subtree's pixels (blur, dilate, erode).
     ImageFilter(ImageFilterLayer),
     /// Masks the subtree with a shader.
@@ -150,7 +151,7 @@ impl Layer {
     /// The rectangle this layer defines, for the variants that define one.
     ///
     /// Transform-like and effect-only containers (`Offset`, `Transform`,
-    /// `Opacity`, `ColorFilter`, `Crossing`, `MeshMotion`, `DecorationMotion`, `ImageFilter`) have no bounds of their own,
+    /// `Opacity`, `ColorFilter`, `Crossing`, `MeshMotion`, `PictureMotion`, `ImageFilter`) have no bounds of their own,
     /// and a `Follower`'s depend on composite-time resolution.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
@@ -172,7 +173,7 @@ impl Layer {
             | Layer::ColorFilter(_)
             | Layer::Crossing(_)
             | Layer::MeshMotion(_)
-            | Layer::DecorationMotion(_)
+            | Layer::PictureMotion(_)
             | Layer::ImageFilter(_)
             | Layer::Follower(_)
             | Layer::OverPopups(_) => None,
@@ -190,7 +191,7 @@ impl Layer {
             Layer::Opacity(layer) => layer.track().map(MotionTrack::settles_at),
             Layer::ColorFilter(layer) => layer.track().map(ColorTrack::settles_at),
             Layer::MeshMotion(layer) => Some(layer.track().settles_at()),
-            Layer::DecorationMotion(layer) => Some(layer.track().settles_at()),
+            Layer::PictureMotion(layer) => Some(layer.settles_at()),
             Layer::ImageFilter(layer) => layer.track().map(BlurTrack::settles_at),
             Layer::BackdropFilter(layer) => layer.settles_at(),
             Layer::ClipRRect(layer) if layer.is_clipping() => {
@@ -246,7 +247,7 @@ impl Layer {
             | Layer::ColorFilter(_)
             | Layer::Crossing(_)
             | Layer::MeshMotion(_)
-            | Layer::DecorationMotion(_)
+            | Layer::PictureMotion(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)
             | Layer::Follower(_)
@@ -303,7 +304,7 @@ impl Layer {
             Layer::ColorFilter(_) => "ColorFilter",
             Layer::Crossing(_) => "Crossing",
             Layer::MeshMotion(_) => "MeshMotion",
-            Layer::DecorationMotion(_) => "DecorationMotion",
+            Layer::PictureMotion(_) => "PictureMotion",
             Layer::ImageFilter(_) => "ImageFilter",
             Layer::ShaderMask(_) => "ShaderMask",
             Layer::BackdropFilter(_) => "BackdropFilter",
@@ -338,7 +339,7 @@ impl Layer {
             (Layer::ColorFilter(a), Layer::ColorFilter(b)) => a == b,
             (Layer::Crossing(a), Layer::Crossing(b)) => a == b,
             (Layer::MeshMotion(a), Layer::MeshMotion(b)) => a == b,
-            (Layer::DecorationMotion(a), Layer::DecorationMotion(b)) => a == b,
+            (Layer::PictureMotion(a), Layer::PictureMotion(b)) => a == b,
             (Layer::ImageFilter(a), Layer::ImageFilter(b)) => a == b,
             (Layer::ShaderMask(a), Layer::ShaderMask(b)) => a == b,
             (Layer::BackdropFilter(a), Layer::BackdropFilter(b)) => a == b,
@@ -399,21 +400,21 @@ layer_from_impls! {
     inline {
         Picture => PictureLayer;
         ClipRect => ClipRectLayer;
+        ClipRRect => ClipRRectLayer;
+        ClipSuperellipse => ClipSuperellipseLayer;
         Offset => OffsetLayer;
         Transform => TransformLayer;
         Opacity => OpacityLayer;
         ColorFilter => ColorFilterLayer;
         Crossing => CrossingLayer;
         MeshMotion => MeshMotionLayer;
-        DecorationMotion => DecorationMotionLayer;
+        PictureMotion => PictureMotionLayer;
         ImageFilter => ImageFilterLayer;
         Leader => LeaderLayer;
         OverPopups => OverPopupsLayer;
     }
     shared {
-        ClipRRect => ClipRRectLayer;
         ClipPath => ClipPathLayer;
-        ClipSuperellipse => ClipSuperellipseLayer;
         ShaderMask => ShaderMaskLayer;
         BackdropFilter => BackdropFilterLayer;
         Follower => FollowerLayer;
@@ -481,6 +482,15 @@ mod tests {
             "size_of::<OpacityLayer>() must be <= 40 bytes, got {}",
             std::mem::size_of::<OpacityLayer>()
         );
+        for clip in [
+            std::mem::size_of::<ClipRRectLayer>(),
+            std::mem::size_of::<ClipSuperellipseLayer>(),
+        ] {
+            assert!(
+                clip <= 56,
+                "a rounded clip layer must be <= 56 bytes, got {clip}"
+            );
+        }
         // Exact round-trip for both 2D affine and full 3D perspective matrices.
         let affine = flui_foundation::geometry::Matrix4::translation(12.5, -7.25, 0.0)
             * flui_foundation::geometry::Matrix4::rotation_z(0.35);

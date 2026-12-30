@@ -753,7 +753,7 @@ fn is_effect(layer: &Layer) -> bool {
             | Layer::ColorFilter(_)
             | Layer::Crossing(_)
             | Layer::MeshMotion(_)
-            | Layer::DecorationMotion(_)
+            | Layer::PictureMotion(_)
             | Layer::ImageFilter(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)

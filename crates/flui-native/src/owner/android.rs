@@ -192,8 +192,12 @@ mod hooks {
             event: &android_activity::input::MotionEvent<'_>,
         ) -> Option<(i32, f32, f32)>;
 
-        /// What `event` means; `composing` says whether the input method
-        /// composes now, so a key it passed on is still its own.
+        /// Whether `event` presses a key that acts on a field's text or caret:
+        /// one the input method declined ends its composition.
+        fn edits_text(&self, event: &android_activity::input::KeyEvent<'_>) -> bool;
+
+        /// What `event` means; `composing` says whether the input method still
+        /// composes, a declined key that acts on text having ended that.
         fn key(
             &self,
             app: &AndroidApp,
@@ -409,6 +413,15 @@ mod tests {
     /// served it from a request that reached nothing. The window takes only a
     /// `CountedDelivery`, so this is the delivery it holds. Red-check: build
     /// the delivery with `WindowDelivery::new`.
+    /// ```diff
+    /// src/owner/android.rs
+    /// -        CountedDelivery(WindowDelivery::counting_frames(
+    /// -            handler,
+    /// -            capabilities,
+    /// -            frames,
+    /// -        ))
+    /// +        CountedDelivery(WindowDelivery::new(handler, capabilities))
+    /// ```
     #[test]
     fn a_window_frame_raises_the_loop_count() {
         use flui_platform::input::capabilities::InputCapabilities;

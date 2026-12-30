@@ -147,14 +147,14 @@ pub(super) const PAGE: Page = Page {
             name: "Each TextBaseline, the children on their baselines",
             build: || {
                 stage::cases(
-                    232.0,
+                    248.0,
                     &[
                         ("TextBaseline::Alphabetic", TextBaseline::Alphabetic),
                         ("TextBaseline::Ideographic", TextBaseline::Ideographic),
                     ],
                     |baseline| {
                         stage::ground(
-                            56.0,
+                            104.0,
                             Flex::new(
                                 FlexDirection::Horizontal,
                                 (
