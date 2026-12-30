@@ -274,21 +274,22 @@ fn tracks(t: &mut Tester) -> usize {
 /// run turned back nor the time of arrival is lost between them, but for the one frame after
 /// which an idle animation starts.
 ///
-/// Red-check: leave the arrival term out of `CubicBezierTrack::try_continuing_from`, or the
-/// reversal, the velocity or the time left out of `Underway::turn`.
+/// Red-check: leave the arrival term out of `CubicBezierTrack::try_continuing_from`; hand the run
+/// that takes a track's place no reversal or no velocity of it; or leave the time left out of
+/// `Turn::length`.
 /// ```diff
 /// /crates/flui-layer/src/track/bezier.rs
 /// -        track.arrival = (to - from.value) * curve.ease(1.0).velocity;
 /// ```
 /// ```diff
-/// /crates/flui-animation/src/turn.rs
-/// -            turn.reversal = self.reversal.interrupt(self.value, goal, motion, || {
-/// +            let _ = self.reversal.interrupt(self.value, goal, motion, || {
+/// src/animated/tracked_motion.rs
+/// -            reversal: self.reversal,
+/// +            reversal: Reversal::from_start(value),
 /// ```
 /// ```diff
-/// /crates/flui-animation/src/turn.rs
-/// -            velocity: self.velocity,
-/// +            velocity: V::ZERO,
+/// src/animated/tracked_motion.rs
+/// -            velocity.as_mut()[component] = sample.velocity;
+/// +            let _ = &mut velocity;
 /// ```
 /// ```diff
 /// /crates/flui-animation/src/turn.rs
