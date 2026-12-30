@@ -530,6 +530,7 @@ fn a_submenu_of_a_menu_that_scrolls_stands_beside_its_line() {
 #[test]
 fn a_dragged_menu_keeps_its_keys() {
     let mut menu = open_long();
+    menu.press(&["Home"]);
     let (before, _) = menu.span(item("Line 8"));
     let finger = HeldPointer::touch();
     finger.press(&mut menu.t, LogicalPoint::new(400.0, 400.0));
@@ -541,9 +542,12 @@ fn a_dragged_menu_keeps_its_keys() {
     let (after, _) = menu.span(item("Line 8"));
     assert!(after < before - 50.0, "scrolled: {before}, then {after}");
 
-    menu.press(&["Home"]);
-    assert!(menu.is_on("Line 0"));
-    menu.press(&["ArrowDown", " "]);
+    menu.press(&["ArrowDown"]);
+    assert!(
+        menu.is_on("Line 1"),
+        "the line after the one that had the focus"
+    );
+    menu.press(&[" "]);
     assert_eq!(menu.ran(), ["Line 1"]);
     menu.t.finish();
 }
