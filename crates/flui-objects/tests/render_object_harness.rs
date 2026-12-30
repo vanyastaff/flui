@@ -199,6 +199,8 @@ mod first_that_fits;
 mod flex_hit;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
+#[path = "harness/flutter_viewport_corpus.rs"]
+mod flutter_viewport_corpus;
 #[path = "harness/frame_contracts.rs"]
 mod frame_contracts;
 #[path = "harness/grid.rs"]
@@ -18389,6 +18391,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     first_that_fits,
     flex_hit,
     flutter_corpus,
+    flutter_viewport_corpus,
     frame_contracts,
     grid,
     icon,

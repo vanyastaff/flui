@@ -30,7 +30,7 @@
 | LV5. Движок под тестом: `Raster` и `Pixels` | шаг 1 сделан: `RasterBase::damage_for` отдаёт весь damage кадра окну и `flui-embed` (`a_frame_s_damage_is_composed_in_one_place`); окно кита с рендерером и шов `Pixels` сделаны (`TestWindow::drawn_by`, `Present`; `a_window_s_kept_image_is_its_scene_drawn_whole`); `Present` движком сделан (`flui_engine::testing::WindowRenderers`, `flui::testing::golden::window_renderer`; `a_window_s_renderer_draws_what_a_cold_one_draws`); шов `Raster` сделан (`Present::present_recorded`; `a_raster_record_survives_what_was_drawn_before`, `what_the_renderer_recorded_is_told_from_what_it_drew`) | TP20; LV2 |
 | LV6. Золотой набор примитивов движка | сделана: 13 листов `matrix_*` в `crates/flui-engine/tests/golden/matrix.rs`; ошибка, подложенная в `arc_instanced.wgsl`, сдвигает лист дуги один, а в общий шейдер (прямоугольник, тень, заливка пути, глиф) листы тех примитивов, что им рисуются | TP20 |
 | LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
-| LV8. Корпус чисел Flutter | частично: 96 случаев сверены с Flutter 3.50.4, семь расходятся намеренно (`departs`); остались случаи слайверов (#3404) | `every_corpus_case_lays_out_as_flutter_does` |
+| LV8. Корпус чисел Flutter | готово: 96 деревьев боксов и 38 страниц со слайверами сверены с Flutter 3.50.4, по семь тех и других расходятся намеренно (`departs`) | `every_corpus_case_lays_out_as_flutter_does`, `every_viewport_of_the_corpus_lays_out_as_flutter_does` |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | сделана: `FrameReport::counters` отдаёт ключи растра окна с рендерером после ключей кадра (`a_report_s_raster_section_covers_the_frames_of_its_move`, `a_chunk_recorded_twice_moves_only_the_raster_keys`), отказ называет сдвинувшиеся по разделу (`a_hold_names_the_section_of_each_moved_key`); файлы базы не тронуты | LV5 для раздела `raster` |
 | LV10. `flui test --capture` и документы | частично: флаг, корень по коммиту, раздел «Поиск слоя», строка «Current forms», ADR-0406 §2 под фильтр; снятие пункта `docs/gaps.md` и `Implemented` ждут остальных задач | LV1, LV2 |
 | LV11. Цель `perf` движка | сделана: `crates/flui-engine/tests/perf/window_frames.rs`, четыре сценария над сценой из 1 000 кусков; подложенный промах кэша записей сдвигает в `window_panel_under_chunks` `chunks_recorded`, `recording_cache_hits` и `recording_cache_evictions`; X6 снят | LV5; опыт X6 |
@@ -128,11 +128,11 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
   ограничения, единственный источник случаев), Dart-тест в `generator/`, который пишет
   `layout.json` (случаи с ответом Flutter: смещение от корня и размер каждого узла), и табличный
   тест `flui-objects` над `RenderTester` (`tests/harness/flutter_corpus.rs`).
+  Рядом `viewports.json` и `viewport_layout.json`: слайверы в прокрученном окне, тест в
+  `tests/harness/flutter_viewport_corpus.rs`.
 - **Опыт:** X5.
 - **Проверка:** не меньше 60 случаев (W7); каждое расхождение закрыто дефектом или строкой
   `departs` с причиной.
-- **Остаток:** случаи слайверов
-  списка и сетки, когда читатель корпуса строит их узлы.
 
 ### LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей
 
