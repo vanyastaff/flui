@@ -420,6 +420,8 @@ mod scene3d_glb_layout;
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
 mod scene3d_glb_maps;
+#[path = "scene3d_glb_packed.rs"]
+mod scene3d_glb_packed;
 #[path = "scene3d_glb_quantized.rs"]
 mod scene3d_glb_quantized;
 #[path = "scene3d_morph_targets.rs"]

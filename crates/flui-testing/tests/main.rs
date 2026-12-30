@@ -353,6 +353,10 @@ mod owner_local_write_paths;
 #[path = "recompute.rs"]
 mod recompute;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "recompute_at_the_end.rs"]
+mod recompute_at_the_end;
+
 #[test]
 fn owner_local_write_paths() {
     run_table(

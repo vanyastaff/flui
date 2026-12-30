@@ -306,6 +306,7 @@ addressed_by_window_field!(
     crate::dialog::DialogAnswerParams,
     crate::dialog::DialogAnswerPathParams,
     crate::perf::PerfStartParams,
+    crate::timeline::TimelineParams,
     crate::events::AnnouncementsParams,
     crate::session::WindowParams,
     crate::tree::ReadParams,
@@ -782,6 +783,9 @@ macro_rules! __method_table {
             /// Judge runs against a target's budget.
             PerfExpect = "perf.expect", Driver, ReadOnly, leaves nothing, Perf,
                 $crate::perf::PerfExpectParams => $crate::perf::PerfVerdict;
+            /// Read a journal of the time line the lease's span asked for.
+            PerfRead = "perf.read", Agent(window), ReadOnly, touches span, Perf,
+                $crate::timeline::TimelineParams => $crate::timeline::Timeline;
             /// Begin keeping frame samples.
             PerfStart = "perf.start", Agent(window), ReadOnly, makes span, Perf,
                 $crate::perf::PerfStartParams => $crate::session::Empty;

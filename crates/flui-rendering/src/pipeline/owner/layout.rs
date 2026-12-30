@@ -629,7 +629,8 @@ impl PipelineOwner {
         // One `Rc` clone per dirty root; the walk borrows the cell once per
         // measurement, never across a child's layout.
         let text = self.text_handle();
-        let arena = match SubtreeArena::from_tree(
+        let work_track = self.work_track.upgrade();
+        let mut arena = match SubtreeArena::from_tree(
             &mut self.render_tree,
             id,
             &self.layout_poison,
@@ -651,6 +652,7 @@ impl PipelineOwner {
             Ok(arena) => arena,
             Err(error) => return (Err(error), flui_foundation::panic::FirstPanic::new()),
         };
+        arena.track_work(work_track);
 
         // Step 4: recursive walk via the arena, which enters one node per call
         // level and refuses a node already entered up the stack.

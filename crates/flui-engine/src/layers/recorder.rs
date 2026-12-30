@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    painter::{ChunkScope, ChunkStart},
+    painter::{Above, ChunkScope, ChunkStart},
     record::{
         budget::ScopeFault,
         cache::{CachePolicy, ChunkOrigin, ChunkSlot},
@@ -285,9 +285,11 @@ impl Recorder<'_, '_> {
     /// Records `chunk`, or replays the recording the cache keeps of it.
     fn record_chunk(&mut self, site: Site<'_>, chunk: &Chunk) {
         let painter = self.backend.painter_mut();
+        let above = painter.go_beneath(chunk.commands());
         let ChunkStart::Record(scope) = painter.begin_chunk(chunk, self.reads) else {
             self.counters.recording_cache_hits =
                 self.counters.recording_cache_hits.saturating_add(1);
+            self.come_up(above);
             return;
         };
         let drawn_at = site.key().filter(|_| chunk.draws_a_native_view());
@@ -313,15 +315,25 @@ impl Recorder<'_, '_> {
             }
             Some(fault) => self.leave_out(site, fault, bounds),
         }
+        self.come_up(above);
     }
 
     /// Records `list`, of which no recording is kept, in a scope of its own (ADR-0463 §1).
     fn record_list(&mut self, site: Site<'_>, list: &DisplayList) {
+        let above = self.backend.painter_mut().go_beneath(list);
         let scope = self.backend.painter_mut().begin_list();
         dispatch_commands(list, self.backend);
         match scope.finish(self.backend.painter_mut(), None) {
             None => (self.backend.painter_mut()).note_recorded_chunk(list.bounds()),
             Some(kind) => self.leave_out(site, kind, list.bounds()),
+        }
+        self.come_up(above);
+    }
+
+    /// Puts back the panes a list was recorded beneath, if it was.
+    fn come_up(&mut self, above: Option<Above>) {
+        if let Some(above) = above {
+            self.backend.painter_mut().come_up(above);
         }
     }
 

@@ -35,7 +35,7 @@ mod spilled;
 use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
-use composer::{FragmentComposer, PaintOutcome};
+use composer::{FragmentComposer, PaintOutcome, PaintVisit};
 pub(super) use effect_layers::conjugate;
 use effect_layers::scope_layer;
 use kept_chunks::PaintedSlots;
@@ -855,65 +855,20 @@ impl PipelineOwner {
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {
-            let Some(op) = composer.take_op(at) else {
-                break;
-            };
-            // A child marker falls through to the loop below, the rest
-            // replay here.
-            let (slots, offset_override) = match op {
-                FragmentOp::Run(list) => {
-                    reach.add(Reach::of_run(list.damage_extent()));
-                    composer.append_run(&visit, list);
-                    continue;
-                }
-                FragmentOp::Measured(_) => {
-                    debug_assert!(false, "BUG: a drawing recorder measures no run");
-                    continue;
-                }
-                // Its painter reads back what it drew, which a measure
-                // cannot answer: the next walk paints it too.
-                FragmentOp::Unmeasured => {
-                    reach.only_a_paint_answers();
-                    continue;
-                }
-                // Ink that does not move with the node is not bounded by where
-                // the node is: the subtree is painted at every place it is put.
-                FragmentOp::Unplaced => {
-                    reach.add(Reach::Unbounded);
-                    continue;
-                }
-                FragmentOp::Push(scope) => {
-                    reach.open_scope(&scope, origin);
-                    painted_children.open_scope(&scope);
-                    // Follower hit-testing: capture the RenderId -> LayerId
-                    // correlation as a near-free byproduct of pushing a
-                    // Layer::Follower — `node_id` is already in scope from
-                    // this fragment-op replay loop, and `push_layer` hands
-                    // back the freshly-minted LayerId.
-                    let is_follower = matches!(scope, FragmentScope::Follower(_));
-                    let layer_id = composer.push_layer(node_id, scope_layer(scope, origin));
-                    if is_follower {
-                        composer.record_follower_correlation(node_id, layer_id, origin);
-                    }
-                    continue;
-                }
-                FragmentOp::PushTransform(transform) => {
-                    reach.open_transform();
-                    painted_children.open_transform();
-                    composer.push_layer(
-                        node_id,
-                        Effect::from(effect_layers::transform_layer(transform, origin)),
-                    );
-                    continue;
-                }
-                FragmentOp::Pop => {
-                    reach.close();
-                    painted_children.close_scope();
-                    composer.pop_layer();
-                    continue;
-                }
-                FragmentOp::Children(slots) => (slots, None),
-                FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
+            let Some((slots, offset_override)) = composer.children_at(at) else {
+                let Some(op) = composer.take_op(at) else {
+                    break;
+                };
+                replay_own(
+                    composer,
+                    op,
+                    node_id,
+                    origin,
+                    &visit,
+                    &mut reach,
+                    &mut painted_children,
+                );
+                continue;
             };
             let mut next = slots.start;
             while next < slots.end {
@@ -1187,9 +1142,9 @@ impl PipelineOwner {
             composer.work.recorder.0.ops_mut().drain(start..).collect();
         let mut reach = Reach::Nothing;
         for op in fill {
-            if let FragmentOp::Run(list) = op {
+            if let FragmentOp::Run(mut list) = op {
                 reach.add(Reach::of_run(list.damage_extent()));
-                composer.append_run(&visit, list);
+                composer.append_run(&visit, &mut list);
             }
         }
         if children > 0 {
@@ -1490,6 +1445,67 @@ impl ChildSlot {
     /// Where `child` stands in the layer space.
     fn position_of(&self, child: &crate::storage::RenderNode) -> Offset {
         self.origin + self.offset_override.unwrap_or_else(|| child.offset())
+    }
+}
+
+/// Replays `op`, which a node painted at `origin` recorded and which splices no child: what it
+/// draws itself, and the scopes it opens and closes.
+fn replay_own(
+    composer: &mut FragmentComposer<'_, '_, '_>,
+    mut op: FragmentOp,
+    node_id: RenderId,
+    origin: Offset,
+    visit: &PaintVisit,
+    reach: &mut FragmentReach,
+    painted_children: &mut PaintedChildren,
+) {
+    match &mut op {
+        FragmentOp::Run(list) => {
+            reach.add(Reach::of_run(list.damage_extent()));
+            composer.append_run(visit, list);
+        }
+        FragmentOp::Measured(_) => {
+            debug_assert!(false, "BUG: a drawing recorder measures no run");
+        }
+        // Its painter reads back what it drew, which a measure
+        // cannot answer: the next walk paints it too.
+        FragmentOp::Unmeasured => reach.only_a_paint_answers(),
+        // Ink that does not move with the node is not bounded by where
+        // the node is: the subtree is painted at every place it is put.
+        FragmentOp::Unplaced => reach.add(Reach::Unbounded),
+        FragmentOp::Push(_) => {
+            let FragmentOp::Push(scope) = op else { return };
+            reach.open_scope(&scope, origin);
+            painted_children.open_scope(&scope);
+            // Follower hit-testing: capture the RenderId -> LayerId
+            // correlation as a near-free byproduct of pushing a
+            // Layer::Follower: `push_layer` hands back the freshly
+            // minted LayerId.
+            let is_follower = matches!(scope, FragmentScope::Follower(_));
+            let layer_id = composer.push_layer(node_id, scope_layer(scope, origin));
+            if is_follower {
+                composer.record_follower_correlation(node_id, layer_id, origin);
+            }
+        }
+        FragmentOp::PushTransform(transform) => {
+            reach.open_transform();
+            painted_children.open_transform();
+            composer.push_layer(
+                node_id,
+                Effect::from(effect_layers::transform_layer(*transform, origin)),
+            );
+        }
+        FragmentOp::Pop => {
+            reach.close();
+            painted_children.close_scope();
+            composer.pop_layer();
+        }
+        FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => {
+            debug_assert!(
+                false,
+                "BUG: the walk reads the children of a fragment in place"
+            );
+        }
     }
 }
 
