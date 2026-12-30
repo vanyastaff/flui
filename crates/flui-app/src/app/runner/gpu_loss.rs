@@ -32,8 +32,8 @@ struct State {
     context_lost: bool,
     /// A rebuild is running; a second one would race it for the renderer.
     rebuilding: bool,
-    /// A context was built once, so the system has a GPU FLUI draws on.
-    built: bool,
+    /// The browser gave a device once, so the system has a GPU FLUI draws on.
+    had_device: bool,
     /// A rebuild finished: the canvas starts empty, so the presentation must
     /// paint everything again.
     repaint_owed: bool,
@@ -69,7 +69,7 @@ impl GpuLossLedger {
 
     /// The graphics device is lost (`GPUDevice.lost`, which the GPU context
     /// reports to the raster host).
-    /// A new one can be asked for at once.
+    /// A new one can be asked for at once, though a browser may have none to give yet.
     pub(super) fn record_device_loss(&self) {
         self.update(|state| state.rebuild_owed = true);
     }
@@ -122,8 +122,9 @@ impl GpuLossLedger {
 
 /// The right to rebuild the renderer, held until the rebuild ends.
 ///
-/// Dropping it without [`complete`](Self::complete) — the rebuild failed, was
-/// abandoned, or its future was dropped unfinished — owes the rebuild again,
+/// Dropping it without [`complete`](Self::complete) or a final
+/// [`no_device`](Self::no_device): the rebuild failed, was
+/// abandoned, or its future was dropped unfinished. That owes the rebuild again,
 /// to the next wake rather than at once: a driver still resetting would be
 /// asked in a tight loop, and the browser's animation frames pace a visible
 /// tab.
@@ -149,14 +150,19 @@ impl RebuildClaim {
         self.end = End::Built;
     }
 
+    /// The browser gave a device, whatever becomes of the build it is for.
+    pub(super) fn device_given(&self) {
+        self.ledger.update(|state| state.had_device = true);
+    }
+
     /// No backend gave a device. Answers whether the system is below what FLUI
     /// draws on, so asking again finds the same.
     ///
-    /// A page that had a context once is not on such a system: a browser whose GPU
+    /// A page that had a device once is not on such a system: a browser whose GPU
     /// process has just died answers with no adapter until the next one runs, and the
     /// build stays owed.
     pub(super) fn no_device(mut self) -> bool {
-        let unsupported = !self.ledger.state.get().built;
+        let unsupported = !self.ledger.state.get().had_device;
         if unsupported {
             self.end = End::Unsupported;
         }
@@ -172,7 +178,6 @@ impl Drop for RebuildClaim {
             match end {
                 End::Owed => state.rebuild_owed = true,
                 End::Built => {
-                    state.built = true;
                     state.repaint_owed = true;
                 }
                 End::Unsupported => {}
@@ -302,7 +307,10 @@ mod tests {
         assert!(!loss.take_repaint_owed(), "nothing was built");
 
         let loss = ledger();
-        loss.claim_initialization().complete();
+        let first = loss.claim_initialization();
+        first.device_given();
+        // Its canvas took no slot: the device is known all the same.
+        drop(first);
         loss.record_device_loss();
         for _ in 0..3 {
             let claim = loss

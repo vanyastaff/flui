@@ -487,7 +487,10 @@ impl WebFrameDriver {
                 return;
             }
             let mut bootstrap = match built {
-                Ok(bootstrap) => bootstrap,
+                Ok(bootstrap) => {
+                    claim.device_given();
+                    bootstrap
+                }
                 Err(error) => {
                     let unsupported = crate::app::UnsupportedSystem::from_renderer(&error);
                     if let Some(unsupported) = unsupported
