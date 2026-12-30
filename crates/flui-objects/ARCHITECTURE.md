@@ -1729,23 +1729,22 @@ as follows.
   is away from its start
   ([gaps](../../docs/gaps.md#a-floating-header-hears-a-nested-scroll-only-once-the-nested-scrollable-reaches-its-start)).
 - **Overscroll at the boundary** (#54059). The inner scrollable's own physics answers a pull past
-  its edge, and what it leaves goes up the chain (§5); `Contain` keeps it (§6). A bouncing list at its start overscrolls itself, and the list around it stays at its start, held
-  there by the clamp a drag remainder meets at its extents
+  its edge, and what it leaves goes up the chain (§5); `Contain` keeps it (§6). A bouncing list at its
+  start overscrolls itself, and the list around it stays at its start, since the inner one holds the latch
   (`a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it`),
   `contained_scrollable_keeps_its_remainder` pins `Contain`, and a fling residual reaches a
   bouncing scrollable at its extent, which overshoots (§4,
-  `nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`). A drag remainder never
-  takes a bouncing ancestor past its extent, and ADR-0209 does not say whether it should
-  ([gaps](../../docs/gaps.md#a-drag-at-a-nested-scrollables-edge-never-stretches-the-scrollable-around-it)).
+  `nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`). What a clamping list leaves of a
+  drag stretches the bouncing list around it too (ADR-0615 §1,
+  `a_drag_past_a_clamping_list_stretches_the_bouncing_list_around_it`).
 - **A fling handed across the boundary**. The leaf runs the fling and a participant
   above takes part of each step, so a header's collapse and the list's motion are one run, and
   a residual the list leaves at its edge goes on in the header or in the scrollable around it
   under the same sequence (§4): `collapsing_header_inherits_the_fling_across_its_collapse`,
   `fling_handoff_inherits_sequence_across_three_levels`. The residual is the run's speed at the
   edge and the outer list moves at it on the frame right after the crossing
-  (`a_fling_handed_across_the_boundary_keeps_its_speed`), though no fling is handed the other way,
-  from the outer list to the inner one
-  ([gaps](../../docs/gaps.md#a-fling-is-never-handed-from-a-scrollable-to-the-one-inside-it)).
+  (`a_fling_handed_across_the_boundary_keeps_its_speed`). No fling goes the other way, from the outer
+  list to the inner one (ADR-0615 §4, `a_fling_of_the_outer_list_leaves_the_list_inside_it`).
 - **A snapping header under a pull to refresh**. `post_scroll` runs leaf to root, so a
   pull at the list's start opens the header before it reaches the indicator. The indicator decides at
   `released` (§1), refreshing past its threshold; the header settles by its policy once the

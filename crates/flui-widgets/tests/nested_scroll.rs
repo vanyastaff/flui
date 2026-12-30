@@ -4669,28 +4669,38 @@ pub(crate) fn a_drag_past_a_clamping_list_stretches_the_bouncing_list_around_it(
             300.0,
             list_at_the_top_of_a_bouncing_list(&outer, &inner),
         );
-        // By the outer list's own content, then by the list inside it.
-        let [own, through] = [205.0, 60.0].map(|from| {
-            let mut furthest = 0.0_f64;
-            seq::slow_stepped(
-                &mut t,
-                device,
-                at(150.0, from),
-                at(150.0, from + 90.0),
-                || furthest = furthest.min(outer.pixels()),
-            );
-            t.settle();
-            assert_eq!(
-                (outer.pixels(), inner.pixels()),
-                (0.0, 0.0),
-                "{device:?}: it springs back"
-            );
-            furthest
+        let physics = flui_widgets::BouncingScrollPhysics::new();
+        let drag = |from: &ScrollMetrics| {
+            flui_widgets::ScrollPhysics::apply_boundary_conditions(
+                &physics,
+                from,
+                from.pixels - 9.0,
+            )
+        };
+        let mut track = Vec::new();
+        let mut before = ScrollMetrics::from(&outer.position());
+        seq::slow_stepped(&mut t, device, at(150.0, 60.0), at(150.0, 150.0), || {
+            // A step of the finger is 9 px.
+            let own = drag(&before);
+            before = ScrollMetrics::from(&outer.position());
+            track.push((before.pixels, own));
         });
-        assert!(own < -10.0, "{device:?}: stretched to {own}");
+        let first = track.iter().position(|(pixels, _)| *pixels != 0.0);
+        let first = first.unwrap_or_else(|| panic!("{device:?}: it stretches: {track:?}"));
+        // The step that starts the drag brings what the finger went before it.
+        let steps = &track[first + 1..track.len() - 1];
+        assert!(steps.len() > 3, "{device:?}: {track:?}");
         assert!(
-            (own - through).abs() < 1e-9,
-            "{device:?}: {through} through the inner list, {own} by itself"
+            steps
+                .iter()
+                .all(|(pixels, own)| (pixels - own).abs() < 1e-9),
+            "{device:?}: each step goes where a drag of its own would, offset and that: {track:?}"
+        );
+        t.settle();
+        assert_eq!(
+            (outer.pixels(), inner.pixels()),
+            (0.0, 0.0),
+            "{device:?}: it springs back"
         );
 
         let mut path = line(at(150.0, 60.0), at(150.0, 150.0), 10);
