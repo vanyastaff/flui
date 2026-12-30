@@ -550,7 +550,11 @@ fn a_key_let_go_under_a_grab_is_released_as_the_grab_ends() {
     other.flush().expect("flush");
     run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
     let shift = Key::Named(NamedKey::Shift);
-    assert_eq!(up(&handler), [shift.clone()], "Shift is up, E still down");
+    assert_eq!(
+        up(&handler),
+        std::slice::from_ref(&shift),
+        "E is still down"
+    );
     xtest.key(KEYCODE_E, false);
     run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
     assert_eq!(up(&handler), [shift, Key::character("e")]);
