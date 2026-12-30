@@ -46,7 +46,7 @@ use mesh_pages::{MeshPages, MeshPlacement};
 
 use crate::record::gpu_pages::PageUploads;
 use crate::record::path_tiles::{
-    MAX_HALF_BOX, PathTiler, TileScale, contours,
+    MAX_HALF_BOX, PathTiler, PathTiles, TileRefusal, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
     stroke::{Stroke, StrokeOutliner},
 };
@@ -92,9 +92,16 @@ pub(crate) enum SolidPathHit<'a> {
 pub(crate) struct TileHit {
     pub(crate) slot: EntryId,
     pub(crate) generation: Generation,
+    /// The scale the tiles are cut at: that of the draw, or a coarser one where a grid of that
+    /// one would have too many cells.
+    pub(crate) scale: TileScale,
     /// The box the fill colours a pixel in, `[left, top, right, bottom]` in
     /// tile space, which starts at `anchor`.
     pub(crate) bounds: [f32; 4],
+    /// The box of the path's contour before tile space leans ([`PathTiles::contour`]).
+    ///
+    /// [`PathTiles::contour`]: crate::record::path_tiles::PathTiles::contour
+    pub(crate) contour: [f64; 4],
     /// Where the drawn path's first contour starts, in the path's own space:
     /// the origin of the tile space its instance places.
     pub(crate) anchor: [f64; 2],
@@ -102,11 +109,41 @@ pub(crate) struct TileHit {
 
 impl TileHit {
     /// The box of the path's contour, `[left, top, right, bottom]` in tile space.
-    pub(crate) fn contour(&self) -> [f64; 4] {
+    pub(crate) fn contour_in_tiles(&self) -> [f64; 4] {
         let grown = f64::from(MAX_HALF_BOX);
         let [left, top, right, bottom] = self.bounds.map(f64::from);
         [left + grown, top + grown, right - grown, bottom - grown]
     }
+}
+
+/// The most times the tiles of a path are doubled for its grid to fit: sixteen times as wide, a
+/// pixel's box is a sixteenth of a unit, and a path of 65,000 pixels a side still fits.
+const MAX_COARSER: u8 = 4;
+
+/// Cuts `path`, filled or stroked, into tiles at `scale`, or at the first coarser one whose grid
+/// has no more cells than it may, and answers which and how many times coarser by two.
+fn cut_no_finer<'t>(
+    tiler: &'t mut PathTiler,
+    path: &Path,
+    stroke: Option<Stroke<'_>>,
+    mut scale: TileScale,
+    anchor: glam::DVec2,
+) -> (Result<&'t mut PathTiles, TileRefusal>, TileScale, u8) {
+    let mut cut = |scale| {
+        match stroke {
+            Some(stroke) => tiler.stroke_tiles(path, stroke, scale, anchor),
+            None => tiler.tiles(path, scale, anchor),
+        }
+        .map(|_| ())
+    };
+    let mut done = cut(scale);
+    let mut doublings = 0;
+    while done == Err(TileRefusal::TooManyCells) && doublings < MAX_COARSER {
+        doublings += 1;
+        scale = scale.coarser();
+        done = cut(scale);
+    }
+    (done.map(|()| tiler.last()), scale, doublings)
 }
 
 /// Whether pages of `bytes` more may be made. What needs none has room in a
@@ -151,6 +188,11 @@ enum TileFill {
     Placed {
         placement: TilePlacement,
         bounds: [f32; 4],
+        contour: [f64; 4],
+        /// What it is cut at ([`TileHit::scale`]).
+        scale: TileScale,
+        /// How often its tiles were doubled for the grid to fit ([`MAX_COARSER`]).
+        doublings: u8,
         /// The entry's own triangles, for a frame that draws its fills from
         /// them (ADR-0515).
         mesh: TileMesh,
@@ -703,21 +745,23 @@ impl<S: BuildHasher> PathCache<S> {
             place
         } else {
             self.room_for(&key)?;
-            let cut = match key.params.stroke(key.dash) {
-                Some(stroke) => self.tiler.stroke_tiles(path, stroke, scale, anchor),
-                None => self.tiler.tiles(path, scale, anchor),
-            };
+            let stroke = key.params.stroke(key.dash);
+            let (cut, scale, doublings) =
+                cut_no_finer(&mut self.tiler, path, stroke, scale, anchor);
             let fill = match cut {
                 Ok(tiles) => {
                     if !paint.anti_alias {
                         tiles.harden();
                     }
-                    let bounds = tiles.bounds;
+                    let (bounds, contour) = (tiles.bounds, tiles.contour);
                     self.tile_pages.place(tiles, &mut self.dropped).map_or(
                         TileFill::Refused,
                         |placement| TileFill::Placed {
                             placement,
                             bounds,
+                            contour,
+                            scale,
+                            doublings,
                             mesh: TileMesh::NotCut,
                         },
                     )
@@ -735,10 +779,20 @@ impl<S: BuildHasher> PathCache<S> {
         };
         let entry = self.touch(place);
         match (entry.tiles, entry.generation) {
-            (Some(TileFill::Placed { bounds, .. }), Some(generation)) => Some(TileHit {
+            (
+                Some(TileFill::Placed {
+                    bounds,
+                    contour,
+                    scale,
+                    ..
+                }),
+                Some(generation),
+            ) => Some(TileHit {
                 slot: place,
                 generation,
+                scale,
                 bounds,
+                contour,
                 anchor: anchor.to_array(),
             }),
             _ => None,
@@ -756,15 +810,20 @@ impl<S: BuildHasher> PathCache<S> {
         std::mem::take(&mut self.dashed_strokes_drawn_solid)
     }
 
-    /// The pieces the tiles at `(slot, generation)` list; none when the entry
-    /// is gone.
-    pub(crate) fn tile_pieces(&self, slot: EntryId, generation: Generation) -> u32 {
+    /// What the tiles at `(slot, generation)` cost, in pieces of tiles that were not doubled; none
+    /// when the entry is gone. A pixel adds up every piece of its tile, and each doubling
+    /// has a tile hold four times the pixels.
+    pub(crate) fn tile_cost(&self, slot: EntryId, generation: Generation) -> f64 {
         self.recency
             .peek(slot)
             .filter(|entry| entry.generation == Some(generation))
-            .map_or(0, |entry| match &entry.tiles {
-                Some(TileFill::Placed { placement, .. }) => placement.pieces(),
-                _ => 0,
+            .map_or(0.0, |entry| match &entry.tiles {
+                Some(TileFill::Placed {
+                    placement,
+                    doublings,
+                    ..
+                }) => f64::from(placement.pieces()) * f64::from(2 * doublings).exp2(),
+                _ => 0.0,
             })
     }
 
@@ -794,11 +853,18 @@ impl<S: BuildHasher> PathCache<S> {
         if entry.generation != Some(generation) {
             return Some(gone);
         }
-        let (Some(TileFill::Placed { mesh, .. }), CutFor::Tiles { scale, .. }) =
-            (&mut entry.tiles, entry.params.cut_for)
+        let Some(TileFill::Placed {
+            mesh,
+            scale,
+            doublings,
+            ..
+        }) = &mut entry.tiles
         else {
             return Some(gone);
         };
+        let scale = *scale;
+        // A pixel reaches up to a unit of the tiles before they were doubled.
+        let units = scale.units() * f64::from(*doublings).exp2();
         match mesh {
             TileMesh::Cut => {
                 return Some(CutMesh {
@@ -816,7 +882,7 @@ impl<S: BuildHasher> PathCache<S> {
         // Four samples lose a line that passes between them, which the tiles
         // draw as faint as it is: its frame keeps to the tiles.
         let stroke = entry.params.stroke(entry.dash.as_ref());
-        if stroke.is_some_and(|stroke| 2.0 * stroke.width * scale.units() <= 1.0) {
+        if stroke.is_some_and(|stroke| 2.0 * stroke.width * units <= 1.0) {
             *mesh = TileMesh::Failed;
             return None;
         }
@@ -828,12 +894,13 @@ impl<S: BuildHasher> PathCache<S> {
                 strokes
                     .outline(path, stroke, scale, anchor)
                     .ok()
-                    .map(path_of)
+                    .and_then(|outline| path_of(outline).transform(&scale.lean_matrix()))
             } else {
                 let units = scale.units();
                 let from = anchor * units;
                 path.transform(
-                    &(Matrix4::translation(-from.x, -from.y, 0.0)
+                    &(scale.lean_matrix()
+                        * Matrix4::translation(-from.x, -from.y, 0.0)
                         * Matrix4::scaling(units, units, 1.0)),
                 )
             };
@@ -1542,6 +1609,39 @@ mod tests {
         assert!(near.slot != far.slot, "each starts at the origin");
         assert_eq!(far.anchor, [0.0, 0.0]);
         assert_eq!(cache.len(), 5);
+    }
+
+    /// A pixel adds up every piece of its tile, so tiles four times as wide, which list as many pieces
+    /// for a square of four times the side, cost sixteen times as much (ADR-0515 §1).
+    ///
+    /// Red-check: price a piece alike whatever its tile.
+    /// ```diff
+    /// src/record/path_cache.rs
+    /// -                }) => f64::from(placement.pieces()) * f64::from(2 * doublings).exp2(),
+    /// +                }) => f64::from(placement.pieces()) * f64::from(0 * doublings).exp2(),
+    /// ```
+    #[test]
+    fn the_pieces_of_doubled_tiles_cost_what_their_pixels_add_up() {
+        use crate::record::path_tiles::TileScale;
+
+        let mut cache = PathCache::with_hasher(8, BuildHasherDefault::<OneBucket>::default());
+        let scale = TileScale::of([1.0, 0.0, 0.0, 1.0]).expect("the scale of no transform");
+        let mut cost = |side: f64| {
+            let mut path = Path::new();
+            path.move_to(Point::new(0.0, 0.0));
+            path.line_to(Point::new(side, 0.3));
+            path.line_to(Point::new(side, side));
+            path.line_to(Point::new(0.4, side));
+            path.close();
+            let hit = cache
+                .tiles(&path, &Paint::default(), scale, 1.0)
+                .expect("tiles");
+            cache.tile_cost(hit.slot, hit.generation)
+        };
+        // 750 tiles a side, and 3000, too many for a grid, doubled twice.
+        let (one, four_times) = (cost(3000.0), cost(12_000.0));
+        let ratio = four_times / one;
+        assert!((14.0..18.0).contains(&ratio), "{one} and {four_times}");
     }
 
     #[test]

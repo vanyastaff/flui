@@ -2872,7 +2872,16 @@ fn a_present_that_did_not_wait_arms_the_refresh_deadline_only_for_a_wanted_frame
 
     // A still window.
     ui_runtime.mark_rendered();
-    assert!(!wants_frame(&ui_runtime), "the window wants no frame");
+    assert!(
+        !wants_frame(&ui_runtime),
+        "the window wants no frame: redraw {}, scheduled {}, tree work {}, input work {}, due \
+         work {}",
+        ui_runtime.needs_redraw(),
+        ui_runtime.scheduler().is_frame_scheduled(),
+        ui_runtime.has_pending_tree_work(),
+        ui_runtime.has_pending_input_work(),
+        ui_runtime.has_pending_due_work()
+    );
     driver.after_presented(web_time::Instant::now(), Some((&ui_runtime, presentation)));
     assert!(!armed(&driver), "a still window arms no deadline");
 }

@@ -163,6 +163,9 @@ impl WidgetsLocalizations for German {
     fn back_button_label(&self) -> &'static str {
         "Zurück"
     }
+    fn open_navigation_menu_label(&self) -> &'static str {
+        "Navigationsmenü öffnen"
+    }
     fn delete_button_tooltip(&self) -> &'static str {
         "Löschen"
     }

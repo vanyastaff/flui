@@ -84,7 +84,6 @@ pub(crate) fn place_contents(
             DrawItem::PathShadow(shadow) => order.shadow(shadow),
             DrawItem::Backdrop(pane) => order.pane(pane),
             DrawItem::Spatial(op) => order.spatial(op),
-            other @ DrawItem::AdvancedShape(_) => order.apart(other),
         }
     }
     order.end(tail);

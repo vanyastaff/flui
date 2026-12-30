@@ -124,13 +124,6 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
         DrawItem::Segment(seg) => segment_bounds(seg, reach),
         DrawItem::OpacityLayer(layer) => composited(layer.content, layer.composite_clip.as_ref()),
         DrawItem::Filter(op) => composited(op.output_support, op.composite_clip.as_ref()),
-        DrawItem::AdvancedShape(op) => {
-            if op.device_bounds.is_finite() {
-                segment_bounds(&op.segment, reach)
-            } else {
-                ContentBounds::Unbounded
-            }
-        }
         DrawItem::PathShadow(op) => {
             let [sx, sy] = op.blur.lengths();
             let [dx, dy] = op.offset.map(f64::from);

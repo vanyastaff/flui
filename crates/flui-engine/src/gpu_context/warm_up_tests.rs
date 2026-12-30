@@ -9,8 +9,8 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{
-    DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, SurfaceAccess, SurfaceFormat,
-    SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
+    DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, ShaderMaskLayer, SurfaceAccess,
+    SurfaceFormat, SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
 };
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, FontCollection, TextContext, TextPainter, VertexMesh,
@@ -214,12 +214,12 @@ fn draw_triangle(canvas: &mut Canvas, paint: &Paint) {
     );
 }
 
-/// Ends the pass the draws before it are in: a mode that reads what is under it mixes with a
-/// copy of that, between two passes. What follows opens a pass of the samples and the depth it
-/// asks for.
+/// Ends the pass the draws before it are in: a layer under a mode that reads what is under it, wide
+/// enough to lie on all of them, mixes with a copy taken after them. What follows opens a pass of
+/// the samples and the depth it asks for.
 fn end_the_pass(canvas: &mut Canvas) {
     canvas.draw_rect(
-        Rect::from_xywh(16.0, 64.0, 16.0, 16.0),
+        Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
         &Paint::fill(Color::rgba(0, 128, 255, 200)).with_blend_mode(BlendMode::Overlay),
     );
 }
@@ -845,6 +845,7 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
         filtered_scene(),
         wide_mipmap_scene(),
         mesh_gradient_scene(),
+        masked_scene(program),
         line_mesh_scene(),
     ];
     scenes.extend(everyday_scenes());
@@ -1023,6 +1024,25 @@ fn glass_scenes() -> [Scene; 4] {
     })
 }
 
+/// Pictures a program masks: under `SrcOver`, and under a mode that reads what is under it. The second is what the
+/// composite of a layer apart still draws (`GpuReplay::blend_advanced_fill`).
+fn masked_scene(program: &FragmentProgram) -> Scene {
+    let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
+    let mut builder = SceneBuilder::new();
+    for mode in [BlendMode::SrcOver, BlendMode::Overlay] {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(at, &Paint::fill(Color::RED));
+        builder.push(ShaderMaskLayer::new(
+            Shader::fragment(program.shader()),
+            mode,
+            at,
+        ));
+        builder.add_picture(canvas.finish());
+        builder.pop();
+    }
+    builder.build()
+}
+
 /// A layer that is mixed with a copy of what is under it, first in each pass a frame has.
 fn reading_scenes() -> [Scene; 3] {
     let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
@@ -1074,7 +1094,11 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
     let program = program();
     let (mut warmed, slot, _mint) = with_slot(context());
     warmed
-        .register_fragment_program(ProgramDraws::new(program.clone()).stroked_mesh(true))
+        .register_fragment_program(
+            ProgramDraws::new(program.clone())
+                .stroked_mesh(true)
+                .mask(true),
+        )
         .expect("the program compiles");
     warmed.warm_every_key(FORMAT);
     assert_eq!(
@@ -1091,8 +1115,8 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
 }
 
 /// What the queue holds and the scenes of [`builds_of_every_scene`] do not reach: the clear of
-/// the part a partial frame draws, the levels of an image with straight alpha, an opaque
-/// `baked` shape in a pass of one sample, where it is drawn only if the device holds no
+/// the part a partial frame draws, the levels of an image with straight alpha, an opaque and a translucent
+/// `baked` shape in a pass of one sample, where they are drawn only if the device holds no
 /// four-sample target of the frame's size, and `resident` ones, whose mesh of 256 vertices or
 /// more is drawn on two frames in a row, or in a gradient in a frame that draws its paths from
 /// triangles (ADR-0515).
@@ -1102,7 +1126,7 @@ fn undrawn_but_for_shapes(resident: usize) -> [(&'static str, usize); 5] {
         ("FLUI Mipmap Downsample Pipeline", 1),
         ("Instanced Gradient Shape Pipeline", 3),
         ("Instanced Resident Shape Pipeline", resident),
-        ("Specialized Shape Pipeline", 1),
+        ("Specialized Shape Pipeline", 2),
     ]
 }
 

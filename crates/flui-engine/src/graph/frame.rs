@@ -4,8 +4,8 @@
 //! draw order, nested layers, filter inputs and live 3D surfaces' 2D items
 //! included, and declares the offscreen stages of every `DrawItem::Backdrop`
 //! (the copies and effect chains of its group), `DrawItem::Filter`,
-//! `DrawItem::PathShadow`, `DrawItem::OpacityLayer` (its content and its
-//! layer filter chain) and `DrawItem::AdvancedShape` (its foreground) on one
+//! `DrawItem::PathShadow` and `DrawItem::OpacityLayer` (its content and its
+//! layer filter chain) on one
 //! graph: each stage's transients, the passes that write and read them, and
 //! the composite that writes the attachment the item draws into. One compile
 //! then gives every transient its interval in the frame's pass order and packs
@@ -41,9 +41,9 @@ use crate::{
         blur_plan::{BlurPlan, MAX_PASSES, Texels},
         clip_chain::pixels_centred_in,
         command_ir::{
-            AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame,
-            FilterOp, ImageFilterPass, LayerFilterChain, PendingOpacityLayer, SealedSegment,
-            ShownBackdrop, ShownContent, blur_kernel,
+            BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame, FilterOp,
+            ImageFilterPass, LayerFilterChain, PendingOpacityLayer, SealedSegment, ShownBackdrop,
+            ShownContent, blur_kernel,
         },
         filter_sheet::{
             FilterTile, PassPlace, SharedPasses, SharesPasses, SheetInput, TilePlan, filters_of,
@@ -161,10 +161,6 @@ enum StagePlan {
         content: Step,
         /// One step of `steps` per entry of the layer's filter chain.
         filters: Range<u32>,
-    },
-    Foreground {
-        /// The pass an advanced shape's geometry draws in and its texture.
-        content: Step,
     },
     Backdrop {
         /// The runs whose backdrop this read captures: its group's in the
@@ -616,14 +612,6 @@ impl FrameGraph {
             .get(step.pass.0 as usize)
             .is_some_and(|&slot| slot != u32::MAX)
     }
-
-    /// The step an advanced shape lowered as `stage` draws its foreground in.
-    pub(crate) fn foreground(&self, stage: Option<StageId>) -> Step {
-        let StagePlan::Foreground { content } = self.plan(stage) else {
-            panic!("BUG: an advanced shape's stage is a foreground plan");
-        };
-        *content
-    }
 }
 
 /// The steps of a lowered filter's passes, one slice per pass.
@@ -713,7 +701,6 @@ impl FrameGraphBuilder<'_> {
                 },
                 DrawItem::PathShadow(_) => self.path_shadow(items, at, context),
                 DrawItem::OpacityLayer(layer) => self.layer(layer, context),
-                DrawItem::AdvancedShape(op) => self.advanced_shape(op, context),
                 DrawItem::Spatial(op) => {
                     for surface in op.payload.surfaces_mut() {
                         self.surface(surface);
@@ -1076,26 +1063,6 @@ impl FrameGraphBuilder<'_> {
             content,
             filters: first..self.frame.steps.len() as u32,
         })
-    }
-
-    /// An advanced shape draws its geometry into a foreground transient cut
-    /// to its bounds, which the blend composite reads against the attachment
-    /// of `context`.
-    fn advanced_shape(&mut self, op: &mut AdvancedShapeOp, context: LowerContext) {
-        let Some((_, size)) =
-            tight_attachment_bounds(op.device_bounds, context.origin, context.size)
-        else {
-            op.stage = None;
-            return;
-        };
-        let content = self.content_step("Advanced Shape Foreground", size);
-        self.frame
-            .graph
-            .add_pass("Advanced Blend Composite", PassKind::Composite, |pass| {
-                pass.read(content.texture)
-                    .write_color(context.attachment, None);
-            });
-        op.stage = Some(self.push_plan(StagePlan::Foreground { content }));
     }
 
     /// Declares a transient of `size` in the frame format and the 2D pass

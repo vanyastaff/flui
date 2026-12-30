@@ -11,8 +11,12 @@ use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_foundation::geometry::DevicePixelRatio;
 
 mod crossing_planes_readback;
+#[cfg(feature = "cupertino")]
+mod cupertino_sheets;
 #[cfg(feature = "material")]
 mod material_sheets;
+#[cfg(any(feature = "cupertino", feature = "material"))]
+mod sheet;
 
 /// Whether the run requires every golden to be verified.
 fn required() -> bool {

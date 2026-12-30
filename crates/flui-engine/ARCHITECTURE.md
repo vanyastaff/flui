@@ -390,7 +390,7 @@ box they fill is fitted.
 | Any other fill of a path, whatever shades it | tiles of its contour, covered by area at one sample, or by whole pixels where the paint asks for no anti-aliasing ([ADR-0512], [ADR-0555]) |
 | Any other stroke | the tiles of its outline ([ADR-0520]) |
 | The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
-| A blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
+| A blend tiles are not drawn in: `Plus`, one that clears outside the path on a device with one blend source, and for a gradient one mixed with a copy | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
 | A `LineMesh` | an instance a segment over points that stay on the GPU (`record/line_cache.rs`), its width and colour in the draw's block ([ADR-0621]) |
 | An image or a video | a quad on whole pixels, or one that covers its own sides where it lies between them ([ADR-0559]); the sprites of an atlas keep hard sides |
