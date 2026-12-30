@@ -17642,6 +17642,102 @@ fn harness_viewport_subscribes_while_it_is_bound() {
     }
 }
 
+/// A viewport holds its scroll in one transform layer, so what it scrolls stands still in that
+/// layer: a scroll within a row changes the layer and paints the rows its two edges cut, where the
+/// window shows seven. The layer starts over before the places in it lose their precision, and it
+/// moves on through a start the content is dragged past (ADR-0622 §2).
+///
+/// Red-check: let the layer hold the whole offset.
+/// ```diff
+/// src/sliver/viewport/core.rs
+/// -    let along = scroll_offset % MOVED_SPACE_EXTENT;
+/// +    let along = scroll_offset;
+/// ```
+fn harness_viewport_holds_its_scroll_in_one_layer() {
+    use flui_layer::testing::inspect::transform_matrices;
+    use flui_rendering::view::OffsetWriteCause;
+
+    const ROW: f64 = 50.0;
+    let rows = || (0..200).map(|_| box_node(RenderColoredBox::red(ROW, ROW)));
+    for kind in ViewportKind::ALL {
+        for (axis, cross, back) in [
+            (
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                (0.0, -1.0),
+            ),
+            (
+                AxisDirection::BottomToTop,
+                AxisDirection::LeftToRight,
+                (0.0, 1.0),
+            ),
+            (
+                AxisDirection::LeftToRight,
+                AxisDirection::TopToBottom,
+                (-1.0, 0.0),
+            ),
+            (
+                AxisDirection::RightToLeft,
+                AxisDirection::TopToBottom,
+                (1.0, 0.0),
+            ),
+        ] {
+            let (position, writer) = ScrollPosition::with_writer(0.0);
+            let tree = match kind {
+                ViewportKind::Filling => {
+                    box_node(RenderViewport::with_offset(axis, cross, position))
+                        .child(fixed_extent_list(ROW, rows().collect()))
+                }
+                ViewportKind::ShrinkWrapping => box_node(
+                    RenderShrinkWrappingViewport::with_offset(axis, cross, position),
+                )
+                .child(fixed_extent_list(ROW, rows().collect())),
+                ViewportKind::SingleChild => {
+                    let line = if back.0 == 0.0 {
+                        RenderFlex::column()
+                    } else {
+                        RenderFlex::row()
+                    };
+                    box_node(RenderSingleChildViewport::with_offset(axis, position))
+                        .child(rows().fold(box_node(Mounted::new(line)), TreeNode::child))
+                }
+            };
+            let mut run = RenderTester::mount(tree)
+                .with_size(Size::new(300.0, 300.0))
+                .run_frame();
+            let mut scroll = |to: f64| {
+                writer.set_pixels(to, OffsetWriteCause::Ballistic);
+                let before = run.owner().counters().nodes_painted;
+                run.pump();
+                let painted = run.owner().counters().nodes_painted - before;
+                let layers = run.layer_tree().expect("a frame that paints");
+                let moves: Vec<_> = transform_matrices(layers)
+                    .iter()
+                    .map(flui_foundation::geometry::Matrix4::translation_component)
+                    .collect();
+                (moves, painted)
+            };
+            for (to, held) in [
+                (10.0, 10.0),
+                (8010.0, 8010.0),
+                (8210.0, 18.0),
+                (8020.0, 8020.0),
+                (-10.0, -10.0),
+            ] {
+                let (moves, _) = scroll(to);
+                let expected = (back.0 * held, back.1 * held, 0.0);
+                assert_eq!(moves, [expected], "{kind:?}, {axis:?}, scrolled to {to}");
+            }
+            for start in [0.0, 8010.0] {
+                let _ = scroll(start);
+                let (_, painted) = scroll(start + 10.0);
+                // The viewport, the line of rows, and the row at each edge.
+                assert_eq!(painted, 4, "{kind:?}, {axis:?}, from {start}");
+            }
+        }
+    }
+}
+
 /// A viewport lays out at a whole device pixel of its offset, so that content moves by whole
 /// device pixels at every ratio while the offset keeps its exact position. The end of the
 /// content is the one exception, where the last row meets the viewport's end: content that
@@ -23223,6 +23319,10 @@ fn family_viewport() {
             (
                 "viewport_lays_out_at_a_whole_device_pixel_of_its_offset",
                 harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset,
+            ),
+            (
+                "viewport_holds_its_scroll_in_one_layer",
+                harness_viewport_holds_its_scroll_in_one_layer,
             ),
             (
                 "viewport_subscribes_while_it_is_bound",

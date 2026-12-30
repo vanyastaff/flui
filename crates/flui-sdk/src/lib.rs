@@ -241,6 +241,7 @@ pub mod platform {
 pub mod interaction {
     pub use flui_interaction::events::PointerEvent;
     pub use flui_interaction::events::PointerEventExt;
+    pub use flui_interaction::focus::FocusCause;
     pub use flui_interaction::focus::FocusNode;
     pub use flui_interaction::focus::FocusNodeChangeCallback;
     pub use flui_interaction::focus::FocusRequestOutcome;

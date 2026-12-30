@@ -191,6 +191,8 @@ pub(crate) struct WalkProbe {
 #[derive(Clone, Copy)]
 pub(crate) enum RunStart {
     Fresh,
+    /// One frame before the first that ticks it.
+    AtOnce,
     /// The published seam in the source run's raw elapsed coordinates.
     Continue {
         generation: u64,

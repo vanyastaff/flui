@@ -52,6 +52,8 @@
   [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
   (what §4's stored bound keeps for the chain above its node);
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
+- **Revised:** 2026-12-30: §6 reads a filter under a camera in the picture it is drawn in and takes both rects to the
+  surface, where it damaged the whole window.
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
   through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
@@ -69,8 +71,8 @@
   which a node took at a scale of 1 for a turn inside it. 2026-12-30: §4 folds a long parent over runs of its slots; it
   read each effect and slot whenever a child drew back from a side it alone held.
   2026-12-30: §2 takes the stretch of a clean child over without a walk of it; a repaint ran the paint of every
-  node of the boundary in view. §4 reads a footprint with no bound in its space by its parts; it took
-  all the clips around it showed.
+  node of the boundary in view. It asks a place within a rounding, and clips by what they show (ADR-0622).
+  §4 reads a footprint with no bound in its space by its parts; it took all the clips around it showed.
 
 ## Context and problem statement
 
@@ -253,7 +255,7 @@ begins in the one around it, how long it is, what the walk learned of the child'
 walk took from outside the child: its origin, the place of its layer space, the paint anchor in
 force and the clips open around it. The next paint of the content copies the stretch whole, its
 chunks shared, its effects, its slots and its followers with it, and calls no render object of the
-subtree, when the child owes no paint work, stands at the same values, and nothing below it may have
+subtree, when the child owes no paint work, stands where it stood, and nothing below it may have
 changed without a mark that reaches it. A boundary queued below the child and a composited-layer
 update are such changes: they set a stretch aside at the points that forget its reach
 ([ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
@@ -267,6 +269,12 @@ each of them would take in a node and a content, and what surrounds the children
 once for all of them. The records no lookup answers with, as those inside a child that left the content,
 go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
 keeps those of about what shows.
+
+A place is the same within 2⁻²⁰ of a pixel of the one the stretch was recorded at. Clips are the same when
+they are equal, or when they show all the child reached both when it was painted and now: a viewport's clip
+moves over the rows it scrolls ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md) §4).
+The place of the layer space and the paint anchor count where the stretch slots a boundary or an anchor is
+in force, since nothing else in it is told of them.
 
 §3. **Paint writes a patch of typed operations, applied all or nothing.**
 
@@ -495,6 +503,12 @@ frame captures (ADR-0230).
 The entries of a frame are a `Closures` set, which `close_over` takes. The joins and the region's merges repeat to a
 fixed point, at most 64 rounds (the cap of `frame/protocol.rs`), past which the frame is
 `Full(Unbounded)`; damage that meets a `Closure::Unbounded` is `Full(Unbounded)`. A
+filter under a camera, or in a motion a track draws, reads and writes in the pixels it is drawn in, and both rects
+are taken from there to the surface as §4 takes ink (`EffectSpace::shows`). The picture under a camera is drawn as
+far as the box over what is asked of the pixels around it, so a filter near the edge of what shows reads ink seen
+nowhere: a rect that reaches past a clip around the camera, or past the surface, takes all that one leaves, one on
+a plane drawn in parts (ADR-0591) takes all the parts, and a
+partial frame then draws as much of the picture as a full one. A
 foreground image filter is read only once the region meets its node's subtree footprint, which holds
 all it writes, and then with the node's other filters in one fold of its content; a backdrop or colour
 filter and a reading chunk cost their chain. The filtered-node index and each content's list of its

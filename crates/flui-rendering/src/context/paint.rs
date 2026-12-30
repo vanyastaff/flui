@@ -136,6 +136,11 @@ pub enum FragmentOp {
     /// Inline for the same reason as [`Self::Push`].
     PushTransform(PaintTransform),
 
+    /// Opens the scope of a transform layer that moves what is inside it by the offset; everything
+    /// inside is recorded that much back, so it shows where it stands. Balanced by a matching
+    /// [`Self::Pop`].
+    PushMove(Offset),
+
     /// Closes the innermost open scope.
     Pop,
 }
@@ -673,6 +678,22 @@ impl FragmentRecorder {
         self.open_scopes += 1;
     }
 
+    /// Opens a space moved by `by`, and answers where the node stood in the one around it.
+    fn push_move(&mut self, by: Offset) -> Offset {
+        self.seal();
+        self.ops.push(FragmentOp::PushMove(by));
+        self.open_scopes += 1;
+        let stood = self.origin;
+        self.origin = stood - by;
+        stood
+    }
+
+    /// Closes the space [`Self::push_move`] opened, where it answered `stood`.
+    fn pop_move(&mut self, stood: Offset) {
+        self.pop_scope();
+        self.origin = stood;
+    }
+
     /// Closes the innermost scope. A clip that nothing was recorded in leaves no operation: it would
     /// cut nothing, and still be a layer.
     fn pop_scope(&mut self) {
@@ -1168,6 +1189,28 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Paints everything recorded inside `f` where it would stand without this, in a space that
+    /// has moved by `by`: under one layer that holds `by`, and with none of it in the recordings.
+    ///
+    /// For content that scrolls. A child that stands still in the space keeps its recording from
+    /// one paint to the next, however far the space moved between them, and only the layer
+    /// changes (ADR-0622). A child that stands still in this node's own space, as a pinned header
+    /// does, moves in that one, and is painted again.
+    ///
+    /// A painter that sets or reads the whole matrix of its canvas finds the place its node has in
+    /// the space there, not the one in the window.
+    pub fn in_moved_space(&mut self, by: Offset, f: impl FnOnce(&mut Self)) {
+        // Nothing stands elsewhere in a space that has not moved, so the first move of it keeps
+        // the recordings too.
+        if by == Offset::ZERO || !by.is_finite() {
+            f(self);
+            return;
+        }
+        let stood = self.rec.push_move(by);
+        f(self);
+        self.rec.pop_move(stood);
+    }
+
     /// Composites the recorded content, child markers and repaint boundaries
     /// included, as one group. One whose composite is the identity needs no layer.
     pub fn with_opacity(&mut self, opacity: PaintOpacity, f: impl FnOnce(&mut Self)) {
@@ -1314,6 +1357,7 @@ mod tests {
                 FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",
+                FragmentOp::PushMove(_) => "push_move",
                 FragmentOp::Pop => "pop",
             })
             .collect();

@@ -113,7 +113,9 @@ impl FramePainter {
             .then(|| ImageColoring::take_matrix_of(&mut steps))
             .flatten()
             .map(Box::new);
-        let layer_clip_bounds = self.compositor.composite_clip_bounds()?;
+        let layer_clip_bounds = self
+            .compositor
+            .composite_clip_bounds(self.viewport_bounds())?;
         let mut clip = self.captured_group_clip();
         clip.chain = match clip.chain.append_pooled(
             shape,

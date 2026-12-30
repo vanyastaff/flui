@@ -14,12 +14,16 @@ use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, AnnotatedRegion, Center, Column, ConstrainedBox, DefaultTextLimits, DefaultTextStyle,
-    Expanded, Flexible, IconTheme, IconThemeData, Padding, PageHandle, Positioned,
-    PreferredSizeView, Row, SafeArea, Semantics, SizedBox, Spacer, Stack,
+    Expanded, Flexible, Icon, IconData, IconTheme, IconThemeData, Padding, PageHandle, Positioned,
+    PreferredSizeView, Row, SafeArea, Semantics, SizedBox, Spacer, Stack, WidgetsLocalizations,
 };
 
+use crate::ambient_strings::localized;
 use crate::back_button::BackButton;
+use crate::drawer::DrawerHandle;
+use crate::icon_button::IconButton;
 use crate::material::Material;
+use crate::scaffold::ScaffoldScope;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
 
@@ -153,19 +157,22 @@ const TITLE_SPACING: f64 = 16.0;
 /// [`shadow_color`](Self::shadow_color) is transparent. An
 /// `AppBar::new().elevation(4.0)` shows one once it names a color.
 ///
-/// ## Implied leading: a `BackButton`, no `DrawerButton`
+/// ## Implied buttons: the drawer's, else the way back
 ///
-/// When `leading` is unset and `automatically_imply_leading` is set, the
-/// Material spec synthesizes a drawer button if the enclosing `Scaffold` has
-/// a drawer, else a back/close button if the enclosing route can be
-/// dismissed. `resolve_leading` asks the route this `AppBar` is on: a
+/// When `leading` is unset and `automatically_imply_leading` is set, the bar
+/// shows a menu button that opens the drawer of the enclosing
+/// [`Scaffold`](crate::Scaffold), if it has one, else a back button if the
+/// enclosing route can be dismissed. A bar with no actions shows the same
+/// button at its end for the scaffold's end drawer, unless
+/// [`automatically_imply_actions`](Self::automatically_imply_actions) is
+/// unset. `resolve_leading` asks the route this `AppBar` is on: a
 /// [`PageHandle`] above it that reports [`PageHandle::can_pop`] (Flutter's
 /// `ModalRoute.impliesAppBarDismissal`) implies a [`crate::BackButton`]. The
 /// answer is per route, so a covered page's own app bar at the bottom of the
 /// stack shows none, and it follows the stack: the route's entry rebuilds
 /// when a route is added or removed below it. **Named limitation:** always a
 /// back button, never a close button (no fullscreen-dialog support to pick
-/// that branch) or drawer button (the bar does not read the `Scaffold`'s drawer).
+/// that branch).
 ///
 /// ## The leading slot is a fixed `LEADING_WIDTH`, not the leading widget's own intrinsic size
 ///
@@ -183,6 +190,7 @@ const TITLE_SPACING: f64 = 16.0;
 pub struct AppBar {
     leading: Option<BoxedView>,
     automatically_imply_leading: bool,
+    automatically_imply_actions: bool,
     title: Option<BoxedView>,
     title_spacing: f64,
     actions: Vec<BoxedView>,
@@ -218,6 +226,7 @@ impl AppBar {
         Self {
             leading: None,
             automatically_imply_leading: true,
+            automatically_imply_actions: true,
             title: None,
             title_spacing: TITLE_SPACING,
             actions: Vec::new(),
@@ -242,14 +251,22 @@ impl AppBar {
         self
     }
 
-    /// Whether a [`crate::BackButton`] is synthesized into the leading slot
-    /// when [`Self::leading`] is unset and a poppable
-    /// route is above it ([`PageHandle::can_pop`]).
-    /// Defaults to `true`. See [`AppBar`]'s "Implied leading" section
-    /// for the narrowed condition this crate checks.
+    /// Whether the bar puts a button of its own into the leading slot when
+    /// [`Self::leading`] is unset: the scaffold's drawer button, else a
+    /// [`crate::BackButton`] on a route that can pop
+    /// ([`PageHandle::can_pop`]). Defaults to `true`. See [`AppBar`]'s
+    /// "Implied buttons" section.
     #[must_use]
     pub fn automatically_imply_leading(mut self, automatically_imply_leading: bool) -> Self {
         self.automatically_imply_leading = automatically_imply_leading;
+        self
+    }
+
+    /// Whether a bar with no [`actions`](Self::actions) shows a button for the
+    /// scaffold's end drawer. Defaults to `true`.
+    #[must_use]
+    pub fn automatically_imply_actions(mut self, automatically_imply_actions: bool) -> Self {
+        self.automatically_imply_actions = automatically_imply_actions;
         self
     }
 
@@ -377,6 +394,10 @@ impl std::fmt::Debug for AppBar {
                 "automatically_imply_leading",
                 &self.automatically_imply_leading,
             )
+            .field(
+                "automatically_imply_actions",
+                &self.automatically_imply_actions,
+            )
             .field("has_title", &self.title.is_some())
             .field("action_count", &self.actions.len())
             .field("toolbar_height", &self.toolbar_height)
@@ -476,20 +497,20 @@ fn resolve_style(
 /// the two outcomes instead.
 enum LeadingShortCircuit {
     /// Neither the explicit-`leading` nor the `automatically_imply_leading:
-    /// false` short-circuit applies — settled state unknown without a
-    /// page lookup.
-    ConsultPage,
+    /// false` short-circuit applies: the scaffold's drawer and then the page
+    /// say which button there is, if any.
+    Imply,
     /// Already resolved: `Some` (the explicit `leading`) or `None`
     /// (suppressed by `automatically_imply_leading: false`).
     Resolved(Option<BoxedView>),
 }
 
-/// The two outcomes `resolve_leading` can settle without ever consulting a
-/// [`PageHandle`]: an explicit `leading` always wins, and
+/// The two outcomes `resolve_leading` can settle without asking the scaffold
+/// or the page: an explicit `leading` always wins, and
 /// `automatically_imply_leading: false` always suppresses the implied
 /// button. Split out as a pure, `BuildContext`-free function so this half of
 /// `resolve_leading`'s logic is unit-testable without a mounted tree; the
-/// page-consulting half needs a real `BuildContext` and is covered
+/// other half needs a real `BuildContext` and is covered
 /// end-to-end by `tests/app_bar.rs`.
 fn leading_short_circuit(
     leading: Option<&BoxedView>,
@@ -501,13 +522,13 @@ fn leading_short_circuit(
     if !automatically_imply_leading {
         return LeadingShortCircuit::Resolved(None);
     }
-    LeadingShortCircuit::ConsultPage
+    LeadingShortCircuit::Imply
 }
 
 /// Resolves the leading slot: `self.leading` verbatim if set, else a
-/// synthesized [`BackButton`] when `automatically_imply_leading` is set and
-/// the route it is on can pop — see [`AppBar`]'s "Implied
-/// leading" section.
+/// button for the scaffold's drawer or a [`BackButton`] on a route that can
+/// pop, when `automatically_imply_leading` is set: see [`AppBar`]'s "Implied
+/// buttons" section.
 fn resolve_leading(
     leading: Option<&BoxedView>,
     automatically_imply_leading: bool,
@@ -515,10 +536,40 @@ fn resolve_leading(
 ) -> Option<BoxedView> {
     match leading_short_circuit(leading, automatically_imply_leading) {
         LeadingShortCircuit::Resolved(result) => return result,
-        LeadingShortCircuit::ConsultPage => {}
+        LeadingShortCircuit::Imply => {}
+    }
+    if let Some((drawers, has)) = ScaffoldScope::drawers(ctx)
+        && has.start
+    {
+        let end = false;
+        return Some(DrawerButton { drawers, end }.boxed());
     }
     let page = PageHandle::of(ctx)?;
     page.can_pop().then(|| BackButton::new().boxed())
+}
+
+/// The button an app bar shows for a drawer of its scaffold.
+#[derive(Clone, StatelessView)]
+struct DrawerButton {
+    drawers: DrawerHandle,
+    /// Whether it opens the end drawer.
+    end: bool,
+}
+
+impl StatelessView for DrawerButton {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        // `menu` in the Material icons font.
+        let menu = IconData::new(0xE5D2).with_font_family("Material Icons");
+        let label = localized(ctx, WidgetsLocalizations::open_navigation_menu_label);
+        let (drawers, end) = (self.drawers.clone(), self.end);
+        IconButton::new(Icon::new(menu).semantic_label(label)).on_pressed(move |_ctx| {
+            if end {
+                drawers.open_end_drawer();
+            } else {
+                drawers.open_drawer();
+            }
+        })
+    }
 }
 
 /// The height of a line whose style names none, for each logical pixel of its size: enough for the
@@ -623,13 +674,22 @@ impl StatelessView for AppBar {
                 .boxed(),
             );
         }
-        if !self.actions.is_empty() {
+        let mut actions = self.actions.clone();
+        if actions.is_empty()
+            && self.automatically_imply_actions
+            && let Some((drawers, has)) = ScaffoldScope::drawers(ctx)
+            && has.end
+        {
+            let end = true;
+            actions.push(DrawerButton { drawers, end }.boxed());
+        }
+        if !actions.is_empty() {
             // The title takes the free space; with none, a gap does, so the
             // actions stay at the end edge.
             if self.title.is_none() {
                 toolbar_children.push(Spacer::new().boxed());
             }
-            toolbar_children.push(Row::new(self.actions.clone()).boxed());
+            toolbar_children.push(Row::new(actions).boxed());
         }
 
         let toolbar = Row::new(toolbar_children).cross_axis_alignment(CrossAxisAlignment::Center);

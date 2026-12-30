@@ -694,10 +694,10 @@ pub(super) fn harness_an_animated_transforms_track_follows_its_node() {
 /// Red-check: let an update pass a node that has no layer to patch, or that has none left.
 /// ```diff
 /// /crates/flui-rendering/src/pipeline/owner/paint/layer_updates.rs
-///                 .any(|(owner, _)| owner == target)
-///         }) {
+///         }
+///         if !without_effect.is_empty() {
 /// -            return None;
-/// +            return Some(SmallVec::new());
+/// +            return Some(());
 /// ```
 /// ```diff
 /// /crates/flui-rendering/src/pipeline/owner/paint/layer_updates.rs

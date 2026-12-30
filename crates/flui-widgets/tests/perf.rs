@@ -74,10 +74,10 @@ use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    AnchoredText, ColoredBox, Column, Expanded, GeometryObserver, MotionBuilder, MouseRegion,
-    Positioned, RawButton, RepaintBoundary, ScrollController, ScrollListener, ScrollView,
-    SingleChildScrollView, SizedBox, SliverList, Stack, Text, TextAnchor, TextFollower, Texture,
-    Viewport, WidgetState, WidgetStates, WidgetStatesController,
+    AnchoredText, ColoredBox, Column, DragSlot, Expanded, GeometryObserver, MotionBuilder,
+    MouseRegion, Positioned, RawButton, RepaintBoundary, ScrollController, ScrollListener,
+    ScrollView, SingleChildScrollView, SizedBox, SliverList, Stack, Text, TextAnchor, TextFollower,
+    Texture, Viewport, WidgetState, WidgetStates, WidgetStatesController,
 };
 
 #[path = "perf/gradient_text.rs"]
@@ -393,6 +393,49 @@ fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
             "the row that holds the list and the pane is all a pane of 200 rows adds"
         );
     }
+}
+
+/// A list scrolled within a row, by whole pixels a frame: its rows stand still in the space the
+/// list holds its scroll in, so none is placed in the scene again (ADR-0622).
+///
+/// Red-check: paint the rows where the scroll puts them.
+/// ```diff
+/// /crates/flui-objects/src/sliver/viewport/core.rs
+/// -            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by, in_order);
+/// +            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by * 0.0, in_order);
+/// ```
+#[test]
+fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
+    const FRAMES: usize = 4;
+    let mut app = mount();
+    let mut at = 10.0 * ROW_HEIGHT;
+    let mut tick = |app: &mut Mounted| {
+        at += 3.0;
+        app.writer.set_pixels(at, OffsetWriteCause::Programmatic);
+        app.pump_many(1)
+    };
+    app.laid.pump_for(FRAME);
+    app.writer
+        .set_pixels(10.0 * ROW_HEIGHT, OffsetWriteCause::Programmatic);
+    app.pump_many(2);
+    tick(&mut app);
+    let (report, cost) = measure(|| {
+        let mut total = FrameReport::default();
+        for _ in 0..FRAMES {
+            total += &tick(&mut app);
+        }
+        total
+    });
+    let _baseline = hold_report("list_10k_scroll_within_a_row", &report, &cost);
+    // Each row stands in a repaint boundary, so what a scroll costs it is its place in the scene.
+    // The scene is told of the list's content, and of the rows that come in.
+    let visible_rows = ((HEIGHT - LABEL_HEIGHT) / ROW_HEIGHT) as u64;
+    let ops = counter(&report, "scene_ops");
+    assert!(
+        ops < visible_rows,
+        "{FRAMES} frames of a scroll tell the scene of less than one frame's rows \
+         ({visible_rows}), got {ops}: {report:#?}"
+    );
 }
 
 /// One-screen scrolls a scenario pumps before it measures a steady one: enough
@@ -785,6 +828,74 @@ fn perf_rebuilt_buttons_keep_their_hover_callbacks() {
             ("reallocations", heap.reallocations),
             ("allocated_bytes", heap.allocated_bytes),
         ],
+    );
+}
+
+/// A column of [`REBUILT_BUTTONS`] rows that are tapped and dragged, which a signal rebuilds whole.
+#[derive(Clone, StatefulView)]
+struct RebuiltDetectors {
+    generation: SharedSignal<u32>,
+}
+
+struct RebuiltDetectorsState {
+    generation: Signal<u32>,
+}
+
+impl StatefulView for RebuiltDetectors {
+    type State = RebuiltDetectorsState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        RebuiltDetectorsState {
+            generation: self.generation.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<RebuiltDetectors> for RebuiltDetectorsState {
+    fn build(&self, _view: &RebuiltDetectors, ctx: &dyn BuildContext) -> impl IntoView {
+        let _generation = self.generation.get(ctx);
+        let rows: Vec<_> = (0..REBUILT_BUTTONS)
+            .map(|_| {
+                GestureDetector::new()
+                    .on_tap(|_ctx| {})
+                    .drag(DragSlot::horizontal().on_update(|_ctx, _details| {}))
+                    .child(SizedBox::new(WIDTH, 2.0))
+                    .boxed()
+            })
+            .collect();
+        Column::new(rows)
+    }
+}
+
+/// What rebuilding [`REBUILT_BUTTONS`] gesture detectors costs, over [`SCALING_FRAMES`] frames. A
+/// detector that keeps its gestures keeps the factories of its recognizers: making them again
+/// raises the allocations here by four for each detector and frame, a key and a factory for each of
+/// the two recognizers.
+#[test]
+fn perf_rebuilt_gesture_detectors_keep_their_factories() {
+    let generation = SharedSignal::new(0_u32);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    host.attach(&RebuiltDetectors {
+        generation: generation.clone(),
+    })
+    .expect("a fresh host takes a root");
+    for _ in 0..3 {
+        let _ = host.pump(FRAME);
+    }
+    let frames = u32::try_from(SCALING_FRAMES).expect("a handful of frames");
+    let ((), cost) = measure(|| {
+        for frame in 1..=frames {
+            generation.set(frame);
+            let _ = host.pump(FRAME);
+        }
+    });
+    let _baseline = baseline::baselines().hold_measured("gesture_detectors_rebuilt", &[], &cost);
+    let rebuilds = u64::from(frames) * REBUILT_BUTTONS as u64;
+    // Five views; the handler of the listener; the semantics and its tap; the two recognizers listed
+    // by the detector, by the set and by the handler; the two callbacks of the row.
+    let per_rebuild = cost.heap().allocations / rebuilds;
+    assert!(
+        per_rebuild <= 13,
+        "a rebuild asked the heap {per_rebuild} times"
     );
 }
 

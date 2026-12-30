@@ -1175,6 +1175,14 @@ fn camera_damage() {
                 d::the_clips_around_a_card_page_cut_its_damage,
             ),
             (
+                "a_filter_on_a_card_takes_the_damage_it_reads",
+                d::a_filter_on_a_card_takes_the_damage_it_reads,
+            ),
+            (
+                "glass_on_a_plane_drawn_in_parts_takes_them_all",
+                d::glass_on_a_plane_drawn_in_parts_takes_them_all,
+            ),
+            (
                 "what_stands_beside_a_card_counts_with_the_page_alone",
                 d::what_stands_beside_a_card_counts_with_the_page_alone,
             ),
@@ -1373,5 +1381,17 @@ fn updates_of_a_crowded_content_equal_it_built_anew() {
         scene_effect_update::Run::unshared(),
     ] {
         scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew(&mut run);
+    }
+}
+
+/// An update of many effects is applied in the room of the last one
+/// ([`scene_effect_update::an_update_of_many_effects_is_applied_in_kept_room`]).
+#[test]
+fn an_update_of_many_effects_is_applied_in_kept_room() {
+    for mut run in [
+        scene_effect_update::Run::shared(),
+        scene_effect_update::Run::unshared(),
+    ] {
+        scene_effect_update::an_update_of_many_effects_is_applied_in_kept_room(&mut run);
     }
 }

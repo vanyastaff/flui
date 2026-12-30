@@ -130,7 +130,7 @@ pub(super) struct Placed {
     /// parent's region; an inherited one is derived from the parent's record.
     pub(super) slot_anchor: Option<AnchorFrame>,
     /// Where the layer space `origin` is in begins in the parent's content: not at its origin when
-    /// a sliver placed a node around the slot under a transform.
+    /// a sliver placed a node around the slot under a transform, or a node paints in a moved space.
     pub(super) space: Offset,
     /// The boundary that slots it, `None` for the frame node.
     pub(super) parent: Option<RenderId>,

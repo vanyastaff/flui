@@ -4,7 +4,7 @@ use super::{
     clip_frames::Stage,
     filter_sheets::turned,
     frame_graph::lowered_onto,
-    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
+    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest, reads_the_page},
     shown_contents::blurred,
     *,
 };
@@ -146,7 +146,7 @@ fn layers_in_one_target_look_as_in_their_own() {
                             let alpha = [255, 140][random.below(2) as usize];
                             let color = Color::rgba(byte, 90, 20, alpha);
                             let kind = random.below(KINDS);
-                            reads |= kind == READING_LAYER;
+                            reads |= reads_the_page(kind);
                             draw(painter, kind, within, color, &contents);
                         }
                         if layered {

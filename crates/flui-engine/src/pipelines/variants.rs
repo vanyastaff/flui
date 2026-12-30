@@ -176,7 +176,7 @@ pub(crate) fn weighted_blend_state(factor: SourceFactor) -> wgpu::BlendState {
 /// `SrcOver` is exactly [`wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING`].
 ///
 /// The modes of [`CoverageClass::Advanced`](flui_painting::paint::CoverageClass::Advanced) have no such state and answer `None`: a shape or a
-/// gradient under one is recorded apart (`BlendSources::draws_in_place`, `DrawItem::AdvancedShape`)
+/// gradient under one is recorded as a layer (`BlendSources::draws_in_place`, `FramePainter::mix_apart`)
 /// before a pipeline key is built, and a shader fill draws `SrcOver`
 /// into an isolated target, so a caller names the routing that kept the mode
 /// away rather than drawing it as `SrcOver`.
@@ -403,7 +403,7 @@ impl ShapeGeometry {
 ///
 /// A key maps to one pipeline for the life of the device; a key whose blend
 /// mode reads the destination never reaches [`Self::get_or_create`] (the
-/// painter records it as an advanced shape instead).
+/// painter records it as a layer instead).
 #[derive(Clone)]
 pub(crate) struct PipelineVariants {
     geometry: ShapeGeometry,
@@ -502,7 +502,7 @@ impl PipelineVariants {
         debug_assert!(
             self.sources.draws_in_place(key.blend_mode()),
             "{:?} is mixed with a copy of what is under it and has no pipeline of its own: \
-             `DrawBatcher::add_tessellated_with_key` records it apart",
+             `FramePainter::mix_apart` records it as a layer",
             key.blend_mode()
         );
         let blend = BlendKey::of_key(key, self.sources);

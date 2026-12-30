@@ -6,7 +6,7 @@
 use flui_material::{Card, CardThemeData, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
 use flui_rendering::layout::Mounted;
-use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
 use flui_sdk::widgets::ColoredBox;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -45,4 +45,74 @@ pub fn card_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
     );
     assert_eq!(elevation, 15.0);
     t.finish();
+}
+
+/// Each variant's fill, elevation and line are those of M3's table; an outlined card's line can be
+/// named, and any card given one.
+pub fn a_card_takes_the_look_of_its_variant() {
+    let theme = ThemeData::light();
+    let colors = theme.color_scheme;
+    let line = BorderSide::new(colors.outline_variant, 1.0, BorderStyle::Solid);
+    let named = BorderSide::new(Color::RED, 3.0, BorderStyle::Solid);
+    let cases = [
+        (
+            Card::new(),
+            colors.surface_container_low,
+            1.0,
+            BorderSide::NONE,
+        ),
+        (
+            Card::filled(),
+            colors.surface_container_highest,
+            0.0,
+            BorderSide::NONE,
+        ),
+        (Card::outlined(), colors.surface, 0.0, line),
+        (Card::outlined().side(named), colors.surface, 0.0, named),
+        (
+            Card::filled().side(named),
+            colors.surface_container_highest,
+            0.0,
+            named,
+        ),
+    ];
+    for (card, color, elevation, side) in cases {
+        let case = format!("{card:?}");
+        assert_eq!(look(&theme, card), (color, elevation, side), "{case}");
+    }
+}
+
+/// The theme's card comes before the defaults of each variant, and leaves an outlined card its
+/// line.
+pub fn the_card_theme_overrides_each_variant() {
+    let mut theme = ThemeData::light();
+    theme.card_theme = Some(CardThemeData {
+        color: Some(Color::GREEN),
+        elevation: Some(2.0),
+        ..CardThemeData::default()
+    });
+    let outline = theme.color_scheme.outline_variant;
+    let line = BorderSide::new(outline, 1.0, BorderStyle::Solid);
+    for (card, side) in [
+        (Card::new(), BorderSide::NONE),
+        (Card::filled(), BorderSide::NONE),
+        (Card::outlined(), line),
+    ] {
+        let case = format!("{card:?}");
+        assert_eq!(look(&theme, card), (Color::GREEN, 2.0, side), "{case}");
+    }
+}
+
+/// The fill, the elevation and the line of `card` as it is drawn under `theme`.
+fn look(theme: &ThemeData, card: Card) -> (Color, f64, BorderSide) {
+    let mut t = Tester::mount(Theme::new(theme.clone(), card));
+    let look = t
+        .frame()
+        .read::<Mounted<RenderPhysicalModel>, _>(&find::root(), |material| {
+            let material = material.configuration();
+            (material.color(), material.elevation(), material.side())
+        })
+        .expect("a card is one surface");
+    t.finish();
+    look
 }

@@ -28,7 +28,7 @@ use flui_foundation::{PagedSlab, RenderId, SlotSet};
 use rustc_hash::FxHashMap;
 
 use super::super::eviction::evict_records;
-use super::reach::{Cull, Walked};
+use super::reach::{Cull, Reach, Walked};
 use super::{AnchorFrame, PaintSite};
 
 /// A place in what a paint makes of a boundary: how much of each of its lists stands before it.
@@ -147,6 +147,28 @@ impl From<PaintSite> for Spot {
             },
         }
     }
+}
+
+impl Spot {
+    /// Whether a walk of the subtree that was painted here, and `reached` that far, records the
+    /// same at `now`. `slots` says that it slotted a repaint boundary, whose record names the
+    /// space.
+    pub(super) fn records_alike(&self, now: &Self, reached: Reach, slots: bool) -> bool {
+        let (then, here) = (&self.surroundings, &now.surroundings);
+        let named = slots || then.anchor.is_some() || here.anchor.is_some();
+        stands_at(self.origin, now.origin)
+            && (!named || then.space == here.space && then.anchor == here.anchor)
+            && (then.cull == here.cull
+                || then.cull.shows_all(reached) && here.cull.shows_all(reached))
+    }
+}
+
+/// Whether `there` is the place `here` is. A place in a moved space is a difference of two large
+/// numbers that a scroll changed both of, so it comes back within their rounding and not exactly.
+/// Each is held against the place something was recorded at, so what is let through does not add up.
+pub(super) fn stands_at(here: Offset, there: Offset) -> bool {
+    const ROUNDING: f64 = 1.0 / 1_048_576.0;
+    (here.dx - there.dx).abs() <= ROUNDING && (here.dy - there.dy).abs() <= ROUNDING
 }
 
 /// Where a stretch begins in the content published before, and the paint that last walked what

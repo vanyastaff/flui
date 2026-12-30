@@ -314,6 +314,9 @@ const PATH_PIECES: ShaderText = wgsl_source!("include/path_coverage.wgsl");
 /// [`PATH_PIECES`] with the sheet at group 3.
 const PATH_COVERAGE: ShaderText = assembly![wgsl_source!("include/path_sheet.wgsl"), PATH_PIECES];
 
+/// How the tile space of a path leans against the path's own.
+const PATH_LEAN: ShaderText = wgsl_source!("include/path_lean.wgsl");
+
 /// How a mesh's vertex colour combines with what its paint is.
 const VERTEX_BLEND: ShaderText = wgsl_source!("include/vertex_blend.wgsl");
 
@@ -328,6 +331,7 @@ const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
 const PATH_FILL_GRADIENT: ShaderText = assembly![
     gradient_lookup!(2, 0),
     GRADIENT_HEADER,
+    PATH_LEAN,
     wgsl_source!("path_fill_gradient.wgsl"),
 ];
 
@@ -739,6 +743,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     IMAGE_SHADER_TILES = assembly![
         IMAGE_FILL,
         PATH_COVERAGE,
+        PATH_LEAN,
         wgsl_source!("image_shader_tiles.wgsl"),
     ];
     /// A gradient over a vertex mesh (`pipelines::fragment_program`).
@@ -848,6 +853,7 @@ pub(crate) const FRAGMENT_PROGRAM_VERTICES_PREFIX: ShaderText = assembly![
 pub(crate) const FRAGMENT_PROGRAM_TILES_PREFIX: ShaderText = assembly![
     PROGRAM_HOST_BELOW,
     PATH_COVERAGE,
+    PATH_LEAN,
     wgsl_source!("fragment_program_tiles.wgsl"),
     PROGRAM_HOST,
 ];

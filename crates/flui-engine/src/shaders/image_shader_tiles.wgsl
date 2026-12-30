@@ -1,7 +1,7 @@
 // The vertices of an image over the tiles of a path (ADR-0555), whose pieces are its coverage,
 // where `image_shader_shape.wgsl` has a box or triangles.
 //
-// Prepended with `include/path_coverage.wgsl`.
+// Prepended with `include/path_coverage.wgsl` and `include/path_lean.wgsl`.
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -21,11 +21,11 @@ struct VertexOutput {
 @vertex
 fn vs_tiles(@location(0) position: vec2<f32>, @location(4) pieces: vec2<u32>) -> VertexOutput {
     let placed = img_u.corner_radii;
-    let local_pos = position * placed.x + placed.yz;
+    let local_pos = pathUnleaned(position, placed.w) * placed.x + placed.yz;
     var out = buildVertexOutput(local_pos);
     out.local_pos = local_pos;
     out.in_reach = pathCornerInReach(pieces);
-    out.half_box = pathHalfBox(img_u.transform * placed.x, pieces);
+    out.half_box = pathHalfBox(pathLeaned(img_u.transform * placed.x, placed.w), pieces);
     out.pieces = pieces;
     return out;
 }

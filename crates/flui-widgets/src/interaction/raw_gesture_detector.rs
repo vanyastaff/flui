@@ -2,7 +2,7 @@
 //! [`GestureRecognizerFactory`] values and keeps each one alive across
 //! rebuilds, reconfiguring it in place.
 
-use std::{any::Any, any::TypeId, rc::Rc};
+use std::{any::Any, any::TypeId, cell::RefCell, rc::Rc};
 
 use smallvec::SmallVec;
 
@@ -23,6 +23,7 @@ use flui_platform::input::pointer::PointerKind;
 use flui_view::WriterSource;
 use flui_view::prelude::*;
 
+use super::listener::PanZoomClaimCallback;
 use crate::Listener;
 use flui_view::environment::{GestureArenaScope, GesturePolicy, MediaQuery};
 
@@ -237,6 +238,53 @@ impl FactoryEntry {
     }
 }
 
+/// The factories an owner named on its last build, handed out again while their keys stand.
+///
+/// For an owner whose factory reads nothing but what its key says and what the owner shares for its
+/// whole life: a rebuild that names the recognizers it already has then allocates nothing for them.
+/// One factory of each type is kept.
+#[derive(Default)]
+pub(super) struct KeptFactories {
+    entries: RefCell<SmallVec<[FactoryEntry; 1]>>,
+}
+
+impl KeptFactories {
+    /// The factory of type `F` identified by `key`: the kept one, or what `make` builds.
+    pub(super) fn entry<F: GestureRecognizerFactory>(
+        &self,
+        key: impl ViewKey,
+        make: impl FnOnce() -> F,
+    ) -> FactoryEntry {
+        let at = self
+            .entries
+            .borrow()
+            .iter()
+            .position(|entry| entry.factory.factory_type() == TypeId::of::<F>());
+        if let Some(at) = at {
+            let entry = self.entries.borrow()[at].clone();
+            if entry
+                .key
+                .as_ref()
+                .is_some_and(|current| current.key_eq(&key))
+            {
+                return entry;
+            }
+        }
+        let made = FactoryEntry::keyed(key, make());
+        let replaced = {
+            let mut entries = self.entries.borrow_mut();
+            if let Some(at) = at {
+                Some(std::mem::replace(&mut entries[at], made.clone()))
+            } else {
+                entries.push(made.clone());
+                None
+            }
+        };
+        drop(replaced);
+        made
+    }
+}
+
 struct Slot {
     factory_type: TypeId,
     key: Option<Rc<dyn ViewKey>>,
@@ -277,12 +325,12 @@ impl Slot {
 /// The default hit behavior is [`DeferToChild`](HitTestBehavior::DeferToChild).
 #[derive(Clone, StatefulView)]
 pub struct RawGestureDetector {
-    factories: Vec<FactoryEntry>,
+    factories: SmallVec<[FactoryEntry; 1]>,
     behavior: HitTestBehavior,
     /// Recognizers receive contacts only; native pan-zoom reaches them through
     /// `pan_zoom_claim`'s leaf-first walk instead.
     contact_input: bool,
-    pan_zoom_claim: Option<PanZoomClaim>,
+    pan_zoom_claim: Option<PanZoomClaimCallback>,
     smart_zoom_claim: Option<SmartZoomClaim>,
     admission: Option<ContactAdmission>,
     told_gestures: PointerGestures,
@@ -290,10 +338,6 @@ pub struct RawGestureDetector {
     #[view(site)]
     site: CreationSite,
 }
-
-/// The arbitrated native pan-zoom handler a detector registers beside its
-/// recognizers.
-type PanZoomClaim = Rc<dyn Fn(PanZoomDispatch<'_>) -> EventPropagation>;
 
 /// The arbitrated smart zoom handler a detector registers beside its
 /// recognizers; it writes through the owner's writer.
@@ -303,7 +347,7 @@ impl Default for RawGestureDetector {
     #[track_caller]
     fn default() -> Self {
         Self {
-            factories: Vec::new(),
+            factories: SmallVec::new(),
             behavior: HitTestBehavior::DeferToChild,
             contact_input: false,
             pan_zoom_claim: None,
@@ -350,6 +394,13 @@ impl RawGestureDetector {
         factory: impl GestureRecognizerFactory,
     ) -> Self {
         self.factories.push(FactoryEntry::keyed(key, factory));
+        self
+    }
+
+    /// Add a recognizer by the entry its owner keeps.
+    #[must_use]
+    pub(super) fn entry(mut self, entry: FactoryEntry) -> Self {
+        self.factories.push(entry);
         self
     }
 
@@ -661,13 +712,12 @@ impl ViewState<RawGestureDetector> for RawGestureDetectorState {
     fn did_update_view(&mut self, _old_view: &RawGestureDetector, new_view: &RawGestureDetector) {
         // The factories the view replaces drop first; their captures are
         // user code, and one that panics leaves the host to follow the new
-        // list all the same.
+        // list all the same. The list keeps its room.
         let mut failure = FirstPanic::new();
-        let outgoing = std::mem::replace(
-            &mut self.factories,
-            SmallVec::from(new_view.factories.as_slice()),
-        );
-        failure.contain(|| drop(outgoing));
+        for outgoing in self.factories.drain(..) {
+            failure.contain(|| drop(outgoing));
+        }
+        self.factories.extend(new_view.factories.iter().cloned());
         failure.contain(|| self.host.update(&self.factories));
         failure.resume();
     }
@@ -680,7 +730,7 @@ impl ViewState<RawGestureDetector> for RawGestureDetectorState {
             listener = listener.contact_recognizers();
         }
         if let Some(claim) = view.pan_zoom_claim.clone() {
-            listener = listener.on_pointer_pan_zoom_claim(move |dispatch| claim(dispatch));
+            listener = listener.shared_pan_zoom_claim(claim);
         }
         // Without a context (no lane yet) there is no writer to answer with.
         if let (Some(claim), Some(ctx)) = (view.smart_zoom_claim.clone(), self.host.context()) {

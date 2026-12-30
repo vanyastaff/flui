@@ -10,7 +10,8 @@
 - **Date:** 2026-12-08
 - **Revised:** 2026-12-28: §3, a chunk's fraction stands on a lattice; §6, an offset at an end stays there, and a range
   that moves the place an attempt was laid out at asks for one more;
-  2026-12-30: §2, the motion of a viewer is told by its controller
+  2026-12-30: §2, the motion of a viewer is told by its controller; §6, a viewport holds its scroll in one layer
+  (ADR-0622) and lays out at the offset that layer holds
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
   border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -738,14 +739,16 @@ rows can differ by a pixel while they scroll.
 the same position by the same rule, against the extent the box has in that layout, since the box
 is measured before it is placed.
 
-The other place is a transform: layout keeps the exact offset and the viewport's content
-translation snaps. WebRender snaps there, in its spatial tree, before the offset enters a
-transform (`snap_offset` and `set_scroll_offsets`, `spatial_node.rs:231-276`), and Firefox has
-an open bug that asks whether its alignment in layout is still needed beside it
-([bug 1774315](https://bugzilla.mozilla.org/show_bug.cgi?id=1774315)). That place does not
-exist here: a viewport has no content translation, since each sliver is laid out from the
-offset and painted where layout put it, and layout is the one reader of the offset on the
-frame path. A viewport that gains a retained scroll translation moves the snap onto it.
+The other place is a transform: layout keeps the exact offset and the translation the scene holds
+is snapped. WebRender snaps there, in its spatial tree, before the offset enters a transform
+(`snap_offset` and `set_scroll_offsets`, `spatial_node.rs:231-276`), and Firefox has an open bug
+that asks whether its alignment in layout is still needed beside it
+([bug 1774315](https://bugzilla.mozilla.org/show_bug.cgi?id=1774315)). A viewport holds its scroll
+in one layer ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)),
+and the snap stays in layout all the same: slivers are laid out from the offset, so layout is its
+one reader on the frame path, and the layer holds the offset that layout used. Snapped in the layer
+alone, a sliver would answer hits, semantics and pinned edges for a place up to half a device pixel
+from the one it is drawn at.
 
 ### §7 When motion starts and ends
 
