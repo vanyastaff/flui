@@ -336,7 +336,8 @@ of its own, and one that is counted and then read holds a second layout until a 
 size is the same to the bit whichever way it was found: a line is added up as Parley's breaker adds it, in
 `f32` from its own start, and a paragraph is as wide as the sum of its widest line.
 
-Sums do not tell the lines of a text where a word is cut, a line ends inside one, a
+Sums do not tell the lines of a text where a word is cut, a line ends inside one and the clusters at that edge
+change (a hyphen the face kerns; ideographs seldom do, and Parley is asked once which edges are so), a
 letter is spaced back by more than its own width, the runs differ in height, a box stands in the text, a script needs a dictionary
 or the face gives a word another width at the edge of a line.
 Parley breaks it then, and the breaking that moves the lines also finds how far the
@@ -451,6 +452,9 @@ Underlines and overlines are recorded in runs that leave the glyphs crossing the
 (ADR-0552): `Ruled::along` asks `ParagraphLayout::ink_within` (`parley_text/shape/line_ink.rs`) for
 the ink in the band of each line, which `glyphs::OutlineSpans` reads off the outlines, and
 `SpanDecor` keeps the runs with the layout.
+A canvas that only measures is told a box that holds the backgrounds and the decorations of a paragraph whose lines
+are counted and stand in no layout (`ParagraphLayout::room_beside_glyphs`), so a page of links out of view is
+resized without placing a line.
 `TextPainter::paint_with_decorations` draws a decoration over byte ranges the
 same way, and `LongTextPainter::paint` over the blocks in view: `RenderEditable`'s composing
 underline uses one or the other.

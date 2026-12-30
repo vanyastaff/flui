@@ -872,6 +872,18 @@ fn text_rewrap_contract() {
                 tr::a_measure_collects_no_glyph,
             ),
             (
+                "an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley",
+                tr::an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley,
+            ),
+            (
+                "a_measure_of_a_gradient_copies_no_layout",
+                tr::a_measure_of_a_gradient_copies_no_layout,
+            ),
+            (
+                "a_measure_places_no_line_for_what_is_beside_its_glyphs",
+                tr::a_measure_places_no_line_for_what_is_beside_its_glyphs,
+            ),
+            (
                 "a_recolour_before_the_first_drawing_is_drawn",
                 tr::a_recolour_before_the_first_drawing_is_drawn,
             ),
@@ -1565,6 +1577,10 @@ fn recording_contract() {
             (
                 "a_count_a_shadow_may_not_be_in_is_told_of",
                 recording::a_count_a_shadow_may_not_be_in_is_told_of,
+            ),
+            (
+                "a_count_of_what_is_beside_glyphs_is_told_of",
+                recording::a_count_of_what_is_beside_glyphs_is_told_of,
             ),
             (
                 "a_buffer_handed_to_a_measure_leaves_its_extent",
