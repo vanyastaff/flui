@@ -209,9 +209,11 @@ impl FormHandle {
     /// them. `true` when the form was saved.
     ///
     /// What a submit button does: `.on_pressed(move |ctx| form.submit(ctx).map(drop))`. The focus
-    /// brings a field that is out of view back into it, and a screen reader reads the field with
-    /// its error each time the form is submitted. Flutter's `validate` shows the errors and leaves
-    /// the focus on the button.
+    /// brings a field that is out of view back into it, and a screen reader reads the field it comes
+    /// to with its error. Flutter's `validate` shows the errors and leaves the focus on the button.
+    ///
+    /// Called from a field's Enter it wants the label `Done`: with `Next`, a field that is itself
+    /// the first with an error keeps the focus, and the label then moves it on.
     ///
     /// # Errors
     /// Refuses a detached form, a foreign presentation or a build-time call before validating, and
@@ -230,16 +232,36 @@ impl FormHandle {
     }
 
     /// Where the focus goes to correct the first field that has an error: the first node Tab
-    /// visits in it.
+    /// visits in it. A list that is one Tab stop and holds such fields is looked into, in the order
+    /// of its rows.
     fn first_error_to_focus(&self) -> Option<Rc<FocusNode>> {
+        let inside = |node: &FocusNode, outer: &Rc<FocusNode>| {
+            node.ancestors().any(|above| Rc::ptr_eq(&above, outer))
+        };
         let places: Vec<_> = (self.fields().iter())
             .filter(|field| field.has_error())
             .filter_map(|field| field.place())
             .collect();
-        let scope = places.first()?.enclosing_scope()?;
-        (scope.sorted_traversal_order(None).into_iter()).find(|node| {
-            node.ancestors()
-                .any(|above| places.iter().any(|place| Rc::ptr_eq(place, &above)))
+        let corrects = |node: &Rc<FocusNode>| places.iter().any(|place| inside(node, place));
+        // A section of the form may be a scope of its own: the order is that of the scope around
+        // every such field.
+        let mut scope = places.first()?.enclosing_scope()?;
+        while !places
+            .iter()
+            .all(|place| inside(place, scope.as_focus_node()))
+        {
+            scope = scope.as_focus_node().enclosing_scope()?;
+        }
+        (scope.sorted_traversal_order(None).into_iter()).find_map(|node| {
+            if corrects(&node) {
+                return Some(node);
+            }
+            node.descendants().find(|below| {
+                !below.is_scope()
+                    && below.can_request_focus()
+                    && !below.skip_traversal()
+                    && corrects(below)
+            })
         })
     }
 

@@ -967,8 +967,7 @@ pub(crate) fn a_reconfigured_field_is_validated_by_its_forms_mode() {
 /// in the order Tab visits them and past a field nothing can focus. The field comes back into view.
 /// Once every value passes, the form is saved.
 ///
-/// Red-check: leave the focus on the button; leave the field out of view; take the fields in the
-/// order they joined the form.
+/// Red-check: leave the focus on the button; leave the field out of view.
 /// ```diff
 /// src/form/mod.rs
 /// -        if let Some(node) = self.first_error_to_focus() {
@@ -978,11 +977,6 @@ pub(crate) fn a_reconfigured_field_is_validated_by_its_forms_mode() {
 /// src/form/mod.rs
 /// -            let _ = node.request_focus_with(FocusCause::Traversal);
 /// +            let _ = node.request_focus_with(FocusCause::Press);
-/// ```
-/// ```diff
-/// src/form/mod.rs
-/// -        (scope.sorted_traversal_order(None).into_iter()).find(|node| {
-/// +        (places[0].descendants()).find(|node| {
 /// ```
 #[test]
 fn a_form_submitted_with_errors_takes_the_focus_to_the_first() {
@@ -1045,4 +1039,77 @@ fn a_form_submitted_with_errors_takes_the_focus_to_the_first() {
     t.tap(&send);
     assert_eq!(saved.get(), 3, "every field is saved once");
     t.finish();
+}
+
+/// The first field with an error is the one Tab visits first, wherever the fields are: one read
+/// before a field that joined earlier, one past a section that is a scope of its own with nothing
+/// to focus in it, and one in a list that is one Tab stop. The input itself says what is wrong.
+///
+/// Red-check: take the fields in the order they joined; look only in the scope of the first; do not
+/// look into a list; leave the error to the line below the input.
+/// ```diff
+/// src/form/mod.rs
+/// -        (scope.sorted_traversal_order(None).into_iter()).find_map(|node| {
+/// +        (scope.as_focus_node().descendants()).filter(|n| !n.is_scope() && n.can_request_focus()).find_map(|node| {
+/// ```
+/// ```diff
+/// src/form/mod.rs
+/// -        while !places.iter().all(|place| inside(place, scope.as_focus_node())) {
+/// +        while false {
+/// ```
+/// ```diff
+/// src/form/mod.rs
+/// -            node.descendants().find(|below| {
+/// +            node.descendants().take(0).find(|below| {
+/// ```
+/// ```diff
+/// src/form/raw_text_form_field.rs
+/// -                field = field.semantic_hint(error.as_str());
+/// +                let _ = error;
+/// ```
+#[test]
+fn the_first_error_is_the_one_tab_visits_first() {
+    use flui_protocol::{locator::Locator, wire::Role};
+    use flui_testing::scenario::{Find, Tester, find, matcher};
+    use flui_view::prelude::*;
+    use flui_widgets::{Column, FocusScope, ListView, RawButton, Semantics, Text};
+
+    fn field(label: &'static str, enabled: bool) -> BoxedView {
+        let input = RawTextFormField::with_initial_value("")
+            .enabled(enabled)
+            .validator(move |_: &String| Some(format!("{label} is required")));
+        Semantics::new().label(label).child(input).boxed()
+    }
+    let shown_first = Column::new(vec![
+        field("Second", true),
+        Semantics::new()
+            .reading_rank(-1)
+            .child(field("First", true))
+            .boxed(),
+    ]);
+    let sections = Column::new(vec![
+        FocusScope::new(field("Off", false)).boxed(),
+        field("First", true),
+    ]);
+    let list = ListView::new(60.0, vec![field("Off", false), field("First", true)]).focusable(true);
+    for (case, fields) in [
+        ("a field shown first and built last", shown_first.boxed()),
+        ("a section", sections.boxed()),
+        ("a list", SizedBox::new(300.0, 200.0).child(list).boxed()),
+    ] {
+        let form = FormHandle::new();
+        let submit = form.clone();
+        let mut t = Tester::mount(Column::new(vec![
+            RawButton::new(Text::new("Send"))
+                .on_pressed(move |ctx| submit.submit(ctx).map(drop))
+                .boxed(),
+            Form::new(fields).handle(form).boxed(),
+        ]));
+        t.tap(&find::button("Send"));
+        let first = Find::from_locator(Locator::role(Role::TextInput).name("First"));
+        t.expect(&first, matcher::focused());
+        let said = t.read(&first).description.clone();
+        assert_eq!(said.as_deref(), Some("First is required"), "{case}");
+        t.finish();
+    }
 }
