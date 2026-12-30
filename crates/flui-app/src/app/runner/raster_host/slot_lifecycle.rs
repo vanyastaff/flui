@@ -485,7 +485,8 @@ impl RasterHost {
             // starts with a cold cache rather than wait for a read that
             // cannot come, and its warm-up still saves for the next launch.
             // SAFETY: the host's storage is the platform store over the
-            // application's own data directory, and widgets reach it only
+            // application's own data directory, or over the one the engines of
+            // applications without a name share, and widgets reach it only
             // through `HostStorageProvider`, whose handle refuses
             // `flui_engine::PIPELINE_CACHE`, so no storage this crate hands
             // out writes that name but the engine's. Code that writes the

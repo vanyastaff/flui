@@ -95,8 +95,15 @@ fn install(navigator: &NavigatorHandle) -> Rc<HeroController> {
 /// through its owner-local `NavigatorHandle` for `route_modal`, `route_peer` and
 /// `post_frame_handle` from inside `did_change_top` — must not deadlock.
 ///
-/// Red-check: in `NavigatorShared::mutate`, call `apply(outcome)` inside the
-/// `history.borrow_mut()` scope; this test hangs.
+/// Red-check: apply the outcome inside the history borrow; the re-entry panics on the second borrow.
+/// ```diff
+/// src/navigator/navigator.rs
+/// -            (value, history.take_outcome(), history.take_undelivered())
+/// +            if let Some(outcome) = history.take_outcome() {
+/// +                self.apply(operation, outcome);
+/// +            }
+/// +            (value, None, history.take_undelivered())
+/// ```
 pub(crate) fn a_hero_controller_does_not_deadlock_the_observer_callback() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);

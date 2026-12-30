@@ -506,3 +506,32 @@ fn a_renamed_spelling_changes_the_generated_file() {
         "a renamed spelling generates the same file"
     );
 }
+
+/// A lock that is on is not a key held with another.
+#[test]
+fn the_modifiers_without_locks_are_the_keys_held() {
+    use flui_platform::input::keyboard::Modifiers;
+
+    let held = [
+        Modifiers::ALT,
+        Modifiers::ALT_GRAPH,
+        Modifiers::CONTROL,
+        Modifiers::FN,
+        Modifiers::META,
+        Modifiers::SHIFT,
+        Modifiers::SYMBOL,
+    ];
+    let locks = [
+        Modifiers::CAPS_LOCK,
+        Modifiers::FN_LOCK,
+        Modifiers::NUM_LOCK,
+        Modifiers::SCROLL_LOCK,
+        Modifiers::SYMBOL_LOCK,
+    ];
+    for lock in locks {
+        assert_eq!(lock.without_locks(), Modifiers::NONE, "{lock:?}");
+        for key in held {
+            assert_eq!((key | lock).without_locks(), key, "{key:?} with {lock:?}");
+        }
+    }
+}

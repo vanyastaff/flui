@@ -19,7 +19,7 @@ use crate::frame::present_damage::PresentDamage;
 use crate::frame::region_cost::RegionShape;
 use crate::frame::retained_target::RetainedTarget;
 use crate::painter::overlay_marks::{OverlayDamage, OverlayEncoded};
-use flui_foundation::{DebugOverlays, PopupId};
+use flui_foundation::{DebugOverlays, PopupId, RasterStep};
 
 pub use flui_foundation::RasterCounters;
 
@@ -43,17 +43,19 @@ pub(crate) fn record_frame_content(
     reads: crate::record::cache::CachePolicy,
     clear: crate::device::clear::ClearColor,
 ) -> Result<RasterCounters> {
-    let _phase = crate::device::phases::Phase::Record.span().entered();
+    let _phase = crate::device::phases::trace_span(RasterStep::Record).entered();
     let started = web_time::Instant::now();
     let recorded = record_passes(painter, scene, partial, reads, clear);
-    painter.content_phases_mut().record(started.elapsed());
+    painter
+        .content_phases_mut()
+        .since(RasterStep::Record, started);
     let recorded = recorded?;
     crate::layers::recorder::report_left_out(&recorded);
     Ok(recorded)
 }
 
-/// Walks `scene` for `FramePlan::RetainedOverlay` inside `Phase::Overlay` to
-/// collect `LAYER_BOUNDS` marks without emitting a `Phase::Record` span,
+/// Walks `scene` for `FramePlan::RetainedOverlay` inside `RasterStep::Overlay` to
+/// collect `LAYER_BOUNDS` marks without emitting a `RasterStep::Record` span,
 /// charging `content_phases`, tainting the frame's GPU error scope, or mutating
 /// `RecordingCache` (ADR-0459 §4).
 pub(crate) fn inspect_scene_overlay_marks(
@@ -196,7 +198,7 @@ pub(crate) trait FrameSteps {
     fn ledger(&mut self) -> &mut crate::resources::memory::MemoryLedger;
 
     /// Walks the scene on an unchanged retained frame (`FramePlan::RetainedOverlay`)
-    /// inside `Phase::Overlay` without encoding draws into the retained target
+    /// inside `RasterStep::Overlay` without encoding draws into the retained target
     /// or mutating `RecordingCache`, so `LAYER_BOUNDS` marks are collected for
     /// an overlay turned on while the window is idle.
     fn inspect_overlays(&mut self) -> Result<()>;
@@ -293,6 +295,9 @@ pub(crate) struct FrameProtocol {
     /// The shape every region is redrawn in whatever it is predicted to cost.
     #[cfg(any(test, feature = "testing"))]
     pinned_shape: Option<RegionShape>,
+    /// How the fills of every frame are drawn, whatever they are predicted to cost.
+    #[cfg(any(test, feature = "testing"))]
+    pinned_fills: Option<crate::record::batches::FillRoute>,
     /// Post-composition debug overlays enabled on this slot (ADR-0459 §4).
     overlays: DebugOverlays,
     /// Colour rotation counter for `DebugOverlays::RECORDED`, advanced after
@@ -321,6 +326,8 @@ impl FrameProtocol {
             owes_redraw: None,
             #[cfg(any(test, feature = "testing"))]
             pinned_shape: None,
+            #[cfg(any(test, feature = "testing"))]
+            pinned_fills: None,
             overlays: DebugOverlays::NONE,
             recorded_tint_phase: 0,
         }
@@ -654,6 +661,13 @@ impl FrameProtocol {
         self.pinned_shape = shape;
     }
 
+    /// The protocol whose every frame draws its fills by `route`.
+    #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+    pub(crate) fn with_fills(mut self, route: crate::record::batches::FillRoute) -> Self {
+        self.pinned_fills = Some(route);
+        self
+    }
+
     /// Marks what closing `region` added, rect by rect.
     fn apply_closed(&mut self, region: flui_layer::DamageRegion, closed: flui_layer::DamageRegion) {
         use flui_layer::DamageRegion;
@@ -734,7 +748,10 @@ impl FrameProtocol {
         // A partial frame weighs only what it redraws, and has to match the
         // pixels it leaves alone (ADR-0515 §2).
         let is_partial = matches!(plan, FramePlan::RetainedPartial(_));
-        (cleanup.0.painter()).follow_fills(is_partial.then(|| self.retained.fills()));
+        let followed = is_partial.then(|| self.retained.fills());
+        #[cfg(any(test, feature = "testing"))]
+        let followed = self.pinned_fills.or(followed);
+        cleanup.0.painter().follow_fills(followed);
         let drawn = draw_frame(
             &mut self.retained,
             plan,
@@ -942,7 +959,7 @@ fn draw_frame(
         bool,
     ),
 ) -> Result<(FrameWork, Option<crate::device::timestamps::TimedFrame>)> {
-    use crate::device::phases::Phase;
+    use crate::device::phases::trace_span;
 
     let mut encoder = crate::device::encoder::FrameEncoder::new(
         domain.device(),
@@ -993,7 +1010,7 @@ fn draw_frame(
 
     let output = target.output.filter(|_| !overlays.is_empty());
     let (drawn_overlay, drew_recorded) = if let Some(output) = output {
-        let overlay_phase = Phase::Overlay.span().entered();
+        let overlay_phase = trace_span(RasterStep::Overlay).entered();
         let overlay_started = web_time::Instant::now();
         let mut pass_overlays = active_overlays;
         if matches!(plan, FramePlan::RetainedOverlay)
@@ -1027,14 +1044,14 @@ fn draw_frame(
         if let Some(permit) = encoded_overlay.permit {
             permits.push(permit);
         }
-        measure.clock.since(Phase::Overlay, overlay_started);
+        measure.clock.since(RasterStep::Overlay, overlay_started);
         drop(overlay_phase);
         (encoded_overlay.cover, encoded_overlay.drew_recorded)
     } else {
         (OverlayCover::None, false)
     };
 
-    let submit = Phase::Submit.span().entered();
+    let submit = trace_span(RasterStep::Submit).entered();
     let submit_started = web_time::Instant::now();
     if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
         ring.resolve_and_copy(&mut encoder, timed);
@@ -1046,7 +1063,7 @@ fn draw_frame(
         retained.invalidate();
     }
     let submitted = steps.submit(encoder, permits);
-    measure.clock.since(Phase::Submit, submit_started);
+    measure.clock.since(RasterStep::Submit, submit_started);
     if let (Some((ring, _)), Some(timed)) = (measure.timestamps.as_mut(), timed) {
         // Commit the entry's state before closing the tracing span (user
         // subscriber code): a refused submission gives the entry back.
@@ -1083,16 +1100,16 @@ fn encode_frame(
     bool,
     crate::device::domain::SubmissionPermits,
 )> {
-    use crate::device::phases::Phase;
+    use crate::device::phases::trace_span;
 
     if matches!(plan, FramePlan::RetainedOverlay) {
         let retained_texture = retained.texture().ok_or(Error::MissingRetainedSource)?;
         let mut permits = crate::device::domain::SubmissionPermits::new();
         if let Some(output) = target.output {
-            let _phase = Phase::Blit.span().entered();
+            let _phase = trace_span(RasterStep::Blit).entered();
             let blit_started = web_time::Instant::now();
             permits.push(steps.blit(retained_texture, output.texture, output.view, encoder)?);
-            clock.since(Phase::Blit, blit_started);
+            clock.since(RasterStep::Blit, blit_started);
         }
         return Ok((RasterCounters::default(), false, permits));
     }
@@ -1147,18 +1164,19 @@ fn encode_frame(
         reads,
         encoder,
     )?;
-    steps
-        .painter()
-        .content_phases_mut()
-        .settle_into(clock, content_started.elapsed());
+    steps.painter().content_phases_mut().settle_into(
+        clock,
+        content_started,
+        content_started.elapsed(),
+    );
     let mut permits = crate::device::domain::SubmissionPermits::new();
     if let Some(permit) = retained_permit {
         permits.push(permit);
         if let Some(output) = target.output {
-            let _phase = Phase::Blit.span().entered();
+            let _phase = trace_span(RasterStep::Blit).entered();
             let blit_started = web_time::Instant::now();
             permits.push(steps.blit(texture, output.texture, output.view, encoder)?);
-            clock.since(Phase::Blit, blit_started);
+            clock.since(RasterStep::Blit, blit_started);
         }
     }
     Ok((recorded, wrote_retained, permits))

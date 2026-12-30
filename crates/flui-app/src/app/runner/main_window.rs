@@ -2480,10 +2480,22 @@ mod tests {
     /// built afterwards provides it to its widgets as the
     /// `StorageCapability`. The directory is the configured one, else the
     /// application's identifier; a desktop application with neither has no
-    /// storage. Driven through `run_with_platform` itself, so the host's
+    /// storage for them, and the engine keeps its pipelines in a store of its
+    /// own. Driven through `run_with_platform` itself, so the host's
     /// storage comes from the runner; the UI runtime is built in `on_ready`
     /// through `host::build_lending_ui_runtime`, as every runner site builds
     /// one, without a GPU.
+    ///
+    /// Red-check: answer `HostStore::None` for a run without a directory in
+    /// `host::install_host_storage`, and the engine of the last case has none.
+    /// ```diff
+    /// src/app/runner/host.rs
+    /// -        Some(store) => HostStore::Engine(
+    /// -            store,
+    /// -            refused(flui_platform::UnsupportedReason::NotRegistered),
+    /// -        ),
+    /// +        Some(_) => HostStore::None(refused(flui_platform::UnsupportedReason::NotRegistered)),
+    /// ```
     #[test]
     fn the_run_storage_dir_reaches_lifecycle_context() {
         let dir = || {
@@ -2518,15 +2530,16 @@ mod tests {
         for (case, config, expected) in cases {
             assert_eq!(
                 storage_reaches_a_ui_runtime(config),
-                Some(expected),
+                Some((expected, true)),
                 "{case}"
             );
         }
     }
 
     /// Whether a UI runtime built after a run started with `config` can
-    /// acquire the `StorageCapability`; `None` when it was never observed.
-    fn storage_reaches_a_ui_runtime(config: AppConfig) -> Option<bool> {
+    /// acquire the `StorageCapability`, and whether the engine has a storage;
+    /// `None` when neither was observed.
+    fn storage_reaches_a_ui_runtime(config: AppConfig) -> Option<(bool, bool)> {
         use flui_platform::capability::Capability as _;
         use flui_view::persist::StorageCapability;
 
@@ -2543,7 +2556,7 @@ mod tests {
                 1.0,
             )
             .expect("the host builds a ui_runtime");
-            seen.set(Some(ui_runtime.widgets().with_build_owner(|owner| {
+            let widgets_have = ui_runtime.widgets().with_build_owner(|owner| {
                 owner
                     .capabilities()
                     .capabilities
@@ -2556,7 +2569,9 @@ mod tests {
                             )
                             .is_ok()
                     })
-            })));
+            });
+            let engine_has = super::super::host::host_storage().is_some();
+            seen.set(Some((widgets_have, engine_has)));
         });
         run_with_platform(app, Box::new(HeadlessPlatform::new())).expect("ordinary owner teardown");
         reached.get()

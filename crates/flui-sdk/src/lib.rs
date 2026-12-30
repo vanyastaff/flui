@@ -136,6 +136,7 @@ pub mod platform {
     pub use flui_platform::SrgbColor;
     pub use flui_platform::SubmitError;
     pub use flui_platform::SystemPreferences;
+    pub use flui_platform::SystemUiOverlayStyle;
     pub use flui_platform::TargetPlatform;
     pub use flui_platform::TextWeightPreference;
     pub use flui_platform::Unsupported;
@@ -242,6 +243,8 @@ pub mod interaction {
     pub use flui_interaction::events::PointerEventExt;
     pub use flui_interaction::focus::FocusNode;
     pub use flui_interaction::focus::FocusNodeChangeCallback;
+    pub use flui_interaction::focus::FocusRequestOutcome;
+    pub use flui_interaction::focus::FocusScopeNode;
     pub use flui_interaction::gesture::ArenaMembership;
     pub use flui_interaction::gesture::AxisLock;
     pub use flui_interaction::gesture::BeginContactError;

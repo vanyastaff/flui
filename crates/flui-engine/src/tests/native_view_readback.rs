@@ -299,6 +299,13 @@ pub(crate) struct BetweenPixels {
     pub(crate) name: &'static str,
     pub(crate) scene: Scene,
     /// The pixels the view is brought onto.
+    #[cfg_attr(
+        not(feature = "testing"),
+        expect(
+            dead_code,
+            reason = "read by the placement tests, which need `testing`"
+        )
+    )]
     pub(crate) stands: Rect<f64>,
     /// Those of them its hole takes.
     pub(crate) hole: Rect<f64>,

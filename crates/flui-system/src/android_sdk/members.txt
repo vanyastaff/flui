@@ -98,6 +98,8 @@ Landroid/database/Cursor;->getLong(I)J
 Landroid/database/Cursor;->getString(I)Ljava/lang/String;
 Landroid/database/Cursor;->isNull(I)Z=is_null_at
 Landroid/database/Cursor;->moveToFirst()Z
+Landroid/media/AudioManager;->FX_KEY_CLICK:I
+Landroid/media/AudioManager;->playSoundEffect(I)V
 Landroid/net/Uri;->equals(Ljava/lang/Object;)Z
 Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
 Landroid/net/Uri;->toString()Ljava/lang/String;

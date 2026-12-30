@@ -1,7 +1,7 @@
 //! A value in a field of a configuration, with the track the view states of its motion.
 
 use flui_foundation::panic::FirstPanic;
-use flui_layer::{ColorTrack, TrackTime};
+use flui_layer::{ColorTrack, DecorationTrack, TrackTime};
 
 use super::{Reading, Sampling, Watches};
 use crate::RenderUpdateImpact;
@@ -14,6 +14,12 @@ pub trait Settles: PartialEq + 'static {
 }
 
 impl Settles for ColorTrack {
+    fn is_settled(&self, at: TrackTime) -> bool {
+        self.settles_at() <= at
+    }
+}
+
+impl Settles for DecorationTrack {
     fn is_settled(&self, at: TrackTime) -> bool {
         self.settles_at() <= at
     }

@@ -81,6 +81,7 @@ impl ParagraphLayout {
         let lines = LinesInABox {
             truncated,
             balanced: self.wrap == TextWrap::Balance,
+            too_wide: self.lines.reach > box_width,
         };
         let as_high = self.cutting.as_mut().is_none_or(|cutting| {
             self.shaping.layout().is_some_and(|layout| {
@@ -226,6 +227,7 @@ impl ParagraphLayout {
             .cutting
             .as_ref()
             .map_or(0, |cutting| cutting.lines.len());
+        let hang = ends.hang_at_an_edge(lines.hang);
         let counted = Counted {
             ends,
             total: lines.total,
@@ -235,7 +237,7 @@ impl ParagraphLayout {
             } else {
                 lines.kept - cut
             },
-            hang: lines.hang,
+            hang,
             placed: OnceLock::new(),
         };
         match &mut self.counted {
@@ -278,14 +280,20 @@ impl ParagraphLayout {
     }
 
     /// Where the lines may end. The first width that moves the lines of a shaping reads
-    /// nothing and is left to Parley, which breaks them once: the table is read with two
+    /// nothing and is left to Parley, which breaks them once: the table is read with two or three
     /// breakings of a copy, which a text laid out at two widths and left there does not
     /// earn back.
     fn line_ends(&self) -> Option<Arc<LineEnds>> {
         let layout = self.shaping.layout()?;
         let read = || {
             let text = one_break_per_crlf(&self.shaping.text);
-            LineEnds::read(layout.clone(), &text, self.cutting.is_some()).map(Arc::new)
+            LineEnds::read(
+                layout.clone(),
+                &text,
+                self.shaping.indent(),
+                self.cutting.is_some(),
+            )
+            .map(Arc::new)
         };
         let ends = &self.shaping.ends;
         if ends.get().is_none() && self.shaping.moved.set(()).is_ok() {
@@ -355,6 +363,22 @@ impl ParagraphLayout {
             layout
         });
         Some(placed)
+    }
+
+    /// What `read` answers of where the lines stand, which nothing reads at the next widths: a
+    /// text out of view that is measured once is not placed at each width from then on.
+    pub(crate) fn read_once<R>(&self, read: impl FnOnce() -> R) -> R {
+        let before = self.read.load(Ordering::Relaxed);
+        let answer = read();
+        self.read.store(before, Ordering::Relaxed);
+        answer
+    }
+
+    /// Whether the kept lines are counted and no layout holds them: what reads where they stand
+    /// has them placed.
+    pub(super) fn awaits_placing(&self) -> bool {
+        let counted = self.counted.as_ref();
+        counted.is_some_and(|counted| counted.placed.get().is_none())
     }
 
     /// Whether no line the box ends is left out of the kept ones.

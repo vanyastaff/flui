@@ -2629,6 +2629,11 @@ fn overlay_rebuild_avoids_cloning_covered_offstage_entries() {
 ///
 /// Red-check: keep the listeners in a `ChangeNotifier` beside the states, and
 /// the first `listen` allocates again.
+/// ```diff
+/// src/widget_state.rs
+/// -        self.shared.listen(listener)
+/// +        self.shared.listen(std::rc::Rc::new(move || listener()))
+/// ```
 #[test]
 fn a_listened_states_controller_is_one_allocation() {
     let heard = Rc::new(Cell::new(0));

@@ -9,7 +9,7 @@
   the pair `WideGamut` takes, and for §4 only in the PQ white. ADR-0256's request, working space,
   blit and tone mapping stay.
 - **Superseded-by:** [ADR-0525](ADR-0525-a-gradients-colours-are-even-points-a-pixel-mixes-two-of.md) for §4
-  only in the pattern of the dither
+  only in the pattern and the amplitude of the dither
 - **Related:** [ADR-0444](ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md)
   (external surfaces keep their own conversion),
   [ADR-0457](ADR-0457-high-quality-images-use-mitchell-bicubic-textured-meshes-use-u32-indices-and-oversized-images-tile.md)
@@ -172,7 +172,7 @@ noise is below one 8-bit step. Nothing else dithers.
 - `a_refused_profile_decodes_as_srgb`: an over-sized or malformed profile decodes as sRGB and logs
   once.
 - `a_dithered_ramp_tracks_the_exact_ramp`: a gradient from `#202020` to `#242424` across 1024
-  pixels on an 8-bit target: the mean of each 8x8 cell is within `0.1` of a code step of the exact
+  pixels on an 8-bit target: the mean of each 8x8 cell is within `0.125` of a code step of the exact
   ramp (undithered, the error reaches `0.5`); an extended stop survives on a float target.
 - `wide_gamut_prefers_a_deeper_p3_pair`: `resolve` takes a 10-bit or FP16 P3 pair where listed;
   `pq_white_follows_the_display` and `the_presentation_blit_places_pq_white_at_the_display_white`:

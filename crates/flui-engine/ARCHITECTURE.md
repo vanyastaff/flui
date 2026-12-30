@@ -369,6 +369,12 @@ box they fill is fitted.
   blending most modes draw in place through a shared pipeline; without it, a mode the fixed blender cannot
   give composites from a copy of the destination.
 - **A draw takes passes of its own only for itself.** Two draws that may be mixed apart are never merged.
+- **The edge of a box is measured from the centre of its pixel.** A box, a gradient, an arc, or a box filled by an
+  image or a program hands its fragments the inverse of its map and where its middle lies in the pass, both flat, and
+  the place of the pixel comes of them and of `@builtin(position)` (`placeInBox`, `shaders/include/sdf.wgsl`). A place
+  the card interpolates may be a sixteenth of a pixel off, by another amount in a pass over a part of the target, and
+  what lies beneath a side on the grid shows through. Shadows, paths and pictures between pixels still interpolate
+  theirs ([gaps](../../docs/gaps.md)).
 - **A shape thinner than a pixel covers its area**: it is drawn a pixel wide and its coverage scaled.
 - **A box pays for its edge.** A large box is two parts of one instance: a ring that measures its distance to
   the contour, and a middle that does not (`replay/quad.rs`).
@@ -402,8 +408,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   ([ADR-0509], [ADR-0522]). Stops are bounded, and a draw past the bound is refused, never truncated.
 - **A ramp is even points where that is exact enough** ([ADR-0525]), and its stops where it is not: a hard
   edge, few pixels a step, a recording whose table is half full.
-- **A gradient is mixed in its ramp's colour space** and dithered by at most half of an 8-bit step
-  ([ADR-0470] §4). Nothing else dithers.
+- **A gradient is mixed in its ramp's colour space** and dithered by at most 0.4 of an 8-bit step
+  ([ADR-0525] §4). Nothing else dithers.
 - **Numbers are prepared in `f64`**: a linear gradient's coefficients and a sweep's phase, so distance from the
   origin costs no precision. A radial gradient interpolates two circles ([ADR-0116]).
 
@@ -478,6 +484,7 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   and `GpuContext::standing_image` lends the view. A frame of a new size is drawn into an image of its own, and the
   old one stays lent until that frame is committed. A fault leaves the image lent and its next frame whole; one a
   browser tells after the frame has the next frame drawn into another image.
+  A test's window is drawn this way too (`testing::WindowRenderers`, [ADR-0406] §5), over its scene's background.
 - **The present names the rectangles** the frame redrew, measured against the last present.
 - **A clear writes the window's background** ([ADR-0469]).
 
@@ -585,9 +592,10 @@ what is still held stays counted.
 | Slots on wgpu's no-op backend, with scripted acquisitions | a window's frame up to its present, and what each answer of its surface does to it |
 | `tests/window_present.rs`, on an X server of its own | what a window shows after a frame, over the driver's own swap chain: its pixels, its size, that it hears of a present before it, and the frame's time on the GPU (Linux) |
 | `src/tests`, with `testing` | pixels read back from a local adapter, against the exact area, a reference drawing or the general route |
-| The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
+| `testing::WindowRenderer`, on a standing slot | the image a window keeps, against the same scene drawn by a renderer that kept nothing |
+| The `golden` target | a frame of each render domain, exactly on the adapter `goldens.toml` names, and that it looks alike on any other (ADR-0598) |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |
-| `perf` | the GPU work of a warm frame against its baseline |
+| `perf` | the GPU work of a warm frame, and what a window's renderer walks, records, replays and draws for a scene of 1 000 chunks, against their baselines |
 | `benches/` | where the thresholds of `region_cost` and `edge_rects` stand, and the time of a first frame |
 
 - `FLUI_REQUIRE_GPU=1` makes a missing adapter a failure instead of a skip; `WGPU_BACKEND` names the backend.
@@ -622,7 +630,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542], [ADR-0569] |
 | External surfaces | [ADR-0444] |
 | Surfaces, colour, pacing, backends | [ADR-0063], [ADR-0244], [ADR-0256], [ADR-0356], [ADR-0404], [ADR-0462], [ADR-0495], [ADR-0500] |
-| Goldens | [ADR-0400] |
+| Goldens, a test's window | [ADR-0400], [ADR-0406] |
 
 [ADR-0006]: ../../docs/adr/ADR-0006-c-ir-record-replay-seam.md
 [ADR-0057]: ../../docs/adr/ADR-0057-coverage-correct-blending-is-capability-gated.md
@@ -652,6 +660,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0388]: ../../docs/adr/ADR-0388-a-slot-frames-gpu-time-is-read-from-two-timestamp-passes.md
 [ADR-0400]: ../../docs/adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md
 [ADR-0404]: ../../docs/adr/ADR-0404-the-webs-webgl2-fallback-is-a-feature-an-application-names.md
+[ADR-0406]: ../../docs/adr/ADR-0406-a-failure-names-its-layer-every-seam-of-a-frame-has-a-record-and-a-retained-result-is-held-to-its-recomputation.md
 [ADR-0413]: ../../docs/adr/ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md
 [ADR-0414]: ../../docs/adr/ADR-0414-render-graph-pass-scheduling-and-3d-scene-composition.md
 [ADR-0416]: ../../docs/adr/ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md

@@ -2,18 +2,19 @@
 //! [`Material`] surface.
 
 use flui_sdk::foundation::CreationSite;
-use flui_sdk::geometry::Size;
+use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::AlignmentDirectional;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::platform::SystemUiOverlayStyle;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment};
 use flui_sdk::semantics::HeadingLevel;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible, IconTheme,
-    IconThemeData, PageHandle, Positioned, PreferredSizeView, Row, SafeArea, Semantics, SizedBox,
-    Spacer, Stack,
+    Align, AnnotatedRegion, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible,
+    IconTheme, IconThemeData, Padding, PageHandle, Positioned, PreferredSizeView, Row, SafeArea,
+    Semantics, SizedBox, Spacer, Stack,
 };
 
 use crate::back_button::BackButton;
@@ -29,6 +30,10 @@ pub const DEFAULT_TOOLBAR_HEIGHT: f64 = 56.0;
 /// this crate (see [`AppBar`]'s docs' deferred list), so this constant is the only
 /// width the slot ever takes.
 const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
+
+/// The room on each side of the title, Flutter's `NavigationToolbar.kMiddleSpacing`
+/// (3.50.2, `widgets/navigation_toolbar.dart:39`).
+const TITLE_SPACING: f64 = 16.0;
 
 /// A Material app bar: a `leading` / `title` / `actions` toolbar painted on a
 /// [`Material`] surface, sized to [`toolbar_height`](Self::toolbar_height) and
@@ -126,16 +131,17 @@ const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
 ///   of the body under the bar.
 /// - `flexibleSpace` — stacked behind the toolbar+bottom; no consumer or
 ///   support for it here yet.
-/// - **Named limitation: no shadow suppression at a nonzero elevation.**
-///   The M3 app bar casts no shadow even when an explicit `elevation`
-///   override raises it above `0`: its shadow and surface-tint colors are
-///   transparent, and the surface communicates elevation through a tonal
-///   color shift instead (M3's elevation overlay), not a drop shadow.
-///   [`crate::Material`] has no `shadow_color` setter yet (see [`Material`]'s
-///   docs' `surfaceTintColor` section for the matching gap), so this
-///   this crate cannot suppress it — an `AppBar::new().elevation(4.0)` here
-///   casts a real shadow the M3 spec would not. Revisit once `Material` grows
-///   `shadow_color`.
+///
+/// ## The icons of the status bar
+///
+/// The bar names the [`SystemUiOverlayStyle`] that is seen on its background; an
+/// [`AnnotatedRegion`] of the same type inside it, over the middle of its top edge, goes before it.
+///
+/// ## Shadow
+///
+/// The M3 bar casts no shadow at any elevation: its default
+/// [`shadow_color`](Self::shadow_color) is transparent. An
+/// `AppBar::new().elevation(4.0)` shows one once it names a color.
 ///
 /// ## Implied leading: a `BackButton`, no `DrawerButton`
 ///
@@ -168,11 +174,14 @@ pub struct AppBar {
     leading: Option<BoxedView>,
     automatically_imply_leading: bool,
     title: Option<BoxedView>,
+    title_spacing: f64,
     actions: Vec<BoxedView>,
     toolbar_height: f64,
     background_color: Option<Color>,
     foreground_color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
+    system_overlay_style: Option<SystemUiOverlayStyle>,
     bottom: Option<BoxedView>,
     /// A widget painted behind the toolbar and above this bar's own
     /// [`Material`] — the flexible-space slot. Inert at the
@@ -200,11 +209,14 @@ impl AppBar {
             leading: None,
             automatically_imply_leading: true,
             title: None,
+            title_spacing: TITLE_SPACING,
             actions: Vec::new(),
             toolbar_height: DEFAULT_TOOLBAR_HEIGHT,
             background_color: None,
             foreground_color: None,
             elevation: None,
+            shadow_color: None,
+            system_overlay_style: None,
             bottom: None,
             flexible_space: None,
             bottom_preferred_height: 0.0,
@@ -236,6 +248,20 @@ impl AppBar {
     #[must_use]
     pub fn title(mut self, title: impl IntoView) -> Self {
         self.title = Some(title.into_view().boxed());
+        self
+    }
+
+    /// The room before and after the title, between it and the leading slot, the
+    /// actions or the bar's own edge. 16 by default; `0.0` lets the title, such as a
+    /// search field, fill the space. A spacing that is not finite or is negative is
+    /// the default.
+    #[must_use]
+    pub fn title_spacing(mut self, spacing: f64) -> Self {
+        self.title_spacing = if spacing.is_finite() && spacing >= 0.0 {
+            spacing
+        } else {
+            TITLE_SPACING
+        };
         self
     }
 
@@ -275,6 +301,23 @@ impl AppBar {
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = Some(elevation);
+        self
+    }
+
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// transparent: the M3 bar casts no shadow at any elevation.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
+        self
+    }
+
+    /// Sets the icons of the status bar over this bar. By default they are those seen on its
+    /// background, and a background one sees through is read over the theme's surface: name them
+    /// where a picture lies under the bar or in its flexible space.
+    #[must_use]
+    pub fn system_overlay_style(mut self, style: SystemUiOverlayStyle) -> Self {
+        self.system_overlay_style = Some(style);
         self
     }
 
@@ -334,13 +377,14 @@ impl std::fmt::Debug for AppBar {
 
 /// [`AppBar`]'s theme-resolved colors and text styles — the M3 defaults
 /// applied to the caller's overrides, then coalesced. Factored out of [`AppBar::build`] so the
-/// resolution itself (a pure function of a [`ThemeData`] and the three
+/// resolution itself (a pure function of a [`ThemeData`] and the four
 /// override fields) is directly unit-testable without mounting a widget
 /// tree — see this module's tests.
 struct ResolvedAppBarStyle {
     background_color: Color,
     foreground_color: Color,
     elevation: f64,
+    shadow_color: Color,
     /// The **toolbar-wide** ambient text style. Always the M3 default recolored
     /// to `foreground_color`; FLUI has no toolbar-text-style widget/theme
     /// override slot yet (named deferral — nothing reads one). [`AppBar::build`]
@@ -378,6 +422,7 @@ fn resolve_style(
     background_color: Option<Color>,
     foreground_color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
 ) -> ResolvedAppBarStyle {
     let app_bar_theme = theme.app_bar_theme.as_ref();
 
@@ -391,6 +436,9 @@ fn resolve_style(
         Some(v) if v.is_finite() && v >= 0.0 => v,
         _ => 0.0,
     };
+    let shadow_color = shadow_color
+        .or_else(|| app_bar_theme.and_then(|t| t.shadow_color))
+        .unwrap_or(Color::TRANSPARENT);
     let toolbar_text_style = theme
         .text_theme
         .title_large
@@ -405,6 +453,7 @@ fn resolve_style(
         background_color,
         foreground_color,
         elevation,
+        shadow_color,
         toolbar_text_style,
         title_style,
     }
@@ -469,6 +518,7 @@ impl StatelessView for AppBar {
             background_color,
             foreground_color,
             elevation,
+            shadow_color,
             toolbar_text_style,
             title_style,
         } = resolve_style(
@@ -476,6 +526,7 @@ impl StatelessView for AppBar {
             self.background_color,
             self.foreground_color,
             self.elevation,
+            self.shadow_color,
         );
 
         let leading = resolve_leading(self.leading.as_ref(), self.automatically_imply_leading, ctx);
@@ -508,10 +559,12 @@ impl StatelessView for AppBar {
             // screen reader can jump to it.
             toolbar_children.push(
                 Expanded::new(
-                    Align::new(AlignmentDirectional::CENTER_START).child(
-                        Semantics::new()
-                            .heading_level(HeadingLevel::H1)
-                            .child(DefaultTextStyle::new(title_style, title.clone())),
+                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+                        Align::new(AlignmentDirectional::CENTER_START).child(
+                            Semantics::new()
+                                .heading_level(HeadingLevel::H1)
+                                .child(DefaultTextStyle::new(title_style, title.clone())),
+                        ),
                     ),
                 )
                 .boxed(),
@@ -572,10 +625,22 @@ impl StatelessView for AppBar {
             None => safe_toolbar.boxed(),
         };
 
-        Material::new()
-            .color(background_color)
-            .elevation(elevation)
-            .child(surface_content)
+        // Flutter 3.50.4's `AppBar` names the style by its background too, but reads a transparent
+        // one as black; here the surface of the theme shows through it.
+        let ground = background_color.blend_over(theme.color_scheme.surface);
+        let bar_icons = self.system_overlay_style.unwrap_or(if ground.is_dark() {
+            SystemUiOverlayStyle::Light
+        } else {
+            SystemUiOverlayStyle::Dark
+        });
+        AnnotatedRegion::new(
+            bar_icons,
+            Material::new()
+                .color(background_color)
+                .elevation(elevation)
+                .shadow_color(shadow_color)
+                .child(surface_content),
+        )
     }
 }
 

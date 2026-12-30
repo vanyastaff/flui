@@ -586,6 +586,72 @@ pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
     scene.t.finish();
 }
 
+/// A press held on a command runs it when the toolbar is built again with the same labels and
+/// intents, and nothing when another label or another intent takes its place.
+///
+/// Red-check: keep the buttons whatever they offer; make a new toolbar of every build; tell
+/// commands by their labels alone, or by their intents alone.
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -    #[view(key)]
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -    commands: ValueKey<Vec<(String, TypeId)>>,
+/// +    commands: flui_foundation::UniqueKey,
+/// @@
+/// -            commands: ValueKey::new(
+/// +            commands: { let _ = ValueKey::new(
+/// @@
+/// -                    .collect::<Vec<(String, TypeId)>>(),
+/// -            ),
+/// +                    .collect::<Vec<(String, TypeId)>>()); flui_foundation::UniqueKey::new() },
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -                    .map(|item| (item.label().to_owned(), item.intent_type()))
+/// +                    .map(|item| (item.label().to_owned(), TypeId::of::<()>()))
+/// ```
+/// ```diff
+/// src/text/selection_menu/toolbar.rs
+/// -                    .map(|item| (item.label().to_owned(), item.intent_type()))
+/// +                    .map(|item| (String::new(), item.intent_type()))
+/// ```
+pub(crate) fn a_press_held_on_a_command_runs_no_other() {
+    let offering = |command: GestureCommand| {
+        move |field: EditableText| {
+            field
+                .menu_policy(SelectionMenuPolicy::ALWAYS)
+                .menu_command(command)
+        }
+    };
+    let whisper = || offering(GestureCommand::new("Whisper", Whisper));
+    for (name, next, ran) in [
+        (
+            "the same command",
+            GestureCommand::new("Whisper", Whisper),
+            &["whisper"][..],
+        ),
+        ("another command", GestureCommand::new("Shout", Shout), &[]),
+        ("another intent", GestureCommand::new("Whisper", Shout), &[]),
+        ("another label", GestureCommand::new("Murmur", Whisper), &[]),
+    ] {
+        let mut scene = Scene::app_handles();
+        scene.rebuild(whisper());
+        let at = scene.along(width_of("alpha be"));
+        scene.long_press(at);
+        let at = scene.center_of(WireRole::Button, "Whisper");
+        let finger = HeldPointer::touch();
+        finger.press(&mut scene.t, at);
+        scene.rebuild(offering(next));
+        assert_eq!(scene.toolbar().len(), 5, "{name}: the toolbar still shows");
+        finger.release(&mut scene.t);
+        scene.settle();
+        assert_eq!(*scene.parts.log.borrow(), ran, "{name}");
+        scene.t.finish();
+    }
+}
+
 /// Commands wider together than the window leave the trailing ones behind
 /// "More", which shows them in a column with "Back"; assistive technology
 /// finds exactly the buttons that show, and choosing a hidden command
@@ -931,9 +997,9 @@ impl Scene {
         (*stands, LogicalPoint::new(rect.center().x, rect.center().y))
     }
 
-    /// Whether the mark stands [`TOOLBAR_GAP`] off the edge of the toolbar's
-    /// strip on the side it names, both as the frame drew them: the placement
-    /// drawn is the one the toolbar was drawn at.
+    /// Whether the mark stands off the edge of the toolbar's strip on the side it
+    /// names, [`TOOLBAR_GAP`] over the line and [`TOOLBAR_BELOW_GAP`] under it, both as
+    /// the frame drew them: the placement drawn is the one the toolbar was drawn at.
     fn assert_mark_beside_toolbar(&mut self, what: &str) {
         let strip = self
             .t
@@ -946,27 +1012,25 @@ impl Scene {
             .expect("the plain toolbar draws its strip first");
         let bar = LogicalRect::new(strip.left(), strip.top(), strip.width(), strip.height());
         let (side, at) = self.mark();
-        let off = match side {
-            Stands::Over => at.y - (bar.y + bar.height),
-            Stands::Under => bar.y - at.y,
+        let (off, gap) = match side {
+            Stands::Over => (at.y - (bar.y + bar.height), TOOLBAR_GAP),
+            Stands::Under => (bar.y - at.y, TOOLBAR_BELOW_GAP),
         };
         assert!(
-            (off - TOOLBAR_GAP).abs() < 0.5,
-            "{what}: the mark stands {TOOLBAR_GAP} {side:?} the toolbar: {at:?}, \
+            (off - gap).abs() < 0.5,
+            "{what}: the mark stands {gap} {side:?} the toolbar: {at:?}, \
              toolbar {bar:?}"
         );
     }
 
     /// Whether the mark is from the side `stands` at the middle of the
     /// selection `middle` along the line: on the line's top from over it,
-    /// under the end's handle from under it.
+    /// on its bottom from under it.
     fn assert_marked(&mut self, stands: Stands, middle: f64, what: &str) {
         let line = self.editable();
         let y = match stands {
             Stands::Over => line.y,
-            Stands::Under => {
-                line.y + self.parts.line_height.get() + TOOLBAR_BELOW_GAP - TOOLBAR_GAP
-            }
+            Stands::Under => line.y + self.parts.line_height.get(),
         };
         let (side, at) = self.mark();
         assert!(
@@ -989,8 +1053,8 @@ impl Scene {
 /// the selected word to the left).
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
-/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
-/// +        Point::new(over.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// -        Point::new(under.dx, under.dy + HANDLE_ROOM),
+/// +        Point::new(over.dx, under.dy + HANDLE_ROOM),
 /// ```
 /// Red-check: place it in the whole overlay (the second row stands over the
 /// line, in the safe area).
@@ -1003,7 +1067,7 @@ impl Scene {
 /// the line).
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
-/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// -        Point::new(under.dx, under.dy + HANDLE_ROOM),
 /// +        Point::new(under.dx, under.dy),
 /// ```
 /// Red-check: shrink it to the roomier side (the third row's toolbar is

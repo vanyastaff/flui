@@ -39,7 +39,7 @@ Chosen option: 1, because a small retained-scratch DAG inside `flui-engine` give
 
 - Good, because transient offscreen textures alias across non-overlapping passes and emit `StoreOp::Discard` for TBDR tile memory without manual lifetime tracking at each call site.
 - Good, because `Scene3d` and `CardScene3d` participate in 2D `ClipChain` masks, damage tracking and `DisplayList::fingerprint` like any other `Canvas` command.
-- Bad, because `.glb` parsing and PBR shading cover rigid meshes, directional PCF shadows and hemisphere/ambient lighting rather than skeletal skinning or full glTF extensions.
+- Bad, because `.glb` parsing and PBR shading cover the core of glTF and few of its extensions.
 
 ### Confirmation
 

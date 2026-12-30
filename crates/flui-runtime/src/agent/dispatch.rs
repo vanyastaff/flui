@@ -20,9 +20,10 @@ use std::task::Waker;
 use std::time::Duration;
 
 use flui_foundation::CreationSite;
+use flui_protocol::app::{AppMemoryReading, HeapReading};
 use flui_protocol::method::{
-    Addressed, AppBuild, AppConfig, AppTrail, EventsSubscribe, EventsUnsubscribe, Method,
-    SessionHolds, WindowList, WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
+    Addressed, AppBuild, AppConfig, AppMemory, AppTrail, EventsSubscribe, EventsUnsubscribe,
+    Method, SessionHolds, WindowList, WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
@@ -43,11 +44,13 @@ use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
 /// The methods the conversation answers itself, not through one window's lease: the app's build,
+/// the memory it holds,
 /// the code of it that ran, which needs no turn of the windows' owner (ADR-0496), its windows, and
 /// what its leases hold, which it asks of each. `app.config` is one more, where the host handed
 /// the service a configuration.
 const APPS_OWN: &[&str] = &[
     AppBuild::NAME,
+    AppMemory::NAME,
     AppTrail::NAME,
     SessionHolds::NAME,
     WindowList::NAME,
@@ -285,6 +288,16 @@ pub(super) fn never_started() -> ErrorObject {
     let_go(Why::Cancelled, false, true)
 }
 
+/// What the application holds of memory now, as its host reads it.
+fn read_memory(shared: &Shared) -> AppMemoryReading {
+    AppMemoryReading::new(shared.read_heap.map_or_else(
+        || HeapReading::NotMeasured {
+            reason: "the host of this application reads no heap".to_owned(),
+        },
+        |read| read(),
+    ))
+}
+
 /// Start `admitted` at `now`, for a conversation admitted as `role`.
 pub(super) fn start(
     shared: &Shared,
@@ -307,6 +320,7 @@ pub(super) fn start(
                 .config()
                 .ok_or_else(|| not_supported(method))
         })),
+        AppMemory::NAME => Routed::done(serve::<AppMemory>(params, |_| Ok(read_memory(shared)))),
         WindowList::NAME => {
             Routed::done(serve::<WindowList>(params, |_| Ok(shared.registry.list())))
         }
@@ -1024,6 +1038,7 @@ mod tests {
             records_native: false,
             config: None,
             serves_window_screenshot: false,
+            read_heap: None,
         });
         service
             .shared

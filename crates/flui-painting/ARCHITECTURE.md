@@ -20,21 +20,21 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 |---|---|---|
 | Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,bounded,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
 | Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
-| Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; the boxes of either's placeholders (`text_painter/placeholders.rs`); `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
-| App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (the one writer of its fallback lists); constructed by the composition root |
+| Text | `text_layout/{host,fallback_chain,fallback_tables,registered_faces,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; the boxes of either's placeholders (`text_painter/placeholders.rs`); `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
+| App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (what the host and the tables put in its fallback lists); constructed by the composition root |
 | Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,inline_box,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{balance,box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line. One tailoring: a U+FFFC, the character of a placeholder, is a grapheme and a word of its own (ADR-0452 §9). Parley has a box as one, and a shaping split on each side makes a U+FFFC with no box one too. `line_break_between` says whether a line may break beside one, by UAX #14, which a paragraph with boxes answers Parley's breaker with |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,outline_span,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/texels.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,effect_parameter,device_kernel,blur,blur_kernel,local_reach,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs; their numbers are `FilterLength`, `FilterAmount` and `UnitAmount`, which hold no NaN and no infinity, and `ImageFilter::device_sigma` and `device_radius` map their lengths to the device for the engine and the scene alike, ADR-0447), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
-| Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,glb/lights,light,placement,radiance,environment_map,scene,shown}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader, with the lights of `KHR_lights_punctual`, and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (where it shows an instance and the surface on it, and how large, `placement.rs` and `shown.rs`; `PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435, and the `EnvironmentMap` its surfaces reflect, filtered from one, ADR-0569), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
+| Scene 3D | `scene3d.rs`, `scene3d/{bent,bent_rays,camera,mesh,morph,bvh,glb,glb/{json,buffers,materials,meshes,nodes,skins,targets,lights,animations,writer},model,model/{animation,light,part,pose},light,placement,radiance,environment_map,scene,shown,skin}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader, with the lights of `KHR_lights_punctual`, and encoder), `Model3d` (the nodes and animations of a file, and the `Scene3d` of each moment of an `Animation3d`, ADR-0588), `ModelPose3d` (how a model stands at a moment, which mixes with another of the same model, ADR-0601), `SkinPose3d` and `VertexJoints` (a mesh that bends at its joints, and where a pose puts its vertices and its box, ADR-0592), `MorphTarget3d` and `MorphWeights3d` (the other shapes of a mesh, and how much of each an instance shows, ADR-0600), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (where it shows an instance and the surface on it, and how large, `placement.rs` and `shown.rs`; `PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435, and the `EnvironmentMap` its surfaces reflect, filtered from one, ADR-0569), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
 | Painted values | `paint_value.rs` | `PaintValue<T>`: a value a render object paints, `Fixed` by its view or `Live`, a `LiveValue` that reads one field of its owner's `PaintSource` (a `PaintRecord` in a `flui_foundation::Hosted`) at paint; the field is a `RecordField<I>` of the record's tuple, read by this crate's sealed `PaintField`, so no application code runs at paint (`paint_field_is_sealed`); values that read one source share its subscription, which the render object holds while attached (ADR-0423 §3) |
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/{box_shadow_paint,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
 | Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain, gzip, stored as given or a prefix of the document before, with an optional `CPAL` palette), `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), `svg_glyph_font_over_colr` (an `SVG ` glyph under `colrv1_large_font`'s paint), `svg_paths_font` (a glyph of many paths, for timing) and `gzip_member`, written by the `font_file.rs` table writer (`testing` feature) |
-| Pixel comparison | `pixels.rs`, `pixels/{diff,golden}.rs` | `compare_rgba8`, the one per-channel metric of two RGBA8 frames, and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
+| Pixel comparison | `pixels.rs`, `pixels/{diff,likeness,golden,run}.rs` | `compare_rgba8`, the metric of two RGBA8 frames of one adapter, `Likeness`, that of two adapters' (ADR-0598), and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
 ---
 
@@ -336,7 +336,8 @@ of its own, and one that is counted and then read holds a second layout until a 
 size is the same to the bit whichever way it was found: a line is added up as Parley's breaker adds it, in
 `f32` from its own start, and a paragraph is as wide as the sum of its widest line.
 
-Sums do not tell the lines of a text where a word is cut, a line ends inside one, a
+Sums do not tell the lines of a text where a word is cut, a line ends inside one and the clusters at that edge
+change (a hyphen the face kerns; ideographs seldom do, and Parley is asked once which edges are so), a
 letter is spaced back by more than its own width, the runs differ in height, a box stands in the text, a script needs a dictionary
 or the face gives a word another width at the edge of a line.
 Parley breaks it then, and the breaking that moves the lines also finds how far the
@@ -353,6 +354,11 @@ finds its width, where the paragraph is laid out with Parley's breaker (`balance
 to another box with sums (`ParagraphLayout::count_lines`). `StableWidths` speaks of the box, not of the width
 the lines are broken at, which `Counted::width` holds. It reaches down to the balanced width for lines that are
 counted alone: they are all as high, where others may be balanced in one box and too high in the next.
+
+An indent (`TextIndent`, ADR-0584) takes its room from the lines it names: a line ends where it is wider than
+the box less its indent, in Parley and in the sums alike. The box a line needs is `box_for`
+(`parley_text/indent.rs`), the least one for which that difference holds, since the sum of the two rounds
+otherwise. A label has no indent, so the shaping keeps it beside the layout and a text of one line pays nothing.
 
 Where an ellipsis may stand for some of the text (`TextOverflow`, ADR-0503), the paragraph also holds a
 `Cutting` (`parley_text/shape/cutting.rs`): the ellipsis, shaped once for a style and shared by the
@@ -446,6 +452,9 @@ Underlines and overlines are recorded in runs that leave the glyphs crossing the
 (ADR-0552): `Ruled::along` asks `ParagraphLayout::ink_within` (`parley_text/shape/line_ink.rs`) for
 the ink in the band of each line, which `glyphs::OutlineSpans` reads off the outlines, and
 `SpanDecor` keeps the runs with the layout.
+A canvas that only measures is told a box that holds the backgrounds and the decorations of a paragraph whose lines
+are counted and stand in no layout (`ParagraphLayout::room_beside_glyphs`), so a page of links out of view is
+resized without placing a line.
 `TextPainter::paint_with_decorations` draws a decoration over byte ranges the
 same way, and `LongTextPainter::paint` over the blocks in view: `RenderEditable`'s composing
 underline uses one or the other.
@@ -561,8 +570,9 @@ raster boundary as immutable `Send + Sync` data. Sizing policies, answer leases,
 preparation debt and their `TextPainter` remain owner-local. `Canvas` and
 `TextPainter` are mutated through `&mut self` by one owner.
 The text path takes no lock: the crate's `clippy.toml` disallows `Mutex` and
-`RwLock`, and its one `#[expect]`ed site is the host face cache off that path
-(`text_layout/collection/host_face_cache.rs`, a `CrossThreadMutex`, ADR-0418). It declares no process-global font
+`RwLock`, and its two `#[expect]`ed sites are off that path: the registered faces
+(`text_layout/registered_faces.rs`) and the host face cache
+(`text_layout/collection/host_face_cache.rs`), each a `CrossThreadMutex` (ADR-0418). It declares no process-global font
 state.
 
 The Parley path takes no FLUI lock. A `TextContext` is `Send` and used
@@ -927,7 +937,10 @@ because a glyph key names its face by blob and must not outlive it
 **Accepted trade-off:** a registration makes each UI runtime deep-copy the
 collection's data once, on its next shape, and `register_font` itself clones
 fontique's local collection data to get the `&mut` its registration takes,
-rather than holding a FLUI lock; both are accepted because registration is
+rather than holding a FLUI lock over it. Putting the family into the
+fallback lists (`RegisteredFaces`, ADR-0505) copies that data again, for a second entry of the faces and for each
+of the two lists it writes: over 42 host families a registration took about 85 µs, and 30
+without it. All are accepted because registration is
 rare. The collection is the one registration door, and a registered face
 reaches the collection alone: measurement, paint and carets read the one
 layout shaped on it, so one registration reaches all three at the next layout,
@@ -1230,7 +1243,7 @@ case-insensitive lookup (`holds_exactly`), and `"segoe ui"` degrades to the
 sans-serif generic. Past those families the collection walks one fallback order,
 `FallbackChain`: each script's list for the host platform, then the
 platform's common list, then the sans-serif generic's family. The emoji
-generic is the platform's colour emoji faces (`fallback_tables::emoji`),
+generic is the platform's colour emoji faces (`fallback_tables::emoji`), then the registered ones,
 then the common list (ADR-0270): the common lists reach a text face that maps
 emoji in monochrome first (unix's DejaVu Sans). The lists are FLUI's
 (`fallback_tables`, per platform, keyed by ISO 15924 code, ported from
@@ -1240,11 +1253,13 @@ list. The host's own answer goes ahead of those lists (ADR-0271): a
 (`HostFontFeed::with_system_fallback`) names faces per script, for emoji and
 for any script, by file or by family. Each script's order is then the host's
 list, FLUI's list, the host's common list, FLUI's common list and the
-sans-serif family. A face the host names with colour glyph tables enters the
+sans-serif family, and past them the faces the application registered (`RegisteredFaces`, ADR-0505): one list
+holds these, the default one of Han characters, which fontique walks after that of any other script. A face the
+host names with colour glyph tables enters the
 emoji generic only. The feed hands on the collection's one `FallbackOrder`,
 which installs a later answer (a new locale) and raises the generation once
 per change. `FontCollection::new()` stays bundled-only, for standalone contexts,
-tests and the hot-reload plugin, and falls back to Roboto for every script.
+tests and the hot-reload plugin, and falls back to Roboto, then to what was registered, for every script.
 
 **Why:** the app's text must find the host's faces. Over a bundled-only
 collection, text the bundled faces do not cover had no face: `你好世界 emoji
@@ -1259,8 +1274,8 @@ paint and carets, so one set of lists, FLUI's, decides the face everywhere.
 
 **Accepted trade-off:**
 
-- fontique has no walk over every other face: a character neither the
-  script's list, the common list nor the sans-serif family covers measures
+- fontique has no walk over every other face: a character no face of the
+  script's list, the common list, the sans-serif family or the application covers measures
   and paints as notdef. The host oracle skips such text.
 - Family names match exactly, where CSS matches them without regard to case:
   a style must spell a family as the fonts name it.
@@ -1324,6 +1339,7 @@ host names exactly among them, never are),
 `a_language_with_no_faces_of_its_own_keeps_its_scripts`,
 `han_of_a_language_starts_with_its_faces` and
 `a_language_is_shaped_under_the_tag_of_its_faces` (`src/text_layout/fallback_chain.rs`),
+`a_registered_face_draws_what_no_other_has` (`src/text_layout/collection/tests.rs`),
 `a_glyph_the_named_family_lacks_measures_in_roboto_on_the_bundled_collection`
 (`src/parley_text/shape/tests.rs`),
 the table `family_resolution` (`src/text_layout/collection/tests.rs`: the rule's
@@ -1352,7 +1368,7 @@ explicit direction resolves Start/End while center/right/justify retain their
 own placement rules. The paragraph's tables (faces, runs, glyphs,
 coordinates, spans) are `SmallVec`s whose inline capacities fit a short
 one-line label in the bytes the boxed slices took, so painting such a label
-allocates its text and the `Arc` and nothing else; a larger table spills to
+allocates the `Arc` alone (its text is a `SharedText`, held in it up to 23 bytes); a larger table spills to
 the heap whole. `ParagraphLayout::shaped_with` builds them
 (`parley_text/shape/display.rs`), and `perf_scaling_a_label_change_costs_the_same_on_any_tree_size`
 holds the count.

@@ -42,8 +42,7 @@ use windows::Win32::{
     System::SystemInformation::GetTickCount64,
     UI::{
         Input::KeyboardAndMouse::{
-            GetCapture, GetKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ReleaseCapture,
-            SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+            GetCapture, GetKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ReleaseCapture, SetCapture,
         },
         WindowsAndMessaging::{
             GetMessageTime, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
@@ -266,6 +265,16 @@ pub(super) fn is_mouse_pointer(raw: u32) -> bool {
     unsafe { GetPointerType(raw, &raw mut native_kind) }.is_ok() && native_kind == PT_MOUSE
 }
 
+/// Where the `WM_POINTER` id `raw` is on the screen, in device pixels; `None` for a stale or
+/// invented id.
+pub(super) fn pointer_position(raw: u32) -> Option<windows::Win32::Foundation::POINT> {
+    use windows::Win32::UI::Input::Pointer::{GetPointerInfo, POINTER_INFO};
+    let mut info = POINTER_INFO::default();
+    // SAFETY: as above.
+    unsafe { GetPointerInfo(raw, &raw mut info) }.ok()?;
+    Some(info.ptPixelLocation)
+}
+
 /// The kind of an attached digitizer; `None` for one no longer there.
 pub(super) fn native_device_kind(
     handle: windows::Win32::Foundation::HANDLE,
@@ -344,29 +353,23 @@ pub(super) fn native_device(lparam: LPARAM) -> NativeDevice {
 // parameters and feeds them through. The WM_CHAR pairing model is documented
 // on that module.
 
-/// Whether `key` was down when the message being processed was generated.
-fn key_down_in_queue(key: VIRTUAL_KEY) -> bool {
+/// What `GetKeyState` says of the virtual key `key` as of the message being
+/// processed.
+fn state_in_queue(key: u16) -> i16 {
     // SAFETY: `GetKeyState` takes a plain virtual-key code and reads only the
     // calling thread's queue-synchronized key state; no pointers are involved.
-    unsafe { GetKeyState(i32::from(key.0)) < 0 }
+    unsafe { GetKeyState(i32::from(key)) }
 }
 
-/// The keyboard modifiers held when the message being processed was
+/// Whether `key` was down when the message being processed was generated.
+fn key_down_in_queue(key: u16) -> bool {
+    state_in_queue(key) < 0
+}
+
+/// The modifiers held, and the locks on, when the message being processed was
 /// generated (see the module doc for why this is not `GetAsyncKeyState`).
 pub(super) fn message_modifiers() -> KeyboardModifiers {
-    let mut mods = KeyboardModifiers::NONE;
-    for (key, modifier) in [
-        (VK_SHIFT, KeyboardModifiers::SHIFT),
-        (VK_CONTROL, KeyboardModifiers::CONTROL),
-        (VK_MENU, KeyboardModifiers::ALT),
-        (VK_LWIN, KeyboardModifiers::META),
-        (VK_RWIN, KeyboardModifiers::META),
-    ] {
-        if key_down_in_queue(key) {
-            mods |= modifier;
-        }
-    }
-    mods
+    keys::modifiers_of_key_states(state_in_queue)
 }
 
 // ============================================================================
@@ -472,7 +475,7 @@ pub(super) fn capture_changed_input(
     let gaining = HWND(lparam.0 as *mut core::ffi::c_void);
     let held = MOUSE_BUTTONS
         .iter()
-        .any(|codes| key_down_in_queue(VIRTUAL_KEY(codes.virtual_key)));
+        .any(|codes| key_down_in_queue(codes.virtual_key));
     if gaining == hwnd || !held {
         return Vec::new();
     }
@@ -559,7 +562,7 @@ pub(super) fn mouse_leave_input(
 pub(super) fn held_mouse_buttons() -> usize {
     MOUSE_BUTTONS
         .iter()
-        .filter(|codes| key_down_in_queue(VIRTUAL_KEY(codes.virtual_key)))
+        .filter(|codes| key_down_in_queue(codes.virtual_key))
         .fold(0, |held, codes| held | codes.key_state_bit as usize)
 }
 

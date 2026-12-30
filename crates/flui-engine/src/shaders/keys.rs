@@ -13,6 +13,10 @@ pub(crate) const GRADIENT_STOP_TEXTURE_WIDTH: u32 = 1024;
 /// Bytes per gradient stop row in the RGBA32F lookup texture.
 pub(crate) const GRADIENT_STOP_ROW_BYTES: usize = GRADIENT_STOP_TEXTURE_WIDTH as usize * 16;
 
+/// The constants of a pipeline whose draws nothing cuts but their scissor: `may_be_clipped` of
+/// `include/clip.wgsl`, which leaves the clip out of the shader.
+pub(crate) const UNCLIPPED: &[(&str, f64)] = &[("may_be_clipped", 0.0)];
+
 /// Pipeline key identifying a specific pipeline variant.
 ///
 /// Uses bitflags for blend-enable state plus a [`BlendMode`] dimension.
@@ -145,6 +149,37 @@ impl BlendSources {
             Self::One => !mode.is_advanced(),
             Self::Two => !mode.is_advanced() || SourceFactor::of(mode).is_some(),
         }
+    }
+
+    /// Whether what a draw under `mode` leaves of a pixel it covers in part cannot reach the blender:
+    /// `Plus` on every device, since no factor undoes its clamp, and the `Replacing` and `Masking` modes
+    /// where no second source carries the coverage. The portable compositor mixes such a draw.
+    pub(crate) fn needs_portable(self, mode: BlendMode) -> bool {
+        match mode.coverage_class() {
+            CoverageClass::Saturating => true,
+            CoverageClass::Replacing | CoverageClass::Masking => self == Self::One,
+            CoverageClass::Absorbing | CoverageClass::Advanced => false,
+        }
+    }
+}
+
+/// Whether folding partial coverage into the source alpha gives a wrong
+/// result for `mode`: the `Saturating`, `Replacing` and `Masking`
+/// classes of [`BlendMode::coverage_class`].
+///
+/// An anti-aliased edge is `mix(dst, blend(src, dst), coverage)`. A shader that folds the
+/// coverage into its premultiplied output has the blender compute
+/// `S * (src * coverage) + D(src * coverage) * dst` instead. No source factor `S` reads the
+/// source, so the source terms agree; the destination terms agree for every coverage exactly
+/// where `D` is one, or one less the source or its alpha, which are the `Absorbing` modes. The
+/// others need their coverage apart from their colour: by the weight a device with two blend
+/// sources takes (`BlendKey::Weighted`), or in the portable compositor.
+///
+/// `Advanced` modes fold exactly too, and mix through a copy of what is under them.
+pub(crate) fn coverage_must_not_fold(mode: BlendMode) -> bool {
+    match mode.coverage_class() {
+        CoverageClass::Saturating | CoverageClass::Replacing | CoverageClass::Masking => true,
+        CoverageClass::Absorbing | CoverageClass::Advanced => false,
     }
 }
 

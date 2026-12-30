@@ -9,9 +9,9 @@ use flui_painting::{
     Canvas,
     paint::Paint,
     scene3d::{
-        Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, EnvironmentMap,
-        GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial, PointLight3d,
-        RadianceSh9, Ray3d, Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
+        AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
+        EnvironmentMap, GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial,
+        PointLight3d, RadianceSh9, Ray3d, Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -389,8 +389,8 @@ pub fn security_and_validator_hardening() {
         );
     }
 
-    // 4. Mirrored (`det < 0`) single-sided mesh instance still raycasts cleanly when its
-    //    flipped face faces the camera.
+    // 4. A mirrored (`det < 0`) single-sided mesh is hit from its front, which stays the outside
+    //    (glTF 2.0, a node whose determinant is negative).
     let quad = Mesh3d::quad(2.0, 2.0);
     let mirrored_scene = Scene3d::new(Camera3d::perspective(
         [0.0, 0.0, 3.0],
@@ -400,7 +400,7 @@ pub fn security_and_validator_hardening() {
     .with_instance(MeshInstance3d::new(
         quad,
         PbrMaterial::default(),
-        Matrix4::scaling(1.0, 1.0, -1.0),
+        Matrix4::scaling(-1.0, 1.0, 1.0),
     ));
     let hit = mirrored_scene
         .raycast(
@@ -735,9 +735,9 @@ pub fn content_hash_follows_equality_and_every_builder() {
             with_material(&|m| m.occlusion_strength(0.5)),
         ),
         (
-            "alpha blend",
+            "alpha mode",
             with_material(&|mut m| {
-                m.alpha_blend = true;
+                m.alpha_mode = AlphaMode::Blend;
                 m
             }),
         ),
@@ -921,4 +921,62 @@ pub fn a_generated_tangent_knows_a_mirrored_mapping() {
             assert_eq!(vertex.tangent, tangent, "{case}");
         }
     }
+}
+
+/// A frame is drawn again when nothing but the cutoff of a material changes, or how its alpha is
+/// read, and a cutoff that is no number is refused as any such factor is.
+///
+/// Red-check: the cutoff left out of what a frame is compared by
+/// ```diff
+/// src/display_list/fingerprint.rs
+/// -                self.f32(*cutoff);
+/// +                _ = cutoff;
+/// ```
+///
+/// Red-check: the cutoff left out of what a kept image is compared by
+/// ```diff
+/// src/scene3d/scene.rs
+/// -            self.f32(cutoff);
+/// +            _ = cutoff;
+/// ```
+///
+/// Red-check: any cutoff taken
+/// ```diff
+/// src/scene3d/scene.rs
+/// -            && !matches!(self.alpha_mode, AlphaMode::Cutout { cutoff } if !cutoff.is_finite())
+/// +            && !matches!(self.alpha_mode, AlphaMode::Cutout { cutoff } if cutoff.is_infinite())
+/// ```
+#[test]
+fn a_cutoff_is_part_of_what_a_material_is() {
+    let mesh = Mesh3d::quad(1.0, 1.0);
+    let modes = [
+        AlphaMode::Painted,
+        AlphaMode::Opaque,
+        AlphaMode::Blend,
+        AlphaMode::Cutout { cutoff: 0.5 },
+        AlphaMode::Cutout { cutoff: 0.75 },
+    ];
+    let prints = modes.map(|mode| {
+        let material = PbrMaterial::default().alpha_mode(mode);
+        let scene = Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+            mesh.clone(),
+            material,
+            Matrix4::IDENTITY,
+        ));
+        let mut canvas = Canvas::new();
+        let content = scene.content_hash();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 10.0, 10.0), scene);
+        (canvas.finish().fingerprint(), content)
+    });
+    for (index, (print, content)) in prints.iter().enumerate() {
+        let mut before = prints[..index].iter();
+        assert!(
+            before.all(|(other, hash)| other != print && hash != content),
+            "{:?}",
+            modes[index]
+        );
+    }
+    let cutoff = |cutoff| PbrMaterial::default().alpha_mode(AlphaMode::Cutout { cutoff });
+    assert!(cutoff(0.5).is_finite());
+    assert!(!cutoff(f32::NAN).is_finite());
 }

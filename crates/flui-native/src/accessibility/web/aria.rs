@@ -595,6 +595,9 @@ fn states(node: &Node, role: Option<&str>, attributes: &mut Vec<(&'static str, S
         };
         attributes.push(("aria-haspopup", value.to_owned()));
     }
+    if let Some(keys) = node.keyboard_shortcut() {
+        attributes.push(("aria-keyshortcuts", keys.to_owned()));
+    }
     if let Some(current) = node.aria_current() {
         let value = match current {
             AriaCurrent::False => "false",
@@ -901,6 +904,7 @@ mod tests {
             node.set_label("Second");
             node.set_size_of_set(3);
             node.set_position_in_set(1);
+            node.set_keyboard_shortcut("Control+S F2");
             node.set_selected(true);
             node
         };
@@ -995,11 +999,12 @@ mod tests {
                 text: None,
             },
             Case {
-                name: "a list item says where it is in its set, counted from one",
+                name: "a list item says where it is in its set, counted from one, and its keys",
                 node: item,
                 expect: &[
                     ("aria-setsize", Some("3")),
                     ("aria-posinset", Some("2")),
+                    ("aria-keyshortcuts", Some("Control+S F2")),
                     ("aria-selected", Some("true")),
                 ],
                 text: Some("Second"),

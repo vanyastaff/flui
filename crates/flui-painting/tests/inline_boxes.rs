@@ -13,7 +13,7 @@ use flui_painting::testing::{
 use flui_painting::typography::{
     FontWeight, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderOrdinal,
     PlaceholderSpan, SharedText, TextAlign, TextBaseline, TextDecoration, TextDecorationSkipInk,
-    TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
+    TextIndent, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
 };
 use flui_painting::{
     DrawOp, GlyphFill, LongTextPainter, TextConstraints, TextContext, TextLayoutError,
@@ -2063,4 +2063,28 @@ fn a_prepended_mark_takes_none_of_a_written_object_character() {
         panic!("one box: {selected:?}");
     };
     assert!(near(selected.rect.width(), alone), "{selected:?}, {alone}");
+}
+
+/// The narrowest and the widest width of an indented text have room for its indent with boxes of
+/// another size too.
+#[test]
+fn an_indent_stays_beside_a_box_of_another_size() {
+    let mut context = context();
+    let boxes = [sized(90.0, 10.0)];
+    let mut of = |indent| {
+        let mut painter = painter(root("").with_child(measured())).with_indent(indent);
+        lay_out(&mut painter, &mut context, WIDE, &[sized(60.0, 10.0)]).expect("lays out");
+        let asked = widths(&painter, &mut context, [&boxes, &boxes]);
+        lay_out(&mut painter, &mut context, asked.0, &boxes).expect("lays out");
+        assert!(painter.width() <= asked.0, "{indent:?}");
+        (asked, only_rect(&painter).left())
+    };
+    let ((least, most), left) = of(TextIndent::None);
+    let ((indented, widest), stands_in) = of(TextIndent::FirstLine(1.5));
+    let by = 1.5 * SIZE;
+    assert!(
+        near(indented, least + by) && near(widest, most + by),
+        "{indented}, {widest} beside {least}, {most}"
+    );
+    assert!(near(stands_in, left + by), "{stands_in}");
 }

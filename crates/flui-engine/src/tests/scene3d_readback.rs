@@ -9,8 +9,8 @@ use flui_painting::{
     Canvas,
     paint::{Clip, Paint},
     scene3d::{
-        Camera3d, DirectionalLight3d, EnvironmentLight3d, GlbError, Mesh3d, MeshInstance3d,
-        PbrMaterial, Scene3d,
+        AlphaMode, Camera3d, DirectionalLight3d, EnvironmentLight3d, GlbError, Mesh3d,
+        MeshInstance3d, PbrMaterial, Scene3d,
     },
     styling::Color,
 };
@@ -153,7 +153,7 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
     }
     for time in &times {
         assert_ne!(time.label, "");
-        assert!(time.gpu > std::time::Duration::ZERO);
+        assert!(time.spent() > std::time::Duration::ZERO);
     }
 }
 
@@ -405,8 +405,8 @@ fn a_thousand_instances_of_one_mesh_draw_what_a_thousand_meshes_draw() {
 /// front one twice the weight of the one behind; where the opaque quad stands
 /// in front, it hides both.
 ///
-/// Red-check: route translucent batches into `opaque_batches` in
-/// `prepare_scene3d` and the overlap takes one colour and the two orders
+/// Red-check: route translucent batches into `painted_batches` in
+/// `fill_batches` and the overlap takes one colour and the two orders
 /// differ; clear the depth in `TranslucentTargets::accumulation` (`load:
 /// DEPTH_CLEAR`) and the translucent quads show through the opaque one.
 #[test]
@@ -417,7 +417,7 @@ fn translucent_meshes_composite_through_wboit_whatever_their_order() {
     let translucent = |emissive: [f32; 3]| {
         let mut material = PbrMaterial::from_color(Color::BLACK, 1.0)
             .emissive(emissive)
-            .alpha_blend(true);
+            .alpha_mode(AlphaMode::Blend);
         material.base_color[3] = 0.5;
         material
     };

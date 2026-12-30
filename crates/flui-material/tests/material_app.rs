@@ -328,8 +328,13 @@ pub fn a_material_app_holds_its_themes_by_reference() {
 /// the colour a `Scaffold` paints by default, so a dark theme shows no white
 /// frame; a translucent surface leaves the window's own colour (ADR-0469 §1).
 ///
-/// Red-check: hand `WindowBackground` no colour in `MaterialApp::build` and
-/// the dark row's frame clears to white.
+/// Red-check: hand `WindowBackground` no colour in `MaterialApp::build` (the
+/// dark row's frame clears to white).
+/// ```diff
+/// src/app.rs
+/// -            let background = OpaqueColor::try_new(resolved.color_scheme.surface).ok();
+/// +            let background: Option<OpaqueColor> = None;
+/// ```
 pub fn the_window_clears_to_the_theme_surface() {
     use flui_layer::SceneBackground;
     use flui_sdk::painting::styling::OpaqueColor;

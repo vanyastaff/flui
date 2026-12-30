@@ -155,6 +155,8 @@ pub(super) struct ResponderIvars {
     /// The window's accessibility bridge, told when this view edits a field
     /// and when VoiceOver lands on it.
     accessibility: AccessibilitySlot,
+    /// Tells the window that this view became the first responder, or no longer is.
+    keyboard_moves: Rc<dyn Fn()>,
     input_delegate: RefCell<Option<ObjcWeak<ProtocolObject<dyn UITextInputDelegate>>>>,
     /// UIKit's selection gestures, handles, loupe and edit menu over the
     /// focused field: set once the view exists, and on the window's view
@@ -192,6 +194,9 @@ define_class!(
                 if became && let Some(bridge) = self.ivars().accessibility.get() {
                     bridge.text_input_began(std::ptr::from_ref(self).cast_mut().cast::<std::ffi::c_void>());
                 }
+                if became {
+                    (self.ivars().keyboard_moves)();
+                }
                 became
             })
         }
@@ -203,6 +208,9 @@ define_class!(
                 let resigned: bool = unsafe { msg_send![super(self), resignFirstResponder] };
                 if resigned && let Some(bridge) = self.ivars().accessibility.get() {
                     bridge.text_input_ended();
+                }
+                if resigned {
+                    (self.ivars().keyboard_moves)();
                 }
                 resigned
             })
@@ -763,6 +771,7 @@ impl TextInputView {
         mtm: MainThreadMarker,
         delivery: Weak<WindowDelivery>,
         accessibility: AccessibilitySlot,
+        keyboard_moves: Rc<dyn Fn()>,
     ) -> Retained<Self> {
         let client = TextClient::for_uikit();
         let this = Self::alloc(mtm).set_ivars(ContainedIvars::new(ResponderIvars {
@@ -772,6 +781,7 @@ impl TextInputView {
             reload_owed: Cell::new(false),
             tokenizer: OnceCell::new(),
             accessibility,
+            keyboard_moves,
             input_delegate: RefCell::new(None),
             interaction: OnceCell::new(),
             edit_menu: AppleVersion::read().since::<EditMenuInteraction>(),
@@ -869,7 +879,9 @@ impl TextInputView {
     /// without one.
     fn serve(&self, status: Option<TextStoreStatus>) {
         let Some(status) = status else {
-            if self.isFirstResponder() {
+            // The window's view hears the keys from now on.
+            let page = self.superview();
+            if self.isFirstResponder() && !page.is_some_and(|page| page.becomeFirstResponder()) {
                 self.resignFirstResponder();
             }
             self.remove_interaction();

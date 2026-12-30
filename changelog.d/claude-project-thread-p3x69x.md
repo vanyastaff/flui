@@ -15,7 +15,8 @@
 ### Changed
 
 - `perf.yml` holds the perf baseline files over `main` every night as well as on request, and a
-  miss keeps the issue "Perf counts moved on main" open with the commits found.
+  miss keeps the issue "Perf counts moved on main" open with what moved, the largest move first, and
+  the commits found.
 
 ### Fixed
 

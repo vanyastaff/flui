@@ -142,6 +142,8 @@ mod swipe;
 mod text;
 mod transitions;
 mod value_listenable_builder;
+mod video;
+mod web_page;
 mod widget_state;
 mod wrap;
 
@@ -171,12 +173,13 @@ pub use localization::{
 pub use animated::{
     Animated, AnimatedAlign, AnimatedAlignState, AnimatedBackdropBlur, AnimatedBackdropBlurState,
     AnimatedBlur, AnimatedBlurState, AnimatedClip, AnimatedClipRRect, AnimatedClipRSuperellipse,
-    AnimatedClipState, AnimatedContainer, AnimatedContainerState, AnimatedLerp, AnimatedLerpState,
-    AnimatedMeshGradient, AnimatedMeshGradientState, AnimatedOpacity, AnimatedOpacityState,
-    AnimatedPadding, AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState,
-    AnimatedRotation, AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize,
-    AnimatedSizeState, AnimatedSlide, AnimatedSlideState, AnimatedState, ColorMotion,
-    MotionBuilder, MotionScope, RepeatingMotion, RotationPath, TickerMode, TickerModeState,
+    AnimatedClipState, AnimatedContainer, AnimatedContainerState, AnimatedDecoratedBox,
+    AnimatedDecoratedBoxState, AnimatedLerp, AnimatedLerpState, AnimatedMeshGradient,
+    AnimatedMeshGradientState, AnimatedOpacity, AnimatedOpacityState, AnimatedPadding,
+    AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState, AnimatedRotation,
+    AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState,
+    AnimatedSlide, AnimatedSlideState, AnimatedState, ColorMotion, MotionBuilder, MotionScope,
+    RepeatingMotion, RotationPath, TickerMode, TickerModeState,
 };
 // `FutureBuilder`/`StreamBuilder` and their snapshot vocabulary are defined in
 // `flui-view` beside their element state; the catalog is their path.
@@ -222,21 +225,21 @@ pub use interaction::{
     GestureDetector, GestureDetectorState, GestureRecognizerFactory, HitSlop, Intent, Listener,
     MenuCause, MenuEntry, MenuItem, MenuPresenter, MenuRequest, MenuSpec, Metadata, MouseRegion,
     NextFocusAction, NextFocusIntent, Offstage, PanClaimRegion, PasteTextIntent, Press,
-    PreviousFocusAction, PreviousFocusIntent, RawButton, RawGestureDetector,
-    RawGestureDetectorState, RecognizerContext, SelectAllTextIntent, ShortcutCallback, Shortcuts,
-    ShortcutsState, ShowContextMenuIntent, SingleActivator, SystemGestureExclusion, TapRegion,
-    TapRegionScope, TapRegionState, TextHistoryIntent, TransformationController, Visibility,
-    VisibilityGate, WindowCaptionButton, WindowChromeState, WindowMovePassThrough,
-    WindowResizeArea, WindowTitleBar,
+    PressFeedback, PressFeedbackMode, PreviousFocusAction, PreviousFocusIntent, RawButton,
+    RawGestureDetector, RawGestureDetectorState, RecognizerContext, SelectAllTextIntent,
+    ShortcutCallback, Shortcuts, ShortcutsState, ShowContextMenuIntent, SingleActivator,
+    SystemGestureExclusion, TapRegion, TapRegionScope, TapRegionState, TextHistoryIntent,
+    TransformationController, Visibility, VisibilityGate, WindowCaptionButton, WindowChromeState,
+    WindowMovePassThrough, WindowResizeArea, WindowTitleBar,
 };
 pub use interaction::{DragSlot, ForcePressSlot, TransformSlot};
 pub use layout::{
     Align, AspectRatio, Baseline, Center, ConstrainedBox, CustomMultiChildLayout,
     CustomSingleChildLayout, FirstThatFits, FittedBox, Flow, FractionalTranslation,
     FractionallySizedBox, Grid, GridCell, IgnoreBaseline, IntrinsicHeight, IntrinsicWidth,
-    LayoutBuilder, LayoutId, LimitedBox, ListBody, OverflowBar, OverflowBox, Padding,
-    PreferredSize, PreferredSizeView, RotatedBox, SizedBox, SizedOverflowBox, Table, TableCell,
-    TableRow, Transform, Transform3d, UnconstrainedBox,
+    LayoutBuilder, LayoutId, LimitedBox, ListBody, OverflowBar, OverflowBox, Padding, Plane3d,
+    PreferredSize, PreferredSizeView, RotatedBox, SizedBox, SizedOverflowBox, Space3d, Table,
+    TableCell, TableRow, Transform, Transform3d, UnconstrainedBox,
 };
 pub use motion::{
     Animate, AnimateExt, AnimateState, AnimatedSwitcher, AnimatedSwitcherLayoutBuilder,
@@ -267,7 +270,7 @@ pub use observe::{
     GeometryObserver, GeometryObserverState, ObservedGeometry, ObservedVisibility,
     VisibilityObserver, VisibilityObserverState, VisibilityThresholds, VisibilityThresholdsError,
 };
-pub use popup_menu::{MenuStyle, PlainSelectionMenu};
+pub use popup_menu::{MenuPopup, MenuStyle, PlainSelectionMenu};
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
@@ -282,6 +285,7 @@ pub use paint::{
     AnnotatedRegion, BackdropFilter, BackdropGroup, BackdropGroupState, BlendGroup, ColorFiltered,
     ColoredBox, CustomPaint, DecoratedBox, DriftingMeshGradient, DriftingMeshGradientState,
     IgnorePointer, ImageFiltered, Mask, MeshGradientBox, Opacity, RepaintBoundary,
+    RepeatingDecoratedBox, RepeatingDecoratedBoxState,
 };
 pub use physical_model::{PhysicalModel, PhysicalShape};
 pub use reorderable::{
@@ -369,29 +373,31 @@ pub use swipe::{
 };
 pub use text::{
     AnchoredText, AnimatedDefaultTextStyle, CaretHandle, DefaultSelectionControls,
-    DefaultSelectionStyle, DefaultTextStyle, DotHandles, EditRangeError, EditableText,
-    EditableTextState, EditingPlaceholder, EditingSegment, EditingSnapshot, EditingText,
-    FieldLines, HandleInfo, HandleSide, InlineContent, InlineContentBuilder,
+    DefaultSelectionStyle, DefaultTextLimits, DefaultTextStyle, DotHandles, EditRangeError,
+    EditableText, EditableTextState, EditingPlaceholder, EditingSegment, EditingSnapshot,
+    EditingText, FieldLines, HandleInfo, HandleSide, InlineContent, InlineContentBuilder,
     InsertPlaceholderError, LeaderPart, LeaderParts, LinkedText, LongPressSelection, MagnifierInfo,
     PlaceholderContent, PlaceholderHandle, PlaceholderId, PlainMagnifier, PopupOrigin,
     RawTextField, RawTextFieldState, RichText, SelectError, SelectedText, SelectionArea,
     SelectionChange, SelectionChangeCause, SelectionContainer, SelectionController,
     SelectionHandles, SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy,
     SelectionPopup, SelectionStyle, SubmitCallback, Text, TextAnchor, TextAnchorGeometry,
-    TextAnchorObserver, TextAnchorObserverState, TextEditingController, TextFollower, ToolbarItems,
-    ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState,
-    ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide,
+    TextAnchorObserver, TextAnchorObserverState, TextCut, TextEditingController, TextFollower,
+    ToolbarItems, ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages,
+    ToolbarPagesState, ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold,
+    ToolbarUnfoldState,
 };
 pub use transitions::{
     AlignTransition, AnimatedBuilder, AnimatedBuilderState, DecoratedBoxTransition, FadeTransition,
-    PositionedTransition, RotationTransition, RotationTransitionState, ScaleTransition,
-    ScaleTransitionState, SizeTransition, SlideTransition, SlideTransitionState,
+    PositionedTransition, RotationTransition, ScaleTransition, SizeTransition, SlideTransition,
     SliverFadeTransition,
 };
 pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilderState};
 // The interactive-state vocabulary a widget's visual properties can vary
 // over (hover/focus/press/…) — see the module's own docs for named
 // deferrals.
+pub use video::{Video, VideoProgress, VideoProgressState, VideoView, VideoViewState};
+pub use web_page::{WebPage, WebView, WebViewState};
 pub use widget_state::{
     WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
 };
@@ -419,7 +425,7 @@ pub mod prelude {
         Column, ConstrainedBox, Container, ContentShape, CopySelectionTextIntent,
         CustomMultiChildLayout, CustomPaint, CustomScrollView, CustomSingleChildLayout,
         DecoratedBox, DecoratedSliver, DefaultFocusTraversal, DefaultFocusTraversalState,
-        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextStyle,
+        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextLimits, DefaultTextStyle,
         DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState, DotHandles,
         DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
         ExcludeSemantics, Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible,
@@ -435,21 +441,22 @@ pub mod prelude {
         Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar,
         OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController,
         PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel,
-        PhysicalShape, PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView,
-        PreviousFocusAction, PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState,
-        RawTextFormField, RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle,
-        Row, SafeArea, Scene3dView, ScrollController, ScrollListener, ScrollView, Scrollable,
-        Scrollbar, SelectAllTextIntent, SelectionArea, SelectionContainer, SelectionController,
-        SelectionHandles, SelectionStyle, Semantics, Shortcuts, ShrinkWrappingViewport,
-        SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider, SliderState,
-        SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect, SliverFadeTransition,
-        SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
-        SliverFillViewport, SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList,
-        SliverOffstage, SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter,
-        SliverVisibility, Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow,
-        Text, TextAnchor, TextAnchorObserver, TextEditingController, TextFollower, TickerMode,
-        Transform, Transform3d, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
-        VisibilityGate, VisibilityObserver, WidgetState, WidgetStateConstraint,
+        PhysicalShape, Plane3d, PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView,
+        PressFeedback, PressFeedbackMode, PreviousFocusAction, PreviousFocusIntent, RawButton,
+        RawTextField, RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox,
+        Routable, Router, RouterHandle, Row, SafeArea, Scene3dView, ScrollController,
+        ScrollListener, ScrollView, Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea,
+        SelectionContainer, SelectionController, SelectionHandles, SelectionStyle, Semantics,
+        Shortcuts, ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox,
+        SizedOverflowBox, Slider, SliderState, SliverChildBuilderDelegate, SliverClipRRect,
+        SliverClipRect, SliverFadeTransition, SliverFillRemaining,
+        SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
+        SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverOffstage,
+        SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter, SliverVisibility, Space3d,
+        Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextAnchor,
+        TextAnchorObserver, TextCut, TextEditingController, TextFollower, TickerMode, Transform,
+        Transform3d, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
+        VisibilityGate, VisibilityObserver, WebPage, WebView, WidgetState, WidgetStateConstraint,
         WidgetStateProperty, WidgetStates, WidgetStatesController, WidgetsApp,
         WidgetsLocalizations, Wrap,
     };

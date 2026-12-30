@@ -46,7 +46,7 @@
   (the GPU context whose painter owns the atlas), [ADR-0310](ADR-0310-a-text-decoration-is-drawn-where-its-font-puts-it.md)
   (decorations), [ADR-0393](ADR-0393-a-development-reload-applies-one-of-three-tiers-chosen-from-the-shape-of-the-edit.md)
   §4 (a restart renews the collection)
-- **Revised:** 2026-12-29: §7 lets the language of a text pick its Han list (ADR-0574). 2026-12-25: §1 names the text held without a layout (ADR-0533). 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
+- **Revised:** 2026-12-30: §3 and §7 name the faces an application registered, which end the order (ADR-0505). 2026-12-29: §7 lets the language of a text pick its Han list (ADR-0574). 2026-12-25: §1 names the text held without a layout (ADR-0533). 2026-12-23: §1 says where the size at another width comes from (ADR-0491), and that the shape cache
   finds a text by what shapes it, without its colours and its box; its largest entry is 36 KiB, with the table of
   where a paragraph's lines may end in it
 - **Sources:** `linebender/parley@v0.13.0` (the version of the record) and
@@ -90,7 +90,7 @@ Where ADR-0092's text and the code disagree and no record's `Supersedes` line na
 | Parley 0.11.1 and fontique 0.11.1 | Parley 0.14.0, over `parley_engine` 0.14 and fontique 0.14 | `Cargo.lock` |
 | `deny.toml` lets `winit` and `convert_case` depend on `unicode-segmentation` | `convert_case` alone; no `winit` in the graph depends on it | `deny.toml:153-155`, `Cargo.lock` |
 | Each painter owns its atlas, one per window; a shared `GpuContext` atlas is ADR-0091's proposal | The painter of a `GpuContext` owns the atlas, and one context's painter serves every surface of it (ADR-0305) | `crates/flui-engine/src/gpu_context/warmup.rs` (`take_painter`), `painter.rs:304-316` |
-| `clippy.toml` holds no `#[expect]`ed lock site in `flui-painting` since step 6a | One: `HostFaceCache`, off the text path, a `CrossThreadMutex` (ADR-0418) | `crates/flui-painting/src/text_layout/collection/host_face_cache.rs` |
+| `clippy.toml` holds no `#[expect]`ed lock site in `flui-painting` since step 6a | Two, off the text path, each a `CrossThreadMutex` (ADR-0418): `HostFaceCache` and `RegisteredFaces` (ADR-0505) | `crates/flui-painting/src/text_layout/collection/host_face_cache.rs`, `crates/flui-painting/src/text_layout/registered_faces.rs` |
 | The collection is fed once per app | Once per app; a development restart builds a fresh collection from the faces the feed delivered, without a second scan (ADR-0393 §4) | `HostFaceCache::collection`, `crates/flui-painting/src/text_layout/collection/host_face_cache.rs` |
 | Without `bundled-fonts`, an unbound generic takes the host scan's pick | That, and with no host face either, the first registered family that sets Latin text binds every generic | `FontCollection::new` docs, `crates/flui-painting/src/text_layout/collection.rs` |
 | A `GlyphKey` holds face, glyph, size, variation, x bin, hinting and synthesis | Those and an MSDF flag (ADR-0413 §3) | `crates/flui-painting/src/glyphs/key.rs:149-165` |
@@ -219,7 +219,8 @@ compile (ADR-0183). An independently held alias that overlaps a loan gets
 leaves the same owner, and so the same context, in its slot.
 
 The text path takes no FLUI lock: `flui-painting`'s `clippy.toml` disallows `Mutex` and `RwLock`.
-Its one `#[expect]`ed site is `HostFaceCache`, a `CrossThreadMutex` taken by the host feed as it
+Its two `#[expect]`ed sites are each a `CrossThreadMutex`: `RegisteredFaces`, taken by a registration and an
+install of the fallback order (ADR-0505), and `HostFaceCache`, taken by the host feed as it
 lands and by a development restart, never while measuring, shaping or painting (ADR-0418).
 fontique's own lock is outside that check: in shared mode a registration writes under fontique's
 mutex and bumps a version, and each clone deep-copies the data at its next query only when the
@@ -299,11 +300,12 @@ built, since it reaches `windows`, which tier S forbids).
   family never takes its space from an emoji face.
 - **One fallback order.** Past that family, each script's list is the host's answer for the
   script, FLUI's table for it, the host's common list, FLUI's common list, then the sans-serif
-  generic's family, each face once (ADR-0271). A text in a language with Han faces of its own starts
+  generic's family, each face once (ADR-0271), and past them the faces the application registered
+  (ADR-0505). A text in a language with Han faces of its own starts
   its Han list with them
   ([ADR-0574](ADR-0574-a-text-names-its-language-and-the-language-picks-its-glyph-forms-and-its-han-faces.md) §3).
   The emoji generic is the host's emoji faces, then
-  `fallback_tables::emoji`, then that common list (ADR-0270). A face with colour glyph tables
+  `fallback_tables::emoji`, the registered colour faces, then that common list (ADR-0270). A face with colour glyph tables
   that the host's answer names in a script or common list moves to the emoji generic; FLUI's
   common table is not filtered, so the colour emoji face it names (`Noto Color Emoji`,
   `Segoe UI Emoji`, `Apple Color Emoji`) is in every script's list when the collection holds it.

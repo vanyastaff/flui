@@ -30,6 +30,8 @@
 //! A target of its own, not a module of `tests/main.rs`: it installs the
 //! kit's counting global allocator and reads the environment.
 
+// A binary has one allocator, and with the feature it is the facade's, which counts nothing for a scenario.
+#![cfg(not(feature = "heap-count"))]
 // A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
@@ -69,6 +71,8 @@ mod dashboard_linear;
 mod dashboard_startup;
 #[path = "perf/lazy_table.rs"]
 mod lazy_table;
+#[path = "perf/resized_pages.rs"]
+mod resized_pages;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -146,6 +150,9 @@ const SCENARIOS: &[&str] = &[
     "lazy_table_returns_3000",
     "lazy_table_scroll_300",
     "lazy_table_scroll_3000",
+    "resized_ideographs",
+    "resized_links",
+    "resized_words",
 ];
 
 /// The window the application's own rows run it in (the fixture's `testing.rs`,

@@ -16,6 +16,7 @@ use parley::Alignment;
 
 use super::caret::PlacedLines;
 use super::glyph_fills::GlyphFills;
+use super::indent::{After, box_for};
 use super::inline_box::{self, InlineBoxSpec};
 use super::shape_cache::{KeptShaping, LentParagraph, Shaping};
 use super::stable_widths::{StableWidths, steps_back};
@@ -51,7 +52,7 @@ use breaking::{allocated, break_above, break_width, trim_hard_breaks};
 use cutting::Cutting;
 use decoration::SpanEnds;
 pub(crate) use decoration::{ClusterSite, DecoratedStretch, DecorationMetrics, LinePlacement};
-pub(super) use hyphen::{Hyphen, Hyphenated, narrowest_with_hyphens};
+pub(super) use hyphen::{Hyphen, Hyphenated, SOFT_HYPHEN, narrowest_with_hyphens};
 
 #[cfg(test)]
 pub(crate) use family::holds_exactly;
@@ -279,17 +280,18 @@ impl ParagraphLayout {
     /// takes every soft break (the widest unbreakable run) and max takes
     /// none (the single-line width). Independent of the width it was broken
     /// at and of `max_lines`. Where an ellipsis may stand for some of the text, the
-    /// narrowest has room for it, or for the whole text where that is narrower.
+    /// narrowest has room for it on a line that stands in, or for the whole text where that is
+    /// narrower.
     #[must_use]
     pub fn content_widths(&self) -> (f64, f64) {
         if self.shaping.text.is_empty() {
-            return (0.0, 0.0);
+            let caret = f64::from(self.shaping.indent().of_line(After::Nothing));
+            return (caret, caret);
         }
         let (min, max) = self.shaping.content_widths;
-        let ellipsis = self
-            .cutting
-            .as_ref()
-            .map_or(0.0, |cutting| cutting.ellipsis_width);
+        let ellipsis = self.cutting.as_ref().map_or(0.0, |cutting| {
+            box_for(cutting.ellipsis_width, self.shaping.indent().amount())
+        });
         let min = min.max(ellipsis.min(max));
         (f64::from(min), f64::from(max))
     }

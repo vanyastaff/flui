@@ -94,6 +94,7 @@ mod turn;
 mod window;
 mod window_control;
 mod window_lifecycle;
+pub(crate) mod window_renderer;
 mod windows;
 mod work_totals;
 
@@ -893,7 +894,7 @@ impl HeadlessHost {
         // presentation's texture updates now, from the registry its new
         // lineage names.
         self.track_textures();
-        self.sink.claim_textures();
+        first_panic.contain(|| self.sink.claim_textures());
         self.place_native_views();
         self.serve_native_views(&mut first_panic);
         // A window whose root the turn attached is answered once its first
@@ -1103,6 +1104,11 @@ impl HeadlessHost {
         self.scripted.clock.advance(dt);
     }
 
+    /// Draws the frames the sink presents from now on through a renderer of `open`.
+    pub(crate) fn draw_with(&mut self, open: window_renderer::OpenRenderer) {
+        self.sink.draw_with(open);
+    }
+
     /// The sink frames are submitted through.
     #[must_use]
     pub fn sink(&self) -> &HeadlessSink {
@@ -1238,7 +1244,86 @@ mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::Duration;
 
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use flui_foundation::geometry::Size;
+    use flui_layer::testing::{Present, RasterAdapter, RasterImage, RasterizeError, WindowFrame};
+    use flui_painting::paint::TextureId;
+
+    use super::window_renderer::OpenRenderer;
     use super::{HeadlessHost, HeadlessWindow};
+
+    /// A renderer that draws nothing, lists the textures each frame gave it an image of, and panics
+    /// in a frame with a texture while the flag is set.
+    struct TexturesGiven {
+        given: Rc<RefCell<Vec<Vec<TextureId>>>>,
+        panics: Rc<Cell<bool>>,
+    }
+
+    impl Present for TexturesGiven {
+        fn adapter(&self) -> RasterAdapter<'_> {
+            RasterAdapter::new("none", "none", "none")
+        }
+
+        fn present(
+            &mut self,
+            frame: WindowFrame<'_>,
+        ) -> Result<flui_foundation::RasterCounters, RasterizeError> {
+            self.given
+                .borrow_mut()
+                .push(frame.textures.changed().collect());
+            assert!(
+                frame.textures.is_empty() || !self.panics.get(),
+                "the device panicked"
+            );
+            Ok(flui_foundation::RasterCounters::default())
+        }
+
+        fn present_recorded(&mut self, frame: WindowFrame<'_>) -> Result<String, RasterizeError> {
+            self.present(frame).map(|_| String::new())
+        }
+
+        fn kept(&self) -> Result<RasterImage, RasterizeError> {
+            Err("it draws nothing".into())
+        }
+    }
+
+    /// [`TexturesGiven`], which panics once as it is dropped while the flag is set.
+    struct PanicsAsItGoes {
+        given: TexturesGiven,
+        panics: Rc<Cell<bool>>,
+    }
+
+    impl Present for PanicsAsItGoes {
+        fn adapter(&self) -> RasterAdapter<'_> {
+            self.given.adapter()
+        }
+
+        fn present(
+            &mut self,
+            frame: WindowFrame<'_>,
+        ) -> Result<flui_foundation::RasterCounters, RasterizeError> {
+            self.given.present(frame)
+        }
+
+        fn present_recorded(&mut self, frame: WindowFrame<'_>) -> Result<String, RasterizeError> {
+            self.given.present_recorded(frame)
+        }
+
+        fn kept(&self) -> Result<RasterImage, RasterizeError> {
+            self.given.kept()
+        }
+    }
+
+    impl Drop for PanicsAsItGoes {
+        fn drop(&mut self) {
+            assert!(
+                !self.panics.replace(false),
+                "the device panicked as it went"
+            );
+        }
+    }
 
     /// A dropped-frame report the UI runtime made between pumps (from input
     /// delivery, say) is raised by the next pump, before it frames or moves
@@ -1277,10 +1362,19 @@ mod tests {
     /// frames, from the registry its new lineage names.
     ///
     /// Fails against a sink that looks its registry up only by the lineages
-    /// read before the pump: the frame publishes without its texture frame.
+    /// read before the pump: the frame publishes without its texture frame. Fails too if the
+    /// window's renderer, which drew the frame before its texture came, is not handed it.
     #[test]
     fn a_frame_in_a_lineage_a_reload_renewed_takes_its_texture_frames() {
         let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+        let given = Rc::new(RefCell::new(Vec::new()));
+        let opened = Rc::clone(&given);
+        host.draw_with(OpenRenderer::new(move |_| {
+            Ok(Box::new(TexturesGiven {
+                given: Rc::clone(&opened),
+                panics: Rc::default(),
+            }))
+        }));
         let registry = host
             .ui_runtime()
             .texture_registry(host.ui_runtime().presentation_id())
@@ -1322,6 +1416,135 @@ mod tests {
             [(texture.id(), 7)],
             "the frame rides the renewed lineage"
         );
+        assert_eq!(
+            given.borrow().last(),
+            Some(&vec![texture.id()]),
+            "the window's renderer is given it too"
+        );
+    }
+
+    /// A renderer that panics in a frame raises from the pump, is not drawn over, and the one opened
+    /// for the next frame is given the texture image the panicked frame had taken.
+    ///
+    /// Fails if the renderer that unwound stays the window's, whose next frame carries no texture. With
+    /// a reload the panic is of the frame drawn again for its late textures.
+    #[test]
+    fn a_renderer_that_panicked_is_replaced_and_given_the_textures_again() {
+        for reloads in [false, true] {
+            let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+            let given = Rc::new(RefCell::new(Vec::new()));
+            let panics = Rc::new(Cell::new(false));
+            let (opened, flag) = (Rc::clone(&given), Rc::clone(&panics));
+            let count = Rc::new(Cell::new(0));
+            let counted = Rc::clone(&count);
+            host.draw_with(OpenRenderer::new(move |_| {
+                counted.set(counted.get() + 1);
+                Ok(Box::new(TexturesGiven {
+                    given: Rc::clone(&opened),
+                    panics: Rc::clone(&flag),
+                }))
+            }));
+            let registry = host
+                .ui_runtime()
+                .texture_registry(host.ui_runtime().presentation_id())
+                .expect("the window's registry");
+            let texture = registry.register().expect("a texture id");
+            host.attach(&flui_widgets::Texture::new(texture.id()))
+                .expect("root");
+            let _ = host.pump(Duration::ZERO);
+            let _ = host.pump(Duration::ZERO);
+            assert_eq!(count.get(), 1);
+
+            texture.submit_frame(flui_painting::paint::Image::from_rgba8(
+                1,
+                1,
+                vec![7, 7, 7, 255],
+            ));
+            if reloads {
+                let reload = host.ui_runtime().command_sender().request_reassemble();
+                reload.expect("the inbox takes the reload");
+            }
+            panics.set(true);
+            catch_unwind(AssertUnwindSafe(|| host.pump(Duration::ZERO)))
+                .expect_err("the renderer's panic is raised");
+            assert!(host.sink().kept_image().expect("drawn").is_err());
+
+            panics.set(false);
+            // The frame drawn again was presented already, so no other is owed until one is asked.
+            let reload = host.ui_runtime().command_sender().request_reassemble();
+            reload.expect("the inbox takes the reload");
+            for _ in 0..4 {
+                let _ = host.pump(Duration::from_secs(1));
+            }
+            assert_eq!(count.get(), 2, "one renderer is opened after the panic");
+            assert!(
+                given
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .any(|frame| *frame == [texture.id()]),
+                "reloads: {reloads}, {:?}",
+                given.borrow()
+            );
+        }
+    }
+
+    /// A renderer that panics as it goes, when the window has another size, raises from the pump:
+    /// the frame's texture image is kept for the renderer opened next, and the window says why it
+    /// has no image.
+    ///
+    /// Fails if the renderer of the old size is dropped before the frame's textures are kept.
+    #[test]
+    fn a_renderer_that_panics_as_it_goes_costs_no_texture() {
+        let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+        let given = Rc::new(RefCell::new(Vec::new()));
+        let panics = Rc::new(Cell::new(false));
+        let (opened, flag) = (Rc::clone(&given), Rc::clone(&panics));
+        host.draw_with(OpenRenderer::new(move |_| {
+            Ok(Box::new(PanicsAsItGoes {
+                given: TexturesGiven {
+                    given: Rc::clone(&opened),
+                    panics: Rc::default(),
+                },
+                panics: Rc::clone(&flag),
+            }))
+        }));
+        let registry = host
+            .ui_runtime()
+            .texture_registry(host.ui_runtime().presentation_id())
+            .expect("the window's registry");
+        let texture = registry.register().expect("a texture id");
+        host.attach(&flui_widgets::Texture::new(texture.id()))
+            .expect("root");
+        let _ = host.pump(Duration::ZERO);
+        let _ = host.pump(Duration::ZERO);
+
+        texture.submit_frame(flui_painting::paint::Image::from_rgba8(
+            1,
+            1,
+            vec![7, 7, 7, 255],
+        ));
+        let window = host.primary_window();
+        host.set_logical_size(
+            window,
+            flui_platform::WindowExtent::try_new(Size::new(120.0, 90.0)).expect("a size"),
+        );
+        panics.set(true);
+        catch_unwind(AssertUnwindSafe(|| host.pump(Duration::ZERO)))
+            .expect_err("the renderer's panic is raised");
+        let Some(Err(refused)) = host.sink().kept_image() else {
+            panic!("the window has no image");
+        };
+        assert_eq!(refused, "the renderer panicked in the frame");
+
+        given.borrow_mut().clear();
+        let reload = host.ui_runtime().command_sender().request_reassemble();
+        reload.expect("the inbox takes the reload");
+        for _ in 0..4 {
+            let _ = host.pump(Duration::from_secs(1));
+        }
+        assert_eq!(given.borrow().first(), Some(&vec![texture.id()]));
     }
 
     /// The kept tree holds what an adapter holds: a node an incremental

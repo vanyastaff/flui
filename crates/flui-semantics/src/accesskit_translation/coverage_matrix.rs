@@ -194,6 +194,7 @@ fn every_published_attribute_reads_through_the_consumer() {
         fallback_label: _,
         keyboard_shortcut: _,
         language: _,
+        words_language: _,
         url: _,
         native_view: _,
         role_description: _,
@@ -686,6 +687,15 @@ fn every_published_attribute_reads_through_the_consumer() {
                 a.rare_mut().language = Some("fr-FR".into());
             },
             |n| n.data().language() == Some("fr-FR"),
+        ),
+        Row::new(
+            "words language",
+            R::None,
+            |a| {
+                a.label = Some("Bonjour".into());
+                a.rare_mut().words_language = Some("fr".into());
+            },
+            |n| n.data().language() == Some("fr"),
         ),
         Row::new(
             "url",

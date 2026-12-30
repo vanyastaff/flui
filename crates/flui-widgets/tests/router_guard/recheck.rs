@@ -328,6 +328,49 @@ fn a_recheck_cut_takes_the_popup_of_the_page_that_leaves() {
     assert_eq!(router.pop(), Ok(false));
 }
 
+/// A popup under the pages that leave covers the page the cut comes down to, and goes as it does in
+/// a `go`; the same popup is back after a pop of the page over it.
+#[test]
+fn a_recheck_cut_takes_the_popup_of_the_page_it_comes_down_to() {
+    for by_pop in [true, false] {
+        let page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
+        let (seen, pages) = (Rc::new(Seen::default()), Rc::clone(&page));
+        let (sees, protects) = (Rc::clone(&seen), Rc::new(Cell::new(false)));
+        let reads = Rc::clone(&protects);
+        let view = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
+            *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
+            if *route == Home {
+                *pages.borrow_mut() = PageHandle::of(ctx);
+            }
+            SizedBox::new(10.0, 10.0).boxed()
+        })
+        .guard(move |navigation| match navigation.to() {
+            Admin if reads.get() => Guard::Refuse,
+            _ => Guard::Allow,
+        });
+        let mut app = App::open(None, &view);
+        let home = page.borrow().clone().expect("the page was built");
+        let popup = PopupRoute::<u32>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
+        let popup = home.push_popup(popup).expect("the page is current");
+        app.settle();
+        let router = seen.router();
+        router.push(Admin).expect("admitted");
+        app.settle();
+        if by_pop {
+            assert_eq!(router.pop(), Ok(true));
+        } else {
+            protects.set(true);
+            assert_eq!(router.recheck(), Ok(Recheck::Cut));
+        }
+        app.settle();
+        assert_eq!(seen.stack(), [Home]);
+        let mut popup = std::pin::pin!(popup);
+        let left = popup.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert_eq!(left.is_pending(), by_pop, "by a pop: {by_pop}");
+        assert_eq!(home.is_current(), !by_pop, "by a pop: {by_pop}");
+    }
+}
+
 /// An application on `[Home, Admin, Users]`, all admitted until the flag is set,
 /// and the pages it built. The page of `scoped` panics as it pops.
 struct Scoped {

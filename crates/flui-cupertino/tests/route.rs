@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_cupertino::{CupertinoApp, CupertinoButton};
-use flui_objects::{RenderAnimatedTransform, RenderDecoratedBox};
+use flui_objects::{RenderAnimatedTransform, RenderDecoratedBox, Sliding};
 use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::animation::{Curve, curves};
 use flui_sdk::painting::styling::Color;
@@ -141,8 +141,13 @@ fn edge_shadows(drawn: &DrawList) -> Vec<f64> {
 /// While the page slides in it casts a shadow off its leading edge, grown in
 /// part way at the midpoint; settled at either end it casts none.
 ///
-/// Red-check: wrap the primary slide's child without the
-/// `DecoratedBoxTransition` — the midpoint frame paints no shadow.
+/// Red-check: hand the primary slide the page without its
+/// `DecoratedBoxTransition` (the midpoint frame paints no shadow).
+/// ```diff
+/// /crates/flui-widgets/src/navigator/parallax_transition.rs
+/// -        let shadowed = DecoratedBoxTransition::new(Rc::new(edge_shadow), child);
+/// +        let shadowed = child;
+/// ```
 pub fn cupertino_route_casts_its_edge_shadow_only_while_moving() {
     let (app, slot) = app(next_page);
     let mut t = Tester::mount_unobserved(app, window());
@@ -192,7 +197,7 @@ pub fn cupertino_route_casts_its_edge_shadow_only_while_moving() {
 /// whichever reads the larger `|dx|`.
 fn pushed_primary_slide_dx(t: &mut Tester<Headless<Unobserved>>) -> f64 {
     let mut frame = t.frame();
-    let transitions = frame.render_all::<RenderAnimatedTransform>();
+    let transitions = frame.render_all::<Mounted<RenderAnimatedTransform<Sliding>>>();
     assert_eq!(
         transitions.len(),
         4,
@@ -229,13 +234,18 @@ fn pushed_primary_slide_dx(t: &mut Tester<Headless<Unobserved>>) -> f64 {
 /// loose "still mid-flight" range a plain linear interpolation would also
 /// satisfy.
 ///
-/// Red-check: drop the `PageTransitions` the app installs — the page jump
-/// cuts, and the exact-midpoint assertion below fails, since a jump cut is
-/// already at rest the instant it mounts. Red-check 2: swap the primary curve
-/// for `curves::LINEAR` in `flui-widgets`' `parallax_transition.rs` —
-/// `midpoint_dx` reads `0.5` (linear at `t=0.5`), which is `> 0.05` away from
-/// `FastEaseInToSlowEaseOut`'s real value asserted below, so the
-/// tight-tolerance assertion fails.
+/// Red-check: install no `PageTransitions` in the app (no page slides), or
+/// swap the entrance curve for a linear one (the midpoint reads `0.5`).
+/// ```diff
+/// src/app.rs
+/// -        let app = PageTransitions::new(app)
+/// -            .page(Rc::new(ParallaxPageTransition::new().barrier(PAGE_BARRIER)));
+/// ```
+/// ```diff
+/// /crates/flui-widgets/src/navigator/parallax_transition.rs
+/// -                    SharedCurve::new(curves::FAST_EASE_IN_TO_SLOW_EASE_OUT),
+/// +                    SharedCurve::new(curves::LINEAR),
+/// ```
 pub fn cupertino_app_slides_a_page_in_from_off_the_right_edge_over_500ms() {
     let (app, slot) = app(next_page);
     let mut t = Tester::mount_unobserved(app, window());
@@ -299,10 +309,19 @@ fn barrier_opacities(drawn: &DrawList) -> Vec<f32> {
 /// it: `CupertinoPageRoute`'s barrier, `0x18000000`, faded in along the
 /// route's entrance through `Curves.ease`. Before the push nothing dims it.
 ///
-/// Red-check: install `ParallaxPageTransition::new()` without `.barrier(…)`
-/// in `CupertinoApp::build` — the midpoint frame paints no translucent fill.
-/// Red-check 2: paint the barrier flat in `ModalInner::barrier_fill` — the
-/// midpoint reads the full `0x18` instead of the eased fraction.
+/// Red-check: give the app's transition no barrier (the midpoint frame paints
+/// no translucent fill), or paint the barrier flat (the midpoint reads the
+/// full `0x18`).
+/// ```diff
+/// src/app.rs
+/// -            .page(Rc::new(ParallaxPageTransition::new().barrier(PAGE_BARRIER)));
+/// +            .page(Rc::new(ParallaxPageTransition::new()));
+/// ```
+/// ```diff
+/// /crates/flui-widgets/src/navigator/modal_route.rs
+/// -            let progress = BARRIER_CURVE.transform(value);
+/// +            let progress = 1.0;
+/// ```
 pub fn cupertino_app_dims_the_page_below_while_the_next_slides_over_it() {
     let (app, slot) = app(next_page);
     let mut t = Tester::mount_unobserved(app, window());
@@ -328,8 +347,14 @@ pub fn cupertino_app_dims_the_page_below_while_the_next_slides_over_it() {
 /// A page pushed under a `CupertinoApp` pops on a drag from its leading edge,
 /// as a `CupertinoPageRoute` does, and the Router's stack follows.
 ///
-/// Red-check: make `ParallaxPageTransition::back_gesture` return `false` —
-/// the drag reaches the page and the Router stays on `Next`.
+/// Red-check: take the back gesture from the transition (the drag reaches the
+/// page and the Router stays on `Next`).
+/// ```diff
+/// /crates/flui-widgets/src/navigator/parallax_transition.rs
+///      fn back_gesture(&self) -> bool {
+/// -        true
+/// +        false
+/// ```
 pub fn cupertino_app_page_pops_on_an_edge_swipe() {
     let (app, slot) = app(next_page);
     let mut t = Tester::mount_unobserved(app, window());
@@ -391,8 +416,14 @@ impl StatelessView for OpensNext {
 /// `Tester`, the page opened with a tap and dismissed with a drag that starts
 /// at the window's leading edge, where no element's centre is.
 ///
-/// Red-check: make `ParallaxPageTransition::back_gesture` return `false` —
-/// the drag reaches the page and "Next page" stays on screen.
+/// Red-check: take the back gesture from the transition (the drag reaches the
+/// page and "Next page" stays on screen).
+/// ```diff
+/// /crates/flui-widgets/src/navigator/parallax_transition.rs
+///      fn back_gesture(&self) -> bool {
+/// -        true
+/// +        false
+/// ```
 pub fn cupertino_app_page_pops_on_an_edge_swipe_through_the_tester() {
     let router = Router::new(Screen::Home, |screen: &Screen, _ctx| match screen {
         Screen::Home => OpensNext.boxed(),

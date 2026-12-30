@@ -1,16 +1,15 @@
 //! The instances of a `Scene3d` on their way into the frame buffer: the textures their materials
 //! name, the batches they draw in, and the bytes of the scene's region.
 
-use std::num::NonZeroU64;
-
 use bytemuck::bytes_of;
 use flui_foundation::geometry::Matrix4;
-use flui_painting::scene3d::{MeshInstance3d, Scene3d};
+use flui_painting::scene3d::{AlphaMode, MeshInstance3d, PbrMaterial, Scene3d};
 
 use crate::resources::{GpuResources, image_range::ImageRangeBinding, texture_pool::PooledTexture};
 
 use super::{
-    batches::{BatchKey, InstanceBatcher},
+    batches::{BatchKey, InstanceBatcher, SurfaceKind},
+    bent::DrawnMesh,
     frame_data::FrameData,
     materials::{MaterialViews, mesh_instance, resolve_materials},
     resources::FallbackTextures,
@@ -73,26 +72,26 @@ impl SceneInstances {
         fallbacks: &FallbackTextures,
         sdr_range: &ImageRangeBinding,
         view: &Matrix4,
-        is_resident: impl Fn(&NonZeroU64) -> bool,
+        is_resident: impl Fn(DrawnMesh) -> bool,
     ) -> bool {
         let mut complete = true;
         self.batcher.clear();
-        for (inst, material) in instances.iter().zip(&self.materials) {
-            if !is_resident(&inst.mesh.id()) {
+        for (index, (inst, material)) in instances.iter().zip(&self.materials).enumerate() {
+            let mesh = DrawnMesh::of(index, inst);
+            if !is_resident(mesh) {
                 complete = false;
                 self.batcher.skip();
                 continue;
             }
-            let translucent = inst.material.is_translucent();
-            let distance = (!translucent && material.may_be_translucent())
-                .then(|| distance_from_camera(view, inst));
+            let kind = surface_kind(&inst.material, material.may_be_translucent());
+            let distance = (kind == SurfaceKind::Painted).then(|| distance_from_camera(view, inst));
             let material = (self.batcher).material(material.binding(fallbacks, sdr_range));
             self.batcher.push(
                 BatchKey {
-                    mesh: inst.mesh.id(),
-                    translucent,
+                    mesh,
+                    kind,
                     material,
-                    double_sided: inst.material.double_sided && !translucent,
+                    double_sided: inst.material.double_sided && kind != SurfaceKind::Translucent,
                 },
                 distance,
             );
@@ -139,9 +138,20 @@ impl SceneInstances {
     }
 }
 
+/// How an instance of `material` is drawn, whose base colour `is_textured`.
+fn surface_kind(material: &PbrMaterial, is_textured: bool) -> SurfaceKind {
+    match material.alpha_mode {
+        _ if material.is_translucent() => SurfaceKind::Translucent,
+        AlphaMode::Cutout { .. } => SurfaceKind::Cutout,
+        AlphaMode::Opaque => SurfaceKind::Solid,
+        _ if is_textured => SurfaceKind::Painted,
+        _ => SurfaceKind::Solid,
+    }
+}
+
 /// How far along the camera's sight the middle of `instance`'s mesh is.
 fn distance_from_camera(view: &Matrix4, instance: &MeshInstance3d) -> f32 {
-    let (low, high) = instance.mesh.bounds();
+    let (low, high) = instance.bounds();
     let middle = [0, 1, 2].map(|axis| f64::midpoint(f64::from(low[axis]), f64::from(high[axis])));
     let [_, _, z] = (*view * instance.transform).transform_point3(middle);
     #[expect(

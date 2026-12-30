@@ -19,7 +19,7 @@
   relations.
 - **Composition delay ceiling**: a composition whose waits on one path exceed
   `max_resolution_delay` returns `CompositionError::DelayCeilingExceeded`; authored values are
-  summed, never accessibility floors (`GestureSettings::authored_long_press_timeout`).
+  summed, never accessibility floors.
   `GestureArena::with_settings` sets the profiles a handle checks against; `GestureArenaScope::of`
   applies the scope's.
 - **`CancelReason::Claimed`** (`flui-platform`): when a recognizer that claimed a continuing

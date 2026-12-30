@@ -1,13 +1,14 @@
 //! Decoded image filter parameters, shared by recording and both replay paths.
 
 use flui_painting::{
-    paint::{BlendMode, ColorFilter},
+    paint::{BlendMode, ColorFilter, ColorMatrix},
     styling::Color,
 };
 
 use crate::{
     device::domain::PreparedCost,
     device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
+    record::command_ir::{GammaDirection, LayerFilter, LayerFilterChain},
     resources::GpuResources,
     resources::uniform_pool::{DynamicUniformBinding, IMAGE_FILTER_UNIFORM_BYTES, RingBlock},
 };
@@ -84,41 +85,57 @@ impl ImageSourceFilter {
     }
 
     fn from_filter(filter: ColorFilter) -> Self {
-        let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
         match filter {
             ColorFilter::Mode { color, blend_mode } => {
-                value.color = color.to_rgba_f32_array();
-                value.mode = crate::shaders::blend_mode_number(blend_mode);
+                Self::mode(color.to_rgba_f32_array(), blend_mode)
             }
-            ColorFilter::Matrix(matrix) => {
-                value.kind = 1;
-                Self::set_matrix(&mut value, &matrix);
-            }
+            ColorFilter::Matrix(matrix) => Self::matrix(&matrix),
             ColorFilter::ModeThenMatrix {
                 color,
                 blend_mode,
                 matrix,
-            } => {
-                value.color = color.to_rgba_f32_array();
-                value.mode = crate::shaders::blend_mode_number(blend_mode);
-                value.kind = 4;
-                Self::set_matrix(&mut value, &matrix);
-            }
-            ColorFilter::SrgbToLinearGamma => {
-                value.kind = 2;
-            }
-            ColorFilter::LinearToSrgbGamma => {
-                value.kind = 2;
-                value.mode = 1;
-            }
+            } => Self::mode_then_matrix(color.to_rgba_f32_array(), blend_mode, &matrix),
+            ColorFilter::SrgbToLinearGamma => Self::gamma(GammaDirection::SrgbToLinear),
+            ColorFilter::LinearToSrgbGamma => Self::gamma(GammaDirection::LinearToSrgb),
         }
+    }
+
+    /// The straight `color` over the image by `mode`.
+    fn mode(color: [f32; 4], mode: BlendMode) -> Self {
+        let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
+        value.color = color;
+        value.mode = crate::shaders::blend_mode_number(mode);
+        Self(value)
+    }
+
+    fn matrix(matrix: &ColorMatrix) -> Self {
+        let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
+        value.kind = 1;
+        Self::set_matrix(&mut value, matrix);
+        Self(value)
+    }
+
+    fn mode_then_matrix(color: [f32; 4], mode: BlendMode, matrix: &ColorMatrix) -> Self {
+        let Self(mut value) = Self::mode(color, mode);
+        value.kind = 4;
+        Self::set_matrix(&mut value, matrix);
+        Self(value)
+    }
+
+    fn gamma(direction: GammaDirection) -> Self {
+        let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
+        value.kind = 2;
+        value.mode = match direction {
+            GammaDirection::SrgbToLinear => 0,
+            GammaDirection::LinearToSrgb => 1,
+        };
         Self(value)
     }
 
     /// Writes `matrix` into the uniform's column-major matrix and its offset column.
     fn set_matrix(
         value: &mut generated::image_source_filter_layout::ImageSourceFilter,
-        matrix: &flui_painting::paint::ColorMatrix,
+        matrix: &ColorMatrix,
     ) {
         let matrix = matrix.values();
         for row in 0..4 {
@@ -186,7 +203,7 @@ impl ImageColoring {
         Self {
             alpha_only: false,
             filter: None,
-            tint: premultiplied(color),
+            tint: premultiplied(color.to_rgba_f32_array()),
         }
     }
 
@@ -196,7 +213,7 @@ impl ImageColoring {
         let painted = Self::painted(color);
         let product = match filter {
             ColorFilter::Mode { color, blend_mode } => {
-                Product::of_destination(color, blend_mode, past_one)
+                Product::of_destination(color.to_rgba_f32_array(), blend_mode, past_one)
             }
             _ => None,
         };
@@ -215,12 +232,70 @@ impl ImageColoring {
             // Held to no range, as a vertex colour is.
             Some(Product {
                 alpha_only: false,
-                factor: premultiplied(sprite),
+                factor: premultiplied(sprite.to_rgba_f32_array()),
             })
         } else {
-            operands_swapped(mode).and_then(|mode| Product::of_destination(sprite, mode, past_one))
+            operands_swapped(mode).and_then(|mode| {
+                Product::of_destination(sprite.to_rgba_f32_array(), mode, past_one)
+            })
         };
         painted.through(product, || ImageSourceFilter::sprite_blend(sprite, mode))
+    }
+
+    /// A quad that shows its texture times the premultiplied `tint`.
+    pub(crate) fn tinted(tint: [f32; 4]) -> Self {
+        Self {
+            tint,
+            ..Self::PLAIN
+        }
+    }
+
+    /// A quad that shows its texture as it is.
+    pub(crate) const PLAIN: Self = Self {
+        alpha_only: false,
+        filter: None,
+        tint: [1.0; 4],
+    };
+
+    /// A quad that shows its texture through `matrix`.
+    pub(crate) fn through_matrix(matrix: &ColorMatrix) -> Self {
+        Self {
+            filter: Some(ImageSourceFilter::matrix(matrix)),
+            ..Self::PLAIN
+        }
+    }
+
+    /// Takes from the end of `filters`, those of a whole layer, what one quad does to the texels it
+    /// shows: the last, and with a matrix a blend before it. The rest run in passes.
+    pub(crate) fn take_last_of(filters: &mut LayerFilterChain) -> Self {
+        let (product, filter) = match filters.pop() {
+            None => return Self::PLAIN,
+            // A layer of a window with headroom holds colours past 1.0.
+            Some(LayerFilter::Mode { color, blend_mode }) => (
+                Product::of_destination(color, blend_mode, true),
+                ImageSourceFilter::mode(color, blend_mode),
+            ),
+            Some(LayerFilter::ColorMatrix(matrix)) => {
+                let filter = if let Some(&LayerFilter::Mode { color, blend_mode }) = filters.last()
+                {
+                    filters.pop();
+                    ImageSourceFilter::mode_then_matrix(color, blend_mode, &matrix)
+                } else {
+                    ImageSourceFilter::matrix(&matrix)
+                };
+                (None, filter)
+            }
+            Some(LayerFilter::Gamma(direction)) => (None, ImageSourceFilter::gamma(direction)),
+        };
+        Self::PLAIN.through(product, || filter)
+    }
+
+    /// This at `opacity`.
+    pub(crate) fn faded(self, opacity: f32) -> Self {
+        Self {
+            tint: self.tint.map(|channel| channel * opacity.clamp(0.0, 1.0)),
+            ..self
+        }
     }
 
     fn through(self, product: Option<Product>, filter: impl FnOnce() -> ImageSourceFilter) -> Self {
@@ -250,15 +325,11 @@ impl Product {
     /// The product `color` laid over an image by `mode` comes to, `None` where it comes to none.
     /// A blend is held to 0.0 to 1.0 and a product is not, so neither a colour past that nor the
     /// colours of an image whose samples may pass 1.0 are multiplied.
-    fn of_destination(color: Color, mode: BlendMode, past_one: bool) -> Option<Self> {
-        let source = premultiplied(color);
-        if !color
-            .to_rgba_f32_array()
-            .iter()
-            .all(|channel| (0.0..=1.0).contains(channel))
-        {
+    fn of_destination(color: [f32; 4], mode: BlendMode, past_one: bool) -> Option<Self> {
+        if !color.iter().all(|channel| (0.0..=1.0).contains(channel)) {
             return None;
         }
+        let source = premultiplied(color);
         let alpha = source[3];
         let (alpha_only, factor) = match mode {
             BlendMode::SrcIn => (true, source),
@@ -285,8 +356,7 @@ const fn operands_swapped(mode: BlendMode) -> Option<BlendMode> {
     }
 }
 
-fn premultiplied(color: Color) -> [f32; 4] {
-    let [red, green, blue, alpha] = color.to_rgba_f32_array();
+fn premultiplied([red, green, blue, alpha]: [f32; 4]) -> [f32; 4] {
     [red * alpha, green * alpha, blue * alpha, alpha]
 }
 

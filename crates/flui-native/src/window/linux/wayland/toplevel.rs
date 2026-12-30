@@ -595,7 +595,7 @@ impl WaylandWindow {
             offers_decorations: protocol.decoration.is_some(),
             frame_globals,
             client_frame: RefCell::new(None),
-            frame_record: Rc::new(FrameRecord::default()),
+            frame_record: Rc::new(FrameRecord::new(portal.clone())),
             title_fonts: windows.title_fonts.clone(),
             executor,
             presentation: protocol.presentation,

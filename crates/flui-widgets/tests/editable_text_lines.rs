@@ -165,7 +165,7 @@ impl Scene {
     }
 
     /// The middle of the caret before each byte of the text, in the window.
-    fn before(&mut self, offset: usize) -> LogicalPoint {
+    pub(crate) fn before(&mut self, offset: usize) -> LogicalPoint {
         let field = self.field();
         let carets = self.read(|editable| {
             (0..=editable.plain_text().len())
@@ -326,10 +326,10 @@ pub(crate) fn word_keys_show_no_word_of_an_obscured_field() {
         scene.t.finish();
     }
 
-    // A selection the arrow does not extend: the platform's own word arrow decides.
+    // A selection the arrow does not extend: it goes on past it.
     for (platform, key, caret) in [
-        (TargetPlatform::Linux, "Control+ArrowLeft", 3),
-        (TargetPlatform::Linux, "Control+ArrowRight", 10),
+        (TargetPlatform::Linux, "Control+ArrowLeft", 0),
+        (TargetPlatform::Linux, "Control+ArrowRight", end),
         (TargetPlatform::MacOS, "Alt+ArrowLeft", 0),
         (TargetPlatform::MacOS, "Alt+ArrowRight", end),
     ] {
@@ -1238,4 +1238,54 @@ pub(crate) fn the_input_method_finds_an_empty_line() {
         (between, session.index_at_point(between, PointMode::NEAREST))
     });
     assert_eq!(found, Ok(Utf16Offset::new(3)), "at {between:?}");
+}
+
+/// Outside Apple, Control with an arrow goes on from the caret whatever is selected: a word to
+/// the side, or a paragraph up or down, to the start of the one it reaches.
+///
+/// Red-check: go to the paragraph's end, as on Apple platforms.
+/// ```diff
+/// src/text/editable_text/line_keys.rs
+/// -                    next_paragraph_start(controller, forward)
+/// +                    next_paragraph_end(controller, forward, extend)
+/// ```
+pub(crate) fn control_and_an_arrow_go_by_word_and_by_paragraph() {
+    let text = "one two\nthree\n\nfour";
+    for platform in [
+        TargetPlatform::Linux,
+        TargetPlatform::Windows,
+        TargetPlatform::Android,
+    ] {
+        let mut scene = Scene::on(platform, text, FieldLines::many(..)).focused();
+        for (key, (anchor, caret), selected) in [
+            ("Control+ArrowLeft", (0, 5), 4..4),
+            ("Control+ArrowLeft", (5, 1), 0..0),
+            ("Control+ArrowRight", (0, 5), 8..8),
+            ("Control+ArrowRight", (5, 1), 4..4),
+            ("Control+ArrowDown", (5, 5), 8..8),
+            ("Control+ArrowDown", (8, 8), 14..14),
+            ("Control+ArrowDown", (14, 14), 15..15),
+            ("Control+ArrowDown", (15, 15), 19..19),
+            ("Control+ArrowDown", (19, 19), 19..19),
+            ("Control+ArrowDown", (2, 9), 14..14),
+            ("Control+ArrowUp", (17, 17), 15..15),
+            ("Control+ArrowUp", (15, 15), 14..14),
+            ("Control+ArrowUp", (14, 14), 8..8),
+            ("Control+ArrowUp", (0, 0), 0..0),
+            ("Control+Shift+ArrowDown", (5, 5), 5..8),
+            ("Control+Shift+ArrowDown", (10, 5), 8..10),
+            ("Control+Shift+ArrowUp", (10, 10), 8..10),
+            ("Control+Shift+ArrowUp", (5, 10), 5..8),
+        ] {
+            scene.controller.set_selection(anchor, caret);
+            scene.t.pump();
+            scene.t.press_keys(&[key]);
+            assert_eq!(
+                scene.controller.selection(),
+                selected,
+                "{key} from {anchor}..{caret} on {platform:?}"
+            );
+        }
+        scene.t.finish();
+    }
 }

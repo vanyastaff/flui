@@ -287,6 +287,7 @@ mod agent_audit;
 mod agent_environment;
 mod agent_events;
 mod agent_inspect;
+mod agent_layout;
 mod agent_locate;
 mod agent_perf;
 mod agent_semantics;

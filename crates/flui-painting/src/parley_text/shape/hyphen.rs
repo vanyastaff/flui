@@ -14,6 +14,8 @@ use smallvec::SmallVec;
 use super::breaking::longest_line;
 use super::display::{FaceTraits, synthesis_of};
 use super::{ParagraphLayout, Unpainted};
+use crate::parley_text::indent::{After, Indent, box_for};
+use crate::parley_text::stable_widths::is_wrapped;
 use crate::text_boundaries::line_segmenter;
 use crate::typography::Hyphens;
 
@@ -123,7 +125,8 @@ pub(super) fn fit_hyphens(
     for line in layout.lines().take(above) {
         if let Some(hyphen) = Hyphen::ending(&line, of) {
             hyphenated = true;
-            leaves |= line.metrics().advance + hyphen.advance > width;
+            let metrics = line.metrics();
+            leaves |= metrics.advance + hyphen.advance > width - metrics.indent;
         }
     }
     if leaves || (hyphenated && aligned.is_some()) {
@@ -239,9 +242,9 @@ impl ClusterEnds {
                 };
                 let end = self.end_of(broken, before, &line);
                 let hyphen = self.hyphen_at(end, &line);
-                let advance = line.metrics.advance;
+                let (advance, indent) = (line.metrics.advance, line.metrics.indent);
                 // A line that is as wide shaped again at its new end has no place before.
-                if advance + hyphen <= width
+                if advance + hyphen <= width - indent
                     || hyphen == 0.0
                     || advance >= reach
                     || !breaker.revert()
@@ -249,7 +252,8 @@ impl ClusterEnds {
                     break Some((broken, end, hyphen, advance));
                 }
                 reach = advance;
-                most = advance.next_down();
+                // An indent leaves a line of one cluster past the box: it is asked for no wider one.
+                most = box_for(advance, indent).next_down().min(width);
             };
             let Some((broken, end, hyphen, advance)) = line else {
                 break;
@@ -339,18 +343,27 @@ impl ClusterEnds {
 pub(in crate::parley_text) fn narrowest_with_hyphens(
     layout: &mut Layout<Unpainted>,
     of: Hyphenated<'_>,
+    indent: Indent,
     (narrowest, widest): (f32, f32),
 ) -> f32 {
     if of.hyphens == Hyphens::Hidden || !of.text.contains(SOFT_HYPHEN) {
         return narrowest;
     }
     let (mut word, mut with_hyphens) = (0.0, narrowest);
+    let mut before = After::Nothing;
     for end in ClusterEnds::of(layout, of.text).ends {
         word += end.advance;
         if end.is_place {
             // Added up as the breaker does, so that a box as wide has room for the line.
-            with_hyphens = with_hyphens.max(end.hyphen.map_or(0.0, |hyphen| word + hyphen));
+            let indent = indent.of_line(before);
+            let with_hyphen = |hyphen| box_for(word + hyphen, indent);
+            with_hyphens = with_hyphens.max(end.hyphen.map_or(0.0, with_hyphen));
             word = 0.0;
+            before = if end.is_hard_break {
+                After::HardBreak
+            } else {
+                After::WrappedLine
+            };
         }
     }
     with_hyphens.min(widest.max(narrowest))
@@ -369,13 +382,22 @@ impl ParagraphLayout {
     }
 
     /// How wide what is seen of `line`, a line of the text `of`, is: the white space it ends with left
-    /// out, and its hyphen included.
-    pub(super) fn visible_line_width(line: &Line<'_, Unpainted>, of: Hyphenated<'_>) -> f32 {
-        let advance: f32 = line
-            .runs()
-            .map(|run| run.clusters().map(|cluster| cluster.advance()).sum::<f32>())
-            .sum();
+    /// out, and its hyphen included. Lines of `justified` text are as wide as they are stretched.
+    pub(super) fn visible_line_width(
+        line: &Line<'_, Unpainted>,
+        of: Hyphenated<'_>,
+        justified: bool,
+    ) -> f32 {
+        let metrics = line.metrics();
+        let advance = if justified && is_wrapped(line.break_reason()) {
+            let runs = line.runs();
+            runs.map(|run| run.clusters().map(|cluster| cluster.advance()).sum::<f32>())
+                .sum()
+        } else {
+            // Clusters added up again round otherwise.
+            metrics.advance
+        };
         let hyphen = Hyphen::ending(line, of).map_or(0.0, |hyphen| hyphen.advance);
-        advance - line.metrics().hanging_advance + hyphen
+        advance - metrics.hanging_advance + hyphen
     }
 }

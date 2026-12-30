@@ -1,13 +1,14 @@
 //! A gradient over a grid of coloured points (`Canvas::draw_mesh_gradient`, ADR-0571): its points
 //! as `gradient_patches.wgsl` reads them, and how finely the vertex stage cuts its patches.
 
-use std::iter::zip;
+use std::{iter::zip, ops::Add};
 
 use flui_foundation::geometry::{Offset, Point, Rect};
 use flui_painting::{
     paint::Paint,
-    styling::{GradientAlpha, MeshGradient, MeshHandles},
+    styling::{GradientAlpha, GradientColorSpace, MeshGradient, MeshHandles},
 };
+use glam::{DVec2, DVec4, Mat3A, Vec3A, Vec4};
 
 use super::{DrawBatcher, GRADIENT_STOPS_PER_SEGMENT, RecordTarget, shader_fills::ShaderFillShape};
 use crate::{
@@ -20,10 +21,15 @@ use crate::{
     },
 };
 
-/// How far, in device pixels, a straight cell of a patch may stand from the curve it is for.
-const PLACE_TOLERANCE: f64 = 0.125;
+/// How far, in device pixels, the drawn outline may stand from the curve it is for.
+const OUTLINE_TOLERANCE: f64 = 0.125;
 
-/// How far a colour may be off, as its gradient encodes it: half a step of eight bits.
+/// How far, in device pixels, a place inside the outline may be off: nothing there shows it but the
+/// colour, which hardly changes on the way.
+const PLACE_TOLERANCE: f64 = 0.5;
+
+/// How far a colour may be off, as sRGB encodes it: half a step of eight bits.
+/// Where a channel of a saturated colour passes zero between two vertices it is off by a few steps.
 const COLOR_TOLERANCE: f64 = 1.0 / 512.0;
 
 /// The fewest pixels the side of a cell takes.
@@ -104,7 +110,7 @@ impl DrawBatcher {
             first_stop,
             columns: mesh.columns() as u16,
             rows: mesh.rows() as u16,
-            steps: grid.steps(scale),
+            steps: grid.steps(scale, mesh.color_space()),
             facing,
             encoding: StopEncoding::of_colors(mesh.color_space(), GradientAlpha::Premultiplied)
                 .bits(),
@@ -238,7 +244,7 @@ impl Grid {
     /// `linear` mapping a unit of the draw to device pixels: a pixel, half way between the normals of
     /// the two sides that meet there. Answers which way the sides run round.
     fn move_sides_out(&mut self, linear: glam::DMat2) -> f32 {
-        let device = |offset: Offset<f64>| linear * glam::dvec2(offset.dx, offset.dy);
+        let device = |offset: Offset<f64>| linear * DVec2::new(offset.dx, offset.dy);
         let (columns, rows) = (self.columns, self.points.len() / self.columns);
         // The points on the sides, clockwise as the grid stands, each with its handles to the one
         // before it and to the one after.
@@ -281,11 +287,11 @@ impl Grid {
             (1..count)
                 .map(|n| controls[(at + n * step) % count] - controls[at])
                 .find(|way| way.length() > SHORTEST)
-                .map_or(glam::DVec2::ZERO, glam::DVec2::normalize)
+                .map_or(DVec2::ZERO, DVec2::normalize)
         };
         for (at, &here) in around.iter().enumerate() {
             let along = run(3 * at, 1) - run(3 * at, count - 1);
-            let out = glam::dvec2(along.y, -along.x).normalize_or_zero() * facing;
+            let out = DVec2::new(along.y, -along.x).normalize_or_zero() * facing;
             let out = Offset::new(out.x, out.y);
             let handles = &mut self.points[here].handles;
             let (column, row) = (here % columns, here / columns);
@@ -348,8 +354,12 @@ impl Grid {
 
     /// The steps along the side of each patch that keep it within the tolerances at `scale` device
     /// pixels for a unit of the draw.
-    fn steps(&self, scale: f64) -> u32 {
+    fn steps(&self, scale: f64, space: GradientColorSpace) -> u32 {
         let rows = self.points.len() / self.columns;
+        // A patch of `n` steps takes `n * (2n + 4)` vertices.
+        let patches = ((self.columns - 1) * (rows - 1)) as u32;
+        let most = f64::from(MAX_VERTICES / patches / 2 + 1).sqrt() as u32 - 1;
+        let most = most.min(MAX_STEPS);
         let mut steps = 1.0_f64;
         for row in 0..rows - 1 {
             for column in 0..self.columns - 1 {
@@ -362,9 +372,9 @@ impl Grid {
                 ]
                 .map(|index| &self.points[index]);
                 let corner = |point: &GridPoint, across: Offset<f64>, down: Offset<f64>| Corner {
-                    value: [point.at.dx, point.at.dy],
-                    across: [across.dx, across.dy],
-                    down: [down.dx, down.dy],
+                    value: DVec2::new(point.at.dx, point.at.dy),
+                    across: DVec2::new(across.dx, across.dy),
+                    down: DVec2::new(down.dx, down.dy),
                 };
                 let places = control_net([
                     corner(a, a.handles.right, a.handles.bottom),
@@ -372,11 +382,15 @@ impl Grid {
                     corner(c, c.handles.right, c.handles.top),
                     corner(d, d.handles.left, d.handles.top),
                 ]);
+                let cells = extent(&places) * scale / CELL_PIXELS;
+                if cells <= steps {
+                    continue;
+                }
                 // The handles of a colour, at a third of the way.
                 let shade = |point: &GridPoint, across: f64, down: f64| Corner {
-                    value: point.color,
-                    across: point.slopes[0].map(|slope| slope * across / 3.0),
-                    down: point.slopes[1].map(|slope| slope * down / 3.0),
+                    value: DVec4::from(point.color).as_vec4(),
+                    across: (DVec4::from(point.slopes[0]) * across / 3.0).as_vec4(),
+                    down: (DVec4::from(point.slopes[1]) * down / 3.0).as_vec4(),
                 };
                 let colors = control_net([
                     shade(a, a.ways[0], a.ways[1]),
@@ -384,19 +398,29 @@ impl Grid {
                     shade(c, c.ways[0], -a.ways[1]),
                     shade(d, -c.ways[0], -b.ways[1]),
                 ]);
-                let wanted = f64::max(
-                    bend(&places) * scale / PLACE_TOLERANCE,
-                    bend(&colors) / COLOR_TOLERANCE,
-                )
-                .sqrt();
-                let cells = extent(&places) * scale / CELL_PIXELS;
+                let column_of = |at: usize| places.map(|row| row[at]);
+                let outline = [
+                    (row == 0, places[0]),
+                    (row + 2 == rows, places[3]),
+                    (column == 0, column_of(0)),
+                    (column + 2 == self.columns, column_of(3)),
+                ];
+                let outline = (outline.iter())
+                    .filter(|(outer, _)| *outer)
+                    .map(|(_, side)| side_bend(side, OUTLINE_TOLERANCE / scale))
+                    .fold(0.0, f64::max);
+                let enough = (steps * steps * COLOR_TOLERANCE) as f32;
+                let wanted = (bend(&places) * scale / PLACE_TOLERANCE)
+                    .max(outline * scale / OUTLINE_TOLERANCE)
+                    .max(f64::from(color_bend(&colors, space, enough)) / COLOR_TOLERANCE)
+                    .sqrt();
                 steps = steps.max(wanted.min(cells));
+                if steps >= f64::from(most) {
+                    return most;
+                }
             }
         }
-        // A patch of `n` steps takes `n * (2n + 4)` vertices.
-        let patches = ((self.columns - 1) * (rows - 1)) as u32;
-        let most = f64::from(MAX_VERTICES / patches / 2 + 1).sqrt() as u32 - 1;
-        (steps.ceil() as u32).min(MAX_STEPS).min(most)
+        steps.ceil() as u32
     }
 }
 
@@ -413,66 +437,232 @@ fn inner_slope(back: f64, before: f64, ahead: f64, after: f64) -> f64 {
 }
 
 /// A corner of a patch: its value, and those of its handles from it.
-struct Corner<const N: usize> {
-    value: [f64; N],
-    across: [f64; N],
-    down: [f64; N],
+struct Corner<V> {
+    value: V,
+    across: V,
+    down: V,
 }
 
 /// The sixteen control points of the patch with no twist at the corners `[a, b, c, d]`, by rows.
-fn control_net<const N: usize>([a, b, c, d]: [Corner<N>; 4]) -> [[[f64; N]; 4]; 4] {
-    let of = |corner: &Corner<N>, across: f64, down: f64| {
-        std::array::from_fn(|n| corner.value[n] + across * corner.across[n] + down * corner.down[n])
-    };
-    let row = |left: &Corner<N>, right: &Corner<N>, down: f64| {
+fn control_net<V: Copy + Add<Output = V>>([a, b, c, d]: [Corner<V>; 4]) -> [[V; 4]; 4] {
+    let side = |left: &Corner<V>, right: &Corner<V>| {
         [
-            of(left, 0.0, down),
-            of(left, 1.0, down),
-            of(right, 1.0, down),
-            of(right, 0.0, down),
+            left.value,
+            left.value + left.across,
+            right.value + right.across,
+            right.value,
         ]
     };
+    let inner = |left: &Corner<V>, right: &Corner<V>| {
+        let [from, near, far, to] = side(left, right);
+        [
+            from + left.down,
+            near + left.down,
+            far + right.down,
+            to + right.down,
+        ]
+    };
+    [side(&a, &b), inner(&a, &b), inner(&c, &d), side(&c, &d)]
+}
+
+/// How far the patch of `net` stands from the two triangles over its corners, at most, to the second
+/// order: `n` steps along each side divide it by `n * n`.
+///
+/// Along a side of a triangle the patch bows by an eighth of its second derivative in that direction,
+/// and between the three sides by four thirds of the largest of these. The derivatives, across, down
+/// and along the diagonal of a cell, are written as cubic patches of their own, which their control
+/// points bound.
+fn bend(net: &[[DVec2; 4]; 4]) -> f64 {
+    // The control points of a curve of two or three as those of a cubic.
+    let of_two = |a: DVec2, b: DVec2| [a, a.lerp(b, 1.0 / 3.0), a.lerp(b, 2.0 / 3.0), b];
+    let of_three =
+        |a: DVec2, b: DVec2, c: DVec2| [a, b.lerp(a, 1.0 / 3.0), b.lerp(c, 1.0 / 3.0), c];
+    let bows = |[a, b, c, d]: [DVec2; 4]| of_two(a - 2.0 * b + c, b - 2.0 * c + d);
+    let across = net.map(bows);
+    // By columns.
+    let down: [[DVec2; 4]; 4] = std::array::from_fn(|column| bows(net.map(|row| row[column])));
+    let turn = |row: usize, column: usize| {
+        net[row][column] - net[row + 1][column] - net[row][column + 1] + net[row + 1][column + 1]
+    };
+    let turns: [[DVec2; 4]; 3] =
+        std::array::from_fn(|row| of_three(turn(row, 0), turn(row, 1), turn(row, 2)));
+    let mut most = 0.0_f64;
+    for column in 0..4 {
+        let twist = of_three(turns[0][column], turns[1][column], turns[2][column]);
+        for row in 0..4 {
+            let (across, down) = (6.0 * across[row][column], 6.0 * down[column][row]);
+            most = most
+                .max(across.length_squared())
+                .max(down.length_squared())
+                .max((across - 18.0 * twist[row] + down).length_squared());
+        }
+    }
+    most.sqrt() / 6.0
+}
+
+/// How far the curve of `side` stands from the line between its ends, at most, to the second order;
+/// nothing where its handles stand on that line within `tolerance`, whatever they do along it.
+fn side_bend(&[from, near, far, to]: &[DVec2; 4], tolerance: f64) -> f64 {
+    let along = (to - from).normalize_or_zero();
+    let off = |handle: DVec2| along.perp_dot(handle - from).abs();
+    if along != DVec2::ZERO && off(near).max(off(far)) <= tolerance {
+        return 0.0;
+    }
+    let bends = [from - 2.0 * near + far, near - 2.0 * far + to];
+    6.0 / 8.0 * bends[0].length().max(bends[1].length())
+}
+
+/// How far the colours of `net`, mixed as linear light, stand from the two triangles over the corners of
+/// the patch once they are encoded, as [`bend`] counts it; or `enough`, where that is no less.
+///
+/// The light is no patch of its own, so it is read at five places along each side.
+fn color_bend(net: &[[Vec4; 4]; 4], space: GradientColorSpace, enough: f32) -> f32 {
+    let mix = |points: [Vec4; 4], weights: [f32; 4]| -> Vec4 {
+        zip(points, weights)
+            .map(|(point, weight)| point * weight)
+            .sum()
+    };
+    let columns = CURVE_WEIGHTS.map(|weights| net.map(|row| mix(row, weights)));
+    let lights = CURVE_WEIGHTS
+        .map(|weights| columns.map(|column| premultiplied_light(mix(column, weights), space)));
+    // Each line of places across and down, and the diagonals of the cells between them.
+    let lines = || (0..=PARTS).flat_map(|at| [lights[at], lights.map(|row| row[at])]);
+    let diagonals = || {
+        (1..PARTS * PARTS)
+            .filter(|at| at % PARTS != 0 && at / PARTS != 0)
+            .map(|at| {
+                let (row, column) = (at / PARTS, at % PARTS);
+                Bow::of([
+                    lights[row - 1][column + 1],
+                    lights[row][column],
+                    lights[row + 1][column - 1],
+                ])
+            })
+    };
+    let bound = PARTS as f32 * PARTS as f32 / 6.0;
+
+    // Most patches of a mesh of many bend little: the largest change of each channel where the encoding
+    // is the steepest is enough to tell.
+    let largest = (lines().flat_map(line_bows).chain(diagonals()))
+        .fold(Vec4::ZERO, |most, bow| most.max(bow.change.abs()));
+    let least = (lights.iter().flatten()).fold(Vec4::ONE, |least, light| {
+        least.min(light.abs() / light.w.max(1e-6))
+    });
+    if bound * encoded(largest, least).length() <= enough {
+        return enough;
+    }
+    let square = (lines().flat_map(line_bows).chain(diagonals()))
+        .map(|bow| encoded(bow.change, bow.at).length_squared())
+        .fold(0.0, f32::max);
+    enough.max(bound * square.sqrt())
+}
+
+/// The parts of a side between the places [`color_bend`] reads.
+const PARTS: usize = 4;
+
+/// The weights of the control points of a cubic at each of those places.
+const CURVE_WEIGHTS: [[f32; 4]; PARTS + 1] = {
+    let mut weights = [[0.0; 4]; PARTS + 1];
+    let mut at = 0;
+    while at <= PARTS {
+        let t = at as f32 / PARTS as f32;
+        let s = 1.0 - t;
+        weights[at] = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+        at += 1;
+    }
+    weights
+};
+
+fn second_difference([before, here, after]: [Vec4; 3]) -> Vec4 {
+    before - 2.0 * here + after
+}
+
+/// How the light bows at a place of a line.
+#[derive(Clone, Copy)]
+struct Bow {
+    /// The second difference of the light.
+    change: Vec4,
+    /// The colour about the place, its alpha taken out.
+    at: Vec4,
+}
+
+impl Bow {
+    fn of(around: [Vec4; 3]) -> Self {
+        Self::about(second_difference(around), around)
+    }
+
+    fn about(change: Vec4, around: [Vec4; 3]) -> Self {
+        let sum: Vec4 = around.into_iter().map(Vec4::abs).sum();
+        let at = sum / sum.w.max(1e-6);
+        Self { change, at }
+    }
+}
+
+/// How the light of a line bows at its places. A colour that levels off at a point bends the most
+/// there, so the two ends go on as the places beside them do.
+fn line_bows([first, before, middle, after, last]: [Vec4; PARTS + 1]) -> [Bow; PARTS + 1] {
+    let near = Bow::of([first, before, middle]);
+    let inner = Bow::of([before, middle, after]);
+    let far = Bow::of([middle, after, last]);
+    let onward = |bow: Bow| 2.0 * bow.change - inner.change;
     [
-        row(&a, &b, 0.0),
-        row(&a, &b, 1.0),
-        row(&c, &d, 1.0),
-        row(&c, &d, 0.0),
+        Bow::about(onward(near), [first, first, before]),
+        near,
+        inner,
+        far,
+        Bow::about(onward(far), [after, last, last]),
     ]
 }
 
-/// How far the patch of `net` stands from two triangles over its corners, at most: a bound by its
-/// second derivatives, which `n` steps along each side divide by `n * n`.
-fn bend<const N: usize>(net: &[[[f64; N]; 4]; 4]) -> f64 {
-    let length = |of: &dyn Fn(usize) -> f64| (0..N).map(|n| of(n) * of(n)).sum::<f64>().sqrt();
-    let (mut across, mut down, mut twist) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for i in 0..4 {
-        for j in 0..2 {
-            across = across.max(length(&|n| {
-                net[i][j][n] - 2.0 * net[i][j + 1][n] + net[i][j + 2][n]
-            }));
-            down = down.max(length(&|n| {
-                net[j][i][n] - 2.0 * net[j + 1][i][n] + net[j + 2][i][n]
-            }));
-        }
-    }
-    for i in 0..3 {
-        for j in 0..3 {
-            twist = twist.max(length(&|n| {
-                net[i][j][n] - net[i + 1][j][n] - net[i][j + 1][n] + net[i + 1][j + 1][n]
-            }));
-        }
-    }
-    (6.0 * across + 18.0 * twist + 6.0 * down) / 8.0
+/// `change`, a small one of the light of the colour `at`, once it is encoded.
+///
+/// The slope is that of `linear_to_srgb` within a tenth, by a square root in place of the power.
+fn encoded(change: Vec4, at: Vec4) -> Vec4 {
+    let root = Vec4::from_array(at.to_array().map(f32::sqrt));
+    let flat = (0.474 * at + 1.834 * root - 0.033).max(Vec4::splat(1.0 / 12.92));
+    change / flat.with_w(1.0)
 }
 
-/// The longer side of the box of `net`.
-fn extent(net: &[[[f64; 2]; 4]; 4]) -> f64 {
-    let side = |axis: usize| {
-        let along = net.iter().flatten().map(|point| point[axis]);
-        let (low, high) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
-            (low.min(at), high.max(at))
-        });
-        high - low
+/// The linear light of `color`, as `space` encodes it and multiplied by its alpha, multiplied by its
+/// alpha: `premultipliedLight` of `gradient_patches.wgsl`, near enough to count steps by.
+fn premultiplied_light(color: Vec4, space: GradientColorSpace) -> Vec4 {
+    let alpha = color.w.min(1.0);
+    if alpha <= 1e-6 {
+        return Vec4::ZERO;
+    }
+    let straight = Vec3A::from_vec4(color) / alpha;
+    let light = match space {
+        // The transfer curve as a cubic, within a hundredth.
+        GradientColorSpace::Srgb => {
+            let far = straight.abs();
+            straight * (far * (far * 0.305_306_01 + 0.682_171_1) + 0.012_522_878)
+        }
+        GradientColorSpace::LinearSrgb => straight,
+        GradientColorSpace::Oklab => {
+            let cones = TO_CONES * straight;
+            FROM_CONES * (cones * cones * cones)
+        }
     };
-    side(0).max(side(1))
+    (light * alpha).extend(alpha)
+}
+
+/// Oklab to the cube roots of the cone responses, and the responses to linear sRGB, by columns
+/// (`oklabToLinearSrgb` of `gradients/stops.wgsl`).
+const TO_CONES: Mat3A = Mat3A::from_cols(
+    Vec3A::ONE,
+    Vec3A::new(0.396_337_78, -0.105_561_346, -0.089_484_18),
+    Vec3A::new(0.215_803_76, -0.063_854_17, -1.291_485_5),
+);
+const FROM_CONES: Mat3A = Mat3A::from_cols(
+    Vec3A::new(4.076_741_7, -1.268_438, -0.004_196_086_3),
+    Vec3A::new(-3.307_711_6, 2.609_757_4, -0.703_418_6),
+    Vec3A::new(0.230_969_94, -0.341_319_4, 1.707_614_7),
+);
+
+/// The longer side of the box of `net`.
+fn extent(net: &[[DVec2; 4]; 4]) -> f64 {
+    let points = || net.iter().flatten().copied();
+    let low = points().fold(DVec2::INFINITY, DVec2::min);
+    let high = points().fold(DVec2::NEG_INFINITY, DVec2::max);
+    (high - low).max_element()
 }

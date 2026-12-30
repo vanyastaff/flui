@@ -11,6 +11,8 @@ use smallvec::SmallVec;
 use super::FramePainter;
 use crate::{
     error::{Error, Result},
+    pixel_space::AttachmentOrigin,
+    record::backdrop_plan::{Attachment, Geometry, Plan},
     record::clip_chain::{ClipLinks, ClipOp},
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
@@ -18,6 +20,9 @@ use crate::{
     record::ink::PixelBox,
     record::lens::{self, PaneLens},
 };
+
+/// How many panes a later one in no group looks back over.
+const MOST_PANES: usize = 32;
 
 impl FramePainter {
     /// Record a backdrop read at this position, before recording its children.
@@ -140,7 +145,7 @@ impl FramePainter {
                 limit: 128 * 1024 * 1024,
             });
         }
-        let op = BackdropOp {
+        let mut op = BackdropOp {
             clip,
             scissor: self.state.current_scissor(),
             output_bounds,
@@ -153,10 +158,12 @@ impl FramePainter {
             },
             lens,
             group: group.cloned(),
+            is_group_given: group.is_some(),
             region_pass: self.region_pass,
             ends_a_rect: false,
             stage: None,
         };
+        self.join_an_earlier_pane(&mut op, domain);
         if self.may_stand_under_the_open_segment(&op, domain) {
             self.draw_order.push(DrawItem::Backdrop(op));
         } else {
@@ -183,5 +190,77 @@ impl FramePainter {
                 let pane = PixelBox::of(written).rounded_out();
                 self.current_segment.is_apart_from(pane)
             })
+    }
+
+    /// Has `op`, a pane in no group, read what stood under an earlier one, where that is what it finds on
+    /// the target: nothing drawn since touches a pixel it reads. The two are then a group, whose backdrop
+    /// is copied once, and the open segment may go on past `op`.
+    ///
+    /// Not under an image filter: a layer it filters may reach past the target, and what is drawn out there
+    /// would have to be compared too.
+    fn join_an_earlier_pane(&mut self, op: &mut BackdropOp, domain: Rect<f64>) {
+        if op.group.is_some()
+            || !matches!(self.draw_order.last(), Some(DrawItem::Backdrop(_)))
+            || (self.compositor.layers().iter()).any(|layer| layer.image_filter.is_some())
+            || !self.replay_resources.frame_graph().joins_composites()
+        {
+            return;
+        }
+        let Some(read) = self.read_by(op) else {
+            return;
+        };
+        let meets = |pane: &BackdropOp| {
+            (pane.written()).is_some_and(|written| PixelBox::of(written).rounded_out().meets(read))
+        };
+        let since = (self.draw_order.iter().rev())
+            .take(MOST_PANES)
+            .take_while(|item| {
+                matches!(item, DrawItem::Backdrop(pane)
+                    if pane.region_pass == op.region_pass && !pane.ends_a_rect && !meets(pane))
+            })
+            .count();
+        let first = self.draw_order.len() - since;
+        // A layer that turns out to composite nothing puts its items after those of the list around it.
+        let is_in_a_layer = self.compositor.depth() > 0;
+        let leader = (first..self.draw_order.len()).rev().find(|&at| {
+            let captures = |item: &DrawItem, of: &BackdropOp| {
+                matches!(item, DrawItem::Backdrop(pane)
+                    if pane.is_in_the_group_of(of) && pane.captures_in(domain))
+            };
+            let DrawItem::Backdrop(pane) = &self.draw_order[at] else {
+                return false;
+            };
+            pane.captures_in(domain)
+                && !(is_in_a_layer && pane.is_group_given)
+                && (pane.group.is_none()
+                    || !(self.draw_order[..at].iter().rev()).any(|item| captures(item, pane)))
+        });
+        let Some(leader) = leader else {
+            return;
+        };
+        if !self.current_segment.is_empty() && !self.current_segment.is_apart_from(read) {
+            return;
+        }
+        if let DrawItem::Backdrop(leader) = &mut self.draw_order[leader] {
+            op.group = Some(leader.group.get_or_insert_default().clone());
+        }
+    }
+
+    /// The pixels `op`, which is under no image filter, reads of the target, or more: a layer it is in may
+    /// be cut to fewer.
+    fn read_by(&self, op: &BackdropOp) -> Option<PixelBox> {
+        let target = Attachment {
+            origin: AttachmentOrigin::ROOT,
+            size: self.size,
+            backing: Some(self.size),
+            max_extent: self.device.limits().max_texture_dimension_2d,
+        };
+        let Ok(Plan::Planned(Geometry {
+            draw: Some(draw), ..
+        })) = Geometry::plan(op, target)
+        else {
+            return None;
+        };
+        Some(PixelBox::of(draw.copy.bounds().union(&draw.output)))
     }
 }

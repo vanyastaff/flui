@@ -304,7 +304,8 @@ pub(super) fn descend(navigator: &NavigatorHandle, act: bool) -> bool {
     }
 }
 
-/// The shown stacks built in `page`, in the order the descent asks them:
+/// The shown stacks built in `page`, but those whose pages their stack let go,
+/// in the order the descent asks them:
 /// the one whose subtree holds the focus, then by activation, latest first.
 fn candidates(navigator: &NavigatorHandle, page: RouteId) -> Vec<NavigatorHandle> {
     let mut shown: Vec<NavigatorHandle> = navigator
@@ -314,7 +315,7 @@ fn candidates(navigator: &NavigatorHandle, page: RouteId) -> Vec<NavigatorHandle
         .iter()
         .filter(|entry| entry.page == page)
         .filter_map(|entry| entry.stack.upgrade())
-        .filter(|stack| !stack.back().hidden.get())
+        .filter(|stack| !stack.back().hidden.get() && !stack.is_released())
         .collect();
     // Mount order is registration order and the sort is stable, so two
     // stacks no one activated since they mounted keep tree order.

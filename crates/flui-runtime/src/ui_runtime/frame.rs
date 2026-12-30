@@ -755,6 +755,7 @@ impl UiRuntime {
         };
 
         presentation.enter_segment_phase(SegmentPhase::Tail);
+        presentation.show_native_views_to_readers();
 
         // Production<->headless convergence point: the lazy-sliver safety net.
         // The fixpoint above already serviced child requests between its
@@ -1026,7 +1027,7 @@ impl UiRuntime {
                     let sample = frame_time
                         .checked_sub(flui_interaction::pointer::DEFAULT_RESAMPLE_LOOKBACK)
                         .unwrap_or(frame_time);
-                    if let Some(next) = sample.checked_add(gestures.sampling_clock().period()) {
+                    if let Some(next) = sample.checked_add(gestures.sample_period()) {
                         gestures
                             .flush_pending_moves_at(sample, next)
                             .expect("BUG: positive sampling period creates an advancing window");
@@ -1762,6 +1763,7 @@ impl UiRuntime {
         times.clear();
         caught.contain(|| sink.take_gpu_times(&mut times));
         for time in times.drain(..) {
+            presentation.tell_agents_of_gpu_time(time.epoch, time.gpu);
             if let Some(snapshot) = presentation.clock().record_gpu_time(time.epoch, time.gpu) {
                 caught.contain(|| Self::emit_frame_gpu_time(&snapshot));
             }

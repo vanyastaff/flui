@@ -6,7 +6,7 @@
 //! is add-only: there is no way to remove a face, so a glyph key that names a
 //! face never outlives it (ADR-0416 §2).
 //!
-//! No FLUI lock guards it. The collection is fontique's shared mode:
+//! No FLUI lock guards a read of it. The collection is fontique's shared mode:
 //! a registration writes under fontique's own mutex and bumps a version, and
 //! each context re-reads the data on its next query after a bump, one atomic
 //! load otherwise.
@@ -56,6 +56,7 @@ use self::embedded::register_embedded_faces;
 use self::host_faces::{Registration, feed_host_faces};
 use super::fallback_chain::{Han, HostHan};
 use super::host::{HostFaces, HostFonts};
+use super::registered_faces::RegisteredFaces;
 use crate::error::RegisterFontError;
 
 /// The app's font collection: shared, add-only, passed explicitly.
@@ -75,6 +76,8 @@ struct FontCollectionInner {
     collection: parley::fontique::Collection,
     /// Whose Han faces the default lists of the collection start with.
     host_han: HostHan,
+    /// The families `register_font` added, which end the fallback lists.
+    registered: RegisteredFaces,
     /// One source cache shared by every context built from the collection.
     source_cache: parley::fontique::SourceCache,
     /// One bit per icon face of [`embedded`]'s table whose absence from this
@@ -175,6 +178,7 @@ impl FontCollection {
         Self(Arc::new(FontCollectionInner {
             generation: AtomicU64::new(0),
             collection,
+            registered: RegisteredFaces::default(),
             source_cache: parley::fontique::SourceCache::new_shared(),
             reported_icon_faces: AtomicU8::new(0),
             host_han,
@@ -216,8 +220,14 @@ impl FontCollection {
     /// [`Self::generation`] rises by one, which is how a
     /// pipeline learns that text it laid out may measure differently now.
     ///
+    /// Text whose style names none of its families uses the font only for characters no earlier face
+    /// has: the host's faces and FLUI's come first, and a face with colour glyph tables comes after
+    /// the other registered ones, except for emoji. A private character, as an icon is, is drawn only
+    /// for text that names the family (ADR-0505).
+    ///
     /// Registration goes through a local clone of fontique's collection,
-    /// whose shared mode propagates the change; FLUI adds no lock. Faces are
+    /// whose shared mode propagates the change. FLUI's one lock is taken as the fallback lists are
+    /// written, never as text is shaped. Faces are
     /// never removed.
     ///
     /// A generic family bound to nothing is bound to the first family the
@@ -265,6 +275,9 @@ impl FontCollection {
         if let Some(family) = text_family {
             bind_unbound_generics(&mut collection, family);
         }
+        self.0
+            .registered
+            .add(&mut collection, blob.clone(), families);
         self.0.generation.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
@@ -362,16 +375,18 @@ impl FontCollectionInner {
         ))]
         register_embedded_faces(&mut collection);
         let host_han = HostHan::default();
+        let registered = RegisteredFaces::default();
         if let Some(host) = host {
             // A private build starts at generation zero whatever it holds,
             // so whether the feed changed anything does not matter here.
-            let _changed = feed_host_faces(&mut collection, host, registration);
+            let _changed = feed_host_faces(&mut collection, host, registration, &registered);
             let _changed = host_han.set(host.chain.own_han());
         }
         collection.make_shared();
         Self {
             generation: AtomicU64::new(0),
             collection,
+            registered,
             source_cache: SourceCache::new_shared(),
             reported_icon_faces: AtomicU8::new(0),
             host_han,

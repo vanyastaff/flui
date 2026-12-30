@@ -22,7 +22,7 @@ use super::along::{Along, leap, strip};
 use crate::desk::Desk;
 use crate::facts::frame::{ms, rest_us, summary};
 use crate::look::{Chosen, Way};
-use crate::timeline::{ChosenFrame, Frame, KEPT, Strip};
+use crate::timeline::{ChosenFrame, Frame, KEPT, Strip, raster_work_us};
 
 /// How high the marks over the bars are, and those under them.
 const MARKS: f64 = 8.0;
@@ -40,6 +40,9 @@ struct Inks {
     layout: Color,
     paint: Color,
     rest: Color,
+    /// The raster's work, drawn above the frame's own: it may have run beside the next frame's.
+    raster: Color,
+    gpu: Color,
     late: Color,
     /// The marks of the inputs and the line of the display.
     line: Color,
@@ -50,18 +53,32 @@ struct Inks {
 }
 
 impl Inks {
-    /// The three phases are told apart in every kind of colour vision, on the light surface and
-    /// on the dark one.
+    /// The phases, the raster and the GPU are told apart on the light surface and
+    /// on the dark one; the order they are stacked in tells them apart where two hues are alike.
     fn of(colors: &ColorScheme) -> Self {
-        let (build, layout, paint) = match colors.brightness {
-            Brightness::Light => (0xFF25_7DE0, 0xFFF4_7230, 0xFF00_B894),
-            Brightness::Dark => (0xFF33_8CED, 0xFFE7_6624, 0xFF00_A888),
+        let (build, layout, paint, raster, gpu) = match colors.brightness {
+            Brightness::Light => (
+                0xFF25_7DE0,
+                0xFFF4_7230,
+                0xFF00_B894,
+                0xFF8E_5BD6,
+                0xFFC9_3C86,
+            ),
+            Brightness::Dark => (
+                0xFF33_8CED,
+                0xFFE7_6624,
+                0xFF00_A888,
+                0xFF9B_6BE0,
+                0xFFD4_4A92,
+            ),
         };
         Self {
             build: Color::from_argb(build),
             layout: Color::from_argb(layout),
             paint: Color::from_argb(paint),
             rest: colors.outline,
+            raster: Color::from_argb(raster),
+            gpu: Color::from_argb(gpu),
             late: colors.error,
             line: colors.on_surface_variant,
             chosen: colors.primary.with_opacity(0.3),
@@ -477,10 +494,7 @@ impl Bars {
             }
         };
         let mut below = 0_u64;
-        for (part_us, ink) in frame
-            .work
-            .map_or([(0, inks.rest); 4], |work| parts(work, inks))
-        {
+        for (part_us, ink) in parts(frame, inks) {
             let above = below.saturating_add(part_us);
             let (bottom, top) = (scale.top_of(below), scale.top_of(above));
             below = above;
@@ -507,13 +521,18 @@ impl Bars {
     }
 }
 
-/// The parts of `work` from the first to the last, each with its colour.
-fn parts(work: FrameWork, inks: &Inks) -> [(u64, Color); 4] {
+/// The parts of `frame` from the first to the last, each with its colour: its own work, then its
+/// raster's without the present, then what the GPU took.
+fn parts(frame: &Frame, inks: &Inks) -> [(u64, Color); 6] {
+    let work = frame.work;
+    let own = |part: fn(FrameWork) -> u64| work.map_or(0, part);
     [
-        (work.build_us, inks.build),
-        (work.layout_us, inks.layout),
-        (work.paint_us, inks.paint),
-        (rest_us(work), inks.rest),
+        (own(|work| work.build_us), inks.build),
+        (own(|work| work.layout_us), inks.layout),
+        (own(|work| work.paint_us), inks.paint),
+        (own(rest_us), inks.rest),
+        (frame.raster.map_or(0, raster_work_us), inks.raster),
+        (frame.gpu_us.unwrap_or(0), inks.gpu),
     ]
 }
 
@@ -541,6 +560,8 @@ impl StatelessView for Legend {
             ("Layout", inks.layout, Size::new(8.0, 8.0)),
             ("Paint", inks.paint, Size::new(8.0, 8.0)),
             ("Rest", inks.rest, Size::new(8.0, 8.0)),
+            ("Raster", inks.raster, Size::new(8.0, 8.0)),
+            ("GPU", inks.gpu, Size::new(8.0, 8.0)),
             ("Late", inks.late, Size::new(4.0, 4.0)),
             ("Input", inks.line, Size::new(3.0, 3.0)),
         ];

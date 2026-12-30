@@ -98,8 +98,16 @@ fn mount_navigator(navigator: &NavigatorHandle) -> Harness {
 /// `did_push`, i.e. from inside `NavigatorState::init_state`'s own flush, which is
 /// the earliest and tightest moment a callback can reach back into the navigator.
 ///
-/// Red-check: deliver notifications under the history lock (as above); this times
-/// out instead of failing an assertion.
+/// Red-check: deliver notifications under the history borrow; the push from `did_push` panics on the
+/// second borrow.
+/// ```diff
+/// src/navigator/navigator.rs
+/// -            (value, history.take_outcome(), history.take_undelivered())
+/// +            if let Some(outcome) = history.take_outcome() {
+/// +                self.apply(operation, outcome);
+/// +            }
+/// +            (value, None, history.take_undelivered())
+/// ```
 pub(crate) fn an_observer_may_push_from_did_push_without_deadlocking() {
     /// Pushes exactly one extra route, the first time it hears about a push.
     #[derive(Default)]

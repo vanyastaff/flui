@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::{FrameEpoch, FrameStamp, panic::FirstPanic};
+use flui_foundation::{FrameEpoch, FrameStamp, RasterSteps, panic::FirstPanic};
 use flui_layer::{DamageRegion, FullReason, Scene, TrackTime};
 
 use super::{
@@ -213,6 +213,11 @@ impl GpuContext {
             self.swap_poisoned(slot, &mut painter);
         }
         scene_images::take_back(&mut self.slots, &mut painter);
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        {
+            let printed = painter.print_recordings(None);
+            self.printed = printed.filter(|_| drawn.is_some());
+        }
         self.hold_cut_panic(slot, draw, &mut painter, &mut caught);
         let Some(drawn) = drawn else {
             let mut clean = self.drop_torn_painter(painter, &mut caught);
@@ -256,6 +261,11 @@ impl GpuContext {
             // folded no counters for: the draw's clock covers it.
             counters.phases = clock.phases();
             record.unread_counters = Some(counters);
+            if let SlotDraw::Frame { frame, .. } = draw
+                && let Some(line) = record.time_line.as_mut()
+            {
+                line.unread_steps = Some(RasterSteps::new(frame.epoch, clock.spans().to_vec()));
+            }
         }
         Ok(Some(outcome))
     }
@@ -374,6 +384,8 @@ impl GpuContext {
             SlotDraw::Capture | SlotDraw::Lent { .. } => TrackTime::REST,
         });
         painter.show_no_native_views();
+        #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
+        let _none = painter.print_recordings(self.printed.take());
         self.note_lineage(slot, scene.version(), painter);
         painter.set_active_slot(Some(slot));
         self.lend_textures(slot, painter)
@@ -422,9 +434,9 @@ impl GpuContext {
         clock: &mut PhaseClock,
     ) -> Drawn {
         #[cfg(feature = "testing")]
-        let armed = self.pass_scopes_armed;
+        let armed_by_kit = self.pass_scopes_armed;
         #[cfg(not(feature = "testing"))]
-        let armed = false;
+        let armed_by_kit = false;
         let Self {
             adapter,
             domain,
@@ -433,11 +445,15 @@ impl GpuContext {
             ..
         } = self;
         let Some(SlotRecord {
-            target, timestamps, ..
+            target,
+            timestamps,
+            time_line,
+            ..
         }) = slots.get_mut(slot)
         else {
             unreachable!("BUG: the slot was found above and nothing removed it");
         };
+        let armed = armed_by_kit || time_line.is_some();
         let PreparedFrame { painter, blit, .. } = prepared;
         let (kind, rendered) = match (&mut *target, draw) {
             (ContextSlot::Window(window), SlotDraw::Frame { damage, frame, .. }) => {
@@ -592,11 +608,11 @@ fn frame_span(slot: SlotId, draw: SlotDraw) -> tracing::Span {
     }
 }
 
-/// The slot's timestamp ring, made on its first timed frame and armed as the
-/// context's pass scopes are; `None` while the device offers no timestamp
+/// The slot's timestamp ring, made on its first timed frame and armed while the
+/// slot's time line or the kit's pass scopes are read; `None` while the device offers no timestamp
 /// queries, and asked again on the next frame. A draw that is not timed of
-/// itself (`timed` false, a capture) has a ring only while the pass scopes
-/// are armed.
+/// itself (`timed` false, a capture) has a ring only while its passes
+/// are read.
 fn slot_timestamps<'t>(
     ring: &'t mut Option<Box<GpuTimestamps>>,
     domain: &DeviceDomain,
@@ -610,7 +626,6 @@ fn slot_timestamps<'t>(
         *ring = GpuTimestamps::try_new(domain.device(), domain.queue());
     }
     let ring = ring.as_deref_mut()?;
-    #[cfg(feature = "testing")]
     ring.arm_pass_scopes(armed);
     Some(ring)
 }

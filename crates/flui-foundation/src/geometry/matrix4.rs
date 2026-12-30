@@ -406,6 +406,22 @@ impl Matrix4 {
         Self::skew_2d(skew_x, skew_y)
     }
 
+    /// The camera `distance` in front of the plane `z = 0`, looking at the origin: `w = 1 - z / distance`.
+    ///
+    /// It leaves that plane as it is, draws what is nearer larger, and keeps the depth in `z`.
+    ///
+    /// Returns [`Self::IDENTITY`], a view from without end far away, where `distance` is not a finite
+    /// number above nothing, or so small that the matrix would hold no finite one.
+    #[must_use]
+    pub const fn camera_at(distance: f64) -> Self {
+        let mut camera = Self::IDENTITY;
+        let by_depth = -1.0 / distance;
+        if distance > 0.0 && distance.is_finite() && by_depth.is_finite() {
+            camera.m[11] = by_depth;
+        }
+        camera
+    }
+
     /// Creates a right-handed perspective projection matrix with `[0.0, 1.0]`
     /// clip-space depth (WebGPU / Metal / Direct3D / Vulkan convention).
     ///
@@ -1334,6 +1350,24 @@ mod glam_backend_tests {
         assert_eq!(&cols[12..15], &[3.0_f32, 4.0, 5.0]);
         assert_eq!(cols[0], 1.0_f32);
         assert_eq!(std::mem::size_of_val(&cols), 64);
+    }
+
+    #[test]
+    fn a_camera_at_no_distance_is_none() {
+        let near = Matrix4::camera_at(500.0).transform_point3([10.0, 20.0, 250.0]);
+        assert_eq!(near, [20.0, 40.0, 500.0]);
+        for distance in [
+            0.0,
+            -0.0,
+            -500.0,
+            5e-324,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            let camera = Matrix4::camera_at(distance);
+            assert_eq!(camera, Matrix4::IDENTITY, "{distance:?}");
+        }
     }
 
     #[test]

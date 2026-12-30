@@ -11,8 +11,8 @@ use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
     paint::{
-        BlendMode, BlurStyle, FragmentProgram, Image, ImagePixels, ImageShader, ImageSlot,
-        MaskFilter, Paint, Path, Shader, TileMode,
+        BlendMode, BlurStyle, ColorMatrix, FilterAmount, FragmentProgram, Image, ImagePixels,
+        ImageShader, ImageSlot, MaskFilter, Paint, Path, Shader, TileMode,
     },
     scene3d::{Card3d, CardScene3d},
     styling::Color,
@@ -381,7 +381,7 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 ///
 /// Red-check: leave `reserve_prepared` out of `GpuReplay::prepare_image_fill`, of
 /// `GpuReplay::prepare_program_fill`, of
-/// `GpuReplay::flush_texture_batch_premultiplied_with_mode_and_clip`, of the filters of `flush_opacity_layer`
+/// `GpuReplay::flush_texture_batch_premultiplied_with_mode_and_clip`, of `ImageSourceFilter::upload`, of the filters of `flush_opacity_layer`
 /// or the shadows of `replay_path_shadows`, or of
 /// `GpuReplay::render_card_scene3d`, and the larger frame of its row is drawn.
 #[test]
@@ -390,7 +390,7 @@ fn a_frame_admits_what_its_draws_bind() {
 
     // The kind, a count that fits 64 objects, and one that does not: a program with its images takes
     // two of them, since it binds six resources and the device has room for four an object.
-    let kinds: [(&str, usize, usize, Draws); 6] = [
+    let kinds: [(&str, usize, usize, Draws); 7] = [
         ("fragment programs", 8, 40, |painter, fills| {
             let program = FragmentProgram::try_new(
                 "admitted",
@@ -421,10 +421,25 @@ fn a_frame_admits_what_its_draws_bind() {
             }
         }),
         ("filtered layers", 4, 40, |painter, layers| {
-            for _ in 0..layers {
+            for layer in 0..layers {
                 painter.save_layer_with_filter(
                     Some(Rect::from_xywh(0.0, 0.0, 32.0, 32.0)),
-                    LayerFilter::Gamma(GammaDirection::LinearToSrgb),
+                    // Layers of one filter share its upload.
+                    LayerFilter::ColorMatrix(ColorMatrix::saturation(FilterAmount::new(
+                        layer as f32 / 64.0,
+                    ))),
+                );
+                two_shapes(painter);
+                painter.restore_layer();
+            }
+        }),
+        ("layers of two filters", 4, 40, |painter, layers| {
+            for _ in 0..layers {
+                // The quad applies the second alike in all of them, and a pass each the first.
+                let gamma = LayerFilter::Gamma(GammaDirection::LinearToSrgb);
+                painter.save_layer_with_filter_stages(
+                    Some(Rect::from_xywh(0.0, 0.0, 32.0, 32.0)),
+                    smallvec::smallvec![gamma; 2],
                 );
                 two_shapes(painter);
                 painter.restore_layer();
@@ -436,11 +451,11 @@ fn a_frame_admits_what_its_draws_bind() {
             triangle.line_to(Point::new(56.0, 16.0));
             triangle.line_to(Point::new(24.0, 56.0));
             triangle.close();
-            // Under a mode of its own each takes the passes that others share.
+            // The blender cannot take their coverage under this mode, so each has passes of its own.
             let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a finite sigma");
             let paint = Paint::fill(Color::BLACK)
                 .with_mask_filter(blur)
-                .with_blend_mode(BlendMode::Multiply);
+                .with_blend_mode(BlendMode::SrcIn);
             for _ in 0..shadows {
                 painter.draw_path(&triangle, &paint);
             }

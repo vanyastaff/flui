@@ -45,6 +45,7 @@ use flui_rendering::parent_data::TableCellVerticalAlignment;
 use smallvec::SmallVec;
 
 use super::column_content::{ColumnContent, ContentWidths, shared_extent};
+use super::cross_extent::CrossExtent;
 use super::tracks::{self, IntrinsicQuery, TrackSize};
 use crate::decoration_paint::paint_decoration;
 
@@ -497,6 +498,116 @@ impl RenderTable {
             |x, kind| self.content_width(x, row_count, kind, None, &mut cell_width),
         )
     }
+
+    /// The height of the rows with columns of `widths`: the measure pass of `perform_layout`, with
+    /// each cell's dry layout and dry baseline in place of its layout and baseline.
+    fn dry_height(
+        &self,
+        row_count: usize,
+        widths: &[f64],
+        cells: &mut impl DryCells,
+    ) -> flui_rendering::RenderResult<f64> {
+        let mut height = 0.0_f64;
+        for y in 0..row_count {
+            let mut across = CrossExtent::default();
+            for (x, &width) in widths.iter().enumerate() {
+                let cell = x + y * self.column_count;
+                let constraints = BoxConstraints::tight_for(Some(width), None);
+                match cells
+                    .alignment(cell)
+                    .unwrap_or(self.default_vertical_alignment)
+                {
+                    TableCellVerticalAlignment::Baseline => {
+                        let size = cells.size(cell, constraints)?;
+                        let baseline = match self.text_baseline {
+                            Some(kind) => {
+                                let reported = cells.baseline(cell, constraints, kind)?;
+                                Some(baseline_of_cell(reported, size))
+                            }
+                            None => None,
+                        };
+                        across.take(size.height, baseline);
+                    }
+                    TableCellVerticalAlignment::Top
+                    | TableCellVerticalAlignment::Middle
+                    | TableCellVerticalAlignment::Bottom
+                    | TableCellVerticalAlignment::IntrinsicHeight => {
+                        across.take(cells.size(cell, constraints)?.height, None);
+                    }
+                    TableCellVerticalAlignment::Fill => {}
+                }
+            }
+            height += across.extent();
+        }
+        Ok(height)
+    }
+}
+
+/// The cells of a table before its layout, asked through the context of a dry layout or of an
+/// intrinsic extent.
+trait DryCells {
+    fn alignment(&self, cell: usize) -> Option<TableCellVerticalAlignment>;
+
+    fn size(
+        &mut self,
+        cell: usize,
+        constraints: BoxConstraints,
+    ) -> flui_rendering::RenderResult<Size>;
+
+    fn baseline(
+        &mut self,
+        cell: usize,
+        constraints: BoxConstraints,
+        kind: TextBaseline,
+    ) -> flui_rendering::RenderResult<Option<f64>>;
+}
+
+impl DryCells for BoxDryLayoutContext<'_> {
+    fn alignment(&self, cell: usize) -> Option<TableCellVerticalAlignment> {
+        self.child_parent_data_as::<TableCellParentData>(cell)?
+            .vertical_alignment
+    }
+
+    fn size(
+        &mut self,
+        cell: usize,
+        constraints: BoxConstraints,
+    ) -> flui_rendering::RenderResult<Size> {
+        self.child_dry_layout(cell, constraints)
+    }
+
+    fn baseline(
+        &mut self,
+        cell: usize,
+        constraints: BoxConstraints,
+        kind: TextBaseline,
+    ) -> flui_rendering::RenderResult<Option<f64>> {
+        self.child_dry_baseline(cell, constraints, kind)
+    }
+}
+
+impl DryCells for BoxIntrinsicsContext<'_> {
+    fn alignment(&self, cell: usize) -> Option<TableCellVerticalAlignment> {
+        self.child_parent_data_as::<TableCellParentData>(cell)?
+            .vertical_alignment
+    }
+
+    fn size(
+        &mut self,
+        cell: usize,
+        constraints: BoxConstraints,
+    ) -> flui_rendering::RenderResult<Size> {
+        self.child_dry_layout(cell, constraints)
+    }
+
+    fn baseline(
+        &mut self,
+        cell: usize,
+        constraints: BoxConstraints,
+        kind: TextBaseline,
+    ) -> flui_rendering::RenderResult<Option<f64>> {
+        self.child_dry_baseline(cell, constraints, kind)
+    }
 }
 
 /// How far down a [`TableCellVerticalAlignment::Baseline`] cell of `size` its baseline is: the one it
@@ -695,14 +806,10 @@ impl RenderBox for RenderTable {
             }
 
             // ---- Measure pass -----------------------------------------------
-            let mut row_height = if self.shared_content.is_some() && row_count == 1 {
-                constraints.min_height
-            } else {
-                0.0_f64
-            };
-            let mut have_baseline = false;
-            let mut before_baseline = 0.0_f64;
-            let mut after_baseline = 0.0_f64;
+            let mut across = CrossExtent::default();
+            if self.shared_content.is_some() && row_count == 1 {
+                across.take(constraints.min_height, None);
+            }
             baselines.clear();
             baselines.resize(column_count, 0.0);
             cell_sizes.clear();
@@ -718,16 +825,16 @@ impl RenderBox for RenderTable {
                         // Without an explicit `text_baseline` there is no line to
                         // stand on, and the cell is a top-anchored one instead of
                         // an assertion (library code must not panic on a config gap).
-                        if let Some(kind) = self.text_baseline {
-                            let reported = ctx.child_distance_to_actual_baseline(idx, kind)?;
-                            let distance = baseline_of_cell(reported, size);
-                            before_baseline = before_baseline.max(distance);
-                            after_baseline = after_baseline.max(size.height - distance);
-                            baselines[x] = distance;
-                            have_baseline = true;
-                        } else {
-                            row_height = row_height.max(size.height);
-                        }
+                        let baseline = match self.text_baseline {
+                            Some(kind) => {
+                                let reported = ctx.child_distance_to_actual_baseline(idx, kind)?;
+                                let distance = baseline_of_cell(reported, size);
+                                baselines[x] = distance;
+                                Some(distance)
+                            }
+                            None => None,
+                        };
+                        across.take(size.height, baseline);
                     }
                     // `IntrinsicHeight` is measured here, unlike `Fill`:
                     // its own content is part of what makes the row tall,
@@ -740,7 +847,7 @@ impl RenderBox for RenderTable {
                         let cc = BoxConstraints::tight_for(Some(widths[x]), None);
                         let size = ctx.layout_child(idx, cc)?;
                         cell_sizes[x] = size;
-                        row_height = row_height.max(size.height);
+                        across.take(size.height, None);
                     }
                     TableCellVerticalAlignment::Fill => {
                         // Not measured here — laid out in the position pass
@@ -749,11 +856,10 @@ impl RenderBox for RenderTable {
                 }
             }
 
-            if have_baseline {
-                if y == 0 {
-                    next_baseline_distance = Some(before_baseline);
-                }
-                row_height = row_height.max(before_baseline + after_baseline);
+            let row_height = across.extent();
+            let line = across.baseline();
+            if y == 0 {
+                next_baseline_distance = line;
             }
 
             // ---- Position pass ----------------------------------------------
@@ -762,7 +868,7 @@ impl RenderBox for RenderTable {
                 let left = column_lefts[x];
                 let offset = match alignments[x] {
                     TableCellVerticalAlignment::Baseline => {
-                        let delta = before_baseline - baselines[x];
+                        let delta = line.unwrap_or(0.0) - baselines[x];
                         let dy = if delta.is_finite() { delta } else { 0.0 };
                         Offset::new(left, row_top + dy)
                     }
@@ -831,52 +937,8 @@ impl RenderBox for RenderTable {
         )?;
         let table_width = widths.iter().copied().fold(0.0, |a, b| a + b);
 
-        let mut row_top = 0.0_f64;
-        for y in 0..row_count {
-            // The measure pass of `perform_layout`, with each cell's dry
-            // layout and dry baseline in place of its layout and baseline.
-            let mut row_height = 0.0_f64;
-            let mut have_baseline = false;
-            let mut before_baseline = 0.0_f64;
-            let mut after_baseline = 0.0_f64;
-            for (x, &width) in widths.iter().enumerate() {
-                let idx = x + y * column_count;
-                let alignment = ctx
-                    .child_parent_data_as::<TableCellParentData>(idx)
-                    .and_then(|pd| pd.vertical_alignment)
-                    .unwrap_or(self.default_vertical_alignment);
-                match alignment {
-                    TableCellVerticalAlignment::Baseline => {
-                        let cc = BoxConstraints::tight_for(Some(width), None);
-                        let size = ctx.child_dry_layout(idx, cc)?;
-                        if let Some(kind) = self.text_baseline {
-                            let reported = ctx.child_dry_baseline(idx, cc, kind)?;
-                            let distance = baseline_of_cell(reported, size);
-                            before_baseline = before_baseline.max(distance);
-                            after_baseline = after_baseline.max(size.height - distance);
-                            have_baseline = true;
-                        } else {
-                            row_height = row_height.max(size.height);
-                        }
-                    }
-                    TableCellVerticalAlignment::Top
-                    | TableCellVerticalAlignment::Middle
-                    | TableCellVerticalAlignment::Bottom
-                    | TableCellVerticalAlignment::IntrinsicHeight => {
-                        let cc = BoxConstraints::tight_for(Some(width), None);
-                        let size = ctx.child_dry_layout(idx, cc)?;
-                        row_height = row_height.max(size.height);
-                    }
-                    TableCellVerticalAlignment::Fill => {}
-                }
-            }
-            if have_baseline {
-                row_height = row_height.max(before_baseline + after_baseline);
-            }
-            row_top += row_height;
-        }
-
-        Ok(constraints.constrain(Size::new(table_width, row_top)))
+        let height = self.dry_height(row_count, &widths, ctx)?;
+        Ok(constraints.constrain(Size::new(table_width, height)))
     }
 
     fn compute_min_intrinsic_width(
@@ -942,18 +1004,7 @@ impl RenderBox for RenderTable {
                 }
             })?;
 
-        // The most expensive intrinsic dimension function — note MAX even
-        // inside the MIN function, kept deliberately.
-        let mut total = 0.0_f64;
-        for y in 0..row_count {
-            let mut row_height = 0.0_f64;
-            for (x, &width) in widths.iter().enumerate() {
-                let idx = x + y * column_count;
-                row_height = row_height.max(ctx.child_max_intrinsic_height(idx, width)?);
-            }
-            total += row_height;
-        }
-        Ok(total)
+        self.dry_height(row_count, &widths, ctx)
     }
 
     fn compute_max_intrinsic_height(

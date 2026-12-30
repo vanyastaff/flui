@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use flui_animation::Animation;
 use flui_foundation::Subscription;
-use flui_foundation::geometry::{RelativeRect, Size};
+use flui_foundation::geometry::{Offset, RelativeRect, Size};
 use flui_foundation::panic::FirstPanic;
-use flui_layer::{BlurTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackTime};
+use flui_layer::{
+    BlurTrack, DecorationTrack, LensMix, LensTrack, MeshTrack, MotionTrack, TrackTime,
+};
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, MeshGradient};
 
@@ -17,6 +19,7 @@ use super::stated::Drawn;
 use super::{Sampling, Watches};
 use crate::RenderUpdateImpact;
 use crate::pipeline::LocalRenderInvalidationHandle;
+use crate::traits::Motion;
 
 /// A value a render object may read off an animation.
 pub trait Sampled: Clone + PartialEq + 'static {
@@ -75,42 +78,120 @@ impl<V: Sampled> Sampled for Option<V> {
     }
 }
 
+impl Sampled for Offset {
+    fn is_usable(&self) -> bool {
+        self.is_finite()
+    }
+}
+
+/// What a [`Tracked`] field keeps of one reading of an animation: a [`Sampled`] value alone, or one
+/// [`InMotion`].
+pub trait ReadOff: Clone + PartialEq + 'static {
+    /// The value of the animation it is read off.
+    type Of: Clone + 'static;
+
+    /// What `source` says now, where the node shows `shown`; `None` where nothing of it can be
+    /// shown.
+    fn read_off(source: &dyn Animation<Self::Of>, shown: &Self) -> Option<Self>;
+}
+
+impl<V: Sampled> ReadOff for V {
+    type Of = V;
+
+    fn read_off(source: &dyn Animation<V>, _: &V) -> Option<V> {
+        Some(source.value()).filter(V::is_usable)
+    }
+}
+
+/// A value with what is changing it, for a field whose node draws a value under way otherwise than
+/// the same value at rest (ADR-0425 §2).
+///
+/// Both are one reading: [`Animation::is_animating`] is asked right after [`Animation::value`]. A
+/// value that is not [usable](Sampled::is_usable) leaves the last one, with the motion read beside
+/// it, so a run that ends on such a value comes to rest, as one that ends with no new value does.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[expect(clippy::exhaustive_structs, reason = "one reading is these two")]
+pub struct InMotion<V> {
+    /// The last usable value.
+    pub value: V,
+    /// Whether a run or a gesture holds the animation.
+    pub motion: Motion,
+}
+
+impl<V> InMotion<V> {
+    /// `value`, with nothing changing it.
+    #[must_use]
+    pub const fn at_rest(value: V) -> Self {
+        Self {
+            value,
+            motion: Motion::AtRest,
+        }
+    }
+}
+
+impl<V: Sampled> ReadOff for InMotion<V> {
+    type Of = V;
+
+    fn read_off(source: &dyn Animation<V>, shown: &Self) -> Option<Self> {
+        let value = source.value();
+        let motion = Motion::when(source.is_animating());
+        let value = if value.is_usable() {
+            value
+        } else {
+            shown.value.clone()
+        };
+        Some(Self { value, motion })
+    }
+}
+
 /// The whole motion of a value, which the raster side draws by itself (ADR-0439).
 pub trait Track<V>: PartialEq + 'static {
-    /// The value it rests at, once it has settled by `at`.
-    fn settled(&self, at: TrackTime) -> Option<V>;
+    /// Whether it has settled by `at`, and at `value`.
+    fn has_settled_at(&self, value: &V, at: TrackTime) -> bool;
+}
+
+impl Track<f64> for MotionTrack {
+    fn has_settled_at(&self, value: &f64, at: TrackTime) -> bool {
+        self.is_settled(at) && self.rest() == *value
+    }
 }
 
 impl Track<f64> for Arc<MotionTrack> {
-    fn settled(&self, at: TrackTime) -> Option<f64> {
-        self.is_settled(at).then(|| self.rest())
+    fn has_settled_at(&self, value: &f64, at: TrackTime) -> bool {
+        MotionTrack::has_settled_at(self, value, at)
     }
 }
 
 impl Track<f64> for BlurTrack {
-    fn settled(&self, at: TrackTime) -> Option<f64> {
-        self.sigma().is_settled(at).then(|| self.sigma().rest())
+    fn has_settled_at(&self, value: &f64, at: TrackTime) -> bool {
+        self.sigma().has_settled_at(value, at)
+    }
+}
+
+impl Track<BoxDecoration> for DecorationTrack {
+    fn has_settled_at(&self, value: &BoxDecoration, at: TrackTime) -> bool {
+        self.settles_at() <= at && self.settles_at() != TrackTime::REST && self.rest() == value
     }
 }
 
 impl Track<MeshGradient> for MeshTrack {
-    fn settled(&self, at: TrackTime) -> Option<MeshGradient> {
-        (self.settles_at() <= at && self.settles_at() != TrackTime::REST)
-            .then(|| self.rest().clone())
+    fn has_settled_at(&self, value: &MeshGradient, at: TrackTime) -> bool {
+        self.settles_at() <= at && self.settles_at() != TrackTime::REST && self.rest() == value
     }
 }
 
 /// `None` is no lens, which no track leads to.
 impl Track<Option<LensMix>> for LensTrack {
-    fn settled(&self, at: TrackTime) -> Option<Option<LensMix>> {
-        (self.settles_at() <= at && self.settles_at() != TrackTime::REST)
-            .then(|| Some(*self.rest()))
+    fn has_settled_at(&self, value: &Option<LensMix>, at: TrackTime) -> bool {
+        self.settles_at() <= at
+            && self.settles_at() != TrackTime::REST
+            && value.as_ref() == Some(self.rest())
     }
 }
 
 /// No track: the value is the animation's alone.
 impl<V> Track<V> for Infallible {
-    fn settled(&self, _at: TrackTime) -> Option<V> {
+    fn has_settled_at(&self, _: &V, _: TrackTime) -> bool {
         match *self {}
     }
 }
@@ -126,6 +207,9 @@ impl<V> Track<V> for Infallible {
 /// brings the same animation keeps the subscription and the value; another animation is listened to in
 /// its place, and an animation whose value is not [usable](Sampled::is_usable) leaves the last one
 /// shown. A read that panics leaves it too, and the panic goes on.
+///
+/// A field of type [`InMotion`] reads with the value whether a run holds the animation, for a node
+/// that draws the two states differently, and takes a run that ends with no new value.
 ///
 /// The animation is read inside the frame, as a layout or a paint runs: [`Animation::value`] may
 /// not ask the pipeline that reads it, for a size or a place.
@@ -161,19 +245,19 @@ impl<V> Track<V> for Infallible {
 ///
 /// let _ = RenderDimmed { light: Tracked::new(Rc::new(ConstantAnimation::new(0.5))) };
 /// ```
-pub struct Tracked<V: Sampled, T = Infallible> {
-    source: Rc<dyn Animation<V>>,
+pub struct Tracked<V: ReadOff, T = Infallible> {
+    source: Rc<dyn Animation<V::Of>>,
     value: V,
     drawn: Drawn<T>,
     subscription: Option<Subscription>,
 }
 
-impl<V: Sampled, T: Track<V>> Tracked<V, T> {
+impl<V: ReadOff, T: Track<V>> Tracked<V, T> {
     /// `source`, to be read and listened to from the mount of its configuration on. Until then its
     /// value is the [`Default`], or a [fallback](Self::with_fallback), and it stays that where the
     /// animation gives no usable one.
     #[must_use]
-    pub fn new(source: Rc<dyn Animation<V>>) -> Self
+    pub fn new(source: Rc<dyn Animation<V::Of>>) -> Self
     where
         V: Default,
     {
@@ -183,23 +267,13 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     /// As [`Self::new`], for a value with no default: `value` is shown until the mount of the
     /// configuration, and where the animation gives no usable one.
     #[must_use]
-    pub fn showing(source: Rc<dyn Animation<V>>, value: V) -> Self {
+    pub fn showing(source: Rc<dyn Animation<V::Of>>, value: V) -> Self {
         Self {
             source,
             value,
             drawn: Drawn::new(None),
             subscription: None,
         }
-    }
-
-    /// Shows `value` until the animation gives a usable one, in place of the [`Default`].
-    /// A `value` that is not usable itself leaves the default.
-    #[must_use]
-    pub fn with_fallback(mut self, value: V) -> Self {
-        if value.is_usable() {
-            self.value = value;
-        }
-        self
     }
 
     /// Lets `track` draw the motion. Its owner holds the animation at the value `track` rests at.
@@ -231,7 +305,19 @@ impl<V: Sampled, T: Track<V>> Tracked<V, T> {
     }
 }
 
-impl<V: Sampled + fmt::Debug, T: Track<V> + fmt::Debug> fmt::Debug for Tracked<V, T> {
+impl<V: Sampled, T: Track<V>> Tracked<V, T> {
+    /// Shows `value` until the animation gives a usable one, in place of the [`Default`].
+    /// A `value` that is not usable itself leaves the default.
+    #[must_use]
+    pub fn with_fallback(mut self, value: V) -> Self {
+        if value.is_usable() {
+            self.value = value;
+        }
+        self
+    }
+}
+
+impl<V: ReadOff + fmt::Debug, T: Track<V> + fmt::Debug> fmt::Debug for Tracked<V, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Tracked")
             .field("value", &self.value)
@@ -272,14 +358,14 @@ impl<V: PartialEq, T: PartialEq> PartialEq for Reading<'_, V, T> {
     missing_debug_implementations,
     reason = "lives for one expression of a derive"
 )]
-pub struct Judged<'a, V: Sampled, T, F> {
+pub struct Judged<'a, V: ReadOff, T, F> {
     field: &'a mut Tracked<V, T>,
     change: F,
 }
 
 impl<'a, V, T, F> Judged<'a, V, T, F>
 where
-    V: Sampled,
+    V: ReadOff,
     T: Track<V>,
     F: Fn(Reading<'_, V, T>, Reading<'_, V, T>) -> RenderUpdateImpact,
 {
@@ -334,7 +420,7 @@ pub fn at_each_change<V, T>(
 
 impl<V, T, F> Watches for Judged<'_, V, T, F>
 where
-    V: Sampled,
+    V: ReadOff,
     T: Track<V>,
     F: Fn(Reading<'_, V, T>, Reading<'_, V, T>) -> RenderUpdateImpact,
 {
@@ -364,10 +450,8 @@ where
 
     fn sample(&mut self, sampling: &mut Sampling) -> RenderUpdateImpact {
         let read = sampling.failure.contain(|| {
-            let value = self.field.source.value();
-            if !value.is_usable() || value == self.field.value {
-                return None;
-            }
+            let value = V::read_off(&*self.field.source, &self.field.value)
+                .filter(|value| *value != self.field.value)?;
             let shown = self.field.reading();
             let next = Reading {
                 value: &value,
@@ -394,8 +478,8 @@ where
         let read = self.sample(sampling);
         let judged = sampling.failure.contain(|| {
             // A track that rests elsewhere stays drawn: leaving it out would change the picture.
-            let rest = self.field.track()?.settled(at)?;
-            (rest == self.field.value).then(|| {
+            let drawn = self.field.track()?;
+            drawn.has_settled_at(&self.field.value, at).then(|| {
                 let shown = self.field.reading();
                 self.judge(
                     shown,

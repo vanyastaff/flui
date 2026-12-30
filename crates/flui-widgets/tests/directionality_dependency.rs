@@ -481,7 +481,13 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
                     })
                     .boxed()
             },
-            |laid| configured(laid, "RenderTransform", RenderTransform::alignment),
+            |laid| {
+                configured(
+                    laid,
+                    "RenderTransform",
+                    |node: &Mounted<RenderTransform>| node.configuration().alignment(),
+                )
+            },
             // `Transform::new` has no pivot alignment until one is set.
             (Some((-1.0, -1.0)), Some((1.0, -1.0)), None),
         ),

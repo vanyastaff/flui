@@ -11,7 +11,9 @@
 
 mod ahead;
 mod batches;
+mod bent;
 mod bindings;
+mod cutouts;
 mod dfg;
 mod environments;
 #[cfg(all(test, feature = "testing"))]
@@ -326,22 +328,25 @@ fn cleared_image(
     let image = resources
         .layer_texture_pool_mut()
         .acquire(px.0, px.1, format);
-    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: image.view(),
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    let _clear_pass = encoder.begin_render_pass(
+        label,
+        &wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: image.view(),
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        },
+    );
     image
 }
 
@@ -372,20 +377,21 @@ pub(super) struct ColorTexture {
     /// Whether its colours are multiplied by their alpha, or every texel is opaque: the sampler
     /// then interpolates them without the colour of a transparent texel.
     pub(super) is_premultiplied: bool,
+    /// Whether the levels after the first hold how much of a cut-out is there.
+    pub(super) holds_shares: bool,
 }
 
-/// The texture of `image` as a colour, `None` where it did not load: the one an image shader
-/// tiles, premultiplied but where the texels cannot be (ADR-0501 §1).
+/// The texture of `key` as a colour, `None` where it did not load: the one an image shader tiles,
+/// premultiplied but where the texels cannot be (ADR-0501 §1), or what else a material asks for.
 pub(super) fn load_color_texture(
     resources: &mut GpuResources,
-    image: &Image,
+    key: TextureKey,
 ) -> Option<ColorTexture> {
-    load_whole(resources, TextureKey::standalone(image, true), |cached| {
-        ColorTexture {
-            view: cached.view.clone(),
-            range: cached.range.clone(),
-            is_premultiplied: cached.route() == TexelRoute::Sampled,
-        }
+    load_whole(resources, key, |cached| ColorTexture {
+        view: cached.view.clone(),
+        range: cached.range.clone(),
+        is_premultiplied: cached.route() == TexelRoute::Sampled,
+        holds_shares: cached.holds_shares,
     })
 }
 

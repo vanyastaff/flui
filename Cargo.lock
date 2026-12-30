@@ -1827,7 +1827,9 @@ dependencies = [
  "flui-semantics",
  "flui-system",
  "flui-testing",
+ "flui-video",
  "flui-view",
+ "flui-webview",
  "flui-widgets",
  "pollster",
  "serde",
@@ -2195,6 +2197,9 @@ name = "flui-gallery"
 version = "0.1.0-dev"
 dependencies = [
  "flui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-ui-kit 0.3.2",
  "toml",
  "wasm-bindgen",
  "web-sys",
@@ -2441,6 +2446,7 @@ dependencies = [
  "web-time",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-numerics 0.3.1",
  "x11rb 0.14.0",
  "xim-ctext",
  "xkbcommon-dl",
@@ -2503,6 +2509,7 @@ dependencies = [
  "sha2",
  "skrifa",
  "smallvec",
+ "smol_str",
  "svgtypes",
  "sys-locale",
  "tempfile",
@@ -2777,6 +2784,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "flui-video"
+version = "0.1.0-dev"
+dependencies = [
+ "flui-foundation",
+ "flui-platform",
+ "js-sys",
+ "toml",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
 name = "flui-view"
 version = "0.1.0-dev"
 dependencies = [
@@ -2822,6 +2844,30 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "flui-webview"
+version = "0.1.0-dev"
+dependencies = [
+ "block2 0.6.2",
+ "flui-foundation",
+ "flui-platform",
+ "js-sys",
+ "libtest-mimic",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit 0.3.2",
+ "objc2-web-kit",
+ "toml",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+ "webview2-com",
+ "windows 0.62.2",
+ "windows-numerics 0.3.1",
 ]
 
 [[package]]
@@ -4893,6 +4939,17 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-web-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2e5aaab980c433cf470df9d7af96a7b46a9d892d521a2cbbb2f8a4c16751e7f"
+dependencies = [
+ "bitflags",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -7195,6 +7252,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "webview2-com"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f89fca7a704cee10dcb3654c1dbb8941d1783132f1917358af75bec37a7d7e6"
+dependencies = [
+ "webview2-com-macros",
+ "webview2-com-sys",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
+name = "webview2-com-macros"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67a921c1b6914c367b2b823cd4cde6f96beec77d30a939c8199bb377cf9b9b54"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "webview2-com-sys"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3a07132775117d6065853d9d1178157b8c90e228de47129d6bce2c7edebedfb"
+dependencies = [
+ "thiserror 2.0.24",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

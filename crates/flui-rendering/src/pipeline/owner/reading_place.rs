@@ -2,6 +2,8 @@
 
 use flui_foundation::{ReadingPlace, RenderId};
 
+use smallvec::SmallVec;
+
 use super::PipelineOwner;
 
 impl PipelineOwner {
@@ -13,7 +15,8 @@ impl PipelineOwner {
     pub fn reading_place(&self, id: RenderId) -> Option<ReadingPlace> {
         let tree = &self.render_tree;
         let root = self.root_id()?;
-        let mut way = Vec::new();
+        // Asked once for each candidate of a Tab press.
+        let mut way = SmallVec::<[(usize, i32); 32]>::with_capacity(usize::from(tree.depth(id)?));
         let mut current = id;
         while current != root {
             let parent = tree.parent(current)?;
@@ -23,7 +26,8 @@ impl PipelineOwner {
             ));
             current = parent;
         }
-        let mut place = ReadingPlace::default();
+        // One step more than the way, for a caller that goes on into the content of `id`.
+        let mut place = ReadingPlace::with_room(way.len() + 1);
         for (slot, rank) in way.into_iter().rev() {
             place.enter_child(slot, rank);
         }
