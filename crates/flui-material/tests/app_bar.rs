@@ -128,7 +128,7 @@ pub fn a_back_button_is_named_in_the_ambient_language() {
 }
 
 /// Under a right-to-left `Directionality` the toolbar runs from the right: the
-/// leading slot takes the right edge, the title starts against it, and the
+/// leading slot takes the right edge, the title starts 16 from it, and the
 /// actions sit at the left edge. The action is a 40-wide box whose label fills it.
 pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
     use flui_sdk::foundation::TextDirection;
@@ -159,8 +159,8 @@ pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
     );
     assert_eq!(
         title.x + title.width,
-        344.0,
-        "the title starts against the leading slot"
+        344.0 - 16.0,
+        "the title starts 16 from the leading slot"
     );
     assert_eq!(
         (action.x, action.width),
@@ -168,6 +168,67 @@ pub fn a_right_to_left_app_bar_starts_its_toolbar_at_the_right() {
         "the action is at the left edge"
     );
     t.finish();
+}
+
+/// The title stands 16 from the bar's edge, from the leading slot and from the
+/// actions, in both directions, or as far as `title_spacing` says.
+///
+/// Red-check: leave the title no room; keep the default whatever the bar says.
+/// ```diff
+/// src/app_bar.rs
+/// -                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+/// +                    Padding::new(EdgeInsets::symmetric(0.0, 0.0)).child(
+/// ```
+/// ```diff
+/// src/app_bar.rs
+/// -                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+/// +                    Padding::new(EdgeInsets::symmetric(0.0, TITLE_SPACING)).child(
+/// ```
+pub fn a_title_stands_clear_of_the_edge_and_its_neighbours() {
+    use flui_sdk::foundation::TextDirection;
+    use flui_sdk::widgets::{Directionality, SizedBox};
+
+    for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+        for leading in [false, true] {
+            for (spacing, room) in [
+                (None, 16.0),
+                (Some(0.0), 0.0),
+                (Some(24.0), 24.0),
+                (Some(-1.0), 16.0),
+                (Some(f64::NAN), 16.0),
+            ] {
+                // The title is wider than its room, so it fills it.
+                let mut bar = AppBar::new()
+                    .title(SizedBox::new(900.0, 20.0).child(Text::new("Inbox")))
+                    .actions(vec![
+                        SizedBox::new(40.0, 40.0).child(Text::new("Act")).boxed(),
+                    ]);
+                if leading {
+                    bar = bar.leading(Text::new("Lead"));
+                }
+                if let Some(spacing) = spacing {
+                    bar = bar.title_spacing(spacing);
+                }
+                let mut t = Tester::mount_in(
+                    Directionality::new(direction, Theme::new(ThemeData::light(), bar)),
+                    TestWindow::new(WindowSpec::new(400, 64)),
+                );
+                let title = t.rect(&find::role(Role::Heading));
+                let start = if leading { 56.0 } else { 0.0 } + room;
+                let end = 400.0 - 40.0 - room;
+                let expected = match direction {
+                    TextDirection::Ltr => (start, end),
+                    TextDirection::Rtl => (400.0 - end, 400.0 - start),
+                };
+                assert_eq!(
+                    (title.x, title.x + title.width),
+                    expected,
+                    "{direction:?}, leading: {leading}, spacing: {spacing:?}"
+                );
+                t.finish();
+            }
+        }
+    }
 }
 
 /// With no title the actions still stand at the end edge, in both directions and with or
