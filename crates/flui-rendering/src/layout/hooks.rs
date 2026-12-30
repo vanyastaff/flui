@@ -227,7 +227,7 @@ impl<T: Render> Hooks<T> {
     };
 
     /// The opacity and the filter the node's picture is shown under, its own paint included.
-    /// Without the hook, [`PaintEffects::NONE`]. A clip belongs to [`clip`](Self::clip), which cuts
+    /// Without the hook, the node has none of its own. A clip belongs to [`clip`](Self::clip), which cuts
     /// the hits and the semantics too; a transform here would change the picture alone, since hits
     /// and semantics do not read this hook: [`transform`](Self::transform) and
     /// [`present`](Self::present) move all of them.

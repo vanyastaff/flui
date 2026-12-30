@@ -77,7 +77,7 @@ fn drawn(t: &mut Tester) -> (Option<TransformTrack>, Option<TrackTime>) {
     let tracks = frame
         .read_all::<Mounted<RenderAnimatedTransform<Sliding>>, Option<TransformTrack>>(|slide| {
             RenderObject::<BoxProtocol>::paint_effects(slide, Size::new(SIDE, SIDE))
-                .track
+                .and_then(|effects| effects.track)
                 .as_deref()
                 .copied()
         });

@@ -81,11 +81,11 @@ impl Pose {
     }
 
     /// The layer the box is drawn in, on `effects`; none for a plain move and a collapsed matrix.
-    pub(super) fn draw_on(&self, effects: &mut PaintEffects) {
+    pub(super) fn draw_on(&self, effects: &mut Option<PaintEffects>) {
         if let Some(track) = &self.track {
-            effects.track = Some(Arc::clone(track));
+            effects.get_or_insert_with(|| PaintEffects::NONE).track = Some(Arc::clone(track));
         } else if self.needs_layer() {
-            effects.transform = Some(self.transform);
+            effects.get_or_insert_with(|| PaintEffects::NONE).transform = Some(self.transform);
         }
     }
 
