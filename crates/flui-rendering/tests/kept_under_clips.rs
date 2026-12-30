@@ -8,7 +8,10 @@ use flui_foundation::geometry::{Matrix4, Rect};
 use flui_objects::RenderTransform;
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node};
-use flui_semantics::{SemanticsRegion, SemanticsRegionKey};
+use flui_semantics::{
+    SemanticsAction, SemanticsActionHandler, SemanticsConfiguration, SemanticsRegion,
+    SemanticsRegionKey,
+};
 
 use crate::kept_semantics::{
     down, edit_container, labels, leaf, move_to, page, published, relabel, semantics,
@@ -324,4 +327,48 @@ fn a_row_that_is_cut_is_revealed_whole() {
     relabel(&mut run, "row", "renamed");
     run.pump();
     assert_eq!(revealed(&run), (93.0, 10.0));
+}
+
+/// A clip that grows over a whole row leaves the row's rect as it was, and the node above, which
+/// clips its children while one of them is past the clip, is described again.
+#[test]
+fn a_node_is_described_again_when_the_clip_uncovers_a_whole_child() {
+    let mut clip = SemanticsContainer::default().with_side(200.0);
+    clip.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 50.0));
+    // A row past the clip is published where something above it can scroll it into view.
+    let mut reveals = SemanticsConfiguration::new();
+    reveals.add_action(
+        SemanticsAction::ScrollIntoView,
+        SemanticsActionHandler::new(|_| {}),
+    );
+    let outer = SemanticsContainer::default()
+        .with_configuration(reveals)
+        .with_boundary()
+        .with_side(200.0);
+    let mut run = page([
+        box_node(outer).label("outer").child(
+            box_node(clip)
+                .label("clip")
+                .child(leaf("top"))
+                .child(moved("below").child(leaf("low"))),
+        ),
+        leaf("beside"),
+    ]);
+    move_to(&mut run, "below", down(60.0));
+    run.pump();
+    assert!(published(&run, "outer").0.clips_children());
+    let low = published(&run, "low").1;
+
+    for (bottom, clips) in [(100.0, false), (50.0, true)] {
+        edit_container(&mut run, "clip", |holder| {
+            holder.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, bottom));
+        });
+        run.pump();
+        assert_eq!(published(&run, "low").1, low, "the row stands");
+        assert_eq!(
+            published(&run, "outer").0.clips_children(),
+            clips,
+            "the clip ends at {bottom}"
+        );
+    }
 }

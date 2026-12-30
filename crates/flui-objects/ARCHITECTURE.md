@@ -1120,6 +1120,11 @@ because the item was not laid out or the change was already applied, lands at on
 list applies the cross-axis displacement too, so a landing moves on both axes.
 `harness_sliver_list_placement_displace_slides_an_item_home` pins it.
 
+An owner that asks where a child will rest hands a `PlacedBand` over with the placement:
+each pass that places a band writes there which children stand in it and how far, in the sliver's own space,
+each is shown from its rest. A reorderable list reads a drag's place from it.
+`harness_sliver_list_placement_band_reads_right_in_a_reversed_list` pins the direction.
+
 ### A lazy list takes its extents from the child or from a delegate
 
 The band walk of the request-strategy lists (`sliver/virtualized_band.rs`) takes

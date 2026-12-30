@@ -3607,11 +3607,13 @@ The tests of `tests/tree_sliver.rs` pin these through mounted trees.
 
 `ReorderableList` moves nothing itself. A row's move is a drag-and-drop session
 that stays in the window (`DragReach::Window`), carrying the row's list and its
-model key. Every row is a `DropTarget` that accepts only drags of its own list,
-so the row under the pointer says where a drop lands. The drop reports one
+model key. The list is one `DropTarget` that accepts only drags of its own rows and
+reads from their layout where a drop lands. The drop reports one
 `Reorder` with `to` counted after the item leaves `from`, and the app moves the
 item and rebuilds. Rows are keyed by the model key, so the element, the state
-and the focus follow the item.
+and the focus follow the item. A row alone in its list has no moves, and the menu around
+its content goes; the content is under a `GlobalKey` of the row's own, so its state and a drag
+by its handle stay (`a_row_left_alone_keeps_its_state_and_its_drag`).
 
 The handle drags on the list's axis (`MultiDragAxis`), which makes it the
 innermost same-axis member over the list's scroll, so it wins the contact
@@ -3660,10 +3662,15 @@ While a drag runs, the list shows its rows in a second order: the order of the m
 with the first running drag's item moved to where a drop would put it. That item's row
 stays mounted and laid out as the gap, painted at zero opacity through a wrapper every
 row has, so a row keeps its element and state when it becomes the gap and when it lands.
-A row under the pointer puts the item at its own place in that order, and the rows
-between make room. The row that just moved is not heard again until another row reports,
-because it slides away under a pointer that stays still; a move over the space after the
-last row keeps the gap where it is, and a drop there takes it.
+The gap opens where its middle is nearest the pointer, and the rows between make room.
+Each place is measured where the rows will be, not where a slide paints them now: the
+sliver tells the list which rows it placed and how far each is from its rest
+(`flui_objects::PlacedBand`). A gap's middle depends only on the rows before it, so a point
+of the list is one place wherever the gap is now and however the drag came there, beside a
+longer row and past the last one too. In a list only the distance along it counts. A second
+drag, whose item leaves no gap, is over the row that rests there.
+Rows that leave under a drag leave the gap last at most. `reorder_model.rs` holds a list
+each way and a grid to this with three pointers at once.
 
 Every slide is one FLIP placement (`flui_objects::Placement`, as `SliverAnimatedList`
 uses it): a placement record per item, kept by key across builds, one 250 ms clock for
@@ -3681,6 +3688,8 @@ presentation's frame registry, so under reduced motion the lift, the room, the l
 and a command's slide land on their next frame. A list that unmounts disposes its clocks,
 and the drag's own unmount takes the proxy with it in the same frame. Rows
 `a_dragged_row_lifts_and_the_rows_make_room`,
+`a_drag_goes_back_to_the_row_that_made_room`, `a_drag_over_a_longer_row_keeps_one_place`,
+`a_dragged_row_keeps_its_place_as_rows_leave`,
 `a_dropped_row_lands_from_where_it_was_let_go`,
 `a_cancelled_drag_returns_the_row_to_its_place`, `a_move_command_slides_the_rows`,
 `reduced_motion_moves_the_rows_at_once`, `a_drag_that_does_not_drop_moves_nothing` and
