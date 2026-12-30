@@ -144,6 +144,9 @@ struct VertexOut {
     // Linear shares of the base colour.
     @location(8) color: vec4<f32>,
     @location(9) second_uv: vec2<f32>,
+    // The texels of the base colour along each side. Asked for in the fragment stage, the compiler of
+    // an Adreno (Galaxy S21) answers a shader as long as `fs_cutout` with next to nothing.
+    @location(10) @interpolate(flat) base_size: vec2<f32>,
 }
 
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
@@ -339,6 +342,7 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     out.world_tangent = vec4<f32>(wt, select(in.tangent.w, -in.tangent.w, is_mirrored));
     out.uv = in.uvs.xy;
     out.second_uv = in.uvs.zw;
+    out.base_size = vec2<f32>(textureDimensions(base_color_tex));
     out.base_color = instance.base_color;
     out.color = in.color;
     out.pbr_params = instance.pbr_params;
@@ -530,7 +534,7 @@ struct CutoutTexel {
 // two places along a pixel that is longer than wide on the texture, each of the level of half its
 // length or of its width. The first level is of the image, and those after it are premultiplied.
 fn cutoutTexel(in: VertexOut) -> CutoutTexel {
-    let size = vec2<f32>(textureDimensions(base_color_tex));
+    let size = in.base_size;
     let across = dpdx(in.uv);
     let down = dpdy(in.uv);
     let steps = vec2<f32>(length(across * size), length(down * size));
