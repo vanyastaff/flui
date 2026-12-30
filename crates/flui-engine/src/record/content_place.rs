@@ -247,25 +247,21 @@ impl Order<'_> {
             return;
         }
         self.make_room(texels);
-        let (input, pixels) = (filter.input_texels(), self.on.pixels);
-        self.blurs = (self.blurs.take()).filter(|open| open.has_room_for(input, pixels.area()));
+        let pixels = self.on.pixels;
+        let sides = (pixels.right - pixels.left, pixels.bottom - pixels.top);
+        let attachment = (sides.0 as u32, sides.1 as u32);
         let mut begun = None;
-        let joins = if let Some(open) = &mut self.blurs {
-            let sides = (pixels.right - pixels.left, pixels.bottom - pixels.top);
-            open.join(&mut filter, self.items, (sides.0 as u32, sides.1 as u32))
-        } else {
-            begun = Some(OpenBlurs::begin(&mut filter, content));
-            false
-        };
-        let at = self.content(DrawItem::Filter(filter), content, quads, texels);
-        if let Some(mut open) = begun {
-            open.first = at;
-            self.blurs = Some(open);
-        }
-        if let Some(open) = &mut self.blurs
-            && !joins
+        if !(self.blurs.as_mut()).is_some_and(|open| open.join(&mut filter, self.items, attachment))
         {
-            open.holds_an_input(at);
+            self.blurs = None;
+            begun = Some(OpenBlurs::begin(&mut filter, content));
+        }
+        let at = self.content(DrawItem::Filter(filter), content, quads, texels);
+        if begun.is_some() {
+            self.blurs = begun;
+        }
+        if let Some(open) = &mut self.blurs {
+            open.placed(at, &self.items[at]);
         }
     }
 

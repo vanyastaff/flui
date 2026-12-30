@@ -259,7 +259,7 @@ fn uniforms(
     // clamps to the edge of a texture, and the shader to that of a part of one.
     let mut content = plan.content();
     let mut tile_mode = plan.tile_mode();
-    let mut size = (width, height);
+    let size = shared.map_or((width, height), |shared| shared.source_size);
     if let Some(shared) = shared {
         let [across, down] = shared.source_at.map(|at| at as f32);
         if index == 0 {
@@ -273,7 +273,6 @@ fn uniforms(
             origin[axis] +=
                 shared.source_at[axis] as f32 - shared.target_at[axis] as f32 * scale[axis];
         }
-        size = shared.source_size;
     }
     let interior = if index == 0 || shared.is_some() {
         interior_of(content)

@@ -51,7 +51,7 @@ pub(crate) enum BlurInput {
 pub(crate) struct OpenBlurs {
     sheet: ShownContent,
     /// The place of the first among the items.
-    pub(crate) first: usize,
+    first: Option<usize>,
     /// The places of the latest that hold an input.
     inputs: SmallVec<[usize; MOST_INPUTS]>,
     /// How many texels what its pictures hold takes, which is there until the first pass of all is drawn.
@@ -59,12 +59,7 @@ pub(crate) struct OpenBlurs {
 }
 
 impl OpenBlurs {
-    /// Whether what a picture of `texels` holds may be held with that of the others, in `limit` together.
-    pub(crate) fn has_room_for(&self, texels: f64, limit: f64) -> bool {
-        self.texels + texels <= limit
-    }
-
-    /// The first of its sheet, `op`, which is `content` and will stand at `first`.
+    /// The first of its sheet, `op`, which is `content`.
     pub(crate) fn begin(op: &mut FilterOp, content: ShownContent) -> Self {
         op.shared = Some(SharedBlur {
             sheet: content,
@@ -73,49 +68,70 @@ impl OpenBlurs {
         });
         Self {
             sheet: content,
-            first: 0,
+            first: None,
             inputs: SmallVec::new(),
-            texels: op.input_texels(),
+            texels: texels_of(op.fb_dim),
         }
     }
 
-    /// Has `op` blur what an earlier input among `items` holds as well, where one may take it: that of a
-    /// texture no larger than itself or `limit`, the attachment.
-    /// Answers whether it does.
+    /// Has `op` share the passes, and what an earlier input among `items` holds too, where one may take it.
+    /// Answers whether it does: not where the inputs would hold more texels than `limit`, the attachment.
     pub(crate) fn join(
         &mut self,
         op: &mut FilterOp,
         items: &mut [DrawItem],
         limit: (u32, u32),
     ) -> bool {
-        let holder = self.inputs.iter().rev().find_map(|&at| {
+        let room = texels_of(limit) - self.texels;
+        let taken = self.inputs.iter().rev().find_map(|&at| {
             let DrawItem::Filter(holder) = &mut items[at] else {
                 panic!("BUG: an input is of a filter");
             };
-            holder.take_input_of(op, limit).then_some(holder.shown_as?)
+            let content = holder.shown_as?;
+            Some((holder.take_input_of(op, limit, room)?, content))
         });
-        let input = holder.map_or_else(|| op.own_input(), BlurInput::Of);
+        let (texels, input) = if let Some((grown, holder)) = taken {
+            (grown, BlurInput::Of(holder))
+        } else {
+            (texels_of(op.fb_dim), op.own_input())
+        };
+        if texels > room {
+            return false;
+        }
         op.shared = Some(SharedBlur {
             sheet: self.sheet,
             members: 0,
             input,
         });
-        let DrawItem::Filter(first) = &mut items[self.first] else {
+        let first = self.first.map(|first| &mut items[first]);
+        let Some(DrawItem::Filter(first)) = first else {
             panic!("BUG: a sheet begins at a filter");
         };
         let first = first.shared.as_mut();
         first.expect("BUG: the first of a sheet counts it").members += 1;
-        self.texels += op.input_texels();
-        holder.is_some()
+        self.texels += texels;
+        true
     }
 
-    /// The filter at `at` holds an input that others may join.
-    pub(crate) fn holds_an_input(&mut self, at: usize) {
+    /// The latest filter of the sheet, `op`, stands at `at`.
+    pub(crate) fn placed(&mut self, at: usize, op: &DrawItem) {
+        self.first.get_or_insert(at);
+        let DrawItem::Filter(op) = op else {
+            panic!("BUG: a filter stands where it was placed");
+        };
+        let shared = op.shared.as_ref();
+        if !shared.is_some_and(|shared| matches!(shared.input, BlurInput::Holds { .. })) {
+            return;
+        }
         if self.inputs.len() == MOST_INPUTS {
             self.inputs.remove(0);
         }
         self.inputs.push(at);
     }
+}
+
+fn texels_of((width, height): (u32, u32)) -> f64 {
+    f64::from(width) * f64::from(height)
 }
 
 impl FilterOp {
@@ -140,11 +156,6 @@ impl FilterOp {
         }
     }
 
-    pub(super) fn input_texels(&self) -> f64 {
-        let (width, height) = self.fb_dim;
-        f64::from(width) * f64::from(height)
-    }
-
     /// The input it draws into, as others may join it.
     fn own_input(&self) -> BlurInput {
         let frame = self.input_frame();
@@ -167,13 +178,11 @@ impl FilterOp {
         Some(InputPart { own, ink })
     }
 
-    /// Draws what `other` blurs into this input too, and answers whether it does: neither draws on a pixel
-    /// the other blurs, they are cheaper together, one texture no larger than `limit` or itself holds them,
-    /// and one segment has room for both.
-    fn take_input_of(&mut self, other: &Self, limit: (u32, u32)) -> bool {
-        let Some(part) = other.part() else {
-            return false;
-        };
+    /// Draws what `other` blurs into this input too, and answers how many texels that adds to it. It does
+    /// where neither draws on a pixel the other blurs, they are cheaper together, one texture no larger than
+    /// `limit` or itself holds them, it adds no more than `room`, and one segment has room for both.
+    fn take_input_of(&mut self, other: &Self, limit: (u32, u32), room: f64) -> Option<f64> {
+        let part = other.part()?;
         let Some(SharedBlur {
             input: BlurInput::Holds { frame, parts },
             ..
@@ -182,19 +191,21 @@ impl FilterOp {
             panic!("BUG: an input that others may join is held");
         };
         let both = frame.around(other.input_frame());
+        let grown = texels_of(both.dim) - texels_of(frame.dim);
         if parts.is_empty()
             || parts.len() == MOST_PARTS
+            || grown > room
             || !are_cheaper_together(frame.bounds(), other.input_frame().bounds())
             || both.dim.0 > limit.0.max(frame.dim.0)
             || both.dim.1 > limit.1.max(frame.dim.1)
             || parts.iter().any(|one| one.is_drawn_on_by(part))
             || !self.input.append(&other.input)
         {
-            return false;
+            return None;
         }
         *frame = both;
         parts.push(part);
-        true
+        Some(grown)
     }
 }
 

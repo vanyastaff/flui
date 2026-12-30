@@ -216,7 +216,7 @@ fn a_picture_under_the_rest_of_a_cut_one_has_an_input_of_its_own() {
 /// What the pictures of one sheet hold is no more texels than the attachment has: those past that begin a
 /// sheet of their own, and one segment shows both.
 ///
-/// Red-check: leave `OpenBlurs::has_room_for` out of `Order::filter`.
+/// Red-check: leave the room out of `OpenBlurs::join`.
 #[test]
 fn blurs_of_many_texels_take_a_sheet_after_another() {
     let half = Rect::from_xywh(0.0, 0.0, 640.0, 200.0);
@@ -234,4 +234,40 @@ fn blurs_of_many_texels_take_a_sheet_after_another() {
     let members: Vec<u32> = items.iter().filter_map(members_of).collect();
     assert_eq!(members, [2, 0, 2, 0]);
     assert_eq!(items.len(), 4 + 1, "a segment shows them");
+}
+
+/// An input grows by the empty texels between its pictures too: pairs of small ones far apart, each pair on
+/// the one before, hold no more than the attachment together.
+///
+/// Red-check: count what a picture blurs in `OpenBlurs::join` in place of what its input grows by.
+#[test]
+fn an_input_counts_the_texels_between_its_pictures() {
+    let small = |at: f64| Rect::from_xywh(at, at, 40.0, 40.0);
+    let page = |painter: &mut FramePainter| {
+        for _ in 0..12 {
+            for area in [small(0.0), small(320.0)] {
+                blurred(painter, 3.0, |painter| fill(painter, area, Color::BLUE));
+            }
+        }
+    };
+    let (mut painter, items) = lowered_onto(WINDOW, page);
+    painter.release_frame_graph_for_test();
+    let mut held = 0;
+    let mut inputs = 0;
+    for item in &items {
+        let DrawItem::Filter(op) = item else { continue };
+        let shared = op.shared.as_ref().expect("each shares its passes");
+        if shared.members > 0 {
+            held = 0;
+        }
+        if let BlurInput::Holds { frame, .. } = &shared.input {
+            held += frame.dim.0 * frame.dim.1;
+            inputs += 1;
+        }
+        assert!(held <= WINDOW.0 * WINDOW.1, "{held} texels at once");
+    }
+    assert!(
+        (12..24).contains(&inputs),
+        "{inputs}: pairs join while there is room"
+    );
 }

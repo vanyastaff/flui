@@ -290,7 +290,8 @@ pub(crate) struct FrameGraph {
     blur_tiles: Vec<BlurTile>,
     blur_inputs: Vec<Step>,
     blur_sheets: Vec<BlurSheet>,
-    blur_layout: BlurLayout,
+    /// One for each sheet whose pictures hold another, the outer ones taken while an inner one is lowered.
+    blur_layouts: Vec<BlurLayout>,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
     /// The runs of the group being lowered and its reads. Empty between groups.
@@ -1070,7 +1071,7 @@ impl FrameGraphBuilder<'_> {
         let Some(SharedBlur { sheet, members, .. }) = op.shared else {
             panic!("BUG: a filter that shares passes says with which");
         };
-        let mut layout = std::mem::take(&mut self.frame.blur_layout);
+        let mut layout = self.frame.blur_layouts.pop().unwrap_or_default();
         let max_extent = self.frame.max_extent;
         for op in blurs_of(&mut items[first..], sheet, members) {
             let content = op.shown_as.expect("BUG: a segment shows a shared blur");
@@ -1120,7 +1121,7 @@ impl FrameGraphBuilder<'_> {
             layout.shown.push((content, op.makes().map()));
         }
         let stage = self.blur_passes(&mut layout, context.attachment);
-        self.frame.blur_layout = layout;
+        self.frame.blur_layouts.push(layout);
         if let DrawItem::Filter(op) = &mut items[first] {
             op.stage = Some(stage);
         }
