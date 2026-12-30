@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
+- **Revised:** 2026-12-30: the colour faces an application registered stand before the common list (ADR-0505)
 - **Supersedes:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §7, its clause "The common
   list is the emoji generic" only: the emoji generic is now the platform's colour emoji faces, then
   the common list.
@@ -63,7 +64,8 @@ faces: `Segoe UI Emoji` on Windows, `Apple Color Emoji` on macOS, and `Noto Colo
 `FallbackChain` carries the list, and `install_into` sets the emoji generic to:
 
 1. the faces of that list the collection holds;
-2. then the common list;
+2. then the common list, after the colour faces an application registered
+   ([ADR-0505](ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md));
 3. each family once, in order.
 
 A platform whose two lists are both empty keeps the collection's own emoji generic, as before.

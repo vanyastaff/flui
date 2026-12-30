@@ -1118,13 +1118,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A paragraph in view is placed by a new `BreakLines` at each width that moves its lines, and each starts a `Reshaper` that reads the face again; no public call takes one to reuse.
 - The entry closes when a page of 1 000 wrapped Thai paragraphs, or of paragraphs with a larger word in each, is resized with as few allocations as the same page of plain English, as `perf_a_page_dragged_wider_allocates_as_plain_words_do` holds it for Chinese and for links.
 
-### A registered face draws only the text that names it
+### A registered family the tables name moves with the next order
 
-> **Environments:** all, the Web most · **Who it hurts:** Apps that ship a font for a script or for emoji and have text that does not come from their theme, in a build or a browser with no such font of its own · **Parity:** none (text layout has no row)
+> **Environments:** all with host fonts · **Who it hurts:** Apps that ship a font FLUI's tables name (`Noto Sans CJK JP`, `Noto Sans Thai`) for hosts whose own faces for the script are others · **Parity:** none (text layout has no row)
 
-- A face an application registers sets the text whose style names or lists its family ([ADR-0505](adr/ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)). The order walked after those families holds the host's answer and FLUI's tables alone, so text that lists nothing draws `.notdef` for a character only a registered face has. On the Web, where there is neither answer nor table, that is every script outside the bundled Roboto.
-- The face could end the order of every script, a colour face the emoji generic, and an icon face (one with no space) neither. `Collection::append_fallbacks` of fontique 0.14.0 takes one script a call, there are some 170 of them, and each call on a shared collection first copies all of its data into the handle it is called on: what that costs the thread that registers is not measured. The feed and a new locale write whole lists (`install_into`), so they have to keep such an end.
-- The entry closes when a registered Chinese face draws Chinese in a text that names no family, over a bundled-only collection and after a feed, held by a test, with the cost of a registration measured.
+- A family the application registered is walked last ([ADR-0505](adr/ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)), but `install_into` resolves the names of the tables among all the families the collection holds. So one registered before the host's faces land, or before a change of locale, stands at its place in the tables, ahead of what the host has only in its common list, and one registered later moves there at the next change. A Japanese text drawn in a shipped Chinese face takes a shipped Japanese one only then.
+- The entry closes when a registered family stands at one place whichever came first, held by a test that registers one the tables name before and after a feed.
 
 ### A field of many lines lacks some of the platform's own editing
 
