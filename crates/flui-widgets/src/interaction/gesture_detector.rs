@@ -975,8 +975,8 @@ impl GestureDetector {
     /// Say why nothing but the gesture can do what it does: drawing by hand, a signature. An audit of the
     /// screen then asks for no other way (`audit.screen`'s `no_alternative`), of this one alone and of nothing
     /// within it. Where another way can be, offer it instead: an action of the element
-    /// ([`Semantics::on_increment`](crate::Semantics::on_increment),
-    /// [`Semantics::custom_action`](crate::Semantics::custom_action)) or a
+    /// ([`Semantics::on_increment`],
+    /// [`Semantics::custom_action`]) or a
     /// [`GestureAlternatives`](crate::GestureAlternatives).
     #[must_use]
     pub fn essential_gestures(mut self, why: &'static str) -> Self {

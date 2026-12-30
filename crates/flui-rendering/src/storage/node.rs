@@ -893,7 +893,7 @@ impl RenderNode {
     }
 
     /// The handlers this node's entry of a hit path carries
-    /// ([`RenderObject::targets`](crate::traits::RenderObject::targets)).
+    /// ([`RenderObject::targets`]).
     pub(crate) fn targets(&self) -> crate::layout::Targets {
         with_entry!(self, entry => entry.render_object().targets())
     }
