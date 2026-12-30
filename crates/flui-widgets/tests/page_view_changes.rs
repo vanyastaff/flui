@@ -1,6 +1,7 @@
 //! A `PageView` whose pages change in number or whose size goes away stays on a page: under way,
 //! at rest at the end of its range, and squeezed to nothing.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -334,17 +335,27 @@ fn a_pager_squeezed_to_nothing_as_it_turns_says_the_page_it_turns_to() {
 #[test]
 fn a_pager_squeezed_to_nothing_says_the_page_it_is_left_with() {
     let controller = on(3, 1.0);
-    let mut t = Tester::mount(pager(&controller, 4, WINDOW));
-    t.settle();
-    t.replace_root(pager(&controller, 4, 0.0));
-    t.settle();
-    for (count, label) in [(2, "Page 2 of 2"), (3, "Page 3 of 3")] {
-        t.replace_root(pager(&controller, count, 0.0));
-        t.settle();
-        t.expect(&find::text(label), exists());
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let shown = |count: usize, width| {
+        let told = Rc::clone(&told);
+        let pager = PageView::new(pager_alternatives(), vec![SizedBox::shrink(); count])
+            .controller(controller.clone())
+            .on_page_changed(move |_, page| told.borrow_mut().push(page));
+        let pager = Center::new().child(SizedBox::new(width, WINDOW).child(pager));
+        Constrain::tight(Size::new(WINDOW, WINDOW)).child(pager)
+    };
+    let mut laid = lay_out(shown(4, WINDOW), tight(WINDOW, WINDOW));
+    for (count, width, expected) in [
+        (4, 0.0, &[][..]),
+        (2, 0.0, &[1][..]),
+        (4, 0.0, &[1, 3][..]),
+        (4, WINDOW, &[1, 3][..]),
+    ] {
+        laid.pump_widget(shown(count, width));
+        laid.tick();
+        laid.tick();
+        assert_eq!(*told.borrow(), expected, "{count} pages, {width} wide");
     }
-    t.replace_root(pager(&controller, 3, WINDOW));
-    t.finish();
 }
 
 /// Two pagers that follow each other stand on one page, also while neither has room.
