@@ -213,8 +213,8 @@ fn the_keyboard_that_comes_up_leaves_the_caret_in_view() {
 /// A press that rested is no press.
 /// ```diff
 /// src/text/editable_text/page_reveal.rs
-/// -        self.contact.get().is_some() || self.handles.are_held()
-/// +        self.contact.get().is_some()
+/// -        self.contact.get().is_some() || self.answers_a_press.get() || self.handles.are_held()
+/// +        self.contact.get().is_some() || self.answers_a_press.get()
 /// ```
 /// What the keyboard took under the finger is forgotten.
 /// ```diff
