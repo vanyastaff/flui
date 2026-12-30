@@ -625,7 +625,7 @@ impl AppDelivery {
     /// cannot say or panics, which leaves the launch to its own process;
     /// with no handler to ask, none is refused.
     #[cfg_attr(
-        not(any(all(windows, feature = "single-instance"), linux_host, test)),
+        not(any(all(windows, feature = "single-instance"), linux_host)),
         expect(
             dead_code,
             reason = "only the hosts that keep one instance answer a launch"
