@@ -92,6 +92,8 @@ mod blend_group;
 mod block_semantics;
 #[path = "branches.rs"]
 mod branches;
+#[path = "branches_model.rs"]
+mod branches_model;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
@@ -130,6 +132,8 @@ mod drag_and_drop;
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
 mod editable_text_apple_keys;
+#[path = "editable_text_clicks.rs"]
+mod editable_text_clicks;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
 #[expect(
@@ -339,6 +343,8 @@ mod selection_area_handles;
 )]
 #[path = "selection_area_input.rs"]
 mod selection_area_input;
+#[path = "selection_area_keys.rs"]
+mod selection_area_keys;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

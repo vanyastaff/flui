@@ -17,6 +17,10 @@ struct Options {
     /// Only the breaks written or changed since the branch left this commit.
     #[arg(long, value_name = "COMMIT")]
     since: Option<String>,
+    /// Only the breaks whose diff names this system. Without it those of every system are tried
+    /// too, and never those of another one.
+    #[arg(long)]
+    of_this_system: bool,
     /// Name the breaks and run none.
     #[arg(long)]
     list: bool,
@@ -36,7 +40,7 @@ fn main() -> Result<ExitCode> {
         .as_deref()
         .map(|commit| Earlier::at(root, commit))
         .transpose()?;
-    let mut packages = Vec::new();
+    let (mut packages, mut elsewhere) = (Vec::new(), 0);
     for sources in Sources::of_checkout(root)? {
         let package = sources.package.display().to_string();
         let mut chosen = Vec::new();
@@ -59,12 +63,23 @@ fn main() -> Result<ExitCode> {
             {
                 continue;
             }
+            match named.system() {
+                Some(system) if system != std::env::consts::OS => {
+                    elsewhere += 1;
+                    continue;
+                }
+                None if options.of_this_system => continue,
+                _ => {}
+            }
             let test = sources
                 .test_of(&named.site)
                 .with_context(|| format!("{label}: no test of the package runs it"))?;
             chosen.push((label, named, test));
         }
         packages.push((sources, chosen));
+    }
+    if elsewhere > 0 {
+        eprintln!("{elsewhere} are built on another system alone and not tried here");
     }
     let count = packages.iter().map(|(_, chosen)| chosen.len()).sum();
     let part = options.part.of(count);

@@ -43,8 +43,21 @@ impl ViewState<Root> for RootState {
     }
 }
 
-/// Red-check: leave `route_popup` out of `observe_window`, or
-/// send no close on a dismissal.
+/// Red-check: leave `route_popup` out of `observe_window`.
+/// ```diff
+/// src/app/runner/window_install.rs
+/// -            let _ = dispatch_platform_ui_runtime(
+/// -                dispatcher,
+/// -                RuntimeTask::Event(RuntimeEvent::Popup(id, event)),
+/// -            );
+/// +            let _ = (dispatcher, id, event);
+/// ```
+/// Red-check: send no close on a dismissal.
+/// ```diff
+/// /crates/flui-view/src/window_handle/popup.rs
+/// -            first.contain(|| self.close_popup(entry.id));
+/// +            first.contain(|| false);
+/// ```
 #[test]
 fn a_report_of_a_popup_reaches_what_opened_it() {
     let window = Rc::new(RefCell::new(None));
@@ -210,7 +223,29 @@ fn press(window: &HeadlessHostWindow) {
 /// A press in one window of an application takes away the popups of its other windows and leaves
 /// the pressed window's, and one its own handler opens in another window.
 ///
-/// Red-check: leave `dismiss_next` out of `RuntimeWork::run`, or read the popups after the work.
+/// Red-check: leave `dismiss_next` out of `RuntimeWork::run`.
+/// ```diff
+/// /crates/flui-runtime/src/owner/runtime_dispatch.rs
+/// -            core.dismiss_next(popups);
+/// +            let _ = popups;
+/// ```
+/// Red-check: read the popups after the work.
+/// ```diff
+/// /crates/flui-runtime/src/owner/runtime_dispatch.rs
+/// -        let popups = if self.may_press(runtime) {
+/// -            core.popups_elsewhere(runtime.id())
+/// -        } else {
+/// -            Vec::new()
+/// -        };
+/// -        first.contain(|| self.run_in_turn(core, runtime, effects));
+/// +        let presses = self.may_press(runtime);
+/// +        first.contain(|| self.run_in_turn(core, runtime, effects));
+/// +        let popups = if presses {
+/// +            core.popups_elsewhere(runtime.id())
+/// +        } else {
+/// +            Vec::new()
+/// +        };
+/// ```
 #[test]
 fn a_press_in_a_window_dismisses_the_popups_of_the_others() {
     let windows = TwoWindows::open();
@@ -236,6 +271,11 @@ fn a_press_in_a_window_dismisses_the_popups_of_the_others() {
 /// Input accepted for a window behind the press finds the window's popups gone.
 ///
 /// Red-check: queue the dismissal behind the accepted work.
+/// ```diff
+/// /crates/flui-runtime/src/owner/delivery.rs
+/// -            state.queue.push_front(OwnerWork::Runtime(work));
+/// +            state.queue.push_back(OwnerWork::Runtime(work));
+/// ```
 #[test]
 fn a_press_elsewhere_closes_a_popup_before_the_input_that_follows() {
     let windows = TwoWindows::open();
@@ -258,6 +298,11 @@ fn a_press_elsewhere_closes_a_popup_before_the_input_that_follows() {
 /// input of its own, takes away the popups of the other windows as the user's does.
 ///
 /// Red-check: let `RuntimeWork::may_press` answer for input alone.
+/// ```diff
+/// /crates/flui-runtime/src/owner/runtime_dispatch.rs
+/// -            _ => runtime.may_inject_input(),
+/// +            _ => false,
+/// ```
 #[test]
 fn a_press_of_the_agent_dismisses_the_popups_of_the_others() {
     let (window, second) = (Rc::new(RefCell::new(None)), Rc::new(RefCell::new(None)));
@@ -292,8 +337,14 @@ fn a_press_of_the_agent_dismisses_the_popups_of_the_others() {
 /// The page of a menu is drawn on the surface its window gave the popup, and the renderer lets go
 /// of the surface as the popup is taken away.
 ///
-/// Red-check: leave `route_popup_surface` out of `follow_surface`, or `draw_popups` out of
-/// `RasterSlot::pump`.
+/// Red-check: leave `route_popup_surface` out of `follow_surface`.
+/// ```diff
+/// src/app/runner/window_install.rs
+/// -        WindowRoutes::of(&**self.window.native()).route_popup_surface(move |popup, change| {
+/// -            raster_of_popups.change_popup(address, popup, change);
+/// -        });
+/// +        let _ = (raster_of_popups, address);
+/// ```
 #[test]
 fn a_menu_is_drawn_on_the_surface_of_its_popup() {
     let button = MenuAnchor::new(|menu, _| {
@@ -335,6 +386,12 @@ fn a_menu_is_drawn_on_the_surface_of_its_popup() {
 /// popup shown; the item it chooses closes it.
 ///
 /// Red-check: deliver the input of a popup to `InputSurface::Window`.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -    let surface = popup.map_or(InputSurface::Window, InputSurface::Popup);
+/// +    let _ = popup;
+/// +    let surface = InputSurface::Window;
+/// ```
 #[test]
 fn a_press_on_a_popup_chooses_the_item_under_it() {
     let chosen = Rc::new(Cell::new(0));

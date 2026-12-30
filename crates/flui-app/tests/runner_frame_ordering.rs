@@ -123,8 +123,8 @@ fn production_lines(source: &str) -> Vec<&str> {
 
 /// The `app/runner/` module reaches a frame only through `UiRuntime::pump`.
 ///
-/// Red-check: change any site back to `scheduler.drive_frame(...)`
-/// around `render_frame`, or to `handle_begin_frame`.
+/// A runner that called `drive_frame` or `handle_begin_frame` around its render would name one of
+/// the calls refused here.
 fn every_runner_frame_site_drives_the_ui_runtime_pump() {
     let code_lines: Vec<&str> = RUNNER_SOURCES
         .iter()
@@ -181,8 +181,12 @@ fn every_runner_frame_site_drives_the_ui_runtime_pump() {
 /// page timer would ask a frame for again. Runtime contract tests cover those
 /// effects.
 ///
-/// Red-check: delete the `ui_runtime.pump_background();` call from the desktop
-/// `PumpBackground` arm and this fails (one site fewer).
+/// Red-check: take the `pump_background` call out of the desktop's `PumpBackground` arm, one site
+/// fewer.
+/// ```diff
+/// src/app/runner/desktop.rs
+/// -                ui_runtime.pump_background();
+/// ```
 fn every_background_wake_calls_pump_background() {
     let code_lines: Vec<&str> = RUNNER_SOURCES
         .iter()
@@ -205,8 +209,8 @@ fn every_background_wake_calls_pump_background() {
 /// stamped `SceneSnapshot` through its window's slot on the raster executor
 /// (ADR-0305): the desktop, Android, iOS and web runners alike.
 ///
-/// Red-check: give any runner a renderer of its own that it draws through
-/// directly, and the slot count here breaks.
+/// A runner that draws through a renderer of its own builds no slot, and the count of slots here
+/// breaks.
 fn frame_sites_drive_the_raster_executor() {
     // `main` split the flat `runner.rs` into the `runner/` module, so this
     // pin scans every file in it (the shared `RUNNER_SOURCES` list) rather

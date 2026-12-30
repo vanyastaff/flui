@@ -314,9 +314,6 @@ pub(super) struct ComposingState {
 ///
 /// # Not supported
 ///
-/// - **Shift-click extension and triple-tap line selection.** A tap, a drag,
-///   a double tap, the touch handles and Shift with a key make every other
-///   selection.
 /// - **Input formatters**: no validation or transformation pipeline.
 ///
 /// # Left and right
