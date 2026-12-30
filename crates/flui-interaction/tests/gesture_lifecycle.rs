@@ -20,8 +20,9 @@ use flui_foundation::ManualClock;
 use flui_foundation::geometry::Offset;
 use flui_foundation::testing::goals::{Goal, Goals};
 use flui_interaction::events::{
-    PointerButton, PointerEvent, PointerKind, make_down_event_for_id_with_button,
-    make_move_event_for_id, make_up_event_for_id, make_up_event_for_id_with_button,
+    PointerButton, PointerEvent, PointerKind, make_down_event_for_id,
+    make_down_event_for_id_with_button, make_move_event_for_id, make_up_event_for_id,
+    make_up_event_for_id_with_button,
 };
 use flui_interaction::gesture::{
     GestureArena, GestureArenaEntry, GestureArenaMember, GestureComposition, GestureDisposition,
@@ -33,8 +34,8 @@ use flui_interaction::{
         DoubleTapGestureRecognizer, DragAxis, DragGestureRecognizer, GestureEndReason,
         GestureRecognizer, HoldGestureRecognizer, LongPressGestureRecognizer, MultiDragAxis,
         MultiDragEndDetails, MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails,
-        MultiTapGestureRecognizer, ScaleGestureRecognizer, TapAndDragGestureRecognizer,
-        TapGestureRecognizer,
+        MultiTapCount, MultiTapGestureRecognizer, ScaleGestureRecognizer,
+        TapAndDragGestureRecognizer, TapGestureRecognizer,
     },
     ids::PointerId,
     pointer::{HitTestResult, InteractionLane},
@@ -1029,6 +1030,127 @@ fn held_arena_swept_on_up_leaves_room_for_the_next_contact() {
     assert!(arena.is_empty());
 }
 
+fn a_contest_waits_for_every_member_that_holds_it() {
+    let arena = GestureArena::new();
+    let pointer = PointerId::new(std::num::NonZeroU64::MIN);
+    let members: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+    let entries = members.each_ref().map(|member| arena.add(pointer, member));
+    arena.close(pointer);
+    entries[0].hold();
+    entries[1].hold();
+    entries[0].sweep();
+    entries[0].resolve(GestureDisposition::Rejected);
+    entries[0].release();
+    assert!(arena.contains(pointer), "the second member still holds");
+    assert_eq!(members[1].get(), (0, 0));
+    entries[1].resolve(GestureDisposition::Rejected);
+    entries[1].release();
+    assert_eq!(members[2].get(), (1, 0), "the member that never held wins");
+    assert!(arena.is_empty());
+}
+
+fn a_holder_that_goes_away_holds_nothing() {
+    // The first of two holders goes without letting go, before the second lets go or after it.
+    // Two others are left: a member left alone would win by default, held or not.
+    for goes_first in [true, false] {
+        let arena = GestureArena::new();
+        let pointer = PointerId::new(std::num::NonZeroU64::MIN);
+        let gone = Rc::new(Verdicts::default());
+        let [waits, tap, other]: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let gone_entry = arena.add(pointer, &gone);
+        let waits_entry = arena.add(pointer, &waits);
+        arena.add(pointer, &tap);
+        arena.add(pointer, &other);
+        arena.close(pointer);
+        gone_entry.hold();
+        waits_entry.hold();
+        waits_entry.sweep();
+        let mut gone = Some(gone);
+        if goes_first {
+            gone.take();
+        }
+        waits_entry.resolve(GestureDisposition::Rejected);
+        waits_entry.release();
+        drop(gone);
+        arena.drain_deferred_resolutions();
+        assert_eq!(tap.get(), (1, 0), "the holder went first: {goes_first}");
+        assert_eq!(other.get(), (0, 1));
+        assert!(arena.is_empty());
+    }
+}
+
+fn a_cancelled_hold_leaves_the_contest_to_the_next_drain() {
+    type Waiting = fn(GestureArena) -> Rc<dyn GestureRecognizer>;
+    let double_tap: Waiting = |arena| DoubleTapGestureRecognizer::builder(arena).build();
+    let multi_tap: Waiting =
+        |arena| MultiTapGestureRecognizer::builder(arena, MultiTapCount::TWO).build();
+    for (name, waiting) in [("double tap", double_tap), ("multi tap", multi_tap)] {
+        // A contest that no binding drives is abandoned by a cancel instead.
+        let lane = Lane::new();
+        let arena = &lane.arena;
+        let pointer = id(1);
+        let waits = waiting(arena.clone());
+        let at = Offset::new(10.0, 10.0);
+        let down = make_down_event_for_id(pointer, at, PointerKind::Touch).expect("a valid sample");
+        waits.add_pointer(PointerDispatch::at_root(&down));
+        let [tap, other]: [_; 2] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        arena.add(pointer, &tap);
+        arena.add(pointer, &other);
+        arena.close(pointer);
+        if name == "double tap" {
+            let up = make_up_event_for_id(pointer, at, PointerKind::Touch).expect("a valid sample");
+            waits.handle_event(PointerDispatch::at_root(&up));
+        }
+        arena.sweep(pointer);
+        assert_eq!(tap.get(), (0, 0), "{name} holds the contest");
+        let _ = waits.cancel();
+        // What cancels it may be about to cancel the others too.
+        assert_eq!(tap.get(), (0, 0), "{name} is still being cancelled");
+        arena.drain_deferred_resolutions();
+        assert_eq!((tap.get(), other.get()), ((1, 0), (0, 1)), "{name}");
+        assert!(arena.is_empty());
+    }
+}
+
+fn a_hold_cancelled_while_the_contact_lifts_ends() {
+    type Waiting = fn(GestureArena) -> Rc<dyn GestureRecognizer>;
+    let double_tap: Waiting = |arena| DoubleTapGestureRecognizer::builder(arena).build();
+    let multi_tap: Waiting =
+        |arena| MultiTapGestureRecognizer::builder(arena, MultiTapCount::TWO).build();
+    for (name, waiting) in [("double tap", double_tap), ("multi tap", multi_tap)] {
+        let lane = Lane::new();
+        let waits = waiting(lane.arena.clone());
+        let others: [_; 2] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let (arena, member, contenders) = (lane.arena.clone(), Rc::clone(&waits), others.clone());
+        lane.binding
+            .pointer_router()
+            .add_global_handler(Rc::new(move |event| {
+                let dispatch = PointerDispatch::at_root(event);
+                match event {
+                    PointerEvent::Down(_) => {
+                        member.add_pointer(dispatch);
+                        for contender in &contenders {
+                            arena.add(id(1), contender);
+                        }
+                    }
+                    PointerEvent::Up(_) => {
+                        member.handle_event(dispatch);
+                        let _ = member.cancel();
+                    }
+                    _ => {}
+                }
+            }));
+        let at = Offset::new(10.0, 10.0);
+        let down = make_down_event_for_id(id(1), at, PointerKind::Touch).expect("a valid sample");
+        lane.send(&down);
+        let up = make_up_event_for_id(id(1), at, PointerKind::Touch).expect("a valid sample");
+        lane.send(&up);
+        let verdicts = others.each_ref().map(|other| other.get());
+        assert_eq!(verdicts, [(1, 0), (0, 1)], "{name}");
+        assert!(lane.arena.is_empty(), "{name}");
+    }
+}
+
 fn standalone_arena_capacity_does_not_refuse_contacts() {
     for capacity in [0, 1] {
         let arena = GestureArena::with_capacity(capacity);
@@ -1733,6 +1855,22 @@ fn gesture_lifecycle_matrix() {
         (
             "held_arena_swept_on_up_leaves_room_for_the_next_contact",
             held_arena_swept_on_up_leaves_room_for_the_next_contact,
+        ),
+        (
+            "a_contest_waits_for_every_member_that_holds_it",
+            a_contest_waits_for_every_member_that_holds_it,
+        ),
+        (
+            "a_holder_that_goes_away_holds_nothing",
+            a_holder_that_goes_away_holds_nothing,
+        ),
+        (
+            "a_cancelled_hold_leaves_the_contest_to_the_next_drain",
+            a_cancelled_hold_leaves_the_contest_to_the_next_drain,
+        ),
+        (
+            "a_hold_cancelled_while_the_contact_lifts_ends",
+            a_hold_cancelled_while_the_contact_lifts_ends,
         ),
         (
             "mouse_drift_beyond_the_precise_slop_cancels_taps_and_presses",
