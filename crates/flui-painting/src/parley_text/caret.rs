@@ -114,6 +114,8 @@ pub(crate) struct Beside {
 pub(crate) struct RunBeside {
     pub(crate) text: Range<usize>,
     pub(crate) direction: TextDirection,
+    /// Whether nothing is painted past it on the line.
+    pub(crate) ends_line: bool,
 }
 
 impl PlacedLine {
@@ -146,6 +148,23 @@ impl PlacedLine {
         }
     }
 
+    /// Where a caret stands at the `side` end of what the line shows of `range`: at the outermost
+    /// cluster of it, on that side of its text.
+    fn edge(&self, range: &Range<usize>, side: LineSide) -> Option<TextPosition> {
+        let end = range.end.min(self.text_end);
+        let mut shown = (self.clusters.iter())
+            .filter(|cluster| cluster.range.start < end && range.start < cluster.range.end);
+        let cluster = match side {
+            LineSide::Left => shown.next()?,
+            LineSide::Right => shown.next_back()?,
+        };
+        Some(if (side == LineSide::Left) == cluster.rtl {
+            TextPosition::upstream(cluster.range.end.min(end))
+        } else {
+            TextPosition::downstream(cluster.range.start.max(range.start))
+        })
+    }
+
     /// The stretch of one direction on `side` of a caret that stands `among` the clusters, at
     /// byte `offset` where that is inside one. A hard break paints nothing and is in no stretch.
     fn run_beside(&self, among: Among, offset: usize, side: LineSide) -> Option<RunBeside> {
@@ -153,7 +172,7 @@ impl PlacedLine {
             Among::Between(at) => self.clusters.split_at(at),
             Among::Inside(at) => (&self.clusters[..=at], &self.clusters[at..]),
         };
-        let shown = |cluster: &&Placed| !cluster.hard_break;
+        let shown = |cluster: &&Placed| cluster.range.start < self.text_end;
         match side {
             LineSide::Left => run_of(left.iter().rev().filter(shown), among, offset, side),
             LineSide::Right => run_of(right.iter().filter(shown), among, offset, side),
@@ -197,6 +216,7 @@ fn run_of<'a>(
     Some(RunBeside {
         text,
         direction: first.direction(),
+        ends_line: clusters.peek().is_none(),
     })
 }
 
@@ -363,13 +383,6 @@ impl ParagraphLayout {
                 leading,
             ),
             (Some(before), _) if position.affinity == TextAffinity::Upstream => trailing(before),
-            // Before a hard break the caret ends the line's text, as it does on the last line,
-            // which has none.
-            (Some(before), Some((line, at)))
-                if before.0 == line && lines[line].clusters[at].hard_break =>
-            {
-                trailing(before)
-            }
             (_, Some(after)) => leading(after),
             (Some(before), None) => trailing(before),
             (None, None) => {
@@ -403,18 +416,19 @@ impl ParagraphLayout {
     /// Where a caret stands at the `side` end of line `index`; `None` for a line that shows no
     /// text, or past the last kept one.
     pub(crate) fn line_edge(&self, index: usize, side: LineSide) -> Option<TextPosition> {
-        let mut shown =
-            (self.placed_lines().get(index)?.clusters.iter()).filter(|cluster| !cluster.hard_break);
-        let cluster = match side {
-            LineSide::Left => shown.next()?,
-            LineSide::Right => shown.next_back()?,
-        };
-        let position = if (side == LineSide::Left) == cluster.rtl {
-            TextPosition::upstream(cluster.range.end)
-        } else {
-            TextPosition::downstream(cluster.range.start)
-        };
-        Some(position)
+        let line = self.placed_lines().get(index)?;
+        line.edge(&(line.text_start..line.text_end), side)
+    }
+
+    /// Where a caret stands at the `side` end of what is painted of `range`; `None` for a range
+    /// over several lines, over a line break or over nothing painted.
+    pub(crate) fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        let lines = self.placed_lines();
+        let first = lines.partition_point(|line| line.text_start <= range.start);
+        let line = lines.get(first.checked_sub(1)?)?;
+        (range.end <= line.text_end)
+            .then(|| line.edge(&range, side))
+            .flatten()
     }
 
     /// The top-left of the caret before the text at `position`, in the

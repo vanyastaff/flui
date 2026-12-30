@@ -407,6 +407,10 @@ impl FieldText {
         ask!(self, painter => painter.step_to_side(from, side, unit))
     }
 
+    pub(super) fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        ask!(self, painter => painter.painted_edge(range, side))
+    }
+
     pub(super) fn reading_direction(&self, position: TextPosition) -> TextDirection {
         ask!(self, painter => painter.reading_direction(position))
     }

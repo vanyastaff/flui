@@ -161,3 +161,42 @@ pub(crate) fn a_paragraph_reads_its_own_way_in_an_application_of_the_other() {
         scene.t.finish();
     }
 }
+
+/// The keys follow the paragraph of the anchor while a selection crosses one of the other
+/// direction. An arrow leaves a selection over several lines at its end in the text, and a word
+/// key goes on from the caret, or on macOS from the end of the selection painted on that side.
+///
+/// Red-check: follow the paragraph of the caret.
+/// ```diff
+/// src/text/editable_text/line_keys.rs
+/// -let at = if !extend || selection.is_empty() {
+/// +let at = if true {
+/// ```
+/// Red-check: go on from the caret on macOS too.
+/// ```diff
+/// src/text/editable_text/line_keys.rs
+/// -let leaves = !selection.is_empty() && (apple || !by_word);
+/// +let leaves = !selection.is_empty() && !by_word;
+/// ```
+pub(crate) fn an_arrow_and_a_selection_over_turning_text() {
+    let lines = "one\n\u{5D0}\u{5D1}\u{5D2}";
+    for (platform, text, key, (anchor, caret), selected) in [
+        (Linux, lines, "Shift+ArrowRight", (2, 6), 2..8),
+        (Linux, lines, "Shift+ArrowLeft", (6, 2), 3..6),
+        (Linux, "one two\nthree", "ArrowRight", (2, 10), 10..10),
+        (Linux, "one two\nthree", "ArrowLeft", (2, 10), 2..2),
+        (Linux, MIXED, "Control+ArrowRight", (6, 10), 11..11),
+        (MacOS, MIXED, "Alt+ArrowRight", (6, 10), 4..4),
+    ] {
+        let mut scene = Scene::on(platform, text, FieldLines::many(..)).focused();
+        scene.controller.set_selection(anchor, caret);
+        scene.t.pump();
+        scene.t.press_keys(&[key]);
+        assert_eq!(
+            scene.controller.selection(),
+            selected,
+            "{key} from {anchor}..{caret} of {text:?} on {platform:?}"
+        );
+        scene.t.finish();
+    }
+}

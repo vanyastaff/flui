@@ -1,5 +1,7 @@
 //! A caret stepped to a side of the screen, over lines whose text turns.
 
+use std::ops::Range;
+
 use flui_foundation::TextDirection::{self, Ltr, Rtl};
 use flui_painting::TextSizing;
 use flui_painting::text_boundaries::{
@@ -10,8 +12,9 @@ use flui_painting::typography::{LineSide, TextPosition, TextSpan, TextStyle};
 use flui_painting::{FontCollection, LongTextPainter, TextContext, TextMeasurement, TextPainter};
 
 /// Texts that turn: words of both directions, numbers in right-to-left text, a line that starts
-/// or ends against its direction, breaks and an empty line between such lines.
-const TEXTS: [&str; 9] = [
+/// or ends against its direction, breaks and an empty line between such lines, a carriage return,
+/// lines of one direction long enough to wrap, and an indented word after a number.
+const TEXTS: [&str; 14] = [
     "one two",
     "\u{5D0}\u{5D1}\u{5D2} \u{5D3}\u{5D4}",
     "abc \u{5D0}\u{5D1}\u{5D2} def",
@@ -21,6 +24,11 @@ const TEXTS: [&str; 9] = [
     "abc \u{5D0}\u{5D1}\n\u{5D2}\u{5D3} def\n\n\u{5D4}\u{5D5} 1 k\nxyz \u{5D6}",
     "e\u{301} \u{1F1FA}\u{1F1F8} \u{5D0}\u{5B8}\u{5D1} fi",
     "one \u{5D0}\u{5D1}\u{5D2} two \u{5D3}\u{5D4}\u{5D5} three \u{5D6}\u{5D7}\u{5D8} four",
+    "abc\r\nxyz",
+    "one two three four five six",
+    "\u{5D0}\u{5D1}\u{5D2}\u{5D3}\u{5D4} \u{5D5}\u{5D6}\u{5D7}\u{5D8} \u{5D9}\u{5DB}\u{5DC}\u{5DE} \u{5E0}\u{5E1}\u{5E2}\u{5E4}",
+    "\u{5D0}\u{5D1} 123\nabc \u{5D0}",
+    "abc \u{5D0}\n  \u{5D1}\u{5D2} def",
 ];
 
 /// The two painters a field lays its text out in, asked one way.
@@ -51,6 +59,13 @@ impl Laid {
         match self {
             Self::Line(painter) => painter.step_to_side(from, side, unit),
             Self::Lines(painter) => painter.step_to_side(from, side, unit),
+        }
+    }
+
+    fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        match self {
+            Self::Line(painter) => painter.painted_edge(range, side),
+            Self::Lines(painter) => painter.painted_edge(range, side),
         }
     }
 
@@ -123,8 +138,8 @@ fn walk(laid: &Laid, from: TextPosition, side: LineSide, unit: Unit) -> Vec<Text
 /// painted.
 /// ```diff
 /// src/text_painter/side_step.rs
-/// -(left && edge.offset != entry).then_some(edge)
-/// +(left && false).then_some(edge)
+/// -if edge.offset != entry || !past {
+/// +if !past {
 /// ```
 #[test]
 fn a_caret_goes_to_its_side_over_text_of_either_direction() {
@@ -133,7 +148,7 @@ fn a_caret_goes_to_its_side_over_text_of_either_direction() {
             for width in [f64::INFINITY, 90.0] {
                 for laid in Laid::both(text, direction, width) {
                     let what = format!("{text:?} {direction:?} in {width}");
-                    let (back, on) = sides(direction);
+                    let (back, on) = sides(laid.reading(TextPosition::downstream(0)));
                     let start = *walk(&laid, TextPosition::downstream(0), back, character)
                         .last()
                         .expect("one place at least");
@@ -157,13 +172,16 @@ fn a_caret_goes_to_its_side_over_text_of_either_direction() {
                         there.len()
                     );
                     let end = *there.last().expect("one place at least");
-                    let again = walk(&laid, end, back, character);
-                    for place in &again {
-                        assert!(
-                            there.iter().any(|on| laid.at(*on) == laid.at(*place)),
-                            "{what}: {place:?} is passed one way only"
-                        );
-                    }
+                    let mut again = walk(&laid, end, back, character);
+                    again.reverse();
+                    let at = |places: &[TextPosition]| -> Vec<(usize, f64)> {
+                        places.iter().map(|&place| laid.at(place)).collect()
+                    };
+                    assert_eq!(
+                        at(&again),
+                        at(&there),
+                        "{what}: {there:?} there, {again:?} back"
+                    );
                 }
             }
         }
@@ -176,8 +194,8 @@ fn a_caret_goes_to_its_side_over_text_of_either_direction() {
 /// Red-check: go by words past the place where the text turns.
 /// ```diff
 /// src/text_painter/side_step.rs
-/// -if is_last && direction == base {
-/// +if direction == base {
+/// -&& run.direction == way.base
+/// +&& (run.direction == way.base || true)
 /// ```
 #[test]
 fn a_word_step_ends_where_the_text_turns() {
@@ -185,7 +203,7 @@ fn a_word_step_ends_where_the_text_turns() {
         for direction in [Ltr, Rtl] {
             for laid in Laid::both(text, direction, f64::INFINITY) {
                 let what = format!("{text:?} {direction:?}");
-                let (back, on) = sides(direction);
+                let (back, on) = sides(laid.reading(TextPosition::downstream(0)));
                 let first = |from, side| {
                     let characters = walk(&laid, from, side, character);
                     *characters.last().expect("one place at least")
@@ -222,7 +240,7 @@ fn a_word_step_ends_where_the_text_turns() {
             TextPosition::upstream(4),
             TextPosition::downstream(4),
             TextPosition::downstream(11),
-            TextPosition::downstream(14),
+            TextPosition::upstream(14),
         ]
     );
 }
@@ -236,12 +254,6 @@ fn a_word_step_ends_where_the_text_turns() {
 /// -let base = self.reading(line).unwrap_or_else(|| self.direction());
 /// +let base = self.direction();
 /// ```
-/// Red-check: paint the caret before a break at the break, on the application's side.
-/// ```diff
-/// src/parley_text/caret.rs
-/// -if before.0 == line && lines[line].clusters[at].hard_break =>
-/// +if false && before.0 == line && lines[line].clusters[at].hard_break =>
-/// ```
 #[test]
 fn a_paragraph_that_reads_one_way_goes_on_that_way() {
     let english = "one two three\nfour, 5";
@@ -252,10 +264,11 @@ fn a_paragraph_that_reads_one_way_goes_on_that_way() {
                 let what = format!("{text:?} in {width}");
                 let end_of_first = text.find('\n').expect("two lines");
                 let (back, on) = sides(own);
-                let next = laid.step(TextPosition::downstream(end_of_first), on, character);
+                let end = TextPosition::upstream(end_of_first);
+                let next = laid.step(end, on, character);
                 assert_eq!(next, TextPosition::downstream(end_of_first + 1), "{what}");
                 let before = laid.step(next, back, character);
-                assert_eq!(before, TextPosition::downstream(end_of_first), "{what}");
+                assert_eq!(before, end, "{what}");
                 for offset in [0, end_of_first, text.len()] {
                     let at = TextPosition::downstream(offset);
                     assert_eq!(laid.reading(at), own, "{what} at {offset}");
@@ -267,6 +280,56 @@ fn a_paragraph_that_reads_one_way_goes_on_that_way() {
         for laid in Laid::both(text, Rtl, f64::INFINITY) {
             let at = TextPosition::downstream(0);
             assert_eq!(laid.reading(at), reads, "{text:?} in right-to-left text");
+        }
+    }
+}
+
+/// The end of a range on a side is at a character of the range, though the next one along the
+/// screen, of the other direction, stands at the same place. A range over a break has none.
+///
+/// Red-check: answer for the whole line.
+/// ```diff
+/// src/parley_text/caret.rs
+/// -.then(|| line.edge(&range, side))
+/// +.then(|| line.edge(&(line.text_start..line.text_end), side))
+/// ```
+#[test]
+fn the_painted_end_of_a_range_is_its_own() {
+    let text = "abc \u{5D0}\u{5D1}\u{5D2} def\nxyz";
+    for laid in Laid::both(text, Ltr, f64::INFINITY) {
+        let edges = |range: Range<usize>| {
+            (
+                laid.painted_edge(range.clone(), LineSide::Left),
+                laid.painted_edge(range, LineSide::Right),
+            )
+        };
+        let (up, down) = (TextPosition::upstream, TextPosition::downstream);
+        assert_eq!(edges(0..4), (Some(down(0)), Some(up(4))));
+        assert_eq!(edges(6..10), (Some(up(10)), Some(down(6))));
+        assert_eq!(edges(16..17), (Some(down(16)), Some(up(17))));
+        assert_eq!(edges(0..15), (None, None), "over the break");
+        assert_eq!(edges(3..17), (None, None), "over two lines");
+    }
+}
+
+/// A paragraph that turns reads the application's way on each of its lines, one of a single
+/// Hebrew word included.
+///
+/// Red-check: read each line by itself.
+/// ```diff
+/// src/parley_text/caret.rs
+/// -let wraps = |pair: &[PlacedLine]| pair[0].text_end == pair[1].text_start;
+/// +let wraps = |_: &[PlacedLine]| false;
+/// ```
+#[test]
+fn a_wrapped_paragraph_reads_one_way_on_every_line() {
+    let text = TEXTS[8];
+    for laid in Laid::both(text, Ltr, 45.0) {
+        let last = laid.at(TextPosition::downstream(text.len())).0;
+        assert!(last >= 4, "a line for each word: {last}");
+        for cluster in graphemes(text) {
+            let at = TextPosition::downstream(cluster.start);
+            assert_eq!(laid.reading(at), Ltr, "at {cluster:?}");
         }
     }
 }

@@ -5,6 +5,8 @@
 //! caret, takes its place in the text from there, and stops where the stretch ends: the text goes
 //! on elsewhere on the line.
 
+use std::ops::Range;
+
 use flui_foundation::TextDirection;
 
 use super::{LongTextPainter, TextPainter};
@@ -31,93 +33,167 @@ trait Lines {
         unit: impl Fn(&str, usize, bool) -> usize,
     ) -> TextPosition {
         let Beside { line, run } = self.beside(from, side);
-        // Whether text of the paragraph's own direction goes on that way.
         let base = self.reading(line).unwrap_or_else(|| self.direction());
-        let onward = (side == LineSide::Right) == (base == TextDirection::Ltr);
+        let way = Way { side, base };
         let Some(bounds) = self.bounds(line) else {
             return from;
         };
-        let Some(RunBeside { text, direction }) = run else {
-            // At the last end of the text there is nowhere to go, though the text may start or end
-            // elsewhere on the line.
-            if next_line(line, onward)
-                .and_then(|next| self.bounds(next))
-                .is_none()
-            {
-                return from;
-            }
-            let edge = if onward {
-                bounds.text.end
+        if let Some(run) = &run {
+            let to = if way.goes_on(run.direction) {
+                unit(self.text(), run.text.start, true)
             } else {
-                bounds.text.start
+                unit(self.text(), run.text.end, false)
             };
-            return self.settle(line, &bounds, unit(self.text(), edge, onward), side, base);
-        };
-        let forward = onward == (direction == base);
-        let to = if forward {
-            unit(self.text(), text.start, true)
-        } else {
-            unit(self.text(), text.end, false)
-        };
-        // The paragraph's own text at the end of the line goes on past it.
-        let is_last = if onward {
-            text.end == bounds.text.end
-        } else {
-            text.start == bounds.text.start
-        };
-        if is_last && direction == base {
-            return self.settle(line, &bounds, to, side, base);
+            return self.reach(way, line, bounds, run, to);
         }
-        // The far side of what the step went over, which at the stretch's end is painted apart
-        // from the text that follows.
-        if forward && to >= text.end {
-            TextPosition::upstream(text.end)
+        // At the last end of the text there is nowhere to go, though the text may start or end
+        // elsewhere on the line.
+        let next = way.next_line(line);
+        let Some(there) = next.and_then(|next| self.bounds(next)) else {
+            return from;
+        };
+        let next = next.unwrap_or(line);
+        let edge = if way.onward() {
+            bounds.text.end
         } else {
-            TextPosition::downstream(to.max(text.start))
+            bounds.text.start
+        };
+        let near = self.near_edge(way, next, &there);
+        // The end of a line that wraps is the place the line after it starts at, so a step back goes
+        // on past it.
+        let is_wrap = !way.onward() && near.offset == edge;
+        if from.offset == edge || is_wrap {
+            self.enter(way, next, there, unit(self.text(), edge, way.onward()))
+        } else {
+            // The text of the line ends elsewhere on it, so none of the next line is passed yet.
+            near
         }
     }
 
-    /// A caret at byte `to` of the text, where a step from `line` to `side` over text of `base` took
-    /// it. On the line that way it stands at the near end first, where that shows other text than
-    /// the line starts or ends with.
-    fn settle(
+    /// The caret a step that goes over `run` of `line` to byte `to` leaves: there, or where the
+    /// run ends first.
+    fn reach(
         &self,
+        way: Way,
         line: usize,
-        bounds: &TextLineBounds,
+        bounds: TextLineBounds,
+        run: &RunBeside,
         to: usize,
-        side: LineSide,
-        base: TextDirection,
     ) -> TextPosition {
-        let onward = (side == LineSide::Right) == (base == TextDirection::Ltr);
-        let near = match side {
-            LineSide::Left => LineSide::Right,
-            LineSide::Right => LineSide::Left,
-        };
-        let turned = next_line(line, onward).and_then(|next| {
-            let there = self.bounds(next)?;
-            let left = if onward {
+        // Only the paragraph's own text goes on past the end of a line, and only from its last run
+        // in the text and on the screen both.
+        let is_last = run.ends_line
+            && run.direction == way.base
+            && if way.onward() {
+                run.text.end == bounds.text.end
+            } else {
+                run.text.start == bounds.text.start
+            };
+        if is_last
+            && let Some(next) = way.next_line(line)
+            && let Some(there) = self.bounds(next)
+        {
+            let leaves = if way.onward() {
                 to >= there.text.start
             } else {
                 to < bounds.text.start
             };
-            let entry = if onward {
-                there.text.start
+            if leaves {
+                return self.enter(way, next, there, to);
+            }
+        }
+        // The far side of what the step went over: at the run's end the text that follows is
+        // painted apart.
+        if way.goes_on(run.direction) && to >= run.text.end {
+            TextPosition::upstream(run.text.end)
+        } else {
+            TextPosition::downstream(to.max(run.text.start))
+        }
+    }
+
+    /// The caret a step to byte `to` leaves when it comes to `line`, or passes it.
+    ///
+    /// It stands at the near end of the line first where that shows other text than the line starts
+    /// or ends with, and goes no further than the text there does.
+    fn enter(
+        &self,
+        way: Way,
+        mut line: usize,
+        mut bounds: TextLineBounds,
+        to: usize,
+    ) -> TextPosition {
+        loop {
+            let edge = self.near_edge(way, line, &bounds);
+            let (entry, past) = if way.onward() {
+                (bounds.text.start, to > bounds.text.start)
             } else {
-                there.text.end
+                (bounds.text.end, to < bounds.text.end)
             };
-            let edge = self.line_edge(next, near)?;
-            (left && edge.offset != entry).then_some(edge)
-        });
-        turned.unwrap_or(TextPosition::downstream(to))
+            if edge.offset != entry || !past {
+                return edge;
+            }
+            let run = self.beside(edge, way.side).run;
+            let next = way.next_line(line);
+            let next = next.and_then(|next| Some((next, self.bounds(next)?)));
+            let passes = next.as_ref().is_some_and(|(_, there)| {
+                if way.onward() {
+                    to >= there.text.start
+                } else {
+                    to < bounds.text.start
+                }
+            });
+            let turns = run
+                .as_ref()
+                .is_some_and(|run| !(run.ends_line && run.direction == way.base));
+            match (run, next) {
+                (_, Some((next, there))) if passes && !turns => (line, bounds) = (next, there),
+                (Some(run), _) => return self.reach(way, line, bounds, &run, to),
+                (None, _) => return TextPosition::downstream(to),
+            }
+        }
+    }
+
+    /// Where a caret that goes `way` comes to `line`.
+    fn near_edge(&self, way: Way, line: usize, bounds: &TextLineBounds) -> TextPosition {
+        let near = match way.side {
+            LineSide::Left => LineSide::Right,
+            LineSide::Right => LineSide::Left,
+        };
+        self.line_edge(line, near).unwrap_or_else(|| {
+            TextPosition::downstream(if way.onward() {
+                bounds.text.start
+            } else {
+                bounds.text.end
+            })
+        })
     }
 }
 
-/// The line after `line` in the text, or the one before it.
-fn next_line(line: usize, onward: bool) -> Option<usize> {
-    if onward {
-        line.checked_add(1)
-    } else {
-        line.checked_sub(1)
+/// The side a step goes to, in a paragraph that reads in `base`.
+#[derive(Clone, Copy)]
+struct Way {
+    side: LineSide,
+    base: TextDirection,
+}
+
+impl Way {
+    /// Whether text of `direction` goes on that way, or back.
+    fn goes_on(self, direction: TextDirection) -> bool {
+        (self.side == LineSide::Right) == (direction == TextDirection::Ltr)
+    }
+
+    /// Whether the lines do.
+    fn onward(self) -> bool {
+        self.goes_on(self.base)
+    }
+
+    /// The line after `line` in the text, or the one before it.
+    fn next_line(self, line: usize) -> Option<usize> {
+        if self.onward() {
+            line.checked_add(1)
+        } else {
+            line.checked_sub(1)
+        }
     }
 }
 
@@ -210,8 +286,21 @@ impl TextPainter {
         Paragraph(self).step(from, side, unit)
     }
 
-    /// The way the paragraph of a caret at `position` reads: that of its words, where they all read one
-    /// way, and the text's own where they turn or there are none.
+    /// Where a caret stands at the `side` end of what is painted of `range`; `None` for a range over
+    /// several lines, over a line break or over nothing painted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](Self::layout) has not been called.
+    #[must_use]
+    pub fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        self.laid_out("painted_edge")
+            .layout
+            .painted_edge(range, side)
+    }
+
+    /// The way the paragraph of a caret at `position` reads: that of its words and numbers, where all
+    /// read one way, and the text's own where they turn or there are none.
     ///
     /// It says which side of the line is on in the text for a key that names a side and moves by
     /// the text: English in a field of a right-to-left application goes on to the right.
@@ -243,6 +332,17 @@ impl LongTextPainter {
         unit: impl Fn(&str, usize, bool) -> usize,
     ) -> TextPosition {
         Blocks(self).step(from, side, unit)
+    }
+
+    /// Where a caret stands at the `side` end of what is painted of `range`; `None` for a range over
+    /// several lines, over a line break or over nothing painted.
+    ///
+    /// # Panics
+    ///
+    /// Panics without a [layout](Self::has_layout).
+    #[must_use]
+    pub fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        self.edge_of(range, side)
     }
 
     /// The way the paragraph of a caret at `position` reads, as [`TextPainter::reading_direction`]

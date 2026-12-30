@@ -1096,7 +1096,7 @@ against a clone):
   the next line's start and `Upstream` at the previous line's end, as in
   Flutter; across a bidi run boundary it picks the run. After a hard break, a
   trailing one included, the caret starts the next line whatever the
-  affinity, and before one it ends the text of its line, as on a last line, which has no break.
+  affinity.
 - **A step to a side goes over what is painted there.** `TextPainter::step_to_side` and
   `LongTextPainter::step_to_side` take the stretch of one direction beside the caret, step on in the text
   or back in it by that direction, and stop at the latest where the stretch ends; Flutter 3.50.4 steps by

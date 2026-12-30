@@ -540,6 +540,10 @@ fn text_field_directions() {
                 "editable_text_directions::a_paragraph_reads_its_own_way_in_an_application_of_the_other",
                 crate::editable_text_directions::a_paragraph_reads_its_own_way_in_an_application_of_the_other,
             ),
+            (
+                "editable_text_directions::an_arrow_and_a_selection_over_turning_text",
+                crate::editable_text_directions::an_arrow_and_a_selection_over_turning_text,
+            ),
         ],
     );
 }

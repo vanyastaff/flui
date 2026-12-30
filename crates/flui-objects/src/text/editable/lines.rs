@@ -286,24 +286,15 @@ impl RenderEditable {
         (self.text.has_layout()).then(|| self.text.reading_direction(self.clamped(position)))
     }
 
-    /// Where a caret stands at the `side` end of what is painted of `range`, when that is on one
-    /// line. `None` for a range over several lines, whose ends are its first byte and its last, and
-    /// before layout.
+    /// Where a caret stands at the `side` end of what is painted of `range`:
+    /// [`TextPainter::painted_edge`](flui_painting::TextPainter::painted_edge). `None` before layout
+    /// too.
     #[must_use]
     pub fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
         if !self.text.has_layout() {
             return None;
         }
-        let line = |position| self.text.line_of(self.clamped(position));
-        if line(TextPosition::downstream(range.start)) != line(TextPosition::upstream(range.end)) {
-            return None;
-        }
-        let boxes = self.text.boxes_for_selection(range);
-        let edge = match side {
-            LineSide::Left => boxes.first()?.rect.left(),
-            LineSide::Right => boxes.last()?.rect.right(),
-        };
-        let middle = boxes.first()?.rect.center().y;
-        Some(self.clamped(self.text.position_for_offset(Offset::new(edge, middle))))
+        let edge = self.text.painted_edge(self.clamp_text_range(range), side)?;
+        Some(self.clamped(edge))
     }
 }

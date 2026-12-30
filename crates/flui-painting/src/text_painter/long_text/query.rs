@@ -151,6 +151,22 @@ impl LongTextPainter {
         }
     }
 
+    /// As [`painted_edge`](Self::painted_edge).
+    pub(in crate::text_painter) fn edge_of(
+        &self,
+        range: Range<usize>,
+        side: LineSide,
+    ) -> Option<TextPosition> {
+        let _ = self.measured("painted_edge");
+        let (block, laid) = self.laid(self.blocks.holding(range.start));
+        let within = range.start - block.start..range.end.checked_sub(block.start)?;
+        let position = laid.layout.painted_edge(within, side)?;
+        Some(TextPosition::new(
+            position.offset + block.start,
+            position.affinity,
+        ))
+    }
+
     /// Where a caret stands at the `side` end of line `line`; `None` for a line that shows no
     /// text.
     pub(in crate::text_painter) fn line_edge(
