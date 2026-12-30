@@ -38,16 +38,24 @@ pub(super) struct Reasons {
     pub(super) reading: bool,
     /// The keyboard or assistive technology brought the focus into the view.
     pub(super) focused: bool,
-    /// A finger rests on the view.
+    /// A finger rests on the view, or assistive technology asked for the tip.
     pub(super) held: bool,
-    /// Assistive technology asked for it.
-    pub(super) asked: bool,
 }
 
 impl Reasons {
+    /// Those that are not in `others`.
+    const fn without(self, others: Self) -> Self {
+        Self {
+            hovered: self.hovered && !others.hovered,
+            reading: self.reading && !others.reading,
+            focused: self.focused && !others.focused,
+            held: self.held && !others.held,
+        }
+    }
+
     /// Those that wait for nothing: the user has already gone to the view.
     const fn at_once(self) -> bool {
-        self.focused || self.held || self.asked
+        self.focused || self.held
     }
 }
 
@@ -96,8 +104,9 @@ pub(super) struct Tip {
     pub(super) site: RefCell<Option<Site>>,
     pub(super) said: RefCell<Said>,
     reasons: Cell<Reasons>,
-    /// The user sent the tip away, or pressed the view: it stays away until a new reason comes.
-    is_dismissed: Cell<bool>,
+    /// The reasons that held when the user sent the tip away or pressed the view. Each counts again
+    /// once it has ended.
+    dismissed: Cell<Reasons>,
     /// The tip of a view around this one, which keeps back while this one has the pointer or the
     /// focus.
     around: RefCell<Weak<Tip>>,
@@ -116,7 +125,7 @@ impl Tip {
             site: RefCell::new(None),
             said: RefCell::new(said),
             reasons: Cell::default(),
-            is_dismissed: Cell::new(false),
+            dismissed: Cell::default(),
             around: RefCell::new(Weak::new()),
             covered: Default::default(),
             wait: RefCell::new(None),
@@ -149,13 +158,7 @@ impl Tip {
             return;
         }
         self.reasons.set(now);
-        let comes = (now.hovered && !before.hovered)
-            || (now.focused && !before.focused)
-            || (now.held && !before.held)
-            || (now.asked && !before.asked);
-        if comes {
-            self.is_dismissed.set(false);
-        }
+        self.forget_ended();
         // The view around keeps back first, so only one of the two begins to wait.
         if let Some(around) = self.around() {
             if now.hovered != before.hovered {
@@ -168,9 +171,21 @@ impl Tip {
         self.reconsider(before);
     }
 
+    /// A reason that ended is dismissed no more.
+    fn forget_ended(&self) {
+        let dismissed = self.dismissed.get();
+        let ended = dismissed.without(self.reasons.get());
+        self.dismissed.set(dismissed.without(ended));
+    }
+
     /// The node that has the focus in the presentation of the view.
     pub(super) fn primary_focus(&self) -> Option<Rc<FocusNode>> {
         self.site.borrow().as_ref()?.focus.primary_focus()
+    }
+
+    /// Whether there is anywhere to show the tip.
+    pub(super) fn has_overlay(&self) -> bool {
+        (self.site.borrow().as_ref()).is_some_and(|site| site.overlay.is_some())
     }
 
     fn around(&self) -> Option<Rc<Tip>> {
@@ -205,14 +220,12 @@ impl Tip {
     }
 
     fn is_wanted(&self) -> bool {
-        self.own_reasons() != Reasons::default()
-            && !self.is_dismissed.get()
-            && !self.said.borrow().message.is_empty()
+        self.own_reasons() != Reasons::default() && !self.said.borrow().message.is_empty()
     }
 
-    /// The reasons that no view inside this one has taken over.
+    /// The reasons that count: not dismissed, nor taken over by a view inside this one.
     fn own_reasons(&self) -> Reasons {
-        let mut reasons = self.reasons.get();
+        let mut reasons = self.reasons.get().without(self.dismissed.get());
         reasons.hovered &= self.covered[0].get() == 0;
         reasons.focused &= self.covered[1].get() == 0;
         reasons
@@ -225,17 +238,19 @@ impl Tip {
         match (is_wanted, self.is_shown()) {
             (true, true) | (false, false) => drop(self.wait.take()),
             (true, false) => {
-                if reasons.at_once() || self.reads_along() {
-                    self.show();
-                } else {
+                if !reasons.at_once() && !self.reads_along() {
                     let delay = self.said.borrow().hover_delay;
                     self.after(delay, Then::Show);
+                } else if !self.show() {
+                    // The focus may come before the first layout.
+                    self.after(WAY_TO_THE_TIP, Then::Show);
                 }
             }
             (false, true) => {
-                if self.is_dismissed.get() || before.focused {
+                let ended = before.without(self.reasons.get());
+                if ended.focused {
                     self.hide();
-                } else if before.held {
+                } else if ended.held {
                     let time = self.said.borrow().reading_time;
                     self.after(time, Then::Hide);
                 } else {
@@ -288,24 +303,27 @@ impl Tip {
 
     fn end_wait(&self, then: Then) {
         match then {
-            Then::Show => self.show(),
+            Then::Show => {
+                self.show();
+            }
             Then::Hide => self.hide(),
         }
     }
 
-    fn show(&self) {
+    /// Shows the tip. `false` where the view has no place yet.
+    fn show(&self) -> bool {
         drop(self.wait.take());
         if self.is_shown() {
-            return;
+            return true;
         }
         let Some((overlay, focus)) = self.site.borrow().as_ref().and_then(|site| {
             let overlay = site.overlay.clone()?;
             Some((overlay, Rc::clone(&site.focus)))
         }) else {
-            return;
+            return true;
         };
         let Some(placed) = self.place() else {
-            return;
+            return false;
         };
         let mut failure = FirstPanic::new();
         if let Some(open) = overlay.tips().open(&self.this) {
@@ -333,6 +351,7 @@ impl Tip {
         })));
         failure.contain(|| overlay.insert(&entry, &InsertPosition::Top));
         failure.resume();
+        true
     }
 
     /// Where the view is in the overlay. `None` before both are laid out.
@@ -350,20 +369,21 @@ impl Tip {
     /// The user is done with the tip: it goes at once and stays away until the pointer or the
     /// focus comes anew.
     pub(super) fn dismiss(&self) {
-        self.is_dismissed.set(true);
-        self.because(|reasons| {
-            reasons.held = false;
-            reasons.asked = false;
-        });
-        self.reconsider(self.reasons.get());
+        self.dismissed.set(self.reasons.get());
+        self.hide();
     }
 
     /// Another tip opens. This one does not come back for a reason it has had all along, or the two
     /// would take turns.
     fn give_way(&self) {
-        if self.is_wanted() {
-            self.is_dismissed.set(true);
-        }
+        let dismissed = self.dismissed.get();
+        let own = self.own_reasons();
+        self.dismissed.set(Reasons {
+            hovered: dismissed.hovered || own.hovered,
+            reading: dismissed.reading || own.reading,
+            focused: dismissed.focused || own.focused,
+            held: dismissed.held || own.held,
+        });
         self.hide();
     }
 
@@ -376,6 +396,7 @@ impl Tip {
         let mut reasons = self.reasons.get();
         reasons.reading = false;
         self.reasons.set(reasons);
+        self.forget_ended();
         let now = (self.site.borrow().as_ref())
             .and_then(|site| site.clock.as_ref().map(|(_, timer)| timer.now()));
         shown.overlay.tips().closed(&self.this, now);
@@ -398,7 +419,6 @@ impl Tip {
     /// The view is going away.
     pub(super) fn retire(&self) {
         self.hide();
-        self.is_dismissed.set(true);
         let reasons = self.reasons.take();
         if let Some(around) = self.around() {
             for (axis, has) in [reasons.hovered, reasons.focused].into_iter().enumerate() {

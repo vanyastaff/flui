@@ -80,7 +80,7 @@ fn has_action(bits: u64, action: SemanticsAction) -> bool {
 /// the size is read from the nearest ancestor the consumer keeps, and it keeps
 /// no [`Role::GenericContainer`]. A node that carries a label (a plain `Text`,
 /// a labelled `Semantics` wrapper) is a [`Role::Label`], static text. One
-/// without a label that offers custom actions is a [`Role::Group`]: on a node
+/// without a label that offers custom actions or has a tooltip is a [`Role::Group`]: on a node
 /// that is looked through nobody is offered anything. A node with none of
 /// these becomes [`Role::GenericContainer`], present in the tree
 /// for structure but making no claim about what it is.
@@ -100,11 +100,16 @@ pub(crate) fn resolve_role(attrs: &SemanticsAttributes, actions: u64) -> Role {
     // beneath its regions (ADR-0214 §2 as amended).
     if attrs.text.is_some() || has_label(attrs) {
         Role::Label
-    } else if has_action(actions, SemanticsAction::CustomAction) {
+    } else if has_action(actions, SemanticsAction::CustomAction) || tooltip(attrs).is_some() {
         Role::Group
     } else {
         Role::GenericContainer
     }
+}
+
+/// The words a tooltip shows for the node, `None` where there are none.
+fn tooltip(attrs: &SemanticsAttributes) -> Option<&str> {
+    (attrs.rare().tooltip.as_deref()).filter(|words| !words.is_empty())
 }
 
 /// Whether assistive technology looks through a node of `config` to its
@@ -817,8 +822,8 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         (Some(text), None) | (None, Some(text)) => node.set_description(text.as_str()),
         (None, None) => {}
     }
-    if let Some(tooltip) = &data.attrs.rare().tooltip {
-        node.set_tooltip(tooltip.as_str());
+    if let Some(tooltip) = tooltip(data.attrs) {
+        node.set_tooltip(tooltip);
     }
     if let Some(placeholder) = &data.attrs.rare().placeholder {
         node.set_placeholder(placeholder.as_str());
@@ -1066,14 +1071,24 @@ pub(crate) fn to_published_node(
     }
     // What the tooltip of a control says is its name where nothing else names it, as `title` is in
     // HTML-AAM: an icon says nothing by itself. Words that are the name are not said again.
-    if let Some(tooltip) = data.attrs.rare().tooltip.as_deref() {
+    if let Some(tooltip) = tooltip(data.attrs) {
+        let is_leaf = data.children.is_empty();
+        let is_group = node.role() == Role::Group;
         let is_named = node.label().is_some()
             || !node.labelled_by().is_empty()
-            || !data.children.is_empty()
+            || !(is_leaf || is_group)
             || node.role() == Role::Label
             || prohibits_name(data.attrs.role);
         if !is_named {
             node.set_label(tooltip);
+        }
+        // Something drawn that says no more than its tooltip: an icon, a dot of a status.
+        let of_the_tip =
+            SemanticsAction::ShowTooltip.value() | SemanticsAction::HideTooltip.value();
+        let is_drawn = data.attrs.role == SemanticsRole::None
+            && data.actions & !(of_the_tip | SemanticsAction::ScrollIntoView.value()) == 0;
+        if is_leaf && is_group && is_drawn {
+            node.set_role(Role::Image);
         }
         if node.label() == Some(tooltip) {
             node.clear_tooltip();

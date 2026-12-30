@@ -1508,11 +1508,15 @@ impl SemanticsOwner {
         // A disabled control, or a control inside a disabled ancestor, takes
         // no user action, whoever asks: the agent surface refuses it the same
         // way. Focus, blur and reveal move the cursor or the viewport and stay
-        // available.
+        // available, and a tooltip only says what the control is.
         if self.is_node_or_ancestor_disabled(target_id)
             && !matches!(
                 requested,
-                SemanticsAction::Focus | SemanticsAction::Blur | SemanticsAction::ScrollIntoView
+                SemanticsAction::Focus
+                    | SemanticsAction::Blur
+                    | SemanticsAction::ScrollIntoView
+                    | SemanticsAction::ShowTooltip
+                    | SemanticsAction::HideTooltip
             )
         {
             return Err(SemanticsActionError::Disabled {

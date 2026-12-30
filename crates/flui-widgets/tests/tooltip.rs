@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Point, Rect, Size};
 use flui_painting::Alignment;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::BoxConstraints;
-use flui_testing::a11y::{Action, ActionRequest, TreeId};
+use flui_testing::a11y::{Action, ActionRequest, NodeId, Role, TreeId};
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_testing::widgets::{LaidOut, lay_out};
@@ -17,7 +17,7 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
     Actions, Align, CallbackAction, Column, DismissIntent, GeometryObserver, RawButton, RawTooltip,
-    Row, SingleChildScrollView, SizedBox, WidgetsApp,
+    Row, Semantics, SingleChildScrollView, SizedBox, WidgetsApp,
 };
 
 /// A tip that stands: its words, and where it is.
@@ -179,8 +179,8 @@ impl Scene {
 /// Red-check: it shows at once, as Flutter's does under a pointer that only crosses the view.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -                if reasons.at_once() || self.reads_along() {
-/// +                if reasons.hovered || self.reads_along() {
+/// -                if !reasons.at_once() && !self.reads_along() {
+/// +                if !reasons.hovered && !self.reads_along() {
 /// ```
 /// Nothing sends it away.
 /// ```diff
@@ -462,30 +462,59 @@ fn a_view_that_goes_takes_its_tip_along() {
     scene.t.finish();
 }
 
-/// Assistive technology reads the words as the name of an icon, once, and shows and hides the tip
-/// itself.
+/// The one node that says `name`, as a reader meets it: its role, and what can be done to it.
+fn read(laid: &LaidOut, name: &str) -> (NodeId, Role, bool) {
+    let tree = laid.a11y_tree().expect("published semantics");
+    let named: Vec<_> = (tree.nodes())
+        .filter(|node| node.label() == Some(name))
+        .collect();
+    let [node] = named.as_slice() else {
+        panic!("{} nodes say {name}", named.len());
+    };
+    assert!(
+        node.supports_action(Action::ShowTooltip),
+        "the tip can be asked for"
+    );
+    (node.id(), node.role(), node.supports_action(Action::Click))
+}
+
+fn lay(content: impl IntoView) -> LaidOut {
+    let app = WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(content));
+    let mut laid = lay_out(app, BoxConstraints::tight(Size::new(400.0, 300.0)));
+    laid.enable_semantics();
+    laid.tick();
+    laid
+}
+
+/// The words name what has no name: a button with an icon alone, also one that is off, and an icon
+/// that is no control. Assistive technology asks for the tip, which goes by itself.
 ///
 /// Red-check: the icon has no name.
 /// ```diff
 /// src/tooltip.rs
-/// -            .tooltip(&*view.message)
+/// -            described = described.tooltip(&*view.message);
+/// ```
+/// Nothing takes the tip away.
+/// ```diff
+/// src/tooltip.rs
+/// -            tip.because(|reasons| reasons.held = false);
 /// ```
 #[test]
 fn a_tip_names_an_icon() {
     let shown = Shown::default();
-    let mut laid = lay_out(
-        WidgetsApp::new(shown.tip("Cut", button())),
-        BoxConstraints::tight(Size::new(400.0, 300.0)),
-    );
-    laid.enable_semantics();
-    laid.tick();
-    let act = |laid: &mut LaidOut, action: Action| {
-        let tree = laid.a11y_tree().expect("published semantics");
-        let mut cut = tree.nodes().filter(|node| node.label() == Some("Cut"));
-        let node = cut.next().expect("the icon has a name");
-        assert!(cut.next().is_none(), "and one node says it");
-        assert!(node.supports_action(Action::Click), "the button's");
-        let target_node = node.id();
+    let mut laid = lay(Column::new((
+        shown.tip("Cut", button()),
+        shown.tip("Paste", RawButton::new(SizedBox::new(20.0, 20.0))),
+        shown.tip("Online", SizedBox::new(20.0, 20.0)),
+    )));
+    let (_, role, does) = read(&laid, "Online");
+    assert_eq!((role, does), (Role::Image, false));
+    let (off, role, does) = read(&laid, "Paste");
+    assert_eq!((role, does), (Role::Button, false));
+    let (on, role, does) = read(&laid, "Cut");
+    assert_eq!((role, does), (Role::Button, true));
+
+    let act = |laid: &mut LaidOut, target_node, action| {
         let request = ActionRequest {
             action,
             target_tree: TreeId::ROOT,
@@ -494,13 +523,89 @@ fn a_tip_names_an_icon() {
         };
         laid.invoke_semantics_action(request)
             .expect("the button offers it");
-        laid.tick();
-        laid.tick();
+        laid.pump_for(FRAME);
+        laid.pump_for(FRAME);
     };
-    act(&mut laid, Action::ShowTooltip);
+    act(&mut laid, off, Action::ShowTooltip);
+    assert_eq!(shown.words(), ["Paste"], "of a button that is off too");
+    act(&mut laid, on, Action::ShowTooltip);
     assert_eq!(shown.words(), ["Cut"]);
-    act(&mut laid, Action::HideTooltip);
+    act(&mut laid, on, Action::HideTooltip);
     assert_eq!(shown.words(), NONE);
+    act(&mut laid, on, Action::ShowTooltip);
+    for _ in 0..100 {
+        laid.pump_for(FRAME);
+    }
+    assert_eq!(shown.words(), NONE, "it goes by itself");
+}
+
+/// A tooltip that says nothing leaves its view as it is: no name, and a slow press of a finger is
+/// a press.
+///
+/// Red-check: the hold is taken for a tip that does not show.
+/// ```diff
+/// src/tooltip.rs
+/// -        let says = !view.message.is_empty();
+/// +        let says = true;
+/// ```
+#[test]
+fn a_tooltip_with_no_words_does_nothing() {
+    let presses = Rc::new(Cell::new(0));
+    let count = Rc::clone(&presses);
+    let button = Semantics::new().label("Cut").child(
+        RawButton::new(SizedBox::new(100.0, 40.0))
+            .on_pressed(move |_ctx| count.set(count.get() + 1)),
+    );
+    let mut scene = Scene::new(|shown| shown.tip("", button));
+    let finger = HeldPointer::touch();
+    finger.press(&mut scene.t, at(50.0, 20.0));
+    scene.wait(ms(700));
+    finger.release(&mut scene.t);
+    scene.wait(FRAME);
+    assert_eq!(presses.get(), 1);
+    assert_eq!(scene.words(), NONE);
+    scene.t.finish();
+}
+
+/// A reason that Escape or a press has dismissed does not count beside a new one: the tip goes as
+/// the new one ends.
+///
+/// Red-check: a new reason brings back the old.
+/// ```diff
+/// src/tooltip/tip.rs
+/// -        self.dismissed.set(dismissed.without(ended));
+/// +        self.dismissed.set(Reasons::default());
+/// ```
+#[test]
+fn a_dismissed_reason_does_not_come_back_with_another() {
+    // The focus stays on the button, and the pointer passes over it.
+    let mut scene = Scene::toolbar();
+    scene.press("Tab");
+    scene.press("Escape");
+    scene.wait(ms(400));
+    scene.point(50.0, 20.0);
+    scene.wait(ms(300));
+    assert_eq!(scene.words(), NONE, "the pointer waits as ever");
+    scene.wait(ms(250));
+    assert_eq!(scene.words(), ["Cut"]);
+    scene.point(300.0, 200.0);
+    scene.wait(ms(200));
+    assert_eq!(scene.words(), NONE);
+    scene.t.finish();
+
+    // The pointer rests on the button it pressed, and the keyboard comes and goes.
+    let mut scene = Scene::toolbar();
+    scene.point(50.0, 20.0);
+    scene.mouse.press(&mut scene.t, at(50.0, 20.0));
+    scene.mouse.release(&mut scene.t);
+    scene.press("Tab");
+    assert_eq!(scene.words(), ["Cut"]);
+    scene.press("Tab");
+    assert_eq!(scene.words(), ["Copy"]);
+    scene.press("Escape");
+    scene.wait(ms(1000));
+    assert_eq!(scene.words(), NONE);
+    scene.t.finish();
 }
 
 /// Words that change while they show are shown as they are now, and none are no tip.
@@ -531,6 +636,15 @@ fn a_tip_says_what_it_says_now() {
     t.pump_for(FRAME);
     t.pump_for(FRAME);
     assert_eq!(*said.borrow(), "Pause");
+    // None are no tip, and words that come back are shown again: the focus is still there.
+    t.replace_root(app(""));
+    t.pump_for(FRAME);
+    said.borrow_mut().clear();
+    t.replace_root(app("Play"));
+    for _ in 0..40 {
+        t.pump_for(FRAME);
+    }
+    assert_eq!(*said.borrow(), "Play");
     t.finish();
 }
 
@@ -540,9 +654,8 @@ fn a_tip_says_what_it_says_now() {
 /// Red-check: the two take turns.
 /// ```diff
 /// src/tooltip/tip.rs
-/// -        if self.is_wanted() {
-/// -            self.is_dismissed.set(true);
-/// -        }
+/// -        self.dismissed.set(Reasons {
+/// +        drop::<Reasons>(Reasons {
 /// ```
 #[test]
 fn a_tip_that_gave_way_does_not_come_back() {

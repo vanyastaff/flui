@@ -1092,9 +1092,8 @@ platform route (ADR-0203; `every_action_round_trips_through_accesskit` in
 `flui-semantics`). `SetTextSelection` has `on_set_text_selection` (and the
 document form `on_set_document_selection`), `ReplaceSelectedText` has
 `on_replace_selected_text`, and a custom action has `custom_action` and
-`custom_action_when`. `ShowTooltip` and `HideTooltip` have no typed builder yet
-and are reachable through `on_action`; they get one with the first widget that
-handles them.
+`custom_action_when`. `ShowTooltip` and `HideTooltip` have no typed builder: `RawTooltip`, which
+handles them, uses `on_action`.
 
 **A payload that did not cross the seam never reaches a handler.** A handler
 receives an `ActionCall`, which carries exactly its action's payload; a

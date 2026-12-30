@@ -11,6 +11,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Container, RawTooltip, Text};
 
 use crate::theme::Theme;
+use crate::theme_data::ThemeData;
 
 /// The container's shape, `md.comp.plain-tooltip.container.shape`.
 const RADIUS: f64 = 4.0;
@@ -75,8 +76,11 @@ impl Tooltip {
 }
 
 impl StatelessView for Tooltip {
-    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        let tip = RawTooltip::new(Rc::clone(&self.message), self.child.clone()).look(plain);
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        // The theme around the view: the overlay, where the tip stands, may have another.
+        let theme = Theme::of(ctx);
+        let tip = RawTooltip::new(Rc::clone(&self.message), self.child.clone())
+            .look(move |message, _ctx| plain(message, &theme));
         match self.hover_delay {
             Some(delay) => tip.hover_delay(delay),
             None => tip,
@@ -85,8 +89,7 @@ impl StatelessView for Tooltip {
 }
 
 /// The container and the words of a plain tooltip.
-fn plain(message: &str, ctx: &dyn BuildContext) -> Container {
-    let theme = Theme::of(ctx);
+fn plain(message: &str, theme: &ThemeData) -> Container {
     let colors = &theme.color_scheme;
     let style = theme.text_theme.body_small.clone().unwrap_or_default();
     Container::new()

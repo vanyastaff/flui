@@ -18,6 +18,7 @@ macro_rules! shows {
 
 mod buttons;
 mod data_table;
+mod tooltip;
 
 /// The catalog's families, in the order the home lists them: by name, one line a family, so that
 /// two changes that each add a family merge.
@@ -27,5 +28,6 @@ pub(super) const SECTION: Section = Section {
     families: &[
         buttons::FAMILY,
         data_table::FAMILY,
+        tooltip::FAMILY,
     ],
 };

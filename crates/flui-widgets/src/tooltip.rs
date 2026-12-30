@@ -236,24 +236,39 @@ impl ViewState<RawTooltip> for RawTooltipState {
         let comes = tell(|tip| tip.because(|reasons| reasons.hovered = true));
         let goes = tell(|tip| tip.because(|reasons| reasons.hovered = false));
         let pressed = tell(Tip::dismiss);
-        let shows = tell(|tip| tip.because(|reasons| reasons.asked = true));
+        // Asked for by assistive technology, it goes by itself, as after a finger: nothing says when
+        // the reader is done with it.
+        let shows = tell(|tip| {
+            tip.because(|reasons| reasons.held = true);
+            tip.because(|reasons| reasons.held = false);
+        });
         let hides = tell(Tip::dismiss);
 
-        let described = Semantics::new()
-            .tooltip(&*view.message)
-            .on_action(SemanticsAction::ShowTooltip, move |_ctx, _call| shows())
-            .on_action(SemanticsAction::HideTooltip, move |_ctx, _call| hides())
-            .child(view.child.clone());
+        // With nothing to show, the views stay and do nothing: the child keeps its state.
+        let says = !view.message.is_empty();
+        let mut described = Semantics::new();
+        if says {
+            described = described.tooltip(&*view.message);
+        }
+        let shows_it = says && self.tip.has_overlay();
+        if shows_it {
+            described = described
+                .on_action(SemanticsAction::ShowTooltip, move |_ctx, _call| shows())
+                .on_action(SemanticsAction::HideTooltip, move |_ctx, _call| hides());
+        }
+        let described = described.child(view.child.clone());
         let focus = Focus::new(described)
             .focus_node(Rc::clone(&self.node))
             .can_request_focus(false)
             .skip_traversal(true)
             .include_semantics(false);
-        let held = RawGestureDetector::new()
+        let mut held = RawGestureDetector::new()
             .behavior(HitTestBehavior::DeferToChild)
             .gestures_offered_by("ShowTooltip, and the focus of the keyboard")
-            .recognizer(Hold(Rc::downgrade(&self.tip)))
             .child(focus);
+        if shows_it {
+            held = held.recognizer(Hold(Rc::downgrade(&self.tip)));
+        }
         let told = Listener::new()
             .on_pointer_down(move |_ctx, _dispatch| pressed())
             .child(held);
