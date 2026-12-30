@@ -70,7 +70,7 @@ impl StatusArea for StatusNotifier {
         }
         let shown = Arc::new(Shown {
             next: CrossThreadMutex::new(None),
-            changed: zruntime::Event::new(),
+            changed: zruntime::sync::Event::new(),
         });
         let (gone, dismissal) = Dismissal::pair();
         let name = match &self.app {
@@ -109,7 +109,7 @@ impl StatusHold for Nowhere {
 /// The newest drawing the item's task has not taken yet.
 struct Shown {
     next: CrossThreadMutex<Option<StatusDrawing>>,
-    changed: zruntime::Event,
+    changed: zruntime::sync::Event,
 }
 
 struct Hold {
