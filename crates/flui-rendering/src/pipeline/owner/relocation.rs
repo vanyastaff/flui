@@ -156,7 +156,8 @@ pub enum AttachRenderSubtreesError {
 #[non_exhaustive]
 pub struct AttachRenderSubtreesFailure {
     kind: AttachRenderSubtreesError,
-    token: DetachedRenderSubtrees,
+    /// Boxed so that a call that succeeds does not return the room of a token.
+    token: Box<DetachedRenderSubtrees>,
 }
 
 impl AttachRenderSubtreesFailure {
@@ -168,12 +169,12 @@ impl AttachRenderSubtreesFailure {
 
     /// Recovers the token so the caller can retry or release it.
     pub fn into_token(self) -> DetachedRenderSubtrees {
-        self.token
+        *self.token
     }
 
     /// Splits the failure into its error and recoverable token.
     pub fn into_parts(self) -> (AttachRenderSubtreesError, DetachedRenderSubtrees) {
-        (self.kind, self.token)
+        (self.kind, *self.token)
     }
 }
 
@@ -218,7 +219,8 @@ pub enum ReleaseDetachedRenderSubtreesError {
 #[non_exhaustive]
 pub struct ReleaseDetachedRenderSubtreesFailure {
     kind: ReleaseDetachedRenderSubtreesError,
-    token: DetachedRenderSubtrees,
+    /// Boxed so that a call that succeeds does not return the room of a token.
+    token: Box<DetachedRenderSubtrees>,
 }
 
 impl ReleaseDetachedRenderSubtreesFailure {
@@ -230,12 +232,12 @@ impl ReleaseDetachedRenderSubtreesFailure {
 
     /// Recovers the token so the caller can retry or reattach it.
     pub fn into_token(self) -> DetachedRenderSubtrees {
-        self.token
+        *self.token
     }
 
     /// Splits the failure into its error and recoverable token.
     pub fn into_parts(self) -> (ReleaseDetachedRenderSubtreesError, DetachedRenderSubtrees) {
-        (self.kind, self.token)
+        (self.kind, *self.token)
     }
 }
 
@@ -498,7 +500,10 @@ impl PipelineOwner {
         token: DetachedRenderSubtrees,
     ) -> Result<(), AttachRenderSubtreesFailure> {
         if let Err(kind) = self.validate_token_for_attach(&token) {
-            return Err(AttachRenderSubtreesFailure { kind, token });
+            return Err(AttachRenderSubtreesFailure {
+                kind,
+                token: Box::new(token),
+            });
         }
 
         let next_epochs: Vec<_> = token
@@ -621,7 +626,10 @@ impl PipelineOwner {
         token: DetachedRenderSubtrees,
     ) -> Result<(), ReleaseDetachedRenderSubtreesFailure> {
         if let Err(kind) = self.validate_token_for_release(&token) {
-            return Err(ReleaseDetachedRenderSubtreesFailure { kind, token });
+            return Err(ReleaseDetachedRenderSubtreesFailure {
+                kind,
+                token: Box::new(token),
+            });
         }
         Ok(())
     }
