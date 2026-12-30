@@ -137,7 +137,10 @@ no hold.
 A painted frame is probed at the middle of its top and of its bottom edge.
 `PlatformSystemChrome::set_overlay_style` names the bar, `SystemBar::Status` or `SystemBar::Navigation`, and each
 is delivered as ADR-0232 says, on its own. Android sets the navigation bar's icons from API 26, and from API 29,
-where the system draws a scrim behind them, asks it for none from then on; iOS has no such bar.
+where the system draws a scrim behind them, asks it for none from then on; iOS has no such bar. While no content
+has chosen them the icons are those of the window's colour (ADR-0232) and the scrim stays, since a list scrolls
+under it: the system's from API 29, and below it one the host paints, as AndroidX's `enableEdgeToEdge` does. It is
+dark below API 26, where the buttons are light over any content.
 
 ### Consequences
 

@@ -37,7 +37,7 @@ use crate::version::gate::apple::AppleVersion;
 use crate::window::apple::scene_screen::{GeometryRequests, OrientationLock, SceneScreen};
 use crate::window::bar_icons::icons_over;
 
-/// No style delivered yet: UIKit's own default stands.
+/// Nothing said yet.
 const UNSET: u8 = 0;
 const LIGHT_ICONS: u8 = 1;
 const DARK_ICONS: u8 = 2;
@@ -54,8 +54,7 @@ fn status_bar_style(code: u8) -> UIStatusBarStyle {
         LIGHT_ICONS => UIStatusBarStyle::LightContent,
         // `DarkContent` arrived in iOS 13, below the floor.
         DARK_ICONS => UIStatusBarStyle::DarkContent,
-        // The unset state: what a plain `UIViewController` reports, so an
-        // unannotated window keeps the system's style.
+        // The unset state, before the first frame: what a plain `UIViewController` reports.
         _ => UIStatusBarStyle::Default,
     }
 }
