@@ -316,7 +316,7 @@ A dialog and the box are owned by the widget's window, which is what makes them 
 window whose handle names no Win32 window answers `NoWindow`, and nothing is shown unowned. The
 folder a dialog opens in is named to it as a shell item, and the shell's parser does not read a
 verbatim path, so `win32::verbatim` gives `\\?\C:\…` and `\\?\UNC\server\share\…` their plain form
-first, where that names the same file; the launcher hands the shell a final name the same way. A
+first, where that names the same file; the launcher hands the shell every path the same way. A
 folder that is not there (the shell answers file or path not found, an invalid drive, a drive not
 ready, a share that does not answer) is left out and the dialog opens where the system would, as
 every host does with a remembered folder that has gone since. A folder the shell cannot name for
@@ -624,6 +624,9 @@ container's, and the folders a container does not hold none. The system's name i
   and in upper case, a file name as written and in both cases, `*` for a filter of every file. The
   folder a dialog opens in is a hint the portal may not use, and the file chooser has no option
   for hidden files, so a request that asks for them keeps the user's own toggle.
+- A file dialog the portal ended "in some other way" (response `2`) is a cancel: GTK's backend up to
+  1.15 and GNOME's up to 45 answer it for a dialog closed by Escape or its title bar. The portal
+  answers the same for a backend that failed, so such a failure reads as a cancel too.
 - A save's typed name with no extension is completed by the provider after the portal answered,
   with the first extension of the filter the portal reports as selected
   (`FileFilter::completes`): GTK's chooser, behind the portal on GNOME, answers the name as typed,

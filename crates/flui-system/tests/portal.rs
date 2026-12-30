@@ -957,7 +957,14 @@ fn the_dialogs_reach_the_file_chooser_and_answer_its_picks() {
     portal.answer(2, Results::new());
     assert_eq!(
         settle(&mut host, dialogs.open(OpenRequest::folders())),
-        Ok(Err(DialogError::Failed(SystemFailure::PortalResponse(2))))
+        Ok(Ok(None)),
+        "a dialog closed by Escape or its title bar, which GTK's chooser answers so"
+    );
+
+    portal.answer(3, Results::new());
+    assert_eq!(
+        settle(&mut host, dialogs.open(OpenRequest::folders())),
+        Ok(Err(DialogError::Failed(SystemFailure::PortalResponse(3))))
     );
 
     // A success is a pick: one without `uris`, or with an empty list, or
