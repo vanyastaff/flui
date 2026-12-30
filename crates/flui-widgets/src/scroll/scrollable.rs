@@ -71,6 +71,7 @@ use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenCont
 use flui_foundation::Listenable;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
 use flui_foundation::panic::FirstPanic;
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::{PipelineOwner, WeakPipelineCell};
@@ -85,7 +86,6 @@ use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
     FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
 };
-use crate::interaction::told_gestures::ToldGestures;
 use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
     axis_direction_from_axis_reverse_and_directionality,
@@ -104,7 +104,6 @@ use crate::scroll::{
 use crate::support::command_modifiers;
 use crate::{DragSlot, Focus, FocusRing, GestureDetector, Listener, Semantics};
 use flui_interaction::focus::{FocusNode, FocusNodeRegistration, KeyEventResult};
-use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::EventPropagation;
 use flui_interaction::{
     events::PointerEvent,
@@ -265,7 +264,7 @@ pub struct Scrollable {
     /// See [`Scrollable::steps_aside_when_it_fits`].
     steps_aside_when_it_fits: bool,
     /// What an audit is told of the drag: see [`Scrollable::told_gestures`].
-    told_gestures: Option<ToldGestures>,
+    told_gestures: PointerGestures,
     #[view(site)]
     site: CreationSite,
 }
@@ -311,7 +310,7 @@ impl Scrollable {
             anchored: None,
             part_of_control: false,
             steps_aside_when_it_fits: false,
-            told_gestures: None,
+            told_gestures: PointerGestures::ALL,
             site: CreationSite::here(),
         }
     }
@@ -354,13 +353,18 @@ impl Scrollable {
     #[must_use]
     pub(crate) fn steps_aside_when_it_fits(mut self, steps_aside: bool) -> Self {
         self.steps_aside_when_it_fits = steps_aside;
+        if steps_aside {
+            // Content that does not fit has the scroll actions of its node, which do what the drag
+            // does; content that fits has no drag.
+            self.told_gestures = PointerGestures::NONE;
+        }
         self
     }
 
     /// What the drag of a control's own content is to an audit of the screen (ADR-0596 §3).
     #[must_use]
-    pub(crate) fn told_gestures(mut self, told: ToldGestures) -> Self {
-        self.told_gestures = Some(told);
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
+        self.told_gestures = told;
         self
     }
 }
@@ -1220,19 +1224,7 @@ impl ScrollableState {
         // Scrollable uses HitTestBehavior::Opaque so the
         // gesture area fires regardless of whether the child content is
         // itself hittable (e.g. an empty SizedBox).
-        let told = view.told_gestures.clone().or_else(|| {
-            view.steps_aside_when_it_fits.then(|| {
-                let position = self.scroll_controller.position();
-                ToldGestures::Now(Rc::new(move || {
-                    if can_move(&position) {
-                        PointerGestures::DRAG
-                    } else {
-                        PointerGestures::NONE
-                    }
-                }))
-            })
-        });
-        let mut gestures = GestureDetector::new().told_gestures(told);
+        let mut gestures = GestureDetector::new().told_gestures(view.told_gestures);
         if let Some(admission) = admission {
             gestures = gestures.admission(admission);
         }

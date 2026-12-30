@@ -36,7 +36,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderReads, RenderTester, box_node, update_render_object,
 };
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::{Motion, PaintTransform};
 use flui_rendering::{RenderObject, RenderUpdateImpact};
 
 /// Nodes a composited-layer update repaints in these shapes: the root row,
@@ -313,9 +313,7 @@ pub(super) fn harness_a_moving_translation_owns_a_layer() {
         RenderTransform::new(matrix).with_motion(motion)
     }
     fn container(matrix: Matrix4, motion: Motion) -> RenderContainer {
-        RenderContainer::new()
-            .with_transform(matrix)
-            .with_transform_motion(motion)
+        RenderContainer::new().with_transform(PaintTransform::new(matrix, motion))
     }
     fn effect<R: RenderObject<BoxProtocol>>(run: &FrameRun) -> Option<Motion> {
         run.read_all::<R, Option<Motion>>(|node| {

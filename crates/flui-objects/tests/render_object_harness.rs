@@ -330,7 +330,7 @@ use flui_rendering::{
         assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
         box_node, sliver_node, update_render_object,
     },
-    traits::{RenderBox, TextBaseline},
+    traits::{PaintTransform, RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
 use flui_semantics::{
@@ -4338,7 +4338,7 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
         container = container.with_decoration(decoration);
     }
     if let Some(transform) = transform {
-        container = container.with_transform(transform);
+        container = container.with_transform(PaintTransform::at_rest(transform));
     }
     let collapsed = RenderTester::mount(box_node(Mounted::new(container)).child(build_child()))
         .with_constraints(constraints)
@@ -4897,7 +4897,7 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
         ("none to a turn", None, Some(turn), false),
     ] {
         let of = |matrix: Option<Matrix4>| match matrix {
-            Some(matrix) => RenderContainer::new().with_transform(matrix),
+            Some(matrix) => RenderContainer::new().with_transform(PaintTransform::at_rest(matrix)),
             None => RenderContainer::new(),
         };
         let impact = Mounted::new(of(from)).update(&mut of(to));
@@ -4933,9 +4933,9 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
 /// painted and nothing is hit.
 fn harness_container_singular_transform_paints_and_hits_nothing() {
     let run = RenderTester::mount(
-        box_node(Mounted::new(
-            RenderContainer::new().with_transform(Matrix4::scaling(0.0, 1.0, 1.0)),
-        ))
+        box_node(Mounted::new(RenderContainer::new().with_transform(
+            PaintTransform::at_rest(Matrix4::scaling(0.0, 1.0, 1.0)),
+        )))
         .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
@@ -5087,7 +5087,9 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
             ),
             (
                 "RenderContainer",
-                box_node(Mounted::new(RenderContainer::new().with_transform(matrix))),
+                box_node(Mounted::new(
+                    RenderContainer::new().with_transform(PaintTransform::at_rest(matrix)),
+                )),
             ),
             (
                 "RenderFlow",
