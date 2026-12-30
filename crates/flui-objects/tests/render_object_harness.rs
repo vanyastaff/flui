@@ -291,7 +291,9 @@ use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
 };
 use flui_foundation::geometry::Axis;
-use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
+use flui_foundation::geometry::{
+    EdgeInsets, Matrix4, Offset, Point, RRect, Rect, RelativeRect, Size,
+};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
 use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::pointer::{
@@ -1832,7 +1834,9 @@ fn harness_interactive_listens_for_the_part_it_has() {
 /// The ring is the last thing painted, inside the box, and only while shown.
 fn harness_interactive_paints_the_focus_ring_over_its_child() {
     let commands = |ring: Option<FocusRingStyle>| {
-        let interactive = Mounted::new(interactive().with_focus_ring(ring));
+        let interactive = Mounted::new(
+            interactive().with_focus_ring(ring.map(|ring| (ring, SurfaceOutline::RECTANGLE))),
+        );
         let run = RenderTester::mount(
             box_node(interactive).child(box_node(RenderColoredBox::blue(40.0, 40.0))),
         )
@@ -1849,10 +1853,39 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
     );
 
     let mut shown = Mounted::new(interactive());
-    let mut ringed =
-        || shown.update(&mut interactive().with_focus_ring(Some(FocusRingStyle::BUILT_IN)));
+    let mut ringed = || {
+        shown.update(
+            &mut interactive()
+                .with_focus_ring(Some((FocusRingStyle::BUILT_IN, SurfaceOutline::RECTANGLE))),
+        )
+    };
     assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::PAINT);
     assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::NONE);
+}
+
+/// Both bands of the ring follow the outline the control paints.
+///
+/// Red-check:
+/// ```diff
+/// src/interaction/interactive.rs
+/// -                style.paint_inside(ctx.canvas(), outline.resolve(shown.size), ratio);
+/// +                let _ = outline;
+/// +                let square = SurfaceOutline::RECTANGLE.resolve(shown.size);
+/// +                style.paint_inside(ctx.canvas(), square, ratio);
+/// ```
+fn harness_interactive_ring_follows_the_outline() {
+    let ring = (FocusRingStyle::BUILT_IN, SurfaceOutline::Stadium);
+    let run = RenderTester::mount(
+        box_node(Mounted::new(interactive().with_focus_ring(Some(ring))))
+            .child(box_node(RenderColoredBox::blue(80.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let stadium = SurfaceOutline::Stadium.resolve(Size::new(80.0, 40.0));
+    assert_eq!(
+        shapes_painted(&run)[1..],
+        [(Color::WHITE, stadium), (Color::BLACK, stadium)]
+    );
 }
 
 /// A control that takes presses is cut out of a window's move area while it is shown: not under a
@@ -10945,6 +10978,112 @@ fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
             clips,
             [if sharp { "rect" } else { "rounded" }],
             "{outline:?}"
+        );
+    }
+}
+
+/// The shapes a frame fills: rounded rectangles, and the ring of a line, in the order painted.
+fn shapes_painted(run: &FrameRun) -> Vec<(Color, RRect)> {
+    let commands = run.draw_list();
+    commands
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { rect, paint } => Some((paint.color, RRect::from_rect(*rect))),
+            DrawOp::RRect { rrect, paint } => Some((paint.color, *command.payload(*rrect))),
+            DrawOp::DRRect { rrects, paint } => Some((paint.color, command.payload(*rrects).outer)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The side of a surface is painted along its outline between the fill and the child, and one that shows nothing records
+/// nothing. A side read from a source is painted anew when the source changes, with no layout.
+///
+/// Red-check:
+/// ```diff
+/// src/proxy/surface_paint.rs
+/// -            self.side.listenable(),
+/// ```
+fn harness_physical_model_paints_its_side_along_its_outline() {
+    let line = |color| BorderSide::new(color, 2.0, BorderStyle::Solid);
+    let side = one_value(line(Color::RED));
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(
+            RenderPhysicalModel::new(Color::WHITE)
+                .with_outline(SurfaceOutline::Stadium)
+                .with_side(live(&side)),
+        ))
+        .child(box_node(RenderColoredBox::blue(80.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let stadium = SurfaceOutline::Stadium.resolve(Size::new(80.0, 40.0));
+    let child = RRect::from_rect(stadium.rect);
+    let shown = |color| {
+        vec![
+            (Color::WHITE, stadium),
+            (color, stadium),
+            (Color::BLUE, child),
+        ]
+    };
+    assert_eq!(shapes_painted(&run), shown(Color::RED));
+
+    set(&side, line(Color::GREEN));
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 1);
+    run.pump();
+    assert_eq!(shapes_painted(&run), shown(Color::GREEN));
+
+    for hidden in [BorderSide::NONE, line(Color::TRANSPARENT)] {
+        set(&side, hidden);
+        run.pump();
+        assert_eq!(
+            shapes_painted(&run),
+            [(Color::WHITE, stadium), (Color::BLUE, child)],
+            "{hidden:?}"
+        );
+    }
+}
+
+/// No clip of the child cuts a line that reaches out of the outline, and the fill stays under it. A line within the outline
+/// joins the fill inside the layer.
+///
+/// Red-check:
+/// ```diff
+/// src/proxy/physical_model.rs
+/// -        has_child && node.clip_behavior == Clip::AntiAliasWithSaveLayer && !reaches_out;
+/// +        has_child && node.clip_behavior == Clip::AntiAliasWithSaveLayer;
+/// ```
+fn harness_physical_model_clip_leaves_a_side_outside_whole() {
+    for (align, clip, outside) in [
+        (0.0, Clip::AntiAliasWithSaveLayer, false),
+        (0.5, Clip::AntiAliasWithSaveLayer, true),
+        (1.0, Clip::AntiAliasWithSaveLayer, true),
+        (1.0, Clip::AntiAlias, true),
+    ] {
+        let side = BorderSide::new(Color::RED, 2.0, BorderStyle::Solid).with_stroke_align(align);
+        let run = RenderTester::mount(
+            box_node(Mounted::new(
+                RenderPhysicalModel::new(Color::WHITE)
+                    .with_outline(SurfaceOutline::Stadium)
+                    .with_clip_behavior(clip)
+                    .with_side(side),
+            ))
+            .child(box_node(RenderColoredBox::blue(80.0, 40.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let commands = run.draw_list();
+        let line = commands
+            .iter()
+            .position(|command| matches!(command.op, DrawOp::DRRect { .. }))
+            .expect("the line is painted");
+        let filled = commands
+            .iter()
+            .position(|command| matches!(&command.op, DrawOp::RRect { paint, .. } if paint.color == Color::WHITE));
+        assert_eq!(
+            filled.is_some_and(|fill| fill < line),
+            outside,
+            "{align} {clip:?}"
         );
     }
 }
@@ -20867,6 +21006,14 @@ fn family_clips_and_effects() {
                 harness_physical_model_unusable_elevation_casts_no_shadow,
             ),
             (
+                "physical_model_paints_its_side_along_its_outline",
+                harness_physical_model_paints_its_side_along_its_outline,
+            ),
+            (
+                "physical_model_clip_leaves_a_side_outside_whole",
+                harness_physical_model_clip_leaves_a_side_outside_whole,
+            ),
+            (
                 "physical_model_transparent_shadow_records_nothing",
                 harness_physical_model_transparent_shadow_records_nothing,
             ),
@@ -21153,6 +21300,10 @@ fn family_pointer() {
             (
                 "interactive_listens_for_the_part_it_has",
                 harness_interactive_listens_for_the_part_it_has,
+            ),
+            (
+                "interactive_ring_follows_the_outline",
+                harness_interactive_ring_follows_the_outline,
             ),
             (
                 "interactive_paints_the_focus_ring_over_its_child",

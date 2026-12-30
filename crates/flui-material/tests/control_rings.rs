@@ -1,7 +1,10 @@
-//! The ring a chip, a checkbox and a switch draw around themselves is a border: a whole number
-//! of device pixels wide, and where the side's `stroke_align` puts it.
+//! The ring a chip, an outlined button, a checkbox and a switch draw around themselves is a
+//! border: a whole number of device pixels wide, and where the side's `stroke_align` puts it.
 
-use flui_material::{Checkbox, CheckboxThemeData, Chip, ChipThemeData, Switch, Theme, ThemeData};
+use flui_material::{
+    ButtonStyle, Checkbox, CheckboxThemeData, Chip, ChipThemeData, OutlinedButton,
+    OutlinedButtonThemeData, Switch, Theme, ThemeData,
+};
 use flui_sdk::geometry::{DevicePixelRatio, RRect};
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::{BorderSide, BorderStyle, Color};
@@ -44,8 +47,22 @@ fn sided(side: BorderSide) -> Vec<(&'static str, BoxedView, ThemeData)> {
         side: Some(WidgetStateProperty::all(Some(side))),
         ..CheckboxThemeData::default()
     });
+    let mut button = ThemeData::light();
+    button.outlined_button_theme = Some(OutlinedButtonThemeData {
+        style: Some(ButtonStyle {
+            side: Some(WidgetStateProperty::all(Some(side))),
+            ..ButtonStyle::default()
+        }),
+    });
     vec![
         ("chip", Chip::new(Text::new("Chip")).boxed(), chip),
+        (
+            "button",
+            OutlinedButton::new(Text::new("Button"))
+                .on_pressed(|_ctx| {})
+                .boxed(),
+            button,
+        ),
         (
             "checkbox",
             Semantics::new()
@@ -114,4 +131,55 @@ pub fn a_controls_ring_stands_where_its_side_is_aligned() {
             );
         }
     }
+}
+
+/// An outlined button draws the line of its M3 defaults along its stadium: `outline` at rest,
+/// `primary` under the keyboard's focus, `onSurface` at 12 % with no handler. The focus ring
+/// follows the same shape.
+///
+/// Red-check:
+/// ```diff
+/// src/button_style_button.rs
+/// -                .side(PaintValue::live(Rc::clone(&self.source), SURFACE_SIDE))
+/// ```
+pub fn an_outlined_button_draws_its_line_and_its_focus_ring_along_its_shape() {
+    let theme = ThemeData::light();
+    let colors = theme.color_scheme;
+    let rings = |t: &mut Tester| {
+        let ops = t.frame().draw_list();
+        ops.iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::DRRect { rrects, paint } => {
+                    Some((paint.color, command.payload(*rrects).outer))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mount = |button: OutlinedButton| {
+        Tester::mount(Theme::new(theme.clone(), Center::new().child(button)))
+    };
+
+    let mut t = mount(OutlinedButton::new(Text::new("Cancel")).on_pressed(|_ctx| {}));
+    let rest = rings(&mut t);
+    assert_eq!(rest.len(), 1, "{rest:?}");
+    let (color, shape) = rest[0];
+    assert_eq!(color, colors.outline);
+    let half = shape.rect.height() / 2.0;
+    assert_eq!((shape.top_left.x, shape.bottom_right.y), (half, half));
+
+    t.press_keys(&["Tab"]);
+    let ring = theme.focus_ring;
+    assert_eq!(
+        rings(&mut t),
+        [colors.primary, ring.inner, ring.outer].map(|color| (color, shape)),
+    );
+    t.finish();
+
+    let mut t = mount(OutlinedButton::new(Text::new("Cancel")));
+    assert_eq!(
+        rings(&mut t),
+        [(colors.on_surface.with_opacity(0.12), shape)]
+    );
+    t.finish();
 }

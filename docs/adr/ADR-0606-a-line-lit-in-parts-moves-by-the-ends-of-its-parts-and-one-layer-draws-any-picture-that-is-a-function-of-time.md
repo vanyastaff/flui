@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-30)
 - **Date:** 2026-12-30
+- **Revised:** 2026-12-30 (§2: the parts of a level line have round ends)
 - **Supersedes:** [ADR-0192](ADR-0192-accessible-loading-motion.md), for its rule that repeating controllers and
   their registry time the indicators; what they show without motion stands
 - **Related:** [ADR-0439](ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)
@@ -59,8 +60,8 @@ times a round: one table of keys, not two.
   length of the gap left at each lit part, in logical pixels.
 
 A part whose end is not past its start draws nothing. A part of a level line is cut to the line, and one of a circle is at most a
-round. The rest is what no part and no gap covers, a gap being no longer than its part. A level line is drawn as rectangles,
-from either end to the other, and a circle as one arc: the primitives the tree drew. A line that runs right to left has its
+round. The rest is what no part and no gap covers, a gap being no longer than its part. A level line is drawn as bars with round ends
+that stay inside its two ends, and a circle as one arc: the primitives the tree draws. A line that runs right to left has its
 points swapped.
 
 **§3 One layer for a picture of time.** `PictureMotionLayer` takes the place of `DecorationMotionLayer`. It holds a

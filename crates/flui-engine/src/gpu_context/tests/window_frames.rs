@@ -149,7 +149,7 @@ fn a_frame_the_ledger_refuses_writes_no_texture_image() {
                     )
                     .map(|_| ())
             } else {
-                context.render_slot(slot, &scene)
+                context.render_slot(slot, &scene, flui_layer::TrackTime::REST)
             };
             assert_eq!(
                 (context.texture_writes(), context.texture_flushes()),
