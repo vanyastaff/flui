@@ -74,8 +74,19 @@ fn extents(run: &FrameRun) -> Vec<Option<Rect>> {
     tilted.collect()
 }
 
-/// Red-check: answer the first child of the scope in `FragmentComposer::child_under_transform`
-/// whatever follows it, or look past no opacity.
+/// Red-check: answer the first child of the scope whatever follows it.
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+/// -        (slots.len() == 1 && closes).then_some((slots.start, offset))
+/// +        (slots.len() == 1 || closes).then_some((slots.start, offset))
+/// ```
+///
+/// Red-check: look past no opacity.
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+/// -        let groups = inside.iter().take_while(is_group).count();
+/// +        let groups = inside.iter().take_while(is_group).count().min(0);
+/// ```
 #[test]
 fn a_painters_transform_states_the_box_of_its_one_child() {
     let red = Rect::from_xywh(0.0, 5.0, 40.0, 20.0);
@@ -134,7 +145,13 @@ fn a_painters_transform_states_the_box_of_its_one_child() {
 
 /// A turn of a node that a frame patches into the content without a paint states its box again.
 ///
-/// Red-check: give `own_effect_layers` no size in `PipelineOwner`'s patch of the effects.
+/// Red-check: patch the effects without the node's size.
+/// ```diff
+/// src/pipeline/owner/paint/layer_updates.rs
+///                      slots.origin,
+/// -                    node.laid_out_size(),
+/// +                    None,
+/// ```
 #[test]
 fn a_patched_turn_states_the_box_again() {
     let turned = RenderTransform::new(tilted(0.4));
