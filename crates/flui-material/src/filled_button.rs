@@ -57,7 +57,7 @@ impl FilledButtonVariant {
 /// `default_style` holds the M3 filled and filled-tonal defaults, narrowed to
 /// the slots [`ButtonStyle`] carries — see [`ButtonStyle`]'s docs. Populated:
 /// `text_style`, `background_color`, `foreground_color`, `overlay_color`,
-/// `elevation`, `padding`, `minimum_size`, `maximum_size`, `shape`. Neither
+/// `elevation`, `shadow_color`, `padding`, `minimum_size`, `maximum_size`, `shape`. Neither
 /// variant sets a default `side` or `fixed_size`, so neither field is
 /// populated here.
 #[derive(Clone, StatelessView)]
@@ -236,6 +236,7 @@ fn default_style(theme: &ThemeData, variant: FilledButtonVariant) -> ButtonStyle
             // resolve to 0.0.
             Some(0.0)
         })),
+        shadow_color: Some(WidgetStateProperty::all(Some(colors.shadow))),
         padding: Some(WidgetStateProperty::all(Some(scaled_padding_1x()))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(64.0, 40.0)))),
         fixed_size: None,

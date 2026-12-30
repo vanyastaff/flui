@@ -112,6 +112,7 @@ returned request or poll `try_result` to obtain the window result."
 //! | `devtools` | off | `flui::devtools`: the frame profiler, timeline and inspector counters |
 //! | `driver` | off | the driver agent in an optimized build; every debug build serves its windows to a driver launched with an endpoint (ADR-0239) |
 //! | `release-max-level-info` | off | no `trace!` or `debug!` call site, FLUI's or the application's, in a build without debug assertions (ADR-0398); `flui build --release` and `flui run --release` turn it on, a plain `cargo build --release` does not, and `profiling` and agent builds keep every span |
+//! | `heap-count` | off | the application's global allocator: the system's, with a counter, so that its agent answers what it holds on the heap; `flui check` turns it on. A binary has one allocator, so an application with a `#[global_allocator]` of its own does not build with it |
 //! | `serde` | off | `serde` implementations for the framework's value types: geometry, paint and style, locale and brightness, gesture details, layout enums, curves and stored document revisions |
 //!
 //! A module whose feature is off is **absent**, not empty: `flui::cupertino`
@@ -205,6 +206,11 @@ fn main() -> Result<(), flui::LaunchError> {
 )]
 // Every public facade item is documented; keep it that way.
 #![deny(missing_docs)]
+
+/// What `flui check` counts what the application holds with.
+#[cfg(feature = "heap-count")]
+#[global_allocator]
+static HEAP: flui_foundation::heap::Counted = flui_foundation::heap::Counted;
 
 pub mod app;
 mod book;

@@ -21,6 +21,9 @@ use crate::wire::Role;
 /// The characters of a name a pin keeps: enough to know the element by, on a line a person reads.
 const NAME: usize = 40;
 
+/// The characters of an identifier a pin keeps: any one an author writes, and a bound on what is kept.
+const IDENTIFIER: usize = 200;
+
 /// The most shifts, and elements of each list, an answer writes; the rest is counted.
 const SHOWN: usize = 8;
 
@@ -35,6 +38,7 @@ const PAIRS: usize = 2048 * 2048;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct PinnedElement {
     /// How many elements hold it.
@@ -47,7 +51,7 @@ pub struct PinnedElement {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub name: Option<String>,
-    /// The identifier its author gave it.
+    /// The identifier its author gave it, the first 200 characters.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -80,7 +84,10 @@ impl fmt::Display for PinnedElement {
             write!(f, " {name:?}")?;
         }
         if let Some(identifier) = &self.identifier {
-            write!(f, " [identifier={identifier:?}]")?;
+            let cut = identifier.char_indices().nth(NAME).map(|(end, _)| end);
+            let shown = &identifier[..cut.unwrap_or(identifier.len())];
+            let more = if cut.is_some() { "…" } else { "" };
+            write!(f, " [identifier={shown:?}{more}]")?;
         }
         Ok(())
     }
@@ -124,7 +131,7 @@ impl LayoutPin {
                     .identifier
                     .as_ref()
                     .or(node.automation_id.as_ref())
-                    .cloned(),
+                    .map(|identifier| identifier.chars().take(IDENTIFIER).collect()),
                 at: [x.into(), y.into(), width.into(), height.into()],
             });
             above.push(node.depth());
@@ -133,9 +140,12 @@ impl LayoutPin {
     }
 
     /// The pin these elements were read from; `None` where they are none: one stands deeper than the one
-    /// before it can hold, or has a box no window has.
+    /// before it can hold, has a box no window has, or there is none.
     #[must_use]
     pub fn from_elements(elements: Vec<PinnedElement>) -> Option<Self> {
+        if elements.is_empty() {
+            return None;
+        }
         let mut most = 0;
         for element in &elements {
             let [x, y, width, height] = element.at;
@@ -182,6 +192,12 @@ impl Axis {
 
 /// What of an element's box a [`LayoutShift`] changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum ShiftedPlace {
     /// How far its left edge is from the left edge of what holds it.
@@ -217,6 +233,8 @@ impl ShiftedPlace {
 
 /// One change of place or size, and every element it is the change of.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct LayoutShift {
     /// What changed.
@@ -248,6 +266,8 @@ impl fmt::Display for LayoutShift {
 
 /// What differs between two pins of a window. Its `Display` is what a person or a model reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct LayoutShifts {
     /// The places and sizes that changed, those that changed alike as one, in the order of their first
@@ -437,7 +457,7 @@ impl<'p> Comparison<'p> {
         a = &a[..a.len() - end];
         b = &b[..b.len() - end];
         let mut pairs: Vec<(usize, usize)> = Vec::new();
-        let same = if a.len() * b.len() > PAIRS {
+        let same = if a.len().saturating_mul(b.len()) > PAIRS {
             Vec::new()
         } else {
             longest_common(a, b, |a, b| alike(&(a, b)))

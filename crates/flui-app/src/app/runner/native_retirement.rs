@@ -9,7 +9,7 @@ use super::frame_driver::FrameDriver;
 
 enum RetiredNativeOwner {
     TextSizing(Rc<super::native_text_sizing::NativeTextSizing>),
-    Frame(FrameDriver),
+    Frame(Box<FrameDriver>),
     CloseHandler(CloseRequestHandler),
 }
 
@@ -23,7 +23,7 @@ impl NativeRetirement {
             .borrow_mut()
             .push(RetiredNativeOwner::TextSizing(sizing));
     }
-    pub(super) fn frame(&self, driver: FrameDriver) {
+    pub(super) fn frame(&self, driver: Box<FrameDriver>) {
         self.0.borrow_mut().push(RetiredNativeOwner::Frame(driver));
     }
 

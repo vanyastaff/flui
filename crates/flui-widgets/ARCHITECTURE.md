@@ -325,7 +325,7 @@ different kinds of gap, not one undifferentiated "not yet":
   `hitTestSelf` exactly like the background one does.
 - **`transformAlignment` is additive.** It needs an
   `alignment: Option<Alignment>` field folded into the pivot the way
-  [`RenderTransform::effective_transform`] already combines one with its own
+  `RenderTransform` already combines one with its own
   base matrix, in the `transform` hook, which gives picture, hits and coordinates one matrix and
   knows the size.
 - **`isAntiAlias` is additive and narrow.** In the stack it is a
@@ -1759,13 +1759,16 @@ it ends, so it is one step, and nothing is undone while one is active. A step ke
 place and what replaced it, found around the selections, so of two equal letters the typed one is
 taken back. The placeholders of the two are in the step with their ids and contents, so an undo puts
 back the one that was there, and a step that holds one joins no other. Letters typed up to the next
-word join into one step, as do characters deleted one after another. A thousand steps are kept, and
-about a mebibyte of their text. `set_text`, `set_value` and `clear` put another value in the field
-and begin another history.
+word join into one step, as do characters deleted one after another: each write says how much it put
+in place of how much, so a word put in place of a word joins neither, though one letter tells them
+apart, where the host tells what was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
+A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_value` and
+`clear` put another value in the field and begin another history.
 
 `DefaultFocusTraversal` binds `TextHistoryIntent` as it binds select all, and the field answers it as
 a user edit, which `on_changed` hears. The `undo_and_redo` family (`tests/editable_text_history.rs`)
-pins the steps, the bounds and the chords.
+pins the steps, the bounds and the chords, and `tests/editing_model.rs` holds the public calls in any order
+to a plain model of the controller.
 
 **Rejected:** a history of whole texts taken on a timer, which keeps a copy of the text for each
 pause and undoes whatever happened to fall in it; and recording in the key handler, which misses the
@@ -3238,9 +3241,9 @@ on a horizontal one, to the intent, so a key there moves the drag as it does onc
 focused the scrollable. At either end the intent is disabled and a key bubbles on. A swiped
 row builds its drag with the crate-private `AnchoredDrag::inside`, without a slider or
 alternatives, since the row's own alternatives perform its outcomes. The matrix row is
-`anchored_drag_with_anchor_controls` in `gesture_alternatives`. The child is translated by a `RenderAnimatedTransform` following a
-`TransformMotion::Translate` of the offset in logical pixels, so a move patches a transform
-layer and rebuilds nothing; the child sits in an opaque `Listener` and the scrollable defers
+`anchored_drag_with_anchor_controls` in `gesture_alternatives`. The child is translated by a
+`RenderAnimatedTransform<Shifting>` that follows the offset in logical pixels, so a move patches a transform layer and
+rebuilds nothing; the child sits in an opaque `Listener` and the scrollable defers
 hit-testing to it, so the drag is hit where the child is painted and the strip a drag
 uncovers reaches what lies under the drag. `offset_listenable` is the position's own
 listenable, which hears each move as the drag publishes it, before the frame that shows it.

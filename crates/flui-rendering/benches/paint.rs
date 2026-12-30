@@ -317,12 +317,12 @@ fn bench_transform_matrix_change(c: &mut Criterion) {
             helpers::build_effect_tree(
                 layered,
                 subtree,
-                RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0)),
+                Mounted::new(RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0))),
             )
         },
         |owner, id| {
-            update_render_object::<RenderTransform>(owner, id, |t| {
-                t.set_transform(Matrix4::scaling(3.0, 3.0, 1.0))
+            update_render_object::<Mounted<RenderTransform>>(owner, id, |t| {
+                t.update(&mut RenderTransform::new(Matrix4::scaling(3.0, 3.0, 1.0)))
             });
         },
     );

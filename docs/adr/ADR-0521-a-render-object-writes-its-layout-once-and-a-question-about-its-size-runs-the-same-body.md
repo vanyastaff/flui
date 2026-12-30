@@ -326,6 +326,10 @@ forwards it: its method is `#[doc(hidden)]`.
   that runs twice in a pass reads one value and no phase draws a value over the layout made with another:
   a later drain of the frame leaves the value and its mark for the next frame. A frame driver counts an
   unread tick among the layouts left to do, so one raised inside a layout is served in its frame.
+  A field of type `Tracked<InMotion<V>, T>` reads with the value whether a run holds the animation
+  (ADR-0425 §2): the two are one reading, a change of either is a change, and a value that is not usable
+  leaves the last one and still brings the motion read with it. What a field reads is its type (`ReadOff`),
+  so a node that draws a run no differently asks for none of it.
 - **`Stated<V, T>`** is a value the view states with the track of its motion, where it holds no animation
   the node could read: the colour of an `AnimatedContainer`. It is judged by the same `Reading`, and the
   derive tells it of a settled track as it tells a `Tracked`. The view states both at once, so a track is
@@ -357,7 +361,7 @@ forwards it: its method is `#[doc(hidden)]`.
 | `clip_in_paint` | as `clip`, with the clip recorded in the node's own picture in place of a layer. The clip of a layer may change without a paint, so nothing is known of how far such a node reaches out of view; a clip in the picture bounds it (ADR-0490) |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform`: one matrix over the place of the child, or `None` for a child shown nowhere. The picture, the coordinates and, unless it says otherwise, the hits follow it; a plain move has no layer. Of a box alone, whose kind of children knows the place, and without `paint`, `only_drawn` and `clip_in_paint` |
-| `transform` | the same three, `own_move` and `skip_paint`: one matrix over the whole box, its own paint included. A plain move at rest has no layer, any other matrix one, inside the opacity and the filter of `effects`; a collapsed one is neither painted nor hit. The hooks of the hit test are asked before the matrix. Of a box alone, and without `present`, `clip`, `clip_in_paint`, `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` and `passes_presses`, whose answers are read where the box lies |
+| `transform` | the same three, `own_move` and `skip_paint`: one `Pose` of the whole box, its own paint included. It holds the matrix the box rests under, the `TransformTrack` that draws the way there where there is one, in place of the matrix and never over it, and whether hits follow the picture. A plain move at rest has no layer unless the pose keeps one, any other matrix and every track one, inside the opacity and the filter of `effects`; a collapsed matrix is neither painted nor hit. A hit reads the track at the time it asks about, a query that names no time where it rests. A node that draws nothing itself and has no child has no such layer. The hooks of the hit test are asked before the matrix. Of a box alone, and without `present`, `clip`, `clip_in_paint`, `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` and `passes_presses`, whose answers are read where the box lies |
 | `order` | none: a paint order other than the child order |
 | `semantics`, `excludes_semantics` | `describe_semantics_configuration` and `semantics_regions`; `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |

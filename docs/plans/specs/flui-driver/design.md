@@ -171,7 +171,7 @@ placed by that record's procedure.
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
 | device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
-| layout | examination | `layout.explain` (A; ADR-0582); a whole layout is compared from the tree `window.snapshot` answers (ADR-0589) |
+| layout | examination | `layout.explain` (A; ADR-0582); a whole layout is compared from the tree `window.snapshot` answers (ADR-0589); `window.layout_shifts` (D) answers what an edit moved |
 | pixels, baseline, trace, report | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
@@ -751,7 +751,7 @@ functions, so the headless assertion and the driver share one implementation.
 `audit.alternatives` is the dynamic half, composed in the driver. For each gesture-only
 interaction it performs the gesture, records the snapshot delta, resets (relaunches or replays to
 the start state), performs the alternative, and compares the deltas. When they differ, the finding
-is `AlternativeDiffers`. The standard scenario `a11y-audit` runs both over every window of an app.
+is `AlternativeDiffers`. An exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
 
 ### Layout and design checks
 

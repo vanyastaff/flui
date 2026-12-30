@@ -290,7 +290,7 @@ impl TextContext {
         };
         let kept = if let Some(cutting) = &mut cutting {
             let max_lines = line_limit(paragraph.max_lines);
-            let text = Arc::clone(&shaped.text);
+            let text = shaped.text.clone();
             let text = Hyphenated {
                 text: &text,
                 hyphens: shaped.hyphens,
@@ -337,7 +337,7 @@ impl TextContext {
                     break_lines(layout, stable_widths, width, em, steps_back)
                 }
             };
-            let text = Arc::clone(&shaped.text);
+            let text = shaped.text.clone();
             let of = Hyphenated {
                 text: &text,
                 hyphens: shaped.hyphens,
@@ -375,7 +375,7 @@ impl TextContext {
                 None => usize::MAX,
             };
             let aligned = Some((alignment, alignment_width));
-            let text = Arc::clone(&shaped.text);
+            let text = shaped.text.clone();
             let of = Hyphenated {
                 text: &text,
                 hyphens: shaped.hyphens,

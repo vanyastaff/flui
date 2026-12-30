@@ -60,7 +60,10 @@ application does and survives the application restarting.
    centre and how large the gaps to its neighbours are, and which padding, alignment or spacing did it,
    with the line to change. With `to` it answers where one element stands against another.
 8. After editing the sources, `app_reload` rebuilds and applies the build, and says whether it
-   failed and why.
+   failed and why. Then `window_layout_shifts` answers in a few lines what moved on the screen since before that
+   reload, each change of a distance or a size once: check that it is what you meant and nothing else.
+   A restart opens the first screen: go back to the one you edited before you ask. For an
+   edit that a save applies, call it before the edit too, and give the name it was kept as (`l3`) as `from` after.
 9. When something does not work, `window_log` has the panics a view or a callback contained, and
    `app_process` how the application ended and the last lines it wrote.
 10. `clock_set` pauses (`rate` 0) or steps the animation clock so a read sees a settled frame;
@@ -85,6 +88,8 @@ application does and survives the application restarting.
    processes of its own from the sources as they are now, and does what the buttons and the `commands` do, with their
    arguments at the ends of what they take:
    name in `avoid` what must not be done, a command as a button of its label.
+   Its `defects` are what is wrong with the screens on the way: no name, low contrast, cut text, content that does
+   not fit, each kind once, with its element and the steps to it.
 
 ## Rules
 

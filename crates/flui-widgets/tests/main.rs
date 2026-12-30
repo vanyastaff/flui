@@ -150,6 +150,8 @@ mod editable_text_lines;
 mod editable_text_platform_selection;
 #[path = "editable_text_spelling.rs"]
 mod editable_text_spelling;
+#[path = "editing_model.rs"]
+mod editing_model;
 #[path = "editing_value.rs"]
 mod editing_value;
 #[path = "equal_views.rs"]
@@ -384,6 +386,7 @@ mod sliver_visibility;
 mod snap_step;
 #[path = "space_3d.rs"]
 mod space_3d;
+mod spoken_language;
 #[path = "stack_positioned.rs"]
 mod stack_positioned;
 #[path = "sticky_rows.rs"]

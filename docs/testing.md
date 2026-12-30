@@ -1211,7 +1211,9 @@ view-independent element code back into every view type fails there (ADR-0405). 
 change to the code it links, so a size fails only past 2% over its line, and
 warns past 2% under it so the line follows a fall; the job's summary lists
 each size beside its line, and a line is moved by hand from it, with the
-reason in the PR. A change that can move a size runs the `full` lane on its
+reason in the PR. The summary also lists the counter's machine code by crate beside what it was when
+the line was set (`[size.counter_code]`), so that a rise names the crate it came from; the two move
+together, and no crate has a limit of its own. A change that can move a size runs the `full` lane on its
 branch (`gh workflow run CI --ref <branch>`) before it merges: a manifest,
 `Cargo.lock`, the toolchain or the `flui create` templates. The checkout's `.cargo/` is not among them: the projects are
 generated outside the checkout, so it does not apply to their builds. Other
@@ -1541,10 +1543,21 @@ reproduces it: the same seed takes the same steps only while the application sta
 `flui drive explore` does the same to the application of a project from the command line, with no test written
 ([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
 
+`Explore::audits` holds every screen the search comes by to the rules of `audit.screen` and tells each kind of
+defect once in `Exploration::defects`, with its element and the shortest way there. A defect is no failure of the
+application: it ends no search and `assert_clean` does not see it.
+
 `Explore::see_each_step` shows a caller the app as each run opens it and after every step the run goes
 on from, with the step's number, its window and whether the app was waited for, for what it measures
 or audits there: `flui check` asks the app after each such step what it cost and what is wrong with
 the screen ([Checking an app in one run](../crates/flui-cli/README.md#checking-an-app-in-one-run)).
+
+`Explore::repeating_for` looks for memory that stays: after the search it goes each way that led back
+to the same screen again and again and reads the app's heap after each round (`app.memory`).
+`Exploration::repeated` says of each whether the heap came to rest or grew by about the same each time.
+The app has to count its heap, which it does with the `heap-count` feature of `flui`; where it does not,
+`Exploration::unread_heap` says why. An app in the test's own process shares its heap with the test, so
+this is for one in a process of its own.
 
 ### The order threads meet in
 
@@ -1578,6 +1591,14 @@ Beside the named races, `crates/flui-engine/tests/raster_model.rs` sends the exe
 checks what its owner reads against a model of the promise. The owner cannot see the thread's steps, so the
 model keeps every state the thread may be in, lets each of them step, and drops those a reading contradicts;
 a run fails when none is left. `proptest` cuts the commands down to the few that matter.
+
+`crates/flui-widgets/tests/editing_model.rs` does the same for the public calls of a text field's
+`TextEditingController`, which leaves out what only a mounted field's text store and keys write: any
+edits, moves, undos and redos in any order beside a plain model of what its documentation promises, compared
+after every step. The model holds a whole copy of the field on either side of each step, so it shares no
+shortcut with the controller. A failure prints the shortest list of steps `proptest` found, and what it
+found becomes a row of `editable_text_history`, not a kept seed. A new method of the controller is a `Step`
+of the model.
 
 ### Where random cases have to get
 

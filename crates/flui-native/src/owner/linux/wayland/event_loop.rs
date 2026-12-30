@@ -9,7 +9,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
-use flui_platform::capability::WayBack;
+use flui_platform::capability::{Bell, WayBack};
 use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
     DisplayId, DisplaySnapshot, SessionEndAnswer, SessionEndPhase, SystemNotice, WindowId,
@@ -26,6 +26,7 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActiva
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use wayland_protocols::xdg::foreign::zv2::client::zxdg_exporter_v2::ZxdgExporterV2;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::XdgWmBase;
+use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
 use web_time::Instant;
 
 use super::PointerOffer;
@@ -123,6 +124,9 @@ pub(crate) struct WaylandProtocol {
     /// from idling; `None` where the compositor leaves that to the desktop's
     /// session.
     pub(crate) idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
+    /// `xdg_system_bell_v1`, which rings the desktop; `None` where the
+    /// compositor has no bell.
+    pub(crate) bell: Option<XdgSystemBellV1>,
     /// The last user input the seats reported, which an activation token
     /// names.
     pub(crate) last_input: LastInput,
@@ -301,6 +305,7 @@ impl WaylandLoop {
             activation,
             icons,
             idle_inhibit,
+            bell,
         } = state
             .starting
             .take()
@@ -385,6 +390,7 @@ impl WaylandLoop {
                 activation,
                 icons,
                 idle_inhibit,
+                bell,
                 last_input,
                 live,
             },
@@ -954,6 +960,23 @@ impl host::Launch for WaylandLoop {
 
     fn launch_value(&self, key: flui_platform::LaunchKey) -> Option<String> {
         host::environment_launch_value(key)
+    }
+
+    fn bell(&self) -> Option<Bell> {
+        // Sent at once: a turn that ends the loop does not wait again, and
+        // waiting is what sends the rest. Neither the proxy nor the weak
+        // backend keeps the connection alive.
+        let bell = self.protocol.bell.clone()?;
+        let backend = self.connection.backend().downgrade();
+        Some(Bell::new(move || {
+            let Some(backend) = backend.upgrade() else {
+                return;
+            };
+            bell.ring(None);
+            if let Err(error) = backend.flush() {
+                tracing::debug!(%error, "the compositor's bell is not rung");
+            }
+        }))
     }
 }
 

@@ -7,10 +7,10 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_interaction::events::PointerKind;
 use flui_semantics::SemanticsConfiguration;
 
-use super::{Children, Hit, Presented, Render, Room, Shown, SubtreeAnchor, Targets};
+use super::{Children, Hit, Pose, Presented, Render, Room, Shown, SubtreeAnchor, Targets};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
-use crate::traits::{PaintClip, PaintEffects, PaintTransform, TextBaseline};
+use crate::traits::{PaintClip, PaintEffects, TextBaseline};
 
 /// A node's part in how the paint of its subtree is kept and measured. The answer belongs to the
 /// type: it is a constant of its hooks, not a function of the configuration.
@@ -82,7 +82,7 @@ impl<T: Render> Cut<T> {
 type Present<T> = fn(&Shown<'_, T>) -> Option<Presented>;
 
 /// What a box is shown through, by [`Hooks::transform`].
-type TransformOf<T> = fn(&Shown<'_, T>) -> Option<PaintTransform>;
+type TransformOf<T> = fn(&Shown<'_, T>) -> Option<Pose>;
 
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
@@ -366,19 +366,25 @@ impl<T: Render> Hooks<T> {
         self
     }
 
-    /// What the whole box is shown through, its own paint included, or `None` where it is shown as
-    /// it lies. One answer moves the picture, the hits of the box and of its child, and the
-    /// coordinates that semantics and
+    /// How the whole box is shown, its own paint included, or `None` where it is shown as it lies.
+    /// One answer moves the picture, the hits of the box and of its child, and the coordinates that
+    /// semantics and
     /// [`PipelineOwner::transform_to`](crate::pipeline::PipelineOwner::transform_to) map through;
     /// the other hooks of the hit test are asked in the coordinates of the box, before the matrix.
-    /// Of a [collapsed](PaintTransform::is_collapsed) matrix nothing is painted and nothing is
-    /// hit. [`present`](Self::present) moves the child alone.
+    /// Of a [collapsed](crate::traits::PaintTransform::is_collapsed) matrix nothing is painted and
+    /// nothing is hit. The box is hit where it lies in place of where it is seen with
+    /// [`Pose::hits_follow`], and drawn on its way by a track with [`Pose::drawn_by`].
+    /// [`present`](Self::present) moves the child alone.
     ///
-    /// A plain move at rest is painted without a layer, and any other matrix by one, which is
+    /// A plain move at rest is painted without a layer unless [`Pose::keeps_layer`] asks for one, and any
+    /// other matrix by one, as a track is,
     /// inside those of [`effects`](Self::effects): the opacity and the filter are outside the
-    /// matrix. A field that changes the matrix or its motion marks the layer where one is there
-    /// before and after ([`PaintTransform::needs_layer`]) and a paint otherwise, and one that changes
-    /// the matrix marks the semantics too.
+    /// matrix. While the node has no child and no [`paint`](Self::paint) hook the pipeline leaves
+    /// that layer out too. A field that changes the matrix or its motion marks the layer where one is
+    /// there before and after
+    /// ([`Pose::needs_layer`]) and a paint
+    /// otherwise, and one that changes the matrix marks the semantics too. A field knows no size: an
+    /// update of a layer the node turns out not to have is served by a paint.
     ///
     /// ```
     /// # use flui_foundation::geometry::Matrix4;
@@ -394,7 +400,7 @@ impl<T: Render> Hooks<T> {
     ///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.transform(|shown| {
     ///         let turned = Matrix4::scaling(-1.0, 1.0, 1.0);
     ///         let back = Matrix4::translation(shown.size.width, 0.0, 0.0);
-    ///         Some(PaintTransform::at_rest(back * turned))
+    ///         Some(PaintTransform::at_rest(back * turned).into())
     ///     });
     /// }
     /// ```
@@ -406,7 +412,7 @@ impl<T: Render> Hooks<T> {
     /// [`claims_presses`](Self::claims_presses) and [`passes_presses`](Self::passes_presses). It
     /// serves a box tree alone. Anything else does not compile.
     #[must_use]
-    pub const fn transform(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintTransform>) -> Self {
+    pub const fn transform(mut self, hook: fn(&Shown<'_, T>) -> Option<Pose>) -> Self {
         self.transform = Some(hook);
         self
     }

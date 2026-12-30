@@ -23,6 +23,7 @@ mod placement;
 mod radiance;
 mod scene;
 mod shown;
+mod skin;
 mod surface;
 
 pub use alpha::AlphaMode;
@@ -39,4 +40,5 @@ pub use scene::{
     PbrMaterial, Scene3d, SurfaceContent, SurfaceDepthError, SurfacePicture,
 };
 pub use shown::ShownPart;
+pub use skin::{SkinPose3d, VertexJoints};
 pub use surface::{LayerSurface, MeshSurfaceId};

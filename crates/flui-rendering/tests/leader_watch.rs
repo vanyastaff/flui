@@ -8,7 +8,8 @@ use flui_foundation::geometry::Size;
 use flui_foundation::{Listenable, TextDirection};
 use flui_layer::LayerLink;
 use flui_objects::{
-    AnchoredText, RenderFlex, RenderLeaderLayer, RenderParagraph, RenderSizedBox, TextLeader,
+    AnchoredText, RenderFlex, RenderLeaderLayer, RenderParagraph, RenderSizedBox, RenderTransform,
+    TextLeader,
 };
 use flui_painting::typography::TextSpan;
 use flui_rendering::layout::Mounted;
@@ -711,10 +712,12 @@ fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
             )))
             .label("clip")
             .child(
-                box_node(RenderTransform::identity()).label("turn").child(
-                    box_node(Mounted::new(RenderLeaderLayer::new(link)))
-                        .child(box_node(RenderColoredBox::red(80.0, 60.0))),
-                ),
+                box_node(Mounted::new(RenderTransform::identity()))
+                    .label("turn")
+                    .child(
+                        box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                            .child(box_node(RenderColoredBox::red(80.0, 60.0))),
+                    ),
             ),
         ),
     );
@@ -763,7 +766,9 @@ fn a_leader_watch_reports_a_change_of_its_clip_and_transform() {
 
     let rotation = Matrix4::rotation_z(0.5);
     cell.with_mut(|owner| {
-        update_render_object::<RenderTransform>(owner, turn, |turn| turn.set_transform(rotation));
+        update_render_object::<Mounted<RenderTransform>>(owner, turn, |turn| {
+            turn.update(&mut RenderTransform::new(rotation))
+        });
     });
     frame_of(&cell);
     let turned = watch.geometry().expect("the leader is painted");
@@ -909,9 +914,9 @@ fn a_watch_reports_its_leaders_paint_clip_which_a_pinned_header_does_not_narrow(
         (
             "a clip under a rotation",
             |leader| {
-                box_node(RenderTransform::new(
+                box_node(Mounted::new(RenderTransform::new(
                     Matrix4::translation(100.0, 20.0, 0.0) * Matrix4::rotation_z(0.5),
-                ))
+                )))
                 .child(
                     box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge)))
                         .child(sized(50.0, 30.0).child(leader)),
@@ -1136,9 +1141,9 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
     };
     for dpr in [1.0, 1.1, 2.0] {
         let unclipped = geometry_in(Size::new(300.0, 200.0), dpr, |leader| {
-            box_node(RenderTransform::new(Matrix4::translation(
+            box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
                 250.0, 150.0, 0.0,
-            )))
+            ))))
             .child(leader)
         })
         .expect("the leader is painted");
@@ -1149,9 +1154,9 @@ fn a_watch_cuts_its_leaders_clip_by_the_window() {
         );
 
         let cut = geometry_in(Size::new(300.0, 200.0), dpr, |leader| {
-            box_node(RenderTransform::new(Matrix4::translation(
+            box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
                 250.0, 150.0, 0.0,
-            )))
+            ))))
             .child(box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(leader))
         })
         .expect("the leader is painted");
@@ -1199,7 +1204,7 @@ fn a_clip_behind_the_eye_gives_the_leader_no_place() {
     let mut perspective = Matrix4::IDENTITY;
     perspective.m[3] = 0.01;
     let behind = geometry_in(Size::new(300.0, 200.0), 1.0, |leader| {
-        box_node(RenderTransform::new(perspective)).child(
+        box_node(Mounted::new(RenderTransform::new(perspective))).child(
             box_node(Mounted::new(RenderClipRect::of(
                 RectClip(Some(Rect::from_ltrb(-200.0, 0.0, 100.0, 100.0))),
                 Clip::HardEdge,
@@ -1212,7 +1217,7 @@ fn a_clip_behind_the_eye_gives_the_leader_no_place() {
     assert_eq!(behind.clip, Rect::ZERO);
 
     let in_front = geometry_in(Size::new(300.0, 200.0), 1.0, |leader| {
-        box_node(RenderTransform::new(perspective)).child(
+        box_node(Mounted::new(RenderTransform::new(perspective))).child(
             box_node(Mounted::new(RenderClipRect::of(
                 RectClip(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0))),
                 Clip::HardEdge,
@@ -1261,17 +1266,19 @@ impl Watched {
         let (root, registry) = tree::mount(
             &mut owner,
             box_node(Mounted::new(RenderAlign::new(Alignment::TOP_LEFT))).child(
-                box_node(RenderTransform::new(perspective)).child(
+                box_node(Mounted::new(RenderTransform::new(perspective))).child(
                     box_node(Mounted::new(RenderClipRect::of(
                         RectClip(Some(clip)),
                         Clip::HardEdge,
                     )))
                     .label("clip")
                     .child(
-                        box_node(RenderTransform::new(shift)).label("shift").child(
-                            box_node(Mounted::new(RenderLeaderLayer::new(link)))
-                                .child(box_node(RenderColoredBox::red(80.0, 60.0))),
-                        ),
+                        box_node(Mounted::new(RenderTransform::new(shift)))
+                            .label("shift")
+                            .child(
+                                box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                                    .child(box_node(RenderColoredBox::red(80.0, 60.0))),
+                            ),
                     ),
                 ),
             ),
@@ -1318,8 +1325,8 @@ impl Watched {
     fn set_shift(&mut self, shift: flui_foundation::geometry::Matrix4) {
         let id = self.shift;
         self.cell.with_mut(|owner| {
-            update_render_object::<flui_objects::RenderTransform>(owner, id, |transform| {
-                transform.set_transform(shift)
+            update_render_object::<Mounted<RenderTransform>>(owner, id, |transform| {
+                transform.update(&mut RenderTransform::new(shift))
             });
         });
         self.frame();
@@ -1694,7 +1701,7 @@ fn a_corner_past_the_finite_in_logical_pixels_has_no_origin() {
         far.m[15] = 1e-307;
         far.m[entry] = 20.0;
         let geometry = geometry_in(Size::new(200.0, 200.0), 0.5, |leader| {
-            box_node(RenderTransform::new(far)).child(leader)
+            box_node(Mounted::new(RenderTransform::new(far))).child(leader)
         })
         .expect("the leader is painted");
         assert_eq!(geometry.origin, None, "past the finite along {axis}");
@@ -1720,7 +1727,7 @@ impl RowOfLeaders {
 
         let links: Vec<LayerLink> = (0..count).map(|_| LayerLink::new()).collect();
         let turning = |child| {
-            let turn = box_node(RenderTransform::identity()).child(child);
+            let turn = box_node(Mounted::new(RenderTransform::identity())).child(child);
             if in_boundaries {
                 box_node(Mounted::new(RenderRepaintBoundary)).child(turn)
             } else {
@@ -1763,8 +1770,10 @@ impl RowOfLeaders {
 
     fn turn(&self, node: flui_foundation::RenderId, x: f64) {
         self.cell.with_mut(|owner| {
-            update_render_object::<flui_objects::RenderTransform>(owner, node, |turn| {
-                turn.set_transform(flui_foundation::geometry::Matrix4::translation(x, 0.0, 0.0))
+            update_render_object::<Mounted<RenderTransform>>(owner, node, |turn| {
+                turn.update(&mut RenderTransform::new(
+                    flui_foundation::geometry::Matrix4::translation(x, 0.0, 0.0),
+                ))
             });
         });
     }

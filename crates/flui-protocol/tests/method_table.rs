@@ -301,6 +301,7 @@ fn every_method_the_agent_serves_is_a_window_method_but_the_apps_own() {
     let apps_own = [
         "app.build",
         "app.config",
+        "app.memory",
         "app.trail",
         "session.holds",
         "window.list",
@@ -514,6 +515,7 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
             "session.attach",
             "session.capabilities",
             "session.close",
+            "window.layout_shifts",
         ],
         "what only the driver composes: the `os` path of a gesture is `input.perform_actions`'s"
     );

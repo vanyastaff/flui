@@ -11,6 +11,10 @@ use crate::build::platform::Profile;
 /// hand (`size_of` in `.github/workflows/ci.yml`): a rename changes it there.
 pub(crate) const RELEASE_CEILING_FEATURE: &str = "release-max-level-info";
 
+/// The facade feature under which the application counts what it holds on the heap, which `flui check`
+/// builds with.
+pub(crate) const HEAP_COUNT_FEATURE: &str = "heap-count";
+
 /// Which of a package's normal dependencies carries FLUI's build switches
 /// (the agent's `driver`, the release ceiling), by the key the package's
 /// manifest names it under.
@@ -24,6 +28,8 @@ pub(crate) enum FrameworkDependency {
         /// through it then turns on only where the dependency already is
         /// (`<key>?/<feature>`), so a mode never adds it to the graph.
         optional: bool,
+        /// Whether it is `flui`, which has features `flui-app` has not.
+        is_facade: bool,
     },
     /// Neither (a legacy `flui-widgets`-only package, or no FLUI at all).
     Neither,
@@ -46,6 +52,7 @@ impl FrameworkDependency {
                         .clone()
                         .unwrap_or_else(|| dependency.name.clone()),
                     optional: dependency.optional,
+                    is_facade: name == "flui",
                 })
         };
         let linked = |name: &str| {
@@ -67,12 +74,27 @@ impl FrameworkDependency {
             Self::Named {
                 key,
                 optional: false,
+                ..
             } => Some(format!("{key}/{feature}")),
             Self::Named {
                 key,
                 optional: true,
+                ..
             } => Some(format!("{key}?/{feature}")),
             Self::Neither => None,
+        }
+    }
+
+    /// The feature under which an application of `package` counts what it holds on the heap, as `--features`
+    /// takes it: the facade's, which its own examples name with no key. `None` where the package names no
+    /// facade.
+    pub(crate) fn heap_count(&self, package: &str) -> Option<String> {
+        match self {
+            _ if package == "flui" => Some(HEAP_COUNT_FEATURE.to_owned()),
+            Self::Named {
+                is_facade: true, ..
+            } => self.feature(HEAP_COUNT_FEATURE),
+            Self::Named { .. } | Self::Neither => None,
         }
     }
 
@@ -205,6 +227,7 @@ mod tests {
         let named = FrameworkDependency::Named {
             key: "ui".to_owned(),
             optional: false,
+            is_facade: true,
         };
         for (framework, profile, driver, expected) in [
             (
@@ -234,5 +257,19 @@ mod tests {
                 "{framework:?} {profile:?} {driver:?}"
             );
         }
+    }
+
+    /// The heap is counted by a feature of the facade alone: `flui-app` has none, and an example of the
+    /// facade itself names it with no key.
+    #[test]
+    fn the_heap_is_counted_through_the_facade() {
+        let through = |deps: &str, package| {
+            FrameworkDependency::of(&dependencies(deps), false).heap_count(package)
+        };
+        let facade = dependency("flui", Some("ui"), None);
+        assert_eq!(through(&facade, "shop").as_deref(), Some("ui/heap-count"));
+        assert_eq!(through(&dependency("flui-app", None, None), "shop"), None);
+        assert_eq!(through("", "shop"), None);
+        assert_eq!(through("", "flui").as_deref(), Some("heap-count"));
     }
 }

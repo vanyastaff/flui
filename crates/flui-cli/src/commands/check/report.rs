@@ -1,18 +1,20 @@
 //! What `flui check` answers: the score, and under it each thing found with the step that shows it,
 //! the place in the code it points at, and what would mend it.
 //!
-//! The score has three parts. A failure costs the most, since it is a defect whoever uses the app
+//! The score has four parts. A failure costs the most, since it is a defect whoever uses the app
 //! meets. Speed is judged by the time frames ran late for each second measured, the measure Apple's
 //! `XCTOSSignpostMetric` reports as the hitch time ratio, with its bounds: under 5 ms a second nobody
 //! notices, from 10 it disturbs. A screen defect is what one rule of `audit.screen` says of the
-//! elements it finds, in one wording. A part that could not be judged (no frame measured, no screen
+//! elements it finds, in one wording. Memory is judged by the ways there and back that leave some behind
+//! each time. A part that could not be judged (no frame measured, no screen
 //! audited) earns nothing and weighs nothing.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use flui_driver::explore::Exploration;
+use flui_driver::explore::{Exploration, Growth, Repeated};
+use flui_protocol::audit::without_measures;
 use flui_protocol::perf::{BuildCause, PerfReport, ViewCost};
 use serde::{Deserialize, Serialize};
 
@@ -28,13 +30,16 @@ const LATE_DISTURBING: f64 = 10.0;
 /// The late time for each second measured at which speed scores nothing.
 const LATE_WORST: f64 = 20.0;
 
-/// What each part weighs in a score of 100.
+/// What each part weighs. The score is what is earned of them, to 100.
 const FAILURES_WEIGH: u8 = 40;
 const SPEED_WEIGHS: u8 = 30;
 const SCREEN_WEIGHS: u8 = 30;
-/// What one failure and one screen defect cost of their parts.
+/// Beside the hundred of the others, so that a check that could judge no memory loses nothing by it.
+const MEMORY_WEIGHS: u8 = 20;
+/// What one failure, one screen defect and one way that keeps memory cost of their parts.
 const A_FAILURE_COSTS: u8 = 20;
 const A_DEFECT_COSTS: u8 = 5;
+const A_LEAK_COSTS: u8 = 10;
 
 /// A view that built this often because its parent did, and was never skipped, is worth a line.
 const BUILDS_WORTH_A_LINE: u64 = 3;
@@ -109,52 +114,6 @@ impl DefectKind {
     pub(super) fn is_like(&self, other: &Self) -> bool {
         self.rule == other.rule && without_measures(&self.detail) == without_measures(&other.detail)
     }
-}
-
-/// `detail` without what a control's place and size change: `#` stands for each number, its sign and its
-/// fraction included, and for each colour, `…` for the sides a content stands past, and that a target is
-/// clipped is left out. The texts a finding quotes stay, since they say which control it is.
-pub(super) fn without_measures(detail: &str) -> String {
-    // The words of `audit.screen`, which nothing but the finding's text carries.
-    let mut detail = detail.to_owned();
-    if let Some(from) = detail.find(", clipped from its ")
-        && let Some(lasts) = detail[from..].find(" bounds")
-    {
-        detail.replace_range(from..from + lasts + " bounds".len(), "");
-    }
-    const PAST: &str = " standing up to ";
-    if let Some(from) = detail.find(PAST)
-        && let Some(lasts) = detail[from..].find(" edge, child ")
-    {
-        detail.replace_range(from + PAST.len()..from + lasts, "…");
-    }
-    let mut plain = String::with_capacity(detail.len());
-    let mut rest = detail.chars().peekable();
-    while let Some(c) = rest.next() {
-        if c == '#' && rest.clone().take(6).filter(char::is_ascii_hexdigit).count() == 6 {
-            plain.push('#');
-            rest.nth(5);
-            continue;
-        }
-        let is_a_sign = c == '-'
-            && !plain.ends_with(char::is_alphanumeric)
-            && rest.peek().is_some_and(char::is_ascii_digit);
-        if !c.is_ascii_digit() && !is_a_sign {
-            plain.push(c);
-            continue;
-        }
-        plain.push('#');
-        loop {
-            while rest.next_if(char::is_ascii_digit).is_some() {}
-            // A point ends a sentence where no digit follows it.
-            let mut ahead = rest.clone();
-            if ahead.next() != Some('.') || !ahead.next().is_some_and(|c| c.is_ascii_digit()) {
-                break;
-            }
-            rest.next();
-        }
-    }
-    plain
 }
 
 /// What became of the audits of the screens.
@@ -294,6 +253,7 @@ pub(super) struct Score {
     failures: Part,
     speed: Part,
     screen: Part,
+    memory: Part,
 }
 
 /// The points left of `weight` after `count` findings that cost `each`.
@@ -440,10 +400,58 @@ fn screen(audits: &Audits, defects: usize) -> Part {
     }
 }
 
+/// The memory part of an exploration that repeated the ways that lead back.
+fn memory(explored: &Exploration) -> Part {
+    let unjudged = |why: &str| Part {
+        earned: 0,
+        of: 0,
+        says: format!("not judged: {why}"),
+        notes: Vec::new(),
+    };
+    if let Some(why) = &explored.unread_heap {
+        return unjudged(why);
+    }
+    let count = |is: fn(&Repeated) -> bool| explored.repeated.iter().filter(|way| is(way)).count();
+    let keep = count(|way| way.keeps().is_some());
+    // Those a kept report does not count, for it was made before they were, are at least the ones it holds.
+    let untold = explored.ways_back.max(explored.repeated.len());
+    let told = count(|way| way.growth != Growth::Unsettled);
+    let untold = untold - told;
+    if told == 0 {
+        return unjudged(match untold {
+            0 => "no way led back to where it began",
+            _ => "the ways back led elsewhere, or the time (--for) was over",
+        });
+    }
+    let ways = counted(told as u64, "way there and back", "ways there and back");
+    let mut notes = Vec::new();
+    if untold > 0 {
+        notes.push(format!(
+            "{} not told: it led elsewhere, or the time (--for) was over",
+            counted(untold as u64, "more was", "more were")
+        ));
+    }
+    Part {
+        earned: left_of(MEMORY_WEIGHS, keep, A_LEAK_COSTS),
+        of: MEMORY_WEIGHS,
+        says: match keep {
+            0 => format!("{ways}, repeated: none left 4 KiB or more each time"),
+            keep => format!("{ways}, repeated: {keep} left more on the heap each time"),
+        },
+        notes,
+    }
+}
+
 impl Score {
-    /// The score of a run with `failures` failures, these `frames`, and `defects` screen defects
+    /// The score of `explored`, these `frames`, and `defects` screen defects
     /// that `audits` found.
-    pub(super) fn of(failures: usize, frames: &Frames, audits: &Audits, defects: usize) -> Self {
+    pub(super) fn of(
+        explored: &Exploration,
+        frames: &Frames,
+        audits: &Audits,
+        defects: usize,
+    ) -> Self {
+        let failures = explored.found.len();
         let failed = Part {
             earned: left_of(FAILURES_WEIGH, failures, A_FAILURE_COSTS),
             of: FAILURES_WEIGH,
@@ -456,8 +464,12 @@ impl Score {
         };
         let speed = speed(frames);
         let screen = screen(audits, defects);
-        let earned = u32::from(failed.earned) + u32::from(speed.earned) + u32::from(screen.earned);
-        let of = u32::from(failed.of) + u32::from(speed.of) + u32::from(screen.of);
+        let memory = memory(explored);
+        let parts = [&failed, &speed, &screen, &memory];
+        let sum = |points: fn(&Part) -> u8| -> u32 {
+            parts.iter().map(|part| u32::from(points(part))).sum()
+        };
+        let (earned, of) = (sum(|part| part.earned), sum(|part| part.of));
         // Rounded to the nearest whole; `of` is the weight of the failures at least.
         let total = u8::try_from((earned * 200 + of) / (of * 2)).unwrap_or(100);
         let verdict = match (failures, total) {
@@ -472,6 +484,7 @@ impl Score {
             failures: failed,
             speed,
             screen,
+            memory,
         }
     }
 }
@@ -559,7 +572,7 @@ impl<'a> Report<'a> {
         Self {
             package,
             app,
-            score: Score::of(exploration.found.len(), &frames, &audits, defects.len()),
+            score: Score::of(exploration, &frames, &audits, defects.len()),
             repeat,
             seconds: lasted.as_secs_f64(),
             frames,
@@ -751,6 +764,7 @@ impl fmt::Display for Report<'_> {
             failures,
             speed,
             screen,
+            memory,
         } = &self.score;
         let explored = self.exploration;
         writeln!(f, "{}: {total} of 100, {verdict}", self.app)?;
@@ -762,7 +776,12 @@ impl fmt::Display for Report<'_> {
             counted(self.frames.count, "frame", "frames"),
             self.seconds
         )?;
-        for (name, part) in [("Failures", failures), ("Speed", speed), ("Screen", screen)] {
+        for (name, part) in [
+            ("Failures", failures),
+            ("Speed", speed),
+            ("Screen", screen),
+            ("Memory", memory),
+        ] {
             let points = match part.of {
                 0 => "  -  ".to_owned(),
                 of => format!("{:>2}/{of}", part.earned),
@@ -775,12 +794,22 @@ impl fmt::Display for Report<'_> {
         if !explored.is_clean() {
             writeln!(f, "\nFAILURES\n{explored}")?;
         }
-        // What the exploration says of itself under FAILURES holds these two.
+        // What the exploration says of itself under FAILURES holds this and what is told of a clean one below.
         if let (Some(why), true) = (&explored.cut_short, explored.is_clean()) {
             writeln!(f, "\nThe check ended early: {why}")?;
         }
         if let Some(against) = &self.against {
             against.fmt(f)?;
+        }
+        let keep: Vec<_> = (explored.repeated.iter())
+            .filter(|way| way.keeps().is_some())
+            .collect();
+        if !keep.is_empty() && explored.is_clean() {
+            writeln!(f, "\nMEMORY THAT STAYS")?;
+            for way in keep.iter().take(SHOWN) {
+                writeln!(f, "  {way}")?;
+            }
+            rest(f, keep.len())?;
         }
         self.slow_steps(f)?;
         self.views(f)?;
@@ -824,6 +853,86 @@ pub(super) mod tests {
             frames.take(&span(times), Duration::from_secs(1));
         }
         frames
+    }
+
+    /// An exploration that found `failures` failures and repeated nothing.
+    fn failing(failures: usize) -> Exploration {
+        let failure = serde_json::json!({
+            "violation": { "broken": { "name": "a rule", "message": "it does not hold" } },
+            "steps": [], "first": 1, "runs": 1, "is_minimal": true,
+            "again": { "failed": 3, "runs": 3 }, "times": 1, "patience": { "secs": 0, "nanos": 0 },
+        });
+        serde_json::from_value(serde_json::json!({
+            "seed": 7, "steps": 12, "launches": 1, "screens": 2, "places": [],
+            "silent": [], "refused": [], "found": vec![failure; failures], "cut_short": null,
+        }))
+        .expect("an exploration")
+    }
+
+    /// `growths` as an exploration repeats ways and tells of each.
+    fn repeating(growths: &[serde_json::Value]) -> Exploration {
+        let mut explored = serde_json::to_value(failing(0)).expect("it is JSON");
+        let ways = growths.iter().map(|growth| {
+            serde_json::json!({
+                "way": [], "round": [{ "act": { "press": "Escape" } }], "heap": [1, 2, 3],
+                "growth": growth,
+            })
+        });
+        explored["repeated"] = ways.collect();
+        serde_json::from_value(explored).expect("an exploration")
+    }
+
+    /// Each way that keeps memory costs half of the memory part; one not told apart costs nothing and is
+    /// said, and an app whose memory could not be judged scores as if there were no such part.
+    #[test]
+    fn a_way_that_keeps_memory_costs_and_one_not_told_does_not() {
+        let settled = || serde_json::json!({ "kind": "settled" });
+        let unsettled = || serde_json::json!({ "kind": "unsettled" });
+        let steady = || serde_json::json!({ "kind": "steady", "bytes_per_round": 10_000 });
+        let rows = [
+            (
+                vec![settled()],
+                100,
+                "1 way there and back, repeated: none left 4 KiB or more each time",
+            ),
+            (
+                vec![settled(), steady()],
+                // 110 of the 120 points there are.
+                92,
+                "2 ways there and back, repeated: 1 left more on the heap each time",
+            ),
+            (vec![steady(), steady(), steady()], 83, "3 left more"),
+            (
+                vec![unsettled()],
+                100,
+                "not judged: the ways back led elsewhere",
+            ),
+            (vec![], 100, "not judged: no way led back"),
+        ];
+        for (growths, total, says) in rows {
+            let score = Score::of(&repeating(&growths), &frames(&[&[4.0]]), &audited(), 0);
+            assert_eq!(score.total, total, "{growths:?}: {score:?}");
+            assert!(score.memory.says.contains(says), "{growths:?}: {score:?}");
+        }
+        let explored = repeating(&[settled(), unsettled()]);
+        let score = Score::of(&explored, &frames(&[&[4.0]]), &audited(), 0);
+        assert_eq!(
+            score.memory.notes,
+            ["1 more was not told: it led elsewhere, or the time (--for) was over"]
+        );
+        // Seen by the search, and never told: the time was over, or they led elsewhere.
+        let mut untold = failing(0);
+        untold.ways_back = 3;
+        let score = Score::of(&untold, &frames(&[&[4.0]]), &audited(), 0);
+        assert_eq!(
+            score.memory.says,
+            "not judged: the ways back led elsewhere, or the time (--for) was over"
+        );
+        let mut unread = failing(0);
+        unread.unread_heap = Some("it allocates by itself".to_owned());
+        let score = Score::of(&unread, &frames(&[&[4.0]]), &audited(), 0);
+        assert_eq!((score.total, score.memory.of), (100, 0), "{score:?}");
+        assert_eq!(score.memory.says, "not judged: it allocates by itself");
     }
 
     fn audited() -> Audits {
@@ -871,7 +980,7 @@ pub(super) mod tests {
         let mut measured = Frames::default();
         measured.take(&all_kept_late, Duration::from_secs(1));
         assert!(measured.late_is_a_floor);
-        let score = Score::of(0, &measured, &audited(), 0);
+        let score = Score::of(&failing(0), &measured, &audited(), 0);
         assert!(score.speed.says.contains("at least 8.0 ms"), "{score:?}");
         assert_eq!(measured.p95_ms(), None, "not every frame was kept");
 
@@ -907,7 +1016,7 @@ pub(super) mod tests {
         let mut measured = Frames::default();
         let late = measured.take(&cost, Duration::from_secs(1));
         assert!((late - (26.0 - ASSUMED_PERIOD_MS)).abs() < 1e-9, "{late}");
-        let score = Score::of(0, &measured, &audited(), 0);
+        let score = Score::of(&failing(0), &measured, &audited(), 0);
         assert!(
             score
                 .speed
@@ -935,7 +1044,7 @@ pub(super) mod tests {
             (3, &[40.0], 9, 0, "failing"),
         ];
         for (failures, times, defects, total, verdict) in rows {
-            let score = Score::of(failures, &frames(&[times]), &audited(), defects);
+            let score = Score::of(&failing(failures), &frames(&[times]), &audited(), defects);
             assert_eq!(
                 (score.total, score.verdict),
                 (total, verdict),
@@ -948,7 +1057,7 @@ pub(super) mod tests {
     /// measured no frame, and one whose screens no audit answered, which is not a run with no defect.
     #[test]
     fn a_part_that_could_not_be_judged_is_left_out_of_the_score() {
-        let score = Score::of(0, &Frames::default(), &audited(), 3);
+        let score = Score::of(&failing(0), &Frames::default(), &audited(), 3);
         assert_eq!(score.total, 79, "{score:?}");
         assert_eq!(score.speed.of, 0);
         assert!(score.speed.says.contains("not judged"));
@@ -957,7 +1066,7 @@ pub(super) mod tests {
             unanswered: 4,
             ..Audits::default()
         };
-        let score = Score::of(0, &frames(&[&[20.0]]), &unanswered, 0);
+        let score = Score::of(&failing(0), &frames(&[&[20.0]]), &unanswered, 0);
         assert_eq!((score.screen.earned, score.screen.of), (0, 0), "{score:?}");
         assert!(score.screen.says.contains("not judged"), "{score:?}");
         assert_eq!(score.screen.notes, ["4 audits went unanswered"]);
@@ -968,7 +1077,7 @@ pub(super) mod tests {
             unmeasured: 2,
             ..Frames::default()
         };
-        let score = Score::of(1, &unmeasured, &Audits::default(), 0);
+        let score = Score::of(&failing(1), &unmeasured, &Audits::default(), 0);
         assert_eq!((score.total, score.verdict), (50, "failing"), "{score:?}");
         assert!(score.speed.notes[0].contains("2 spans of steps went unmeasured"));
     }
@@ -989,7 +1098,7 @@ pub(super) mod tests {
         audits
             .not_checked
             .insert("unreachable".to_owned(), skipped(84, &"é".repeat(80)));
-        let score = Score::of(0, &Frames::default(), &audits, 0);
+        let score = Score::of(&failing(0), &Frames::default(), &audits, 0);
         assert_eq!(
             score.screen.notes,
             [
@@ -1045,57 +1154,14 @@ pub(super) mod tests {
         assert_eq!(told(&view("fluid::Wave", parent, 9, Some("enum"))), Some(9));
     }
 
-    /// A kind of defect is told as `audit.screen` words it, whatever the control's place, size and
-    /// colour; what a finding quotes tells two controls apart.
-    #[test]
-    fn a_kind_of_defect_is_told_without_its_measures() {
-        let target = "under the platform's 24 px minimum target";
-        let content = "its content does not fit: a Row of 90 × 20 px made at src/shop.rs:14 holds 3 \
-                       child(ren) standing up to";
-        for (one, other) in [
-            (
-                format!("this button's hit region is 62.92 × 16.8 logical px, {target}"),
-                format!(
-                    "this button's hit region is 40 × 8 logical px, clipped from its 40 × 16.8 \
-                     bounds, {target}"
-                ),
-            ),
-            (
-                "the text \"Total\" shows #888888 on #ffffff, a contrast of 3.54:1".to_owned(),
-                "the text \"Total\" shows #7a7a7a on #fff0ff, a contrast of 4.2:1".to_owned(),
-            ),
-            (
-                format!("{content} 4 px past its right edge, child 1 (from 0) the first of them"),
-                format!(
-                    "{content} 9.5 px past its right edge and 2 px past its bottom edge, child 0 \
-                     (from 0) the first of them"
-                ),
-            ),
-            (
-                "at (-5, 3), under 24.".to_owned(),
-                "at (5, 3.5), under 9.".to_owned(),
-            ),
-        ] {
-            assert_eq!(without_measures(&one), without_measures(&other), "{one}");
-        }
-        for (one, other) in [
-            ("the text \"Total\" shows", "the text \"Name\" shows"),
-            ("this button has no name", "this link has no name"),
-            ("made at src/shop.rs:14", "made at src/cart.rs:14"),
-        ] {
-            assert_ne!(without_measures(one), without_measures(other), "{one}");
-        }
-    }
-
     /// The report a person reads: every list with its heaviest line first, and the command that takes
     /// the steps again.
     #[test]
     fn the_report_names_each_thing_found() {
-        let exploration: Exploration = serde_json::from_value(serde_json::json!({
-            "seed": 7, "steps": 12, "launches": 1, "screens": 2, "places": [],
-            "silent": [], "refused": [], "found": [], "cut_short": null,
-        }))
-        .expect("an exploration");
+        let exploration = repeating(&[
+            serde_json::json!({ "kind": "steady", "bytes_per_round": 10_000 }),
+            serde_json::json!({ "kind": "settled" }),
+        ]);
         let mut measured = Frames::default();
         let mut cost = span(&[40.0, 4.0]);
         cost.dropped = None;
@@ -1152,15 +1218,20 @@ pub(super) mod tests {
             shown,
         );
         let text = report.to_string();
-        // 40, 8 of the speed (15 ms late a second is half-way from 10 to 20), 25 (one defect).
+        // 40, 8 of the speed (15 ms late a second is half-way from 10 to 20), 25 (one defect), 10 (one way
+        // that keeps memory): 83 of 120.
         let wanted = "\
-shop: 73 of 100, needs work
+shop: 69 of 100, needs work
 12 steps, 2 screens, 2 frames in 9 s
 
   Failures  40/40  none found
   Speed      8/30  frames ran 15.0 ms late a second (smooth under 5, disturbing from 10)
                    95 of 100 frames under 40.0 ms, the longest 40.0 ms
   Screen    25/30  1 defect
+  Memory    10/20  2 ways there and back, repeated: 1 left more on the heap each time
+
+MEMORY THAT STAYS
+  about 9.8 KiB stay each time: press Escape
 
 SLOW STEPS
   step 9, tap button \"Open\", then tap button \"Buy\": 30.0 ms late, the longest frame 40.0 ms, 2 frames

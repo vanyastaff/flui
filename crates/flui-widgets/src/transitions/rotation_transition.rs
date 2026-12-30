@@ -1,16 +1,14 @@
 //! [`RotationTransition`] — animates its child's rotation from an
 //! [`Animation<f64>`] of turns.
 
-use flui_view::LifecycleContext;
 use std::rc::Rc;
 
-use flui_animation::{Animation, ProxyAnimation};
-use flui_foundation::{CreationSite, TextDirection};
-use flui_objects::{TransformMotion, ValueTrack};
-use flui_view::prelude::{BuildContext, StatefulView};
-use flui_view::{Child, IntoView, ViewState};
-
-use super::transform_view::AnimatedTransformView;
+use flui_animation::Animation;
+use flui_foundation::CreationSite;
+use flui_layer::MotionTrack;
+use flui_objects::{RenderAnimatedTransform, Turning};
+use flui_rendering::protocol::BoxProtocol;
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Rotates its child about its center as an [`Animation<f64>`] of *turns*
 /// changes (`1.0` turn = a full 360° revolution).
@@ -18,21 +16,20 @@ use super::transform_view::AnimatedTransformView;
 /// Backed by `RenderAnimatedTransform`, which listens to `turns` itself: a tick
 /// patches the node's transform layer without rebuilding the element tree.
 /// Rotation is paint-only; the child is laid out as if unrotated.
-#[derive(Clone, StatefulView)]
+#[derive(Clone)]
 pub struct RotationTransition {
-    turns: std::rc::Rc<dyn Animation<f64>>,
+    turns: Rc<dyn Animation<f64>>,
     /// The whole motion the raster side draws in place of `turns` (ADR-0439 §2); set by a
     /// widget that lowers its run to a track.
-    track: Option<ValueTrack>,
+    track: Option<MotionTrack>,
     child: Child,
-    #[view(site)]
     site: CreationSite,
 }
 
 impl RotationTransition {
     /// A rotation driven by `turns` (1.0 = a full revolution), with no child yet.
     #[track_caller]
-    pub fn new(turns: std::rc::Rc<dyn Animation<f64>>) -> Self {
+    pub fn new(turns: Rc<dyn Animation<f64>>) -> Self {
         Self {
             turns,
             track: None,
@@ -56,8 +53,8 @@ impl RotationTransition {
     }
 
     /// States the whole motion as a track the raster side draws, for a widget that holds
-    /// `turns` at its run's target (`RenderAnimatedTransform::set_track`).
-    pub(crate) fn track(mut self, track: Option<ValueTrack>) -> Self {
+    /// `turns` at its run's target (`RenderAnimatedTransform::with_track`).
+    pub(crate) fn track(mut self, track: Option<MotionTrack>) -> Self {
         self.track = track;
         self
     }
@@ -71,42 +68,19 @@ impl std::fmt::Debug for RotationTransition {
     }
 }
 
-/// State for [`RotationTransition`]: the proxy the render object listens to,
-/// kept across rebuilds so a new `turns` retargets it in place.
-#[derive(Debug)]
-pub struct RotationTransitionState {
-    proxy: ProxyAnimation<f64>,
-    turns: std::rc::Rc<dyn Animation<f64>>,
-}
+impl ConfiguredView for RotationTransition {
+    type Protocol = BoxProtocol;
+    type Render = RenderAnimatedTransform<Turning>;
 
-impl ViewState<RotationTransition> for RotationTransitionState {
-    fn build(&self, view: &RotationTransition, _ctx: &dyn BuildContext) -> impl IntoView {
-        AnimatedTransformView {
-            motion: TransformMotion::Rotation {
-                turns: self.proxy.clone(),
-            },
-            transform_hit_tests: true,
-            text_direction: TextDirection::Ltr,
-            track: view.track,
-            child: view.child.clone(),
-        }
+    fn configure(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&Self::Render>,
+    ) -> Self::Render {
+        RenderAnimatedTransform::new(Rc::clone(&self.turns)).with_track(self.track)
     }
 
-    fn did_update_view(&mut self, _old_view: &RotationTransition, new_view: &RotationTransition) {
-        if !Rc::ptr_eq(&self.turns, &new_view.turns) {
-            self.turns = Rc::clone(&new_view.turns);
-            self.proxy.set_parent(Rc::clone(&new_view.turns));
-        }
-    }
+    flui_view::single_child_view_children!();
 }
 
-impl StatefulView for RotationTransition {
-    type State = RotationTransitionState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        RotationTransitionState {
-            proxy: ProxyAnimation::new(Rc::clone(&self.turns)),
-            turns: Rc::clone(&self.turns),
-        }
-    }
-}
+impl_render_view!(RotationTransition, site = site);

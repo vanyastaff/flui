@@ -72,8 +72,8 @@ fn a_page_of_layers_that_read_it_takes_one_copy() {
         BlendMode::SoftLight,
         BlendMode::Multiply,
     ];
-    // With the grounds first, the layers share a target; a ground drawn between two keeps theirs apart.
-    for (grounds_first, passes) in [(true, 3), (false, 26)] {
+    // The layers share a target whether the grounds are drawn first or one before each.
+    for grounds_first in [true, false] {
         let page = |painter: &mut FramePainter| {
             painter.draw_rect(PAGE, &Paint::fill(Color::rgb(240, 240, 235)));
             for at in (0..24).filter(|_| grounds_first) {
@@ -102,9 +102,11 @@ fn a_page_of_layers_that_read_it_takes_one_copy() {
         let work = shared.work;
         assert_eq!(
             (work.render_passes, work.texture_copies),
-            (passes, 1),
+            (3, 1),
             "{work:?}"
         );
+        let [_, again] = both(&mut stage, page);
+        assert_eq!(again.work.texture_creations, 0, "the copy is lent again");
     }
 }
 

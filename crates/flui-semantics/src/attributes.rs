@@ -85,8 +85,11 @@ pub(crate) struct RareAttributes {
     pub(crate) fallback_label: Option<SmolStr>,
     /// The keys that activate or focus the node (`aria-keyshortcuts`).
     pub(crate) keyboard_shortcut: Option<SmolStr>,
-    /// The BCP 47 language of the node's text.
+    /// The BCP 47 language its author gave the node, all of it.
     pub(crate) language: Option<SmolStr>,
+    /// The BCP 47 language the words of the node say they are written in, where all of them say one
+    /// (ADR-0590 §1).
+    pub(crate) words_language: Option<SmolStr>,
     /// The address a link leads to or an image came from.
     pub(crate) url: Option<SmolStr>,
     /// The view of the system that stands here.
@@ -126,6 +129,7 @@ impl RareAttributes {
         fallback_label: None,
         keyboard_shortcut: None,
         language: None,
+        words_language: None,
         url: None,
         native_view: None,
         role_description: None,
@@ -139,6 +143,11 @@ impl RareAttributes {
         anchors: SmallVec::new_const(),
         relations: SmallVec::new_const(),
     };
+
+    /// The language the node is spoken in: its author's, else that of its words.
+    pub(crate) fn spoken_language(&self) -> Option<&str> {
+        self.language.as_deref().or(self.words_language.as_deref())
+    }
 }
 
 /// The rarely declared attributes of one node: absent until the first write,

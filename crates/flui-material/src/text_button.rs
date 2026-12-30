@@ -36,7 +36,7 @@ use crate::theme::Theme;
 /// `default_style` holds the M3 text-button defaults, narrowed to the
 /// slots [`ButtonStyle`] carries — see [`ButtonStyle`]'s docs. Populated:
 /// `text_style`, `background_color` (constant transparent), `foreground_color`,
-/// `overlay_color`, `elevation` (constant `0.0`), `padding`, `minimum_size`,
+/// `overlay_color`, `elevation` (constant `0.0`), `shadow_color` (transparent), `padding`, `minimum_size`,
 /// `maximum_size`, `shape`. The M3 defaults set no `side` or `fixed_size`, so
 /// neither field is populated here.
 ///
@@ -170,6 +170,7 @@ fn default_style(theme: &ThemeData) -> ButtonStyle {
             pressed_hovered_overlay(states, colors.primary)
         })),
         elevation: Some(WidgetStateProperty::all(Some(0.0))),
+        shadow_color: Some(WidgetStateProperty::all(Some(Color::TRANSPARENT))),
         padding: Some(WidgetStateProperty::all(Some(scaled_padding_1x()))),
         minimum_size: Some(WidgetStateProperty::all(Some(Size::new(64.0, 40.0)))),
         fixed_size: None,

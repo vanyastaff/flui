@@ -161,7 +161,7 @@ fn mount_transform(seed: Matrix4) -> (PipelineOwner, flui_foundation::RenderId) 
         box_node(RenderFlex::row())
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
-                    box_node(RenderTransform::new(seed))
+                    box_node(Mounted::new(RenderTransform::new(seed)))
                         .label("transform")
                         .child(content),
                 ),
@@ -181,8 +181,9 @@ fn mount_transform(seed: Matrix4) -> (PipelineOwner, flui_foundation::RenderId) 
 }
 
 fn set_transform(owner: &mut PipelineOwner, id: flui_foundation::RenderId, matrix: Matrix4) {
-    let updated = owner
-        .update_render_object::<RenderTransform>(id, |transform| transform.set_transform(matrix));
+    let updated = owner.update_render_object::<Mounted<RenderTransform>>(id, |transform| {
+        transform.update(&mut RenderTransform::new(matrix))
+    });
     assert!(updated.is_some(), "transform node is a RenderTransform");
 }
 

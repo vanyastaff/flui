@@ -340,7 +340,7 @@ impl Model {
             }),
             Kind::Boundary => box_node(Mounted::new(RenderRepaintBoundary)),
             Kind::Opacity { alpha } => box_node(Mounted::new(RenderOpacity::new(*alpha))),
-            Kind::Scaled { scale } => box_node(RenderTransform::new(scaling(*scale))),
+            Kind::Scaled { scale } => box_node(Mounted::new(RenderTransform::new(scaling(*scale)))),
             Kind::Blurred { sigma, tiled } => {
                 box_node(Mounted::new(RenderImageFiltered::new(blur(*sigma, *tiled))))
             }
@@ -516,9 +516,11 @@ impl Retained {
             .pick(|item| matches!(item.kind, Kind::Scaled { .. }))?;
         let scale = self.model.one_of(SCALES);
         self.model.items[item].kind = Kind::Scaled { scale };
-        update_render_object::<RenderTransform>(&mut self.owner, self.model.live(item), |node| {
-            node.set_transform(scaling(scale))
-        });
+        update_render_object::<Mounted<RenderTransform>>(
+            &mut self.owner,
+            self.model.live(item),
+            |node| node.update(&mut RenderTransform::new(scaling(scale))),
+        );
         Some(format!("scale {item} to {scale}"))
     }
 

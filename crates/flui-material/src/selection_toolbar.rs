@@ -38,13 +38,16 @@ use flui_sdk::view::BoxedView;
 use flui_sdk::view::EventContext;
 use flui_sdk::view::environment::PlatformConvention;
 use flui_sdk::view::prelude::*;
+use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
-    Align, BoxedWidgetsLocalizations, ConstrainedBox, DefaultTextStyle, Directionality,
-    ExcludeSemantics, Icon, IconData, MenuItem, Padding, PlainSelectionMenu, SelectionMenu,
-    SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch, WidgetStateProperty,
+    Align, AnimatedBuilder, BoxedWidgetsLocalizations, ConstrainedBox, DefaultTextStyle,
+    Directionality, Icon, IconData, MenuItem, Padding, PlainSelectionMenu, SelectionMenu,
+    SelectionPopup, Semantics, Text, ToolbarItems, ToolbarItemsController, ToolbarPlacementWatch,
+    ToolbarUnfold, WidgetStateProperty,
 };
 
 use crate::color_scheme::ColorScheme;
+
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::ink_well::InkWell;
 use crate::material::Material;
@@ -118,13 +121,12 @@ fn button_padding(index: usize, count: usize) -> (f64, f64) {
 }
 
 /// One button of the toolbar: `child` shown at `align` in the room its
-/// padding leaves, `label` heard, `tap` run on a tap, a press and a hover shown in `ink`. It never
+/// padding leaves and naming it, `tap` run on a tap, a press and a hover shown in `ink`. It never
 /// takes the focus, so the field keeps it and its input
 /// session.
 #[track_caller]
 fn toolbar_button(
     child: BoxedView,
-    label: String,
     padding: (f64, f64),
     direction: TextDirection,
     align: Alignment,
@@ -135,32 +137,27 @@ fn toolbar_button(
         TextDirection::Ltr => padding,
         TextDirection::Rtl => (padding.1, padding.0),
     };
-    Semantics::new()
-        .container(true)
-        .role(SemanticsRole::Button)
-        .label(label)
+    InkWell::new()
+        .description(Description::container(SemanticsRole::Button))
+        .on_tap(move |ctx| tap(ctx))
+        .overlay_color(WidgetStateProperty::resolve_with(move |states| {
+            pressed_hovered_overlay(states, ink)
+        }))
         .child(
-            InkWell::new()
-                .on_tap(move |ctx| tap(ctx))
-                .overlay_color(WidgetStateProperty::resolve_with(move |states| {
-                    pressed_hovered_overlay(states, ink)
-                }))
-                .child(
-                    ConstrainedBox::new(BoxConstraints::new(
-                        MIN_TARGET,
-                        f64::INFINITY,
-                        MIN_TARGET,
-                        f64::INFINITY,
-                    ))
-                    .child(
-                        Padding::new(EdgeInsets::new(0.0, right, 0.0, left)).child(
-                            Align::new(align)
-                                .width_factor(1.0)
-                                .height_factor(1.0)
-                                .child(ExcludeSemantics::new().child(child)),
-                        ),
-                    ),
+            ConstrainedBox::new(BoxConstraints::new(
+                MIN_TARGET,
+                f64::INFINITY,
+                MIN_TARGET,
+                f64::INFINITY,
+            ))
+            .child(
+                Padding::new(EdgeInsets::new(0.0, right, 0.0, left)).child(
+                    Align::new(align)
+                        .width_factor(1.0)
+                        .height_factor(1.0)
+                        .child(child),
                 ),
+            ),
         )
         .boxed()
 }
@@ -175,6 +172,54 @@ impl SelectionMenu for MaterialSelectionMenu {
         if PlatformConvention::of(ctx) != TargetPlatform::Android {
             return PlainSelectionMenu.toolbar(items, placement, ctx);
         }
+        AndroidToolbar {
+            items: items.to_vec(),
+            placement: placement.clone(),
+        }
+        .boxed()
+    }
+
+    fn popup(&self) -> Rc<dyn SelectionPopup> {
+        PlainSelectionMenu.popup()
+    }
+}
+
+/// The card of the Android toolbar, which grows from its row into its column.
+#[derive(Clone, StatefulView)]
+struct AndroidToolbar {
+    items: Vec<MenuItem>,
+    placement: ToolbarPlacementWatch,
+}
+
+/// Whether the toolbar shows its column.
+#[derive(Debug)]
+struct AndroidToolbarState(ToolbarItemsController);
+
+impl std::fmt::Debug for AndroidToolbar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AndroidToolbar")
+            .field("items", &self.items.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl StatefulView for AndroidToolbar {
+    type State = AndroidToolbarState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        AndroidToolbarState(ToolbarItemsController::new())
+    }
+}
+
+impl ViewState<AndroidToolbar> for AndroidToolbarState {
+    fn did_update_view(&mut self, old_view: &AndroidToolbar, new_view: &AndroidToolbar) {
+        if old_view.items.len() != new_view.items.len() {
+            // Other commands start from their row.
+            self.0 = ToolbarItemsController::new();
+        }
+    }
+
+    fn build(&self, view: &AndroidToolbar, ctx: &dyn BuildContext) -> impl IntoView {
         let scheme =
             Theme::maybe_of(ctx).map_or_else(ColorScheme::light, |theme| theme.color_scheme);
         let (card, label_color) = toolbar_colors(&scheme);
@@ -194,8 +239,9 @@ impl SelectionMenu for MaterialSelectionMenu {
             TextDirection::Ltr => Alignment::CENTER_LEFT,
             TextDirection::Rtl => Alignment::CENTER_RIGHT,
         };
-        let count = items.len();
-        let buttons: Vec<BoxedView> = items
+        let count = view.items.len();
+        let buttons: Vec<BoxedView> = view
+            .items
             .iter()
             .enumerate()
             .map(|(index, item)| {
@@ -206,7 +252,6 @@ impl SelectionMenu for MaterialSelectionMenu {
                         Text::new(item.label().to_owned()).direction(direction),
                     )
                     .boxed(),
-                    item.label().to_owned(),
                     button_padding(index, count),
                     direction,
                     start,
@@ -218,6 +263,7 @@ impl SelectionMenu for MaterialSelectionMenu {
             })
             .collect();
         let row = ToolbarItems::new(buttons)
+            .controller(self.0.clone())
             .row_height(TOOLBAR_HEIGHT)
             .overflow_button(move |controller, ctx| {
                 let strings = BoxedWidgetsLocalizations::of(ctx);
@@ -237,8 +283,10 @@ impl SelectionMenu for MaterialSelectionMenu {
                 };
                 let controller = controller.clone();
                 toolbar_button(
-                    Icon::new(glyph).color(icon_color).boxed(),
-                    label.to_owned(),
+                    Icon::new(glyph)
+                        .color(icon_color)
+                        .semantic_label(label)
+                        .boxed(),
                     (0.0, 0.0),
                     direction,
                     Alignment::CENTER,
@@ -246,31 +294,31 @@ impl SelectionMenu for MaterialSelectionMenu {
                     move |_ctx| controller.toggle(),
                 )
             });
+        let card = Material::new()
+            .color(card)
+            .elevation(1.0)
+            .shape(MaterialShape::RoundedRect(BorderRadius::all(
+                Radius::circular(TOOLBAR_HEIGHT / 2.0),
+            )))
+            .clip_behavior(Clip::AntiAlias)
+            .child(
+                ConstrainedBox::new(BoxConstraints::new(
+                    0.0,
+                    f64::INFINITY,
+                    TOOLBAR_HEIGHT,
+                    f64::INFINITY,
+                ))
+                .child(row),
+            )
+            .boxed();
+        let controller = self.0.clone();
+        let placement = view.placement.clone();
         Semantics::new()
             .container(true)
             .role(SemanticsRole::Toolbar)
-            .child(
-                Material::new()
-                    .color(card)
-                    .elevation(1.0)
-                    .shape(MaterialShape::RoundedRect(BorderRadius::all(
-                        Radius::circular(TOOLBAR_HEIGHT / 2.0),
-                    )))
-                    .clip_behavior(Clip::AntiAlias)
-                    .child(
-                        ConstrainedBox::new(BoxConstraints::new(
-                            0.0,
-                            f64::INFINITY,
-                            TOOLBAR_HEIGHT,
-                            f64::INFINITY,
-                        ))
-                        .child(row),
-                    ),
-            )
-            .boxed()
-    }
-
-    fn popup(&self) -> Rc<dyn SelectionPopup> {
-        PlainSelectionMenu.popup()
+            .child(AnimatedBuilder::new(Rc::new(self.0.clone()), move || {
+                ToolbarUnfold::new(controller.is_expanded(), TOOLBAR_HEIGHT, &placement)
+                    .child(card.clone())
+            }))
     }
 }

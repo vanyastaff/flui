@@ -289,9 +289,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderAnimatedTransform", || {
-        box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-            scale: held(1.5),
-        }))
+        box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+            Rc::new(held(1.5)),
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedAlign", || {
@@ -355,7 +355,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderTransform", || {
-        box_node(RenderTransform::new(Matrix4::translation(5.0, 5.0, 0.0))).child(leaf())
+        box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+            5.0, 5.0, 0.0,
+        ))))
+        .child(leaf())
     }),
     ("RenderFittedBox", || {
         box_node(Mounted::new(RenderFittedBox::new(

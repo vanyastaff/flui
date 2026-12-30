@@ -174,15 +174,15 @@ trait depends on `flui-platform` instead.
   unavailable on this device, so admission refuses with `NotOnThisDevice`,
   and `Win32Window::set_backdrop` answers the same; every write of the
   attribute takes the gate's proof. A refusal of the desktop window manager
-  is `ApplyError::Platform`. A Win32 window opens on Mica through the same
-  gate. The snapshot's `backdrop` says whether a material is drawn behind
+  is `ApplyError::Platform`. A window that opens on a material
+  (`WindowOptions::material`) takes it through the same gate. The snapshot's `backdrop` says whether a material is drawn behind
   the content, whatever drew it (ADR-0469 §1): Win32 reads
   `DWMWA_SYSTEMBACKDROP_TYPE` back and AppKit reads which view holds FLUI's
-  (`draws_backdrop` in each `backdrop.rs`), the Mica a window opens on, an
+  (`draws_backdrop` in each `backdrop.rs`), the material a window opens on, an
   applied `SetMaterial` and the extensions' `set_backdrop` included, and each
   path that writes a backdrop publishes the snapshot after its write; the
   hosts that draw none report `false`, and headless reports the material
-  its policy opened with or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
+  it opened on or its last applied `SetMaterial` drew. AppKit draws `System` as `NSVisualEffectView`'s window-background
   material behind FLUI's view, on the main thread every AppKit window is
   made on. Where the OS draws a material and the host does not yet (UIKit,
   Android from API 31 with cross-window blur on), the capability is
@@ -3031,7 +3031,13 @@ NoPreference; without it GNOME's `org.gnome.desktop.interface/enable-animations`
 answers, and with neither motion is unobserved, as every setting without a value
 is. The appearance `accent-color` is an sRGB `(ddd)`; a component outside `0..=1`
 is the portal specification's "unset", which clears an accepted accent. GNOME's
-`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). A value of the
+`overlay-scrolling` gives the scroll-bar visibility (ADR-0359). The double-click
+interval is GNOME's `org.gnome.desktop.peripherals.mouse/double-click` or
+Plasma's `DoubleClickInterval` in the `KDE` group of `kdeglobals`, which the
+portal gives as text and signals no change of, so a running application may keep the old one until
+it starts again. That portal lists only what the user changed: a key missing from the group is back
+at its default, while an answer without the group keeps it. An interval of over five seconds is refused, and the title bars of both hosts take the same
+interval as content does, 400 ms where none is named. A value of the
 wrong type or outside what a snapshot admits is refused and logged, and the
 setting keeps what it had. A setting the answer lacks keeps its value while the
 same portal answers, and loses it with the first answer after `NameOwnerChanged`
@@ -5518,6 +5524,16 @@ with the host's own loop and window, XTest holding and moving the pointer:
 `an_xtest_drag_from_the_window_drops_on_another_client`, which also checks
 that the window's press ends cancelled and its next click arrives whole, and
 `an_xtest_escape_cancels_a_drag_after_the_focus_moved`.
+
+### The desktop's bell is rung on the host's own connection
+
+`OwnerPlatform::bell` is a `flui_platform::capability::Bell` over the connection of the loop, and
+the composition root hands it to the capability crates (ADR-0154 §9). X11 sends the core `Bell`
+request at the volume the user set; a sound server or a window manager hears it as XKB's bell event.
+Wayland rings `xdg_system_bell_v1` for no surface in particular, and answers `None` where the
+compositor has no such global. Both send the ring at once, since a turn that ends the loop does not
+wait again. A bell holds no connection alive, so one kept past the loop rings
+nothing (`the_desktops_bell_is_the_servers`, `the_desktops_bell_is_the_compositors`).
 
 ### A popup of an X11 window is an override-redirect window the owner's turn brings to the server
 

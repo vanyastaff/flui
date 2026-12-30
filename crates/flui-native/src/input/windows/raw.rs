@@ -266,6 +266,16 @@ pub(super) fn is_mouse_pointer(raw: u32) -> bool {
     unsafe { GetPointerType(raw, &raw mut native_kind) }.is_ok() && native_kind == PT_MOUSE
 }
 
+/// Where the `WM_POINTER` id `raw` is on the screen, in device pixels; `None` for a stale or
+/// invented id.
+pub(super) fn pointer_position(raw: u32) -> Option<windows::Win32::Foundation::POINT> {
+    use windows::Win32::UI::Input::Pointer::{GetPointerInfo, POINTER_INFO};
+    let mut info = POINTER_INFO::default();
+    // SAFETY: as above.
+    unsafe { GetPointerInfo(raw, &raw mut info) }.ok()?;
+    Some(info.ptPixelLocation)
+}
+
 /// The kind of an attached digitizer; `None` for one no longer there.
 pub(super) fn native_device_kind(
     handle: windows::Win32::Foundation::HANDLE,
