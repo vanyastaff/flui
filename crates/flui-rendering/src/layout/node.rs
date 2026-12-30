@@ -44,6 +44,14 @@ enum Seen {
     Nowhere,
 }
 
+/// Whether a type names a hook [`RenderObject::paint_effects`] reads.
+const fn draws_with_effects<T: Render>() -> bool {
+    T::HOOKS.effects.is_some()
+        || T::HOOKS.transform.is_some()
+        || T::HOOKS.present.is_some()
+        || matches!(T::HOOKS.cut, Cut::Layer(_))
+}
+
 impl<T: Render> Mounted<T> {
     fn shown(&self, size: Size) -> Shown<'_, T> {
         Shown::new(self.configuration(), size, self.child_place(), self.laid())
@@ -312,32 +320,33 @@ macro_rules! answers_of_both_protocols {
         }
 
         fn paint_effects(&self, size: Size) -> PaintEffects {
+            // Most types draw with no effect: they pay for no value that says so.
+            if const { !draws_with_effects::<T>() } {
+                return PaintEffects::NONE;
+            }
             // Over the nothing it paints, a filter or a blend mode would still change pixels.
             if self.is_out_of_picture() {
                 return PaintEffects::NONE;
             }
             let shown = self.shown(size);
-            let effects = T::HOOKS
+            let mut effects = T::HOOKS
                 .effects
                 .map_or(PaintEffects::NONE, |effects| effects(&shown));
-            let effects = match self.pose(size) {
-                // A plain move is `own_move`.
-                Some(pose) => pose.drawn_on(effects),
-                None => effects,
-            };
-            let effects = match self.seen(size) {
-                Seen::Under(presented) if presented.as_move().is_none() => {
-                    effects.with_transform(PaintTransform::at_rest(*presented.matrix()))
-                }
-                _ => effects,
-            };
-            match T::HOOKS.cut {
-                Cut::Layer(clip) => match clip(&shown) {
-                    Some(clip) => effects.with_clip(clip),
-                    None => effects,
-                },
-                Cut::InPaint(_) | Cut::Child(_) | Cut::Nothing => effects,
+            // A plain move is `own_move`.
+            if let Some(pose) = self.pose(size) {
+                pose.draw_on(&mut effects);
             }
+            if let Seen::Under(presented) = self.seen(size)
+                && presented.as_move().is_none()
+            {
+                effects.transform = Some(PaintTransform::at_rest(*presented.matrix()));
+            }
+            if let Cut::Layer(clip) = T::HOOKS.cut
+                && let Some(clip) = clip(&shown)
+            {
+                effects.clip = Some(clip);
+            }
+            effects
         }
 
         fn draws_itself(&self) -> bool {
