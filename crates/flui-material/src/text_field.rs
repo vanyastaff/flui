@@ -74,7 +74,7 @@
 use std::rc::Rc;
 
 use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
-use flui_sdk::interaction::FocusNode;
+use flui_sdk::interaction::{FocusCause, FocusNode};
 use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
@@ -573,7 +573,7 @@ impl ViewState<TextField> for MaterialTextFieldState {
         // wherever the keyboard moved it meanwhile.
         Listener::new()
             .on_pointer_down(move |_ctx, _dispatch| {
-                let _ = focus_node.request_focus();
+                let _ = focus_node.request_focus_with(FocusCause::Press);
             })
             .child(
                 InputDecorator::new(decoration)

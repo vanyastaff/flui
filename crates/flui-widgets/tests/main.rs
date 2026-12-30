@@ -153,6 +153,8 @@ mod editable_text_handles;
 mod editable_text_history;
 #[path = "editable_text_lines.rs"]
 mod editable_text_lines;
+#[path = "editable_text_page.rs"]
+mod editable_text_page;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
