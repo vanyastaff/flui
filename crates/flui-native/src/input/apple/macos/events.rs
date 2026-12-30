@@ -453,6 +453,7 @@ impl MacInputState {
     pub(super) fn cancel_surface(&mut self, surface: NativeSurface) -> Vec<PlatformInput> {
         let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
         self.scrolling.cancel_surface(surface);
+        self.control_click.forget();
         (self.contacts).cancel_surface(surface, time, NativeCancel::CaptureLost)
     }
 
