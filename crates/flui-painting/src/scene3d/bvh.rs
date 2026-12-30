@@ -101,7 +101,7 @@ pub struct SceneHit {
     /// Interpolated `[u, v]` texture coordinates on the hit triangle.
     pub uv: [f32; 2],
     /// Where the hit lands on the material's 2D surface: the part of it that shows at `uv`
-    /// ([`TextureWrap::part_at`](super::TextureWrap::part_at)) times its size, in a
+    /// ([`PbrMaterial::surface_point`](super::PbrMaterial::surface_point)), in a
     /// [`LayerSurface`](super::LayerSurface)'s logical pixels or a captured picture's texels;
     /// `None` for a material without a 2D surface. A scene view enters a layer surface's
     /// subtree at this point (ADR-0436 §3).
