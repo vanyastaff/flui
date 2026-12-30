@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use flui_platform::TargetPlatform;
+use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::HeldPointer;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui_view::ViewExt;
@@ -236,5 +237,142 @@ pub(crate) fn a_click_with_shift_extends_the_selection() {
     let mut scene = Scene::on(TargetPlatform::MacOS, text, FieldLines::ONE).caret_at(6);
     shift_click(&mut scene, 9);
     assert_eq!(scene.controller.selection(), 0..9, "no focus before it");
+    scene.t.finish();
+}
+
+/// In a field of one line the third click selects past a break its text holds, as one that
+/// hides its text shows where none is.
+///
+/// Red-check: end it at the break.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -PressUnit::Paragraph if !scrolls => {
+/// +PressUnit::Paragraph if false => {
+/// ```
+pub(crate) fn a_break_does_not_end_what_a_third_click_selects_in_one_line() {
+    for hidden in [false, true] {
+        let mut scene = Scene::with(
+            "one\ntwo",
+            Some(TargetPlatform::MacOS),
+            |field| field.obscure_text(hidden),
+            ViewExt::boxed,
+        );
+        let mouse = HeldPointer::mouse();
+        press(&mut scene, &mouse, 1);
+        press_again(&mut scene, &mouse, 1);
+        press_again(&mut scene, &mouse, 1);
+        assert_eq!(scene.controller.selection(), 0..7, "hidden: {hidden}");
+        mouse.release(&mut scene.t);
+        scene.t.finish();
+    }
+}
+
+/// A click with Shift soon after a click extends the selection; it is no double click.
+///
+/// Red-check: let the double tap take the click with Shift.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -if run.is_some_and(|run| run.count > 1 || run.extends) {
+/// +if run.is_some_and(|run| run.count > 1) {
+/// ```
+pub(crate) fn a_click_with_shift_after_a_click_is_no_double_click() {
+    let mut scene = Scene::on(
+        TargetPlatform::Windows,
+        "one two three four",
+        FieldLines::ONE,
+    );
+    let mouse = HeldPointer::mouse();
+    press(&mut scene, &mouse, 5);
+    mouse.release(&mut scene.t);
+    scene.t.pump_for(BETWEEN);
+    shift_click(&mut scene, 9);
+    assert_eq!(scene.controller.selection(), 5..9);
+    scene.t.finish();
+}
+
+/// The third click on the last line a field shows selects its paragraph and leaves the text
+/// where it is, so the mouse stays over what was clicked and moving it a little selects no more.
+///
+/// Red-check: scroll to the caret, which stands on the next line.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -let within = unit == PressUnit::Paragraph
+/// +let within = false
+/// ```
+pub(crate) fn a_third_click_on_the_last_line_shown_scrolls_nothing() {
+    let mut scene = Scene::on(
+        TargetPlatform::Windows,
+        "a\nb\nc\nd\ne\nf",
+        FieldLines::many(3..=3),
+    );
+    let mouse = HeldPointer::mouse();
+    let top = scene.before(0);
+    press(&mut scene, &mouse, 4);
+    press_again(&mut scene, &mouse, 4);
+    press_again(&mut scene, &mouse, 4);
+    let at = scene.before(4);
+    for nudge in 1..4 {
+        mouse.move_to(
+            &mut scene.t,
+            LogicalPoint::new(at.x + f64::from(nudge), at.y),
+        );
+        scene.settle();
+        assert_eq!(scene.controller.selection(), 4..6, "moved by {nudge}");
+        assert_eq!(scene.before(0), top, "moved by {nudge}");
+    }
+    mouse.release(&mut scene.t);
+    scene.t.finish();
+}
+
+/// A drag that selects paragraphs goes on over a text the application cut short since the last
+/// frame.
+///
+/// Red-check: take the point's place in the old text for one in the new.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -let offset = text.floor_char_boundary(at.offset);
+/// +let offset = at.offset;
+/// ```
+pub(crate) fn a_drag_by_paragraph_goes_on_over_a_text_cut_short() {
+    let mut scene = Scene::on(
+        TargetPlatform::Windows,
+        "one two\nthree",
+        FieldLines::many(..),
+    );
+    let mouse = HeldPointer::mouse();
+    press(&mut scene, &mouse, 5);
+    press_again(&mut scene, &mouse, 5);
+    press_again(&mut scene, &mouse, 5);
+    let to = scene.before(12);
+    scene.controller.set_text("é");
+    mouse.move_to(&mut scene.t, to);
+    assert_eq!(scene.controller.selection(), 0..2);
+    mouse.release(&mut scene.t);
+    scene.t.finish();
+}
+
+/// A finger that slides away after a double tap ends the run: the next tap places the caret.
+///
+/// Red-check: count on whatever the finger did.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -&& contact == Some(run.pointer.id)
+/// +&& contact.is_none()
+/// ```
+pub(crate) fn a_finger_that_slides_ends_the_run() {
+    let mut scene = Scene::on(
+        TargetPlatform::Android,
+        "one two three four",
+        FieldLines::ONE,
+    );
+    let finger = HeldPointer::touch();
+    press(&mut scene, &finger, 5);
+    press_again(&mut scene, &finger, 5);
+    assert_eq!(scene.controller.selection(), 4..7);
+    let away = scene.before(16);
+    finger.move_to(&mut scene.t, away);
+    press_again(&mut scene, &finger, 5);
+    assert_eq!(scene.controller.selection(), 5..5);
+    finger.release(&mut scene.t);
     scene.t.finish();
 }

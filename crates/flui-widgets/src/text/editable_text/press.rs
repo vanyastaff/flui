@@ -81,16 +81,24 @@ pub(super) struct PressRun {
     pub(super) down: EventTime,
     /// When it was let go: when it went down, until then.
     pub(super) up: EventTime,
+    /// Whether it extended the selection with Shift. Such a press selects nothing by its place.
+    pub(super) extends: bool,
 }
 
 impl PressRun {
-    pub(super) fn new(count: u32, press: &PointerPress, position: Offset<f64>) -> Self {
+    pub(super) fn new(
+        count: u32,
+        press: &PointerPress,
+        position: Offset<f64>,
+        extends: bool,
+    ) -> Self {
         Self {
             count,
             pointer: press.pointer,
             position,
             down: press.sample.time,
             up: press.sample.time,
+            extends,
         }
     }
 

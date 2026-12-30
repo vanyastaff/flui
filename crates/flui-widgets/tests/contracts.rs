@@ -474,6 +474,26 @@ fn text_field_clicks() {
                 "editable_text_clicks::a_click_with_shift_extends_the_selection",
                 crate::editable_text_clicks::a_click_with_shift_extends_the_selection,
             ),
+            (
+                "editable_text_clicks::a_break_does_not_end_what_a_third_click_selects_in_one_line",
+                crate::editable_text_clicks::a_break_does_not_end_what_a_third_click_selects_in_one_line,
+            ),
+            (
+                "editable_text_clicks::a_click_with_shift_after_a_click_is_no_double_click",
+                crate::editable_text_clicks::a_click_with_shift_after_a_click_is_no_double_click,
+            ),
+            (
+                "editable_text_clicks::a_third_click_on_the_last_line_shown_scrolls_nothing",
+                crate::editable_text_clicks::a_third_click_on_the_last_line_shown_scrolls_nothing,
+            ),
+            (
+                "editable_text_clicks::a_drag_by_paragraph_goes_on_over_a_text_cut_short",
+                crate::editable_text_clicks::a_drag_by_paragraph_goes_on_over_a_text_cut_short,
+            ),
+            (
+                "editable_text_clicks::a_finger_that_slides_ends_the_run",
+                crate::editable_text_clicks::a_finger_that_slides_ends_the_run,
+            ),
         ],
     );
 }
