@@ -523,8 +523,8 @@ const AT: Offset<f64> = Offset::new(5.0, 5.0);
 /// taps on the next picture.
 /// ```diff
 /// src/ui_runtime/input.rs
-/// -        if pointer && presentation.picture_is_frozen() {
-/// +        if false {
+/// -        let Some(input) = Self::over_a_live_picture(presentation, input) else {
+/// +        let Some(input) = Some(input) else {
 /// ```
 #[test]
 fn a_press_on_a_frozen_picture_asks_for_a_device_and_taps_nothing() {
