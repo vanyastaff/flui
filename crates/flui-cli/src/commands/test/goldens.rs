@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use console::style;
+use flui_driver::references;
 use serde::Serialize;
 use serde_json::json;
 
-use super::pending::{self, Pending};
 use super::programs::Project;
 use super::review::counted;
 use crate::error::{CliError, CliResult, ResultExt};
@@ -73,7 +73,7 @@ impl Goldens {
         Ok(Self {
             policy,
             log,
-            store: pending::store(directory),
+            store: references::store(directory),
         })
     }
 
@@ -84,7 +84,7 @@ impl Goldens {
             .filter(|(variable, _)| std::env::var_os(variable).is_none())
             .fold(cargo, |cargo, (variable, value)| cargo.env(variable, value))
             .env(LOG, self.log.path())
-            .env(pending::VARIABLE, &self.store);
+            .env(references::VARIABLE, &self.store);
         match self.policy {
             GoldenPolicy::Verified => cargo,
             GoldenPolicy::Required => cargo.env(POLICY, "required"),
@@ -129,8 +129,8 @@ impl Goldens {
         if !self.store.exists() {
             return 0;
         }
-        let waiting =
-            Pending::try_of(project.target_directory(), project.root()).and_then(|pending| {
+        let waiting = references::Pending::try_of(project.target_directory(), project.root())
+            .and_then(|pending| {
                 pending.clear()?;
                 Ok(pending.changes()?.waiting.len())
             });

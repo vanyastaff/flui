@@ -1094,6 +1094,12 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
     let mut schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&schema_path).expect("the schema golden"))
             .expect("JSON");
+    // Answered from the files of the project with no connection, so no trace holds them. What else has a
+    // field of the same name is still asked about.
+    let methods = schema["methods"].as_object_mut().expect("the methods");
+    let before = methods.len();
+    methods.retain(|name, _| !flui_driver::references::answers(name));
+    assert_eq!(before - methods.len(), 4);
     leave_out_arguments(&mut schema);
     let mut free = std::collections::BTreeSet::new();
     free_strings(&schema, &mut free);

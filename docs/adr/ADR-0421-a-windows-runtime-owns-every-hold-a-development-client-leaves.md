@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-30 (§9: the authority `references` of [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md) §6, held by what the adapter lists since its rows open no connection)
 - **Revised:** 2026-12-30 (§1, §2, §3, §6: the hold `emulation` of [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Revised:** 2026-12-29 (§7, §9: a session starts with every authority and a front end takes away what was not granted, checked by `Driver`, there being no `Device`; an authority granted for no listed tool is refused at the start; what `session.close` does over MCP; what `app.launch` starts, and who ends it)
 - **Revised:** 2026-12-28 (§1, §3, §9: the hold `dialog` and the authority `files` of [ADR-0558](ADR-0558-a-windows-dialog-is-a-question-its-development-client-may-answer-in-the-systems-place.md))
@@ -508,6 +509,8 @@ vocabulary! {
         Attach => "attach",
         /// Giving the application a path of its machine (ADR-0558).
         Files => "files",
+        /// Taking and refusing what the tests of the project would change in its files (ADR-0610).
+        References => "references",
     }
 }
 
@@ -968,7 +971,7 @@ pub struct Grant {
     pub tiers: Vec<Tier>,            // --caps; `core` is always in
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
-    pub authorities: Vec<Authority>, // --allow launch,files; os and attach once a tool needs one
+    pub authorities: Vec<Authority>, // --allow launch,files,references; os and attach once a tool needs one
     pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8); not built
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None
@@ -990,6 +993,8 @@ pub struct Grant {
   included. The `os` path of a gesture is a parameter of a core row: with no lane it is
   refused `not_supported`, capability `os_input`, at the lane's seam for every row that plays
   input, and the listed schema of `via` leaves `os` out.
+- The rows of the group `references` go over no connection: the adapter answers them from the project
+  (ADR-0610 §6). One whose authority was not granted is not listed, and the adapter calls no tool it does not list.
 - A person is offered the authorities a tool of the server needs, and no other. One granted where no
   listed tool needs it (`--allow files` without `--caps control`) is refused as the server starts,
   naming the tools that do.

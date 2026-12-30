@@ -8,7 +8,7 @@
 //! - `difference.png`: what differs, marked, where the kind of reference has a picture of it;
 //! - `summary.txt`: the numbers, in the holder's words.
 //!
-//! `flui test --review` reads this format (`flui-cli`, `commands/test/pending.rs`), and a test there
+//! `flui_driver::references` reads this format for every front end, and a test there
 //! holds the two to one.
 
 use std::ffi::OsStr;
