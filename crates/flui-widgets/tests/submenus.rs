@@ -518,10 +518,8 @@ fn a_submenu_of_a_menu_that_scrolls_stands_beside_its_line() {
 /// Red-check: the scroll view would take the focus as it is dragged, above the keys of the menu.
 /// ```diff
 /// src/scroll/scrollable.rs
-/// -            (!view.part_of_control && !view.leaves_keys).then(|| Rc::clone(&self.focus));
-/// +            (!view.part_of_control).then(|| Rc::clone(&self.focus));
-/// -            .can_request_focus(!view.part_of_control && !view.leaves_keys)
-/// +            .can_request_focus(!view.part_of_control)
+/// -        !self.part_of_control && !self.leaves_keys
+/// +        !self.part_of_control
 /// ```
 /// It would take Space for a page down.
 /// ```diff

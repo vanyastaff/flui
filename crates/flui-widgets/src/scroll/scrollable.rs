@@ -360,6 +360,11 @@ impl Scrollable {
         self
     }
 
+    /// Whether a drag gives this scrollable the focus.
+    fn takes_the_focus(&self) -> bool {
+        !self.part_of_control && !self.leaves_keys
+    }
+
     /// While the content fits, assistive technology reads it as though no scroll view held it, and a
     /// drag is left to what encloses this scrollable, such as a row swiped away along the same axis.
     #[must_use]
@@ -1086,7 +1091,7 @@ impl ViewState<Scrollable> for ScrollableState {
         Focus::new(scope)
             .focus_node(Rc::clone(&self.focus))
             .autofocus(view.config.autofocus)
-            .can_request_focus(!view.part_of_control && !view.leaves_keys)
+            .can_request_focus(view.takes_the_focus())
             // No stop of traversal, but for a control such as a wheel, whose
             // position publishes its focus. No semantics of its own: an
             // anchored drag's stop is the row of its gesture
@@ -1227,8 +1232,7 @@ impl ScrollableState {
         let fling_stop = self.fling_controller.controller().clone();
         let wheel_drag = Rc::clone(&self.wheel_motion);
         let owner_start = Rc::clone(&applied.owner);
-        let focus_pan =
-            (!view.part_of_control && !view.leaves_keys).then(|| Rc::clone(&self.focus));
+        let focus_pan = view.takes_the_focus().then(|| Rc::clone(&self.focus));
         let owner_update = Rc::clone(&applied.owner);
         let owner_end = Rc::clone(&applied.owner);
         let owner_lost = Rc::clone(&applied.owner);
