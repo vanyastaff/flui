@@ -161,6 +161,7 @@ fn a_window_past_the_cap_fills_with_every_resident_laid_out() {
     assert_eq!(builds_of_services(&log), [1_000, 1_000, 500]);
     assert_eq!(drawn(&mut t).len(), 2_500, "full in its first frame");
     t.finish();
+    log.take();
 
     let mut t = Tester::mount(SizedBox::shrink());
     t.replace_root(grid(7_000, &log));

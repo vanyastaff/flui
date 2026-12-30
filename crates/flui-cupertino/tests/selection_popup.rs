@@ -162,6 +162,8 @@ pub fn a_secondary_click_opens_the_macos_menu_on_a_desktop() {
                 1,
                 "{case}: its label alone contrasts: {labels:?}"
             );
+            // A menu closes when its commands are built again, as `FLUI_TEST_RECOMPUTE` has them be.
+            t.press_keys(&["Escape"]);
             t.finish();
         }
     }
@@ -185,6 +187,8 @@ pub fn a_phone_keeps_the_plain_menu() {
         );
         let look = t.rect(&item("Look"));
         assert!(look.height >= 44.0, "{platform:?}: {look:?}");
+        // A menu closes when its commands are built again, as `FLUI_TEST_RECOMPUTE` has them be.
+        t.press_keys(&["Escape"]);
         t.finish();
     }
 }
@@ -214,5 +218,7 @@ pub fn the_menu_follows_a_theme_that_changed_between_openings() {
     t.settle();
     let (fills, _) = looks(&mut t);
     assert!(fills.contains(&dark), "the dark menu: {fills:?}");
+    // A menu closes when its commands are built again, as `FLUI_TEST_RECOMPUTE` has them be.
+    t.press_keys(&["Escape"]);
     t.finish();
 }

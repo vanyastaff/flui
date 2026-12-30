@@ -601,6 +601,8 @@ pub(crate) fn a_menu_stays_as_the_page_under_it_is_built_again() {
         };
         scene.secondary_click(LogicalPoint::new(20.0, 8.0));
         assert!(!scene.popup().is_empty(), "{name}");
+        // A menu closes when its commands are built again, as `FLUI_TEST_RECOMPUTE` has them be.
+        scene.key("Escape");
         scene.t.finish();
     }
 }

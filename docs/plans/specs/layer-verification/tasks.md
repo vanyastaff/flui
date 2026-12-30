@@ -24,15 +24,15 @@
 | Задача | Состояние | Зависит от |
 |---|---|---|
 | LV1. Слепок кадра | часть 1 сделана: слепок в памяти и сравнение; из части 2 сделаны шов `Semantics`, файлы слепка, заголовок, писатель тестера и `FLUI_TEST_CAPTURE_EVERY`; строка `Scene` подложена в сцену, а не в дерево (`a_stale_scene_node_is_named_at_the_scene`); X1 снят | `Frame` из TP4 (на `main`) |
-| LV2. `recompute` | исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint`, `Semantics` и `Scene` и пишет оба слепка, когда разошёлся; не сделан тест удержанной фоновой работы | LV1 |
-| LV3. Пересчёт в конце теста | опыты X2, X3 повторены 2026-12-29 (design.md): W5 не выполнено, `recompute` остаётся глаголом; остался прогон наборов в режиме пересчёта на `main` | LV2; опыты X2, X3 |
+| LV2. `recompute` | сделана: исправление `reassemble` сделано (кэш layout и layout-poison); глагол сделан со строками `Build`, `Configuration`, `Layout`, `Paint`, `Semantics` и `Scene` и пишет оба слепка, когда разошёлся; удержанная тестом фоновая работа остаётся удержанной (`held_background_work_stays_held_through_a_recomputation`) | LV1 |
+| LV3. Пересчёт в конце теста | сделана: опыты X2, X3 повторены 2026-12-29 (design.md), W5 не выполнено, `recompute` остаётся глаголом; с `FLUI_TEST_RECOMPUTE` его делает конец каждого теста (`a_stale_result_fails_the_end_of_its_test`), и `weekly.yml` так гоняет три набора виджетов | LV2; опыты X2, X3 |
 | LV4. Перекрёстные проверки | сделана: проверка 1 стоит в конце теста, сильнее задуманной (весь опубликованный узел, а не один прямоугольник); проверка 2 не принята (X4) | LV1; опыт X4 |
 | LV5. Движок под тестом: `Raster` и `Pixels` | шаг 1 сделан: `RasterBase::damage_for` отдаёт весь damage кадра окну и `flui-embed` (`a_frame_s_damage_is_composed_in_one_place`); окно кита с рендерером и шов `Pixels` сделаны (`TestWindow::drawn_by`, `Present`; `a_window_s_kept_image_is_its_scene_drawn_whole`); `Present` движком сделан (`flui_engine::testing::WindowRenderers`, `flui::testing::golden::window_renderer`; `a_window_s_renderer_draws_what_a_cold_one_draws`); шов `Raster` сделан (`Present::present_recorded`; `a_raster_record_survives_what_was_drawn_before`, `what_the_renderer_recorded_is_told_from_what_it_drew`) | TP20; LV2 |
 | LV6. Золотой набор примитивов движка | сделана: 13 листов `matrix_*` в `crates/flui-engine/tests/golden/matrix.rs`; ошибка, подложенная в `arc_instanced.wgsl`, сдвигает лист дуги один, а в общий шейдер (прямоугольник, тень, заливка пути, глиф) листы тех примитивов, что им рисуются | TP20 |
 | LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
 | LV8. Корпус чисел Flutter | готово: 113 деревьев боксов и 38 страниц со слайверами сверены с Flutter 3.50.4; десять и семь из них расходятся намеренно (`departs`) | `every_corpus_case_lays_out_as_flutter_does`, `every_viewport_of_the_corpus_lays_out_as_flutter_does` |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | сделана: `FrameReport::counters` отдаёт ключи растра окна с рендерером после ключей кадра (`a_report_s_raster_section_covers_the_frames_of_its_move`, `a_chunk_recorded_twice_moves_only_the_raster_keys`), отказ называет сдвинувшиеся по разделу (`a_hold_names_the_section_of_each_moved_key`); файлы базы не тронуты | LV5 для раздела `raster` |
-| LV10. `flui test --capture` и документы | частично: флаг, корень по коммиту, раздел «Поиск слоя», строка «Current forms», ADR-0406 §2 под фильтр; снятие пункта `docs/gaps.md` и `Implemented` ждут остальных задач | LV1, LV2 |
+| LV10. `flui test --capture` и документы | частично: флаг, корень по коммиту, раздел «Поиск слоя», строка «Current forms», ADR-0406 §2 под фильтр; остальные задачи сделаны; пункт `docs/gaps.md` держат поля семантики, которых нет в записи | LV1, LV2 |
 | LV11. Цель `perf` движка | сделана: `crates/flui-engine/tests/perf/window_frames.rs`, четыре сценария над сценой из 1 000 кусков; подложенный промах кэша записей сдвигает в `window_panel_under_chunks` `chunks_recorded`, `recording_cache_hits` и `recording_cache_evictions`; X6 снят | LV5; опыт X6 |
 
 Разделы и подтверждения сделанных частей лежат в этом файле на коммите [`0afed8f`](https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87/docs/plans/specs/layer-verification/tasks.md).
@@ -82,8 +82,7 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 ### LV2. `recompute`
 
 - **Что:** исправление `reassemble` и глагол `Tester::recompute` со строками `Build`,
-  `Configuration`, `Layout`, `Paint`, `Semantics` и `Scene` на `main`. Осталось:
-  тест удержанной фоновой работы.
+  `Configuration`, `Layout`, `Paint`, `Semantics` и `Scene`.
 - **Проверка:** `a_planted_stale_result_is_named_at_its_seam`, строка на дефект таблицы
   ADR-0406 §3 без `Pixels`: вид с нечистым `build`; элемент с пропущенной зависимостью;
   render-объект, сменивший размер без метки layout; render-объект, чей запомненный intrinsic
@@ -98,7 +97,7 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 - **Что:** зонд X2 и X3 по трём наборам. Если W4 и W5 выполнены: новая запись, которая меняет
   порядок проверок конца ADR-0400 §7 (место `recompute` до его `settle`, форма отказа от него с
   причиной, ответ `cannot_verify` у `Device` и `AppRun`), и её реализация. Если нет: числа в
-  design.md и ADR-0406, `recompute` остаётся глаголом, и задача предлагает координатору прогон
+  design.md и ADR-0406, `recompute` остаётся глаголом, и задача добавляет прогон
   наборов в режиме пересчёта по расписанию на `main`, чтобы глагол не остался без вызовов.
 - **Проверка:** числа X2 и X3 в design.md; дефекты, найденные зондом, починены своими PR.
 

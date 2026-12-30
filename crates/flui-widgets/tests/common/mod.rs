@@ -120,3 +120,19 @@ pub fn boxes_under_fixture(
     boxes.remove(0);
     boxes
 }
+
+/// Whether this run holds the end of each test to a recomputation (`FLUI_TEST_RECOMPUTE`). A test
+/// whose tree parts from its recomputation by what the test does on purpose says how in `reason`
+/// and returns at `true`.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[must_use]
+pub fn is_not_for_recomputation(reason: &str) -> bool {
+    let asked = std::env::var_os("FLUI_TEST_RECOMPUTE").is_some_and(|asked| !asked.is_empty());
+    if asked {
+        eprintln!("not run, since its tree parts from its recomputation: {reason}");
+    }
+    asked
+}
