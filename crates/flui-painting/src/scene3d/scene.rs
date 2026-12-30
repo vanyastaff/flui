@@ -23,7 +23,7 @@ use crate::{
 
 use super::{
     alpha::AlphaMode,
-    bvh::{CardHit, SceneHit, Sides, intersect_each, moller_trumbore},
+    bvh::{CardHit, SceneHit, Sides, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
@@ -816,7 +816,7 @@ impl Scene3d {
     }
 
     /// Casts a ray from logical `viewport_pt` inside `viewport` through every [`MeshInstance3d`],
-    /// by the tree of its mesh or, where a pose bends it, by each of its triangles. Returns the nearest
+    /// by the tree of its mesh, whose boxes go where a pose takes them. Returns the nearest
     /// [`SceneHit`] and mapped 2D surface coordinate (when the hit mesh displays a live 2D
     /// [`DisplayList`]).
     ///
@@ -869,15 +869,7 @@ impl MeshInstance3d {
             (true, true) => Sides::MirroredFront,
         };
         let is_there = |uv| self.material.is_there(uv);
-        let local_hit = if self.is_bent() {
-            if !local_ray.meets(self.bounds()) {
-                return None;
-            }
-            let vertices = self.vertices();
-            intersect_each(&vertices, self.mesh.indices(), local_ray, sides, is_there)?
-        } else {
-            self.mesh.raycast_where(local_ray, sides, is_there)?
-        };
+        let local_hit = self.meet(local_ray, sides, is_there)?;
         let world_point = self
             .transform
             .transform_point3(local_ray.at(local_hit.distance));
