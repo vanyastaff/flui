@@ -19,7 +19,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Concern | Files | What lives there |
 |---|---|---|
 | Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,bounded,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
-| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
+| Wire vocabulary | `display_list/{mod,command,command_ops,line_mesh,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `LineMesh` (polylines made once, on any thread, drawn in a `LineWidth` and a colour each draw gives, decision 28), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,registered_faces,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; the boxes of either's placeholders (`text_painter/placeholders.rs`); `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (what the host and the tables put in its fallback lists); constructed by the composition root |
 | Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
@@ -650,7 +650,7 @@ even where nothing in the workspace calls them today (`drawPoints`,
 `drawColor`, `restoreToCount`, `skew`, `drawPicture`, `drawRSuperellipse`, ...),
 alongside FLUI's `draw_box_shadow` (`DrawOp::BoxShadow`, what `BoxDecoration`
 records for its outer and its inset shadows, decision 27) and `draw_scene3d` /
-`draw_card_scene3d` entry points (`DrawOp::Spatial`). What is NOT `dart:ui`
+`draw_card_scene3d` entry points (`DrawOp::Spatial`), and `draw_line_mesh` (decision 28). What is NOT `dart:ui`
 and had no consumer is gone: the closure helpers beyond `with_transform` /
 `with_clip_*` / `with_blend_mode` / `with_opacity`, multi-canvas composition,
 clip-bounds queries (whose implementation answered for the last clip only
@@ -1931,3 +1931,16 @@ the border 1.2 wide at the corner's middle
 by `a_box_shadow_is_the_convolution_of_its_silhouette`,
 `a_box_shadow_without_blur_is_a_solid_shape` and `a_circle_keeps_one_centre_with_its_ring`
 (`crates/flui-engine/src/tests/shape_shadow_readback.rs`).
+
+### 28. A line mesh is points, and its width belongs to the draw
+
+`Canvas::draw_line_mesh` draws a `LineMesh`, polylines a builder collected on any thread, in one `LineWidth` and one
+colour ([ADR-0621](../../docs/adr/ADR-0621-lines-made-ahead-lie-on-the-gpu-as-points-and-their-width-is-a-number-of-the-draw.md)).
+The mesh is an `Arc`, equal to its clones alone, so a recording that holds it is compared by address and the
+engine keeps its points on the GPU by the same address. What a stroked `Path` can do and a mesh can not
+(dashes, miters, square ends, shaders, blend modes) stays with the path; the mesh is for many segments that
+hold still while their width, colour or transform changes.
+
+A width of the screen reaches a number of device pixels past the points, which no box of the canvas says:
+`DisplayList::damage_extent` answers without it and `DisplayList::physical_reach` says how many pixels to add
+once that extent is mapped. A reader that maps nothing takes `DisplayList::extent_at_any_scale`.

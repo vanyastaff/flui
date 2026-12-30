@@ -488,6 +488,10 @@ fn scene_patch_damage() {
                 d::a_place_damages_the_subtree_under_both_placements,
             ),
             (
+                "lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are",
+                d::lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are,
+            ),
+            (
                 "an_effect_chain_change_damages_every_slot_under_it",
                 d::an_effect_chain_change_damages_every_slot_under_it,
             ),
@@ -1369,5 +1373,17 @@ fn updates_of_a_crowded_content_equal_it_built_anew() {
         scene_effect_update::Run::unshared(),
     ] {
         scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew(&mut run);
+    }
+}
+
+/// An update of many effects is applied in the room of the last one
+/// ([`scene_effect_update::an_update_of_many_effects_is_applied_in_kept_room`]).
+#[test]
+fn an_update_of_many_effects_is_applied_in_kept_room() {
+    for mut run in [
+        scene_effect_update::Run::shared(),
+        scene_effect_update::Run::unshared(),
+    ] {
+        scene_effect_update::an_update_of_many_effects_is_applied_in_kept_room(&mut run);
     }
 }

@@ -84,6 +84,68 @@ pub(crate) fn covered(damage: &[DamageRect], rect: DamageRect) -> bool {
 
 // scene_patch_damage
 
+/// Lines of a width of the screen damage half of it on every side of where they lie, whatever scales
+/// them: the box a version stores of them says nothing of the screen.
+pub(crate) fn lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are() {
+    // One that slants, a flat one, an upright one and a dot.
+    for (points, damaged) in [
+        (
+            vec![[0.0, 20.0], [10.0, 40.0]],
+            covering(97.0, 202.0, 143.0, 213.0),
+        ),
+        (
+            vec![[0.0, 20.0], [10.0, 20.0]],
+            covering(97.0, 202.0, 143.0, 208.0),
+        ),
+        (
+            vec![[5.0, 20.0], [5.0, 60.0]],
+            covering(117.0, 202.0, 123.0, 218.0),
+        ),
+        (vec![[5.0, 20.0]], covering(117.0, 202.0, 123.0, 208.0)),
+    ] {
+        let mesh = flui_painting::LineMesh::builder().line(points).finish();
+        recolored_lines_damage(&mesh.expect("points within reach"), damaged);
+    }
+}
+
+/// Lines 6 pixels wide, drawn anew in another colour, damage `expected`.
+fn recolored_lines_damage(mesh: &flui_painting::LineMesh, expected: DamageRect) {
+    let mut owner = SceneOwner::new();
+    let publish_line = |owner: &mut SceneOwner, color: Color| {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a version");
+        let mut canvas = Canvas::new();
+        canvas.draw_line_mesh(mesh, flui_painting::LineWidth::Physical(6.0), color);
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(TransformLayer::at_rest(
+                Matrix4::translation(100.0, 200.0, 0.0) * Matrix4::scaling(4.0, 0.25, 1.0),
+            )),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(Arc::new(Chunk::new(
+            RenderId::new(1),
+            1,
+            version,
+            canvas.finish(),
+        )));
+        content.pop_effect();
+        writer.push(publish(root, content.finish()));
+    };
+    publish_line(&mut owner, Color::RED);
+    owner.apply(SURFACE).expect("the lines");
+    publish_line(&mut owner, Color::BLUE);
+    owner.apply(SURFACE).expect("the lines in another colour");
+    let damage = rects(owner.patch_damage());
+    assert!(covered(&damage, expected), "{damage:?} for {expected:?}");
+    assert!(
+        !covered(&damage, covering(80.0, 202.0, 81.0, 213.0)),
+        "{damage:?}"
+    );
+}
+
 /// Moving a boundary damages its subtree where it was and where it is, and
 /// nothing between.
 pub(crate) fn a_place_damages_the_subtree_under_both_placements() {

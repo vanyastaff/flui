@@ -111,6 +111,10 @@ struct ContentScratch {
     tails: Vec<usize>,
     links: Vec<Option<usize>>,
     in_place: Vec<bool>,
+    /// The topmost changed effects of a layer update, each with whether one under it changed too,
+    tops: Vec<(EffectScope, bool)>,
+    /// and where each lands under the new version and under the old one.
+    reaches: Vec<(Reach, Reach)>,
 }
 
 /// The footprints a patch damages, in surface pixels.
@@ -812,7 +816,7 @@ fn content_damage(
     facts: &PatchFacts<'_>,
 ) {
     if before.shares_stream(after) {
-        effects_damage(key, before, after, old, new, footprints, facts);
+        effects_damage(key, (before, after), [old, new], footprints, scratch, facts);
         return;
     }
     let ContentScratch {
@@ -826,6 +830,8 @@ fn content_damage(
         tails,
         links,
         in_place,
+        tops: _,
+        reaches: _,
     } = scratch;
     let (old_entries, new_entries) = (before.entries(), after.entries());
     // A content republished entry for entry in its old order (a layer
@@ -911,17 +917,17 @@ fn content_damage(
 /// ([`BoundaryContent::changed_effects`]) and the scopes of the changed ones.
 fn effects_damage(
     key: NodeKey,
-    before: &BoundaryContent,
-    after: &BoundaryContent,
-    old: Geometry<'_>,
-    new: Geometry<'_>,
+    (before, after): (&BoundaryContent, &BoundaryContent),
+    [old, new]: [Geometry<'_>; 2],
     footprints: &mut Footprints<'_>,
+    scratch: &mut ContentScratch,
     facts: &PatchFacts<'_>,
 ) {
+    let ContentScratch { tops, reaches, .. } = scratch;
     let entries = after.entries();
     // The topmost of the changed effects, each with whether one under it changed
     // too: they come in paint order, an effect before those in its scope.
-    let mut tops: SmallVec<[(EffectScope, bool); 4]> = SmallVec::new();
+    tops.clear();
     for position in before.changed_effects(after) {
         let effect = after.effect_scope(position);
         match tops.last_mut() {
@@ -937,8 +943,9 @@ fn effects_damage(
     // follower sits on it.
     let chain_kept = facts.share && same_chain(key, new, facts);
     let structural = after.structural();
-    let mut reaches: SmallVec<[(Reach, Reach); 4]> = SmallVec::with_capacity(tops.len());
-    for &(effect, under_changed) in &tops {
+    reaches.clear();
+    reaches.reserve(tops.len());
+    for &(effect, under_changed) in tops.iter() {
         let (index, end) = (effect.entry, effect.end());
         let from = structural.partition_point(|entry| *entry <= index);
         let to = structural.partition_point(|entry| entry.get() < end);
@@ -976,10 +983,10 @@ fn effects_damage(
             (new.entry_reach(key, index), old.entry_reach(key, index))
         });
     }
-    for &(reach, _) in &reaches {
+    for &(reach, _) in reaches.iter() {
         footprints.add(reach);
     }
-    for &(_, reach) in &reaches {
+    for &(_, reach) in reaches.iter() {
         footprints.add(reach);
     }
 }

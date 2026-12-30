@@ -18,7 +18,8 @@ session when it reads a file of the first six.
 | Render objects, layers, painting, the engine, shaders | [docs/agents/render.md](docs/agents/render.md) |
 | Hosts, the platform contract, the runtime, `flui-app` | [docs/agents/hosts.md](docs/agents/hosts.md) |
 | CI, tools, manifests, `.claude/`, this file | [docs/agents/tooling.md](docs/agents/tooling.md) |
-| A review of a change or a design | [docs/agents/review.md](docs/agents/review.md) |
+| A review of a change or a design, an audit | [docs/agents/review.md](docs/agents/review.md) |
+| The cause of a defect or of a slow place; which command answers a question about the running code | [docs/agents/instruments.md](docs/agents/instruments.md) |
 | An ADR | [docs/adr/README.md](docs/adr/README.md) |
 | A new widget, render object, capability, crate, package or example | [docs/extending.md](docs/extending.md) |
 | One crate: its place, its invariants | [docs/crates.md](docs/crates.md); its `ARCHITECTURE.md`, in `docs/` for `flui-animation`, `flui-assets`, `flui-interaction` (`flui-log` and `flui-protocol` have a `README.md`) |
@@ -124,6 +125,11 @@ touched, in the foreground, and whoever coordinates runs the workspace-wide chec
 - **Before a pull request:** `cargo fmt --all`, `clippy --all-targets -- -D warnings` and `nextest run`
   on the changed crates, and on their dependents when a public API changed. Once is enough: after a
   failure rerun what failed, and rerun nothing while no file changed.
+- **Ask the running code before reasoning about it.** `flui check` reports what is broken, slow or
+  leaking in an application, `--against` what a change made worse, `flui inspect` shows where a frame's
+  time went, `flui test --review` what moved on the screen
+  ([which command answers what](docs/agents/instruments.md)). A change that claims speed or memory
+  gives the numbers from before and after.
 - **Documents only:** the steps of the `checks` job in `ci.yml` (typos, taplo, lychee,
   `tools/prose-check.sh`, the shell steps). `docs/gaps.md`, `docs/platform-parity.md` and
   `docs/version-map.md` are read by tests: `nextest run -p flui-native -p flui-cli` too. A relative link

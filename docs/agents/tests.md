@@ -2,7 +2,8 @@
 
 For files under `tests/` and `benches/`, and for the kits. The two headings are the lists
 [`AGENTS.md`](../../AGENTS.md) describes. The tiers, commands and conventions are in
-[testing](../testing.md): take the shallowest tier that can fail for the reason you care about.
+[testing](../testing.md): take the shallowest tier that can fail for the reason you care about. To look for
+a defect rather than hold one, start from [instruments](instruments.md).
 
 ## Current forms
 
@@ -21,6 +22,9 @@ For files under `tests/` and `benches/`, and for the kits. The two headings are 
 | Hold what two threads promise each other in whatever order they meet | `flui_foundation::testing::schedules::Schedules` over code that meets through `flui_foundation::sync` ([testing](../testing.md#the-order-threads-meet-in)); a hand-ordered case only for one named order | a thread started with a sleep or a barrier to hit a window, a hook in production code that holds one open |
 | Hold a rule of pointer arithmetic for every size and order inside a bound | a Kani harness beside the code, `#[cfg(kani)] mod proofs` as in `flui-foundation/src/arena/allocator/proofs.rs`, seen to fail on a mistake it is for | a proof of code that Miri and a test already reach whole, a bound that no mistake can cross |
 | Find the layer a test failed at | the failed step's capture, compared by `diff -r` or `FrameCapture::divergence` with one of a passing commit (`flui test --capture <filter>`); `Tester::recompute` where a retained result is in question ([testing](../testing.md#finding-the-layer-of-a-failure)) | a tree printed into the test, a bisect before the captures are compared |
+| Hold a picture, or where the elements of a screen stand | `Settled::golden` and `Settled::expect_layout`; what a change moved is looked at and taken one by one with `flui test --review` ([testing](../testing.md#what-differs-waits-for-a-review)) | `--bless` over a whole suite for changes nobody looked at, a pixel or an offset compared by hand |
+| Wait for what comes later | `Tester::expect` on the virtual clock; an act and `Tester::semantics_action` wait for their element by themselves | a count of `pump`s that happens to be enough, a sleep, a loop that reads until it appears |
+| Show that an update gives what a fresh build gives | the random models: a `Kind` of `flui-widgets/tests/random_trees.rs` for a widget or a way to build children, a `Shape` or an `Under` of `flui-engine/src/tests/random_scenes.rs` for a draw or an effect layer; a model of one widget wraps its count in `goals::cases`, so the nightly run draws more ([testing](../testing.md#a-deep-run-of-the-models)) | a hand-written pair of states for each edit thought of |
 
 ## Rules a reader holds
 
@@ -37,6 +41,8 @@ For files under `tests/` and `benches/`, and for the kits. The two headings are 
 - **A `Red-check:` is a diff of one file** under its sentence, which
   `cargo run -p red-checks -- <test>` tries ([testing](../testing.md#a-break-a-test-names)). A pull
   request that adds one in words fails.
+- **A finding of the audit at a test's end is mended.** A test that breaks a rule on purpose says so with
+  `Tester::expect_finding(rule, reason)`, which fails once the rule holds again.
 - **Tests are cited by name** in documents and ADRs: `rg` a name before renaming it.
 - **A readback distinguishes fixed from broken:** pick samples the bug changes. `flui-engine`'s
   goldens run at `--test-threads 1`.

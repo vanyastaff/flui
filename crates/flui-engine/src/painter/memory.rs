@@ -4,7 +4,7 @@
 //!
 //! The holders are the painter's resources ([`GpuResources::memory_holders`])
 //! and its own caches: the glyph atlas, the recording cache, the path cache,
-//! the gradient stops and the clip masks. One order evicts across all of them:
+//! the line cache, the gradient stops and the clip masks. One order evicts across all of them:
 //! transient before cache, the entry the oldest draw used first, never one the
 //! current draw used ([`evict_to`]).
 //!
@@ -39,7 +39,7 @@ impl FramePainter {
             ],
         ) = self.resources.memory_holders();
         let [luts, scenes, scene_images] = self.replay_resources.memory_holders();
-        let mut holders: [&mut dyn MemoryHolder; 14] = [
+        let mut holders: [&mut dyn MemoryHolder; 15] = [
             layers,
             pass_attachments,
             buffers,
@@ -52,6 +52,7 @@ impl FramePainter {
             &mut self.glyph_atlas,
             &mut self.recording_cache,
             &mut self.batcher.path_cache,
+            &mut self.batcher.line_cache,
             &mut self.replay.gradient_stops,
             &mut self.replay.clips.kept,
         ];

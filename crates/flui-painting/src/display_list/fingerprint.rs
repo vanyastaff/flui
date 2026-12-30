@@ -24,6 +24,7 @@ use rustc_hash::FxHasher;
 use super::border_band::BorderBand;
 use super::box_shadow::{BoxShadowSide, EdgePlacement};
 use super::command::{DrawCommand, DrawOp};
+use super::line_mesh::{DrawnLines, LineWidth};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
@@ -739,6 +740,29 @@ impl<S: Sink> Fingerprint<S> {
                     }
                 }
             }
+            StoredPayload::Lines(DrawnLines { mesh, width }) => {
+                if S::COMPARES {
+                    // The allocation holds the points, none of which changes once it is made.
+                    self.0.write_usize(mesh.address());
+                } else {
+                    self.len(mesh.points().len());
+                    for &[x, y] in mesh.points() {
+                        self.f32(x);
+                        self.f32(y);
+                    }
+                }
+                self.tag(width);
+                match width {
+                    LineWidth::Local(width) | LineWidth::Physical(width) => self.f64(*width),
+                    LineWidth::PhysicalByScale(stops) => {
+                        self.len(stops.stops().len());
+                        for &(scale, width) in stops.stops() {
+                            self.f64(scale);
+                            self.f64(width);
+                        }
+                    }
+                }
+            }
             StoredPayload::Atlas(atlas) => {
                 self.len(atlas.sprites.len());
                 for sprite in &atlas.sprites {
@@ -1211,6 +1235,7 @@ impl<S: Sink> Fingerprint<S> {
                 self.rect(rect);
                 self.paint(paint);
             }
+            DrawOp::LineMesh { lines: _, color } => self.color(*color),
             DrawOp::Color { color, blend_mode } => {
                 self.color(*color);
                 self.tag(blend_mode);
