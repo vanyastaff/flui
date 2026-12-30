@@ -175,6 +175,18 @@ pub(super) struct TextLayoutCache {
 }
 
 impl TextLayoutCache {
+    /// Whether a shaping with `fonts` and `sizing` in `language` would give the glyphs it has.
+    pub(super) fn is_shaped_under(
+        &self,
+        fonts: &crate::text_layout::FontsKey,
+        sizing: &TextSizing,
+        language: Option<TextLanguage>,
+    ) -> bool {
+        self.fonts.matches(fonts)
+            && self.sizing.matches(sizing)
+            && self.layout.language() == language
+    }
+
     /// Takes the box `constraints`, `shaped` as the shaper takes it, where the
     /// layout's own shaping tells the lines it has there, and drops what was
     /// painted of them where one moves. `false` where the text is to be laid

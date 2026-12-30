@@ -13,9 +13,12 @@ use crate::{
     record::{
         backdrop_plan::{Attachment, Geometry, Plan},
         blur_plan::{MAX_PASSES, Texels},
-        command_ir::{BackdropOp, ExternalSource},
+        budget::RecordingBudget,
+        command_ir::{BackdropOp, Onto},
+        ink::PixelBox,
     },
     replay::{GpuReplay, ReplayContext, filter_chain as chain},
+    shaders::keys::BlendSources,
 };
 
 /// The device objects the copy of a backdrop takes.
@@ -69,44 +72,21 @@ impl GpuReplay {
         let Some(shown) = shows else {
             return Ok(());
         };
-        let graph = ctx.replay_resources.frame_graph();
-        let Some((filtered, held)) = graph.shown(&ExternalSource::Backdrop(shown)) else {
-            return Ok(());
+        // Of another size than the viewport it is laid out over the backing.
+        let (origin, size) = (self.attachment_origin, (backing.width(), backing.height()));
+        let on = Onto {
+            pixels: PixelBox::of_size(size).offset(origin.x as f32, origin.y as f32),
+            sources: BlendSources::of(ctx.device),
         };
-        let filtered = graph.target(filtered);
-        if let (Some(lens), Some(reads)) = (&op.lens, shown.reads) {
-            return self.composite_pane(
-                (&filtered.view, held),
-                lens,
-                (shown.output, reads),
-                (&op.clip, op.scissor),
-                &mut ctx.for_attachment((backing.width(), backing.height())),
-                target,
-            );
-        }
-        // A blur that ends the chain leaves its last doubling to this read.
-        let foreground_sampling = if held.is_reduced() {
-            wgpu::FilterMode::Linear
-        } else {
-            wgpu::FilterMode::Nearest
-        };
-        self.composite_group_texture(
-            &filtered.view,
-            crate::replay::GroupCompositeSpec {
-                bounds: shown.output,
-                uv: held.uv(shown.output),
-                foreground_sampling,
-                opacity: 1.0,
-                tint: [1.0; 3],
-                mode: op.blend,
-                clip: Some(&op.clip),
-                scissor: op.scissor,
-                foreground_is_coverage: false,
-                never_clamps: false,
-            },
-            &mut ctx.for_attachment((backing.width(), backing.height())),
-            target,
-        )
+        let mut pane = self.lone_pane.take().unwrap_or_default();
+        pane.hold_a_pane(op, shown, on)?;
+        let drawn = self.over_attachment(origin, size, ctx, |replay, ctx| {
+            replay.flush_segment(&pane, ctx, target, wgpu::LoadOp::Load)
+        });
+        // The clip chain it holds goes back to the pool.
+        pane.clear_for_reuse(RecordingBudget::default_frame());
+        self.lone_pane = Some(pane);
+        drawn
     }
 
     /// Answers for a read the frame lowering declared nothing for: it shows

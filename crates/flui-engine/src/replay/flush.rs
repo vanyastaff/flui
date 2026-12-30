@@ -58,8 +58,6 @@ pub(crate) struct TextureBatchDraw<'a> {
     pub range: Option<&'a ImageRangeBinding>,
     pub sampling: wgpu::FilterMode,
     pub scissor: ScissorRect,
-    /// Whether the quads are panes of glass that bend what they show (`record::lens`).
-    pub bends: bool,
 }
 
 /// What an image's texture binds through: the bind group of the atlas page of
@@ -578,7 +576,6 @@ impl GpuReplay {
             range,
             sampling,
             scissor,
-            bends,
         } = draw;
         let ReplayContext {
             viewport_size,
@@ -634,11 +631,7 @@ impl GpuReplay {
                 self.texture_batch.as_bytes(),
             )
             .clone();
-        let pipeline = if bends {
-            pipelines.lens(device, composite.samples, composite.depth_use)
-        } else {
-            pipelines.texture_composite(device, composite)
-        };
+        let pipeline = pipelines.texture_composite(device, composite);
 
         let mut render_pass = target.begin_single_sample_pass(
             encoder,
