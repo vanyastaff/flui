@@ -15,8 +15,10 @@ mod last_failed;
 mod narration;
 mod output_tail;
 mod own_files;
+mod pending;
 mod pool;
 mod programs;
+mod review;
 mod run;
 mod sources;
 mod training;
@@ -87,6 +89,8 @@ pub(crate) struct TestOptions {
     pub(crate) capture: bool,
     /// What is asked of the frames the tests hold against their pictures.
     pub(crate) goldens: GoldenPolicy,
+    /// Run nothing: show what the runs left changed, and ask what of it to take.
+    pub(crate) review: bool,
     /// Arguments of the test harness after `--`.
     pub(crate) harness_args: Vec<String>,
     /// Go on after the run: each save runs the tests it reaches.
@@ -148,6 +152,10 @@ impl std::str::FromStr for Shard {
 ///
 /// Returns `CliError::TestsFailed` if a test fails and `CliError::TestsNotBuilt` if they do not build.
 pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
+    let directory = std::env::current_dir().context("failed to find the current directory")?;
+    if options.review {
+        return review::review(&Project::at(directory)?);
+    }
     let args = HarnessArgs::try_of(options.filter.as_deref(), &options.harness_args)
         .map_err(CliError::Usage)?;
     let scope = match (options.unit, options.integration) {
@@ -155,7 +163,6 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
         (_, true) => Scope::Integration,
         _ => Scope::All,
     };
-    let directory = std::env::current_dir().context("failed to find the current directory")?;
     if args.asks {
         return ask(options, args, &Project::at(directory)?, scope);
     }
@@ -312,7 +319,7 @@ impl Request<'_> {
             run = run.counting(instrumentation);
         }
         let mut end = run.execute(self.scope, &cargo);
-        let told_goldens = goldens.report(project.directory(), end.is_ok());
+        let told_goldens = goldens.report(project, end.is_ok());
         end = end.and(told_goldens);
         if let Some(file) = &options.junit
             && let Err(error) = run.junit().write(file, run.took(), end.as_ref().err())

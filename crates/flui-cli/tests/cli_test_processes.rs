@@ -78,13 +78,31 @@ pub(crate) fn text(value: &Value) -> &str {
         .unwrap_or_else(|| panic!("a text, not {value}"))
 }
 
+/// `flui` in `package`, which builds into the package's own `target` and is told nothing by the shell of
+/// goldens, CI or the threads of a test.
+pub(crate) fn flui(package: &Path) -> assert_cmd::Command {
+    let mut flui = cargo_bin_cmd!("flui");
+    flui.current_dir(package)
+        .env("CARGO_TARGET_DIR", package.join("target"));
+    for variable in [
+        "CARGO_BUILD_TARGET_DIR",
+        "CI",
+        "FLUI_BLESS",
+        "FLUI_GOLDENS",
+        "FLUI_NON_INTERACTIVE",
+        "FLUI_REQUIRE_GOLDENS",
+        "RUST_TEST_THREADS",
+    ] {
+        flui.env_remove(variable);
+    }
+    flui
+}
+
 /// `flui --json test` with `args` in `package`, with the variables `envs`.
 pub(crate) fn run_with(package: &Path, args: &[&str], envs: &[(&str, &str)]) -> Run {
-    let output = cargo_bin_cmd!("flui")
-        .current_dir(package)
+    let output = flui(package)
         .args(["--json", "test"])
         .args(args)
-        .env_remove("RUST_TEST_THREADS")
         // The tests read what cargo prints, which CI asks it to colour.
         .env("CARGO_TERM_COLOR", "never")
         .envs(envs.iter().copied())
