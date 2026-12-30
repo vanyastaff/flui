@@ -1175,6 +1175,14 @@ fn camera_damage() {
                 d::the_clips_around_a_card_page_cut_its_damage,
             ),
             (
+                "a_filter_on_a_card_takes_the_damage_it_reads",
+                d::a_filter_on_a_card_takes_the_damage_it_reads,
+            ),
+            (
+                "glass_on_a_plane_drawn_in_parts_takes_them_all",
+                d::glass_on_a_plane_drawn_in_parts_takes_them_all,
+            ),
+            (
                 "what_stands_beside_a_card_counts_with_the_page_alone",
                 d::what_stands_beside_a_card_counts_with_the_page_alone,
             ),

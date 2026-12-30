@@ -6,11 +6,11 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRectLayer, DamageRegion, Effect, FullReason, ImageFilterLayer,
-    OpacityLayer, Placement, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey,
-    TransformLayer,
+    BackdropFilterLayer, BoundaryContent, Chunk, ClipPathLayer, ClipRectLayer, CrossingLayer,
+    DamageRegion, Effect, FullReason, ImageFilterLayer, OpacityLayer, Placement, PlanePart, Scene,
+    SceneNodeId, SceneOp, SceneOwner, SceneWriter, SurfaceKey, TransformLayer,
 };
-use flui_painting::paint::{Clip, FilterLength, ImageFilter, Paint, TileMode};
+use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Path, TileMode};
 use flui_painting::{Canvas, styling::Color};
 
 use super::support::renderer_or_skip;
@@ -102,6 +102,8 @@ struct Parts {
     icon: SceneNodeId,
     stripes: Arc<Chunk>,
     card: Arc<Chunk>,
+    /// Glass over the card and the icon, on the card.
+    glass: Option<Effect>,
 }
 
 impl Page {
@@ -109,8 +111,17 @@ impl Page {
         Self::under(&[], effects, at)
     }
 
+    /// The page with `glass` on its card.
+    fn glazed(glass: Effect, effects: &[Effect], at: Offset) -> Self {
+        Self::holding(Some(glass), &[], effects, at)
+    }
+
     /// The page under `over`.
     fn under(over: &[Effect], effects: &[Effect], at: Offset) -> Self {
+        Self::holding(None, over, effects, at)
+    }
+
+    fn holding(glass: Option<Effect>, over: &[Effect], effects: &[Effect], at: Offset) -> Self {
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let (page, icon) = (writer.mint_node(), writer.mint_node());
@@ -144,6 +155,7 @@ impl Page {
             icon,
             stripes,
             card,
+            glass,
         };
         parts.publish(&mut writer, effects);
         parts.publish_root(&mut writer, over);
@@ -156,8 +168,21 @@ impl Page {
 impl Parts {
     /// Queues the root with the page under `over`.
     fn publish_root(&self, writer: &mut SceneWriter<'_>, over: &[Effect]) {
+        self.publish_root_with(writer, over, None);
+    }
+
+    /// [`Self::publish_root`], with `mark` on the stripes under the page.
+    fn publish_root_with(
+        &self,
+        writer: &mut SceneWriter<'_>,
+        over: &[Effect],
+        mark: Option<Arc<Chunk>>,
+    ) {
         let mut content = BoundaryContent::builder();
         content.chunk(Arc::clone(&self.stripes));
+        if let Some(mark) = mark {
+            content.chunk(mark);
+        }
         for (at, effect) in (40..).zip(over) {
             content.push_effect(effect.clone(), RenderId::new(at), 0);
         }
@@ -177,6 +202,9 @@ impl Parts {
         }
         content.chunk(Arc::clone(&self.card));
         content.slot(self.icon);
+        if let Some(glass) = &self.glass {
+            content.push_effect(glass.clone(), RenderId::new(30), 0);
+        }
         writer.push(SceneOp::Publish {
             node: self.page,
             content: Arc::new(content.finish()),
@@ -390,4 +418,77 @@ fn a_partial_frame_of_a_page_that_holds_a_card_draws_what_a_full_one_does() {
         }
     }
     assert!(partial >= 48, "only {partial} of 72 frames were partial");
+}
+
+/// Glass on a card shows the part of the card under it blurred. An oval that moves under it, beside
+/// it and out of it, and a mark that appears on the page behind the card, are drawn by a partial
+/// frame as by a full one: the glass reads what is on the card, and all of it is drawn anew where
+/// what it reads changed.
+#[test]
+fn a_partial_frame_of_glass_on_a_card_draws_what_a_full_one_does() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let mut partial = 0;
+    for case in 0..96 {
+        let mut rng = Rng(300 + case);
+        let turn = rng.between(-0.9, 0.9);
+        // From the 24th case on the card stands over an edge of the window, on every other of them over
+        // an edge of a clip too, which itself may go past the window, and from the 72nd on it is drawn
+        // in two parts, as a plane that goes through another is.
+        let mut around = effects(&mut rng, case, turn);
+        if case >= 24 {
+            let past = [(-90.0, 0.0), (0.0, -90.0), (90.0, 0.0), (0.0, 90.0)][(case % 4) as usize];
+            let aside = Matrix4::translation(past.0, past.1, 0.0);
+            around.insert(0, Effect::from(TransformLayer::at_rest(aside)));
+        }
+        if case >= 24 && case % 2 == 1 {
+            let right = if case % 4 == 1 { 150.0 } else { 250.5 };
+            let clip = Rect::from_ltrb(40.0, 40.0, right, 150.0);
+            around.insert(0, Effect::from(ClipRectLayer::new(clip, Clip::AntiAlias)));
+        }
+        if case >= 72 {
+            let middle = rng.between(70.0, 120.0);
+            let part = |place, left: f64, right: f64| {
+                let half = Path::rectangle(Rect::from_ltrb(left, -50.0, right, 250.0));
+                PlanePart::new(place, vec![ClipPathLayer::hard_edge(half)])
+            };
+            let parts = vec![part(1, -50.0, middle), part(0, middle, 250.0)];
+            around.insert(0, Effect::from(CrossingLayer::plane(parts)));
+            around.insert(0, Effect::from(CrossingLayer::space()));
+        }
+        let sigma = FilterLength::new(rng.between(1.0, 9.0));
+        let glass = Effect::from(BackdropFilterLayer::new(
+            ImageFilter::blur(sigma),
+            BlendMode::SrcOver,
+            Rect::from_ltrb(20.0, 14.0, rng.between(40.0, 80.0), 52.0),
+        ));
+        let mut at = || Offset::new(rng.between(0.0, 76.0), rng.between(0.0, 60.0));
+        let (from, to, under) = (at(), at(), Offset::new(24.0, 20.0));
+        let mark = Rect::from_xywh(at().dx + 40.0, at().dy + 40.0, 12.0, 12.0);
+        let mut page = Page::glazed(glass, &around, from);
+        let changes: [(&str, Change<'_>); 3] = [
+            ("the oval moves", &|parts, writer| parts.place(writer, to)),
+            ("the oval goes under it", &|parts, writer| {
+                parts.place(writer, under);
+            }),
+            ("a mark appears behind", &|parts, writer| {
+                let mark = drawn(writer, 9, |canvas| {
+                    canvas.draw_rect(mark, &Paint::fill(Color::RED));
+                });
+                parts.publish_root_with(writer, &[], Some(mark));
+            }),
+        ];
+        for (named, change) in changes {
+            let (part, differ) = page.drawn_alike(&renderer, change);
+            assert!(
+                differ.is_empty(),
+                "case {case}, {named}: {} pixels differ, {:?} first",
+                differ.len(),
+                differ[0]
+            );
+            partial += usize::from(part);
+        }
+    }
+    assert!(partial >= 130, "only {partial} of 288 frames were partial");
 }

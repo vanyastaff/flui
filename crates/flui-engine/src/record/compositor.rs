@@ -247,41 +247,42 @@ impl LayerCompositor {
         &self.layer_stack
     }
 
-    /// The whole device pixels, inside the current scope, that the clips the
-    /// enclosing layers apply to their composites can show.
+    /// The whole device pixels, inside the current scope, that the clips the enclosing layers apply
+    /// to their composites can show in `viewport`.
     ///
-    /// A layer's children draw into it unclipped and the clip cuts its
-    /// composite once, so what lies past that bound is never shown, and the
-    /// scene's cull skips a node there. An image filter between a clip and
-    /// the scope draws the clip's pixels from the input it requires, so the
-    /// bound grows by that input on the way in. Each layer's clip is rounded
-    /// out before the next meets it: two layers whose exact clips do not meet
-    /// can both show, in part, the pixel their edges share. `None` when no such clip
-    /// encloses the scope.
-    pub(crate) fn composite_clip_bounds(&self) -> crate::Result<Option<Rect<f64>>> {
-        let mut bounds: Option<Rect<f64>> = None;
+    /// A layer's children draw into it unclipped and the clip cuts its composite once, so what lies
+    /// past that bound is never shown, and the scene's cull skips a node there. An image filter
+    /// between a clip and the scope draws what shows of it from the input it requires, so the bound
+    /// grows by that input on the way in; a pass that tiles its input shows all of what `viewport`
+    /// holds of it. Under a filter alone the bound is measured from `viewport`: the attachment it
+    /// reads is up to a pixel or two larger than what it asks for, and a partial frame, whose damage
+    /// is a clip, reads no more of it than a full one.
+    /// Each layer's clip is rounded out before the next meets it: two layers whose exact clips do
+    /// not meet can both show, in part, the pixel their edges share. `None` when no such clip or
+    /// filter encloses the scope.
+    pub(crate) fn composite_clip_bounds(
+        &self,
+        viewport: Rect<f64>,
+    ) -> crate::Result<Option<Rect<f64>>> {
+        let mut shown = viewport;
+        let mut is_cut = false;
         for layer in &self.layer_stack {
-            if let Some(rect) = match &layer.composite_clip {
-                Some(clip) => clip
-                    .chain
-                    .root_bounds()?
-                    .map(flui_foundation::geometry::cover),
-                None => None,
-            } {
-                bounds = Some(match bounds {
-                    Some(outer) => outer.intersect(&rect).unwrap_or(Rect::ZERO),
-                    None => rect,
-                });
+            if let Some(clip) = &layer.composite_clip
+                && let Some(rect) = clip.chain.root_bounds()?
+            {
+                is_cut = true;
+                let rect = flui_foundation::geometry::cover(rect);
+                shown = shown.intersect(&rect).unwrap_or(Rect::ZERO);
             }
-            if let (Some(filter), Some(shown)) = (&layer.image_filter, bounds)
+            if let Some(filter) = &layer.image_filter
                 && !shown.is_empty()
             {
-                bounds = Some(flui_foundation::geometry::cover(
-                    filter.required_input(shown)?,
-                ));
+                is_cut = true;
+                let asked = filter.required_input(shown, viewport)?;
+                shown = flui_foundation::geometry::cover(asked);
             }
         }
-        Ok(bounds)
+        Ok(is_cut.then_some(shown))
     }
 
     /// Return the `bounds` field of the top-of-stack `SavedLayer` without popping.

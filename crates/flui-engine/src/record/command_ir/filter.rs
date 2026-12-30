@@ -783,12 +783,16 @@ impl ImageFilterSpec {
     pub(crate) fn required_input(
         &self,
         output: Rect<f64>,
+        viewport: Rect<f64>,
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
         self.with_passes(|passes| {
-            passes
-                .iter()
-                .rev()
-                .try_fold(output, |demand, pass| pass.required_input(demand))
+            passes.iter().rev().try_fold(output, |demand, pass| {
+                pass.required_input(if pass.tiles_its_input() {
+                    demand.union(&viewport)
+                } else {
+                    demand
+                })
+            })
         })
     }
 
@@ -822,7 +826,29 @@ impl ImageFilterSpec {
 
 #[cfg(test)]
 mod tests {
+    use flui_painting::paint::TileMode;
+
     use super::*;
+
+    /// A blur that carries the edges of its input on, or tiles it, shows all that the viewport holds of
+    /// that input, however little of the blur is asked for.
+    #[test]
+    fn a_tiled_blur_asks_for_all_the_viewport_holds() {
+        let viewport = Rect::from_ltrb(0.0, 0.0, 400.0, 300.0);
+        let output = Rect::from_ltrb(10.0, 10.0, 20.0, 20.0);
+        let asked = |tile_mode| {
+            let blur = ImageFilterSpec::Blur {
+                sigma_x: 2.0,
+                sigma_y: 2.0,
+                correlation: 0.0,
+                tile_mode,
+            };
+            blur.required_input(output, viewport).expect("finite")
+        };
+        assert!(asked(TileMode::Repeat).contains_rect(&viewport));
+        assert!(viewport.contains_rect(&asked(TileMode::Decal).inflate(-2.0, -2.0)));
+        assert!(!asked(TileMode::Decal).contains_rect(&viewport));
+    }
 
     /// The samples charged for a projective pass are those `mean_over_pixel` takes, on an axis the
     /// map shrinks while it enlarges the other included.

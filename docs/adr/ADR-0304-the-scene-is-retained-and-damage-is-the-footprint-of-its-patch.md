@@ -52,6 +52,8 @@
   [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
   (what §4's stored bound keeps for the chain above its node);
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
+- **Revised:** 2026-12-30: §6 reads a filter under a camera in the picture it is drawn in and takes both rects to the
+  surface, where it damaged the whole window.
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
   through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
@@ -495,6 +497,12 @@ frame captures (ADR-0230).
 The entries of a frame are a `Closures` set, which `close_over` takes. The joins and the region's merges repeat to a
 fixed point, at most 64 rounds (the cap of `frame/protocol.rs`), past which the frame is
 `Full(Unbounded)`; damage that meets a `Closure::Unbounded` is `Full(Unbounded)`. A
+filter under a camera, or in a motion a track draws, reads and writes in the pixels it is drawn in, and both rects
+are taken from there to the surface as §4 takes ink (`EffectSpace::shows`). The picture under a camera is drawn as
+far as the box over what is asked of the pixels around it, so a filter near the edge of what shows reads ink seen
+nowhere: a rect that reaches past a clip around the camera, or past the surface, takes all that one leaves, one on
+a plane drawn in parts (ADR-0591) takes all the parts, and a
+partial frame then draws as much of the picture as a full one. A
 foreground image filter is read only once the region meets its node's subtree footprint, which holds
 all it writes, and then with the node's other filters in one fold of its content; a backdrop or colour
 filter and a reading chunk cost their chain. The filtered-node index and each content's list of its
