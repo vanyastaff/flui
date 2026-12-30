@@ -239,8 +239,9 @@ jobs:
             branches_model::the_tabs_keep_what_the_model_of_their_stacks_keeps \
             list_model::a_lazy_list_shows_what_the_model_of_its_rows_says \
             gesture_model::nested_detectors_tell_what_the_model_of_their_gestures_says \
+            field_model::a_mounted_field_tells_each_side_what_the_model_holds \
             2>&1 | tee "$RUNNER_TEMP/models.log"
-          grep -q "test result: ok. 5 passed" "$RUNNER_TEMP/models.log" \
+          grep -q "test result: ok. 6 passed" "$RUNNER_TEMP/models.log" \
             || { echo "::error::a model named here is no test of widgets_it"; exit 1; }
 
       # After a red step above too: a finding in one model does not hide this one.

@@ -192,38 +192,33 @@ impl Doc {
     }
 
     /// Takes the line breaks a session wrote as a field of `lines` takes them
-    /// from any other outside source ([`admitted`]). Breaks `original` held
-    /// already are the application's own and stay.
-    fn admit_breaks(&mut self, original: &Self, lines: FieldLines, since: &mut Replaced) {
-        let (before, after) = (original.text.as_str(), self.text.as_str());
-        let start = common_prefix(before.chars(), after.chars());
-        let end = after.len()
-            - common_prefix(before[start..].chars().rev(), after[start..].chars().rev());
-        let written = &after[start..end];
-        let Cow::Owned(kept) = admitted(written, lines) else {
-            return;
-        };
-        let moved = |offset: usize| {
-            if offset <= start {
-                offset
-            } else if offset >= end {
-                offset - (written.len() - kept.len())
-            } else {
-                start + admitted(&written[..offset - start], lines).len()
+    /// from any other outside source ([`admitted`]). `replaced` holds what it
+    /// wrote; every other break is the application's own and stays.
+    fn admit_breaks(&mut self, lines: FieldLines, replaced: &Replaced, since: &mut Replaced) {
+        // The last first, so the places before it are still the ones the session wrote at.
+        for range in replaced.written().rev() {
+            let written = &self.text.as_str()[range.clone()];
+            let Cow::Owned(kept) = admitted(written, lines) else {
+                continue;
+            };
+            let moved = |offset: usize| {
+                if offset <= range.start {
+                    offset
+                } else if offset >= range.end {
+                    offset - (range.len() - kept.len())
+                } else {
+                    range.start + admitted(&written[..offset - range.start], lines).len()
+                }
+            };
+            let (anchor, caret) = (moved(self.anchor), moved(self.caret));
+            if let Some((composed, _)) = &mut self.composing {
+                *composed = moved(composed.start)..moved(composed.end);
             }
-        };
-        let (anchor, caret) = (moved(self.anchor), moved(self.caret));
-        if let Some((composed, _)) = &mut self.composing {
-            *composed = moved(composed.start)..moved(composed.end);
+            (self.anchor, self.caret) = (anchor, caret);
+            since.record(&range, kept.len());
+            // A replace of all that was written could take out a placeholder between two breaks.
+            self.text.rewrite(range, |text| admitted(text, lines));
         }
-        (self.anchor, self.caret) = (anchor, caret);
-        // From the first break to the last: what is alike on either side was not written over, and
-        // may be the field's own.
-        let head = common_prefix(written.chars(), kept.chars());
-        let tail = common_prefix(written[head..].chars().rev(), kept[head..].chars().rev());
-        since.record(&(start + head..end - tail), kept.len() - head - tail);
-        // A replace of all that was written could take out a placeholder between two breaks.
-        self.text.rewrite(start..end, |text| admitted(text, lines));
     }
 
     fn units(&self, byte: usize) -> Utf16Offset {
@@ -283,14 +278,6 @@ impl Doc {
             new_end: Utf16Offset::new(range.start().get() + utf16::utf16_len(text).get()),
         })
     }
-}
-
-/// How many bytes `a` and `b` start with alike.
-fn common_prefix(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
-    a.zip(b)
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum()
 }
 
 /// A mounted field's text store. Built in `EditableTextState::init_state`
@@ -731,11 +718,18 @@ impl EditableTextStore {
                 } = session;
                 doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
                 doc.text = replaced.apply(&original.text, doc.text);
-                let written = if doc == original {
+                let written = if doc == original && !breaks {
                     drop(doc);
                     None
                 } else {
-                    self.write_back(&controller, generation, doc, since, breaks, &original)
+                    self.write_back(
+                        &controller,
+                        generation,
+                        doc,
+                        since,
+                        breaks.then_some(&replaced),
+                        &original,
+                    )
                 };
                 // Every content the session held is one of `original`'s, so this is where its
                 // last holder can let go, also of a session that is dropped.
@@ -754,11 +748,11 @@ impl EditableTextStore {
     /// platform hears of the edit once the lock is released (ADR-0142
     /// item 3). A controller whose edit count ran out drops every session.
     ///
-    /// `breaks` says that the session wrote a line break, which the field may
+    /// `breaks` is what a session wrote that holds a line break, which the field may
     /// not take.
     ///
     /// The listeners and `on_changed` are owed, not called: they run in
-    /// [`Self::settle`], after the lock is released. `None` for a session that
+    /// [`Self::settle`], after the lock is released. `None` for a session that changed nothing or
     /// is dropped.
     fn write_back(
         &self,
@@ -766,7 +760,7 @@ impl EditableTextStore {
         generation: EditGeneration,
         mut doc: Doc,
         mut since: Replaced,
-        breaks: bool,
+        breaks: Option<&Replaced>,
         original: &Doc,
     ) -> Option<Written> {
         // A grant that unmounted the field (its owner code detached the
@@ -774,11 +768,16 @@ impl EditableTextStore {
         if !self.alive.get() || !self.controller.borrow().is_same_controller(controller) {
             return None;
         }
+        // A break written over a break of the field leaves the document as it was, and may still go.
+        let as_it_was = doc == *original;
         // The platform holds what it wrote; the settle tells it of a break the
         // field did not take, as of any other change it did not make.
         let reported = Told::of(&doc);
-        if breaks {
-            doc.admit_breaks(original, self.lines.get(), &mut since);
+        if let Some(replaced) = breaks {
+            doc.admit_breaks(self.lines.get(), replaced, &mut since);
+        }
+        if as_it_was && doc == *original {
+            return None;
         }
         // A session that moved only the selection leaves the committed text
         // as it was; building it twice is the cost of a long field.
@@ -1510,7 +1509,6 @@ mod tests {
             }
         }
 
-        let empty = Doc::from_controller(&TextEditingController::new()).0;
         for (chips, lines, kept) in [
             (0, FieldLines::ONE, ""),
             (3, FieldLines::ONE, ""),
@@ -1528,7 +1526,9 @@ mod tests {
             let ids =
                 |doc: &Doc| -> Vec<_> { doc.text.placeholders().map(|chip| chip.id()).collect() };
             let before = ids(&doc);
-            doc.admit_breaks(&empty, lines, &mut Replaced::default());
+            let mut whole = Replaced::default();
+            whole.record(&(0..0), doc.text.as_str().len());
+            doc.admit_breaks(lines, &whole, &mut Replaced::default());
             let text = format!(
                 "{}{}é",
                 format!("a\u{FFFC}{kept}").repeat(chips),
