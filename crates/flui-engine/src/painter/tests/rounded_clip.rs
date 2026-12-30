@@ -21,6 +21,11 @@ use flui_painting::{
 ///
 /// Red-check: with an elliptical corner laid out as a circle of its longer
 /// radius, the elliptical rows are cut as that circle.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -            let radii = dvec2(corner.x, corner.y) * pixels;
+/// +            let radii = dvec2(corner.x.max(corner.y), corner.x.max(corner.y)) * pixels;
+/// ```
 #[test]
 fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
     const CARDS: [Rect<f64>; 3] = [
@@ -158,8 +163,13 @@ fn several_rounded_clips_in_a_frame_cut_at_their_own_corners() {
 /// box a circular corner of the longer radius would have, where a slot with
 /// one radius a corner would cut it.
 ///
-/// Red-check: with a slot laid out for every shape, an elliptical corner as
-/// a circle of its longer radius, the first row fails at pixel (12, 18).
+/// Red-check: with an elliptical corner laid out as a circle of its longer
+/// radius, the first row fails at pixel (12, 18).
+/// ```diff
+/// src/record/clip_slot.rs
+/// -            let radii = dvec2(corner.x, corner.y) * pixels;
+/// +            let radii = dvec2(corner.x.max(corner.y), corner.x.max(corner.y)) * pixels;
+/// ```
 #[test]
 fn a_draw_a_rounded_clip_contains_keeps_every_pixel() {
     const SIZE: u32 = 96;
@@ -230,6 +240,15 @@ fn a_draw_a_rounded_clip_contains_keeps_every_pixel() {
 ///
 /// Red-check: with a box without area laid out as a slot, the frame of three
 /// keeps a row of each draw.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        if !(size.min_element() as f32 > 0.0 && size.max_element() <= LONGEST) {
+/// +        if !(size.min_element() as f32 >= 0.0 && size.max_element() <= LONGEST) {
+/// @@
+/// -        finite.then_some(slot)
+/// +        let _ = finite;
+/// +        Some(slot)
+/// ```
 #[test]
 fn a_rounded_clip_without_area_leaves_nothing_of_its_draw() {
     const SIZE: (u32, u32) = (200, 150);
@@ -281,6 +300,13 @@ fn a_rounded_clip_without_area_leaves_nothing_of_its_draw() {
 ///
 /// Red-check: with a ramp along the side's normal in place of the area it
 /// leaves, a side turned by 0.4 is 5 levels off.
+/// ```diff
+/// src/shaders/include/clip.wgsl
+/// -            let across = min(cutByLine(-within.x, shape.axes.xz).inside, size.x);
+/// -            let down = min(cutByLine(-within.y, shape.axes.yw).inside, size.y);
+/// +            let across = min(saturate(0.5 + within.x), size.x);
+/// +            let down = min(saturate(0.5 + within.y), size.y);
+/// ```
 #[test]
 fn a_slot_gives_a_pixel_the_area_a_side_leaves_of_it() {
     const SIZE: u32 = 128;
@@ -367,13 +393,50 @@ fn a_slot_gives_a_pixel_the_area_a_side_leaves_of_it() {
 /// mask's. A shape the slot is not near takes a mask.
 ///
 /// Red-check: without the sliver between the tangent and the curve
-/// (`clipShapeCoverage`), radius 1 is 20 levels off; without the opposite
-/// sides, a quarter circle is 128; with every corner drawn by its curve
-/// (`Corners::least_bend` of zero), a superellipse of radius 0.5 is 59; with
-/// the box as large beside corners drawn square, a circle 1.1 across is 32;
-/// with both sides of a box parted at one height, opposite corners that reach
-/// past each other are 255; with the first axis always the shape's x, the ones
-/// across a tall box are 48.
+/// (`clipShapeCoverage`), radius 1 is 20 levels off.
+/// ```diff
+/// src/shaders/include/clip.wgsl
+/// -            max(cut.inside - bend * cut.chord * cut.chord * cut.chord / 24.0, 0.0)
+/// +            max(cut.inside, 0.0)
+/// ```
+/// Without the opposite sides, a quarter circle is 128.
+/// ```diff
+/// src/shaders/include/clip.wgsl
+///  max(cut.inside - bend * cut.chord * cut.chord * cut.chord / 24.0, 0.0)
+/// -                * opposite.x * opposite.y,
+/// +                ,
+/// ```
+/// With every corner drawn by its curve (`Corners::least_bend` of zero), a
+/// superellipse of radius 0.5 is 59.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -            Self::Ellipse => 0.57,
+/// -            Self::Superellipse => 1.05,
+/// +            Self::Ellipse => 0.0,
+/// +            Self::Superellipse => 0.0,
+/// @@
+/// -            if radii.max_element() < least_bend {
+/// +            if radii.max_element() <= least_bend {
+/// ```
+/// With the box as large beside corners drawn square, a circle 1.1 across is 32.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        let half = 0.5 * size * (1.0 - left_out / size.element_product()).sqrt();
+/// +        let half = 0.5 * size;
+/// ```
+/// With both sides of a box parted at one height, opposite corners that reach
+/// past each other are 255.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -                turn(first.y + top_right.y, last.y - bottom_right.y),
+/// +                turn(first.y + top_left.y, last.y - bottom_left.y),
+/// ```
+/// With the first axis always the shape's x, the ones across a tall box are 48.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        let (axes, size, centre, radii) = if part.x || !part.y {
+/// +        let (axes, size, centre, radii) = if true {
+/// ```
 #[test]
 fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
     const SIZE: u32 = 64;
@@ -631,6 +694,14 @@ fn a_slot_is_near_the_area_of_its_shape_at_a_corner() {
 ///
 /// Red-check: with the sides summed in `f32`, 441 channels of the frame are off
 /// by more than a level at 1.0e7.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        let centre =
+/// -            dvec2(axes[0].dot(shift), axes[1].dot(shift)) + dvec2(centre.x, centre.y) * pixels;
+/// +        let centre = (dvec2(axes[0].dot(shift), axes[1].dot(shift)).as_vec2()
+/// +            + (dvec2(centre.x, centre.y) * pixels).as_vec2())
+/// +        .as_dvec2();
+/// ```
 #[test]
 fn a_rounded_clip_far_from_the_origin_cuts_where_it_stands() {
     const SIZE: u32 = 64;
@@ -674,6 +745,13 @@ fn a_rounded_clip_far_from_the_origin_cuts_where_it_stands() {
 ///
 /// Red-check: with the coverage bounded by the nearer side of each axis alone,
 /// the thinnest covers 9 pixels for its area of 8.
+/// ```diff
+/// src/shaders/include/clip.wgsl
+/// -            let across = min(cutByLine(-within.x, shape.axes.xz).inside, size.x);
+/// -            let down = min(cutByLine(-within.y, shape.axes.yw).inside, size.y);
+/// +            let across = cutByLine(-within.x, shape.axes.xz).inside;
+/// +            let down = cutByLine(-within.y, shape.axes.yw).inside;
+/// ```
 #[test]
 fn a_rounded_clip_thinner_than_a_pixel_leaves_its_area() {
     const SIZE: u32 = 48;
@@ -718,9 +796,24 @@ fn a_rounded_clip_thinner_than_a_pixel_leaves_its_area() {
 /// to twenty million, and a card that grows from nothing about a point far
 /// from its origin.
 ///
-/// Red-check: with the sides summed in `f32`, the zoomed card is 6 levels
-/// off; with a shape under two pixels left to a mask, the growing card takes
-/// one.
+/// Red-check: with the sides summed in `f32`, the zoomed card is 6 levels off.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        let centre =
+/// -            dvec2(axes[0].dot(shift), axes[1].dot(shift)) + dvec2(centre.x, centre.y) * pixels;
+/// +        let centre = (dvec2(axes[0].dot(shift), axes[1].dot(shift)).as_vec2()
+/// +            + (dvec2(centre.x, centre.y) * pixels).as_vec2())
+/// +        .as_dvec2();
+/// ```
+/// With a shape under two pixels left to a mask, the growing card takes one.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        let radii = corners.map(|corner| {
+/// +        if size.max_element() < 2.0 {
+/// +            return None;
+/// +        }
+/// +        let radii = corners.map(|corner| {
+/// ```
 #[test]
 fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
     const SIZE: u32 = 64;
@@ -815,6 +908,11 @@ fn a_rounded_clip_of_any_size_cuts_where_its_corners_are() {
 ///
 /// Red-check: with a slot for every shape, near or not (`ClipSlot::placed`), the
 /// upright card squeezed by 1e-5 leaves 54 levels in a pixel beside it.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        if !is_near && reading != Reading::Edge {
+/// +        if false && !is_near && reading != Reading::Edge {
+/// ```
 #[test]
 fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
     const SIZE: u32 = 96;
@@ -870,8 +968,19 @@ fn a_rounded_clip_squeezed_to_a_line_leaves_nothing_beside_it() {
 /// gradient and a shadow have no instance there that names a slot, and the page hides too little
 /// for the pass to draw them as the ordered one does (`hides_enough`).
 ///
-/// Red-check: with a gradient admitted under a slot (`has_compact_draws`), its card keeps
-/// its corners, and so do the first three with the slot left unread in `rect_rounded_z.wgsl`.
+/// Red-check: with a gradient admitted under a slot (`has_compact_draws`), its
+/// card keeps its corners.
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -        DrawRun::LinearGradient(_) => clip != ClipForm::Slot && draws_plain_boxes(segment, run),
+/// +        DrawRun::LinearGradient(_) => draws_plain_boxes(segment, run),
+/// ```
+/// With the slot left unread in `rect_rounded_z.wgsl`, so do the first three.
+/// ```diff
+/// src/shaders/rect_rounded_z.wgsl
+/// -    out.clip_place = placeInClip(instance.clip_id, device_pos);
+/// +    out.clip_place = vec2<f32>(0.0);
+/// ```
 #[test]
 fn a_rounded_clip_cuts_each_kind_of_draw_over_an_opaque_page() {
     use flui_foundation::geometry::Point;
@@ -953,6 +1062,11 @@ fn white_quarters(painter: &mut FramePainter) {
 ///
 /// Red-check: with the slot left unread in `glyph_compact_z.wgsl`, the letters
 /// at the corners of the clip differ.
+/// ```diff
+/// src/shaders/glyph_compact_z.wgsl
+/// -    out.clip_place = placeInClip(clip_id, world_pos);
+/// +    out.clip_place = vec2<f32>(0.0);
+/// ```
 #[test]
 fn a_rounded_clip_cuts_letters_alike_in_both_passes() {
     use flui_foundation::geometry::Point;
@@ -1024,9 +1138,19 @@ fn a_rounded_clip_cuts_letters_alike_in_both_passes() {
 /// than its few pixels. The opaque page under them is neither: the depth pass
 /// draws it ahead of both, however large it is.
 ///
-/// Red-check: with every draw of a run left to the pipeline of its clip, the
-/// large card takes the pipeline of the first; with `MAX_PLAIN_AREA` at zero the
-/// small one takes a pipeline of its own.
+/// Red-check: with every rectangle of a run left to the pipeline of its clip, the
+/// large card takes the pipeline of the first.
+/// ```diff
+/// src/replay/flush/clip_stretch.rs
+/// -            (rect.clip_id != 0, scaled(width * height, rect.transform))
+/// +            (true, scaled(width * height, rect.transform))
+/// ```
+/// With `MAX_PLAIN_AREA` at zero the small one takes a pipeline of its own.
+/// ```diff
+/// src/replay/flush/clip_stretch.rs
+/// -const MAX_PLAIN_AREA: f32 = 262_144.0;
+/// +const MAX_PLAIN_AREA: f32 = 0.0;
+/// ```
 #[test]
 fn a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip() {
     use flui_foundation::geometry::Point;
@@ -1095,9 +1219,25 @@ fn a_large_unclipped_fill_beside_a_clipped_one_takes_the_pipeline_without_a_clip
 /// on it, so the contour stands where the clip does (ADR-0425 §4).
 ///
 /// Red-check: with every rounded clip left to a mask, each slot row counts a
-/// mask a card; with an elliptical corner laid out as a circle of its longer
-/// radius, the elliptical ones are cut as circles; with the slot of a draw left
-/// out (`clip_id` of zero), its card keeps its corners.
+/// mask a card.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        if !is_near && reading != Reading::Edge {
+/// +        if reading != Reading::Edge {
+/// ```
+/// With an elliptical corner laid out as a circle of its longer radius, the
+/// elliptical ones are cut as circles.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -            let radii = dvec2(corner.x, corner.y) * pixels;
+/// +            let radii = dvec2(corner.x.max(corner.y), corner.x.max(corner.y)) * pixels;
+/// ```
+/// With the slot a draw names left unread, its card keeps its corners.
+/// ```diff
+/// src/shaders/include/clip_table.wgsl
+/// -    return placeInShape(clip_table.entries[entry].axes, clip_table.entries[entry].middle, world_pos);
+/// +    return vec2<f32>(0.0);
+/// ```
 #[test]
 fn a_draw_of_any_kind_is_cut_at_the_contour_of_a_rounded_clip() {
     use flui_foundation::geometry::Point;
@@ -1564,6 +1704,14 @@ fn a_group_is_cut_by_the_clip_it_owns() {
 ///
 /// Red-check: with both sides of a hard slot closed, the strips of every turn
 /// that takes a slot draw the pixels of their common sides twice.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        [up(sides.x), -next_past(-up(sides.y))]
+/// +        [up(sides.x), up(sides.y)]
+/// @@
+/// -        [next_past(down(sides.x)), down(sides.y)]
+/// +        [down(sides.x), down(sides.y)]
+/// ```
 #[test]
 fn hard_clips_side_by_side_draw_each_pixel_once() {
     // The strips lie from -3 to 12 across and from -20 to 20 down. The side at 0
@@ -1663,10 +1811,28 @@ fn drawn_once(stage: &mut Stage, color: Color) -> u8 {
 /// the side between them stands and whichever way it faces.
 ///
 /// Red-check: with both sides of the slot closed, a side through the centres of
-/// pixels draws them twice; with a side rounded to the nearest `f32`, one a
-/// little past a centre far from the origin draws that pixel twice or not at all;
-/// with the shader asked at the interpolated position, a turned side draws a
-/// pixel twice.
+/// pixels draws them twice.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        [up(sides.x), -next_past(-up(sides.y))]
+/// +        [up(sides.x), up(sides.y)]
+/// @@
+/// -        [next_past(down(sides.x)), down(sides.y)]
+/// +        [down(sides.x), down(sides.y)]
+/// ```
+/// With a side rounded to the nearest `f32`, one a little past a centre far from
+/// the origin draws that pixel twice or not at all.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        [up(sides.x), -next_past(-up(sides.y))]
+/// +        [sides.x as f32, -next_past(-(sides.y as f32))]
+/// @@
+/// -        [next_past(down(sides.x)), down(sides.y)]
+/// +        [next_past(sides.x as f32), sides.y as f32]
+/// ```
+/// The shader asks at the centre of the pixel and not at the interpolated
+/// position, which a card may round off; lavapipe leaves the centre there, so
+/// only a real card tells the two apart.
 #[test]
 fn a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once() {
     const SEEN: usize = 96;
@@ -1745,6 +1911,11 @@ fn a_hard_rounded_clip_beside_a_hard_rectangle_draws_each_pixel_once() {
 ///
 /// Red-check: with a corner told by its norm alone, the superellipses hold the
 /// pixels of the first rows past the tangent.
+/// ```diff
+/// src/shaders/include/clip.wgsl
+/// -            select(0.0, 1.0, holds_centre && norm <= 1.0),
+/// +            select(0.0, 1.0, norm <= 1.0),
+/// ```
 #[test]
 fn a_hard_corner_leaves_out_the_centres_on_its_open_sides() {
     const SIZE: usize = 96;
@@ -1821,8 +1992,13 @@ fn a_hard_corner_leaves_out_the_centres_on_its_open_sides() {
 /// cuts it, whichever kind of shadow it is, and the shadows of cards that each cut their own take
 /// one pipeline with the one beside them that nothing cuts, in the pass of what lies below.
 ///
-/// Red-check: leave `with_clip_id` out of `DrawBatcher::push_shadow` and the cards' shadows
-/// reach past their corners.
+/// Red-check: leave `with_clip_id` out of `DrawBatcher::push_shadow` and no
+/// shadow names the slot of its card.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -        let instance = instance.with_clip_id(Self::intern_state_clip(target, state));
+/// +        let _ = Self::intern_state_clip(target, state);
+/// ```
 #[test]
 fn a_rounded_clip_cuts_a_shadow_as_its_mask_does() {
     use flui_painting::{

@@ -76,6 +76,20 @@ fn stack(painter: &mut FramePainter) {
 ///
 /// Red-check: leave the corners out of `solid_part`, and the pixels past an arc take its colour;
 /// give a part its box's own depth, and two stand at one.
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -const CORNER: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+/// +const CORNER: f32 = 0.0;
+/// ```
+///
+/// ```diff
+/// src/replay/flush/early_z/layout.rs
+///  if let Some(bounds) = solid {
+/// -let depth = self.depths.nearer();
+/// -self.add_opaque(bounds, rect, depth);
+/// +self.add_opaque(bounds, rect, depth_z);
+/// ```
 #[test]
 fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
     let (hidden, depths) = render(false, stack);

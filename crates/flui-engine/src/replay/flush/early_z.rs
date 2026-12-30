@@ -803,6 +803,11 @@ mod tests {
     /// small: at a corner of one radius it leaves out under a pixel past the square in the arc.
     ///
     /// Red-check: halve `CORNER`, and a pixel past an arc is in the part.
+    /// ```diff
+    /// src/replay/flush/early_z.rs
+    /// -    const CORNER: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+    /// +    const CORNER: f32 = 0.5 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    /// ```
     #[test]
     fn a_solid_part_holds_whole_pixels_alone() {
         let radii = [

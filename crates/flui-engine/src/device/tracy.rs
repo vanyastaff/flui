@@ -225,8 +225,16 @@ mod tests {
     /// 0 or an end not after its begin is left out, and a frame whose own
     /// pair is dropped uploads nothing at all.
     ///
-    /// Red-check: upload every pass without `kept_pair` in `kept_zones` and
-    /// the unwritten pass reaches Tracy.
+    /// Red-check: upload every pass without `kept_pair` in `kept_zones`, and the
+    /// empty and the reversed pass reach Tracy.
+    /// ```diff
+    /// src/device/tracy.rs
+    /// -        if kept_pair(begin, end).is_some() && begin >= frame.begin && end <= frame.end {
+    /// +        if begin >= frame.begin && end <= frame.end {
+    /// @@
+    /// -        if kept_pair(zone.begin, zone.end).is_some() {
+    /// +        if true {
+    /// ```
     #[test]
     fn a_discarded_pair_creates_no_zone() {
         let frame = FrameStamps {

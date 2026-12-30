@@ -112,7 +112,7 @@ struct InstanceIn {
     @location(11) base_color: vec4<f32>,
     // x = metallic, y = roughness, z = normal map scale (0 = no map), w = base texture mode (0 none, 1 sRGB image, 2 premultiplied live surface)
     @location(12) pbr_params: vec4<f32>,
-    // xyz = linear emissive, w = has_mr_map
+    // xyz = linear emissive, w = where the finish is found (`finish_reading`)
     @location(13) emissive: vec4<f32>,
 }
 
@@ -331,7 +331,6 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
 //   0.0 = no base texture (white 1.0 linear)
 //   1.0 = straight sRGB image texture (interpolated with its hidden colours; decode sRGB)
 //   2.0 = premultiplied sRGB image or live 2D surface (unpremultiply + decode sRGB)
-//   3.0 = premultiplied linear live 2D surface on a hardware *_Srgb format (unpremultiply only)
 fn premultipliedBase(in: VertexOut, texel: vec4<f32>) -> vec4<f32> {
     let raw = vec4<f32>(texel.rgb, select(texel.a, 1.0, in.factors.y > 2.5));
     return select(vec4<f32>(raw.rgb * raw.a, raw.a), raw, in.pbr_params.w > 1.5);
@@ -340,6 +339,22 @@ fn premultipliedBase(in: VertexOut, texel: vec4<f32>) -> vec4<f32> {
 // The base colour as the sampler of the materials reads it.
 fn sampledBase(in: VertexOut) -> vec4<f32> {
     return premultipliedBase(in, textureSample(base_color_tex, mat_sampler, in.uv));
+}
+
+// The colour as the target stores it: `linear` where it holds light past white, and else `shown`, the
+// same colour as a screen of standard range shows it.
+fn encodedForTarget(linear: vec3<f32>, shown: vec3<f32>) -> vec3<f32> {
+    let out_mode = scene_u.camera_pos.w;
+    if (out_mode > 1.5) {
+        // Extended-sRGB HDR (`Rgba16Float`): preserve > 1.0 highlights and negative wide-gamut channels.
+        return image_srgb_encode(linear);
+    }
+    if (out_mode > 0.5) {
+        // Hardware `*_Srgb` target: the hardware encodes sRGB on write.
+        return shown;
+    }
+    // Gamma-space SDR `Unorm` target.
+    return linearToSrgb(shown);
 }
 
 // Shades a fragment whose base colour is `premul_base`, and answers its premultiplied,
@@ -354,7 +369,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
 
     let raw_tex = image_sample(premul_base, in.uv, mat_sampler, scene_u.headroom.x);
     let straight_tex = raw_tex.rgb / max(raw_tex.a, 1e-5);
-    let needs_srgb_decode = in.pbr_params.w > 0.5 && in.pbr_params.w < 2.5;
+    let needs_srgb_decode = in.pbr_params.w > 0.5;
     let tex_linear = select(straight_tex, srgbToLinear(straight_tex), needs_srgb_decode);
     // A pixel the triangle covers beside its middle mixes the colours past those of the vertices.
     let vertex_color = clamp(in.color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -363,6 +378,10 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
     let alpha = select(clamp(in.base_color.a * in.color.a * raw_tex.a, 0.0, 1.0), 1.0, in.factors.y > 0.5);
     if (alpha <= 1e-4) {
         discard;
+    }
+    if (in.emissive.w > 1.5) {
+        // No light reaches it, and the tone map, which fits light to a screen, is not for its colour.
+        return vec4<f32>(encodedForTarget(base_linear, base_linear) * alpha, alpha);
     }
 
     var metallic = in.pbr_params.x;
@@ -462,19 +481,7 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
     let open = 1.0 + in.factors.x * (open_sample.r - 1.0);
     radiance = radiance + env_diff * open + env_spec * openToReflection(nDotV, open, alpha_roughness);
 
-    let out_mode = scene_u.camera_pos.w;
-    var encoded: vec3<f32>;
-    if (out_mode > 1.5) {
-        // Extended-sRGB HDR (`Rgba16Float`): preserve > 1.0 highlights and negative wide-gamut channels.
-        encoded = image_srgb_encode(radiance);
-    } else if (out_mode > 0.5) {
-        // Hardware `*_Srgb` target: tone-map in linear light; hardware encodes sRGB on write.
-        encoded = acesFilmic(radiance);
-    } else {
-        // Gamma-space SDR `Unorm` target: tone-map and sRGB-encode in shader.
-        encoded = linearToSrgb(acesFilmic(radiance));
-    }
-    return vec4<f32>(encoded * alpha, alpha);
+    return vec4<f32>(encodedForTarget(radiance, acesFilmic(radiance)) * alpha, alpha);
 }
 
 @fragment

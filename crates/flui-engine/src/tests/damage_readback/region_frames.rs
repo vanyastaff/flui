@@ -348,6 +348,14 @@ fn a_destination_reading_shape_across_a_region_pass_is_redrawn_whole() {
 /// Red-check: drop `mask_blurred` from the `DrawOp::Points` arm of
 /// `DrawOp::damage_bounds` and the partial scissor clips the new blur halo
 /// while leaving the old halo stained around `(32, 32)`.
+/// ```diff
+/// /crates/flui-painting/src/display_list/command_ops.rs
+/// -                mask_blurred(
+/// -                    point_bounds(points.iter()).map(|b| stroked_extent(b, reach)),
+/// -                    paint,
+/// -                )
+/// +                point_bounds(points.iter()).map(|b| stroked_extent(b, reach))
+/// ```
 #[test]
 fn a_blurred_point_repaints_its_full_halo_on_partial_damage() {
     use flui_foundation::geometry::Point;

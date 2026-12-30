@@ -35,27 +35,27 @@ const USUAL_PERIOD_US: u64 = 16_667;
 
 /// The colours of the strip.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Inks {
-    build: Color,
-    layout: Color,
-    paint: Color,
-    rest: Color,
+pub(super) struct Inks {
+    pub(super) build: Color,
+    pub(super) layout: Color,
+    pub(super) paint: Color,
+    pub(super) rest: Color,
     /// The raster's work, drawn above the frame's own: it may have run beside the next frame's.
-    raster: Color,
-    gpu: Color,
-    late: Color,
+    pub(super) raster: Color,
+    pub(super) gpu: Color,
+    pub(super) late: Color,
     /// The marks of the inputs and the line of the display.
-    line: Color,
+    pub(super) line: Color,
     /// The ground under the frame that is chosen.
-    chosen: Color,
+    pub(super) chosen: Color,
     /// The ground under the frame that is pointed at.
-    pointed: Color,
+    pub(super) pointed: Color,
 }
 
 impl Inks {
     /// The phases, the raster and the GPU are told apart on the light surface and
     /// on the dark one; the order they are stacked in tells them apart where two hues are alike.
-    fn of(colors: &ColorScheme) -> Self {
+    pub(super) fn of(colors: &ColorScheme) -> Self {
         let (build, layout, paint, raster, gpu) = match colors.brightness {
             Brightness::Light => (
                 0xFF25_7DE0,

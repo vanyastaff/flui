@@ -514,9 +514,9 @@ fn a_ktx2_without_a_cpu_decoder_is_refused_no_decoder() {
 /// quality: one refusal counted and warned over 100 frames, and frames that do not draw it
 /// leave the refusal standing. A build that decodes `ASTC` decodes its two levels once.
 ///
-/// Red-check: drop the store's `insert` from `TextureCache::load_inner` and
-/// every frame warns; clear the store at a frame end and the draw after the undrawn frames
-/// warns again.
+/// In a build without `ktx2-software-decode`, every frame warns if
+/// `TextureCache::load_inner` stores no refusal, and the draw after the
+/// undrawn frames warns again if a frame end clears the store.
 #[test]
 fn a_broken_ktx2_image_is_refused_once() {
     use std::sync::Arc;
@@ -560,8 +560,9 @@ fn a_broken_ktx2_image_is_refused_once() {
 /// refusal past them evicts the least recently drawn, whose next draw is tried and warned
 /// about again, and a draw of a kept one keeps it.
 ///
-/// Red-check: evict the oldest refusal rather than the least recently drawn (an insert that
-/// never promotes on a hit) and the redrawn first image is the one tried again.
+/// In a build without `ktx2-software-decode`, a store that evicts the oldest
+/// refusal rather than the least recently drawn (an insert that never
+/// promotes on a hit) tries the redrawn first image again.
 #[test]
 fn the_refusals_keep_the_most_recently_drawn_up_to_their_cap() {
     use std::sync::Arc;
@@ -614,8 +615,9 @@ fn the_refusals_keep_the_most_recently_drawn_up_to_their_cap() {
 /// draw of the image is tried and warned about again; the ledger's eviction of the cache,
 /// which a `Moderate` reclaim runs, keeps them.
 ///
-/// Red-check: empty `TextureCache::release_refusals`, which `FramePainter::reclaim` calls under
-/// `Critical`, and the store keeps the image, and its next draw warns nothing.
+/// In a build without `ktx2-software-decode`, an empty
+/// `TextureCache::release_refusals`, which `FramePainter::reclaim` calls
+/// under `Critical`, keeps the image, and its next draw warns nothing.
 #[test]
 fn a_critical_reclaim_drops_the_refusals_and_a_moderate_one_keeps_them() {
     use std::sync::Arc;

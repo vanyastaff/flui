@@ -182,6 +182,23 @@ fn assert_tiles_read_as_whole(
 ///
 /// Red-check: set `TILE_APRON` to `0`, or fill the apron by repeating each tile's own edge
 /// texel in `TileGrid::upload`, and pixels along the seams differ.
+///
+/// ```diff
+/// src/resources/texture_cache/tiles.rs
+/// -pub(crate) const TILE_APRON: u32 = 2;
+/// +pub(crate) const TILE_APRON: u32 = 0;
+/// ```
+///
+/// ```diff
+/// src/resources/texture_cache/tiles.rs
+/// -let from = x0.saturating_sub(TILE_APRON);
+/// -let to = (x1 + TILE_APRON).min(width);
+/// +let from = x0;
+/// +let to = x1;
+/// @@
+/// -let y = (y0 + line).saturating_sub(TILE_APRON).min(height - 1);
+/// +let y = (y0 + line).saturating_sub(TILE_APRON).clamp(y0, y1 - 1);
+/// ```
 #[test]
 fn oversized_image_tiles_without_seams() {
     let placement = tiled_placement();
@@ -202,6 +219,21 @@ fn oversized_image_tiles_without_seams() {
 ///
 /// Red-check: drop `- src.left()` from the fractions `LoadedImage::append` cuts at, or read
 /// `TileLayout::index` as `column * rows + row`, and the parts land on the wrong texels.
+///
+/// ```diff
+/// src/record/batches/images.rs
+/// -(part.left() - src.left()) / src.width(),
+/// +part.left() / src.width(),
+/// @@
+/// -(part.right() - src.left()) / src.width(),
+/// +part.right() / src.width(),
+/// ```
+///
+/// ```diff
+/// src/resources/texture_cache/tiles.rs
+/// -row * self.columns + column
+/// +column * self.rows + row
+/// ```
 #[test]
 fn a_region_of_a_tiled_image_reads_as_the_region_of_the_whole() {
     let placement = tiled_placement();
@@ -290,6 +322,12 @@ fn every_image_route_draws_a_tiled_image_as_the_whole() {
 ///
 /// Red-check: bind `cached.view` in place of `tile_view(key.tile())` in
 /// `flush_coverage_run` and every tile reads the first tile's texels.
+///
+/// ```diff
+/// src/replay/flush/coverage.rs
+/// -let view = cached.tile_view(key.tile())?.clone();
+/// +let view = cached.view.clone();
+/// ```
 #[test]
 fn a_tiled_image_under_an_isolated_coverage_blend_draws_each_tile() {
     let placement = tiled_placement();

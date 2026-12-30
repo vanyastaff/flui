@@ -751,6 +751,13 @@ pub fn content_hash_follows_equality_and_every_builder() {
         ),
         ("pixelated", with_material(&|m| m.pixelated(true))),
         (
+            "unlit",
+            with_material(&|mut m| {
+                m.unlit = true;
+                m
+            }),
+        ),
+        (
             "double sided",
             with_material(&|mut m| {
                 m.double_sided = true;
@@ -779,6 +786,17 @@ pub fn content_hash_follows_equality_and_every_builder() {
         ),
     ];
     variants.push(("first", first.clone()));
+    let fingerprint = |scene: &Scene3d| {
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 100.0, 100.0), scene.clone());
+        canvas.finish().fingerprint()
+    };
+    let lit = |lit: bool| with_material(&|material| material.unlit(!lit));
+    assert_ne!(
+        fingerprint(&lit(true)),
+        fingerprint(&lit(false)),
+        "a list is recorded again as its surface leaves the light"
+    );
     for (index, (label, variant)) in variants.iter().enumerate() {
         for (other_label, other) in &variants[index + 1..] {
             assert_ne!(variant, other, "{label} differs from {other_label}");

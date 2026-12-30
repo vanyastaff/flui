@@ -259,6 +259,7 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
         material.wrap = Some(sampling.wrap).filter(|wrap| *wrap != [TextureWrap::Repeat; 2]);
         material.pixelated = sampling.pixelated;
     }
+    material.unlit = extension(stated, "KHR_materials_unlit").is_some();
     Ok(FileMaterial {
         material,
         coordinates: maps.coordinates.unwrap_or_default(),

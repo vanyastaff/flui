@@ -1232,6 +1232,11 @@ mod tests {
     ///
     /// Red-check: key the recordings of both sources by one epoch, and the
     /// ordinary one answers for the plugin's content.
+    /// ```diff
+    /// src/record/cache.rs
+    /// -        self.epochs[self.source as usize]
+    /// +        self.epochs[0]
+    /// ```
     #[test]
     fn each_font_source_keeps_its_recordings() {
         let mut cache = RecordingCache::new();

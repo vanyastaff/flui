@@ -168,8 +168,13 @@ mod tests {
     /// the mask refuses: a sweep whose span collapses when its angles narrow
     /// to `f32`.
     ///
-    /// Red-check: return `true` from `supported_mask_shader` for a gradient
-    /// with finite angles, and the sweep is admitted.
+    /// Red-check: drop `gradient_rule` from `supported_mask_shader`, and the sweep
+    /// is admitted.
+    ///
+    /// ```diff
+    /// src/painter/shader_mask.rs
+    /// -                && gradient_rule(shader).is_ok()
+    /// ```
     #[test]
     fn a_mask_refuses_the_gradients_a_fill_refuses() {
         let bounds = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);

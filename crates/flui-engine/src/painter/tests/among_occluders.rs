@@ -259,6 +259,12 @@ fn assert_same(what: &str, shared: &[u8], ordered: &[u8]) {
 /// leaves the pixels the ordered pass leaves.
 ///
 /// Red-check: draw the ordinary steps at depth 0, and what lies beneath the card shows on it.
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -                    open.pass.set_viewport_at(size, draws.depth);
+/// +                    open.pass.set_viewport_at(size, 0.0);
+/// ```
 #[test]
 fn every_kind_beside_a_card_is_drawn_in_its_pass_and_changes_no_pixel() {
     let text = words("On the card");
@@ -362,6 +368,14 @@ fn boxes(painter: &mut FramePainter, rows: u32) {
 ///
 /// Red-check: give the rectangles of the rest their depths after its own, and each hides
 /// the turned box that lies on it.
+///
+/// ```diff
+/// src/replay/flush/early_z/layout.rs
+/// -                self.add_occluders(rest.clone());
+/// -                self.add_ordinary(run, rest);
+/// +                self.add_ordinary(run, rest.clone());
+/// +                self.add_occluders(rest);
+/// ```
 #[test]
 fn boxes_of_two_kinds_in_turn_are_one_draw_and_change_no_pixel() {
     let picture = Image::from_rgba8(8, 8, [30, 140, 90, 255].repeat(64));
@@ -403,6 +417,18 @@ fn boxes_of_two_kinds_in_turn_are_one_draw_and_change_no_pixel() {
 ///
 /// Red-check: bind the clip of the first run for every other, and what a mask cuts is whole; keep
 /// what a compact step bound for the ordinary one after it, and wgpu refuses the pass.
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -                root = root_of(run);
+/// -                open.pass.set_bind_group(0, root, &[]);
+/// ```
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -                    if replayed.take().is_some() {
+/// +                    if replayed.is_some() {
+/// ```
 #[test]
 fn draws_at_random_among_cards_change_no_pixel() {
     let kinds = kinds();

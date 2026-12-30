@@ -707,7 +707,7 @@ impl AndroidLoop {
         match self.app.input_events_iter() {
             Ok(mut iter) => loop {
                 let read = iter.next(|event| {
-                    use android_activity::input::InputEvent;
+                    use android_activity::input::{InputEvent, Source, ToolType};
 
                     let handled = match event {
                         InputEvent::MotionEvent(motion) => {
@@ -733,7 +733,13 @@ impl AndroidLoop {
                             if any_handled {
                                 window.request_redraw();
                             }
-                            any_handled
+                            // A finger's touch goes on to the view tree, whose
+                            // `FluiView` takes it: from Android 15 the decor view
+                            // reads a back swipe's progress there (ADR-0547). A pen's stays,
+                            // which the system could start handwriting from.
+                            let by_finger = motion.source() == Source::Touchscreen
+                                && motion.pointers().all(|p| p.tool_type() == ToolType::Finger);
+                            any_handled && !by_finger
                         }
                         InputEvent::KeyEvent(key) => {
                             if let Some(platform_input) =

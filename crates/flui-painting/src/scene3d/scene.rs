@@ -190,6 +190,10 @@ pub struct PbrMaterial {
     /// Whether the texels of the maps stay squares with hard sides from near, for pixel art. They are mixed from
     /// one to the next otherwise, and always as they go away.
     pub pixelated: bool,
+    /// Whether no light reaches the surface: it shows its base colour as it is, as a picture in the plane would,
+    /// and [`Self::metallic`], [`Self::roughness`], [`Self::emissive`] and their maps, the normals and the
+    /// occlusion count for nothing. It still casts a shadow.
+    pub unlit: bool,
     /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
     /// translucent material ([`Self::is_translucent`]) are always rendered.
     pub double_sided: bool,
@@ -213,6 +217,7 @@ impl Default for PbrMaterial {
             alpha_mode: AlphaMode::Painted,
             wrap: None,
             pixelated: false,
+            unlit: false,
             double_sided: false,
         }
     }
@@ -356,6 +361,21 @@ impl PbrMaterial {
     #[must_use]
     pub const fn pixelated(mut self, pixelated: bool) -> Self {
         self.pixelated = pixelated;
+        self
+    }
+
+    /// Sets whether the surface shows its base colour as it is, whatever the light: a screen, a label, a model whose
+    /// light is painted into its texture.
+    ///
+    /// ```
+    /// use flui_painting::{scene3d::PbrMaterial, styling::Color};
+    ///
+    /// let sign = PbrMaterial::from_color(Color::rgb(0, 122, 255), 0.5).unlit(true);
+    /// assert!(sign.unlit);
+    /// ```
+    #[must_use]
+    pub const fn unlit(mut self, unlit: bool) -> Self {
+        self.unlit = unlit;
         self
     }
 
@@ -1085,6 +1105,7 @@ impl ContentHasher {
             alpha_mode,
             wrap,
             pixelated,
+            unlit,
             double_sided,
         } = &instance.material;
         self.f32s(base_color);
@@ -1110,6 +1131,7 @@ impl ContentHasher {
         self.alpha_mode(*alpha_mode);
         wrap.hash(&mut self.0);
         self.0.write_u8(u8::from(*pixelated));
+        self.0.write_u8(u8::from(*unlit));
         self.0.write_u8(u8::from(*double_sided));
     }
 

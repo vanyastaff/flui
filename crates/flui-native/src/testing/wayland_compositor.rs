@@ -532,6 +532,9 @@ pub enum Step {
     /// Remove the output at this place of the offer, with no `leave` to the
     /// surfaces on it.
     RemoveOutput(usize),
+    /// Remove the seat ([`Offer::seat`]), with no `leave` to what its pointer, keyboard or drag
+    /// is on.
+    RemoveSeat,
     /// The seat's pointer enters the toplevel's surface at this point.
     PointerEnter {
         /// Logical x on the surface.
@@ -1172,6 +1175,8 @@ struct Compositor {
     dragged_over: bool,
     /// The surface the pointer is on.
     pointed: Option<WlSurface>,
+    /// The seat, until it is removed.
+    seat: Option<GlobalId>,
     outputs: Vec<OutputSlot>,
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
@@ -1202,9 +1207,8 @@ impl Compositor {
         if let Some(version) = offer.gestures {
             display.create_global::<Self, ZwpPointerGesturesV1, ()>(version, ());
         }
-        if let Some(version) = offer.seat {
-            display.create_global::<Self, WlSeat, ()>(version, ());
-        }
+        let seat =
+            (offer.seat).map(|version| display.create_global::<Self, WlSeat, ()>(version, ()));
         if offer.tablet {
             display.create_global::<Self, ZwpTabletManagerV2, ()>(1, ());
         }
@@ -1261,6 +1265,7 @@ impl Compositor {
             data_devices: Vec::new(),
             dragged_over: false,
             pointed: None,
+            seat,
             outputs,
             pointers: Vec::new(),
             keyboards: Vec::new(),
@@ -1387,6 +1392,11 @@ impl Compositor {
                     .get_mut(place)
                     .and_then(|slot| slot.global.take())
                 {
+                    display.remove_global::<Self>(global);
+                }
+            }
+            Step::RemoveSeat => {
+                if let Some(global) = self.seat.take() {
                     display.remove_global::<Self>(global);
                 }
             }

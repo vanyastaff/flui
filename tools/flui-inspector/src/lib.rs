@@ -24,6 +24,7 @@ mod subject;
 mod timeline;
 mod tree;
 mod view;
+mod work;
 
 pub use recording::Recording;
 pub use subject::Subject;

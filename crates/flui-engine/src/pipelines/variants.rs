@@ -717,7 +717,25 @@ mod blend_logic {
     /// table has a factor for. A mode it leaves out is one a single source draws, or one no
     /// factor reaches (ADR-0527 §1).
     ///
-    /// Red-check: move `DstAtop` to `SourceFactor::One`, or take `Multiply` out.
+    /// Red-check: move `DstAtop` to `SourceFactor::One`.
+    /// ```diff
+    /// src/shaders/keys.rs
+    /// -            | BlendMode::Modulate => Self::One,
+    /// +            | BlendMode::Modulate
+    /// +            | BlendMode::DstAtop => Self::One,
+    /// @@
+    /// -            | BlendMode::DstAtop
+    /// -            | BlendMode::Xor
+    /// +            | BlendMode::Xor
+    /// ```
+    ///
+    /// Red-check: take `Multiply` out of `SourceFactor::of`.
+    /// ```diff
+    /// src/shaders/keys.rs
+    /// -            | BlendMode::Multiply => Self::OneMinusDestinationAlpha,
+    /// +            => Self::OneMinusDestinationAlpha,
+    /// +            BlendMode::Multiply => return None,
+    /// ```
     #[test]
     fn a_mode_takes_a_second_source_unless_one_draws_it_or_no_factor_does() {
         use crate::tests::blend_oracle::premultiplied;

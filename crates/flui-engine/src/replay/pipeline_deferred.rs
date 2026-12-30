@@ -725,6 +725,11 @@ mod tests {
     ///
     /// Red-check: answer `BlendKey::Fixed` from `BlendKey::of_mode`
     /// for every mode and the two-source device builds fifteen as well.
+    /// ```diff
+    /// src/pipelines/variants.rs
+    /// -            (BlendSources::Two, Some(factor)) => Self::Weighted(factor),
+    /// +            (BlendSources::Two, Some(_)) => Self::Fixed(mode),
+    /// ```
     #[test]
     fn the_modes_of_a_source_factor_share_a_pipeline() {
         for (features, (of_shape, of_gradient)) in DEVICES.into_iter().zip([(7, 6), (15, 7)]) {
@@ -774,6 +779,11 @@ mod tests {
     /// with a pipeline of their own and one a source factor.
     ///
     /// Red-check: list them without asking `PipelineKey::for_tiles` and `Plus` has four too.
+    /// ```diff
+    /// src/replay/pipeline_deferred.rs
+    /// -            if let Some(key) = PipelineKey::for_tiles(mode, sources) {
+    /// +            if let Some(key) = Some(PipelineKey::with_blend(mode)) {
+    /// ```
     #[test]
     fn a_fills_tiles_are_listed_under_each_mode_their_coverage_is_exact_under() {
         for (features, modes) in DEVICES.into_iter().zip([6, 7]) {
@@ -795,6 +805,13 @@ mod tests {
     /// filtered, once: a frame that draws one after the warm-up builds nothing.
     ///
     /// Red-check: leave `BlendKey::Weighted` out of the composites of the list.
+    /// ```diff
+    /// src/replay/pipeline_deferred.rs
+    /// -            list.extend(composites(blend, TexelRoute::Sampled));
+    /// +            if !matches!(blend, BlendKey::Weighted(_)) {
+    /// +                list.extend(composites(blend, TexelRoute::Sampled));
+    /// +            }
+    /// ```
     #[test]
     fn an_image_under_a_mode_drawn_in_place_finds_its_pipeline_listed() {
         for features in DEVICES {
@@ -841,8 +858,18 @@ mod tests {
     /// frame clears its damage, a rounded clip is the likeliest of the rest. An image read texel
     /// by texel is the rarest.
     ///
-    /// Red-check: list an entry twice, or a mode that draws with another's pipeline, and
-    /// the count of pipelines falls behind the entries'.
+    /// Red-check: list an entry twice, and the test finds it listed twice.
+    /// ```diff
+    /// src/replay/pipeline_deferred.rs
+    ///          list.push(Self::PathShadow);
+    /// +        list.push(Self::PathShadow);
+    /// ```
+    /// Red-check: list `SrcOver` among the modes, whose pipelines the likely entries name.
+    /// ```diff
+    /// src/replay/pipeline_deferred.rs
+    /// -            if mode != BlendMode::SrcOver && blends.iter().all(|(_, listed)| *listed != blend) {
+    /// +            if blends.iter().all(|(_, listed)| *listed != blend) {
+    /// ```
     #[test]
     fn building_every_deferred_pipeline_leaves_none_to_build() {
         let device = support::noop_device();
@@ -948,6 +975,14 @@ mod tests {
     ///
     /// Red-check: with `DeferredPipeline::shaders` answering an entry by itself, every mode of
     /// the shape shares its source with the next.
+    /// ```diff
+    /// src/replay/pipeline_deferred.rs
+    /// +        if true {
+    /// +            return self;
+    /// +        }
+    ///          match self {
+    ///              Self::EarlyZ(EarlyZPipeline::Shadow) => {
+    /// ```
     #[test]
     fn entries_built_side_by_side_compile_no_shader_twice() {
         for features in DEVICES {
@@ -992,8 +1027,14 @@ mod tests {
     /// instanced twin's does; a frame of plain content may wait for any of them, so those only
     /// another pipeline uses are left to the rest.
     ///
-    /// Red-check: ask for a gradient's isolation shader in `GradientPipelines::get` and the
-    /// gradients bring it.
+    /// Red-check: find a gradient's isolation pipeline in `GradientPipelines::find` and the
+    /// gradients bring its shader.
+    /// ```diff
+    /// src/pipelines/effects.rs
+    /// +        let _ = self.isolation(gpu, kind, samples, DepthUse::Absent);
+    ///          self.cache
+    ///              .entry((kind, blend, samples, depth))
+    /// ```
     #[test]
     fn the_likely_pipelines_compile_only_the_shaders_they_draw_with() {
         for features in DEVICES {
@@ -1028,6 +1069,11 @@ mod tests {
     ///
     /// Red-check: compile in `PipelineDevice::shader` without asking the
     /// table and the set creates a module a pipeline.
+    /// ```diff
+    /// src/device/pipeline_device.rs
+    /// -        self.source.table.shaders().shader(label, text)
+    /// +        super::shader::Shaders::default().shader(label, text)
+    /// ```
     #[test]
     fn a_shader_is_compiled_once_for_every_pipeline_of_every_format() {
         for features in DEVICES {
