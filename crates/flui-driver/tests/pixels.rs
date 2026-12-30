@@ -534,10 +534,8 @@ fn counter_with_clock() -> (Driver, Rect) {
     let clock = driver
         .main_window()
         .expect("a window")
-        .locate(Locator::default().name_matching(TextMatch::prefix("Count:")))
-        .matches()
+        .matches(Locator::default().name_matching(TextMatch::prefix("Count:")))
         .expect("the app answers")
-        .matches
         .first()
         .and_then(|found| found.node.surface_rect)
         .expect("the count's bounds");

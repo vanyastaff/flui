@@ -11,10 +11,14 @@ use flui_driver::protocol::version::PROTOCOL_VERSION;
 use flui_driver::protocol::wait::{Condition, Expectation};
 use flui_driver::testing::ScriptedLane;
 use flui_driver::trace::{self, CodegenOptions, Trace, TraceOptions};
-use flui_driver::{Driver, Error, Isolation, Launch, Locator, Role, TextMatch};
+use flui_driver::{
+    Driver, Error, Isolation, Launch, Locator, PressKeysParams, Role, TapParams, TextMatch,
+    TypeTextParams, method,
+};
 use serde_json::{Value, json};
 
 use crate::fixtures::{self, Counter, Probe};
+use crate::scenarios::element_of;
 use crate::trace::{count, flat_screen, notes, record, tap_once, trace_dir};
 use crate::waits::{holds, holds_within, is_named, meets};
 
@@ -770,15 +774,19 @@ fn codegen_does_not_type_what_a_trace_redacted() {
     let dir = trace_dir(&root, "redacted");
     let trace = record(&mut notes(), &dir, TraceOptions::new(&dir), |driver| {
         let mut window = driver.main_window()?;
+        window.act::<method::ElementTypeText>(TypeTextParams::new(
+            Locator::identifier("note"),
+            "hunter2",
+        ))?;
+        window.act::<method::ElementPressKeys>(PressKeysParams::on(
+            Locator::identifier("note"),
+            ["h", "u"],
+        ))?;
         window
-            .locate(Locator::identifier("note"))
-            .type_text("hunter2")?;
-        window
-            .locate(Locator::identifier("note"))
-            .press_keys(&["h", "u"])?;
-        window
-            .locate(Locator::identifier("note"))
-            .press_keys(&["Enter"])
+            .act::<method::ElementPressKeys>(PressKeysParams::on(
+                Locator::identifier("note"),
+                ["Enter"],
+            ))
             .map(drop)
     });
     let test = generated(&trace);
@@ -1594,8 +1602,7 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
             holds(driver, meets(button.clone(), Expectation::State(enabled)))?;
             driver
                 .main_window()?
-                .locate(button.within(Locator::root()))
-                .tap()?;
+                .act::<method::ElementTap>(TapParams::new(button.within(Locator::root())))?;
             // A wait no assertion sends, whose end the test asserts.
             let appears = Condition::Appears(
                 Locator::default().name_matching(TextMatch::prefix("count: 2").ignoring_case()),
@@ -1635,8 +1642,10 @@ fn codegen_writes_the_checked_in_test_from_a_trace() {
             driver.call_value("wait.settled", json!({ "window": window }))?;
             // A handle, as an agent that read the tree acts by: the test finds the element.
             let button = Locator::identifier("increment").within(Locator::root());
-            let button = driver.main_window()?.locate(button).resolve()?.reference();
-            driver.main_window()?.element(button).tap()?;
+            let button = element_of(driver, button)?;
+            driver
+                .main_window()?
+                .act::<method::ElementTap>(TapParams::new(button))?;
             // Text with a control character, sent as recorded: the generated literal compiles.
             driver
                 .main_window()?

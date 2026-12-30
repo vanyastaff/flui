@@ -88,7 +88,15 @@ type Ask = fn(&Rig) -> AgentAnswer<ActOutcome>;
 /// a wake that ran after the act was held or queued would answer `platform` and play it anyway.
 #[test]
 fn a_wake_that_panics_as_a_gesture_is_held_or_queued_leaves_nothing_to_play() {
-    let rows: [(&str, Ask); 2] = [
+    let rows: [(&str, Ask); 3] = [
+        ("a semantics action held for its element", |rig| {
+            rig.lease
+                .call::<method::ElementPerformAction>(ActParams::new(
+                    named("Go"),
+                    ActionName::Invoke,
+                ))
+                .expect("the inbox has room")
+        }),
         ("a tap held for its target", |rig| {
             rig.lease
                 .call::<method::ElementTap>(TapParams::new(named("Go")))
@@ -176,61 +184,39 @@ fn the_first_wake_that_panics_in_a_turn_continues_and_its_act_plays_nothing() {
     }
 }
 
-/// A semantics action that owes a reading has run once the reading is parked, so a wake that
-/// panics after it does not
-/// answer the act `platform`: the reading answers it with what ran, once, and the panic
-/// continues. A held tap on the semantic path, attempted on a turn without a frame past its
-/// deadline, and a `element.perform_action` served at once each press "Go" and answer that they did.
+/// A semantics action that owes a reading has run once the reading is parked, so a wake that panics after
+/// it does not answer the act `platform`: the reading answers it with what ran, once, and the panic
+/// continues. A held tap on the semantic path, attempted on a turn without a frame past its deadline,
+/// presses "Go" and answers that it did.
 #[test]
 fn a_wake_that_panics_after_a_semantics_action_ran_leaves_its_answer_true() {
-    let rows: [(&str, Ask); 2] = [
-        ("a held tap on the semantic path", |rig| {
-            let mut tap = TapParams::new(named("Go"));
-            tap.options.timeout_ms = Some(50);
-            tap.options.via = Some(InputPolicy::require(InputPath::Semantic));
-            tap.options.snapshot = Snapshot::Delta;
-            rig.lease
-                .call::<method::ElementTap>(tap)
-                .expect("the inbox has room")
-        }),
-        ("element.perform_action", |rig| {
-            rig.lease
-                .call::<method::ElementPerformAction>(
-                    ActParams::new(named("Go"), ActionName::Invoke).snapshot(Snapshot::Delta),
-                )
-                .expect("the inbox has room")
-        }),
-    ];
-    for (case, ask) in rows {
-        let (mut rig, go) = rig();
-        let mut asked = ask(&rig);
-        if case.starts_with("a held tap") {
-            rig.runtime.pump_background();
-            assert!(asked.try_take().is_none(), "{case}: held for stability");
-            rig.clock.advance(Duration::from_millis(100));
+    let (mut rig, go) = rig();
+    let mut tap = TapParams::new(named("Go"));
+    tap.options.timeout_ms = Some(50);
+    tap.options.via = Some(InputPolicy::require(InputPath::Semantic));
+    tap.options.snapshot = Snapshot::Delta;
+    let mut asked = rig
+        .lease
+        .call::<method::ElementTap>(tap)
+        .expect("the inbox has room");
+    rig.runtime.pump_background();
+    assert!(asked.try_take().is_none(), "held for stability");
+    rig.clock.advance(Duration::from_millis(100));
+    assert_eq!(rig.failing_turn(), "wake 1");
+    let mut answer = None;
+    for _ in 0..30 {
+        answer = asked.try_take();
+        if answer.is_some() {
+            break;
         }
-        assert_eq!(rig.failing_turn(), "wake 1", "{case}");
-        let mut answer = None;
-        for _ in 0..30 {
-            answer = asked.try_take();
-            if answer.is_some() {
-                break;
-            }
-            rig.frame();
-        }
-        let Some(answer) = answer else {
-            panic!("{case}: answered");
-        };
-        let outcome = match answer {
-            Ok(outcome) => outcome,
-            Err(error) => panic!("{case}: the action ran: {error:?}"),
-        };
-        assert_eq!(outcome.via, InputPath::Semantic, "{case}: {outcome:?}");
-        for _ in 0..10 {
-            rig.frame();
-        }
-        assert_eq!(go.load(Ordering::SeqCst), 1, "{case}: pressed once");
+        rig.frame();
     }
+    let outcome = answer.expect("answered").expect("the action ran");
+    assert_eq!(outcome.via, InputPath::Semantic, "{outcome:?}");
+    for _ in 0..10 {
+        rig.frame();
+    }
+    assert_eq!(go.load(Ordering::SeqCst), 1, "pressed once");
 }
 
 /// A held `element.scroll_until_visible` steps at frame boundaries, each step's input queued after the

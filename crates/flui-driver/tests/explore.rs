@@ -368,8 +368,8 @@ fn a_condition_of_the_test_s_own_is_held() {
     let explored = shop(Defect::Nothing)
         .avoid(|node| node.identifier.as_deref() == Some("quit"))
         .holds("the basket holds one at most", |window| {
-            let two = window.locate(Locator::named("2 in the basket")).matches();
-            if two.map_err(|error| error.to_string())?.matches.is_empty() {
+            let two = window.matches(Locator::named("2 in the basket"));
+            if two.map_err(|error| error.to_string())?.is_empty() {
                 Ok(())
             } else {
                 Err("it holds two".to_owned())
@@ -603,8 +603,8 @@ fn a_condition_on_how_the_app_changes_begins_anew_with_it() {
         .holds_throughout("the basket never shrinks", || {
             let mut before = 0;
             move |window: &mut Window<'_>| {
-                let held = window.locate(Locator::identifier("held")).matches();
-                let held = held.map_err(|error| error.to_string())?.matches;
+                let held = window.matches(Locator::identifier("held"));
+                let held = held.map_err(|error| error.to_string())?;
                 let Some(name) = held.first().and_then(|held| held.node.name.as_deref()) else {
                     return Ok(());
                 };
@@ -657,8 +657,8 @@ fn what_is_avoided_is_not_pressed_by_a_key_either() {
             let mut explore = guarded(&quits, avoid).seed(seed).mix(mix);
             if shuts {
                 explore = explore.holds("the settings stay shut", |window| {
-                    let help = window.locate(Locator::identifier("help")).matches();
-                    let is_open = !help.map_err(|error| error.to_string())?.matches.is_empty();
+                    let help = window.matches(Locator::identifier("help"));
+                    let is_open = !help.map_err(|error| error.to_string())?.is_empty();
                     if is_open {
                         Err("they are open".to_owned())
                     } else {
@@ -1080,7 +1080,7 @@ fn a_failure_of_haste_keeps_its_haste() {
     );
     let options = CodegenOptions::new("sent_twice", "Launch::headless(sends)");
     let written = found.to_test(&options).expect("a test");
-    let taps = "    driver.top_window()?.locate(Locator::identifier(\"send\")).tap()?;\n".repeat(2);
+    let taps = "    driver.top_window()?.act::<method::ElementTap>(TapParams::new(Locator::identifier(\"send\")))?;\n".repeat(2);
     assert!(written.contains(&taps), "no wait between them: {written}");
 }
 
@@ -1202,8 +1202,8 @@ fn a_failure_that_does_not_come_back_is_told_as_it_was() {
     let failed = Cell::new(false);
     let explored = shop(Defect::Nothing)
         .holds("the search opens", |window| {
-            let query = window.locate(Locator::identifier("query")).matches();
-            let is_open = !query.map_err(|error| error.to_string())?.matches.is_empty();
+            let query = window.matches(Locator::identifier("query"));
+            let is_open = !query.map_err(|error| error.to_string())?.is_empty();
             if is_open && !failed.replace(true) {
                 return Err("not this once".to_owned());
             }

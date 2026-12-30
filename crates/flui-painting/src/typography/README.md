@@ -18,7 +18,7 @@ font faces in [`fonts`](../fonts.rs).
 | `text_wrap` | `TextWrap` (where lines end) |
 | `text_indent` | `TextIndent` (which lines stand in, and how far) |
 | `baseline_shift` | `BaselineShift` |
-| `text_metrics` | `TextPosition`, `TextRange`, `TextBox`, `LineMetrics` |
+| `text_metrics` | `TextPosition`, `TextRange`, `TextBox`, `LineMetrics`, `LineSide` |
 
 The files are private: every item has the one path `flui_painting::typography::<Item>`. Text
 direction is `flui_foundation::TextDirection`.

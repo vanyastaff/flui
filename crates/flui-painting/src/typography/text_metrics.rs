@@ -471,3 +471,13 @@ pub struct TextLineBounds {
     /// upstream and on the next one downstream.
     pub text: std::ops::Range<usize>,
 }
+
+/// A side of a line on the screen, whichever way its text reads: where the Left and Right keys go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[expect(clippy::exhaustive_enums, reason = "a line has two sides")]
+pub enum LineSide {
+    /// Its left.
+    Left,
+    /// Its right.
+    Right,
+}

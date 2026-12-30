@@ -14,7 +14,7 @@ use flui_view::navigation::OpenDeclarations;
 
 use crate::host::window_renderer::OpenRenderer;
 use crate::host::{AppRegistrations, HeadlessWindow};
-use flui_platform::testing::MemoryStorage;
+use flui_platform::testing::{MemoryStorage, ScriptedActivity};
 
 /// Two device pixels per logical pixel, checked when it is compiled.
 const TWO: DevicePixelRatio = match DevicePixelRatio::try_new(2.0) {
@@ -230,6 +230,8 @@ pub struct TestWindow {
     pub(crate) renderer: Option<OpenRenderer>,
     /// The system shows views of its own in the window ([`TestWindow::native_views`]).
     has_native_views: bool,
+    /// The Activity a test plays to the providers ([`TestWindow::activity`]).
+    activity: Option<ScriptedActivity>,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -249,6 +251,7 @@ impl std::fmt::Debug for TestWindow {
             .field("has_menu_bar", &self.has_menu_bar)
             .field("renderer", &self.renderer)
             .field("has_native_views", &self.has_native_views)
+            .field("activity", &self.activity)
             .finish()
     }
 }
@@ -282,6 +285,7 @@ impl TestWindow {
             has_menu_bar: false,
             renderer: None,
             has_native_views: false,
+            activity: None,
         }
     }
 
@@ -311,6 +315,9 @@ impl TestWindow {
         }
         if self.has_native_views {
             headless = headless.with_native_views();
+        }
+        if let Some(activity) = &self.activity {
+            headless = headless.with_activity(activity);
         }
         headless
     }
@@ -395,6 +402,19 @@ impl TestWindow {
     #[must_use]
     pub fn native_views(mut self) -> Self {
         self.has_native_views = true;
+        self
+    }
+
+    /// Offer the application's providers the Android Activity `activity` plays, as a runner on
+    /// Android offers its own: a provider that starts another application's activity asks
+    /// `activity`, and the test answers there. Without this a provider sees no Activity, as on
+    /// every other system.
+    ///
+    /// A relaunch over the same window is the Activity Android starts in place of the one it
+    /// ended: an answer still to come reaches the provider that reattaches in it.
+    #[must_use]
+    pub fn activity(mut self, activity: &ScriptedActivity) -> Self {
+        self.activity = Some(activity.clone());
         self
     }
 

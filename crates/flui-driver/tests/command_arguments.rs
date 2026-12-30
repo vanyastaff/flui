@@ -9,7 +9,7 @@ use flui_driver::protocol::arguments::{ActionForm, ArgumentKind};
 use flui_driver::protocol::error::ErrorCode;
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::trace::{self, CodegenOptions, Trace, TraceOptions};
-use flui_driver::{CommandCall, Driver, Error, Launch, Locator};
+use flui_driver::{ActParams, CommandCall, Driver, Error, Launch, Locator, method};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{
@@ -126,17 +126,17 @@ fn open(driver: &mut Driver) -> flui_driver::Result<()> {
     let call = CommandCall::new("Open the safe").with("code", "hunter2");
     let wrong = call.clone().with("minutes", 90_062).with("pin", 40_961);
     let refused = window
-        .locate(Locator::named("Safe"))
-        .command(wrong)
+        .act::<method::ElementPerformAction>(ActParams::command(Locator::named("Safe"), wrong))
         .expect_err("it takes a day at most");
     assert_eq!(refused.code(), Some(ErrorCode::InvalidArgument));
     assert!(!refused.may_have_run(), "{refused}");
     let refused = refused.to_string();
     let says = "minutes takes 1..=90061, not 90062; there is no argument pin";
     assert!(refused.contains(says), "{refused}");
-    window
-        .locate(Locator::named("Safe"))
-        .command(call.with("minutes", 47_116).with("quiet", true))?;
+    window.act::<method::ElementPerformAction>(ActParams::command(
+        Locator::named("Safe"),
+        call.with("minutes", 47_116).with("quiet", true),
+    ))?;
     let opened = "hunter2 47116 true";
     holds(driver, is_named(Locator::named(opened), opened))
 }
@@ -168,7 +168,8 @@ fn a_panic_in_the_reader_of_a_value_is_the_answer() {
     let mut driver = safe();
     let mut window = driver.main_window().expect("a window");
     let call = CommandCall::new("Open the safe").with("key", "glass");
-    let failed = window.locate(Locator::named("Safe")).command(call);
+    let failed = window
+        .act::<method::ElementPerformAction>(ActParams::command(Locator::named("Safe"), call));
     assert!(matches!(failed, Err(Error::Platform { .. })), "{failed:?}");
     shows(&mut driver, Locator::named("shut"), name("shut"));
     open(&mut driver).expect("the next call opens it");
@@ -235,7 +236,10 @@ fn a_trace_keeps_that_an_argument_was_given() {
     let trace = record(&mut safe(), &dir, TraceOptions::new(&dir), |driver| {
         let call = CommandCall::new("Open the safe").with("cursor", 3);
         let mut window = driver.main_window()?;
-        window.locate(Locator::named("Safe")).command(call)?;
+        window.act::<method::ElementPerformAction>(ActParams::command(
+            Locator::named("Safe"),
+            call,
+        ))?;
         Ok(())
     });
     refuses_to_open_again(&trace);

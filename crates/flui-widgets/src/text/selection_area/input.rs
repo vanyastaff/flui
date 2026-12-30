@@ -84,7 +84,7 @@ pub(super) struct CaretMemory {
     /// The horizontal place, in render-root coordinates, that consecutive
     /// line steps keep to across shorter lines.
     column: Option<f64>,
-    /// The way Left and Right go, by the text the selection began in. A key that keeps all that
+    /// The way Left and Right go, by the paragraph the selection began in. A key that keeps all that
     /// was selected can leave that text at the end that moves.
     sides: Option<TextDirection>,
 }
@@ -750,16 +750,18 @@ impl SelectionModel {
         KeyEventResult::Handled
     }
 
-    /// Which way Left and Right go: as in the text the selection began in, or the one around it
-    /// that it is nested in, and as the area while that is not laid out. The end that moves
-    /// crosses texts of either direction, and would turn back at the first of the other one.
+    /// Which way Left and Right go: as the paragraph the selection began in reads, or that of the
+    /// text around it when it is nested in one, and as the area while that is not laid out. The
+    /// end that moves crosses texts of either direction, and would turn back at the first of the
+    /// other one. A field extends its selection by the same rule.
     fn sides_direction(&self, ordered: &ReadingOrder, anchor: &DocumentPosition) -> TextDirection {
         ordered
             .rank_of(anchor)
             .and_then(|rank| {
-                let (outer, _) = ordered.outermost(rank, anchor.byte());
+                let (outer, byte) = ordered.outermost(rank, anchor.byte());
                 self.with_paragraph(&ordered[outer].entry, |paragraph, _, _| {
-                    paragraph.painter().text_direction()
+                    let at = TextPosition::downstream(byte);
+                    Some(paragraph.painter().reading_direction(at))
                 })
             })
             .unwrap_or_else(|| self.direction.get())

@@ -108,8 +108,8 @@ impl Scene3d {
     /// metallic-roughness, normal, emissive, occlusion, whether its picture could be read or not, and the second
     /// that of the first map read at others, which the mesh has as its
     /// [second](super::Mesh3d::with_second_uvs). A map the file reads at a third is left out, with the glow it
-    /// would have placed. What they show past their sides, and whether they are pixelated, is what the sampler of
-    /// the first map says.
+    /// would have placed. What the maps at each pair show past their sides, and whether they are pixelated, is what
+    /// the sampler of the first of them says.
     ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,

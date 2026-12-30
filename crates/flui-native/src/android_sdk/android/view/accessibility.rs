@@ -27,6 +27,21 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub AccessibilityNodeInfo => "android.view.accessibility.AccessibilityNodeInfo",
+    fields {
+        #[allow(non_snake_case)]
+        static ACTION_CLICK {
+            sig = jint,
+            get = ACTION_CLICK,
+        },
+    },
+    methods {
+        fn get_actions() -> jint,
+        fn set_clickable(arg0: jboolean),
+    },
+}
+
+bind_java_type! {
     pub AccessibilityRecord => "android.view.accessibility.AccessibilityRecord",
     methods {
         fn get_text() -> JList,
