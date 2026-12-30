@@ -2832,3 +2832,29 @@ fn motion_tracks() {
         ],
     );
 }
+
+/// A text an input method composes, and what else acts on the field meanwhile.
+#[test]
+fn text_field_composing() {
+    run_cases(
+        "text_field_composing",
+        &[
+            (
+                "editable_text_composing::a_key_leaves_a_composition_or_edits_its_text",
+                crate::editable_text_composing::a_key_leaves_a_composition_or_edits_its_text as fn(),
+            ),
+            (
+                "editable_text_composing::a_selection_made_with_the_mouse_commits_a_composition",
+                crate::editable_text_composing::a_selection_made_with_the_mouse_commits_a_composition,
+            ),
+            (
+                "editable_text_composing::a_text_the_application_sets_ends_a_composition",
+                crate::editable_text_composing::a_text_the_application_sets_ends_a_composition,
+            ),
+            (
+                "editable_text_composing::the_focus_that_leaves_commits_a_composition_as_one_step",
+                crate::editable_text_composing::the_focus_that_leaves_commits_a_composition_as_one_step,
+            ),
+        ],
+    );
+}
