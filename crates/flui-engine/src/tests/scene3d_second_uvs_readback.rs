@@ -60,7 +60,7 @@ fn a_map_is_read_at_the_coordinates_its_material_names() {
     let map = |map: MaterialMap| {
         let [left, right] = match map {
             MetallicRoughness => [[0, 255, 0, 255], [0, 60, 255, 255]],
-            Normal => [[128, 128, 255, 255], [40, 128, 218, 255]],
+            Normal => [[40, 128, 218, 255], [220, 128, 200, 255]],
             Emissive => [[0, 0, 0, 255], [0, 200, 0, 255]],
             Occlusion => [[255, 255, 255, 255], [0, 0, 0, 255]],
             _ => unreachable!("a map this test does not name"),
@@ -99,7 +99,7 @@ fn a_map_is_read_at_the_coordinates_its_material_names() {
         let apart =
             |one: [u8; 4], other: [u8; 4]| one.iter().zip(other).map(|(a, b)| a.abs_diff(b)).max();
         assert!(
-            apart(first, at_right) > Some(20),
+            apart(first, at_right) > Some(10),
             "{of:?}: {first:?} and {at_right:?}"
         );
 

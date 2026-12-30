@@ -1,6 +1,8 @@
 # ADR-0607: The colours of vertices take the room half a tangent leaves
 
 - **Status:** Implemented (2026-12-30)
+- **Revised:** 2026-12-30: §2 states the vertex as [ADR-0611](ADR-0611-a-mesh-has-two-sets-of-texture-coordinates-in-the-bytes-of-one.md)
+  has it, whose normal leaves room for a second set of texture coordinates.
 - **Date:** 2026-12-30
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (the vertex attributes of a mesh and its instances),
@@ -63,7 +65,8 @@ each `sRGB` level of 8 bits apart.
 
 A tangent takes 8 bytes as `snorm16x4` in place of 16, and the colour the other 8 as `unorm16x4`, white where the
 mesh has none. A tangent is stored with its largest part at one, since only its direction and its side are read;
-a short holds it within 1/32767 of that part. The colour is attribute 14, the fifteenth of the 16.
+a short holds it within 1/32767 of that part. The normal takes 4 bytes, and the other 8 of its floats hold the second set
+of texture coordinates (ADR-0611). The colour is attribute 14, the fifteenth of the 16.
 
 ### §3 The colour is a factor of the base colour, its alpha too
 
