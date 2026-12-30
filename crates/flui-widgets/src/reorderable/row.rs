@@ -6,7 +6,7 @@ use std::rc::Rc;
 use flui_foundation::ViewKey;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Offset, Size};
-use flui_interaction::drag::{DragItem, DragReach, DragView};
+use flui_interaction::drag::{DragItem, DragPoint, DragReach, DragView};
 use flui_interaction::gesture::MultiDragAxis;
 use flui_interaction::gesture::PanClaim;
 use flui_objects::SubtreeAnchor;
@@ -301,12 +301,12 @@ impl StatelessView for ReorderRow {
         let hover = Rc::clone(&self.list);
         let row = Rc::clone(&self.key);
         let target = DropTarget::bare(
-            move |drag: &DragView<'_>| {
+            move |drag: &DragView<'_>, at: DragPoint| {
                 let payload = drag.value::<RowPayload>()?;
                 if !Rc::ptr_eq(&payload.list, &token) {
                     return None;
                 }
-                hover.over_row(&payload.key, &row);
+                hover.over_row(&payload.key, &row, at.local, rtl);
                 Some(TransferActions::MOVE)
             },
             move |_hover| content.clone(),
