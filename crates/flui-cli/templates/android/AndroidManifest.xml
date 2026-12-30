@@ -9,9 +9,9 @@
          `hasCode`: the APK carries FLUI's Java classes, the dex of the crates
          the app links, which the Activity below is one of (ADR-0255).
          `theme`: the system's own, light or dark as the device is, for what the
-         system draws: the window before the first frame and its dialogs. Without
-         one it gives the window an action bar, which no
-         frame shows and a screen reader finds beside the nodes of the app.
+         system draws: the window before the first frame and its dialogs.
+         Without one the window gets an action bar, which no frame shows and
+         a screen reader finds beside the nodes of the app.
          `enableOnBackInvokedCallback`: from Android 13, back is predictive
          back and reaches no key handler, as targetSdk 36 makes it anyway. FLUI
          registers an `OnBackInvokedCallback` only while the route tree handles

@@ -196,8 +196,8 @@ mod hooks {
         /// one the input method declined ends its composition.
         fn edits_text(&self, event: &android_activity::input::KeyEvent<'_>) -> bool;
 
-        /// What `event` means; `composing` says whether the input method
-        /// composes now, so a key it passed on is still its own.
+        /// What `event` means; `composing` says whether the input method still
+        /// composes, a declined key that acts on text having ended that.
         fn key(
             &self,
             app: &AndroidApp,
