@@ -19,7 +19,6 @@ use flui_platform::{WindowIcon, WindowLevel, WindowMode};
 use super::super::hints::{
     SizeLimits, motif_hints, net_wm_icon, resize_steps, size_limits, wm_hints,
 };
-use super::super::mode::with_level;
 use super::super::placement::device_extent;
 use super::{FixedSize, StateAction, X11Window};
 
@@ -55,7 +54,7 @@ impl X11Window {
 
     /// The content size of the window in normal mode, in device pixels: a
     /// size asked for and not answered yet, else the one last read.
-    fn normal_content(&self) -> Size<i32> {
+    pub(super) fn normal_content(&self) -> Size<i32> {
         let normal = self.record.borrow().normal.geometry();
         normal
             .and_then(|normal| {
@@ -165,11 +164,10 @@ impl X11Window {
     pub(super) fn set_level(&self, level: WindowLevel) {
         let levels = self.atoms.levels;
         if self.unmapped() {
-            if let Some(atoms) = with_level(&self.own_net_wm_state(), level, &levels) {
-                self.seed_state(&atoms);
-            }
+            self.map_at_level(level);
             return;
         }
+        self.is_mapped_at_level_instead(level);
         match level {
             WindowLevel::Normal => {
                 self.send_state(StateAction::Remove, levels.above, levels.below);
@@ -182,21 +180,6 @@ impl X11Window {
                 self.send_state(StateAction::Remove, levels.above, 0);
                 self.send_state(StateAction::Add, levels.below, 0);
             }
-        }
-    }
-
-    /// Write `atoms` as the `_NET_WM_STATE` of the window, which is not mapped
-    /// yet: the window manager reads them there as it maps it, and ignores a
-    /// request about a window it does not manage.
-    pub(super) fn seed_state(&self, atoms: &[u32]) {
-        if let Err(error) = self.xcb().change_property32(
-            PropMode::REPLACE,
-            self.xid,
-            self.atoms.net_wm_state,
-            AtomEnum::ATOM,
-            atoms,
-        ) {
-            tracing::debug!(%error, "cannot set an X11 window's state before it is mapped");
         }
     }
 
@@ -220,31 +203,11 @@ impl X11Window {
         }
         let mark = self.atoms.demands_attention;
         if self.unmapped() {
-            self.seed_attention(asks);
+            self.map_with_attention(asks);
         } else if asks {
             self.send_state(StateAction::Add, mark, 0);
         } else {
             self.send_state(StateAction::Remove, mark, 0);
-        }
-    }
-
-    /// Mark the window, which is not mapped yet, as one that `asks` for
-    /// attention, where the window manager reads it as it maps it.
-    fn seed_attention(&self, asks: bool) {
-        let mark = self.atoms.demands_attention;
-        let mut atoms = self.own_net_wm_state();
-        atoms.retain(|atom| *atom != mark);
-        atoms.extend(asks.then_some(mark));
-        self.seed_state(&atoms);
-    }
-
-    /// As a hidden window is shown, before it is mapped: a window manager
-    /// empties the state of one it lets go of, and may do so after the window
-    /// wrote its mark. Never for a window it manages, whose state is the
-    /// manager's to write.
-    pub(super) fn keep_attention(&self) {
-        if self.record.borrow().asks_attention {
-            self.seed_attention(true);
         }
     }
 

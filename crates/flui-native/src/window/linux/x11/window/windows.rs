@@ -28,6 +28,7 @@ use super::popups::Popups;
 use super::present_events::{Completed, PresentEvents, initialize_present};
 use super::screen::{LitScreen, initialize_screen_saver};
 use super::sync::{SyncCounters, initialize_sync};
+use super::to_map::ToMap;
 use super::{FixedSize, NativeWindow, Record, WindowAtoms, X11Window};
 use crate::executor::NativeExecutor;
 use crate::host::WindowPositions;
@@ -545,6 +546,8 @@ impl X11Windows {
                 fixed: (!options.resizable)
                     .then(|| FixedSize::At(Size::new(i32::from(width), i32::from(height)))),
                 limits_lifted: false,
+                to_map: ToMap::opening(position.is_some()),
+                level_asked: None,
                 // No title bar of the application's here yet: one asked for
                 // opens with the system's frame.
                 frame: options.frame,
@@ -594,7 +597,7 @@ impl X11Windows {
             tracing::warn!(%error, "an X11 window opens without its icon");
         }
         if opens_in != WindowMode::Normal {
-            window.seed_mode(opens_in);
+            window.map_in_mode(opens_in);
         }
         self.roster
             .add(id, Rc::clone(&window))
