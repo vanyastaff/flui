@@ -2287,8 +2287,8 @@ mod cases {
     /// +    self.send_state(StateAction::Remove, mark, 0);
     /// ```
     /// ```diff linux
-    /// src/window/linux/x11/window.rs
-    /// -self.keep_attention();
+    /// src/window/linux/x11/window/manager_hints.rs
+    /// -self.map_with_attention(asks);
     /// ```
     fn a_window_asks_for_attention_until_it_has_the_focus() {
         const URGENCY: u32 = 1 << 8;
