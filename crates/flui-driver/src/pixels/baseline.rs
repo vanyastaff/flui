@@ -1,101 +1,18 @@
 //! Baselines: the PNG files a capture is held to ([`Baselines`]).
 
+mod window;
+
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use flui_foundation::testing::references::{BLESS, Candidate, HoldOutcome, ReferenceRun};
 use flui_protocol::window::CaptureSource;
+pub use window::{BaselineOptions, Mask};
 
 use super::{Capture, DeviceRect, Image, MASK_COLOR, Tolerance, codec, metric};
 use crate::error::{Error, Result};
-
-/// Which baselines a comparison may write: see [`Baselines`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "Playwright's four update modes (none, missing, changed, all), the set the driver \
-              keeps so a baseline workflow means the same in both; a fifth is a decision, not an \
-              addition"
-)]
-pub enum UpdateMode {
-    /// None: a missing or differing baseline fails and leaves `.new.png` beside it.
-    #[default]
-    None,
-    /// Create the baselines that are missing.
-    Missing,
-    /// Rewrite the baselines that differ, and create the missing ones.
-    Changed,
-    /// Rewrite every baseline compared.
-    All,
-}
-
-impl UpdateMode {
-    /// The environment variable that asks for an update: `none`, `missing`, `changed` or `all`.
-    pub const ENV: &'static str = "FLUI_DRIVER_UPDATE_BASELINES";
-
-    /// The mode's spelling.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Missing => "missing",
-            Self::Changed => "changed",
-            Self::All => "all",
-        }
-    }
-
-    /// The mode [`Self::ENV`] asks for, refused when the `CI` variable is set.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::from_setting`].
-    pub fn from_env() -> Result<Self> {
-        let setting = std::env::var(Self::ENV).ok();
-        let ci = std::env::var("CI").ok();
-        Self::from_setting(setting.as_deref(), ci.as_deref())
-    }
-
-    /// The mode `setting` spells (none when absent or empty), where `ci` is the `CI` variable's
-    /// value: an update is refused in CI, where it would run implicitly.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidArgument`] for a spelling that is no mode, and for any mode but `none`
-    /// when `ci` is set to anything but empty, `0` or `false`.
-    pub fn from_setting(setting: Option<&str>, ci: Option<&str>) -> Result<Self> {
-        let mode = match setting.map_or_default(str::trim) {
-            "" | "none" => Self::None,
-            "missing" => Self::Missing,
-            "changed" => Self::Changed,
-            "all" => Self::All,
-            other => {
-                return Err(Error::invalid_argument(format!(
-                    "{} is `none`, `missing`, `changed` or `all`, not `{other}`",
-                    Self::ENV
-                )));
-            }
-        };
-        let in_ci = ci.is_some_and(|ci| !matches!(ci.trim(), "" | "0" | "false"));
-        if mode != Self::None && in_ci {
-            return Err(Error::invalid_argument(format!(
-                "{}={} is refused in CI: baselines are updated on a contributor's machine and \
-                 reviewed as a diff",
-                Self::ENV,
-                mode.name()
-            )));
-        }
-        Ok(mode)
-    }
-
-    const fn writes_missing(self) -> bool {
-        !matches!(self, Self::None)
-    }
-
-    const fn writes_changed(self) -> bool {
-        matches!(self, Self::Changed | Self::All)
-    }
-}
 
 /// What a baseline is keyed by besides its name: the capture's source, the backend that produced
 /// it, and the OS.
@@ -170,19 +87,21 @@ pub enum BaselineStatus {
         /// The pixels that differed and the tolerance let pass.
         differing: u64,
     },
-    /// No baseline: what was captured is at `new`.
-    Missing {
-        /// The capture, for review.
-        new: PathBuf,
+    /// The run blesses, and the baseline has the capture's pixels already.
+    Unchanged,
+    /// The run blesses: the capture is the baseline now.
+    Blessed {
+        /// Whether a baseline was there before.
+        replaced: bool,
     },
-    /// The baseline has another size: what was captured is at `new`.
+    /// No baseline.
+    Missing,
+    /// The baseline has another size.
     SizeDiffers {
         /// The baseline's width and height.
         expected: (u32, u32),
         /// The capture's.
         actual: (u32, u32),
-        /// The capture, for review.
-        new: PathBuf,
     },
     /// More pixels differed than the tolerance lets pass.
     Differs {
@@ -190,15 +109,6 @@ pub enum BaselineStatus {
         differing: u64,
         /// The pixels compared.
         compared: u64,
-        /// The capture, for review.
-        new: PathBuf,
-        /// The expected image with each differing pixel marked.
-        diff: PathBuf,
-    },
-    /// The update mode wrote the baseline: a check that wrote one is not a pass.
-    Written {
-        /// Whether a baseline was there before.
-        replaced: bool,
     },
 }
 
@@ -214,13 +124,23 @@ pub struct Comparison {
     pub status: BaselineStatus,
     /// What it was made in.
     pub environment: Environment,
+    /// Of one that failed, that the capture waits for `flui test --review`, or why it does not; `None`
+    /// where the run names no store for it.
+    pub waits: Option<String>,
 }
 
 impl Comparison {
-    /// Whether the capture matched its baseline: nothing else is a pass.
+    /// Whether the baseline is the capture's: it matched, or the run made it so.
     #[must_use]
     pub fn passed(&self) -> bool {
-        matches!(self.status, BaselineStatus::Matched { .. })
+        match self.status {
+            BaselineStatus::Matched { .. }
+            | BaselineStatus::Unchanged
+            | BaselineStatus::Blessed { .. } => true,
+            BaselineStatus::Missing
+            | BaselineStatus::SizeDiffers { .. }
+            | BaselineStatus::Differs { .. } => false,
+        }
     }
 
     /// The comparison when it passed.
@@ -238,62 +158,28 @@ impl Comparison {
         })
     }
 
-    /// The files a reviewer looks at: the capture and the diff the comparison left.
-    #[must_use]
-    pub fn left_behind(&self) -> Vec<&Path> {
-        match &self.status {
-            BaselineStatus::Missing { new } | BaselineStatus::SizeDiffers { new, .. } => {
-                vec![new.as_path()]
-            }
-            BaselineStatus::Differs { new, diff, .. } => vec![new.as_path(), diff.as_path()],
-            BaselineStatus::Matched { .. } | BaselineStatus::Written { .. } => Vec::new(),
-        }
-    }
-}
-
-impl fmt::Display for Comparison {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.status {
+    /// How it came out in numbers, and what it was made in.
+    fn summary(&self) -> String {
+        let said = match self.status {
             BaselineStatus::Matched { differing } => {
-                write!(f, "matched ({differing} pixels within the tolerance)")?;
+                format!("matched ({differing} pixels within the tolerance)")
             }
-            BaselineStatus::Missing { new } => {
-                write!(f, "no baseline; the capture is at {}", new.display())?;
-            }
-            BaselineStatus::SizeDiffers {
-                expected,
-                actual,
-                new,
-            } => write!(
-                f,
-                "the baseline is {} x {} and the capture {} x {}, at {}",
-                expected.0,
-                expected.1,
-                actual.0,
-                actual.1,
-                new.display()
-            )?,
+            BaselineStatus::Unchanged => "the baseline is the capture already".to_owned(),
+            BaselineStatus::Blessed { replaced: true } => "the baseline was rewritten".to_owned(),
+            BaselineStatus::Blessed { replaced: false } => "the baseline was created".to_owned(),
+            BaselineStatus::Missing => "there is no baseline".to_owned(),
+            BaselineStatus::SizeDiffers { expected, actual } => format!(
+                "the baseline is {} x {} and the capture {} x {}",
+                expected.0, expected.1, actual.0, actual.1
+            ),
             BaselineStatus::Differs {
                 differing,
                 compared,
-                new,
-                diff,
-            } => write!(
-                f,
-                "{differing} of {compared} pixels differ; the capture is at {} and the diff at {}",
-                new.display(),
-                diff.display()
-            )?,
-            BaselineStatus::Written { replaced: true } => {
-                write!(f, "the baseline was rewritten; review it and run again")?;
-            }
-            BaselineStatus::Written { replaced: false } => {
-                write!(f, "the baseline was created; review it and run again")?;
-            }
-        }
-        write!(
-            f,
-            " [{} from {} on {} at scale {}]",
+            } => format!("{differing} of {compared} pixels differ"),
+        };
+        format!(
+            "{}: {said} [{} from {} on {} at scale {}]",
+            self.name,
             self.environment.source.name(),
             self.environment.backend,
             self.environment.os,
@@ -302,48 +188,54 @@ impl fmt::Display for Comparison {
     }
 }
 
+impl fmt::Display for Comparison {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.summary())?;
+        if self.passed() {
+            return Ok(());
+        }
+        write!(
+            f,
+            "\nIf the capture is right, bless it: `flui test --bless`, or {BLESS}=1."
+        )?;
+        match &self.waits {
+            Some(waits) => write!(f, "\n{waits}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The baselines under one directory: the PNG a capture is held to, one per source, backend and
 /// OS, since GPU and OS rasterization differ between them (kittest documents the sources: MSAA,
 /// filtering, float rounding).
 ///
-/// A baseline lives at `<dir>/<name>/<source>-<backend>-<os>.png`. A comparison that does not
-/// match leaves what it saw beside it, `<stem>.new.png`, and for a mismatch of one size the diff,
-/// `<stem>.diff.png`; a match removes both. A missing baseline is a failure, never a pass.
-///
-/// The update modes are Playwright's: [`UpdateMode::None`] (the default), `missing` (create
-/// absent baselines only), `changed` (rewrite failing ones) and `all`. A check that wrote a
-/// baseline still fails, so a run that only created baselines is never green, and the
-/// `FLUI_DRIVER_UPDATE_BASELINES` variable that asks for one is refused when `CI` is set: no
-/// update runs implicitly in CI. The review of a written baseline is the git diff of its file.
+/// A baseline lives at `<dir>/<name>/<source>-<backend>-<os>.png`. It is a reference as a golden is, and
+/// the run's one policy holds for both ([`ReferenceRun`]): `flui test --bless` writes the capture that has
+/// other pixels than its baseline, or none, and the test passes; without it a capture that differs, or has no
+/// baseline, fails its test, and waits for `flui test --review` where the run names a store. Nothing
+/// is written into `dir` by a test that fails. No capture is left unverified: one of a source, a backend
+/// or an OS that has no baseline fails, whether the run requires its references or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Baselines {
     dir: PathBuf,
-    update: UpdateMode,
+    run: ReferenceRun,
 }
 
 impl Baselines {
-    /// The baselines under `dir`, written by no update.
+    /// The baselines under `dir`, held as the environment of this run says. A relative path starts at the
+    /// directory the test runs in, its package's.
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            update: UpdateMode::None,
+            run: ReferenceRun::from_env(),
         }
     }
 
-    /// The baselines under `dir`, updated as [`UpdateMode::ENV`] asks.
-    ///
-    /// # Errors
-    ///
-    /// As [`UpdateMode::from_env`].
-    pub fn from_env(dir: impl Into<PathBuf>) -> Result<Self> {
-        Ok(Self::new(dir).update(UpdateMode::from_env()?))
-    }
-
-    /// These baselines, written as `mode` lets.
+    /// These baselines, held as `run` says.
     #[must_use]
-    pub fn update(mut self, mode: UpdateMode) -> Self {
-        self.update = mode;
+    pub fn held_by(mut self, run: ReferenceRun) -> Self {
+        self.run = run;
         self
     }
 
@@ -351,12 +243,6 @@ impl Baselines {
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    /// The update mode.
-    #[must_use]
-    pub fn update_mode(&self) -> UpdateMode {
-        self.update
     }
 
     /// The file of the baseline `name` under `key`.
@@ -375,7 +261,7 @@ impl Baselines {
     ///
     /// # Errors
     ///
-    /// As [`Self::path`]; [`Error::Io`] when a file cannot be written or the baseline read;
+    /// As [`Self::path`]; [`Error::Io`] when the baseline cannot be read, or written by a run that blesses;
     /// [`Error::Unreadable`] for a baseline past a bound or not a PNG. A capture that does not
     /// match is an answer, not an error: see [`Comparison::into_result`].
     pub fn compare(
@@ -387,30 +273,58 @@ impl Baselines {
     ) -> Result<Comparison> {
         let key = BaselineKey::of(capture);
         let baseline = self.path(name, &key)?;
-        let stem = key.stem();
-        let folder = self.dir.join(name);
-        let new = folder.join(format!("{stem}.new.png"));
-        let diff = folder.join(format!("{stem}.diff.png"));
         let actual = masked(capture.image(), masks);
-
-        let status = if baseline.exists() {
-            let expected = masked(&codec::read(&baseline)?, masks);
-            self.against(&expected, &actual, tolerance, (&baseline, &new, &diff))?
-        } else if self.update.writes_missing() {
-            write_png(&baseline, &actual)?;
-            BaselineStatus::Written { replaced: false }
-        } else {
-            write_png(&new, &actual)?;
-            BaselineStatus::Missing { new: new.clone() }
+        // Read once: what a reader takes later is right beside these bytes alone.
+        let before = match codec::file(&baseline) {
+            Ok(file) => Some(file),
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
         };
-        if matches!(
-            status,
-            BaselineStatus::Matched { .. } | BaselineStatus::Written { .. }
-        ) {
-            remove_if_present(&new)?;
-            remove_if_present(&diff)?;
-        }
-        Ok(Comparison {
+        let expected = (before.as_deref())
+            .map(|file| {
+                codec::decode(file).map_err(|message| Error::unreadable(&baseline, message))
+            })
+            .transpose()?;
+
+        let mut difference = None;
+        let status = if self.run.bless {
+            if expected.as_ref() == Some(&actual) {
+                BaselineStatus::Unchanged
+            } else {
+                write_png(&baseline, &actual)?;
+                BaselineStatus::Blessed {
+                    replaced: expected.is_some(),
+                }
+            }
+        } else {
+            match expected.map(|expected| masked(&expected, masks)) {
+                None => BaselineStatus::Missing,
+                Some(expected)
+                    if (expected.width(), expected.height())
+                        != (actual.width(), actual.height()) =>
+                {
+                    BaselineStatus::SizeDiffers {
+                        expected: (expected.width(), expected.height()),
+                        actual: (actual.width(), actual.height()),
+                    }
+                }
+                Some(expected) => {
+                    let found = metric::compare(&expected, &actual, tolerance)?;
+                    if found.within(tolerance) {
+                        BaselineStatus::Matched {
+                            differing: found.differing,
+                        }
+                    } else {
+                        difference = Some(codec::encode(&found.diff)?);
+                        BaselineStatus::Differs {
+                            differing: found.differing,
+                            compared: found.compared,
+                        }
+                    }
+                }
+            }
+        };
+        let mut comparison = Comparison {
             name: name.to_owned(),
             baseline,
             status,
@@ -420,50 +334,31 @@ impl Baselines {
                 os: key.os,
                 scale: capture.scale(),
             },
-        })
-    }
-
-    /// How `actual` came out against the `expected` baseline, writing what the update mode or
-    /// the outcome asks for.
-    fn against(
-        &self,
-        expected: &Image,
-        actual: &Image,
-        tolerance: &Tolerance,
-        (baseline, new, diff): (&Path, &Path, &Path),
-    ) -> Result<BaselineStatus> {
-        if (expected.width(), expected.height()) != (actual.width(), actual.height()) {
-            if self.update.writes_changed() {
-                write_png(baseline, actual)?;
-                return Ok(BaselineStatus::Written { replaced: true });
+            waits: None,
+        };
+        // The log is read elsewhere than in this package's directory.
+        let reference = std::path::absolute(&comparison.baseline)?;
+        let outcome = match comparison.status {
+            BaselineStatus::Matched { .. } => HoldOutcome::Matches,
+            BaselineStatus::Unchanged => HoldOutcome::Unchanged,
+            BaselineStatus::Blessed { .. } => HoldOutcome::Blessed,
+            BaselineStatus::Missing
+            | BaselineStatus::SizeDiffers { .. }
+            | BaselineStatus::Differs { .. } => {
+                comparison.waits = self.run.differs(&Candidate {
+                    kind: "capture",
+                    reference: &reference,
+                    before: before.as_deref(),
+                    bytes: &codec::encode(&actual)?,
+                    difference: difference.as_deref(),
+                    summary: &comparison.summary(),
+                    depends_on: &[],
+                });
+                return Ok(comparison);
             }
-            write_png(new, actual)?;
-            remove_if_present(diff)?;
-            return Ok(BaselineStatus::SizeDiffers {
-                expected: (expected.width(), expected.height()),
-                actual: (actual.width(), actual.height()),
-                new: new.to_owned(),
-            });
-        }
-        let difference = metric::compare(expected, actual, tolerance)?;
-        let matched = difference.within(tolerance);
-        if self.update == UpdateMode::All || (!matched && self.update.writes_changed()) {
-            write_png(baseline, actual)?;
-            return Ok(BaselineStatus::Written { replaced: true });
-        }
-        if matched {
-            return Ok(BaselineStatus::Matched {
-                differing: difference.differing,
-            });
-        }
-        write_png(new, actual)?;
-        write_png(diff, &difference.diff)?;
-        Ok(BaselineStatus::Differs {
-            differing: difference.differing,
-            compared: difference.compared,
-            new: new.to_owned(),
-            diff: diff.to_owned(),
-        })
+        };
+        self.run.settled(outcome, &reference);
+        Ok(comparison)
     }
 }
 
@@ -492,19 +387,18 @@ fn check_name(name: &str) -> Result<()> {
     )))
 }
 
-/// Write `image` to `path` as PNG, its directory created when missing.
+/// Writes `image` over `path` as PNG, its directory made when missing. A write cut short leaves what was
+/// there whole.
 fn write_png(path: &Path, image: &Image) -> Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    fs::write(path, codec::encode(image)?)?;
-    Ok(())
-}
-
-/// Remove the file at `path` when there is one.
-fn remove_if_present(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
+    let staged = path.with_extension(format!("png.{}.blessing", std::process::id()));
+    let written =
+        fs::write(&staged, codec::encode(image)?).and_then(|()| fs::rename(&staged, path));
+    if written.is_err() {
+        // The first failure is the one to tell.
+        let _ = fs::remove_file(&staged);
     }
+    Ok(written?)
 }

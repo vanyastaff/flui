@@ -681,9 +681,9 @@ private channel rather than a split by Xcode version.
   records the adapter, backend, font set and scale factor beside its result.
 - **Baselines.** `<baseline dir>/<name>/<source>-<backend>-<os>.png`, source and backend from
   the capture (`presented-win32`, `rendered-headless`, `os-windows`, …), under the directory the
-  caller names. A missing baseline fails and writes `.new.png`; a mismatch writes `.new.png` and
-  `.diff.png`. `FLUI_DRIVER_UPDATE_BASELINES=none|missing|changed|all` writes them, is refused
-  when `CI` is set, and a check that wrote a baseline still fails.
+  caller names. It is a reference of the project as a golden is (ADR-0610): `flui test --bless` writes it, and one
+  that is missing or differs fails, writes nothing beside it and waits for `flui test --review`. The API is behind
+  the feature `testing`.
 - **Predicates.** On a capture: `expect_color_at(point, rgba, tolerance)`,
   `expect_differs_from(&capture, region)`, `expect_same_as(&capture, region)`,
   `expect_uniform(region, tolerance)`; on a window, `expect_stable_for(frames)`.
@@ -987,15 +987,16 @@ enforced, not just intended.
   images to an agent; it never sends them anywhere. R44's advisory rule keeps an agent's opinion
   out of verdicts.
 - **Review loop** (ADR-0610; `flui test --review`):
-  - it walks what the holds of a run left in the one store of changed references, goldens and layouts
+  - it walks what the holds of a run left in the one store of changed references, of every kind
     alike;
   - it shows the numbers in the hold's own words and the paths of before, after and difference;
   - accepting writes the bytes shown over the reference, refusing deletes them. Nothing is uploaded; the
     review result is the git diff of the references, reviewed in the PR like any change;
-  - in CI and without a terminal the same command only lists, since R22 forbids updates there;
+  - in CI and without a terminal the same command only lists, since a change is taken by a person who looked at it (ADR-0610 §3);
   - `flui test --review --page FILE` writes the pictures side by side as one HTML file, and the rows `references.list`,
     `references.show`, `references.accept` and `references.refuse` (D) are the same for a script and a model.
-- **Reports.** Each command writes its own: `flui test --junit`, `flui check --save`. There is no
+- **Reports.** Each command writes its own: `flui test --junit`, which names what a passing test could not verify,
+  and `flui check --save`. There is no
   method that writes one, and no SARIF (ADR-0610 §5).
 - **Devices.** `flui emulators` lists and starts them. A lane creates none until a scenario matrix names
   one.
