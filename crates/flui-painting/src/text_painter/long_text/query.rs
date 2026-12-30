@@ -151,17 +151,23 @@ impl LongTextPainter {
         }
     }
 
-    /// Where a caret stands at the `side` end of line `line`, and the direction of the text
-    /// there; `None` for a line that shows none.
+    /// Where a caret stands at the `side` end of line `line`; `None` for a line that shows no
+    /// text.
     pub(in crate::text_painter) fn line_edge(
         &self,
         line: usize,
         side: LineSide,
-    ) -> Option<(TextPosition, TextDirection)> {
+    ) -> Option<TextPosition> {
         let (block, laid) = self.laid(self.blocks.holding_line(line)?);
-        let (position, direction) = laid.layout.line_edge(line - block.first_line, side)?;
+        let position = laid.layout.line_edge(line - block.first_line, side)?;
         let position = TextPosition::new(position.offset + block.start, position.affinity);
-        Some((position, direction))
+        Some(position)
+    }
+
+    /// The way the paragraph of line `line` reads; `None` where it turns, or has no word.
+    pub(in crate::text_painter) fn paragraph_reading(&self, line: usize) -> Option<TextDirection> {
+        let (block, laid) = self.laid(self.blocks.holding_line(line)?);
+        laid.layout.paragraph_reading(line - block.first_line)
     }
 
     /// The line the caret at `position` is painted on: at a soft wrap the one

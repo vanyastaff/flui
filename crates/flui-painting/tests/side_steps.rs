@@ -18,7 +18,7 @@ const TEXTS: [&str; 9] = [
     "\u{5D0}\u{5D1}\u{5D2} abc \u{5D3}\u{5D4}",
     "\u{5D0}\u{5D1} 123 \u{5D2}\u{5D3} x",
     "abc \u{5D0}\u{5D1}\u{5D2}",
-    "abc \u{5D0}\u{5D1}\n\u{5D2}\u{5D3} def\n\n\u{5D4}\u{5D5}\nxyz",
+    "abc \u{5D0}\u{5D1}\n\u{5D2}\u{5D3} def\n\n\u{5D4}\u{5D5} 1 k\nxyz \u{5D6}",
     "e\u{301} \u{1F1FA}\u{1F1F8} \u{5D0}\u{5B8}\u{5D1} fi",
     "one \u{5D0}\u{5D1}\u{5D2} two \u{5D3}\u{5D4}\u{5D5} three \u{5D6}\u{5D7}\u{5D8} four",
 ];
@@ -51,6 +51,13 @@ impl Laid {
         match self {
             Self::Line(painter) => painter.step_to_side(from, side, unit),
             Self::Lines(painter) => painter.step_to_side(from, side, unit),
+        }
+    }
+
+    fn reading(&self, at: TextPosition) -> TextDirection {
+        match self {
+            Self::Line(painter) => painter.reading_direction(at),
+            Self::Lines(painter) => painter.reading_direction(at),
         }
     }
 
@@ -174,7 +181,11 @@ fn a_word_step_ends_where_the_text_turns() {
                     let words = walk(&laid, from, side, word);
                     for pair in words.windows(2) {
                         let ((line, x), (next, to)) = (laid.at(pair[0]), laid.at(pair[1]));
-                        let ahead = if side == LineSide::Right { to > x } else { to < x };
+                        let ahead = if side == LineSide::Right {
+                            to > x
+                        } else {
+                            to < x
+                        };
                         assert!(next != line || ahead, "{what}: {pair:?}");
                     }
                     let last = *words.last().expect("one place at least");
@@ -187,10 +198,47 @@ fn a_word_step_ends_where_the_text_turns() {
     // `abc `, three Hebrew letters, ` def`, shown with the letters from right to left.
     let text = TEXTS[2];
     let [laid, _] = Laid::both(text, Ltr, f64::INFINITY);
-    let offsets = |places: Vec<TextPosition>| -> Vec<usize> {
-        places.into_iter().map(|place| place.offset).collect()
-    };
     let right = walk(&laid, TextPosition::downstream(0), LineSide::Right, word);
-    // Byte 4 is painted on the right of the letters, which the caret came to from their left.
-    assert_eq!(offsets(right), [0, 4, 10, 4, 11, 14]);
+    // Byte 4 ends `abc ` on the left of the letters and starts them on their right.
+    assert_eq!(
+        right,
+        [
+            TextPosition::downstream(0),
+            TextPosition::upstream(4),
+            TextPosition::downstream(4),
+            TextPosition::downstream(11),
+            TextPosition::downstream(14),
+        ]
+    );
+}
+
+/// Text that reads one way goes on that way in an application of the other direction: past the
+/// right end of an English line comes the next one, and past its left end the one before.
+#[test]
+fn a_paragraph_that_reads_one_way_goes_on_that_way() {
+    let english = "one two three\nfour, 5";
+    let hebrew = "\u{5D0}\u{5D1} \u{5D2}\u{5D3}\u{5D4} \u{5D5}\n\u{5D6}\u{5D7}";
+    for (text, own, other) in [(english, Ltr, Rtl), (hebrew, Rtl, Ltr)] {
+        for width in [f64::INFINITY, 60.0] {
+            for laid in Laid::both(text, other, width) {
+                let what = format!("{text:?} in {width}");
+                let end_of_first = text.find('\n').expect("two lines");
+                let (back, on) = sides(own);
+                let next = laid.step(TextPosition::downstream(end_of_first), on, character);
+                assert_eq!(next, TextPosition::downstream(end_of_first + 1), "{what}");
+                let before = laid.step(next, back, character);
+                assert_eq!(before, TextPosition::downstream(end_of_first), "{what}");
+                for offset in [0, end_of_first, text.len()] {
+                    let at = TextPosition::downstream(offset);
+                    assert_eq!(laid.reading(at), own, "{what} at {offset}");
+                }
+            }
+        }
+    }
+    for (text, reads) in [("", Rtl), ("- ", Rtl), ("12", Ltr), ("ab \u{5D0}", Rtl)] {
+        for laid in Laid::both(text, Rtl, f64::INFINITY) {
+            let at = TextPosition::downstream(0);
+            assert_eq!(laid.reading(at), reads, "{text:?} in right-to-left text");
+        }
+    }
 }

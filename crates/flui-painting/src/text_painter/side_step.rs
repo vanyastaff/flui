@@ -17,8 +17,10 @@ trait Lines {
     /// The direction the lines start from.
     fn direction(&self) -> TextDirection;
     fn beside(&self, position: TextPosition, side: LineSide) -> Beside;
-    fn line_edge(&self, line: usize, side: LineSide) -> Option<(TextPosition, TextDirection)>;
+    fn line_edge(&self, line: usize, side: LineSide) -> Option<TextPosition>;
     fn bounds(&self, line: usize) -> Option<TextLineBounds>;
+    /// The way the paragraph of `line` reads, where it does not turn.
+    fn reading(&self, line: usize) -> Option<TextDirection>;
 
     /// Where a caret at `from` goes to `side`. `unit` answers how far: the place in the text one
     /// unit on from a byte, or one back.
@@ -28,19 +30,14 @@ trait Lines {
         side: LineSide,
         unit: impl Fn(&str, usize, bool) -> usize,
     ) -> TextPosition {
-        let base = self.direction();
-        // Whether text of the lines' own direction goes on that way.
-        let onward = (side == LineSide::Right) == (base == TextDirection::Ltr);
         let Beside { line, run } = self.beside(from, side);
+        // Whether text of the paragraph's own direction goes on that way.
+        let base = self.reading(line).unwrap_or_else(|| self.direction());
+        let onward = (side == LineSide::Right) == (base == TextDirection::Ltr);
         let Some(bounds) = self.bounds(line) else {
             return from;
         };
-        let Some(RunBeside {
-            text,
-            direction,
-            ends_line,
-        }) = run
-        else {
+        let Some(RunBeside { text, direction }) = run else {
             // At the last end of the text there is nowhere to go, though the text may start or end
             // elsewhere on the line.
             if next_line(line, onward)
@@ -54,7 +51,7 @@ trait Lines {
             } else {
                 bounds.text.start
             };
-            return self.settle(line, &bounds, unit(self.text(), edge, onward), onward);
+            return self.settle(line, &bounds, unit(self.text(), edge, onward), side, base);
         };
         let forward = onward == (direction == base);
         let to = if forward {
@@ -62,8 +59,14 @@ trait Lines {
         } else {
             unit(self.text(), text.end, false)
         };
-        if ends_line && direction == base {
-            return self.settle(line, &bounds, to, onward);
+        // The paragraph's own text at the end of the line goes on past it.
+        let is_last = if onward {
+            text.end == bounds.text.end
+        } else {
+            text.start == bounds.text.start
+        };
+        if is_last && direction == base {
+            return self.settle(line, &bounds, to, side, base);
         }
         // The far side of what the step went over, which at the stretch's end is painted apart
         // from the text that follows.
@@ -74,21 +77,21 @@ trait Lines {
         }
     }
 
-    /// A caret at byte `to` of the text, where a step that goes `onward` or back from `line` took
-    /// it. On the line that way it stands at the near end first, where that shows text against
-    /// the lines' direction: `to` is at the far side of that text.
+    /// A caret at byte `to` of the text, where a step from `line` to `side` over text of `base` took
+    /// it. On the line that way it stands at the near end first, where that shows other text than
+    /// the line starts or ends with.
     fn settle(
         &self,
         line: usize,
         bounds: &TextLineBounds,
         to: usize,
-        onward: bool,
+        side: LineSide,
+        base: TextDirection,
     ) -> TextPosition {
-        let base = self.direction();
-        let near = if onward == (base == TextDirection::Ltr) {
-            LineSide::Left
-        } else {
-            LineSide::Right
+        let onward = (side == LineSide::Right) == (base == TextDirection::Ltr);
+        let near = match side {
+            LineSide::Left => LineSide::Right,
+            LineSide::Right => LineSide::Left,
         };
         let turned = next_line(line, onward).and_then(|next| {
             let there = self.bounds(next)?;
@@ -97,8 +100,13 @@ trait Lines {
             } else {
                 to < bounds.text.start
             };
-            let (edge, direction) = self.line_edge(next, near)?;
-            (left && direction != base).then_some(edge)
+            let entry = if onward {
+                there.text.start
+            } else {
+                there.text.end
+            };
+            let edge = self.line_edge(next, near)?;
+            (left && edge.offset != entry).then_some(edge)
         });
         turned.unwrap_or(TextPosition::downstream(to))
     }
@@ -131,12 +139,19 @@ impl Lines for Paragraph<'_> {
             .beside(position, side)
     }
 
-    fn line_edge(&self, line: usize, side: LineSide) -> Option<(TextPosition, TextDirection)> {
+    fn line_edge(&self, line: usize, side: LineSide) -> Option<TextPosition> {
         self.0.laid_out("step_to_side").layout.line_edge(line, side)
     }
 
     fn bounds(&self, line: usize) -> Option<TextLineBounds> {
         self.0.line_bounds(line)
+    }
+
+    fn reading(&self, line: usize) -> Option<TextDirection> {
+        self.0
+            .laid_out("reading_direction")
+            .layout
+            .paragraph_reading(line)
     }
 }
 
@@ -155,12 +170,16 @@ impl Lines for Blocks<'_> {
         self.0.beside(position, side)
     }
 
-    fn line_edge(&self, line: usize, side: LineSide) -> Option<(TextPosition, TextDirection)> {
+    fn line_edge(&self, line: usize, side: LineSide) -> Option<TextPosition> {
         self.0.line_edge(line, side)
     }
 
     fn bounds(&self, line: usize) -> Option<TextLineBounds> {
         self.0.line_bounds(line)
+    }
+
+    fn reading(&self, line: usize) -> Option<TextDirection> {
+        self.0.paragraph_reading(line)
     }
 }
 
@@ -190,6 +209,23 @@ impl TextPainter {
     ) -> TextPosition {
         Paragraph(self).step(from, side, unit)
     }
+
+    /// The way the paragraph of a caret at `position` reads: that of its words, where they all read one
+    /// way, and the text's own where they turn or there are none.
+    ///
+    /// It says which side of the line is on in the text for a key that names a side and moves by
+    /// the text: English in a field of a right-to-left application goes on to the right.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](Self::layout) has not been called.
+    #[must_use]
+    pub fn reading_direction(&self, position: TextPosition) -> TextDirection {
+        let lines = Paragraph(self);
+        lines
+            .reading(self.line_of(position))
+            .unwrap_or_else(|| lines.direction())
+    }
 }
 
 impl LongTextPainter {
@@ -207,5 +243,17 @@ impl LongTextPainter {
         unit: impl Fn(&str, usize, bool) -> usize,
     ) -> TextPosition {
         Blocks(self).step(from, side, unit)
+    }
+
+    /// The way the paragraph of a caret at `position` reads, as [`TextPainter::reading_direction`]
+    /// answers.
+    ///
+    /// # Panics
+    ///
+    /// Panics without a [layout](Self::has_layout).
+    #[must_use]
+    pub fn reading_direction(&self, position: TextPosition) -> TextDirection {
+        self.paragraph_reading(self.line_of(position))
+            .unwrap_or_else(|| self.text_direction())
     }
 }

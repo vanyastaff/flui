@@ -2,9 +2,10 @@
 
 use std::ops::{Bound, Range, RangeBounds};
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::Offset;
 use flui_foundation::inspect::{ToValue, Value};
-use flui_painting::typography::TextPosition;
+use flui_painting::typography::{LineSide, TextPosition};
 use flui_painting::{TextMeasurement, TextMeasurementError};
 use flui_rendering::RenderUpdateImpact;
 
@@ -259,5 +260,50 @@ impl RenderEditable {
             position: self.text.position_for_offset(Offset::new(x, y)),
             x,
         })
+    }
+
+    /// Where a caret at `from` goes one step to `side` of the screen, over the text painted there:
+    /// [`TextPainter::step_to_side`](flui_painting::TextPainter::step_to_side), which also says
+    /// what `unit` answers. `None` before layout.
+    #[must_use]
+    pub fn step_to_side(
+        &self,
+        from: TextPosition,
+        side: LineSide,
+        unit: impl Fn(&str, usize, bool) -> usize,
+    ) -> Option<TextPosition> {
+        self.text.has_layout().then(|| {
+            let from = self.clamped(from);
+            self.clamped(self.text.step_to_side(from, side, unit))
+        })
+    }
+
+    /// The way the paragraph of a caret at `position` reads:
+    /// [`TextPainter::reading_direction`](flui_painting::TextPainter::reading_direction). `None`
+    /// before layout.
+    #[must_use]
+    pub fn reading_direction(&self, position: TextPosition) -> Option<TextDirection> {
+        (self.text.has_layout()).then(|| self.text.reading_direction(self.clamped(position)))
+    }
+
+    /// Where a caret stands at the `side` end of what is painted of `range`, when that is on one
+    /// line. `None` for a range over several lines, whose ends are its first byte and its last, and
+    /// before layout.
+    #[must_use]
+    pub fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        if !self.text.has_layout() {
+            return None;
+        }
+        let line = |position| self.text.line_of(self.clamped(position));
+        if line(TextPosition::downstream(range.start)) != line(TextPosition::upstream(range.end)) {
+            return None;
+        }
+        let boxes = self.text.boxes_for_selection(range);
+        let edge = match side {
+            LineSide::Left => boxes.first()?.rect.left(),
+            LineSide::Right => boxes.last()?.rect.right(),
+        };
+        let middle = boxes.first()?.rect.center().y;
+        Some(self.clamped(self.text.position_for_offset(Offset::new(edge, middle))))
     }
 }

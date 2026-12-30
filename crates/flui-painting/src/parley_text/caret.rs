@@ -61,11 +61,15 @@ impl Placed {
     }
 
     fn direction(&self) -> TextDirection {
-        if self.rtl {
-            TextDirection::Rtl
-        } else {
-            TextDirection::Ltr
-        }
+        direction_of(self.rtl)
+    }
+}
+
+fn direction_of(rtl: bool) -> TextDirection {
+    if rtl {
+        TextDirection::Rtl
+    } else {
+        TextDirection::Ltr
     }
 }
 
@@ -110,8 +114,6 @@ pub(crate) struct Beside {
 pub(crate) struct RunBeside {
     pub(crate) text: Range<usize>,
     pub(crate) direction: TextDirection,
-    /// Whether it goes on to the end of the line on that side.
-    pub(crate) ends_line: bool,
 }
 
 impl PlacedLine {
@@ -195,7 +197,6 @@ fn run_of<'a>(
     Some(RunBeside {
         text,
         direction: first.direction(),
-        ends_line: clusters.peek().is_none(),
     })
 }
 
@@ -362,6 +363,13 @@ impl ParagraphLayout {
                 leading,
             ),
             (Some(before), _) if position.affinity == TextAffinity::Upstream => trailing(before),
+            // Before a hard break the caret ends the line's text, as it does on the last line,
+            // which has none.
+            (Some(before), Some((line, at)))
+                if before.0 == line && lines[line].clusters[at].hard_break =>
+            {
+                trailing(before)
+            }
             (_, Some(after)) => leading(after),
             (Some(before), None) => trailing(before),
             (None, None) => {
@@ -392,13 +400,9 @@ impl ParagraphLayout {
         }
     }
 
-    /// Where a caret stands at the `side` end of line `index`, and the direction of the text it
-    /// is beside there; `None` for a line that shows no text, or past the last kept one.
-    pub(crate) fn line_edge(
-        &self,
-        index: usize,
-        side: LineSide,
-    ) -> Option<(TextPosition, TextDirection)> {
+    /// Where a caret stands at the `side` end of line `index`; `None` for a line that shows no
+    /// text, or past the last kept one.
+    pub(crate) fn line_edge(&self, index: usize, side: LineSide) -> Option<TextPosition> {
         let mut shown =
             (self.placed_lines().get(index)?.clusters.iter()).filter(|cluster| !cluster.hard_break);
         let cluster = match side {
@@ -410,7 +414,7 @@ impl ParagraphLayout {
         } else {
             TextPosition::downstream(cluster.range.start)
         };
-        Some((position, cluster.direction()))
+        Some(position)
     }
 
     /// The top-left of the caret before the text at `position`, in the
@@ -426,6 +430,46 @@ impl ParagraphLayout {
     /// The line the caret at `position` is painted on.
     pub(crate) fn line_of(&self, position: TextPosition) -> usize {
         self.caret_at(self.placed_lines(), position).1
+    }
+
+    /// The way the paragraph of line `index` reads, where all its words and numbers read one way,
+    /// each after the other; `None` where they turn, and for a paragraph without any.
+    pub(crate) fn paragraph_reading(&self, index: usize) -> Option<TextDirection> {
+        let lines = self.placed_lines();
+        let wraps = |pair: &[PlacedLine]| pair[0].text_end == pair[1].text_start;
+        let above = lines.get(..=index)?;
+        let start = index
+            - above
+                .windows(2)
+                .rev()
+                .take_while(|pair| wraps(pair))
+                .count();
+        let end = index
+            + lines[index..]
+                .windows(2)
+                .take_while(|pair| wraps(pair))
+                .count();
+        let mut reading = None;
+        for line in &lines[start..=end] {
+            let mut last: Option<&Placed> = None;
+            for next in line.clusters.iter().filter(|cluster| {
+                let text = self.shaping.text.get(cluster.range.clone());
+                text.is_some_and(|text| text.contains(char::is_alphanumeric))
+            }) {
+                let follows = last.is_none_or(|last| {
+                    if next.rtl {
+                        next.range.end <= last.range.start
+                    } else {
+                        last.range.end <= next.range.start
+                    }
+                });
+                if !follows || *reading.get_or_insert(next.rtl) != next.rtl {
+                    return None;
+                }
+                last = Some(next);
+            }
+        }
+        reading.map(direction_of)
     }
 
     /// Where line `index` is and which text it holds, `None` past the last
