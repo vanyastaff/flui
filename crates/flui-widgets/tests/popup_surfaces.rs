@@ -560,7 +560,7 @@ fn sized(width: f64, height: f64) -> PopupRoute<u32> {
 /// Red-check: build the page where the window's text style does not reach it.
 /// ```diff
 /// src/navigator/anchored_page.rs
-/// -            page: Child::some(view.page.clone()),
+/// -            page: Child::some(OnPopupSurface(view.page.clone())),
 /// +            page: Child::some(crate::DefaultTextStyle::new(Default::default(), view.page.clone())),
 /// ```
 #[test]
