@@ -402,6 +402,9 @@ pub(crate) struct ScrollOwner {
     /// policy at its release.
     contact_origin: Cell<Option<(InputSequenceId, f64)>>,
     driving: RefCell<Option<Driving>>,
+    /// The offset and the extents the position last notified with, which tell whether new extents
+    /// moved what this leaf rests on ([`settle_at_new_extents`](Self::settle_at_new_extents)).
+    told: Cell<Option<ScrollMetrics>>,
     /// The key that holds the keyboard sequence open.
     keyboard: RefCell<Option<KeyHold>>,
     /// The drag autoscrolling this leaf, and the sequence its frames step.
@@ -450,6 +453,7 @@ impl ScrollOwner {
             contact: RefCell::new(None),
             contact_origin: Cell::new(None),
             driving: RefCell::new(None),
+            told: Cell::new(None),
             keyboard: RefCell::new(None),
             autoscroll: RefCell::new(None),
         })
@@ -1336,8 +1340,52 @@ impl ScrollOwner {
     /// ([`follow_extents`](Self::follow_extents)).
     pub(crate) fn follow_content_extents(self: &Rc<Self>) {
         let mut failure = FirstPanic::new();
-        let _ = self.follow_extents(&mut failure);
+        let now = ScrollMetrics::from(&self.controller.position());
+        let before = self.told.replace(Some(now));
+        if !self.follow_extents(&mut failure)
+            && let Some(before) = before
+        {
+            self.settle_at_new_extents(&before, &now, &mut failure);
+        }
         failure.resume();
+    }
+
+    /// A leaf that rested on a target of its snap policy goes on resting on one: extents that moved
+    /// an end it stood at can leave it between two, and it settles as a release from rest would. One
+    /// that was elsewhere, as a jump puts it, stays where it is.
+    fn settle_at_new_extents(
+        self: &Rc<Self>,
+        before: &ScrollMetrics,
+        now: &ScrollMetrics,
+        failure: &mut FirstPanic,
+    ) {
+        let ends = |metrics: &ScrollMetrics| {
+            [metrics.min_scroll_extent, metrics.max_scroll_extent].map(f64::to_bits)
+        };
+        if ends(before) == ends(now) || !self.alive.get() || self.in_pass() || !self.rests() {
+            return;
+        }
+        let Some(snap) = self.snap() else {
+            return;
+        };
+        let is_on_target = |metrics: &ScrollMetrics| {
+            (snap_target(&*snap, metrics, 0.0, metrics.pixels) - metrics.pixels).abs() < AT_TARGET
+        };
+        // The policy is user code.
+        let leaves_it = failure.contain(|| is_on_target(before) && !is_on_target(now));
+        if leaves_it != Some(true) || self.awaits_settle() {
+            return;
+        }
+        let Some(id) = self.mint() else {
+            return;
+        };
+        let sequence = self.begin_programmatic(id, failure);
+        sequence.finish_input();
+        let ratio = self.device_pixel_ratio();
+        if self.start_run(&sequence, 0, 0.0, ratio, failure) != RunStart::Running {
+            Self::settle(&sequence, ScrollEndReason::Released, failure);
+        }
+        self.end_activity_at_rest(failure);
     }
 
     /// Rebuild the release run the owner drives when the content extents
