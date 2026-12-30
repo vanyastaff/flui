@@ -723,9 +723,10 @@ pub(crate) fn a_row_that_asks_where_its_drawing_is_is_measured_under_its_own_cli
         (1 + 3, 1 + 2),
         "strip 3, the row, its strip"
     );
-    for _ in 0..2 {
+    // The first repaint walks the window and the three strips in view, the second takes the strips.
+    for painted in [1 + 3, 1] {
         stage.owner.mark_needs_paint(row);
-        assert_eq!(work(&mut stage), (1 + 3, 2));
+        assert_eq!(work(&mut stage), (painted, 2));
         assert_eq!(stage.owner.take_paint_panics().panics.len(), 0);
     }
 }
