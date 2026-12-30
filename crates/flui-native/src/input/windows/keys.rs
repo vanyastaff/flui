@@ -36,7 +36,7 @@
 //! (`VK_PACKET`) sends a surrogate pair as two keystrokes, each with one half.
 //! [`join_wm_chars`] joins the halves on either way.
 
-use flui_platform::input::keyboard::{Code, Key, NamedKey};
+use flui_platform::input::keyboard::{Code, Key, Modifiers, NamedKey};
 use flui_platform::input::pointer::PointerButton;
 
 // Virtual-key codes, from `winuser.h`. Raw `u16` rather than the `windows`
@@ -175,6 +175,35 @@ pub fn mapped_scan_code(mapped: u32) -> (u16, bool) {
         return (0x45, false);
     }
     ((mapped & 0xFF) as u16, mapped >> 8 == 0xE0)
+}
+
+/// The modifiers a message was sent with, where `state` is `GetKeyState`: a
+/// key is held while its high-order bit is set, and a lock is on while its
+/// low-order bit is.
+///
+/// AltGr reads as Control and Alt, as Windows reports it, never as
+/// [`Modifiers::ALT_GRAPH`]: the two keys held at once read the same. No key
+/// state tells of Fn, which a keyboard keeps to itself.
+#[must_use]
+pub fn modifiers_of_key_states(state: impl Fn(u16) -> i16) -> Modifiers {
+    let held = [
+        (vk::SHIFT, Modifiers::SHIFT),
+        (vk::CONTROL, Modifiers::CONTROL),
+        (vk::MENU, Modifiers::ALT),
+        (vk::LWIN, Modifiers::META),
+        (vk::RWIN, Modifiers::META),
+    ]
+    .into_iter()
+    .filter(|(key, _)| state(*key) < 0);
+    let on = [
+        (vk::CAPITAL, Modifiers::CAPS_LOCK),
+        (vk::NUMLOCK, Modifiers::NUM_LOCK),
+        (vk::SCROLL, Modifiers::SCROLL_LOCK),
+    ]
+    .into_iter()
+    .filter(|(key, _)| state(*key) & 1 != 0);
+    held.chain(on)
+        .fold(Modifiers::NONE, |all, (_, modifier)| all | modifier)
 }
 
 /// The letter outside ASCII that a system keydown typed, from the UTF-16 units
@@ -521,5 +550,49 @@ mod surrogates {
             let (kept, text) = join_wm_chars(held, units);
             assert_eq!((kept, text.as_deref()), joined, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn key_states_say_which_modifiers_are_held_and_which_locks_are_on() {
+    /// Virtual keys and what `GetKeyState` answers for each; 0 for the rest.
+    type States = &'static [(u16, i16)];
+    const HELD: i16 = i16::MIN;
+    const ON: i16 = 1;
+    let cases: [(&str, States, Modifiers); 9] = [
+        ("nothing", &[], Modifiers::NONE),
+        ("Shift", &[(vk::SHIFT, HELD)], Modifiers::SHIFT),
+        ("either logo key", &[(vk::RWIN, HELD)], Modifiers::META),
+        (
+            "a held key's toggle bit is no lock",
+            &[(vk::CONTROL, ON), (vk::LWIN, ON)],
+            Modifiers::NONE,
+        ),
+        ("Caps Lock", &[(vk::CAPITAL, ON)], Modifiers::CAPS_LOCK),
+        ("Num Lock", &[(vk::NUMLOCK, ON)], Modifiers::NUM_LOCK),
+        ("Scroll Lock", &[(vk::SCROLL, ON)], Modifiers::SCROLL_LOCK),
+        (
+            "a lock key held as it turns its lock off",
+            &[(vk::CAPITAL, HELD)],
+            Modifiers::NONE,
+        ),
+        (
+            "AltGr",
+            &[
+                (vk::CONTROL, HELD),
+                (vk::LCONTROL, HELD),
+                (vk::MENU, HELD),
+                (vk::RMENU, HELD),
+            ],
+            Modifiers::CONTROL | Modifiers::ALT,
+        ),
+    ];
+    for (name, states, modifiers) in cases {
+        let state = |key| {
+            let of_key = states.iter().find(|(of, _)| *of == key);
+            of_key.map_or(0, |(_, state)| *state)
+        };
+        assert_eq!(modifiers_of_key_states(state), modifiers, "{name}");
     }
 }

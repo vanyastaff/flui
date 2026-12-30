@@ -36,7 +36,7 @@ pub mod keys {
 
     #![forbid(unsafe_code)]
 
-    use flui_platform::input::keyboard::{Code, ImeComposition, NamedKey};
+    use flui_platform::input::keyboard::{Code, ImeComposition, Modifiers, NamedKey};
 
     use crate::input::physical_keys::code_of_evdev;
 
@@ -102,6 +102,44 @@ pub mod keys {
     #[must_use]
     pub const fn character_meta_state(meta_state: u32) -> u32 {
         meta_state & !(META_CTRL_MASK | META_META_MASK)
+    }
+
+    /// `KeyEvent.META_SHIFT_ON` and the other flags of a meta state that stand
+    /// for a modifier or a lock. `KeyEvent.normalizeMetaState` sets each beside
+    /// the flag of the side that is held.
+    mod meta {
+        pub(super) const SHIFT_ON: u32 = 0x1;
+        pub(super) const ALT_ON: u32 = 0x2;
+        pub(super) const SYM_ON: u32 = 0x4;
+        pub(super) const FUNCTION_ON: u32 = 0x8;
+        pub(super) const CTRL_ON: u32 = 0x1000;
+        pub(super) const META_ON: u32 = 0x1_0000;
+        pub(super) const CAPS_LOCK_ON: u32 = 0x10_0000;
+        pub(super) const NUM_LOCK_ON: u32 = 0x20_0000;
+        pub(super) const SCROLL_LOCK_ON: u32 = 0x40_0000;
+    }
+
+    /// The modifiers a key's or a motion's `getMetaState` states.
+    ///
+    /// The right Alt reads as Alt, never as [`Modifiers::ALT_GRAPH`]: the
+    /// device's key map decides whether that key is AltGr, and the state does
+    /// not say.
+    #[must_use]
+    pub fn modifiers_of_meta_state(meta_state: u32) -> Modifiers {
+        [
+            (meta::SHIFT_ON, Modifiers::SHIFT),
+            (meta::ALT_ON, Modifiers::ALT),
+            (meta::SYM_ON, Modifiers::SYMBOL),
+            (meta::FUNCTION_ON, Modifiers::FN),
+            (meta::CTRL_ON, Modifiers::CONTROL),
+            (meta::META_ON, Modifiers::META),
+            (meta::CAPS_LOCK_ON, Modifiers::CAPS_LOCK),
+            (meta::NUM_LOCK_ON, Modifiers::NUM_LOCK),
+            (meta::SCROLL_LOCK_ON, Modifiers::SCROLL_LOCK),
+        ]
+        .into_iter()
+        .filter(|(flag, _)| meta_state & flag != 0)
+        .fold(Modifiers::NONE, |held, (_, modifier)| held | modifier)
     }
 
     #[cfg(any(target_os = "android", test))]
@@ -1494,9 +1532,9 @@ use flui_foundation::sync::CrossThreadMutex;
 #[cfg(target_os = "android")]
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState};
 #[cfg(target_os = "android")]
-use flui_platform::{EventTime, input::keyboard::Modifiers as OwnedModifiers};
+use flui_platform::{EventTime, input::keyboard::Modifiers};
 #[cfg(target_os = "android")]
-use keyboard_types::{Modifiers, NamedKey as UpstreamNamedKey};
+use keyboard_types::NamedKey as UpstreamNamedKey;
 #[cfg(target_os = "android")]
 use smallvec::SmallVec;
 
@@ -1857,7 +1895,7 @@ impl AndroidInputState {
             action_button: u32::from(event.action_button()),
             buttons: event.button_state().0,
             canceled: event.flags().0 & FLAG_CANCELED != 0,
-            modifiers: owned_modifiers(event.meta_state()),
+            modifiers: keys::modifiers_of_meta_state(event.meta_state().0),
             time: self.motion.event_time(event.event_time()),
             pointers: &pointers,
         };
@@ -1923,25 +1961,6 @@ fn axes(value: &dyn Fn(Axis) -> f32) -> Axes {
     }
 }
 
-#[cfg(target_os = "android")]
-fn owned_modifiers(meta: android_activity::input::MetaState) -> OwnedModifiers {
-    let native = convert_meta_state(meta);
-    let mut owned = OwnedModifiers::NONE;
-    for (from, to) in [
-        (Modifiers::SHIFT, OwnedModifiers::SHIFT),
-        (Modifiers::ALT, OwnedModifiers::ALT),
-        (Modifiers::CONTROL, OwnedModifiers::CONTROL),
-        (Modifiers::META, OwnedModifiers::META),
-        (Modifiers::CAPS_LOCK, OwnedModifiers::CAPS_LOCK),
-        (Modifiers::NUM_LOCK, OwnedModifiers::NUM_LOCK),
-    ] {
-        if native.contains(from) {
-            owned |= to;
-        }
-    }
-    owned
-}
-
 /// Convert an Android `KeyEvent` to a `PlatformInput`. `composing` is whether
 /// the input method composes now: a key it passed on during a composition is
 /// still its own ([`keys::key_composition`]) and feeds no dead-key
@@ -1982,8 +2001,8 @@ fn convert_key_event(
             .unwrap_or(UpstreamNamedKey::Unidentified),
         named => named,
     };
-    let modifiers = convert_meta_state(event.meta_state());
-    let chord = modifiers.intersects(Modifiers::CONTROL | Modifiers::META);
+    let modifiers = keys::modifiers_of_meta_state(event.meta_state().0);
+    let chord = modifiers.contains(Modifiers::CONTROL) || modifiers.contains(Modifiers::META);
     if composing || (typing && chord) {
         dead_keys.interrupt();
     }
@@ -2013,7 +2032,7 @@ fn convert_key_event(
 
     let event = KeyEvent::new(state, key, code, time)
         .with_location(crate::input::keys::location_for_code(code))
-        .with_modifiers(adapter::modifiers(modifiers))
+        .with_modifiers(modifiers)
         .with_composition(keys::key_composition(composing));
     Some(PlatformInput::Keyboard(
         pressed_as.settle(Some(keycode_i32), event),
@@ -2109,43 +2128,6 @@ fn fallback_character(keycode: i32, modifiers: Modifiers) -> Option<char> {
     Some(if shift { shifted } else { plain })
 }
 
-/// Convert Android `MetaState` to `keyboard_types::Modifiers`.
-#[cfg(target_os = "android")]
-fn convert_meta_state(meta: android_activity::input::MetaState) -> Modifiers {
-    // MetaState is a newtype wrapping u32: MetaState(pub u32)
-    let bits: u32 = meta.0;
-    let mut mods = Modifiers::empty();
-
-    // Android meta state flags
-    const META_SHIFT: u32 = 0x01;
-    const META_ALT: u32 = 0x02;
-    const META_CTRL: u32 = 0x1000;
-    const META_META: u32 = 0x10000;
-    const META_CAPS_LOCK: u32 = 0x0010_0000;
-    const META_NUM_LOCK: u32 = 0x0020_0000;
-
-    if bits & META_SHIFT != 0 {
-        mods |= Modifiers::SHIFT;
-    }
-    if bits & META_ALT != 0 {
-        mods |= Modifiers::ALT;
-    }
-    if bits & META_CTRL != 0 {
-        mods |= Modifiers::CONTROL;
-    }
-    if bits & META_META != 0 {
-        mods |= Modifiers::META;
-    }
-    if bits & META_CAPS_LOCK != 0 {
-        mods |= Modifiers::CAPS_LOCK;
-    }
-    if bits & META_NUM_LOCK != 0 {
-        mods |= Modifiers::NUM_LOCK;
-    }
-
-    mods
-}
-
 /// The distance one unit of a wheel or a scrolling axis moves: the public
 /// API26 factors, or the public theme attribute on API21–25, projected through
 /// the same Activity resource metrics that produced the measurement. The loop
@@ -2222,7 +2204,7 @@ mod tests {
                 mapped_char(
                     mapped,
                     ui_events::keyboard::android::KEYCODE_A,
-                    Modifiers::empty()
+                    Modifiers::NONE
                 ),
                 expected
             );
@@ -2232,7 +2214,7 @@ mod tests {
             (54, Modifiers::CAPS_LOCK, 'Z'),
             (29, Modifiers::SHIFT | Modifiers::CAPS_LOCK, 'a'),
             (8, Modifiers::SHIFT, '!'),
-            (11, Modifiers::empty(), '4'),
+            (11, Modifiers::NONE, '4'),
             (76, Modifiers::SHIFT, '?'),
         ] {
             assert_eq!(

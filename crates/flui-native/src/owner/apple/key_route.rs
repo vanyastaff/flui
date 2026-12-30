@@ -19,10 +19,11 @@ pub(crate) struct Chord {
 }
 
 impl Chord {
+    /// The chord of `event`: a lock that is on is no part of it.
     pub(crate) fn of(event: &KeyEvent) -> Self {
         Self {
             key: event.key.clone(),
-            modifiers: event.modifiers,
+            modifiers: event.modifiers.without_locks(),
         }
     }
 
@@ -675,7 +676,15 @@ mod tests {
         };
         assert!(route.may_press(&copy), "chosen from the menu");
         assert!(!presses(1, Some(&copy)));
-        assert!(!presses(2, Some(&Chord::command("C", false))), "Caps Lock");
+        assert!(
+            !presses(2, Some(&Chord::command("C", false))),
+            "a letter Caps Lock wrote large"
+        );
+        let locked = Chord {
+            modifiers: Modifiers::META | Modifiers::CAPS_LOCK,
+            ..Chord::command("C", false)
+        };
+        assert!(!presses(5, Some(&locked)), "Caps Lock as a modifier");
         assert!(
             presses(3, Some(&Chord::command("c", true))),
             "the user's key"
