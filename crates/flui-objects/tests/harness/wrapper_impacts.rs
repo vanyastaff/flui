@@ -27,7 +27,8 @@ use flui_objects::{
     RenderMergeSemantics, RenderMetadata, RenderMouseRegion, RenderNativeView, RenderPaintAnchor,
     RenderPopup, RenderPressPassThrough, RenderRepaintBoundary, RenderSemanticsAnnotations,
     RenderShaderMask, RenderSliverSemanticsAnnotations, RenderSubtreeAnchor, RenderTapRegion,
-    RenderTapRegionScope, RenderVisibility, ScrollItems, ScrolledItem, SubtreeAnchor,
+    RenderTapRegionScope, RenderVisibility, RoutedActions, ScrollItems, ScrolledItem,
+    SemanticsActionRoute, SubtreeAnchor,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::{
@@ -38,7 +39,8 @@ use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::input_regions::InputRegionKind;
 use flui_rendering::layout::{Mounted, Render, Targets};
 use flui_rendering::view::ScrollPosition;
-use flui_semantics::SemanticsActionHandler;
+use flui_semantics::arguments::ArgumentForms;
+use flui_semantics::{SemanticsAction, SemanticsActionHandler};
 
 #[derive(Debug)]
 struct NoItems;
@@ -111,6 +113,17 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
     let lane = InteractionLane::try_new().expect("interaction lane");
     let owner = lane.dispatch_handle();
     let registered = "the lane is entered";
+    let table = lane
+        .enter(|| owner.register_local_payload(Rc::new(())))
+        .expect(registered);
+    let routed_by = |handler: SemanticsActionHandler| {
+        SemanticsActionRoute::new(table.clone(), handler)
+            .with_assistive_focus(Rc::new(|_within| {}))
+    };
+    let route = routed_by(SemanticsActionHandler::new(|_call| {}));
+    let other_route = routed_by(SemanticsActionHandler::new(|_call| {}));
+    let clicks = || RoutedActions::new(route.clone(), [SemanticsAction::Click]);
+    let routing = |routed: RoutedActions| about().with_routed_actions(Some(routed));
     let outline = |size: Size| Path::rectangle(Rect::from_origin_size(Point::ZERO, size));
     let (
         path_target,
@@ -286,6 +299,56 @@ pub(crate) fn harness_wrapper_updates_ask_for_the_marks_their_change_needs() {
             "RenderSemanticsAnnotations.custom_actions",
             marks!(offering, false, true),
             SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.routed_actions, offered",
+            marks!(
+                |routed: Option<RoutedActions>| about().with_routed_actions(routed),
+                None,
+                Some(clicks())
+            ),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.routed_actions, another action",
+            marks!(
+                routing,
+                clicks(),
+                RoutedActions::new(route.clone(), [SemanticsAction::Focus])
+            ),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.routed_actions, another handler",
+            marks!(
+                routing,
+                clicks(),
+                RoutedActions::new(other_route.clone(), [SemanticsAction::Click])
+            ),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.routed_actions, arguments",
+            marks!(
+                routing,
+                clicks(),
+                clicks().with_click_arguments(Some(ArgumentForms::default()))
+            ),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.routed_actions, the assistive cursor",
+            marks!(routing, clicks(), clicks().hearing_assistive_focus(true)),
+            SEM,
+        ),
+        (
+            "RenderSemanticsAnnotations.routed_actions, a route that offers none",
+            marks!(
+                |routed: Option<RoutedActions>| about().with_routed_actions(routed),
+                None,
+                Some(RoutedActions::new(route.clone(), []))
+            ),
+            NONE,
         ),
         (
             "RenderSemanticsAnnotations.refresh_sources",

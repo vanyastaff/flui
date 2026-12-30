@@ -13,7 +13,10 @@ use flui_rendering::{
     pipeline::LocalRenderInvalidationHandle,
     view::{ScrollPosition, ViewportOffset},
 };
+use flui_semantics::arguments::ArgumentForms;
 use flui_semantics::{CustomActionId, NumericRange, SemanticsAction};
+use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -121,6 +124,111 @@ impl std::fmt::Debug for SemanticsActionRoute {
         f.debug_struct("SemanticsActionRoute")
             .field("target", &self.target)
             .finish_non_exhaustive()
+    }
+}
+
+/// The actions a node offers through the owner's lane: all of them reach their handlers by one
+/// route, so another build of the same actions compares equal whatever closures it brought.
+#[derive(Clone, Debug)]
+pub struct RoutedActions {
+    route: SemanticsActionRoute,
+    actions: SmallVec<[SemanticsAction; 4]>,
+    /// What a click takes, where it is offered with arguments.
+    click_arguments: Option<ArgumentForms>,
+    /// Whether the node is told where the assistive technology's cursor is.
+    hears_assistive_focus: bool,
+}
+
+impl RoutedActions {
+    /// `actions`, each through the handler of `route`.
+    #[must_use]
+    pub fn new(
+        route: SemanticsActionRoute,
+        actions: impl IntoIterator<Item = SemanticsAction>,
+    ) -> Self {
+        Self {
+            route,
+            actions: actions.into_iter().collect(),
+            click_arguments: None,
+            hears_assistive_focus: false,
+        }
+    }
+
+    /// Offers a click with the arguments it takes, where `arguments` are given.
+    #[must_use]
+    pub fn with_click_arguments(mut self, arguments: Option<ArgumentForms>) -> Self {
+        self.click_arguments = arguments;
+        self
+    }
+
+    /// Whether the node is told where the assistive technology's cursor is, through the handler
+    /// the route has for it.
+    #[must_use]
+    pub const fn hearing_assistive_focus(mut self, hears: bool) -> Self {
+        self.hears_assistive_focus = hears;
+        self
+    }
+
+    fn assistive_focus_handler(&self) -> Option<&AssistiveFocusHandler> {
+        self.route
+            .assistive_focus_handler()
+            .filter(|_| self.hears_assistive_focus)
+    }
+
+    /// The actions of `routed`, where a node with them declares anything beyond its configuration.
+    fn declaring(routed: Option<&Self>) -> Option<&Self> {
+        routed.filter(|it| !it.declares_nothing())
+    }
+
+    /// Whether a node with these declares nothing beyond its own configuration.
+    fn declares_nothing(&self) -> bool {
+        self.actions.is_empty()
+            && self.click_arguments.is_none()
+            && self.assistive_focus_handler().is_none()
+    }
+
+    fn declare(&self, configuration: &mut SemanticsConfiguration) {
+        for &action in &self.actions {
+            configuration.add_action(action, self.route.handler().clone());
+        }
+        if let Some(arguments) = &self.click_arguments {
+            let handler = self.route.handler().clone().offering(arguments.clone());
+            configuration.add_action(SemanticsAction::Click, handler);
+        }
+        if let Some(handler) = self.assistive_focus_handler() {
+            configuration.add_assistive_focus_handler(Rc::clone(handler));
+        }
+    }
+
+    /// What other routed actions mark: the semantics where the node then declares something else.
+    /// Another ticket under the same handler is read by no phase.
+    #[expect(
+        clippy::ref_option,
+        reason = "`#[affects(by = …)]` hands the field itself"
+    )]
+    fn change(shown: &Option<Self>, next: &Option<Self>) -> RenderUpdateImpact {
+        let unchanged = match (
+            Self::declaring(shown.as_ref()),
+            Self::declaring(next.as_ref()),
+        ) {
+            (None, None) => true,
+            (Some(old), Some(new)) => {
+                old.route.handler().is(new.route.handler())
+                    && old.actions == new.actions
+                    && old.click_arguments == new.click_arguments
+                    && match (old.assistive_focus_handler(), new.assistive_focus_handler()) {
+                        (None, None) => true,
+                        (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        };
+        if unchanged {
+            RenderUpdateImpact::NONE
+        } else {
+            RenderUpdateImpact::SEMANTICS
+        }
     }
 }
 
@@ -234,16 +342,12 @@ impl Source for DescribedScroll {
     }
 }
 
-/// What another route marks: no phase reads it.
-const fn marks_nothing<T>(_: &T, _: &T) -> RenderUpdateImpact {
-    RenderUpdateImpact::NONE
-}
-
 /// A render object that annotates its subtree with semantics properties.
 #[derive(Debug, Clone, RenderConfig)]
 pub struct RenderSemanticsAnnotations {
+    /// Shared with the widget, which keeps its own while it is mounted.
     #[affects(semantics)]
-    configuration: SemanticsConfiguration,
+    configuration: Rc<SemanticsConfiguration>,
     #[affects(semantics)]
     container: bool,
     #[affects(semantics)]
@@ -254,8 +358,8 @@ pub struct RenderSemanticsAnnotations {
     block_user_actions: bool,
     #[affects(semantics)]
     reading_rank: i32,
-    #[affects(by = marks_nothing)]
-    action_route: Option<SemanticsActionRoute>,
+    #[affects(by = RoutedActions::change)]
+    routed_actions: Option<RoutedActions>,
     #[affects(semantics)]
     scroll: Option<Watched<DescribedScroll>>,
     #[affects(semantics)]
@@ -270,15 +374,15 @@ impl RenderSemanticsAnnotations {
     /// Creates a semantics-annotations render object from a ready
     /// configuration.
     #[must_use]
-    pub fn from_configuration(configuration: SemanticsConfiguration) -> Self {
+    pub fn from_configuration(configuration: impl Into<Rc<SemanticsConfiguration>>) -> Self {
         Self {
-            configuration,
+            configuration: configuration.into(),
             container: false,
             explicit_child_nodes: false,
             exclude_semantics: false,
             block_user_actions: false,
             reading_rank: 0,
-            action_route: None,
+            routed_actions: None,
             scroll: None,
             scroll_items: None,
             custom_actions: CustomActions::default(),
@@ -327,25 +431,30 @@ impl RenderSemanticsAnnotations {
         self
     }
 
-    /// The owner-lane route of this node's action handlers, if its widget
-    /// registered any. Data only: layout, paint, hit-testing and semantics
-    /// assembly never read it.
+    /// The owner-lane route of this node's action handlers, if its widget registered any.
     #[must_use]
-    pub const fn action_route(&self) -> Option<&SemanticsActionRoute> {
-        self.action_route.as_ref()
+    pub fn action_route(&self) -> Option<&SemanticsActionRoute> {
+        self.routed_actions.as_ref().map(|routed| &routed.route)
     }
 
-    /// This object with the owner-lane route of its action handlers.
+    /// This object offering `actions` beyond the configuration's own.
     #[must_use]
-    pub fn with_action_route(mut self, route: Option<SemanticsActionRoute>) -> Self {
-        self.action_route = route;
+    pub fn with_routed_actions(mut self, actions: Option<RoutedActions>) -> Self {
+        self.routed_actions = actions;
         self
     }
 
-    /// Returns the semantic properties configuration.
+    /// The properties this node declares, its routed actions among them.
     #[must_use]
-    pub const fn configuration(&self) -> &SemanticsConfiguration {
-        &self.configuration
+    pub fn configuration(&self) -> Cow<'_, SemanticsConfiguration> {
+        match RoutedActions::declaring(self.routed_actions.as_ref()) {
+            Some(routed) => {
+                let mut configuration = SemanticsConfiguration::clone(&self.configuration);
+                routed.declare(&mut configuration);
+                Cow::Owned(configuration)
+            }
+            None => Cow::Borrowed(&*self.configuration),
+        }
     }
 
     /// Whether this object introduces a semantics boundary.
@@ -389,7 +498,7 @@ impl RenderSemanticsAnnotations {
     }
 
     pub(crate) fn describe(&self, semantics: &mut SemanticsConfiguration) {
-        *semantics = self.configuration.clone();
+        *semantics = self.configuration().into_owned();
         self.custom_actions.describe(semantics);
         // A configuration that declares itself a boundary (a set, by its size
         // or its collection) stays one whatever the widget's `container`.
@@ -477,6 +586,7 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
     }
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        let configuration = self.configuration();
         out.field("container", &self.container).default(&false);
         out.field("explicit_child_nodes", &self.explicit_child_nodes)
             .default(&false);
@@ -485,22 +595,19 @@ impl flui_foundation::inspect::Inspect for RenderSemanticsAnnotations {
         out.field("block_user_actions", &self.block_user_actions)
             .default(&false);
         out.field("reading_rank", &self.reading_rank).default(&0);
-        out.field("has_semantics", &self.configuration.has_been_annotated())
+        out.field("has_semantics", &configuration.has_been_annotated())
             .default(&false);
         // The shape of a `GestureDetector`'s action-advertising helper node,
         // so a test asking for a control's own wrapper can leave it out.
-        out.field("actions_only", &self.configuration.is_actions_only())
+        out.field("actions_only", &configuration.is_actions_only())
             .default(&false);
         // The shape of a `Focus` widget's focus-state node, left out the same
         // way.
-        out.field(
-            "focus_state_only",
-            &self.configuration.is_focus_state_only(),
-        )
-        .default(&false);
+        out.field("focus_state_only", &configuration.is_focus_state_only())
+            .default(&false);
         // What it annotates (a route's page wrapper's `scopes_route` and `names_route`
         // among it), so the `Configuration` seam sees an annotation the update left behind.
-        flui_foundation::inspect::Inspect::inspect(&self.configuration, out);
+        flui_foundation::inspect::Inspect::inspect(&*configuration, out);
         // The custom actions added after the configuration's own, by label: whether a gated
         // one is offered is its gate's answer, code this description does not run.
         let gated = self
