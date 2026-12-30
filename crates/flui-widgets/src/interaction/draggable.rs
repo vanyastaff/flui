@@ -1094,7 +1094,7 @@ impl ViewState<Draggable> for DraggableState {
     }
 
     /// Re-acquires the capabilities and the overlay, and replaces the
-    /// recognizers when the arena, the gesture policy or an enclosing menu's
+    /// recognizers when the arena, the gesture policy or, for a long press, an enclosing menu's
     /// hold changed (ADR-0208).
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.acquire(ctx);
