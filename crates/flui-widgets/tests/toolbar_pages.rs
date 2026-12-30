@@ -202,7 +202,7 @@ pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
 ///
 /// Red-check: take the `Center` out of `plain_look`.
 /// ```diff
-/// src/text/selection_menu/toolbar_pages.rs
+/// src/text/selection_menu/mod.rs
 /// -    let glyph = Center::new()
 /// -        .width_factor(1.0)
 /// -        .height_factor(1.0)
