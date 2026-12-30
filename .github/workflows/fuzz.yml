@@ -31,10 +31,11 @@ name: Fuzz
 # limits, runs it again with the same flags, and its fix adds the input's case
 # to the owning crate's tests (docs/testing.md, "Fuzzing").
 #
-# The `models` job runs the models of the widgets over many more random cases
-# than a pull request does (docs/testing.md, "A deep run of the models").
+# The `models` job runs the models of the widgets and of the composition ledger
+# over 64 times the random cases
+# a pull request draws (docs/testing.md, "A deep run of the models").
 #
-# No pull request runs it (ADR-0376): a change to a target, its seeds or what it
+# No pull request runs this workflow (ADR-0376): a change to a target, its seeds or what it
 # is built from runs the workflow on its branch (`gh workflow run Fuzz --ref
 # <branch>`) at the head that merges, and the night's run sees every other
 # change. A red run on main keeps the "Fuzzing failed on main" issue open, and
@@ -225,25 +226,33 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       # cargo test, not nextest, whose limit on one test is ten minutes. A filter
-      # that matches nothing passes, so the count of what ran is held here.
+      # that matches nothing passes, so each step holds the count of what ran.
       # A failure prints the shortest steps proptest found.
-      - name: The models, 64 times their cases
+      - name: The models of the widgets, 64 times their cases
         env:
           FLUI_CASES_TIMES: 64
         run: |
           set -euo pipefail
-          models() {
-            local count=$1 package=$2 binary=$3; shift 3
-            cargo test --locked -p "$package" --test "$binary" -- --exact "$@" 2>&1 | tee "$RUNNER_TEMP/models.log"
-            grep -q "test result: ok. $count passed" "$RUNNER_TEMP/models.log" \
-              || { echo "::error::$binary did not run the $count models it is asked for"; exit 1; }
-          }
-          models 3 flui-widgets widgets_it \
+          cargo test --locked -p flui-widgets --test widgets_it -- --exact \
             editing_model::a_controller_does_what_the_model_of_editing_says \
             router_model::a_router_does_what_the_model_of_its_stack_says \
-            branches_model::the_tabs_keep_what_the_model_of_their_stacks_keeps
-          models 1 flui-interaction interaction_it \
-            composition_ledger::the_ledger_follows_the_reference
+            branches_model::the_tabs_keep_what_the_model_of_their_stacks_keeps \
+            2>&1 | tee "$RUNNER_TEMP/models.log"
+          grep -q "test result: ok. 3 passed" "$RUNNER_TEMP/models.log" \
+            || { echo "::error::a model named here is no test of widgets_it"; exit 1; }
+
+      # After a red step above too: a finding in one model does not hide this one.
+      - name: The model of the composition ledger, 64 times its cases
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_CASES_TIMES: 64
+        run: |
+          set -euo pipefail
+          cargo test --locked -p flui-interaction --test interaction_it -- --exact \
+            composition_ledger::the_ledger_follows_the_reference \
+            2>&1 | tee "$RUNNER_TEMP/ledger.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/ledger.log" \
+            || { echo "::error::the model named here is no test of interaction_it"; exit 1; }
 
   report:
     name: report

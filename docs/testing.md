@@ -1636,7 +1636,8 @@ FLUI_CASES_TIMES=64 cargo test --locked -p flui-widgets --test widgets_it -- --e
 
 A model of a mounted tree is not a target of [Fuzzing](#fuzzing): under coverage counters and the sanitizer
 the Router's ran 1 to 2 cases a second (measured 2026-12-30), against some 180 as a plain property. A new
-model wraps its count in `cases` and joins the job's list, and the count of models beside it.
+model of a widget wraps its count in `cases` and joins the job's list, and the count of models beside it. The raster
+executor's model keeps its count: its cases start threads, and `raster_schedules.rs` explores their orders.
 
 ### Where random cases have to get
 
