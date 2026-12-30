@@ -301,6 +301,23 @@ struct Shown {
     top: f64,
 }
 
+/// A scroll, by the offset it left and the one it asked for.
+#[derive(Clone, Copy, Debug)]
+struct Scroll {
+    from: f64,
+    to: f64,
+    /// The end the list knew then. An offset past it is cut there, or not, as the list learns more.
+    end: f64,
+}
+
+impl Scroll {
+    /// Whether the offset asked for keeps a row that was at `top` built, in sight or near it.
+    fn keeps(self, top: f64, extent: f64, viewport: f64) -> bool {
+        let top = top - (self.to - self.from);
+        top + extent > -KEPT && top < viewport + KEPT
+    }
+}
+
 struct Run<'a> {
     tester: Tester<Headless<Unobserved>>,
     given: SharedSignal<Given>,
@@ -351,18 +368,28 @@ impl<'a> Run<'a> {
     fn follow(&mut self, step: &Step) {
         let rows = self.model.rows.len();
         let place = |at: u8| usize::from(at) % rows.max(1);
-        let mut by = None;
+        let mut scroll = None;
+        let known = self.controller.max_scroll_extent();
         match step {
             Step::By(delta) => {
                 let from = self.controller.pixels();
-                by = Some((from, f64::from(*delta)));
-                self.controller
-                    .jump_to(from + f64::from(*delta))
-                    .expect("nothing builds");
+                let to = from + f64::from(*delta);
+                self.controller.jump_to(to).expect("nothing builds");
+                scroll = Some(Scroll {
+                    from,
+                    to,
+                    end: known,
+                });
             }
             Step::To(part) => {
+                let from = self.controller.pixels();
                 let to = self.controller.max_scroll_extent() * f64::from(*part) / 255.0;
                 self.controller.jump_to(to).expect("nothing builds");
+                scroll = Some(Scroll {
+                    from,
+                    to,
+                    end: known,
+                });
             }
             Step::Insert(at, extents) => {
                 let at = usize::from(*at) % (rows + 1);
@@ -387,7 +414,7 @@ impl<'a> Run<'a> {
             Step::Viewport(extent) => self.model.viewport = *extent,
         }
         self.given.set_if_changed(self.model.clone());
-        self.at_rest(step, by);
+        self.at_rest(step, scroll);
     }
 
     /// The rows the frame shows, from the top.
@@ -433,7 +460,7 @@ impl<'a> Run<'a> {
         shown
     }
 
-    fn at_rest(&mut self, step: &Step, by: Option<(f64, f64)>) {
+    fn at_rest(&mut self, step: &Step, scroll: Option<Scroll>) {
         self.tester.settle();
         let shown = self.read();
         let before = std::mem::replace(&mut self.shown, shown.clone());
@@ -520,21 +547,31 @@ impl<'a> Run<'a> {
             self.reached
                 .relocated
                 .reach_if(was.index.abs_diff(row.index) > 3);
-            // Without `find_index_by_key` a row is matched among the indices built before.
+            let extent = f64::from(self.model.rows[row.index].extent);
+            // Without `find_index_by_key` a row is matched among the indices built before. A scroll
+            // is asked by the extents the list guessed: one that would leave the row behind builds
+            // it again, though the extents the list learns there bring it back in sight.
             let sought = self.shape.holds_both(was.index, row.index)
-                && (self.shape.finds || before.iter().any(|was| was.index == row.index));
+                && (self.shape.finds || before.iter().any(|was| was.index == row.index))
+                && scroll.is_none_or(|scroll| scroll.keeps(was.top, extent, viewport));
             assert!(
                 !sought || was.life == row.life,
                 "row {} lost its state {}",
                 row.name,
                 told()
             );
-            if let Some((from, delta)) = by
-                && delta > -KEPT
+            if let Some(Scroll {
+                from,
+                to,
+                end: known,
+            }) = scroll
+                && to <= known
+                && to - from > -KEPT
                 && pixels > NEAR
                 && end - pixels > NEAR
-                && from + delta > NEAR
+                && to > NEAR
             {
+                let delta = to - from;
                 self.reached.moved.reach_if(delta < 0.0);
                 assert!(
                     (was.top - delta - row.top).abs() <= SNAP,
