@@ -18,10 +18,8 @@
 //!   painted, hit nor published; the layout line then reads `decoration_rect=none`. A
 //!   child the walk replaces with its stand-in reports zero geometry in the pass that fails,
 //!   which the pipeline does not paint. A later pass that serves the poisoned child the geometry
-//!   it last committed places the rectangle by that pass's constraints where the walk knows no
-//!   others, while the served child paints what its last layout placed, so after a scroll the
-//!   decoration and the content part (`docs/gaps.md`, "A sliver clip or decoration over a served
-//!   sliver child is placed by the serving pass"). Over a rectangle that is not finite (a cross
+//!   it last committed keeps the constraints that geometry was laid out under, so the decoration
+//!   stays over the content the child paints. Over a rectangle that is not finite (a cross
 //!   axis a parent hands on unbounded) the child is painted without its decoration.
 //! - **Paint follows the child's visibility.** The geometry is the child's, and the pipeline
 //!   paints no sliver whose geometry is not visible (`pipeline/owner/paint.rs`), so a child

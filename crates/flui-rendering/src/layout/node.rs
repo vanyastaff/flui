@@ -291,8 +291,9 @@ macro_rules! answers_of_both_protocols {
                 .cut(size)
                 .filter(|_| matches!(T::HOOKS.cut, Cut::InPaint(_)))
             {
-                // Nothing recorded in it is seen.
-                Some(clip) if clip.is_empty() => {}
+                // Nothing recorded in it is seen, so a sliver records nothing. A box
+                // does all the same: a leader in it still leads.
+                Some(clip) if clip.is_empty() && self.laid().is_some() => {}
                 Some(clip) => ctx.with_clip(clip, |ctx| self.paint_content(ctx, size)),
                 None => self.paint_content(&mut ctx, size),
             }

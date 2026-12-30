@@ -15,10 +15,8 @@
 //!   neither painted, hit nor published. A child whose layout panics, or fails with an
 //!   error the walk does not hand back, is replaced by the walk's stand-in, over whose zero
 //!   geometry the shape is empty. A later pass that serves the poisoned child the geometry it last
-//!   committed keeps the constraints of the serving pass where the walk knows no others, while a
-//!   served child paints what its last layout placed, so after a scroll the shape and
-//!   the content part (`docs/gaps.md`, "A sliver clip or decoration over a served sliver child is
-//!   placed by the serving pass"). While an unpoisoned child keeps its parent unsettled
+//!   committed keeps the constraints that geometry was laid out under, so the shape stays over the
+//!   content the child paints. While an unpoisoned child keeps its parent unsettled
 //!   (`RenderFlags::LAYOUT_UNSETTLED`), paint, hit testing and semantics skip that parent; once
 //!   a failing box poisons at a zero stand-in, its enclosing annotations container is settled and
 //!   at `Clip::None` nothing cuts its zero-area semantics node.

@@ -253,7 +253,8 @@ impl<T: Render> Hooks<T> {
     /// As [`clip`](Self::clip), but the clip is a part of the node's own picture and not a layer. A
     /// change of it paints the node, and a node out of view is known to draw nothing past it, whatever
     /// its paint does inside: the clip of a box that always cuts to its size, or of a sliver whose
-    /// shape moves as it scrolls. A shape that [holds nothing](PaintClip::is_empty) leaves no picture.
+    /// shape moves as it scrolls. A sliver paints nothing under a shape that [holds nothing](PaintClip::is_empty); a box paints there, so
+    /// that a leader in it still leads.
     /// Of the hooks that cut the last one holds.
     ///
     /// The clip is inside the node's [`effects`](Self::effects): a blur there spreads the cut picture

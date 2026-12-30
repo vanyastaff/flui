@@ -10643,6 +10643,45 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
         );
     }
 }
+
+/// An anchor of no size makes the mask around it a box whose clip holds nothing. The leader in it is
+/// recorded all the same, and a follower that escapes the clip stands at it.
+///
+/// Red-check:
+/// ```diff
+/// --- a/crates/flui-rendering/src/layout/node.rs
+/// +++ b/crates/flui-rendering/src/layout/node.rs
+/// @@
+/// -                Some(clip) if clip.is_empty() && self.laid().is_some() => {}
+/// +                Some(clip) if clip.is_empty() => {}
+/// ```
+fn harness_a_leader_in_a_mask_of_no_size_still_leads() {
+    let link = LayerLink::new();
+    let anchor = box_node(Mounted::new(RenderMask))
+        .with_stack_parent_data(
+            StackParentData::new()
+                .with_top(50.0)
+                .with_left(50.0)
+                .with_width(0.0)
+                .with_height(0.0),
+        )
+        .child(box_node(Mounted::new(RenderLeaderLayer::new(link))));
+
+    let run = RenderTester::mount(
+        box_node(RenderStack::new())
+            .child(anchor)
+            .child(follower_overlay(
+                RenderFollowerLayer::new(link)
+                    .with_leader_clip(LeaderClip::Escape)
+                    .with_show_when_unlinked(false),
+            )),
+    )
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
+
+    assert_eq!(run.hit_first(60.0, 60.0), Some(run.id("follower_child")));
+}
+
 // ============================================================================
 // RenderPhysicalModel / RenderPhysicalShape
 // ============================================================================
@@ -20831,6 +20870,10 @@ fn family_layer_links() {
             (
                 "follower_layer_hides_with_a_clipped_leader",
                 harness_follower_layer_hides_with_a_clipped_leader,
+            ),
+            (
+                "a_leader_in_a_mask_of_no_size_still_leads",
+                harness_a_leader_in_a_mask_of_no_size_still_leads,
             ),
             (
                 "follower_layer_hit_tests_where_its_offset_content_paints",
