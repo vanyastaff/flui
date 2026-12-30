@@ -8,9 +8,11 @@ use flui_foundation::PresentationId;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::trail::Trail;
 use flui_protocol::clock::{ClockParams, ClockRequest};
+use flui_protocol::emulation::{EmulatedPreferences, EmulationParams};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::events::{EventFilter, EventName, SubscribeParams, Subscription};
 use flui_protocol::input::{ActionSequence, InputParams, InputSource, JournalParams, KeyAction};
+use flui_protocol::input_recording::Brightness;
 use flui_protocol::method;
 use flui_protocol::overlay::{BuildState, BuildStatusParams};
 use flui_protocol::perf::PerfStartParams;
@@ -217,7 +219,8 @@ fn a_new_driver_finds_nothing_the_last_one_held() {
 }
 
 /// One end lets go of every kind a lease holds in one owner turn (a key held down, the clock's
-/// rate, the build status it drew, its perf span, its recording and its subscription), while the
+/// rate, the build status it drew, the preferences it emulates, its perf span, its recording and its
+/// subscription), while the
 /// status another window's lease drew stays.
 ///
 /// Fails if a kind is left in the table or the runtime after the turn that served the end.
@@ -267,7 +270,7 @@ fn a_lease_end_releases_every_hold_in_one_owner_turn() {
     let recording: Recording = served(
         &ui_runtime,
         lease
-            .call::<method::RecordingStart>(RecordParams::input(Some(at)))
+            .call::<method::RecordingStart>(RecordParams::input(Some(at)).beside_calls())
             .expect("room"),
     )
     .expect("the recording starts");
@@ -279,6 +282,14 @@ fn a_lease_end_releases_every_hold_in_one_owner_turn() {
             .expect("room"),
     )
     .expect("the subscription is made");
+    let dark = EmulatedPreferences::new().brightness(Brightness::Dark);
+    served(
+        &ui_runtime,
+        lease
+            .call::<method::EmulationSetPreferences>(EmulationParams::new(at, dark))
+            .expect("room"),
+    )
+    .expect("the window is emulated");
     let pressed = lease
         .call::<method::InputInject>(InputParams::new(
             at,
@@ -307,6 +318,10 @@ fn a_lease_end_releases_every_hold_in_one_owner_turn() {
         state.leased_motion_rate(),
         None,
         "the clock runs at its own rate"
+    );
+    assert!(
+        state.emulation.get().is_empty(),
+        "the window reads its host again"
     );
     assert!(
         !state.build_banner.is_shown(),

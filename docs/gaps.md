@@ -851,6 +851,26 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The build runs in the terminal's foreground group, where cargo may ask for a password, so nothing holds it: a `flui` that is killed leaves cargo and its compilers to finish. `SIGTERM` stops cargo alone, and the compilers it started end by themselves. Under `--watch` the build is in a group of its own and ends with `flui`, as a test does.
 - A terminal closed on a running test ends `flui` on macOS and the BSDs as a kill does (`crates/flui-cli/src/interrupt.rs`). That the test ends then is held by a test that kills `flui`; a terminal closed on macOS was not run.
 
+### What breaks at larger text is found only where the audit is asked for
+
+> **Environments:** all · **Who it hurts:** Application authors who expect `flui check`, an exploration or a test's end to judge a screen at larger text · **Parity:** none (a development tool)
+
+- `audit.text_scale` (ADR-0605 §3) runs where a test, a script or a model asks for it. The end checks of a test (`EndChecks`), an exploration (`Explore::audits`) and `flui check` judge a screen at the scale it is shown at.
+- A pass says that nothing mounted now, at the offsets the lists stand at, breaks a rule at those scales. It does not say that the text grew: a subtree under a `MediaQuery` of its own and a `RichText` keep the sizes their author gave them, and no rule tells one that should have grown.
+- An exploration that audits each screen at larger text has two traps. A defect is confirmed by playing its steps again, which has to audit at the scale that showed it, since at any other it does not appear. And a layout at another scale may move what the walk acts on off the screen or unmount it, so the screen has to be given back, settled, and its elements found again before the next step.
+- A tap the application installs itself (`InputTaps::install`) while a window is emulated is not refused, and its recording does not name the emulation. A client's recording is refused (ADR-0605 §2).
+- The entry closes when `EndChecks`, `Explore` and `flui check` take text scales, each with a test of the two traps, and an audit names the texts that kept their size.
+
+### A data table's rows and a toolbar's overflow button do not grow with the text
+
+> **Environments:** all · **Who it hurts:** People who read at larger text, in applications with a `DataTable`, `ToolbarItems` or `ToolbarPages` in a narrow window · **Parity:** none (found by the audit at twice the text)
+
+- A data row of a `DataTable` or a `SliverDataTable` is 48 px high unless the application gives another `data_row_max_height`, so a cell whose text wraps at a larger scale is painted past its row.
+- A `DataTable` wider than its window has nothing to scroll it sideways: at twice the text on a phone its last column stands past the edge.
+- The buttons `ToolbarItems` and `ToolbarPages` put beside what did not fit are as wide as their glyph and its padding, 37 and 33 px at twice the text, under the 44 px a target needs. A larger text is only what makes the toolbar need them.
+- `no_page_breaks_a_layout_rule_at_twice_the_text` (`examples/gallery/tests/pages.rs`) lists each of these with its reason and fails once one is gone.
+- The entry closes when that list has only the `text` page, whose story cuts its lines on purpose.
+
 ### The trail of an act misses what runs without an event context
 
 > **Environments:** all · **Who it hurts:** Agents and people who ask which code of the application an input ran · **Parity:** none (a development tool)

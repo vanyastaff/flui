@@ -4,6 +4,9 @@
 //! A rule asked for that did not run keeps the report from `pass`: it is listed in
 //! `not_checked` with why, and the verdict is `cannot_verify`.
 
+use std::time::Duration;
+
+use crate::emulation::TextScale;
 use crate::tree::{ElementRef, WindowId};
 use crate::verdict::Verdict;
 
@@ -40,6 +43,18 @@ vocabulary! {
     }
 }
 
+impl AuditRule {
+    /// The rules a layout breaks when its text grows: what [`TextScaleParams`] asks for when it
+    /// names none.
+    pub const LAYOUT: &'static [Self] = &[
+        Self::ContentOverflow,
+        Self::TextCut,
+        Self::Unreachable,
+        Self::OffCentre,
+        Self::TargetSize,
+    ];
+}
+
 /// `audit.screen`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -67,6 +82,107 @@ impl AuditParams {
     }
 }
 
+/// `audit.text_scale`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+#[non_exhaustive]
+pub struct TextScaleParams {
+    /// The window.
+    pub window: WindowId,
+    /// The scales to lay the window out at, at most [`Self::MAX_SCALES`]; [`Self::DEFAULT_SCALES`]
+    /// when empty. They are run from the smallest, each once.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub scales: Vec<TextScale>,
+    /// The rules to apply; [`AuditRule::LAYOUT`] when empty.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub rules: Vec<AuditRule>,
+    /// How long the window may take to settle at each scale, in milliseconds;
+    /// [`Self::DEFAULT_SETTLE_MS`] when absent. A longer time than [`Self::MAX_SETTLE_MS`] is that long,
+    /// as the timeout of a wait and of an act is its own most.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub settle_ms: Option<u64>,
+}
+
+impl TextScaleParams {
+    /// The most scales one audit runs.
+    pub const MAX_SCALES: usize = 8;
+
+    /// The scales of an audit that names none, up to the 200 percent text may be asked to grow to
+    /// (WCAG 2.2 SC 1.4.4).
+    pub const DEFAULT_SCALES: [TextScale; 3] =
+        [TextScale::ONE, TextScale::ONE_AND_A_HALF, TextScale::DOUBLE];
+
+    /// How long the window may take to settle at each scale when the call does not say, in
+    /// milliseconds.
+    pub const DEFAULT_SETTLE_MS: u64 = 2_000;
+
+    /// The longest the window may take to settle at each scale, in milliseconds; a longer time is
+    /// this long.
+    pub const MAX_SETTLE_MS: u64 = 60_000;
+
+    /// `window` at the default scales, by the default rules.
+    #[must_use]
+    pub const fn new(window: WindowId) -> Self {
+        Self {
+            window,
+            scales: Vec::new(),
+            rules: Vec::new(),
+            settle_ms: None,
+        }
+    }
+
+    /// At `scales`.
+    #[must_use]
+    pub fn scales(mut self, scales: impl IntoIterator<Item = TextScale>) -> Self {
+        self.scales = scales.into_iter().collect();
+        self
+    }
+
+    /// By `rules`.
+    #[must_use]
+    pub fn rules(mut self, rules: impl IntoIterator<Item = AuditRule>) -> Self {
+        self.rules = rules.into_iter().collect();
+        self
+    }
+
+    /// With at most `settle_ms` milliseconds to settle at each scale.
+    #[must_use]
+    pub const fn settle_ms(mut self, settle_ms: u64) -> Self {
+        self.settle_ms = Some(settle_ms);
+        self
+    }
+
+    /// How long the window may take to settle at each scale.
+    #[must_use]
+    pub fn effective_settle(&self) -> Duration {
+        let named = self.settle_ms.unwrap_or(Self::DEFAULT_SETTLE_MS);
+        Duration::from_millis(named.min(Self::MAX_SETTLE_MS))
+    }
+
+    /// The longest the window may take to settle over the whole audit: at each scale, and once more
+    /// as it is given back.
+    #[must_use]
+    pub fn holds_for(&self) -> Duration {
+        let settles = 1 + match self.scales.len() {
+            0 => Self::DEFAULT_SCALES.len(),
+            // More of them are refused, or name one twice.
+            named => named.min(Self::MAX_SCALES),
+        };
+        (self.effective_settle()).saturating_mul(u32::try_from(settles).unwrap_or(u32::MAX))
+    }
+}
+
 /// One element breaking one rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -79,6 +195,15 @@ pub struct AuditFinding {
     pub node: ElementRef,
     /// What is wrong, for people.
     pub detail: String,
+    /// The smallest scale at which the element breaks the rule, of the ones `audit.text_scale` ran.
+    /// Absent in `audit.screen`, and where the audit cannot say it: a smaller scale left findings out
+    /// of its report, did not run the rule whole or was not judged, and `detail` then names the scale
+    /// the element was found at.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub text_scale: Option<TextScale>,
 }
 
 impl AuditFinding {
@@ -89,6 +214,7 @@ impl AuditFinding {
             rule,
             node,
             detail: detail.into(),
+            text_scale: None,
         }
     }
 }
@@ -102,6 +228,30 @@ pub struct NotChecked {
     /// The rule.
     pub rule: AuditRule,
     /// Why it did not run.
+    pub reason: String,
+}
+
+/// What one scale of `audit.text_scale` came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct TextScaleChecked {
+    /// The scale.
+    pub scale: TextScale,
+    /// How many findings the screen had at it, those a smaller scale had already among them.
+    pub findings: u32,
+}
+
+/// A scale asked of `audit.text_scale` that was not judged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct TextScaleNotChecked {
+    /// The scale.
+    pub scale: TextScale,
+    /// Why it was not judged.
     pub reason: String,
 }
 
@@ -133,6 +283,26 @@ pub struct AuditReport {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub not_checked: Vec<NotChecked>,
+    /// The one factor the text of the frame that was read is laid out at; absent where its text is
+    /// not sized by one factor, or by one that is no [`TextScale`], where the window has laid out no
+    /// frame, and in the report of `audit.text_scale`, which reads several.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub text_scale: Option<TextScale>,
+    /// The scales `audit.text_scale` judged, the smallest first.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub text_scales: Vec<TextScaleChecked>,
+    /// The scales asked of `audit.text_scale` that were not judged: a report with one never passes.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub text_scales_not_checked: Vec<TextScaleNotChecked>,
 }
 
 impl AuditReport {
@@ -158,6 +328,9 @@ impl AuditReport {
             truncated: u32::try_from(past).unwrap_or(u32::MAX),
             checked,
             not_checked: Vec::new(),
+            text_scale: None,
+            text_scales: Vec::new(),
+            text_scales_not_checked: Vec::new(),
         }
     }
 
@@ -167,6 +340,34 @@ impl AuditReport {
     pub fn not_checked(mut self, rule: AuditRule, reason: impl Into<String>) -> Self {
         self.not_checked.push(NotChecked {
             rule,
+            reason: reason.into(),
+        });
+        if self.verdict == Verdict::Pass {
+            self.verdict = Verdict::CannotVerify;
+        }
+        self
+    }
+
+    /// The report of a frame whose text is laid out at `scale`.
+    #[must_use]
+    pub const fn text_scale(mut self, scale: Option<TextScale>) -> Self {
+        self.text_scale = scale;
+        self
+    }
+
+    /// The report, with `scale` judged and `findings` found at it.
+    #[must_use]
+    pub fn text_scale_checked(mut self, scale: TextScale, findings: u32) -> Self {
+        self.text_scales.push(TextScaleChecked { scale, findings });
+        self
+    }
+
+    /// The report, with `scale` not judged for `reason`: a report with nothing found becomes
+    /// `cannot_verify`.
+    #[must_use]
+    pub fn text_scale_not_checked(mut self, scale: TextScale, reason: impl Into<String>) -> Self {
+        self.text_scales_not_checked.push(TextScaleNotChecked {
+            scale,
             reason: reason.into(),
         });
         if self.verdict == Verdict::Pass {
@@ -221,4 +422,19 @@ pub fn without_measures(detail: &str) -> String {
         }
     }
     plain
+}
+
+/// The places of the source a finding's `detail` names, `src/cart.rs:14`, in their order. They tell two
+/// defects of one kind apart within a build; [`without_measures`] leaves the line out, as an edit above it
+/// moves it between two.
+pub(crate) fn sources_of(detail: &str) -> impl Iterator<Item = &str> {
+    // The words the rules write (`flui-runtime`'s `agent_audit`). The text a finding quotes may hold
+    // them too, "Cake made at home", and then no line follows.
+    detail.split(" made at ").skip(1).filter_map(|rest| {
+        let line = rest.find(".rs:")? + ".rs:".len();
+        let after = &rest[line..];
+        let digits = after.find(|c: char| !c.is_ascii_digit());
+        let digits = digits.unwrap_or(after.len());
+        (digits > 0).then(|| &rest[..line + digits])
+    })
 }

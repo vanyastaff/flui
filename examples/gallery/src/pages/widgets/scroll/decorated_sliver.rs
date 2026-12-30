@@ -11,7 +11,7 @@ use crate::pages::swatch;
 shows!(DecoratedSliver);
 
 /// The height of each of the decorated sliver's twelve rows.
-const ROW: f64 = 30.0;
+const ROW: f64 = 52.0;
 
 /// The room above and below the decorated sliver, so a shadow has somewhere to show.
 const MARGIN: f64 = 24.0;

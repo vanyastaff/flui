@@ -47,16 +47,24 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
                 format!("the wait ended {end} after {frames} {unit}")
             })
         }
-        "audit.screen" => {
+        "audit.screen" | "audit.text_scale" => {
             let report = read::<AuditReport>(answer)?;
             let found = report.findings.len() as u64 + u64::from(report.truncated);
+            let (rules, scales) = (
+                report.not_checked.len(),
+                report.text_scales_not_checked.len(),
+            );
             match report.verdict {
                 Verdict::Pass => None,
                 Verdict::Fail => Some(format!("the audit found {found} defect(s)")),
-                _ => Some(format!(
-                    "the audit could not check {} of its rules",
-                    report.not_checked.len()
+                _ if scales > 0 && rules > 0 => Some(format!(
+                    "the audit could not judge the window at {scales} of its text scales, nor check \
+                     {rules} of its rules at the others"
                 )),
+                _ if scales > 0 => Some(format!(
+                    "the audit could not judge the window at {scales} of its text scales"
+                )),
+                _ => Some(format!("the audit could not check {rules} of its rules")),
             }
         }
         "app.reload" => match read::<ReloadReport>(answer)?.outcome {
