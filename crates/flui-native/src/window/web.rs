@@ -46,8 +46,8 @@ use flui_platform::{
 use crate::owner::web::event::holds_pointer_lock;
 use crate::owner::web::listener::{CanvasListener, HeardOnCanvas};
 use crate::owner::web::{
-    Accepting, CanvasEditor, CanvasFocus, CanvasRef, CanvasRegistration, CanvasTimer, HostDisplays,
-    HostSlots, PointerCustody,
+    Accepting, CanvasEditor, CanvasFocus, CanvasKeys, CanvasRef, CanvasRegistration, CanvasTimer,
+    HostDisplays, HostSlots, PointerCustody,
 };
 
 pub(crate) mod history;
@@ -704,7 +704,7 @@ impl WebWindow {
             pixel_ratio,
             &mut registration,
         )?;
-        let focus = self.register_focus_events(&mut registration)?;
+        let focus = self.register_focus_events(&keys, &mut registration)?;
         let canvas = CanvasRef {
             canvas: self.canvas.clone(),
             slots: self.slots.clone(),
@@ -753,9 +753,10 @@ impl WebWindow {
     /// page's focus, a move within it being no change.
     fn register_focus_events(
         &self,
+        keys: &Rc<dyn CanvasKeys>,
         registration: &mut Registration,
     ) -> Result<Rc<FocusSync>, OpenWindowError> {
-        let focus = Rc::new(self.focus_sync(registration.editor_slot()));
+        let focus = Rc::new(self.focus_sync(registration.editor_slot(), Rc::clone(keys)));
         let browser = web_sys::window().expect("BUG: construction verified browser");
         let settled = registration.timer({
             let (focus, views) = (Rc::clone(&focus), Rc::clone(&self.native_views));
@@ -1089,10 +1090,11 @@ impl WebWindow {
             .expect("BUG: window construction verified the canvas document")
     }
 
-    fn focus_sync(&self, editor: EditorSlot) -> FocusSync {
+    fn focus_sync(&self, editor: EditorSlot, keys: Rc<dyn CanvasKeys>) -> FocusSync {
         FocusSync {
             canvas: self.canvas.clone(),
             editor,
+            keys,
             state: Rc::clone(&self.state),
             observed: Cell::new(self.state.borrow().focused),
             publisher: self.publisher(),
@@ -1181,6 +1183,7 @@ impl Drop for WebWindow {
 pub(crate) struct FocusSync {
     canvas: web_sys::HtmlCanvasElement,
     editor: EditorSlot,
+    keys: Rc<dyn CanvasKeys>,
     state: Rc<RefCell<WebWindowState>>,
     observed: Cell<bool>,
     publisher: StatePublisher,
@@ -1217,6 +1220,7 @@ impl FocusSync {
         // page.
         if !focused {
             release_pointer_lock(&self.canvas);
+            self.keys.focus_left();
         }
         // Committed where the snapshot reads it, then published.
         self.state.borrow_mut().focused = focused;

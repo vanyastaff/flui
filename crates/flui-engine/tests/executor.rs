@@ -305,8 +305,8 @@ fn scene_that_sends_on_drop() -> Scene {
 /// dropped with the inbox lock released, so a destructor that sends to the
 /// same slot is accepted instead of waiting on the lock.
 ///
-/// Red-check: drop either scene inside its `inbox.lock()` block and the
-/// destructor's send waits on the lock it is called under.
+/// A scene dropped inside its `inbox.lock()` block would leave the destructor's send waiting on the
+/// lock it is called under.
 #[test]
 fn a_superseded_scene_is_dropped_after_the_inbox_lock_is_released() {
     let mut rig = rig();
@@ -611,9 +611,20 @@ fn latest_frame_wins_and_superseded_damage_folds_into_the_survivor() {
 /// a frame it superseded with them, and a hidden slot's too; a refused or
 /// panicking update leaves the frame to render, the panic in the record.
 ///
-/// Red-check: drop the merged updates in `RasterSender::frame` and the frame
-/// that renders applies none; apply them only to a shown slot and the hidden
-/// frame's retirement is never applied.
+/// Red-check: drop the merged updates in `RasterSender::frame` and the frame that renders applies
+/// none.
+/// ```diff
+/// src/executor/sender.rs
+/// - snapshot.textures = textures;
+/// ```
+/// Red-check: apply them only to a shown slot and the hidden frame's retirement is never applied.
+/// ```diff
+/// src/executor/turn.rs
+/// - turn.apply_textures(&mut frame);
+/// + if turn.slot.visibility.is_shown() {
+/// +     turn.apply_textures(&mut frame);
+/// + }
+/// ```
 #[test]
 fn a_frames_texture_updates_apply_before_it_whether_shown_or_superseded() {
     let mut rig = rig();
@@ -711,8 +722,13 @@ fn a_frames_texture_updates_apply_before_it_whether_shown_or_superseded() {
 /// the owner reports a panic and only logs a refusal, so a refusal earlier
 /// in the turn must not hide it.
 ///
-/// Red-check: keep the first failure of the turn and the record holds the
-/// resize's refusal, the settlement unmarked.
+/// Red-check: keep the first failure of the turn and the record holds the resize's refusal, the
+/// settlement unmarked.
+/// ```diff
+/// src/executor/turn.rs
+/// - (None, _) | (Some(SlotFailure::Refused(_)), SlotFailure::Panicked(_)) => {
+/// + (None, _) => {
+/// ```
 #[test]
 fn a_texture_panic_after_a_failed_resize_is_the_failure_held() {
     let mut rig = rig();
@@ -765,8 +781,12 @@ fn a_texture_panic_after_a_failed_resize_is_the_failure_held() {
 /// the owner has not taken yet: the owner reports a panic and only logs a
 /// refusal.
 ///
-/// Red-check: keep a held failure whatever comes after it and the record
-/// holds the earlier turn's refusal.
+/// Red-check: keep a held failure whatever comes after it and the record holds the earlier turn's
+/// refusal.
+/// ```diff
+/// src/executor/inbox.rs
+/// - Some(SlotFailure::Refused(_)) if panic => self.failure.replace(failure),
+/// ```
 #[test]
 fn a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn() {
     let mut rig = rig();
@@ -819,8 +839,12 @@ fn a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn() {
 /// reported is not a later frame's (the owner treats a frame it held at the
 /// take as tainted instead).
 ///
-/// Red-check: leave the mark set when the owner takes the panic and the
-/// frame settles marked.
+/// Red-check: leave the mark set when the owner takes the panic and the frame settles marked.
+/// ```diff
+/// src/executor/sender.rs
+///   let mut state = inbox.lock();
+/// - state.panicked = false;
+/// ```
 #[test]
 fn a_panic_marks_the_next_settlement_until_the_owner_takes_it() {
     // (when the owner takes the panic, whether the frame settles marked)
@@ -872,8 +896,13 @@ fn a_panic_marks_the_next_settlement_until_the_owner_takes_it() {
 /// settlements written before a panic was held, unmarked, with the panic,
 /// and the panic's mark ended, so a frame settled after carries none.
 ///
-/// Red-check: leave the mark set in `drain_outcomes_and_failure` and the
-/// later frame settles marked.
+/// Red-check: leave the mark set in `drain_outcomes_and_failure` and the later frame settles
+/// marked.
+/// ```diff
+/// src/executor/sender.rs
+///   let failure = if take {
+/// -     state.panicked = false;
+/// ```
 #[test]
 fn a_slot_drains_with_its_failure_in_one_take() {
     let mut rig = rig();
@@ -1240,11 +1269,29 @@ fn settle_one(
 /// `Failed`, the third `DeviceLost` with the device marked lost. A shown
 /// frame ends the run, and so does the device's rebuild.
 ///
-/// Red-check: reset the streak on no shown frame, or never, and the run
-/// after the shown frame starts at its second step or the third frame stays
-/// `Failed`; skip `lose_device` and the device is not marked lost; skip the
-/// painter reset of a fault and the painter epoch stays; keep the streak
-/// over a rebuild and the new device's first fault settles `DeviceLost`.
+/// Red-check: keep the streak over a shown frame and the run after it starts at its second step.
+/// ```diff
+/// src/executor/draw.rs
+/// - slot.faults.reset();
+///   rebuilds.presented();
+/// ```
+/// Red-check: skip `lose_device` and the device is not marked lost.
+/// ```diff
+/// src/executor/draw.rs
+/// - shared.ask_backend(&mut after, || backend.lose_device());
+/// ```
+/// Red-check: skip the painter reset of a fault and the painter epoch stays.
+/// ```diff
+/// src/executor/draw.rs
+///   Some(fault) => {
+/// -     shared.note_painter_reset();
+/// ```
+/// Red-check: keep the streak over a rebuild and the new device's first fault settles `DeviceLost`.
+/// ```diff
+/// src/executor.rs
+/// - slot.faults.reset();
+///   let mut state = slot.inbox.lock();
+/// ```
 #[test]
 fn a_gpu_fault_streak_retries_then_fails_then_loses_the_device() {
     use flui_engine::executor::RasterBackend;
@@ -1359,6 +1406,11 @@ impl tracing::Subscriber for KeepsPublishedFields {
 /// has: the fault's kind and the driver's words reach the published fields.
 ///
 /// Red-check: log the failed frame's error without `.public` and the log reads `<private>`.
+/// ```diff
+/// src/executor.rs
+/// - error.public = %error,
+/// + error = %error,
+/// ```
 #[test]
 fn a_device_log_names_why_the_gpu_refused_a_frame() {
     use flui_foundation::GpuFault;
@@ -1389,9 +1441,17 @@ fn a_device_log_names_why_the_gpu_refused_a_frame() {
 /// the device kept, and the slot holds `GpuFaultPersists` once. Frames that
 /// fault on stay `Failed`, and a presented frame gives the rebuilds back.
 ///
-/// Red-check: reset the rebuild count on a rebuild instead of a presented
-/// frame and the third run loses the device again; hold the error on every
-/// failed frame and the fourth run's slot holds it again.
+/// Red-check: give the rebuilds back on a rebuild and the third run loses the device again.
+/// ```diff
+/// src/executor.rs
+///   self.shared.note_painter_reset();
+/// + self.fault_rebuilds.presented();
+/// ```
+/// Red-check: hold the error on every failed frame and the fourth run's slot holds it again.
+/// ```diff
+/// src/executor/verdict.rs
+/// - rebuilds.told = true;
+/// ```
 #[test]
 fn a_fault_every_frame_raises_fails_its_frames_after_two_rebuilds() {
     use flui_engine::executor::RasterBackend;
@@ -1678,9 +1738,26 @@ fn a_late_fault_for_an_undrained_settlement_corrects_it_in_place() {
 /// faulted frames neither ends the run nor adds to it: the second fault
 /// settles `Failed`. A presented frame ends it.
 ///
-/// Red-check: reset the streak on any shown frame and the second fault after
-/// a no-damage frame settles `Retry`; count a not-shown frame into the run
-/// and the second fault settles `DeviceLost`.
+/// Red-check: reset the streak on any shown frame and the second fault after a no-damage frame
+/// settles `Retry`.
+/// ```diff
+/// src/executor/draw.rs
+/// - Drawn::Shown {
+/// -     outcome: PresentOutcome::Presented,
+/// -     ..
+/// - } => {
+/// + Drawn::Shown { .. } => {
+/// ```
+/// Red-check: count a not-shown frame into the run and the second fault settles `DeviceLost`.
+/// ```diff
+/// src/executor/draw.rs
+/// - Drawn::Shown { .. } | Drawn::NotShown => None,
+/// + Drawn::NotShown => {
+/// +     let _counted = escalate(slot, rebuilds, GpuFault::OutOfMemory);
+/// +     None
+/// + }
+/// + Drawn::Shown { .. } => None,
+/// ```
 #[test]
 fn an_unshown_frame_neither_breaks_nor_extends_a_fault_run() {
     use flui_foundation::GpuFault;
@@ -1744,9 +1821,12 @@ fn an_unshown_frame_neither_breaks_nor_extends_a_fault_run() {
 /// An error that settles `DeviceLost` marks the device lost, whichever path
 /// it came back by, so the executor's loss handling rebuilds it.
 ///
-/// Red-check: skip `lose_device` for a `DeviceLost` verdict and a frame that
-/// failed with `DeviceLost` or `DeviceRequestRefused` leaves the device
-/// standing.
+/// Red-check: skip `lose_device` for a `DeviceLost` verdict and a frame that failed with
+/// `DeviceLost` or `DeviceRequestRefused` leaves the device standing.
+/// ```diff
+/// src/executor/draw.rs
+/// - shared.ask_backend(&mut after, || backend.lose_device());
+/// ```
 #[test]
 fn status_of_device_lost_variants_mark_the_domain_lost() {
     use flui_engine::executor::RasterBackend;
@@ -1771,9 +1851,23 @@ fn status_of_device_lost_variants_mark_the_domain_lost() {
 /// step by step through the run as refused ones do, and each panic stays the
 /// slot's held failure.
 ///
-/// Red-check: ignore `take_unwound_fault` after a contained panic and the
-/// frames settle `Retry` with no fault; settle an unwound fault `Retry`
-/// instead of escalating it and the third leaves the device standing.
+/// Red-check: ignore `take_unwound_fault` after a contained panic and the frames settle `Retry`
+/// with no fault.
+/// ```diff
+/// src/executor/draw.rs
+/// - let fault = shared
+/// -     .ask_backend(&mut after, || backend.take_unwound_fault())
+/// -     .flatten();
+/// + let fault: Option<GpuFault> = None;
+/// ```
+/// Red-check: settle an unwound fault `Retry` instead of escalating it and the third leaves the
+/// device standing.
+/// ```diff
+/// src/executor/draw.rs
+/// - Some(fault) => escalate(slot, rebuilds, fault),
+/// - None => FrameStatus::Retry,
+/// + Some(_) | None => FrameStatus::Retry,
+/// ```
 #[test]
 fn a_frame_that_panics_after_a_fault_settles_by_the_fault_and_holds_the_panic() {
     use flui_engine::executor::RasterBackend;
@@ -1824,9 +1918,25 @@ fn held_panic(rig: &Rig, at: Attached) -> String {
 /// panic, the draw's is held and the later one goes. The executor draws the
 /// next frame.
 ///
-/// Red-check: drop the panic of a call after the draw instead of holding it
-/// and the single-panic rows hold nothing; hold it in place of the draw's and
-/// the two-panic rows hold the later text.
+/// Red-check: drop the panic of a call after the draw instead of holding it and the single-panic
+/// rows hold nothing.
+/// ```diff
+/// src/executor/turn.rs
+/// - if let Some(payload) = after {
+/// -     self.failures.join(SlotFailure::Panicked(payload));
+/// - }
+/// + drop(after);
+/// ```
+/// Red-check: hold it in place of the draw's and the two-panic rows hold the later text.
+/// ```diff
+/// src/executor/turn.rs
+/// - let ending = self.end_draw(drawn, frame.stamp);
+/// + if let Some(payload) = after {
+/// +     self.failures.join(SlotFailure::Panicked(payload));
+/// + }
+/// + let after: Option<flui_foundation::panic::CaughtPanic> = None;
+/// + let ending = self.end_draw(drawn, frame.stamp);
+/// ```
 #[test]
 fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
     use flui_foundation::GpuFault;
@@ -1881,9 +1991,20 @@ fn a_panic_in_a_backend_call_after_the_draw_is_held_after_the_draws_own() {
 /// the slot's run; a panic of the device's loss after it is the slot's held
 /// failure, and keeps where it was raised in a debug build that records it (ADR-0537).
 ///
-/// Red-check: drop the panic of a call after a lent draw and the slot holds
-/// nothing; leave a lent fault out of the run and the next faulted frame
-/// settles `Retry`.
+/// Red-check: drop the panic of a call after a lent draw and the slot holds nothing.
+/// ```diff
+/// src/executor.rs
+/// - if let Some(payload) = after {
+/// -     hold(&held.inbox, SlotFailure::Panicked(payload), &mut first);
+/// - }
+/// + drop(after);
+/// ```
+/// Red-check: leave a lent fault out of the run and the next faulted frame settles `Retry`.
+/// ```diff
+/// src/executor.rs
+/// + held.faults.reset();
+///   if drawn.painted() {
+/// ```
 #[test]
 fn a_lent_scene_the_device_refused_counts_in_the_slots_run() {
     use flui_engine::executor::FontReset;
@@ -2246,9 +2367,12 @@ impl tracing::Subscriber for CountsResizeWarnings {
 /// refusal warns once however many turns and sends repeat it. A later size the
 /// backend accepts configures the slot again.
 ///
-/// Red-check: retry every refused resize, as the executor did before it told
-/// transient refusals from lasting ones, and the backend sees the size on every
-/// turn and the warning repeats.
+/// Red-check: retry every refused resize, and the backend sees the size on every turn.
+/// ```diff
+/// src/executor/turn.rs
+/// - if !past_the_limit {
+/// + if true {
+/// ```
 #[test]
 fn a_size_the_backend_always_refuses_is_not_retried_and_warns_once() {
     let warnings = Arc::new(AtomicUsize::new(0));
@@ -2717,8 +2841,15 @@ fn a_surface_loss_keeps_the_barrier_of_a_pending_resize() {
 /// as a pending one does: the generation the loss mints is not authorised
 /// while the slot keeps its old configuration.
 ///
-/// Red-check: let a surface loss authorise its generation when no size is
-/// pending, ignoring a refused one, and the frame renders.
+/// Red-check: let a surface loss authorise its generation when no size is pending, ignoring a
+/// refused one, and the frame renders.
+/// ```diff
+/// src/executor.rs
+/// - if state.surface.size.is_settled() {
+/// -     *applied = state.generation;
+/// + if !matches!(state.surface.size, SlotSize::Pending(_)) {
+/// +     *applied = state.generation;
+/// ```
 #[test]
 fn a_surface_loss_keeps_the_barrier_of_a_refused_size() {
     let mut rig = rig();
@@ -3123,8 +3254,14 @@ fn a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device() {
 /// instance. A device that renders, or a rebuild still paced, is replaced as
 /// a given-up one is.
 ///
-/// Red-check: adopt only while the rebuild is given up, and the second
-/// probe's device is dropped while the owner's factory is already its.
+/// Red-check: adopt only while the rebuild is given up, and a device that renders is not replaced.
+/// ```diff
+/// src/executor.rs
+/// + if !matches!(self.rebuilds, DeviceRebuilds::GivenUp { .. }) {
+/// +     return true;
+/// + }
+///   let adopted = first.contain(|| self.backend.adopt_device(device));
+/// ```
 #[test]
 fn every_probed_device_sent_is_adopted_in_order() {
     for lost in [false, true] {
@@ -3473,8 +3610,15 @@ fn a_settlement_is_announced_only_by_a_wake_that_returned() {
 /// device.
 ///
 /// Red-check: owe no deadline while a request is under way (`None` from
-/// `DeviceRebuilds::next_attempt_at`) and the owner of a request whose driver
-/// never answers is never woken.
+/// `DeviceRebuilds::next_attempt_at`) and the owner of a request whose driver never answers is
+/// never woken.
+/// ```diff
+/// src/executor/device_health.rs
+/// - Pending::Requested { started, .. } => started
+/// -     .checked_add(DEVICE_REQUEST_DEADLINE)
+/// -     .unwrap_or(started),
+/// + Pending::Requested { .. } => return None,
+/// ```
 #[test]
 fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
     let mut rig = rig();
@@ -3537,8 +3681,15 @@ fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
 /// came back by itself while its replacement was asked for, so the late
 /// answer is dropped, and the next loss asks again under a new ticket.
 ///
-/// Red-check: keep the ticket when the streak ends (`DeviceRebuilds::recovered`)
-/// and the late answer installs a device.
+/// Red-check: keep the ticket when the streak ends (`DeviceRebuilds::recovered`) and the device
+/// stays `Rebuilding`, waiting for an answer it should drop.
+/// ```diff
+/// src/executor/device_health.rs
+/// - *self = Self::Healthy;
+/// + if self.requested().is_none() {
+/// +     *self = Self::Healthy;
+/// + }
+/// ```
 #[test]
 fn an_answer_nobody_waits_for_installs_nothing() {
     let mut rig = rig();
@@ -3570,8 +3721,15 @@ fn an_answer_nobody_waits_for_installs_nothing() {
 /// A request that answers no device fails its attempt when the answer is
 /// taken: the backoff counts from then, however long the driver took.
 ///
-/// Red-check: keep the ticket after a failed answer
-/// (`DeviceRebuilds::record_failure`) and no next attempt is armed.
+/// Red-check: keep the ticket after a failed answer (`DeviceRebuilds::record_failure`) and no
+/// backoff is armed.
+/// ```diff
+/// src/executor/device_health.rs
+/// - streak.wait = now.checked_add(wait).map_or(Pending::Now, Pending::Until);
+/// + if !matches!(streak.wait, Pending::Requested { .. }) {
+/// +     streak.wait = now.checked_add(wait).map_or(Pending::Now, Pending::Until);
+/// + }
+/// ```
 #[test]
 fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     let mut rig = rig();
@@ -3611,8 +3769,13 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
 /// so a hung driver walks the backoff toward the give-up instead of holding
 /// the device lost with no attempt counted; the next attempt asks again.
 ///
-/// Red-check: wait for the answer with no deadline (drop the overdue arm in
-/// `recover_device`) and the device stays `Rebuilding { attempts: 0 }`.
+/// Red-check: wait for the answer with no deadline (no overdue arm in `recover_device`) and the
+/// device stays `Rebuilding { attempts: 0 }`.
+/// ```diff
+/// src/executor.rs
+/// - Some(None) if self.rebuilds.is_request_overdue(now) => {
+/// + Some(None) if false => {
+/// ```
 #[test]
 fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     let mut rig = rig();
@@ -3661,10 +3824,28 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
 /// epochs they name; a slot whose owner never drains holds the last eight
 /// and drops the older ones (ADR-0388).
 ///
-/// Red-check: take no time from the backend after a render and nothing
-/// drains; keep the first eight a turn takes instead of the newest and the
-/// drain holds epochs 1 to 8; let the record hold past its bound and the
-/// second drain holds ten.
+/// Red-check: take no time from the backend after a render and nothing drains.
+/// ```diff
+/// src/executor/turn.rs
+/// - let gpu_times = turn.take_gpu_times();
+/// + let gpu_times = [None; UNDRAINED_GPU_TIMES];
+/// ```
+/// Red-check: keep the first eight a turn takes instead of the newest and the drain holds epochs
+/// 1 to 8.
+/// ```diff
+/// src/executor/turn.rs
+/// - times.rotate_left(1);
+/// - times[UNDRAINED_GPU_TIMES - 1] = Some(time);
+/// + if let Some(free) = times.iter_mut().find(|held| held.is_none()) {
+/// +     *free = Some(time);
+/// + }
+/// ```
+/// Red-check: let the record hold past its bound and the second drain holds ten.
+/// ```diff
+/// src/executor/inbox.rs
+/// - if self.gpu_times.len() >= UNDRAINED_GPU_TIMES {
+/// + if self.gpu_times.len() >= 2 * UNDRAINED_GPU_TIMES {
+/// ```
 #[test]
 fn a_backends_gpu_times_reach_the_owner_after_the_frame_that_read_them() {
     let mut rig = rig();
@@ -3737,8 +3918,13 @@ fn a_backends_gpu_times_reach_the_owner_after_the_frame_that_read_them() {
 /// still settles, and the slot's next frame renders and hands its times on
 /// (ADR-0388).
 ///
-/// Red-check: take the times outside a containment and the panic unwinds
-/// out of the turn with the frame unsettled.
+/// Red-check: take the times outside a containment and the panic unwinds out of the turn with the
+/// frame unsettled.
+/// ```diff
+/// src/executor/turn.rs
+/// - let Some(time) = self.ask(B::take_gpu_time).flatten() else {
+/// + let Some(time) = self.backend.take_gpu_time(self.slot.id) else {
+/// ```
 #[test]
 fn a_backend_that_panics_handing_out_a_gpu_time_leaves_its_frame_settled() {
     let mut rig = rig();
@@ -3807,10 +3993,26 @@ fn draw(rig: &mut Rig, at: Attached, epoch: u64) -> Option<web_time::Instant> {
 /// again from its own time. The release is the transient one, never a
 /// pressure reclaim, which would make the next frame re-record.
 ///
-/// Red-check: without `follow_idle` in `RasterExecutor::step` nothing is
-/// released and no deadline is reported; without `take_due` marking the
-/// release taken it repeats on every turn; with `drew` left out of the frame's
-/// service the deadline never moves past the first frame.
+/// Red-check: without `follow_idle` in `RasterExecutor::step` nothing is released and no deadline
+/// is reported.
+/// ```diff
+/// src/executor.rs
+/// - self.follow_idle(drew, &mut first);
+/// + let _ = drew;
+/// ```
+/// Red-check: without `take_due` marking the release taken it is still owed after it ran.
+/// ```diff
+/// src/executor/idle.rs
+/// - if due {
+/// -     *self = Self::Released;
+/// - }
+/// ```
+/// Red-check: with a frame's draw left out of the turn's count, no release is owed.
+/// ```diff
+/// src/executor.rs
+/// - drew |= serviced.rendered || ticked.rendered;
+/// + drew |= ticked.rendered;
+/// ```
 #[test]
 fn a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_once() {
     let mut rig = rig();
@@ -3858,9 +4060,21 @@ fn a_slot_that_draws_nothing_for_the_idle_time_gives_the_transient_pools_back_on
 /// A frame drawn before the deadline moves it to the frame's time; a frame
 /// the slot does not draw, being hidden, does not.
 ///
-/// Red-check: with the deadline kept from the first draw the release comes
-/// while the slot still draws; with a hidden frame counted as a draw the
-/// deadline moves for a frame nothing drew.
+/// Red-check: with the deadline kept from the first draw the release comes while the slot still
+/// draws.
+/// ```diff
+/// src/executor/idle.rs
+/// - *self = Self::Since(now);
+/// + if matches!(self, Self::Released) {
+/// +     *self = Self::Since(now);
+/// + }
+/// ```
+/// Red-check: with a hidden frame counted as a draw the deadline moves for a frame nothing drew.
+/// ```diff
+/// src/executor/turn.rs
+/// - return Ending::undrawn(FrameStatus::NotShown, frame.stamp);
+/// + return Ending { painted: true, ..Ending::undrawn(FrameStatus::NotShown, frame.stamp) };
+/// ```
 #[test]
 fn a_frame_drawn_before_the_idle_deadline_moves_it_and_a_frame_not_drawn_does_not() {
     let mut rig = rig();
@@ -3896,9 +4110,21 @@ fn a_frame_drawn_before_the_idle_deadline_moves_it_and_a_frame_not_drawn_does_no
 /// failed at its present filled the pools all the same, and a scene lent to
 /// `render_immediate` is drawn like a frame.
 ///
-/// Red-check: with only a presented frame counted, a released executor whose
-/// next frame fails, or that draws only lent scenes, stays released and keeps
-/// the pools those draws filled.
+/// Red-check: with only a presented draw counted, a released executor whose next frame fails stays
+/// released and keeps the pools that frame filled.
+/// ```diff
+/// src/executor/draw.rs
+/// - Self::Shown { .. } | Self::Panicked { .. } => true,
+/// - Self::Refused { loss, .. } => *loss == SurfaceLoss::Kept,
+/// - Self::NotShown => false,
+/// + Self::Shown { outcome, .. } => *outcome == PresentOutcome::Presented,
+/// + _ => false,
+/// ```
+/// Red-check: with a lent scene not counted, the release stays at the failed frame's time.
+/// ```diff
+/// src/executor.rs
+/// - idle.drew(read_clock(&**clock, read_at, &mut first));
+/// ```
 #[test]
 fn a_failed_frame_and_a_lent_scene_count_as_draws() {
     let mut rig = rig();
@@ -3934,9 +4160,20 @@ fn a_failed_frame_and_a_lent_scene_count_as_draws() {
 /// nothing, so a window that animates behind another still gives its pools
 /// back.
 ///
-/// Red-check: with every frame the backend was asked for counted, the three
-/// surface rows arm the release; with only shown frames counted, the timeout
-/// row leaves the executor released.
+/// Red-check: with every frame the backend was asked for counted, the surface rows arm the release.
+/// ```diff
+/// src/executor/draw.rs
+/// - Self::Shown { .. } | Self::Panicked { .. } => true,
+/// - Self::Refused { loss, .. } => *loss == SurfaceLoss::Kept,
+/// - Self::NotShown => false,
+/// + _ => true,
+/// ```
+/// Red-check: with no refused frame counted, the timeout row leaves the executor released.
+/// ```diff
+/// src/executor/draw.rs
+/// - Self::Refused { loss, .. } => *loss == SurfaceLoss::Kept,
+/// + Self::Refused { .. } => false,
+/// ```
 #[test]
 fn a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter() {
     let rows = [
@@ -3979,8 +4216,13 @@ fn a_draw_counts_toward_the_idle_release_only_when_it_reached_the_painter() {
 /// An executor whose slots never drew owes no release and asks for none,
 /// however long it stands.
 ///
-/// Red-check: with the executor starting `Idle::Since` its first turns report
-/// a deadline and release pools no frame filled.
+/// Red-check: with the executor starting `Idle::Since` its first turns report a deadline and
+/// release pools no frame filled.
+/// ```diff
+/// src/executor.rs
+/// - idle: idle::Idle::Released,
+/// + idle: idle::Idle::Since(read_at),
+/// ```
 #[test]
 fn an_executor_that_never_drew_owes_no_idle_release() {
     let mut rig = rig();
@@ -3994,8 +4236,18 @@ fn an_executor_that_never_drew_owes_no_idle_release() {
 /// A release that panics resumes from the turn that asked for it and is not
 /// asked again: the release counts as taken, so no later turn retries it.
 ///
-/// Red-check: with the release marked taken only after it returned, every
-/// later turn panics again.
+/// Red-check: with the release marked taken only after it returned, the next turn panics again.
+/// ```diff
+/// src/executor.rs
+/// - if self.idle.take_due(now) {
+/// -     first.contain(|| self.backend.reclaim_transient());
+/// - }
+/// + if self.idle.due_at().is_some_and(|due| now >= due)
+/// +     && first.contain(|| self.backend.reclaim_transient()).is_some()
+/// + {
+/// +     self.idle = idle::Idle::Released;
+/// + }
+/// ```
 #[test]
 fn an_idle_release_that_panics_resumes_from_its_turn_and_is_not_retried() {
     let mut rig = rig();
@@ -4024,9 +4276,26 @@ fn an_idle_release_that_panics_resumes_from_its_turn_and_is_not_retried() {
 /// none out. Such a draw takes back what the owner has not taken, and a frame with nothing to
 /// present leaves it.
 ///
-/// Red-check: ask after every draw that left glyphs out, and `the same scene again` asks; keep the
-/// scene asked for past a whole draw, and `after a whole draw` does not; leave the word in the
-/// record after a whole draw, and `a whole draw first` asks for a frame that brings nothing.
+/// Red-check: ask after every draw that left glyphs out, and `the same scene again` asks.
+/// ```diff
+/// src/executor/redraw.rs
+/// - if self.for_glyphs_of.replace(scene) != Some(scene) {
+/// -     *asked = true;
+/// - }
+/// + *asked = true;
+/// ```
+/// Red-check: keep the scene asked for past a whole draw, and `after a whole draw` does not ask.
+/// ```diff
+/// src/executor/redraw.rs
+/// - self.for_glyphs_of = None;
+/// ```
+/// Red-check: leave the word in the record after a whole draw, and `a whole draw first` asks for a
+/// frame that brings nothing.
+/// ```diff
+/// src/executor/redraw.rs
+///   self.for_glyphs_of = None;
+/// - *asked = false;
+/// ```
 #[test]
 fn a_scene_that_left_glyphs_out_asks_for_one_frame_until_a_draw_leaves_none_out() {
     let mut rig = rig();
@@ -4076,7 +4345,11 @@ fn a_scene_that_left_glyphs_out_asks_for_one_frame_until_a_draw_leaves_none_out(
 /// nothing, and the scene that asked before asks again.
 ///
 /// Red-check: keep the slot's record over `RasterExecutor::after_rebuild`, and the word of the old
-/// device is taken after it, and the scene drawn on the new one asks for nothing.
+/// device is taken after it.
+/// ```diff
+/// src/executor.rs
+/// - slot.asked_to_redraw.device_rebuilt(&mut state.redraw_owed);
+/// ```
 #[test]
 fn a_rebuilt_device_forgets_the_glyphs_the_old_one_left_out() {
     let mut rig = rig();
@@ -4114,6 +4387,13 @@ fn a_rebuilt_device_forgets_the_glyphs_the_old_one_left_out() {
 ///
 /// Red-check: read `owes_redraw` outside the containment of `draw::draw`, and the panic leaves
 /// the frame unsettled.
+/// ```diff
+/// src/executor/draw.rs
+/// - shared
+/// -     .ask_backend(&mut after, || backend.owes_redraw(id))
+/// -     .flatten()
+/// + backend.owes_redraw(id)
+/// ```
 #[test]
 fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() {
     let mut rig = rig();
@@ -4139,6 +4419,15 @@ fn a_panicking_read_of_the_glyphs_left_out_leaves_the_presented_frame_settled() 
 /// each draw of it tries one at least (ADR-0540 §2).
 ///
 /// Red-check: ask for entries once a scene, as for glyphs, and the second draw asks for none.
+/// ```diff
+/// src/executor/redraw.rs
+/// - Some(RedrawOwed::Entries) => *asked = true,
+/// + Some(RedrawOwed::Entries) => {
+/// +     if self.for_glyphs_of.replace(scene) != Some(scene) {
+/// +         *asked = true;
+/// +     }
+/// + }
+/// ```
 #[test]
 fn a_scene_with_entries_that_wait_asks_after_every_draw() {
     let mut rig = rig();
@@ -4163,8 +4452,18 @@ fn a_scene_with_entries_that_wait_asks_after_every_draw() {
 /// failure of its slot, and no owner is told of a painter that went. The first one waits for its
 /// owner and a later one is dropped.
 ///
-/// Red-check: hold it as the slot's failure and `take_failure` answers it; count the painter in
-/// `draw::draw` and the epoch moves.
+/// Red-check: hold it as the slot's failure and `take_failure` answers it.
+/// ```diff
+/// src/executor/draw.rs
+/// - let extra = slot.inbox.lock().left_out.hold(caught);
+/// + let extra = slot.inbox.lock().hold_failure(SlotFailure::Panicked(caught));
+/// ```
+/// Red-check: count the painter in `draw::draw` and the epoch moves.
+/// ```diff
+/// src/executor/draw.rs
+/// + shared.note_painter_reset();
+///   let extra = slot.inbox.lock().left_out.hold(caught);
+/// ```
 #[test]
 fn a_contained_panic_is_held_beside_the_frames_status() {
     let mut rig = rig();

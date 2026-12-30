@@ -91,6 +91,16 @@ fn assert_same(case: &str, [reduced, whole]: &[Vec<u8>; 2], within: u8, least: u
 ///
 /// Red-check: leave `finer_step` out of `draws_tiles`, and the tiles alias the checker; count the
 /// source in the image's texels in `LoadedImage::append`, and the footprint asks for a level more.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -&& step < f64::from(level).exp2() * std::f64::consts::FRAC_1_SQRT_2
+/// +&& step >= 0.0
+/// ```
+/// ```diff
+/// src/record/batches/images.rs
+/// -None => f64::from(self.sides[axis]) / own[axis],
+/// +None => 1.0,
+/// ```
 #[test]
 fn a_minified_image_past_the_texture_side_reads_the_levels_that_fit() {
     let texels = Texels::new(SIDES[0], SIDES[1], detailed);
@@ -142,6 +152,11 @@ fn a_minified_image_past_the_texture_side_reads_the_levels_that_fit() {
 ///
 /// Red-check: leave the inverse map of `prepare_image_fill` in the image's own texels, and the
 /// fill shows a quarter of the image.
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -let inv_row0 = inv_row0.map(|texels| texels * (width as f32 / image.width() as f32));
+/// -let inv_row1 = inv_row1.map(|texels| texels * (height as f32 / image.height() as f32));
+/// ```
 #[test]
 fn every_reader_of_one_texture_draws_an_image_past_the_side() {
     let program = FragmentProgram::try_new(
@@ -206,6 +221,13 @@ fn every_reader_of_one_texture_draws_an_image_past_the_side() {
 /// A 3D card of an image past the texture side shows it.
 ///
 /// Red-check: refuse such an image in `load_inner`, and the card is not drawn.
+/// ```diff
+/// src/resources/texture_cache.rs
+///  let wants_mipmaps = key.mipmapped;
+/// +if first_level(key.image_size(), self.max_side) > 0 {
+/// +return Err(TextureLoadError::Invalid("past the side".to_string()));
+/// +}
+/// ```
 #[test]
 fn a_card_shows_an_image_past_the_texture_side() {
     let image = Texels::new(SIDES[0], SIDES[1], |x, y| {
@@ -230,8 +252,13 @@ fn a_card_shows_an_image_past_the_texture_side() {
 /// A `KTX2` image past the side is drawn from the levels it brings that fit, at any scale, and an
 /// image with a range from its reduced pixels and map: neither has tiles.
 ///
-/// Red-check: start the upload at the first level `ktx2` brings, and the device refuses the
-/// texture.
+/// Red-check: start the upload at the first level `ktx2` brings, and the texture held is past the
+/// side.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -let levels = &ktx2.levels()[skipped..];
+/// +let levels = &ktx2.levels()[0..];
+/// ```
 #[test]
 fn an_image_that_has_no_tiles_draws_the_levels_that_fit() {
     let texels = Texels::new(SIDES[0], SIDES[1], slow);
@@ -274,6 +301,19 @@ fn an_image_that_has_no_tiles_draws_the_levels_that_fit() {
         Placement::new([12.3, 10.6], 0.2, [1.5, 1.4]),
         Placement::new([20.3, 14.6], 0.3, [0.4, 0.35]),
     ];
+    let (device, queue) = test_device_and_queue();
+    let mut painter = painter(&device, &queue);
+    let cache = painter.texture_cache_mut();
+    cache.set_max_side(MAX_SIDE);
+    let held = cache
+        .load_image(&ktx2)
+        .expect("the levels that fit are held");
+    let sides = held.view.texture();
+    assert_eq!(
+        [sides.width(), sides.height()],
+        [32, 24],
+        "held past the side"
+    );
     let wide = texels
         .half_floats()
         .try_with_range(ImageRange::Hdr)
@@ -303,6 +343,11 @@ fn an_image_that_has_no_tiles_draws_the_levels_that_fit() {
 ///
 /// Red-check: count the levels to decode from the first the image brings, and the smaller one
 /// shows the colour of the larger.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -None => self.decode_ktx2_level(ktx2, skipped + mip_idx)?,
+/// +None => self.decode_ktx2_level(ktx2, mip_idx)?,
+/// ```
 #[test]
 fn the_levels_of_a_decoded_ktx2_image_past_the_side_keep_their_places() {
     let solid = |colour: u16, index: u8| {
@@ -333,8 +378,13 @@ fn the_levels_of_a_decoded_ktx2_image_past_the_side_keep_their_places() {
 /// the first level that fits and those after it. The pixels of a draw decide between it and the
 /// tiles, which hold the image at its own size.
 ///
-/// Red-check: leave `is_reduced` out of `TextureKey::entry`, and a second entry holds the same
-/// texels.
+/// Red-check: leave `is_reduced` out of `TextureKey::entry`, and a key without the chain gets an
+/// entry of its own, of one level.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -&& (!is_reduced || (self.mipmapped && !self.own && self.cutoff.is_none()));
+/// +;
+/// ```
 #[test]
 fn an_image_past_the_texture_side_is_held_as_one_reduced_chain() {
     let (device, queue) = test_device_and_queue();
@@ -383,6 +433,31 @@ fn an_image_past_the_texture_side_is_held_as_one_reduced_chain() {
 ///
 /// Red-check: measure a repeat over the whole destination, a nine-slice by its corners alone, an
 /// atlas by its first sprite or its last, or any draw along the coarser axis.
+/// ```diff
+/// src/record/batches/images.rs
+/// -(_, None) => src,
+/// +(_, None) => dst,
+/// ```
+/// ```diff
+/// src/record/batches/images.rs
+/// -(own / (drawn - (f64::from(side) - own)).max(own)).min(1.0)
+/// +1.0
+/// ```
+/// ```diff
+/// src/record/batches/images.rs
+///  .map(|transform| finer_step(canvas * *transform, [1.0; 2]))
+/// +.take(1)
+/// ```
+/// ```diff
+/// src/record/batches/images.rs
+///  .map(|transform| finer_step(canvas * *transform, [1.0; 2]))
+/// +.skip(sprites.len() - 1)
+/// ```
+/// ```diff
+/// src/record/texel_read.rs
+/// -let finer = area.abs() / self.largest();
+/// +let finer = self.largest();
+/// ```
 #[test]
 fn a_draw_takes_tiles_for_the_finest_part_it_shows() {
     let [width, height] = SIDES.map(f64::from);
@@ -496,6 +571,11 @@ fn a_draw_takes_tiles_for_the_finest_part_it_shows() {
 /// beside it.
 ///
 /// Red-check: take every texel the source touches in `texels_of`, and red shows at the edges.
+/// ```diff
+/// src/record/batches/images.rs
+/// -if reduced && inside[0] < inside[1] {
+/// +if false && reduced && inside[0] < inside[1] {
+/// ```
 #[test]
 fn a_part_of_an_image_past_the_texture_side_shows_none_of_what_lies_beside_it() {
     let part = Rect::from_ltrb(17.0, 13.0, 47.0, 37.0);
@@ -530,6 +610,11 @@ fn a_part_of_an_image_past_the_texture_side_shows_none_of_what_lies_beside_it() 
 /// whole texture reads its own.
 ///
 /// Red-check: hold the reduced level in whole cells, and there are texels past it to write.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -let in_cells = mip_chain && !own && level == 0 && TextureKey::is_padded(image);
+/// +let in_cells = mip_chain && !own && TextureKey::is_padded(image);
+/// ```
 #[test]
 fn an_image_of_uneven_sides_past_the_texture_side_reads_the_levels_that_fit() {
     let texels = Texels::new(62, 50, slow);
@@ -554,6 +639,21 @@ fn an_image_of_uneven_sides_past_the_texture_side_reads_the_levels_that_fit() {
 /// Red-check: record the limit the tiles pass, and the frame is refused; name the tiles where the
 /// levels were loaded, and nothing is drawn; leave `stand_ins` out of `keep_recording`, and the
 /// last frame shows the levels.
+/// ```diff
+/// src/record/batches/images.rs
+/// -Err(TextureLoadError::HardLimit { .. }) => {
+/// +Err(TextureLoadError::HardLimit { .. }) if false => {
+/// ```
+/// ```diff
+/// src/record/batches/images.rs
+///  cache.note_stand_in();
+/// -(whole.clone(), cache.load_admitted(whole, ledger))
+/// +(tiles, cache.load_admitted(whole, ledger))
+/// ```
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -|| self.resources.texture_cache().stand_ins() != entry.stand_ins
+/// ```
 #[test]
 fn a_close_draw_falls_back_to_the_levels_where_the_tiles_have_no_memory() {
     let (device, queue) = test_device_and_queue();
@@ -628,6 +728,15 @@ fn a_close_draw_falls_back_to_the_levels_where_the_tiles_have_no_memory() {
 /// that fits is.
 ///
 /// Red-check: leave the range out of a reduced image's entry, and its highlights are cut.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -let cached = self.with_range(cached, image, wants_mipmaps);
+/// +let cached = if first_level(key.image_size(), self.max_side) > 0 {
+/// +cached
+/// +} else {
+/// +self.with_range(cached, image, wants_mipmaps)
+/// +};
+/// ```
 #[test]
 fn an_hdr_image_past_the_side_keeps_its_range() {
     let halves = |x: u32, y: u32| {
@@ -657,6 +766,11 @@ fn an_hdr_image_past_the_side_keeps_its_range() {
 /// more: what the levels held and their map's are.
 ///
 /// Red-check: count the map's own texels in `ImageRangeBinding::byte_size`, and it is refused.
+/// ```diff
+/// src/resources/image_range.rs
+/// -HeldMap::new(gain_map.pixels(), mip_chain, max_side)
+/// +HeldMap::new(gain_map.pixels(), mip_chain, u32::MAX)
+/// ```
 #[test]
 fn an_image_with_a_gain_map_past_the_side_is_admitted_by_what_it_holds() {
     let (device, queue) = test_device_and_queue();

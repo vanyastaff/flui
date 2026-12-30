@@ -347,6 +347,12 @@ impl<'p, D> Iterator for Kids<'p, D> {
     }
 }
 
+impl<D> DoubleEndedIterator for Kids<'_, D> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.slots.next_back().map(|slot| Kid::new(self.walk, slot))
+    }
+}
+
 impl<D> ExactSizeIterator for Kids<'_, D> {}
 
 /// The kinds of children that keep where the last layout of a box placed them.

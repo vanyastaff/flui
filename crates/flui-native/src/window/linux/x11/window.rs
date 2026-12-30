@@ -492,6 +492,10 @@ struct Record {
     /// The window's size hints are device pixels at a scale it has left:
     /// the next read writes them again at the new one.
     hints_rescaled: bool,
+    /// The content size, in logical pixels, the window had in normal mode as
+    /// the scale changed, which it takes at the new scale once it is in that
+    /// mode.
+    kept_through_rescale: Option<WindowExtent>,
     /// The steps the user's resize takes, in logical pixels
     /// (`WM_NORMAL_HINTS`).
     resize_increments: Option<WindowExtent>,
@@ -765,6 +769,9 @@ impl X11Window {
             }
         }
         if !self.closed.get() {
+            self.keep_the_size_through_a_rescale();
+        }
+        if !self.closed.get() {
             self.hold_the_size_of_the_mode();
         }
         // The window manager takes back its own mark, and the client its hint
@@ -876,7 +883,22 @@ impl X11Window {
             .as_ref()
             .and_then(|snapshot| display_of(snapshot, outer));
         let scale = window_scale(display, record.scale);
-        record.hints_rescaled |= record.scale != scale;
+        if record.scale != scale {
+            record.hints_rescaled = true;
+            if let Some(normal) = record.normal.geometry() {
+                let kept = record.kept_through_rescale;
+                record.kept_through_rescale = kept.or(Some(normal.content_size()));
+                // Its corner stays where it is on the desktop, and a point of
+                // a display is counted in pixels of the display's scale.
+                let ratio = record.scale.get() / scale.get();
+                let at = normal.position().and_then(|position| {
+                    let at = position.at();
+                    let at = Point::new(at.x * ratio, at.y * ratio);
+                    flui_platform::WindowPosition::try_new(position.display(), at).ok()
+                });
+                record.normal.ask(|normal| normal.at(at));
+            }
+        }
         record.scale = scale;
         self.input_scale.set(scale);
         // Remembered for a window whose platform is gone.
@@ -899,8 +921,11 @@ impl X11Window {
             let normal = match mode {
                 WindowMode::Normal => {
                     // A hidden window has no frame, and may not lie where it is
-                    // mapped again.
-                    if settled && (!unmapped || record.normal.geometry().is_none()) {
+                    // mapped again. One whose scale changed has the size of the
+                    // old scale still.
+                    let known = record.normal.geometry().is_some();
+                    let old = unmapped || record.kept_through_rescale.is_some();
+                    if settled && !(old && known) {
                         record.normal.read(NormalGeometry::new(geometry, content));
                     }
                     None
@@ -1464,6 +1489,7 @@ impl X11Window {
                 states.maximized_vert,
             );
         }
+        self.record.borrow_mut().kept_through_rescale = None;
         // Before the request, which a window manager holds between the limits
         // it reads.
         let fixed = self.record.borrow().fixed.is_some();

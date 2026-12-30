@@ -691,6 +691,11 @@ fn a_circle_or_oval_thinner_than_a_pixel_covers_its_area() {
 ///
 /// Red-check: leave the circle to the box's field in `roundedBoxCoverage`, and every placement
 /// covers an eighth to a half more.
+/// ```diff
+/// src/shaders/include/sdf.wgsl
+/// -    if (all(r >= vec4<f32>(max(half.x, half.y)))) {
+/// +    if (false) {
+/// ```
 #[test]
 fn a_long_oval_thinner_than_a_pixel_covers_its_area() {
     let Some(renderer) = renderer_or_skip() else {
@@ -707,6 +712,12 @@ fn a_long_oval_thinner_than_a_pixel_covers_its_area() {
 ///
 /// Red-check: read the chord at the pixel centre alone in `discCoverage`, and the oval 2 pixels
 /// long and half a pixel thick loses a third of its area.
+/// ```diff
+/// src/shaders/include/sdf.wgsl
+///          select(place.y, place.x, is_flat) / long_half,
+/// -        0.5 / long_half,
+/// +        0.0,
+/// ```
 #[test]
 fn a_short_oval_thinner_than_a_pixel_covers_its_area() {
     let Some(renderer) = renderer_or_skip() else {

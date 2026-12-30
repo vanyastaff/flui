@@ -36,6 +36,26 @@ struct Hunk {
     after: Vec<String>,
 }
 
+/// The break as a reader finds it in its comment: the file, what goes and what comes in its place.
+/// A line that stays is on both sides.
+impl std::fmt::Display for Break {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.file.display())?;
+        for (at, hunk) in self.hunks.iter().enumerate() {
+            if at > 0 {
+                write!(f, "\n@@")?;
+            }
+            for line in &hunk.before {
+                write!(f, "\n- {line}")?;
+            }
+            for line in &hunk.after {
+                write!(f, "\n+ {line}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A function that a comment stands over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Site {

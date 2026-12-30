@@ -398,6 +398,13 @@ impl DataDevices {
             .cloned()
     }
 
+    /// Whether `seat` has a data device, on which a drag of it is told: not
+    /// once the seat went, or the manager did.
+    pub(crate) fn serves(&self, seat: &WlSeat) -> bool {
+        let state = self.shared.state.borrow();
+        state.devices.iter().any(|device| device.seat == *seat)
+    }
+
     /// Whether a source made here hears the drop and the finish, so a drag
     /// session it carries can end: the manager is bound at version 3.
     pub(crate) fn starts_drags(&self) -> bool {

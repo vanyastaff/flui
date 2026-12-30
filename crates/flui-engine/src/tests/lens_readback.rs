@@ -490,6 +490,11 @@ fn the_rim_that_faces_the_light_is_lit() {
 /// A light wider than the pane falls off by its own width, not by that of the pane.
 ///
 /// Red-check: hold the width of the light to the pane in `PaneLens::over`.
+/// ```diff
+/// src/record/lens.rs
+/// -        let width = width.get() * scale;
+/// +        let width = (width.get() * scale).min(most);
+/// ```
 #[test]
 fn a_light_wider_than_the_pane_falls_off_slowly() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -523,6 +528,11 @@ fn a_light_wider_than_the_pane_falls_off_slowly() {
 /// The width of the light is not that of the bevel: on sharp corners too it leaves the bend alone.
 ///
 /// Red-check: take the direction of the bend from the rim the light lies on.
+/// ```diff
+/// src/shaders/texture_lens.wgsl
+/// -    let rim = Rim(insideOf(shape, corner), outwardOf(shape, corner, lens.bevel));
+/// +    let rim = Rim(insideOf(shape, corner), outwardOf(shape, corner, max(lens.bevel, lens.light_width)));
+/// ```
 #[test]
 fn a_wide_light_leaves_the_bend_as_it_is() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

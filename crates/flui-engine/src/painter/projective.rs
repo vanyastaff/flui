@@ -30,6 +30,20 @@ use crate::{
 /// steeply toward the camera is upsampled bilinearly.
 pub(crate) const MAX_SUPERSAMPLE: f64 = 2.0;
 
+/// The scales the input is drawn at lie this far apart, so that a card in a turn keeps the sizes
+/// of its text, and what is kept of its paths and shadows, over many frames.
+const SUPERSAMPLE_STEP: f64 = 0.0625;
+
+/// The part of a step a magnification goes over without the next one: less than two pixels in a
+/// hundred, which the filter reads between texels as it does past the largest.
+const STEP_SLACK: f64 = 0.25;
+
+/// The scale the input of a layer is drawn at whose content shows magnified by `magnification`.
+fn input_scale(magnification: f64) -> f64 {
+    let steps = ((magnification - 1.0) / SUPERSAMPLE_STEP - STEP_SLACK).ceil();
+    (1.0 + steps * SUPERSAMPLE_STEP).clamp(1.0, MAX_SUPERSAMPLE)
+}
+
 /// What opening a transform layer did, which closing it undoes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransformScope {
@@ -114,7 +128,7 @@ impl FramePainter {
                 self.validate_current_transform();
                 TransformScope::Saved
             }
-            PlaneMap::Projective(plane) => self.open_projection(plane),
+            PlaneMap::Projective(plane) => self.open_projection(plane, layer.extent()),
         }
     }
 
@@ -128,8 +142,9 @@ impl FramePainter {
 
     /// Open the image-filter group a layer whose plane map `plane` has a
     /// perspective row lowers to, and draw its subtree under the transform
-    /// outside the layer, supersampled and moved to about where the layer shows.
-    fn open_projection(&mut self, plane: DMat3) -> TransformScope {
+    /// outside the layer, supersampled and moved to about where the layer shows. `held` is the box
+    /// of what the layer holds, where it states one.
+    fn open_projection(&mut self, plane: DMat3, held: Option<Rect>) -> TransformScope {
         let ctm = glam::DMat4::from_cols_array(&self.state.current_transform_matrix().m);
         let parent = match ValidatedAffine::try_new(ctm) {
             Ok(parent) => parent,
@@ -151,10 +166,9 @@ impl FramePainter {
             self.state.concat(&collapse(), Motion::AtRest);
             return TransformScope::Saved;
         };
-        let pivot = device.transform_point2(DVec2::ZERO);
-        // Judged over the whole viewport: a scale that followed the clip would redraw a damaged part
-        // of the layer at another one than the pixels beside it. Nor does it follow what the layer holds, whose
-        // change damages its own pixels alone.
+        // Judged over all the window shows of the box the layer states, or of its plane without one.
+        // A scale that followed the clip would redraw a damaged part of the layer at another one than
+        // the pixels beside it; the box is of the layer, so a change of it damages the whole layer.
         let viewport = match self.whole_demand() {
             Ok(viewport) => viewport,
             Err(error) => {
@@ -165,20 +179,28 @@ impl FramePainter {
         // Half a filter frame of the device's texture limit at most, with room for the frame's grid
         // alignment.
         let half = f64::from(self.device.limits().max_texture_dimension_2d) / 2.0 - 8.0;
-        let scale = projection
-            .largest_scale(viewport)
-            .clamp(1.0, MAX_SUPERSAMPLE);
-        // The input lies about where the layer shows, all the window magnified by the scale, an even number of
-        // pixels off where its parent draws it, so that the derivatives of a shader are taken over the same
-        // quads of pixels. The inputs of cards that lie apart on the screen lie apart too, though a matrix
-        // alone puts the cards there, and share a texture (`record::filter_sheet`).
+        // A box of which the window shows nothing says nothing of what shows past it.
+        let boxed = held.and_then(|held| {
+            let part = projection.shown_part(viewport, Some((device, held)))?;
+            (!held.is_empty()).then_some((DVec2::new(held.left(), held.top()), part))
+        });
+        let shows = (boxed.map(|(_, part)| part)).or_else(|| projection.shown_part(viewport, None));
+        let scale = input_scale(shows.map_or(1.0, |part| part.largest_scale));
+        let pivot = device.transform_point2(boxed.map_or(DVec2::ZERO, |(corner, _)| corner));
+        // The input lies about where the layer shows the corner of its box, or its origin without one, an
+        // even number of pixels off where its parent draws that, so that the derivatives of a shader are
+        // taken over the same quads of pixels. The inputs of cards that lie apart on the screen lie apart
+        // too, though a matrix alone puts the cards there, and share a texture (`record::filter_sheet`):
+        // the window is magnified by the scale, and by no less for the smaller ones, whose neighbours take
+        // the step above.
+        let spread = scale.max(1.0 + SUPERSAMPLE_STEP);
         let shown = (projection.map_to_output(pivot))
             .filter(|shown| {
                 viewport
                     .inflate(half, half)
                     .contains(Point::new(shown.x, shown.y))
             })
-            .map_or(pivot, |shown| shown * scale);
+            .map_or(pivot, |shown| shown * spread);
         let origin = pivot + 2.0 * ((shown - pivot) / 2.0).round();
         let supersample = DMat3::from_translation(origin)
             * DMat3::from_scale(DVec2::splat(scale))
@@ -187,11 +209,21 @@ impl FramePainter {
             self.state.concat(&collapse(), Motion::AtRest);
             return TransformScope::Saved;
         };
+        // About the middle of what shows of the box, whose corner may lie far from it, or as near to the
+        // middle as leaves the corner that shows largest where the texture does not hold all: what is
+        // lost is far away then.
+        let middle = boxed.map_or(origin, |(_, part)| {
+            let placed = |point| supersample.transform_point2(point);
+            let middle = part.bounds.center();
+            let (middle, nearest) = (placed(DVec2::new(middle.x, middle.y)), placed(part.nearest));
+            let reach = DVec2::splat(half - 8.0);
+            middle.clamp(nearest - reach, nearest + reach)
+        });
         let input_limit = Rect::from_ltrb(
-            origin.x - half,
-            origin.y - half,
-            origin.x + half,
-            origin.y + half,
+            middle.x - half,
+            middle.y - half,
+            middle.x + half,
+            middle.y + half,
         );
         self.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![
             ImageFilterPass::Projective(Box::new(ProjectivePass {

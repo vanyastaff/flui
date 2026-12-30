@@ -26,6 +26,7 @@ use crate::input::assembly::{
     GestureReading, MoveBatch, NativeCancel, NativeClock, NativeContact, NativeReading,
     NativeSurface, NativeTime, PenAngles, RawPoint, RawSensors, ReadingAction, ReadingTime, decode,
 };
+use crate::input::keys::{Followed, LostUnderCommand};
 use crate::owner::web::event::{answer, client_position, holds_pointer_lock, pointer_position};
 use flui_platform::DispatchEventResult;
 use icu_normalizer::{ComposingNormalizerBorrowed, properties::CanonicalCombiningClassMapBorrowed};
@@ -81,6 +82,11 @@ impl HostInput for WebInput {
             accepting,
             composing: Cell::new(false),
             pressed_as: std::cell::RefCell::default(),
+            lost_under_command: matches!(
+                crate::web_client_platform(),
+                flui_platform::TargetPlatform::MacOS | flui_platform::TargetPlatform::iOS
+            )
+            .then(RefCell::default),
         });
 
         // The pointers the canvas holds captured, by DOM pointer id with
@@ -142,6 +148,9 @@ struct KeyRoute {
     /// Keys held down the browser names no code for, by their `keyCode`,
     /// with the key each was pressed as.
     pressed_as: std::cell::RefCell<crate::input::keys::PressedAs<u32>>,
+    /// The keys held in a browser that keeps their release from the page while
+    /// Command is held; `None` where every release comes.
+    lost_under_command: Option<RefCell<LostUnderCommand>>,
 }
 
 impl CanvasKeys for KeyRoute {
@@ -169,6 +178,20 @@ impl CanvasKeys for KeyRoute {
         if !self.accepting.get() {
             return;
         }
+        let followed = match (&self.lost_under_command, &input) {
+            (Some(lost), PlatformInput::Keyboard(key)) => lost.borrow_mut().follow(key),
+            _ => Followed::After(Vec::new()),
+        };
+        let Followed::After(owed) = followed else {
+            return;
+        };
+        for release in owed {
+            self.delivery
+                .dispatch_input(PlatformInput::Keyboard(release));
+            if !self.accepting.get() {
+                return;
+            }
+        }
         answer(event, self.delivery.dispatch_input(input));
     }
 
@@ -178,6 +201,12 @@ impl CanvasKeys for KeyRoute {
 
     fn set_composing(&self, composing: bool) {
         self.composing.set(composing);
+    }
+
+    fn focus_left(&self) {
+        if let Some(lost) = &self.lost_under_command {
+            lost.borrow_mut().clear();
+        }
     }
 }
 

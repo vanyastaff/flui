@@ -139,6 +139,8 @@ mod scene3d_readback;
 #[cfg(feature = "testing")]
 mod scene3d_shadows_readback;
 #[cfg(feature = "testing")]
+mod scene3d_unlit_readback;
+#[cfg(feature = "testing")]
 mod scene3d_vertex_colors_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;
