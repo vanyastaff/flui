@@ -2158,7 +2158,7 @@ handlers.
 **Choice:** `EditableTextState::wrap_double_tap_word_select` composes the
 generic `flui_widgets::GestureDetector` as the OUTER parent of
 `install_pointer_handlers`'s `Listener`-based field, not the reverse.
-`Listener` stays arena-free, so plain tap-to-place-caret and
+`Listener` acts before the arena decides, so plain tap-to-place-caret and
 drag-to-select are unaffected by the double-tap
 recognizer's presence next to them. `GestureDetector`'s
 `DoubleTapGestureRecognizer` watches the SAME pointer stream in parallel
@@ -2192,7 +2192,8 @@ arena for the field's contact and accepts it once it leaves a tap's reach while 
 (`SelectionDrag::takes_its_contact`): a mouse or a pen that drags, a finger that drags on from
 a double tap. A page that scrolls or a `SelectionArea` around the field then lose it. The
 double-tap recognizer cannot do that, since it gives up a contact that moves so far. A finger
-that has not tapped twice claims nothing, so it scrolls the page or the field.
+that has not tapped twice claims nothing, so it scrolls the page or the field. A second tap that
+rests until it is a long press goes on as that long press: on iOS it moves the caret.
 
 **Consequences, named rather than left to be discovered:**
 

@@ -1990,19 +1990,25 @@ pub(crate) fn a_double_taps_drag_shows_the_magnifier_and_then_the_handles() {
         .build()
         .expect("a valid script");
         let last = script.steps().len() - 1;
+        let edited = last - 2;
+        let mut after_edit = None;
         let mut during = None;
         let controller = scene.controller.clone();
         scene.laid.replay_with(&script, |laid, index| {
-            if index + 1 == last {
+            if index == edited {
                 during = Some((magnifiers(laid).len(), controller.selection()));
                 if end == End::EditThenLift {
                     controller.set_text("new");
                 }
+            } else if index + 1 == last {
+                after_edit = Some(magnifiers(laid).len());
             }
         });
         scene.settle();
         let two_words = "alpha ".len()..WORDS.len();
         assert_eq!(during, Some((1, two_words.clone())), "{end:?}");
+        let left = usize::from(end != End::EditThenLift);
+        assert_eq!(after_edit, Some(left), "{end:?}: the finger is still down");
         assert!(magnifiers(&scene.laid).is_empty(), "{end:?}");
         if end == End::EditThenLift {
             assert!(scene.handles() == 0, "nothing is selected");

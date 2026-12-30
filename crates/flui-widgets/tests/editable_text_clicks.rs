@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use flui_platform::TargetPlatform;
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerDevice;
 use flui_testing::scenario::HeldPointer;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui_view::ViewExt;
@@ -456,8 +457,8 @@ pub(crate) fn a_press_taken_away_ends_the_run() {
 /// Red-check: end the contact's drag at the double tap.
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -drag_anchor.set(drag_anchor.get().map(|drag| SelectionDrag {
-/// +drag_anchor.set(drag_anchor.get().filter(|drag| !drag.touch).map(|drag| SelectionDrag {
+/// -drag_anchor.set(drag.map(|drag| SelectionDrag {
+/// +drag_anchor.set(drag.filter(|drag| !drag.touch).map(|drag| SelectionDrag {
 /// ```
 /// Red-check: let any move select.
 /// ```diff
@@ -533,5 +534,36 @@ pub(crate) fn a_double_taps_drag_takes_nothing_else_from_the_page_that_scrolls()
     finger.release(&mut scene.t);
     assert!(page.pixels() > 20.0, "the page scrolls: {}", page.pixels());
     assert_eq!(scene.controller.selection(), 4..13);
+    scene.t.finish();
+}
+
+/// A second finger that taps twice while the first one drags by word takes nothing from it.
+///
+/// Red-check: take any double tap for the field's contact.
+/// ```diff
+/// src/text/editable_text/pointer.rs
+/// -if !own {
+/// +if !own && run.is_some() {
+/// ```
+pub(crate) fn a_second_fingers_double_tap_leaves_the_first_ones_drag() {
+    let mut scene = Scene::on(
+        TargetPlatform::Android,
+        "one two three four",
+        FieldLines::ONE,
+    );
+    let first = HeldPointer::touch();
+    press(&mut scene, &first, 1);
+    press_again(&mut scene, &first, 1);
+    let at = scene.before(5);
+    first.move_to(&mut scene.t, at);
+    assert_eq!(scene.controller.selection(), 0..7);
+    let second = HeldPointer::named("second", PointerDevice::Touch);
+    press(&mut scene, &second, 16);
+    press_again(&mut scene, &second, 16);
+    second.release(&mut scene.t);
+    let at = scene.before(10);
+    first.move_to(&mut scene.t, at);
+    assert_eq!(scene.controller.selection(), 0..13);
+    first.release(&mut scene.t);
     scene.t.finish();
 }

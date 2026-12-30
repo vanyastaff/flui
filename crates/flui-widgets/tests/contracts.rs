@@ -503,6 +503,10 @@ fn text_field_clicks() {
                 crate::editable_text_clicks::a_press_taken_away_ends_the_run,
             ),
             (
+                "editable_text_clicks::a_second_fingers_double_tap_leaves_the_first_ones_drag",
+                crate::editable_text_clicks::a_second_fingers_double_tap_leaves_the_first_ones_drag,
+            ),
+            (
                 "editable_text_clicks::a_finger_drags_by_word_after_a_double_tap",
                 crate::editable_text_clicks::a_finger_drags_by_word_after_a_double_tap,
             ),

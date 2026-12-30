@@ -754,8 +754,8 @@ impl FieldHandles {
         if own.is_some() && own == self.controller_state().map(|(.., revision)| revision) {
             return;
         }
-        // An edit during a long press, whose handles show only once it
-        // lifts, ends the press: what it holds is the old text's. The press
+        // An edit during a long press or the drag of a double tap, whose handles show only once
+        // it lifts, ends the press and its magnifier: what it holds is the old text's. The press
         // goes first, so the cancel finds nothing to show handles for.
         if self.shown.get().is_none() {
             if self.press.borrow_mut().take().is_some() {
@@ -765,6 +765,7 @@ impl FieldHandles {
                         let _ = recognizer.cancel();
                     });
                 }
+                self.hide(failure);
             }
             return;
         }

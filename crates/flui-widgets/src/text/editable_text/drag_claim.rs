@@ -14,6 +14,7 @@ use flui_interaction::gesture::{
     GestureRecognizer, GestureSettingsProvider, PrimaryContact,
 };
 use flui_interaction::pointer::PointerDispatch;
+use flui_platform::input::pointer::PointerKind;
 use flui_view::environment::GesturePolicy;
 
 use super::press::SelectionDrag;
@@ -50,6 +51,8 @@ impl GestureRecognizer for SelectionClaim {
         // menu, is left to the rest of the route.
         let own = self.drag.get().map(|drag| drag.contact);
         if own.is_some() && own == down.local.pointer_id() {
+            // One that was the field's and is still down gives way, so this one can be claimed.
+            let _ = self.contact.withdraw();
             let _ = self.contact.begin(down, &self.settings.snapshot_for(kind));
         }
     }
@@ -73,7 +76,14 @@ impl GestureRecognizer for SelectionClaim {
                     .get()
                     .is_some_and(|drag| drag.contact == pointer && drag.takes_its_contact());
                 let moved = at - contact.global;
-                if selects && contact.settings.exceeds_hit_slop(contact.kind, moved) {
+                // A finger is claimed as soon as a scroll would take it. Any other contact is only
+                // where a pan would, which leaves it to a widget in the text that pans.
+                let left = if contact.kind == PointerKind::Touch {
+                    contact.settings.exceeds_hit_slop(contact.kind, moved)
+                } else {
+                    contact.settings.exceeds_pan_slop_for(contact.kind, moved)
+                };
+                if selects && left {
                     self.contact.accept();
                 }
             }

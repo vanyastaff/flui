@@ -550,10 +550,10 @@ impl EditableTextState {
     /// selection to the enclosing word on double-tap.
     ///
     /// `GestureDetector` sits OUTSIDE [`crate::interaction::Listener`], not
-    /// the other way round: `Listener` never enters the gesture arena
-    /// (its own doc explains why), so it keeps placing the caret on every
-    /// tap — including the second one of a double-tap — with nothing
-    /// competing for that contact. `GestureDetector`'s
+    /// the other way round: `Listener` acts before the gesture arena decides
+    /// (its own doc explains why), so it places the caret on every
+    /// tap, the second one of a double tap included, whatever competes
+    /// for that contact. `GestureDetector`'s
     /// `DoubleTapGestureRecognizer` independently watches the SAME pointer
     /// stream and, once it confirms two taps, widens that already-placed
     /// caret into a word selection. Reimplementing double-tap timing/slop
@@ -627,16 +627,27 @@ impl EditableTextState {
                 ) else {
                     return;
                 };
+                // A second finger's double tap leaves the first one's drag alone: the field's
+                // contact is the one whose press it recorded last.
+                let run = presses.get();
+                let drag = drag_anchor.get();
+                let own = drag.is_none_or(|drag| {
+                    run.is_some_and(|run| {
+                        run.pointer.id == drag.contact && run.position == details.global_position
+                    })
+                });
+                if !own {
+                    return;
+                }
                 // A press the field counted itself, the third and on, selects by its count, and
                 // one with Shift has extended the selection.
-                let run = presses.get();
                 if run.is_some_and(|run| run.count > 1 || run.extends) {
                     return;
                 }
                 presses.set(run.map(|run| PressRun { count: 2, ..run }));
                 // The contact goes on by word from here, a touch once it leaves a tap's reach.
                 let word = (range.start, range.end);
-                drag_anchor.set(drag_anchor.get().map(|drag| SelectionDrag {
+                drag_anchor.set(drag.map(|drag| SelectionDrag {
                     unit: PressUnit::Word,
                     motion: if drag.touch {
                         ContactMotion::DragsWord {
