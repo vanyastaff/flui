@@ -204,6 +204,19 @@ fn some_frames(app: &mut LookedInto, t: &mut Tester) {
     t.pump_for(Duration::from_millis(600));
 }
 
+/// Has the app work until the recording holds a frame whose build took 40 ms, and some before and
+/// after it that took next to nothing: the heaviest whatever the machine is busy with.
+fn a_slow_frame_among_others(app: &mut LookedInto, t: &mut Tester) {
+    some_frames(app, t);
+    app.toil_to(500, Duration::from_millis(40));
+    t.pump_for(Duration::from_millis(600));
+    for count in 501..504 {
+        app.count_to(count);
+        t.pump_for(Duration::from_millis(50));
+    }
+    t.pump_for(Duration::from_millis(600));
+}
+
 /// A frame chosen in the strip over the chart is the one the chart shows and the details are of,
 /// each time it is chosen, until the app is followed again.
 #[test]
@@ -364,12 +377,11 @@ fn has_row(t: &mut Tester, part: &str) -> bool {
 #[test]
 fn a_table_tells_the_frames_that_are_on_the_chart() {
     let (mut app, mut t) = recording();
-    some_frames(&mut app, &mut t);
+    a_slow_frame_among_others(&mut app, &mut t);
     t.tap(&find::id("table-Heaviest"));
     t.expect(&find::id("table-Heaviest"), checked());
     let last = told_frames(&mut t);
     assert!(last.starts_with("Frame "), "{last}");
-    assert!(has_row(&mut t, "Tally"), "the view that counts was built");
 
     let chart = t.rect(&find::id("work"));
     t.perform(&tap_at(LogicalPoint::new(chart.x + 5.0, chart.y + 5.0)));
@@ -383,20 +395,14 @@ fn a_table_tells_the_frames_that_are_on_the_chart() {
         .parse()
         .unwrap_or(0);
     assert!(count >= 8 && all.contains(" segments, frames "), "{all}");
+    assert!(has_row(&mut t, "Tally"), "the view that counts was built");
 }
 
 /// A row of a table leads to the longest piece of work it stands for, and from there to its frame.
 #[test]
 fn a_row_of_a_table_chooses_its_longest_bar() {
     let (mut app, mut t) = recording();
-    some_frames(&mut app, &mut t);
-    app.toil_to(500, Duration::from_millis(40));
-    t.pump_for(Duration::from_millis(600));
-    for count in 501..504 {
-        app.count_to(count);
-        t.pump_for(Duration::from_millis(50));
-    }
-    t.pump_for(Duration::from_millis(600));
+    a_slow_frame_among_others(&mut app, &mut t);
     let chart = t.rect(&find::id("work"));
     t.perform(&tap_at(LogicalPoint::new(chart.x + 5.0, chart.y + 5.0)));
     t.press_keys(&["Home"]);
@@ -428,6 +434,18 @@ fn row(t: &mut Tester, at: usize) -> String {
         .unwrap_or_default()
 }
 
+/// The time in the column `Own` of the row of an event, which says it before its total.
+fn own_us(row: &str) -> f64 {
+    let mut words = row.split_whitespace().rev().skip(2);
+    let times = match words.next() {
+        Some("µs") => 1.0,
+        Some("ms") => 1000.0,
+        unit => panic!("{unit:?} of {row}"),
+    };
+    let own = words.next().and_then(|own| own.parse::<f64>().ok());
+    own.unwrap_or_else(|| panic!("no time in {row}")) * times
+}
+
 /// The events are every piece of work in the order they began, or the longest first.
 #[test]
 fn the_events_are_sorted_by_the_column_a_person_chose() {
@@ -436,14 +454,16 @@ fn the_events_are_sorted_by_the_column_a_person_chose() {
     t.tap(&find::id("table-Events"));
     t.pump_for(Duration::from_millis(100));
     t.expect(&find::id("by-Began"), checked());
-    let (first, second) = (row(&mut t, 0), row(&mut t, 1));
+    let first = row(&mut t, 0);
     assert!(first.starts_with("phase"), "the whole is over all: {first}");
 
     t.tap(&find::id("by-Own"));
     t.pump_for(Duration::from_millis(100));
     t.expect(&find::id("by-Own"), checked());
     assert!(t.try_expect(&find::id("by-Began"), checked()).is_err());
-    assert_ne!((row(&mut t, 0), row(&mut t, 1)), (first, second));
+    let own: Vec<f64> = (0..6).map(|at| own_us(&row(&mut t, at))).collect();
+    assert!(own.is_sorted_by(|one, next| one >= next), "{own:?}");
+    assert!(own[0] > 0.0, "{own:?}"); // six rows with no time are sorted anyway
 
     // The column is this table's own, and is as it was left.
     t.tap(&find::id("table-Heaviest"));
