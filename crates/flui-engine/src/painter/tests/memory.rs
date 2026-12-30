@@ -598,8 +598,8 @@ fn reclaim_critical_releases_glyph_bindings_and_replay_scratch() {
 ///
 /// ```diff
 /// src/painter/memory.rs
-/// -        let mut holders: [&mut dyn MemoryHolder; 14] = [
-/// +        let mut holders: [&mut dyn MemoryHolder; 13] = [
+/// -        let mut holders: [&mut dyn MemoryHolder; 15] = [
+/// +        let mut holders: [&mut dyn MemoryHolder; 14] = [
 /// @@
 /// -            luts,
 /// ```

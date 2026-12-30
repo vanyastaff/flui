@@ -845,6 +845,7 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
         filtered_scene(),
         wide_mipmap_scene(),
         mesh_gradient_scene(),
+        line_mesh_scene(),
     ];
     scenes.extend(everyday_scenes());
     scenes.extend(covered_scenes());
@@ -947,6 +948,22 @@ fn wide_mipmap_scene() -> Scene {
     let paint = Paint::fill(Color::WHITE).with_filter_quality(FilterQuality::High);
     picture(|canvas| {
         canvas.draw_image(wide, Rect::from_xywh(4.0, 4.0, 2.0, 2.0), Some(&paint));
+    })
+}
+
+fn line_mesh_scene() -> Scene {
+    use flui_painting::{LineMesh, LineWidth};
+
+    let mut lines = LineMesh::builder();
+    lines.line([[4.0, 4.0], [28.0, 20.0]]);
+    let mesh = lines.finish().expect("a line within reach");
+    picture(|canvas| {
+        canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.clip_rrect(RRect::from_rect_circular(
+            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+            6.0,
+        ));
+        canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
     })
 }
 

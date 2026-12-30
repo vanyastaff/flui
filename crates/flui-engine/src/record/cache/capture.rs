@@ -17,6 +17,7 @@ use crate::record::instancing::{
     ArcInstance, EllipticalRectInstance, LinearGradientInstance, PlacedGlyphInstance,
     RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
 };
+use crate::record::line_cache::LinePlace;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, farthest};
 use crate::record::vertex::Vertex;
 use crate::resources::generation::Generation;
@@ -223,6 +224,12 @@ impl ChunkRecording {
             .iter()
             .map(|batch| (batch.slot, batch.generation))
             .chain(tiled)
+    }
+
+    /// Where the points of each line mesh the recording draws are, checked against `LineCache` on
+    /// splice.
+    pub(crate) fn line_placements(&self) -> impl Iterator<Item = LinePlace> + Clone + '_ {
+        (self.shader_fills.iter()).filter_map(|fill| fill.geometry.lines())
     }
 
     /// The gradient stops this recording splices into a segment's stop table.

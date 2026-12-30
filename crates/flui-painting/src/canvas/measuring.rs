@@ -139,7 +139,7 @@ impl MeasuringCanvas {
 
     fn learned(&mut self) -> Measured {
         let Self { canvas, bounded } = self;
-        let extent = match (bounded.take(), canvas.display_list.damage_extent()) {
+        let extent = match (bounded.take(), canvas.display_list.extent_at_any_scale()) {
             (Some(bounded), Some(drawn)) => Some(bounded.union(drawn)),
             (bounded, drawn) => bounded.or(drawn),
         };

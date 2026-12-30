@@ -303,8 +303,8 @@ fn a_replay_does_not_read_what_another_of_its_frame_drew() {
 /// hold none.
 /// ```diff
 /// src/painter/memory.rs
-/// -        let mut holders: [&mut dyn MemoryHolder; 14] = [
-/// +        let mut holders: [&mut dyn MemoryHolder; 13] = [
+/// -        let mut holders: [&mut dyn MemoryHolder; 15] = [
+/// +        let mut holders: [&mut dyn MemoryHolder; 14] = [
 /// @@
 /// -            &mut self.replay.clips.kept,
 /// ```

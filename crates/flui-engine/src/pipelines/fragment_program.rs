@@ -33,8 +33,8 @@ use crate::record::{
 use crate::resources::{
     texture_cache::{CachedTexture, TexelRoute},
     uniform_pool::{
-        GRADIENT_PATCHES_UNIFORM_BYTES, IMAGE_FILL_UNIFORM_BYTES, MESH_GRADIENT_UNIFORM_BYTES,
-        PROGRAM_HOST_UNIFORM_BYTES,
+        GRADIENT_PATCHES_UNIFORM_BYTES, IMAGE_FILL_UNIFORM_BYTES, LINE_MESH_UNIFORM_BYTES,
+        MESH_GRADIENT_UNIFORM_BYTES, PROGRAM_HOST_UNIFORM_BYTES,
     },
 };
 use crate::shaders::keys::{ShaderGeometryKind, UNCLIPPED};
@@ -103,6 +103,46 @@ pub(crate) struct GradientPatchesUniforms {
 const _: () = assert!(
     std::mem::size_of::<GradientPatchesUniforms>() as u64 == GRADIENT_PATCHES_UNIFORM_BYTES
 );
+
+/// GPU uniform block matching `LineMesh` in `line_mesh.wgsl` (160 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct LineMeshUniforms {
+    pub(crate) transform: [f32; 4],
+    /// Where the origin of the bounds lands, and that origin.
+    pub(crate) placed: [f32; 4],
+    /// Premultiplied.
+    pub(crate) color: [f32; 4],
+    pub(crate) half_width: f32,
+    pub(crate) unused: [f32; 3],
+    pub(crate) clip: ClipSlot,
+}
+
+const _: () = assert!(std::mem::size_of::<LineMeshUniforms>() as u64 == LINE_MESH_UNIFORM_BYTES);
+
+/// The bytes of a point of a line mesh.
+pub(crate) const LINE_POINT_BYTES: u64 = 8;
+
+/// The points of a line mesh in four slots, each bound a point after the one before it, so an
+/// instance reads the two ends of a segment and the points beside it out of one list. A slot alone
+/// cannot: WebGPU refuses an attribute that reaches past the stride.
+const LINE_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] = {
+    const fn point(
+        attribute: &'static [wgpu::VertexAttribute; 1],
+    ) -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: LINE_POINT_BYTES,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: attribute,
+        }
+    }
+    &[
+        Some(point(&wgpu::vertex_attr_array![0 => Float32x2])),
+        Some(point(&wgpu::vertex_attr_array![1 => Float32x2])),
+        Some(point(&wgpu::vertex_attr_array![2 => Float32x2])),
+        Some(point(&wgpu::vertex_attr_array![3 => Float32x2])),
+    ]
+};
 
 /// How `blendVertexColor` (`include/vertex_blend.wgsl`) weighs what a mesh's paint is at a pixel,
 /// `s`, and its vertex colour, `d`: each Porter-Duff mode is
@@ -488,6 +528,10 @@ pub(crate) struct FragmentProgramPipelines {
     pub(crate) gradient_patches_block: GroupLayout,
     gradient_patches_pipe_layout: PipelineLayout,
     gradient_patches_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
+    /// Group 2 of the lines of a mesh, [`LineMeshUniforms`]; group 1 is empty.
+    pub(crate) line_mesh_block: GroupLayout,
+    line_mesh_pipe_layout: PipelineLayout,
+    line_mesh_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
     /// The samplers image shaders were drawn with.
     tiling_samplers: FxHashMap<Tiling, wgpu::Sampler>,
     pub(crate) linear_sampler: wgpu::Sampler,
@@ -663,6 +707,11 @@ impl FragmentProgramPipelines {
             "FLUI Gradient Patches Pipeline Layout",
             &[viewport_layout, &gradient_stops, &gradient_patches_block].map(Some),
         );
+        let line_mesh_block = block("FLUI Line Mesh Layout", LINE_MESH_UNIFORM_BYTES);
+        let line_mesh_pipe_layout = gpu.pipeline_layout(
+            "FLUI Line Mesh Pipeline Layout",
+            &[Some(viewport_layout), None, Some(&line_mesh_block)],
+        );
 
         let program_textures =
             gpu.bind_group_layout("FLUI FragmentProgram Textures Layout", &PROGRAM_TEXTURES);
@@ -713,6 +762,9 @@ impl FragmentProgramPipelines {
             gradient_patches_block,
             gradient_patches_pipe_layout,
             gradient_patches_pipelines: FxHashMap::default(),
+            line_mesh_block,
+            line_mesh_pipe_layout,
+            line_mesh_pipelines: FxHashMap::default(),
             tiling_samplers: FxHashMap::default(),
             linear_sampler,
             nearest_sampler,
@@ -841,6 +893,37 @@ impl FragmentProgramPipelines {
                     },
                 )
             })
+    }
+
+    /// The pipeline that draws the segments of a line mesh, leaving `output`.
+    pub(crate) fn line_mesh(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        output: FillOutput,
+    ) -> &wgpu::RenderPipeline {
+        self.line_mesh_pipelines.entry(output).or_insert_with(|| {
+            let shader = gpu.shader("FLUI Line Mesh Module", crate::shaders::LINE_MESH);
+            let entry = output.entry_point(self.surface_format);
+            let targets = fill_targets(self.surface_format, output);
+            gpu.render_pipeline(
+                &self.line_mesh_pipe_layout,
+                &PipelineDescriptor {
+                    label: "FLUI Line Mesh Pipeline",
+                    vertex: Stage::new(&shader, "vs_segment"),
+                    buffers: LINE_POINT_BUFFERS,
+                    fragment: Some((
+                        Stage::new(&shader, entry).with_constants(output.constants()),
+                        &targets,
+                    )),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..wgpu::PrimitiveState::default()
+                    },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                },
+            )
+        })
     }
 
     /// The pipeline that draws `program` over `geometry` as `program_use`, leaving `output`: the
