@@ -134,7 +134,8 @@ bent indices in all, what the largest mesh has, since a small file may place one
   `a_skin_gltf_does_not_allow_refuses_the_file`, `the_front_of_a_mirrored_mesh_is_its_outside`,
   `the_matrices_past_the_joints_of_a_skin_are_not_looked_at`.
 - `scene3d_bent_rays`: `a_ray_meets_a_bent_mesh_where_it_is_shown`, to the bit against a mesh made in the shape; and
-  `a_ray_asks_a_bent_mesh_for_the_vertices_near_it`, which counts them.
+  `a_ray_asks_a_bent_mesh_for_the_vertices_near_it`, which counts them, and
+  `the_box_of_a_node_holds_its_rounded_vertices`, both in `bent_rays.rs`.
 - `flui-engine`'s `a_bent_mesh_is_drawn_as_one_made_so`: to the bit, against meshes made of the bent
   vertices, for what is opaque, blended and cut out, with its shadow;
   `the_scenes_of_one_frame_each_draw_their_own_bent_meshes`, `what_a_buffer_does_not_hold_is_left_out` and

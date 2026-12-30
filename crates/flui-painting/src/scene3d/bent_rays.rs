@@ -142,8 +142,13 @@ mod tests {
         let joints = joints.collect();
         let ball = ball.with_joints(joints).expect("joints for each vertex");
         assert_eq!(ball.vertices().len(), 13_041);
-        let sway =
-            |joint: i32| Matrix4::translation((f64::from(joint) * 0.3).sin() * 0.2, 0.0, 0.0);
+        let sway = |joint: i32| {
+            Matrix4::translation(
+                (f64::from(joint) * 0.3).sin() * 0.2,
+                0.2 * f64::from(joint),
+                0.0,
+            )
+        };
         let bent = MeshInstance3d::new(ball, PbrMaterial::default(), Matrix4::IDENTITY)
             .posed(SkinPose3d::new((0..42).map(sway)));
         let asked = Asked {
@@ -152,7 +157,7 @@ mod tests {
             vertices: Cell::new(0),
         };
 
-        let ray = Ray3d::try_new([0.0, 0.1, 4.0], [0.0, 0.0, -1.0]).expect("a ray");
+        let ray = Ray3d::try_new([0.0, 4.1, 4.0], [0.0, 0.0, -1.0]).expect("a ray");
         let (tree, indices) = (bent.mesh.bvh(), bent.mesh.indices());
         let hit = tree.intersect_shape(&asked, indices, ray, Sides::Front, |_| true);
 
@@ -165,5 +170,49 @@ mod tests {
             boxes < 200 && vertices < 200,
             "{boxes} boxes, {vertices} vertices"
         );
+    }
+
+    /// The box of a node holds its vertices where the shares of their joints, rounded, do not add up to one.
+    ///
+    /// Red-check: the box of a node is as wide as exact sums of its joints.
+    /// ```diff
+    /// src/scene3d/skin.rs
+    /// -            widen(&mut around, taken(pose.joint(joint), made, ROUNDING));
+    /// +            widen(&mut around, taken(pose.joint(joint), made, 0.0));
+    /// ```
+    #[test]
+    fn the_box_of_a_node_holds_its_rounded_vertices() {
+        let ball = Mesh3d::uv_sphere(1.0, 24, 16);
+        let share = |at: u16| f32::from(at % 97) + 1.0;
+        let joints = (0..ball.vertices().len() as u16).map(|at| VertexJoints {
+            joints: [0, 1, 2, 3],
+            weights: [
+                share(at),
+                share(at * 7),
+                share(at.wrapping_mul(13)),
+                share(at.wrapping_mul(29)),
+            ],
+        });
+        let joints = joints.collect();
+        let ball = ball.with_joints(joints).expect("joints for each vertex");
+        // A joint of no width takes all of the mesh to one point.
+        let point = Matrix4::translation(3.1, -7.3, 911.7) * Matrix4::scaling(0.0, 0.0, 0.0);
+        let bent = MeshInstance3d::new(ball, PbrMaterial::default(), Matrix4::IDENTITY)
+            .posed(SkinPose3d::new([point; 4]));
+        let shape = BentShape::of(&bent).expect("a bent mesh");
+
+        let (low, high) = shape.node_box(0, bent.mesh.bounds());
+
+        for at in 0..bent.mesh.vertices().len() as u32 {
+            let place = shape.position(at);
+            for axis in 0..3 {
+                let along = low[axis]..=high[axis];
+                assert!(
+                    along.contains(&place[axis]),
+                    "{at}: {place:?} in {low:?} {high:?}"
+                );
+            }
+        }
+        assert!(high[2] - low[2] < 0.01, "{low:?} {high:?}");
     }
 }

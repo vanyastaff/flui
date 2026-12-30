@@ -80,19 +80,10 @@ fn instance(mesh: Mesh3d) -> MeshInstance3d {
 /// -            around = targets.reach(around, weights);
 /// +            let _ = (targets, weights);
 /// ```
-///
-/// Red-check: the box of a node is as wide as exact sums of its joints.
-/// ```diff
-/// src/scene3d/skin.rs
-/// -            widen(&mut around, taken(pose.joint(joint), made, ROUNDING));
-/// +            widen(&mut around, taken(pose.joint(joint), made, 0.0));
-/// ```
 #[test]
 fn a_ray_meets_a_bent_mesh_where_it_is_shown() {
     let ball = || Mesh3d::uv_sphere(1.0, 24, 16);
-    let far = Matrix4::translation(3.1, -7.3, 911.7)
-        * Matrix4::rotation_x(0.7)
-        * Matrix4::rotation_y(0.4);
+    let far = Matrix4::translation(3.1, -7.3, 911.7);
     let cases = [
         ("a spine", instance(with_a_spine(ball())).posed(wave())),
         (
@@ -109,10 +100,10 @@ fn a_ray_meets_a_bent_mesh_where_it_is_shown() {
                 .posed(wave())
                 .morphed(MorphWeights3d::new([0.7, -0.4])),
         ),
-        // Its boxes have no depth but for the rounding of its vertices.
+        // Its boxes have no depth.
         (
             "a sheet far away",
-            instance(with_a_spine(Mesh3d::quad(2.0, 2.0)))
+            instance(with_a_spine(Mesh3d::quad(1.3, 1.3)))
                 .posed(SkinPose3d::new([far; JOINTS as usize])),
         ),
     ];
