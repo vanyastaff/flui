@@ -9,6 +9,7 @@
 - **Revised:** 2026-12-29: §4, the draws around a layer, a filter or a path shadow are one pass with its composite,
   layers that share no pixel share a target, the path shadows and the lone blurs of a segment share their passes, and the
   layers under modes that read what is under them share a copy of it
+- **Revised:** 2026-12-30: §4, the noise of a gradient does not depend on the target
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -221,8 +222,8 @@ attachment, or are one: the oldest waits no longer. No layer joins past the end 
 segment, has a filter its quad does not apply, is cut by a mask, holds a program that masks it (one
 that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
 attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
-Of two targets whose contents need more clips than one segment's table holds each stays. The pattern that
-dithers a gradient starts at the corner of its target, so it lies differently in a shared one.
+Of two targets whose contents need more clips than one segment's table holds each stays. A gradient looks the
+same in a shared one: its noise is that of the pixels of the page (ADR-0525 §4).
 
 **The shadows one segment shows share their passes.** Their tiles lie side by side in a sheet
 (`record::shadow_sheet`), in rows of falling height: one pass draws every silhouette, each cut to its tile,

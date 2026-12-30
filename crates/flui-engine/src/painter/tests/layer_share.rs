@@ -9,16 +9,25 @@ use super::{
 use crate::{
     record::{
         clip_table::MAX_SEGMENT_CLIPS,
-        command_ir::{DrawItem, ExternalImage, ExternalSource, LayerFilter, SharedTarget},
+        command_ir::{
+            DrawItem, ExternalImage, ExternalSource, ImageFilterPass, ImageFilterSpec, LayerFilter,
+            SharedTarget,
+        },
+        resample::ResampleFilter,
     },
     shaders::keys::BlendSources,
-    tests::support::Numbers,
+    tests::support::{Numbers, shaped_and_filled},
 };
-use flui_foundation::geometry::{Point, RRect, Vec2};
+use flui_foundation::geometry::{Offset, Point, RRect, Vec2};
 use flui_layer::BackdropGroupKey;
 use flui_painting::{
-    paint::{BlendMode, Clip, ColorMatrix, FilterLength, ImageFilter, Paint, Path},
-    styling::Color,
+    FontCollection, VertexMesh,
+    paint::{
+        BlendMode, Clip, ColorMatrix, FilterLength, ImageFilter, Paint, Path, Shader, TileMode,
+        VertexBlendMode, VertexMode,
+    },
+    styling::{Color, ColorRamp, LinearGradient, MeshGradient},
+    typography::{TextSpan, TextStyle},
 };
 
 /// A layer over `area` that fades by `opacity`, with draws that lie on each other, so that it is not
@@ -127,10 +136,9 @@ fn layers_in_one_target_look_as_in_their_own() {
         };
         let (own, shared) = (frame(true), frame(false));
         let worst = farthest(&own.pixels, &shared.pixels);
-        // A gradient is dithered by its place in the target, so two on each other may be two levels off.
         // A layer that reads what is under it is cut by a mask where it is composited apart, which
         // tells its coverage in steps of 1/64.
-        let most = if reads { 4 } else { 2 };
+        let most = if reads { 4 } else { 1 };
         assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
@@ -860,4 +868,92 @@ fn a_layer_composited_apart_takes_no_neighbour_along() {
             "filtered first {filtered_first}: {worst:?} levels off, x, y"
         );
     }
+}
+
+/// A gradient takes its noise from the pixel of the page: in a layer, whose texture begins at another
+/// pixel than the window, it has the bytes it has without one.
+///
+/// Red-check: hand `interpolateGradientInSpace`, `gradientColorAt` or `ditherGradientColor` the place in the attachment
+/// (`@builtin(position)`).
+#[test]
+fn a_gradient_in_a_layer_keeps_its_noise() {
+    let mut stage = Stage::new(SIZE);
+    let area = Rect::from_xywh(13.0, 9.0, 90.0, 50.0);
+    let ramp = ColorRamp::from([Color::rgb(20, 60, 90), Color::rgb(60, 80, 100)]);
+    let middle = Offset::new(area.left() + 41.3, area.top() + 23.3);
+    let [linear, radial, sweep] = [
+        Shader::simple_linear(
+            Offset::new(area.left(), 0.0),
+            Offset::new(area.right(), 9.0),
+            ramp.clone(),
+        ),
+        Shader::radial_gradient(middle, 60.0, ramp.clone(), TileMode::Clamp, None, None),
+        Shader::sweep_gradient(middle, ramp, TileMode::Clamp, 0.0, std::f64::consts::TAU),
+    ]
+    .map(|shader| Paint::fill(Color::BLACK).with_shader(shader));
+    let corners = [
+        Point::new(area.left(), area.top()),
+        Point::new(area.right(), area.top() + 20.0),
+        Point::new(area.left() + 10.0, area.bottom()),
+    ];
+    let wedge = Path::polygon(&corners);
+    let vertices = VertexMesh::new(
+        VertexMode::Triangles,
+        corners.to_vec(),
+        None,
+        None,
+        vec![0, 1, 2],
+    );
+    let colors = [20, 60, 30, 50].map(|level| Color::rgb(level, 80, 90));
+    let mesh = MeshGradient::try_even(2, colors.to_vec()).expect("two rows of two colours");
+    let style = TextStyle::new()
+        .with_font_size(64.0)
+        .with_gradient(LinearGradient::horizontal(colors));
+    let (text, fill) = shaped_and_filled(&FontCollection::new(), TextSpan::styled("HE", style));
+    let draws: [(&str, &dyn Fn(&mut FramePainter)); 7] = [
+        ("linear", &|painter| painter.draw_rect(area, &linear)),
+        ("radial", &|painter| painter.draw_rect(area, &radial)),
+        ("sweep", &|painter| painter.draw_rect(area, &sweep)),
+        ("path", &|painter| painter.draw_path(&wedge, &linear)),
+        ("text", &|painter| {
+            painter.draw_paragraph(&text, area.min, fill.clone());
+        }),
+        ("vertices", &|painter| {
+            painter.draw_vertices(&vertices, VertexBlendMode::Src, &linear);
+        }),
+        ("mesh", &|painter| {
+            painter.draw_mesh_gradient(&mesh, area, &Paint::fill(Color::WHITE));
+        }),
+    ];
+    let mut moved = Vec::new();
+    for (kind, draw) in draws {
+        let mut frame = |layered: bool| {
+            stage
+                .frame(|painter| {
+                    if layered {
+                        let same = ImageFilterPass::Resample {
+                            map: glam::DAffine2::IDENTITY,
+                            filter: ResampleFilter::Nearest,
+                        };
+                        let chain = ImageFilterSpec::Chain(smallvec::smallvec![same]);
+                        painter.save_layer_with_image_filter(chain);
+                    }
+                    draw(painter);
+                    if layered {
+                        painter.restore_layer();
+                    }
+                })
+                .expect("the gradient renders")
+        };
+        let (layered, direct) = (frame(true), frame(false));
+        assert!(
+            layered.work.render_passes > direct.work.render_passes,
+            "{kind}: the layer has a target of its own"
+        );
+        let worst = farthest(&layered.pixels, &direct.pixels);
+        if worst.0 > 0 {
+            moved.push((kind, worst));
+        }
+    }
+    assert!(moved.is_empty(), "levels off, x, y: {moved:?}");
 }

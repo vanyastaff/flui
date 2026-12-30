@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-24)
 - **Date:** 2026-12-24
+- **Revised:** 2026-12-30: §4 names the pixel the noise is taken at.
 - **Supersedes:** [ADR-0470](ADR-0470-a-colour-and-an-image-carry-wide-gamut-into-the-working-encoding-and-gradients-dither.md)
   §4 only in the pattern of the dither; its amplitude, its sign rule and its independence of the
   target stay
@@ -88,7 +89,8 @@ pressure lets them go with the engine's other scratch.
 
 The dither is interleaved gradient noise (J. Jimenez, SIGGRAPH 2014) in place of the Bayer matrix: two
 `fract` and a dot product, where the matrix took twenty operations on integers. Over any 8 by 8 pixels
-its rounding error averages to at most 1/16 of a step.
+its rounding error averages to at most 1/16 of a step. The noise is taken at the pixel of the page and not of
+the attachment, so a layer drawn in part, whose texture begins at another pixel, keeps it.
 
 ### Consequences
 
