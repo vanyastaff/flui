@@ -40,6 +40,22 @@ pub(crate) fn monotonic() -> std::time::Duration {
     )
 }
 
+/// The longest double-click interval taken, in milliseconds: the longest Windows keeps
+/// (`SetDoubleClickTime`), past the 2000 the settings of Plasma go up to.
+#[cfg(linux_host)]
+const LONGEST_DOUBLE_CLICK: u64 = 5_000;
+
+/// The double-click interval of a desktop's setting of `millis`; none of zero or less, as no
+/// second press could come in time, nor of one over [`LONGEST_DOUBLE_CLICK`]: a single tap
+/// waits that long where a double one is listened for too.
+#[cfg(linux_host)]
+pub(crate) fn double_click_of(millis: i32) -> Option<std::time::Duration> {
+    let millis = u64::try_from(millis).ok()?;
+    (1..=LONGEST_DOUBLE_CLICK)
+        .contains(&millis)
+        .then(|| std::time::Duration::from_millis(millis))
+}
+
 #[cfg(linux_host)]
 mod session {
     use std::cell::RefCell;

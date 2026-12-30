@@ -947,10 +947,13 @@ impl LoopWindows for X11Windows {
         self.mark_all();
     }
 
-    fn observe_preferences(&self, preferences: &dyn LinuxPreferences) {
+    fn observe_preferences(
+        &self,
+        preferences: &dyn LinuxPreferences,
+        double_click: Option<Duration>,
+    ) {
         // The next frame of each window goes by it.
         self.saves_energy.set(preferences.saves_energy());
-        let double_click = preferences.double_click_interval();
         self.double_click
             .set(double_click.unwrap_or(DOUBLE_CLICK_INTERVAL));
         let appearance = preferences.appearance();

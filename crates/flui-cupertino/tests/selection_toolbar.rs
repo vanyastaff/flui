@@ -556,6 +556,43 @@ pub fn a_narrow_toolbar_steps_between_pages_with_its_chevrons() {
     }
 }
 
+/// A chevron turns the page over a fade of 125 ms out and 125 ms in: the page
+/// that leaves shows until it is faded out.
+///
+/// Red-check: turn the pages at once.
+/// ```diff
+/// src/selection_toolbar.rs
+/// -const PAGE_FADE: Duration = Duration::from_millis(125);
+/// +const PAGE_FADE: Duration = Duration::from_millis(1);
+/// ```
+pub fn a_page_fades_out_before_the_next_one_shows() {
+    let mut t = app(
+        Brightness::Light,
+        TextDirection::Ltr,
+        TargetPlatform::iOS,
+        150,
+        1.0,
+        300,
+        Align::new(Alignment::CENTER)
+            .child(
+                SelectionArea::new(Text::new("alpha beta"))
+                    .menu_command(GestureCommand::new("Go", Go)),
+            )
+            .boxed(),
+    );
+    long_press_middle(&mut t);
+    let next = t.rect(&find::button("More")).center();
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, next);
+    finger.release(&mut t);
+    t.pump_for(Duration::from_millis(64));
+    assert_eq!(buttons_named(&mut t, "Back"), 0, "the first page fades out");
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(buttons_named(&mut t, "Back"), 1, "the next page shows");
+    t.pump_for(Duration::from_millis(200));
+    t.finish();
+}
+
 /// A tap held on a button tints the whole of it, the page button too, and
 /// a finger that moves away clears it. The bar cuts the tint to its own corners.
 ///
