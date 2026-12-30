@@ -39,6 +39,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::SystemPreferences;
 
 use crate::PlatformError;
+use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::signal::OwnerSignal;
 use crate::owner::sources::SystemPreferenceSource;
 use crate::preferences::retries::Retries;
@@ -88,6 +89,7 @@ impl Sample {
     #[cfg(windows)]
     pub(crate) fn with_energy_saver(mut self, saves: Option<bool>) -> Self {
         self.values = self.values.with_energy_saver(saves);
+        self.answered |= saves.is_some();
         self
     }
 
@@ -384,9 +386,11 @@ impl<S: SystemReads> SystemPreferenceSource for NoticedPreferences<S> {
                     // more wakes for it until a notice.
                     Change::Unchanged | Change::OwedBefore => {}
                 }
-                // Last: a subscriber is not ours, and the read is settled by now.
+                // Last, the read being settled, and contained: a subscriber is not ours.
                 if let Some(unread) = unread {
-                    tracing::warn!(%unread, "system preferences left unread; they keep their values");
+                    contain_owner_callback(|| {
+                        tracing::warn!(%unread, "system preferences left unread; they keep their values");
+                    });
                 }
                 Ok(values)
             }
@@ -432,7 +436,6 @@ impl<S: SystemReads> SystemPreferenceSource for NoticedPreferences<S> {
 struct Observation {
     values: SystemPreferences,
     change: Change,
-    /// The system was asked now and left a value unread, so a retry is owed.
     /// What the system could not tell in the read just made.
     unread: Option<String>,
 }

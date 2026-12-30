@@ -1129,3 +1129,41 @@ fn a_nested_read_is_refused_beside_an_answer_that_holds() {
     assert_eq!(second.values, values(600));
     assert!(second.unread.is_none());
 }
+
+/// A value left unread is named in the log once for each read that asked for it, and a
+/// subscriber that panics there costs the owner nothing: the values read are the answer.
+#[test]
+fn a_read_that_left_a_value_unread_says_so_in_the_log() {
+    let rig = Rig::settled(Host::Windows);
+    rig.system().answer = Answer::ScaleUnread;
+    let lines = crate::testing::log::lines_in("flui_native::preferences::read", || {
+        rig.change(values(700));
+        rig.source.notices().notice_and_wake();
+        rig.source.sample().expect("the values read");
+        rig.source.sample().expect("the latest answer holds");
+    });
+    assert_eq!(lines, 1);
+
+    struct Panics;
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Panics {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            assert_ne!(
+                event.metadata().target(),
+                "flui_native::preferences::read",
+                "a subscriber that fails"
+            );
+        }
+    }
+    let subscriber =
+        tracing_subscriber::layer::SubscriberExt::with(tracing_subscriber::registry(), Panics);
+    let rig = Rig::settled(Host::Windows);
+    rig.system().answer = Answer::ScaleUnread;
+    rig.change(values(800));
+    rig.source.notices().notice_and_wake();
+    let read = tracing::subscriber::with_default(subscriber, || rig.source.sample());
+    assert_eq!(read.expect("the values read"), values(800));
+}

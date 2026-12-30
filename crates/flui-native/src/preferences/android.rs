@@ -304,18 +304,18 @@ mod configuration {
         value.try_to_string(env).map(Some)
     }
 
-    /// The long-press timeout as the secure setting holds it, `fallback` while it
-    /// is unset or withheld. `ViewConfiguration` reads a copy the system pushes to
-    /// the app separately, which can still be old when the setting's observer fires.
-    fn long_press_timeout(
+    /// The long-press timeout as the secure setting holds it, `None` while it is unset or
+    /// withheld.
+    fn long_press_setting(
         env: &mut jni::Env<'_>,
         activity: &JObject<'_>,
-        fallback: i32,
-    ) -> jni::errors::Result<i32> {
+    ) -> jni::errors::Result<Option<i32>> {
+        const UNSET: i32 = i32::MIN;
         let resolver = env
             .as_cast::<Context<'_>>(activity)?
             .get_content_resolver(env)?;
-        Ok(secure_int(env, &resolver, "long_press_timeout", fallback)?.unwrap_or(fallback))
+        let value = secure_int(env, &resolver, "long_press_timeout", UNSET)?;
+        Ok(value.filter(|value| *value != UNSET))
     }
 
     /// The secure setting `key`, `default` while unset. A key Android withholds
@@ -374,18 +374,12 @@ mod configuration {
         Answers {
             touch_geometry: touch_geometry(app).map_err(unread),
             double_tap: ask(app, |env, _| ViewConfiguration::get_double_tap_timeout(env)),
-            long_press: {
-                let pushed = ask(app, |env, _| ViewConfiguration::get_long_press_timeout(env));
-                // The setting decides alone; where it is unset, a copy that could not be read
-                // makes a timeout no snapshot takes.
-                let fallback = pushed.unwrap_or(-1);
-                ask(app, |env, activity| {
-                    long_press_timeout(env, activity, fallback)
-                })
-            },
+            long_press_setting: ask(app, long_press_setting),
+            long_press_pushed: ask(app, |env, _| ViewConfiguration::get_long_press_timeout(env)),
             text_weight: ask(app, |env, activity| {
+                // Asked below the API that has the field too: an Activity out of reach is no answer.
+                let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
                 text_weight::observe(api.since::<TextWeight>(), || {
-                    let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
                     let configuration = resources.get_configuration(env)?;
                     env.as_cast::<ConfigurationApi31<'_>>(&configuration)?
                         .font_weight_adjustment(env)
@@ -428,9 +422,13 @@ mod answers {
     /// The Activity's answer to each question, `None` inside where the system has no observation.
     pub(super) struct Answers {
         pub(super) touch_geometry: Answer<NativeTouchGeometry>,
-        /// Milliseconds, as is `long_press`.
+        /// Milliseconds, as are both long-press answers.
         pub(super) double_tap: Answer<i32>,
-        pub(super) long_press: Answer<i32>,
+        /// The secure setting, `None` while it is unset or withheld.
+        pub(super) long_press_setting: Answer<Option<i32>>,
+        /// What `ViewConfiguration` holds: a copy of the setting the system pushes to the app
+        /// separately, which can still be old when the setting's observer fires.
+        pub(super) long_press_pushed: Answer<i32>,
         pub(super) text_weight: Answer<Option<TextWeightPreference>>,
         pub(super) duration_scale: Answer<f64>,
         pub(super) haptics: Answer<bool>,
@@ -469,7 +467,12 @@ mod answers {
                     held.with_double_tap_interval(timeout)
                 }))
             });
-            sample.take("long-press timeout", self.long_press, |values, timeout| {
+            let long_press = match self.long_press_setting {
+                Ok(Some(set)) => Ok(set),
+                Ok(None) => self.long_press_pushed,
+                Err(error) => Err(error),
+            };
+            sample.take("long-press timeout", long_press, |values, timeout| {
                 let timeout = timeout_of(timeout)?;
                 Ok(gestures(values, |held| {
                     held.with_long_press_timeout(timeout)
@@ -565,7 +568,8 @@ mod answers {
             Answers {
                 touch_geometry: Ok(slop(8)),
                 double_tap: Ok(300),
-                long_press: Ok(400),
+                long_press_setting: Ok(Some(400)),
+                long_press_pushed: Err(unread("not asked for while the setting decides")),
                 text_weight: Ok(Some(TextWeightPreference::from_adjustment(300))),
                 duration_scale: Ok(0.0),
                 haptics: Ok(true),
@@ -583,7 +587,8 @@ mod answers {
             Answers {
                 touch_geometry: Ok(slop(16)),
                 double_tap: Ok(500),
-                long_press: Ok(1000),
+                long_press_setting: Ok(None),
+                long_press_pushed: Ok(1000),
                 text_weight: Ok(None),
                 duration_scale: Ok(1.0),
                 haptics: Ok(false),
@@ -643,7 +648,8 @@ mod answers {
             kept! {
                 touch_geometry: gestures.native_touch_geometry,
                 double_tap: gestures.double_tap_interval,
-                long_press: gestures.long_press_timeout,
+                long_press_setting: gestures.long_press_timeout,
+                long_press_pushed: gestures.long_press_timeout,
                 text_weight: text_weight,
                 duration_scale: motion,
                 haptics: haptics,
@@ -681,7 +687,8 @@ mod answers {
             let nothing = || Answers {
                 touch_geometry: Err(failed()),
                 double_tap: Err(failed()),
-                long_press: Err(failed()),
+                long_press_setting: Err(failed()),
+                long_press_pushed: Err(failed()),
                 text_weight: Err(failed()),
                 duration_scale: Err(failed()),
                 haptics: Err(failed()),
@@ -720,7 +727,7 @@ mod answers {
                 ),
                 (
                     Answers {
-                        long_press: Ok(-1),
+                        long_press_setting: Ok(Some(-1)),
                         ..first()
                     },
                     "long-press timeout",

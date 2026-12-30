@@ -89,7 +89,8 @@ Chosen option: 2.
    `preferences::retries::Retries::new(500 ms, 6)`: 0.5, 1, 2, 4, 8 and 16 s after each failure.
    After the sixth retry the source reads again only after the next notice, and each notice
    then allows one read. A read whose system answers value by value (Windows, Android) and left one unread
-   is retried the same way: that value stays as the answer before had it, and the answer holds
+   is retried the same way: that value stays as the answer before had it and is named in a warning
+   (a read that told no value is a failed one), and the answer holds
    until the retry. How a retry is made is the system's `Retrying`: on Windows the message loop's
    wait is bounded by the source's retry deadline and the loop reads then; on AppKit a
    timer on the owner queue, armed only while the application is active (an inactive one is read
