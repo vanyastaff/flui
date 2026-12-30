@@ -68,8 +68,8 @@ fn shown(scene: &Scene3d) -> (f32, Option<[u8; 4]>) {
 /// Red-check: reading an image's bytes only from a view leaves the model without its picture.
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -    view.or_else(|| files::uri(item).map(ImagePlace::Named))
-/// +    view
+/// -            (None, Some(uri)) => ImagePlace::Beside(files.path(uri)?),
+/// +            (None, Some(_)) => return None,
 /// ```
 #[test]
 fn a_model_reads_from_the_files_beside_it() {
@@ -137,8 +137,8 @@ fn a_file_that_does_not_fit_is_refused_and_the_one_before_it_stays() {
 /// -    let path = percent_decoded(&written)?;
 /// +    let path = written.clone();
 /// @@
-/// -    (!names.is_empty()).then(|| names.join("/"))
-/// +    (!names.is_empty()).then(|| percent_decoded(&names.join("/"))).flatten()
+/// -    Some(names.join("/"))
+/// +    percent_decoded(&names.join("/"))
 /// ```
 #[test]
 fn a_path_stays_in_the_folder_of_its_file() {
