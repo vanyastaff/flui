@@ -1717,6 +1717,22 @@ by platform (`editable_text/line_keys.rs`); what they do is `RenderEditable`'s
 answer, since only the layout knows the lines. The family `many_line_editing`
 (`tests/editable_text_lines.rs`) pins each rule.
 
+### A field brings its caret into view in the page after the frame
+
+**Choice:** the scopes around a field (`RevealTarget`: a scrollable, a collapsing header, a scene)
+are moved by `editable_text/page_reveal.rs` once a frame is laid out, since a field cannot correct
+an ancestor's offset from inside its own layout. It asks for the line of the caret, or the whole box
+of a field of one line, with 20 px around it, as Flutter's `EditableText.scrollPadding`: as the field
+takes the focus from the keyboard or the program, as its caret or text changes, and as the page loses
+room (`RevealTarget::room`), which is how a keyboard that a scaffold takes out of the insets is seen.
+A scroll changes no room, so the page stays where the user put it. A contact in the field puts it off
+until it ends, so no press moves the text from under the finger. The cursor-area loop settles it
+while an input method serves the field; one callback per change does for a field that takes no edit,
+which a page that loses room therefore does not follow.
+**Tests** (`tests/editable_text_page.rs`): `a_focused_field_comes_into_view`,
+`the_caret_of_a_field_taller_than_the_page_comes_into_view`,
+`the_keyboard_that_comes_up_leaves_the_caret_in_view`.
+
 ### Focused document selection uses the normal action chain
 
 `DefaultFocusTraversal` binds `SelectAllTextIntent` to Cmd+A on macOS/iOS and

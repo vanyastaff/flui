@@ -14,7 +14,7 @@
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::Rect;
+use flui_foundation::geometry::{Rect, Size};
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
 
@@ -25,6 +25,10 @@ pub(crate) trait RevealTarget {
     /// render node when known, so a scrollable can read any leading
     /// obstruction in front of it.
     fn reveal(&self, rect: Rect<f64>, target: Option<RenderId>);
+
+    /// How much this target and those above it show, wherever they stand: a scroll moves them and
+    /// takes nothing, a keyboard under the page does.
+    fn room(&self) -> Size<f64>;
 }
 
 /// A shared [`RevealTarget`], compared by identity.
@@ -109,4 +113,10 @@ mod tests {
         assert_eq!(reveal_distance(-30.0, 30.0, 0.0, 100.0), -30.0);
         assert_eq!(reveal_distance(70.0, 130.0, 0.0, 100.0), 30.0);
     }
+}
+
+/// [`RevealTarget::room`] of a target that shows `own` under the scope `above` it.
+pub(crate) fn room_under(own: Size<f64>, above: Option<&SharedRevealTarget>) -> Size<f64> {
+    let above = above.map_or(Size::ZERO, |above| above.room());
+    Size::new(own.width + above.width, own.height + above.height)
 }

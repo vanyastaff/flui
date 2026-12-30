@@ -11,6 +11,7 @@ use flui_platform::text::store::OwnerCalls;
 use flui_rendering::pipeline::PipelineCell;
 
 use super::bounds_from_rect;
+use super::page_reveal::PageReveal;
 use crate::text::text_store::{EditableTextStore, FieldPlacement, with_editable_global};
 
 /// The self-rescheduling IME cursor-area tracking loop (ADR-0030).
@@ -52,6 +53,8 @@ pub(super) struct CursorAreaLoop {
     /// new session starts from the placement it finds and reports no move
     /// for it.
     pub(super) last_placement: Rc<Cell<SeenPlacement>>,
+    /// Brings the caret into view in the page around the field.
+    pub(super) page: Rc<PageReveal>,
 }
 
 /// The field's placement in the window as a cursor-area loop last read it.
@@ -157,6 +160,7 @@ impl CursorAreaLoop {
         if let Some(store) = &store {
             calls.run(|| store.settle_owed_layout());
         }
+        calls.run(|| self.page.settle());
         calls.run(|| self.schedule());
         calls.resume();
     }
@@ -188,7 +192,7 @@ impl CursorAreaLoop {
     }
 }
 
-fn project_caret_rect(
+pub(super) fn project_caret_rect(
     to_root: &flui_foundation::geometry::Matrix4,
     local_rect: &flui_foundation::geometry::Rect,
 ) -> Option<flui_foundation::geometry::Rect> {

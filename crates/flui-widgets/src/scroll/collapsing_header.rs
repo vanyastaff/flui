@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController};
-use flui_foundation::geometry::{DevicePixelRatio, Rect, Vec2};
+use flui_foundation::geometry::{DevicePixelRatio, Rect, Size, Vec2};
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_foundation::{CreationSite, InputSequenceId};
 use flui_interaction::focus::FocusNode;
@@ -45,7 +45,9 @@ use super::nested::{
 use super::scroll_owner::{SharedSnapPolicy, settle_spring, snap_target};
 use super::scroll_physics::rest_slop;
 use super::{ClampingScrollPhysics, ScrollMetrics, ScrollPhysics};
-use crate::interaction::focus_reveal::{FocusRevealScope, RevealTarget, SharedRevealTarget};
+use crate::interaction::focus_reveal::{
+    FocusRevealScope, RevealTarget, SharedRevealTarget, room_under,
+};
 use crate::{AnimatedBuilder, ClipRect, Column, Expanded, Focus, OverflowBox, Semantics, SizedBox};
 use flui_semantics::SemanticsRole;
 use flui_view::environment::VsyncScope;
@@ -504,6 +506,11 @@ impl RevealTarget for HeaderReveal {
         if let Some(parent) = parent {
             parent.reveal(shown, target);
         }
+    }
+
+    fn room(&self) -> Size<f64> {
+        let above = self.parent.borrow().clone();
+        room_under(self.header.rect().size(), above.as_ref())
     }
 }
 

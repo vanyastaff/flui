@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
 use flui_foundation::Listenable;
-use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Size, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
@@ -84,7 +84,7 @@ use flui_view::{
 use crate::interaction::ContactAdmission;
 use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
-    FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
+    FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance, room_under,
 };
 use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
@@ -2073,6 +2073,19 @@ impl ScrollReveal {
         drop(replaced);
     }
 
+    /// Bring `rect`, in root coordinates, into view in the scopes around this one.
+    pub(crate) fn reveal_around(&self, rect: Rect<f64>, target: Option<RenderId>) {
+        let around = self.parent.borrow().clone();
+        if let Some(around) = around {
+            around.reveal(rect, target);
+        }
+    }
+
+    /// [`RevealTarget::room`] of the scopes around this one.
+    pub(crate) fn room_around(&self) -> Size<f64> {
+        room_under(Size::ZERO, self.parent.borrow().as_ref())
+    }
+
     /// Take the configuration of a build: how to move (none for a scrollable
     /// that is not a scroll view) and the scope above.
     fn configure(&self, motion: Option<RevealMove>, ctx: &dyn BuildContext) {
@@ -2126,6 +2139,11 @@ impl RevealTarget for ScrollReveal {
         if let Some(parent) = parent {
             parent.reveal(shown, target);
         }
+    }
+
+    fn room(&self) -> Size<f64> {
+        let above = self.parent.borrow().clone();
+        room_under(self.viewport.borrow().rect().size(), above.as_ref())
     }
 }
 

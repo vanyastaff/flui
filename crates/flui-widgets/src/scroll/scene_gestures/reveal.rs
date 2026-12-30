@@ -9,7 +9,9 @@ use flui_foundation::geometry::{Offset, Point, Rect, Size, Vec2};
 
 use super::mounted::MountedScene;
 use super::rules::SceneRules;
-use crate::interaction::focus_reveal::{RevealTarget, SharedRevealTarget, reveal_distance};
+use crate::interaction::focus_reveal::{
+    RevealTarget, SharedRevealTarget, reveal_distance, room_under,
+};
 use crate::scroll::nested::Plane;
 
 /// Pans a scene to what is focused in it, and hands the part that shows to the scope above.
@@ -26,6 +28,11 @@ impl<R: SceneRules> RevealTarget for SceneReveal<R> {
         if let Some(parent) = parent {
             parent.reveal(shown, target);
         }
+    }
+
+    fn room(&self) -> Size<f64> {
+        let above = self.parent.borrow().clone();
+        room_under(self.core.view().unwrap_or(Size::ZERO), above.as_ref())
     }
 }
 

@@ -125,6 +125,7 @@ impl ViewState<EditableText> for EditableTextState {
         let focus_node_for_rebuild = Rc::clone(&self.observed_focus_node);
         let reveals_caret = Rc::clone(&self.reveals_caret);
         let contact = Rc::downgrade(&self.selection_drag);
+        let page_reveal = Rc::downgrade(&self.page_reveal);
         self.focus_listening = Some(self.focus_manager.listen(move |previous, current| {
             let focus_node = focus_node_for_rebuild.borrow();
             // Only rebuild when this node's focus state actually changed.
@@ -138,6 +139,10 @@ impl ViewState<EditableText> for EditableTextState {
                 if now_focused {
                     let pressed = contact.upgrade().is_some_and(|drag| drag.get().is_some());
                     reveals_caret.set(!pressed);
+                }
+                drop(focus_node);
+                if now_focused && let Some(page) = page_reveal.upgrade() {
+                    page.caret_changed();
                 }
                 rebuild_notifier_for_focus.notify_listeners();
             }
@@ -154,6 +159,8 @@ impl ViewState<EditableText> for EditableTextState {
         //    reason — the IME cursor-area loop (ADR-0030) it drives is
         //    started/stopped by the same closure.
         self.post_frame_handle = ctx.post_frame_handle();
+        drop((self.page_reveal.post_frame).replace(self.post_frame_handle.clone()));
+        drop((self.page_reveal.pipeline).replace(self.pipeline_owner.clone()));
         let ime_handle_for_focus = self.ime_handle.clone();
         let post_frame_handle_for_focus = self.post_frame_handle.clone();
         let pipeline_owner_for_focus = self.pipeline_owner.clone();
@@ -163,6 +170,7 @@ impl ViewState<EditableText> for EditableTextState {
             .clone()
             .expect("BUG: init_state builds the text store before the IME listener");
         let ime_token_for_focus = Rc::clone(&self.ime_token);
+        let page_for_ime = Rc::clone(&self.page_reveal);
         let commit_for_focus = self.composition_commit();
         let cursor_area_alive_for_focus = Rc::clone(&self.cursor_area_alive);
         let platform_selection = Rc::clone(&self.platform_selection);
@@ -229,6 +237,7 @@ impl ViewState<EditableText> for EditableTextState {
                         store: Rc::downgrade(&store_for_ime),
                         alive,
                         last_sent,
+                        page: Rc::clone(&page_for_ime),
                         last_placement: Rc::new(Cell::new(
                             super::cursor_area::SeenPlacement::Unread,
                         )),
