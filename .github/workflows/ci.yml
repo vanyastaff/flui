@@ -691,14 +691,15 @@ jobs:
       # (nightly-platforms.yml names the suites of GPU_SUITES by package):
       # the engine's readbacks and unit tests with its path-recording allocations, and the
       # facade's readbacks, which need the render pipeline and the headless renderer together
-      # and are `#[ignore]`d in runs without an adapter; the readbacks of shapes thinner than a
-      # pixel against their area and the frames the engine presents to a window of an X server of
-      # their own, on Vulkan alone; the goldens.
+      # and are `#[ignore]`d in runs without an adapter; the frames the engine presents to a window
+      # of an X server of their own; the readbacks of shapes thinner than a pixel against their
+      # area, on Vulkan alone; the goldens.
       GPU_SUITES: >-
         binary_id(flui-engine) | binary_id(flui-engine::painter_warm_path_allocation)
+        | (binary_id(flui-engine::engine_it) & test(/^window_present::/))
         | (binary_id(flui::facade_it)
         & test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/))
-      GPU_VULKAN_ONLY: binary_id(flui-engine::engine_it) & test(/^(thin_shape_coverage|window_present)::/)
+      GPU_VULKAN_ONLY: binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)
       GOLDENS: binary_id(flui-engine::golden) | binary_id(flui::golden) | binary_id(flui-showcase::showcase_it)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
