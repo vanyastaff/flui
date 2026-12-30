@@ -19,21 +19,11 @@ pub(crate) struct Chord {
 }
 
 impl Chord {
-    /// The chord of `event`: its key with the modifiers a menu entry's key can
-    /// name. A lock that is on is none of them.
+    /// The chord of `event`: a lock that is on is no part of it.
     pub(crate) fn of(event: &KeyEvent) -> Self {
-        let modifiers = [
-            Modifiers::SHIFT,
-            Modifiers::CONTROL,
-            Modifiers::ALT,
-            Modifiers::META,
-        ]
-        .into_iter()
-        .filter(|modifier| event.modifiers.contains(*modifier))
-        .fold(Modifiers::NONE, Modifiers::union);
         Self {
             key: event.key.clone(),
-            modifiers,
+            modifiers: event.modifiers.without_locks(),
         }
     }
 
