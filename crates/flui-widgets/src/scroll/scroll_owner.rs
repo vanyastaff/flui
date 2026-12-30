@@ -1214,8 +1214,8 @@ impl ScrollOwner {
         failure.resume();
     }
 
-    /// A descendant's remainder reached this scrollable: take what fits
-    /// within the extents (ADR-0209 §6a). Programmatic steps are the
+    /// A descendant's remainder reached this scrollable: take what [`place_of`](Self::place_of)
+    /// lets through (ADR-0209 §6a, ADR-0615). Programmatic steps are the
     /// descendant's own. While this owner runs motion of its own (a settle
     /// spring, a fling, a snap), a user's remainder it can take catches it:
     /// the run stops, its sequence ends `Preempted`, and the owner moves by
@@ -1227,12 +1227,17 @@ impl ScrollOwner {
         }
         if self.runs_motion() {
             let catches = matches!(step.cause, ScrollCause::UserInput | ScrollCause::Momentum);
-            if !catches || self.within_extents(step.available).is_none() {
+            if !catches || self.place_of(step, failure).is_none() {
                 return Vec2::ZERO;
             }
             self.stop_motion(failure);
         }
-        let taken = self.take_within_extents(step.available, step.cause);
+        let Some(place) = self.place_of(step, failure) else {
+            return Vec2::ZERO;
+        };
+        let pixels = self.controller.pixels();
+        self.publish(place, step.cause);
+        let taken = self.to_physical(place - pixels);
         let delta = self.to_scroll(taken);
         if delta != 0.0 {
             // A remainder is a scroll reaching this view, so its activity
@@ -2158,6 +2163,36 @@ impl ScrollOwner {
         let pixels = self.controller.pixels();
         self.publish(target, cause);
         self.to_physical(target - pixels)
+    }
+
+    /// Where `step` moves the offset; none when it does not. The remainder of a contact goes where a
+    /// drag of this scrollable would, past an extent too when its physics lets one (ADR-0615 §1).
+    /// Any other stays within the extents.
+    fn place_of(&self, step: &ScrollStep, failure: &mut FirstPanic) -> Option<f64> {
+        let within = self.within_extents(step.available);
+        if step.cause != ScrollCause::UserInput || !step.contact {
+            return within;
+        }
+        let pixels = self.controller.pixels();
+        let (near, far) = (
+            within.unwrap_or(pixels),
+            pixels + self.to_scroll(step.available),
+        );
+        if near == far || !far.is_finite() {
+            return within;
+        }
+        let metrics = ScrollMetrics::from(&self.controller.position())
+            .with_device_pixel_ratio(step.device_pixel_ratio);
+        let allowed = failure.contain(|| self.physics().apply_boundary_conditions(&metrics, far));
+        // The physics is user code: it may retire this scrollable or move it.
+        if !self.alive.get() || self.controller.pixels() != pixels {
+            return None;
+        }
+        // It says how much of what lies past the extent it lets through, no more.
+        let place = allowed
+            .filter(|allowed| allowed.is_finite())
+            .map_or(near, |allowed| allowed.clamp(near.min(far), near.max(far)));
+        (place != pixels).then_some(place)
     }
 
     /// Where [`take_within_extents`](Self::take_within_extents) would move

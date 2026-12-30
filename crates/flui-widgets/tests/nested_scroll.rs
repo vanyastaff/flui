@@ -3547,7 +3547,7 @@ fn list_at_the_top_of_a_bouncing_list(
 /// A remainder that reaches an ancestor scrolled past its edge moves it by
 /// the remainder toward its range, never against the remainder and never
 /// past the remainder's length, and never farther out.
-pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range() {
+pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_as_its_own_drag_does() {
     for device in DEVICES {
         // The inner list at its end: a finger moving up leaves its whole
         // move to the ancestor, which follows it back toward its top.

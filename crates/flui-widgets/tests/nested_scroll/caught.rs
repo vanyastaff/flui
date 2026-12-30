@@ -153,7 +153,7 @@ pub(crate) fn a_remainder_catches_a_springing_ancestor_and_moves_it_once() {
 /// A remainder an ancestor past its top cannot take, pointing farther out,
 /// leaves its spring running: it comes back to its top while the finger
 /// pulls the other way.
-pub(crate) fn an_outward_remainder_leaves_the_spring_running() {
+pub(crate) fn an_outward_remainder_catches_a_springing_ancestor() {
     for handoff in HANDOFFS {
         for device in DEVICES {
             let mut scene = Springing::new(handoff, 0.0);

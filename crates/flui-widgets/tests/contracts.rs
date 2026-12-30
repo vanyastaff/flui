@@ -2311,7 +2311,7 @@ fn nested_scroll_channel() {
             ("nested_scroll::requests::a_jump_feedback_loop_is_bounded_and_keeps_its_target", crate::nested_scroll::requests::a_jump_feedback_loop_is_bounded_and_keeps_its_target),
             ("nested_scroll::requests::a_jump_pending_across_an_unmount_writes_the_position", crate::nested_scroll::requests::a_jump_pending_across_an_unmount_writes_the_position),
             ("nested_scroll::caught::a_remainder_catches_a_springing_ancestor_and_moves_it_once", crate::nested_scroll::caught::a_remainder_catches_a_springing_ancestor_and_moves_it_once),
-            ("nested_scroll::caught::an_outward_remainder_leaves_the_spring_running", crate::nested_scroll::caught::an_outward_remainder_leaves_the_spring_running),
+            ("nested_scroll::caught::an_outward_remainder_catches_a_springing_ancestor", crate::nested_scroll::caught::an_outward_remainder_catches_a_springing_ancestor),
             ("nested_scroll::caught::a_new_contact_holds_a_springing_ancestor_until_the_inner_drag_takes_it", crate::nested_scroll::caught::a_new_contact_holds_a_springing_ancestor_until_the_inner_drag_takes_it),
         ],
     );
@@ -2442,7 +2442,7 @@ fn nested_scroll_channel_fling_residual() {
             ("nested_scroll::a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewhere", crate::nested_scroll::a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewhere),
             ("nested_scroll::drag_autoscroll_dispatches_side_effect_deltas", crate::nested_scroll::drag_autoscroll_dispatches_side_effect_deltas),
             ("nested_scroll::drag_autoscroll_from_past_an_edge_moves_by_its_step", crate::nested_scroll::drag_autoscroll_from_past_an_edge_moves_by_its_step),
-            ("nested_scroll::a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range", crate::nested_scroll::a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range),
+            ("nested_scroll::a_remainder_moves_an_overscrolled_ancestor_as_its_own_drag_does", crate::nested_scroll::a_remainder_moves_an_overscrolled_ancestor_as_its_own_drag_does),
             ("nested_scroll::a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it", crate::nested_scroll::a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it),
             ("nested_scroll::a_fling_handed_across_the_boundary_keeps_its_speed", crate::nested_scroll::a_fling_handed_across_the_boundary_keeps_its_speed),
             ("nested_scroll::keyboard_bubbles_to_the_enclosing_scrollable_and_follows_the_axis", crate::nested_scroll::keyboard_bubbles_to_the_enclosing_scrollable_and_follows_the_axis),
