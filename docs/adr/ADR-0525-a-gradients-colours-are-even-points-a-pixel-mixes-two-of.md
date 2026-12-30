@@ -120,7 +120,7 @@ still some, and with 0.4 none at any of the 256 levels. The price is a mean over
   path and a text, upright and turned.
 - `a_gradient_blends_as_its_ramp_says` (`src/tests/gradient_ramp_readback.rs`) reads seven kinds of fill
   back in every space and alpha, by points and by stops, asserting which, and `a_dithered_ramp_tracks_the_exact_ramp`
-  (`hdr_readback.rs`) holds the mean of each 8 by 8 pixels to an eighth of a step.
+  (`hdr_readback.rs`) holds the mean of each 8 by 8 pixels to 0.225 of a step, 0.1 of which is for how a card may round.
 - The runs of the bench on the two adapters below.
 
 ## Pros and cons of the options

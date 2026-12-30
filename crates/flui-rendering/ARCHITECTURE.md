@@ -1184,7 +1184,9 @@ content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the con
 it in the content writes one stretch and leaves the ones inside it true.
 
 **What keeps none.** The only child of its parent: the parent's stretch holds it. A child painted twice in one
-content, a child left out by a clip, and anything after a pass that unwound, which clears them all.
+content, a child left out by a clip, and anything after a pass that unwound, which clears them all. The
+stretches inside such a child go at the start of a later pass, when they may be half of what is kept
+(`Stretches::drop_out_of_use`).
 
 **A missing mark is visible** here too, for the whole subtree.
 
@@ -2096,7 +2098,8 @@ The paint walk mints each painted node's `TextSource` the same way and passes it
 `paint_raw` into its `PaintContext`, whose `text()` lends it only when the render object asks,
 so a render object can shape in paint what it draws. `CustomPainter::paint` receives a
 `CustomPaintContext` (`src/delegates/custom_paint_context.rs`) that `RenderCustomPaint` builds
-from its own `PaintContext`: the canvas, the size, the device pixel ratio and the node's text loan. The painter's canvas is
+from its own `PaintContext`: the canvas, the size, the device pixel ratio and the node's text loan, in the
+language `RenderCustomPaint` was given (`PainterLanguage`, ADR-0574 §2). The painter's canvas is
 taken from the recorder, in a save of its own, when it is first used, so one that bounds all it draws
 (`CustomPaintContext::draw_within`) costs a hidden row no canvas and no shaping. A painter that draws
 a chart label lays a `TextPainter` out through it, as Flutter's painter does in

@@ -1490,6 +1490,15 @@ go to the ends, Enter, Space and a click choose. Choosing closes the menu
 before the command runs, so a panicking command leaves no menu open; the
 panic reaches the caller. Unmounting the area removes its route.
 
+A menu longer than its room scrolls inside its surface (`SingleChildScrollView::part_of_menu`). The
+scroll view takes neither the focus nor a key, so the arrows go from line to line and Space chooses,
+and while the lines fit it is no scroll view to a finger or a screen reader. A scroll that starts
+closes the submenus of that menu, whose lines go away from them; a key that opens the submenu of a
+line out of view brings the line back first. Pinned by `a_menu_longer_than_the_window_scrolls`,
+`a_submenu_of_a_menu_that_scrolls_stands_beside_its_line`, `a_dragged_menu_keeps_its_keys`,
+`a_key_opens_the_submenu_of_a_line_scrolled_out_of_view` and `a_submenu_that_scrolls_stays_open` in
+`tests/submenus.rs`.
+
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
 and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
@@ -1673,11 +1682,11 @@ reach the row builds every row between the viewport and it (ADR-0265). **Tests:*
 
 ### The focus ring is two bands inside the control, shown only for visible focus
 
-**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) sets
+**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) with the control's outline sets
 its `RenderInteractive`'s ring while its node has visible focus (a key, traversal or assistive
 technology moved it), so a pointer press leaves no ring; the `FocusRing` widget draws the same
 bands around any child under a `Focus`. The ring is painted after the child and inside the
-control's box, so a neighbour painted later cannot cover it: an outer band along the edge and an inner band within it, by
+control's box, so a neighbour painted later cannot cover it: an outer band along the outline and an inner band within it, by
 default 2 px black and 3 px white (`FocusRingStyle::BUILT_IN`), so one
 band contrasts with any fill and, alone, covers the area WCAG 2.4.13 asks of a focus indicator (a 2 px band along the edge) on a control of at least 24 by 24 px. The style is inherited from `DefaultFocusRingStyle`; Material's
 `Theme` installs one from `ThemeData::focus_ring` (its `on_surface` outside its `surface`), and
@@ -1716,6 +1725,27 @@ of its own, since the field has both. The keys that move by line are one table
 by platform (`editable_text/line_keys.rs`); what they do is `RenderEditable`'s
 answer, since only the layout knows the lines. The family `many_line_editing`
 (`tests/editable_text_lines.rs`) pins each rule.
+
+### A field brings its caret into view in the page after the frame
+
+**Choice:** the scopes around a field (`RevealTarget`: a scrollable, a collapsing header, a scene)
+are moved by `editable_text/page_reveal.rs` once a frame is laid out, since a field cannot correct
+an ancestor's offset from inside its own layout. It asks for the line of the caret, or the whole
+height of a field of one line, as the field takes the focus from the keyboard or the program, as its
+caret, text or controller changes, and as the page loses room (`RevealTarget::room`), which is how a
+keyboard that a scaffold takes out of the insets is seen. The 20 px above and below the line, as
+Flutter's `EditableText.scrollPadding`, go to the scopes beside the rectangle (`clearance`): a
+scrollable that moves leaves them, a header that shows the line does not expand for them, and there
+are none to the sides, where they would turn the page of a pager.
+
+A scroll takes no room, so the page stays where the user put it: a header answers with its expanded
+extent for what is in it, and gives the body under it what it covers of the body. A contact in the
+field brings nothing into view, and neither does the focus a field takes by a press on its box or its
+padding (`FocusCause::Press`), so no press moves the text from under the finger; room lost meanwhile
+is answered when it lifts, unless the field does not show its caret. The cursor-area loop looks at the room while an input method serves the
+field; a field that takes no edit has no loop, so a page that loses room does not follow it.
+
+**Tests:** `tests/editable_text_page.rs`.
 
 ### Focused document selection uses the normal action chain
 
@@ -4984,7 +5014,7 @@ their own, as Flutter's `RichText` reads it in `createRenderObject` and
 direction takes no dependency on it (`a_named_direction_takes_no_dependency_on_the_ambient_one`). They
 take the language of the nearest `Localizations` from the same `Directionality`, or from
 `Localizations` where another `Directionality` stands between (ADR-0574 §2,
-`texts_are_drawn_in_the_language_of_the_locale`). A `RichText` built
+`texts_are_drawn_in_the_language_of_the_locale`), and `CustomPaint` takes it there for its painters. A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
 so the ambient direction and language are its only dependencies; `Text` lays out at the `MediaQuery`'s

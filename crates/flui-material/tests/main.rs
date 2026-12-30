@@ -37,6 +37,9 @@ mod child_form;
 #[path = "chip.rs"]
 mod chip;
 
+#[path = "control_inks.rs"]
+mod control_inks;
+
 #[path = "control_rings.rs"]
 mod control_rings;
 
@@ -445,6 +448,22 @@ fn action_component_contracts() {
         (
             "control_rings::a control's ring is whole device pixels wide",
             control_rings::a_controls_ring_is_whole_device_pixels_wide,
+        ),
+        (
+            "control_rings::an outlined button draws its line and its focus ring along its shape",
+            control_rings::an_outlined_button_draws_its_line_and_its_focus_ring_along_its_shape,
+        ),
+        (
+            "control_inks::a tab's icon takes the colour of its label",
+            control_inks::a_tabs_icon_takes_the_colour_of_its_label,
+        ),
+        (
+            "control_inks::a disabled field's text fades",
+            control_inks::a_disabled_fields_text_fades,
+        ),
+        (
+            "control_inks::a dialog's text stands back from its title",
+            control_inks::a_dialogs_text_stands_back_from_its_title,
         ),
         (
             "control_rings::a control's ring stands where its side is aligned",
@@ -1503,6 +1522,10 @@ fn progress_indicator_variants() {
         (
             "wave amplitude eases in",
             progress_variants::wave_amplitude_eases_in,
+        ),
+        (
+            "a short bar lies on its wave",
+            progress_variants::a_short_bar_lies_on_its_wave,
         ),
         (
             "flat waves need no frames",

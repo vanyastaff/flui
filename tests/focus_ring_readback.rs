@@ -20,7 +20,9 @@ use flui_engine::HeadlessRenderer;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Size;
 use flui_interaction::pointer::HitTestBehavior;
-use flui_objects::{FocusRingStyle, RenderColoredBox, RenderInteractive, RenderListener};
+use flui_objects::{
+    FocusRingStyle, RenderColoredBox, RenderInteractive, RenderListener, SurfaceOutline,
+};
 use flui_painting::styling::Color;
 use flui_rendering::{
     RenderUpdateImpact,
@@ -145,7 +147,10 @@ impl Screen {
         let impact = self
             .owner
             .update_render_object::<Mounted<RenderInteractive>>(self.control, |control| {
-                control.update(&mut plain().with_focus_ring(ring))
+                control.update(
+                    &mut plain()
+                        .with_focus_ring(ring.map(|ring| (ring, SurfaceOutline::RECTANGLE))),
+                )
             });
         assert_eq!(
             impact,

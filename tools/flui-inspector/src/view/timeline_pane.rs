@@ -17,11 +17,13 @@ use flui::view::SignalError;
 use flui::widgets::ExcludeSemantics;
 use flui_driver::protocol::events::FrameWork;
 use flui_driver::protocol::timeline::WorkKind;
+use flui_driver::time_line::Lane;
 
 use super::Notice;
 use super::along::{Along, leap, strip};
 use crate::desk::Desk;
 use crate::facts::frame::{ms, rest_us, summary};
+use crate::ledger::Did;
 use crate::look::{Chosen, Way};
 use crate::timeline::{ChosenFrame, Frame, KEPT, Strip, raster_work_us};
 
@@ -46,6 +48,8 @@ pub(super) struct Inks {
     /// The raster's work, drawn above the frame's own: it may have run beside the next frame's.
     pub(super) raster: Color,
     pub(super) gpu: Color,
+    /// An input and the wait for its picture.
+    pub(super) input: Color,
     pub(super) late: Color,
     /// The lines behind what is drawn.
     pub(super) grid: Color,
@@ -63,7 +67,7 @@ impl Inks {
     /// The phases, the raster and the GPU are told apart on the light surface and
     /// on the dark one; the order they are stacked in tells them apart where two hues are alike.
     pub(super) fn of(colors: &ColorScheme) -> Self {
-        let (build, layout, paint, semantics, scene, raster, gpu) = match colors.brightness {
+        let (build, layout, paint, semantics, scene, raster, gpu, input) = match colors.brightness {
             Brightness::Light => (
                 0xFF7D_B4F8,
                 0xFFF3_AE69,
@@ -72,6 +76,7 @@ impl Inks {
                 0xFF6F_C9D9,
                 0xFFBF_A6F5,
                 0xFFF0_9BBE,
+                0xFFB9_CF6B,
             ),
             Brightness::Dark => (
                 0xFF69_ABFA,
@@ -81,6 +86,7 @@ impl Inks {
                 0xFF5B_C0D2,
                 0xFFB7_9BF5,
                 0xFFEE_8DB5,
+                0xFFAF_C95E,
             ),
         };
         Self {
@@ -92,12 +98,30 @@ impl Inks {
             rest: colors.outline,
             raster: Color::from_argb(raster),
             gpu: Color::from_argb(gpu),
+            input: Color::from_argb(input),
             late: colors.error,
             grid: colors.outline_variant,
             on_bar: Color::from_argb(0xFF10_1317),
             line: colors.on_surface_variant,
             chosen: colors.primary.with_opacity(0.3),
             pointed: colors.primary.with_opacity(0.12),
+        }
+    }
+
+    /// The colour of what a row of the heaviest is about.
+    pub(super) const fn of_did(&self, did: Did) -> Color {
+        match did {
+            Did::Work(kind) => self.of_kind(kind),
+            Did::Step(lane) => self.of_lane(lane),
+        }
+    }
+
+    /// The colour of a step of `lane`.
+    pub(super) const fn of_lane(&self, lane: Lane) -> Color {
+        match lane {
+            Lane::Raster => self.raster,
+            Lane::Gpu => self.gpu,
+            _ => self.rest,
         }
     }
 

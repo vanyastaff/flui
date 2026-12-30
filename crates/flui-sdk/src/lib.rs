@@ -241,6 +241,7 @@ pub mod platform {
 pub mod interaction {
     pub use flui_interaction::events::PointerEvent;
     pub use flui_interaction::events::PointerEventExt;
+    pub use flui_interaction::focus::FocusCause;
     pub use flui_interaction::focus::FocusNode;
     pub use flui_interaction::focus::FocusNodeChangeCallback;
     pub use flui_interaction::focus::FocusRequestOutcome;
@@ -380,6 +381,7 @@ pub mod painting {
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;
     pub use flui_rendering::delegates::InkMotion;
+    pub use flui_rendering::delegates::PainterLanguage;
     pub use flui_semantics::SemanticsRegion;
     pub use flui_semantics::SemanticsRegionKey;
 }

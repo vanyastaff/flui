@@ -510,6 +510,11 @@ impl FieldHandles {
         *self.timer_status.borrow_mut() = Some(subscription);
     }
 
+    /// Whether a contact presses the text on, past a long press, or drags a handle.
+    pub(super) fn are_held(&self) -> bool {
+        self.press.borrow().is_some() || self.grip.get().is_some()
+    }
+
     /// The links the field publishes its ends under: the caret under the
     /// first while the caret handle shows, both while the selection's do
     /// or a long press shows the magnifier over the end it moves.
