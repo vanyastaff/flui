@@ -220,8 +220,8 @@ fn the_keys_step_through_a_text_in_a_chip() {
 /// Red-check: go by the chip's own direction.
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -let (outer, _) = ordered.outermost(rank, anchor.byte());
-/// +let outer = rank;
+/// -let (outer, byte) = ordered.outermost(rank, anchor.byte());
+/// +let (outer, byte) = (rank, anchor.byte());
 /// ```
 #[test]
 fn an_arrow_from_a_chip_goes_to_a_side_of_the_text_around_it() {
