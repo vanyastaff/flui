@@ -804,8 +804,7 @@ fn content_damage(
     facts: &PatchFacts<'_>,
 ) {
     if before.shares_stream(after) {
-        let lists = (&mut scratch.tops, &mut scratch.reaches);
-        effects_damage(key, (before, after), [old, new], footprints, lists, facts);
+        effects_damage(key, (before, after), [old, new], footprints, scratch, facts);
         return;
     }
     let ContentScratch {
@@ -909,9 +908,10 @@ fn effects_damage(
     (before, after): (&BoundaryContent, &BoundaryContent),
     [old, new]: [Geometry<'_>; 2],
     footprints: &mut Footprints<'_>,
-    (tops, reaches): (&mut Vec<(EffectScope, bool)>, &mut Vec<(Reach, Reach)>),
+    scratch: &mut ContentScratch,
     facts: &PatchFacts<'_>,
 ) {
+    let ContentScratch { tops, reaches, .. } = scratch;
     let entries = after.entries();
     // The topmost of the changed effects, each with whether one under it changed
     // too: they come in paint order, an effect before those in its scope.
