@@ -118,6 +118,14 @@ fn walk(laid: &Laid, from: TextPosition, side: LineSide, unit: Unit) -> Vec<Text
 /// Each step takes the caret to its side of the line, or to the next line, whatever text is
 /// there, and one step goes over one character: from an end of the text to the other the caret
 /// comes by every place once, and the same places back.
+///
+/// Red-check: put a caret past a line's end at the text the next line starts with, wherever that is
+/// painted.
+/// ```diff
+/// src/text_painter/side_step.rs
+/// -(left && edge.offset != entry).then_some(edge)
+/// +(left && false).then_some(edge)
+/// ```
 #[test]
 fn a_caret_goes_to_its_side_over_text_of_either_direction() {
     for text in TEXTS {
@@ -164,6 +172,13 @@ fn a_caret_goes_to_its_side_over_text_of_either_direction() {
 
 /// A word key goes to its side too, and stops where the text turns: a word is not left the way
 /// it was entered. A text of one direction is stepped by its words alone.
+///
+/// Red-check: go by words past the place where the text turns.
+/// ```diff
+/// src/text_painter/side_step.rs
+/// -if is_last && direction == base {
+/// +if direction == base {
+/// ```
 #[test]
 fn a_word_step_ends_where_the_text_turns() {
     for text in TEXTS {
@@ -214,6 +229,19 @@ fn a_word_step_ends_where_the_text_turns() {
 
 /// Text that reads one way goes on that way in an application of the other direction: past the
 /// right end of an English line comes the next one, and past its left end the one before.
+///
+/// Red-check: cross lines by the direction of the application.
+/// ```diff
+/// src/text_painter/side_step.rs
+/// -let base = self.reading(line).unwrap_or_else(|| self.direction());
+/// +let base = self.direction();
+/// ```
+/// Red-check: paint the caret before a break at the break, on the application's side.
+/// ```diff
+/// src/parley_text/caret.rs
+/// -if before.0 == line && lines[line].clusters[at].hard_break =>
+/// +if false && before.0 == line && lines[line].clusters[at].hard_break =>
+/// ```
 #[test]
 fn a_paragraph_that_reads_one_way_goes_on_that_way() {
     let english = "one two three\nfour, 5";

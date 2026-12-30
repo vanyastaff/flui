@@ -369,16 +369,15 @@ impl LineKeys {
         };
         let to = self.with_layout(controller, |editable| {
             let leaves = !selection.is_empty() && (apple || !by_word);
-            let from =
-                if leaves {
-                    let on = (side == LineSide::Right)
-                        == (editable.reading_direction(caret)? == TextDirection::Ltr);
-                    editable.painted_edge(selection.clone(), side).unwrap_or(
-                        TextPosition::downstream(if on { selection.end } else { selection.start }),
-                    )
-                } else {
-                    caret
-                };
+            let from = if leaves {
+                let reads = editable.reading_direction(caret)?;
+                let on = (side == LineSide::Right) == (reads == TextDirection::Ltr);
+                let end = if on { selection.end } else { selection.start };
+                let painted = editable.painted_edge(selection.clone(), side);
+                painted.unwrap_or(TextPosition::downstream(end))
+            } else {
+                caret
+            };
             if by_word {
                 editable.step_to_side(from, side, word)
             } else if leaves {

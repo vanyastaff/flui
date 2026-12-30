@@ -83,8 +83,8 @@ pub(crate) fn an_arrow_moves_the_caret_to_its_side_of_the_screen() {
 /// Red-check: leave it at the end on that side of the paragraph.
 /// ```diff
 /// src/text/editable_text/line_keys.rs
-/// -.painted_edge(selection.clone(), side)
-/// +.painted_edge(0..0, side)
+/// -painted.unwrap_or(TextPosition::downstream(end))
+/// +painted.filter(|_| false).unwrap_or(TextPosition::downstream(end))
 /// ```
 pub(crate) fn an_arrow_leaves_a_selection_at_its_painted_side() {
     // The last two Hebrew letters: painted on the left of the first, with ` def` after it.
