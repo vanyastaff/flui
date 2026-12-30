@@ -76,12 +76,6 @@ pub(crate) fn a_key_leaves_a_composition_or_edits_its_text() {
 
 /// A selection made with the mouse commits what was composed first, and the next word goes in its
 /// place.
-///
-/// Red-check: place the caret with the composition under way.
-/// ```diff
-/// src/text/editable_text/pointer.rs
-/// -commit.run(calls);
-/// ```
 pub(crate) fn a_selection_made_with_the_mouse_commits_a_composition() {
     let word = |scene: &mut Scene| {
         let mouse = HeldPointer::mouse();
