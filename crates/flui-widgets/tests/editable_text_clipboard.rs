@@ -1014,3 +1014,53 @@ pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_metho
     );
     assert!(harness.active_text_store().is_none());
 }
+
+/// Shift+Delete cuts, Control+Insert copies and Shift+Insert pastes outside Apple, whose fields
+/// have no such chords: Shift+Delete there deletes the next character. With nothing selected
+/// Shift+Delete takes nothing.
+pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
+    use flui_interaction::events::NamedKey;
+    use flui_platform::TargetPlatform;
+    let press = |harness: &mut crate::common::harness::Harness, key, modifiers| {
+        let mut event = named_key(key);
+        event.modifiers = modifiers;
+        let handled = harness
+            .focus_manager()
+            .dispatch_key_event(&event)
+            .is_handled();
+        harness.tick();
+        handled
+    };
+    for platform in [
+        TargetPlatform::Linux,
+        TargetPlatform::Windows,
+        TargetPlatform::Android,
+    ] {
+        let controller = TextEditingController::with_text("abcd");
+        let (mut harness, _node) = mount_field_on(&controller, |field| field, platform);
+        controller.set_selection(0, 2);
+        press(&mut harness, NamedKey::Insert, Modifiers::CONTROL);
+        assert_eq!(harness.clipboard().text().as_deref(), Some("ab"));
+        assert_eq!(
+            controller.selection(),
+            0..2,
+            "{platform:?}: a copy keeps it"
+        );
+        controller.set_selection(1, 3);
+        press(&mut harness, NamedKey::Delete, Modifiers::SHIFT);
+        assert_eq!(controller.text(), "ad", "{platform:?}");
+        assert_eq!(harness.clipboard().text().as_deref(), Some("bc"));
+        press(&mut harness, NamedKey::Delete, Modifiers::SHIFT);
+        assert_eq!(controller.text(), "ad", "{platform:?}: nothing selected");
+        press(&mut harness, NamedKey::Insert, Modifiers::SHIFT);
+        assert_eq!(controller.text(), "abcd", "{platform:?}");
+    }
+
+    let controller = TextEditingController::with_text("abcd");
+    let (mut harness, _node) = mount_field_on(&controller, |field| field, TargetPlatform::MacOS);
+    controller.set_caret_byte_offset(1);
+    assert!(press(&mut harness, NamedKey::Delete, Modifiers::SHIFT));
+    assert_eq!(controller.text(), "acd");
+    assert!(!press(&mut harness, NamedKey::Insert, Modifiers::SHIFT));
+    assert_eq!(harness.clipboard().text(), None);
+}
