@@ -14,7 +14,7 @@
 //!
 //! A guard refuses and redirects by rules that change between the steps, and is asked again. Blockers
 //! and branches are not here, nor is a route or a popup whose own code navigates:
-//! `outlet`, `router_nextgen` and `branches` hold those.
+//! `outlet`, `router_guard`, `router_nextgen` and `branches` hold those.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,8 +160,10 @@ enum Step {
     Rest,
     /// From now on the guard says this of a page, or allows it.
     Rule(Place, Option<Verdict>),
-    /// Ask the guard about the stack.
-    Recheck,
+    /// From now on the guard says this of a page on the stack.
+    Close(u8, Verdict),
+    /// Ask the guard about the stack, through the handle of a run or the Router's.
+    Recheck(Option<u8>),
     /// Save, close, and open another Router on what was saved.
     Reopen,
 }
@@ -228,8 +230,54 @@ fn step() -> impl Strategy<Value = Step> {
         4 => Just(Step::Rest),
         1 => Just(Step::Reopen),
         2 => (place(), option::weighted(0.7, verdict())).prop_map(|(page, verdict)| Step::Rule(page, verdict)),
-        1 => Just(Step::Recheck),
+        1 => (any::<u8>(), verdict()).prop_map(|(part, verdict)| Step::Close(part, verdict)),
+        2 => option::weighted(0.3, any::<u8>()).prop_map(Step::Recheck),
     ]
+}
+
+/// What follows a sign-out: the guard closes the top page and is asked again, with a popup left open
+/// over that page or under it now and then.
+fn sign_out() -> impl Strategy<Value = Vec<Step>> {
+    let popup = option::of((any::<u8>(), option::of(place())));
+    (popup, verdict()).prop_map(|(popup, verdict)| {
+        let mut steps = Vec::new();
+        if let Some((part, cover)) = popup {
+            steps.push(Step::Popup(part));
+            steps.extend(cover.map(|page| Step::Edit(Edit::Push(page))));
+        }
+        steps.extend([Step::Close(u8::MAX, verdict), Step::Recheck(None)]);
+        steps
+    })
+}
+
+/// A page between two visits to one desk leaves.
+fn desk_twice() -> impl Strategy<Value = Vec<Step>> {
+    let visits = (0..2_u8, paper(), paper(), 0..2_u8, any::<u8>());
+    visits.prop_map(|(desk, first, second, id, part)| {
+        let between = Place::Edit { id };
+        let way = [Place::desk(desk, first), between, Place::desk(desk, second)];
+        let pushes = way.map(|page| Step::Edit(Edit::Push(page)));
+        let leaves = [Step::Rest, Step::Dismiss(part)];
+        pushes.into_iter().chain(leaves).collect()
+    })
+}
+
+/// A page is gone to again, with other queries.
+fn page_again() -> impl Strategy<Value = Vec<Step>> {
+    (0..2_u8, find(), find()).prop_map(|(id, first, second)| {
+        let note = |find| Step::Edit(Edit::Go(Place::Note { id, find }));
+        vec![note(first), note(second)]
+    })
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let some = prop_oneof![
+        40 => step().prop_map(|step| vec![step]),
+        2 => sign_out(),
+        1 => desk_twice(),
+        1 => page_again(),
+    ];
+    vec(some, 1..32).prop_map(|steps| steps.concat())
 }
 
 /// What the guard says of a page.
@@ -982,6 +1030,9 @@ struct Reached {
     cut: Goal,
     sent_on: Goal,
     floor: Goal,
+    floor_sent_on: Goal,
+    asked_by_run: Goal,
+    uncovered: Goal,
     vacant: Goal,
 }
 
@@ -1197,13 +1248,43 @@ fn follow(opens: &[Place], rules: Rules, steps: &[Step], reached: &Reached) {
             Step::Rule(page, verdict) => {
                 model.rules.borrow_mut().set(page, verdict.clone());
             }
-            Step::Recheck => {
+            Step::Close(part, verdict) => {
+                if let Some(entry) = chosen(*part, &model.stack) {
+                    let mut rules = model.rules.borrow_mut();
+                    rules.set(&entry.route, Some(verdict.clone()));
+                }
+            }
+            Step::Recheck(through) => {
+                let run = through.and_then(|part| chosen(part, &app.runs).cloned());
+                let gone = run
+                    .as_ref()
+                    .is_some_and(|(run, _)| model.run(*run).is_empty());
+                if let Some((_, handle)) = run.as_ref().filter(|_| gone) {
+                    assert_eq!(handle.recheck(), Err(RouterError::Disposed));
+                    continue;
+                }
+                let popups = model.popups.clone();
                 let rules = model.rules.borrow().clone();
                 let did = model.recheck(&rules);
-                assert_eq!(app.router.recheck(), Ok(did), "what asking again did");
+                let answer = match &run {
+                    Some((_, handle)) => handle.recheck(),
+                    None => app.router.recheck(),
+                };
+                assert_eq!(answer, Ok(did), "what asking again did");
+                reached.asked_by_run.reach_if(run.is_some());
+                reached.uncovered.reach_if(popups.iter().any(|popup| {
+                    let stands = |entry: &Entry| entry.own_page() == popup.0;
+                    !model.popups.contains(popup) && model.stack.iter().any(stands)
+                }));
                 reached.cut.reach_if(did == Recheck::Cut);
                 reached.sent_on.reach_if(did == Recheck::Redirected);
-                reached.floor.reach_if(did == Recheck::Floor);
+                let on_floor = did == Recheck::Floor;
+                reached
+                    .floor
+                    .reach_if(on_floor && model.routes() == [Place::Home]);
+                reached
+                    .floor_sent_on
+                    .reach_if(on_floor && model.routes() != [Place::Home]);
                 reached.vacant.reach_if(did == Recheck::Vacant);
             }
         }
@@ -1246,10 +1327,13 @@ fn a_router_does_what_the_model_of_its_stack_says() {
         cut: goals.must("the guard, asked again, took pages off"),
         sent_on: goals.must("the guard, asked again, sent the Router elsewhere"),
         floor: goals.must("the guard, asked again, left the floor alone"),
+        floor_sent_on: goals.must("the guard, asked again, sent the floor elsewhere"),
+        asked_by_run: goals.must("the handle of a run asked the guard again"),
+        uncovered: goals.must("a cut took the popup of the page it came down to"),
         vacant: goals.must("the guard, asked again, left nothing"),
     };
     let rules = option::weighted(0.3, vec((place(), verdict()), 1..4));
-    let cases = (vec(place(), 0..4), rules, vec(step(), 1..32));
+    let cases = (vec(place(), 0..4), rules, steps());
     proptest!(ProptestConfig::with_cases(1024), |((opens, closed, steps) in cases)| {
         let mut rules = Rules::default();
         for (page, verdict) in closed.unwrap_or_default() {
