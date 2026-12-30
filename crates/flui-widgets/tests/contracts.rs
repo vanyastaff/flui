@@ -1319,6 +1319,7 @@ fn selection_area_input() {
             ("selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction", crate::selection_area_keys::an_arrow_goes_through_a_text_of_the_other_direction),
             ("selection_area_keys::the_end_a_key_moved_to_its_side_moves_next", crate::selection_area_keys::the_end_a_key_moved_to_its_side_moves_next),
             ("selection_area_keys::an_end_at_a_wrap_stays_on_its_line", crate::selection_area_keys::an_end_at_a_wrap_stays_on_its_line),
+            ("selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places", crate::selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places),
         ],
     );
 }
