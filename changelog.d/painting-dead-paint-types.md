@@ -17,7 +17,7 @@
   is_stroke}`, `Shader::has_stops`, `ImageShader::effective_filter_quality`,
   `ImageFilter::overflow_indicator`, `Image::byte_count`, `Color::blend_over_batch`,
   `BoxShadow::to_shadow`, `TextBaseline::is_ideographic`, `TextAlign::{is_direction_dependent,
-  horizontal_factor}`, `TextAlignVertical::vertical_factor`, `LineMetrics::{has_hard_break,
+  horizontal_factor}`, `LineMetrics::{has_hard_break,
   total_height}`, `TextSpan::{text_length, total_span_count}`, `FontWeight::is_bold` and
   `GlyphKey::with_hinting`.
 - `InlineSpanTrait` and `InlineSpan::as_trait`: `InlineSpan`'s `style`, `to_plain_text` and
