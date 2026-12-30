@@ -374,11 +374,11 @@ fn a_picture_that_could_not_be_read_leaves_its_factors() {
 /// +            let covers_texture = denom.abs() > 1e-8;
 /// ```
 ///
-/// Red-check: the tangents go along the set of the vertices
+/// Red-check: the coordinates stay as the set has them
 /// ```diff
 /// src/scene3d/glb/meshes.rs
 /// -    let uvs = uvs.map(|uvs| coordinates.place(uvs));
-/// +    let uvs = uvs.filter(|uvs| coordinates.place(uvs.clone()).len() > 9);
+/// +    let uvs = uvs.inspect(|uvs| drop(coordinates.place(uvs.clone())));
 /// ```
 #[test]
 fn a_tangent_goes_along_the_picture_as_it_lies() {
@@ -386,7 +386,7 @@ fn a_tangent_goes_along_the_picture_as_it_lies() {
         ("[1,1]", [1.0, 0.0, 0.0, -1.0]),
         ("[1,-1]", [1.0, 0.0, 0.0, 1.0]),
         ("[-1,1]", [-1.0, 0.0, 0.0, 1.0]),
-        ("[0.00001,-0.00001]", [1.0, 0.0, 0.0, 1.0]),
+        ("[-0.00001,0.00001]", [-1.0, 0.0, 0.0, 1.0]),
     ] {
         let material = format!(
             r#"{{"normalTexture":{{"index":0,"extensions":{{"KHR_texture_transform":{{"scale":{scale}}}}}}}}}"#
