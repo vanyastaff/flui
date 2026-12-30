@@ -1127,7 +1127,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Users who edit more than a few lines and expect the keys and gestures of the platform's text view · **Parity:** none (text editing has no row)
 
 - A selection dragged past the field's edge scrolls it as the pointer moves, and stops with the pointer; the platforms go on scrolling while it is held there.
-- Alt+Up and Alt+Down (macOS) and Ctrl+Up and Ctrl+Down (Windows, Linux) do not move by paragraph, Shift with a click does not extend the selection, and a third click does not select the paragraph.
+- Alt+Up and Alt+Down (macOS) and Ctrl+Up and Ctrl+Down (Windows, Linux) do not move by paragraph.
 - A caret that moves scrolls the field, never the scroll view around it, so a tall field's caret can stand below the edge of the page or under the on-screen keyboard.
 - A finger that scrolls the page from inside a field focuses the field, since `RawTextField` and the Material fields ask for focus as the finger goes down.
 - The field publishes no scroll position or scroll action, so assistive technology reads all of its text and cannot scroll it.
