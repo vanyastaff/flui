@@ -22,7 +22,8 @@ use crate::dialog::{
 };
 use crate::off_owner::OffOwner;
 use crate::testing::android::{
-    ActivityStandIn, Document, DocumentsStandIn, PickerStandIn, Step, Steps, TestOwner, window,
+    Document, DocumentsStandIn, PickerStandIn, ScriptedActivity, Step, Steps, TestOwner, key_of,
+    window,
 };
 
 const TYPES: [(&str, &str); 4] = [
@@ -394,7 +395,7 @@ fn a_document_that_was_not_opened_answers_what_its_provider_threw() {
 /// them.
 struct Bench {
     owner: TestOwner,
-    activity: Rc<ActivityStandIn>,
+    activity: Rc<ScriptedActivity>,
     picker: Rc<PickerStandIn>,
     window: WindowRef,
     _closer: flui_platform::capability::WindowCloser,
@@ -403,7 +404,7 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let owner = TestOwner::new();
-        let activity = Rc::new(ActivityStandIn::default());
+        let activity = Rc::new(ScriptedActivity::new());
         owner.offer_activity(
             Rc::clone(&activity) as Rc<dyn flui_platform::capability::ActivityBridge>
         );
@@ -464,8 +465,8 @@ fn an_open_dialog_answers_the_documents_the_picker_named_as_their_contents() {
     let dialogs = bench.dialogs();
     let opening = dialogs.open(OpenRequest::files().allow_multiple().filter(images()));
     assert_eq!(bench.activity.taken(), 1);
-    let (key, filled) = bench.activity.request(0);
-    assert!(filled && key.matches("file-dialog", OPEN_KEY.as_str()));
+    let key = bench.activity.key(0);
+    assert!(key.matches("file-dialog", OPEN_KEY.as_str()));
     assert_eq!(
         *bench.picker.filled.borrow(),
         [PickerIntent::Open {
@@ -705,7 +706,7 @@ fn a_save_completes_once_the_user_chose_whoever_still_waits() {
             .contents(&b"report"[..])
     };
     let saving = dialogs.save(request());
-    let (key, _) = bench.activity.request(0);
+    let key = bench.activity.key(0);
     assert!(key.matches("file-dialog", SAVE_KEY.as_str()));
     assert_eq!(
         *bench.picker.filled.borrow(),
@@ -797,13 +798,13 @@ fn an_earlier_activitys_answers_are_claimed_once_and_hold_nothing() {
     let bench = Bench::new();
     bench
         .activity
-        .earlier_answer(OPEN_KEY, ResultCode::Ok, true);
+        .earlier_answer(key_of("file-dialog", OPEN_KEY), ResultCode::Ok, true);
     bench
         .activity
-        .earlier_answer(SAVE_KEY, ResultCode::Ok, true);
+        .earlier_answer(key_of("file-dialog", SAVE_KEY), ResultCode::Ok, true);
     bench
         .activity
-        .earlier_answer(SAVE_KEY, ResultCode::Canceled, false);
+        .earlier_answer(key_of("file-dialog", SAVE_KEY), ResultCode::Canceled, false);
     bench
         .picker
         .will_answer(vec![Document::new("report.pdf", "application/pdf", b"")]);

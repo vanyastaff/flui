@@ -120,7 +120,7 @@ pub use flui_interaction::testing::{
     ClipboardRequest, ClipboardWriteHold, ClipboardWriteRequest, PrimarySelectionRequest,
     ScriptedClipboard, ScriptedPrimarySelection,
 };
-pub use flui_platform::testing::{FakeHaptics, ScriptedHttp, ScriptedResponse};
+pub use flui_platform::testing::{FakeHaptics, ScriptedActivity, ScriptedHttp, ScriptedResponse};
 pub(crate) use registrations::AppRegistrations;
 use registrations::{Registry, compose_registry};
 use scripted_built_ins::ScriptedBuiltIns;

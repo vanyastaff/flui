@@ -336,10 +336,10 @@ mod tests {
 
         use flui_platform::capability::{ActivityBridge, MainThreadRefused};
 
-        use crate::testing::android::{ActivityStandIn, TestOwner, reach_activity};
+        use crate::testing::android::{ScriptedActivity, TestOwner, reach_activity};
 
         let owner = TestOwner::new();
-        let stand_in = Rc::new(ActivityStandIn::default());
+        let stand_in = Rc::new(ScriptedActivity::new());
         owner.offer_activity(Rc::clone(&stand_in) as Rc<dyn ActivityBridge>);
         let activity = reach_activity(&owner);
         let dismissed = Arc::new(AtomicUsize::new(0));

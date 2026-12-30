@@ -4,20 +4,13 @@
 //! host.
 
 use flui_foundation::sync::CrossThreadMutex;
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use flui_platform::capability::{
-    ActivityBridge, ActivityResult, CapabilityId, CompletionSource, DataRefused, IntentFrame,
-    JniFrame, MainThreadRefused, PostedWork, RequestKey, Resolver, ResultCode, ResultIntent,
-    ResultIntentHold, ResultKey, ResultMint, ResultOutcome, ResultRefused, ResultRequest,
-    ResultTicketHold, ResultToken, ResultTokenMint,
-};
+use flui_platform::capability::{IntentFrame, JniFrame, RequestKey, ResultKey};
 
 use crate::android::documents::{
     Described, DocumentPicker, Interrupt, LetGo, PickedDocuments, PickerIntent, read_bounded,
@@ -26,6 +19,7 @@ use crate::dialog::DialogError;
 
 pub(crate) use super::owner::TestOwner;
 pub(crate) use super::window::window;
+pub(crate) use flui_platform::testing::ScriptedActivity;
 
 /// A frame that lends nothing: the stand-ins read no pointer of it.
 fn empty_frame() -> JniFrame {
@@ -61,235 +55,10 @@ pub(crate) fn reach_activity(owner: &TestOwner) -> flui_platform::capability::Ac
         .expect("the owner offers an Activity")
 }
 
-/// One request the stand-in Activity took.
-pub(crate) struct Taken {
-    /// The key it waits under.
-    pub(crate) key: RequestKey,
-    /// Whether the provider filled its `Intent`.
-    pub(crate) filled: bool,
-    token: ResultToken,
-    answer: Option<Resolver<ResultOutcome>>,
-    ticket: ResultTicketHold,
-}
-
-/// An answer to a request of an earlier Activity, waiting to be claimed.
-struct Earlier {
-    key: ResultKey,
-    code: ResultCode,
-    carries_intent: bool,
-}
-
-/// A host's side of the Activity: it takes every request unless told to
-/// refuse the next, and answers each as the test says.
-#[derive(Default)]
-pub(crate) struct ActivityStandIn {
-    tokens: ResultTokenMint,
-    mint: RefCell<Option<ResultMint>>,
-    taken: RefCell<Vec<Taken>>,
-    refuse_next: Cell<Option<ResultRefused>>,
-    earlier: RefCell<VecDeque<Earlier>>,
-    intents: RefCell<Vec<ResultIntentHold>>,
-    /// How many answer `Intent`s a provider read.
-    intents_read: Cell<usize>,
-    /// How many times a provider reattached, answered or not.
-    reattachments: Cell<usize>,
-    /// The refusals the next posts of work get, in order.
-    post_refusals: RefCell<VecDeque<MainThreadRefused>>,
-    /// How many pieces of work a provider posted.
-    posts: Cell<usize>,
-}
-
-impl ActivityStandIn {
-    fn mint(&self) -> ResultMint {
-        self.mint
-            .borrow()
-            .clone()
-            .expect("the owner offered the Activity before a provider reached it")
-    }
-
-    fn result(&self, token: ResultToken, code: ResultCode, carries_intent: bool) -> ActivityResult {
-        let data = carries_intent.then(|| {
-            let (data, hold) = self.mint().data(token, Rc::new(|| {}));
-            self.intents.borrow_mut().push(hold);
-            data
-        });
-        self.mint().result(code, data)
-    }
-
-    /// Refuse the next launch with `refused`.
-    pub(crate) fn refuse_next(&self, refused: ResultRefused) {
-        self.refuse_next.set(Some(refused));
-    }
-
-    /// An answer `code` to a request an earlier Activity took under `key`
-    /// waits to be claimed.
-    pub(crate) fn earlier_answer(&self, key: ResultKey, code: ResultCode, carries_intent: bool) {
-        self.earlier.borrow_mut().push_back(Earlier {
-            key,
-            code,
-            carries_intent,
-        });
-    }
-
-    /// How many requests were taken.
-    pub(crate) fn taken(&self) -> usize {
-        self.taken.borrow().len()
-    }
-
-    /// The key and whether its `Intent` was filled, of request `index`.
-    pub(crate) fn request(&self, index: usize) -> (RequestKey, bool) {
-        let taken = self.taken.borrow();
-        (taken[index].key, taken[index].filled)
-    }
-
-    /// Whether the provider let request `index`'s ticket go, which cancels
-    /// it.
-    pub(crate) fn is_cancelled(&self, index: usize) -> bool {
-        self.taken.borrow()[index].ticket.is_released()
-    }
-
-    /// The started activity of request `index` answers `code`, with an
-    /// `Intent` when `carries_intent`.
-    pub(crate) fn answer(&self, index: usize, code: ResultCode, carries_intent: bool) {
-        let (answer, token) = {
-            let mut taken = self.taken.borrow_mut();
-            let answer = taken[index].answer.take().expect("answered once");
-            (answer, taken[index].token)
-        };
-        let outcome = Ok(self.result(token, code, carries_intent));
-        assert!(answer.resolve(outcome).is_ok(), "the owner runs");
-    }
-
-    /// Request `index` ends without an answer, as `refused` says.
-    pub(crate) fn end(&self, index: usize, refused: ResultRefused) {
-        let answer = self.taken.borrow_mut()[index]
-            .answer
-            .take()
-            .expect("answered once");
-        assert!(answer.resolve(Err(refused)).is_ok(), "the owner runs");
-    }
-
-    /// How many answer `Intent`s a provider read.
-    pub(crate) fn intents_read(&self) -> usize {
-        self.intents_read.get()
-    }
-
-    /// How many answer `Intent`s the provider still holds unread.
-    pub(crate) fn intents_held(&self) -> usize {
-        self.intents
-            .borrow()
-            .iter()
-            .filter(|hold| !hold.is_released())
-            .count()
-    }
-
-    /// How many times a provider reattached.
-    pub(crate) fn reattachments(&self) -> usize {
-        self.reattachments.get()
-    }
-
-    /// The next posts of work are refused with `refusals`, in order.
-    pub(crate) fn refuse_posts(&self, refusals: &[MainThreadRefused]) {
-        self.post_refusals
-            .borrow_mut()
-            .extend(refusals.iter().copied());
-    }
-
-    /// How many pieces of work a provider posted.
-    pub(crate) fn posts(&self) -> usize {
-        self.posts.get()
-    }
-}
-
-impl ActivityBridge for ActivityStandIn {
-    fn bind(&self, mint: ResultMint) {
-        self.mint.replace(Some(mint));
-    }
-
-    fn launch_for_result(
-        &self,
-        completions: &CompletionSource,
-        _capability: &CapabilityId,
-        key: RequestKey,
-        intent: &mut dyn FnMut(IntentFrame) -> bool,
-    ) -> Result<ResultRequest, ResultRefused> {
-        if let Some(refused) = self.refuse_next.take() {
-            return Err(refused);
-        }
-        let token = self
-            .tokens
-            .next()
-            .map_err(|_| ResultRefused::TokensExhausted)?;
-        let filled = intent(IntentFrame::new(empty_frame(), NonNull::dangling()));
-        if !filled {
-            return Err(ResultRefused::IntentNotMade);
-        }
-        let (completion, answer) = completions.pending();
-        let (ticket, hold) = self.mint().ticket(token, Rc::new(|| {}));
-        self.taken.borrow_mut().push(Taken {
-            key,
-            filled,
-            token,
-            answer: Some(answer),
-            ticket: hold,
-        });
-        Ok(self.mint().request(ticket, completion))
-    }
-
-    fn reattach(
-        &self,
-        completions: &CompletionSource,
-        _capability: &CapabilityId,
-        key: RequestKey,
-    ) -> Result<ResultRequest, ResultRefused> {
-        self.reattachments.set(self.reattachments.get() + 1);
-        let waiting = {
-            let mut earlier = self.earlier.borrow_mut();
-            let at = earlier
-                .iter()
-                .position(|answer| answer.key == key.key())
-                .ok_or(ResultRefused::NothingPending)?;
-            earlier
-                .remove(at)
-                .expect("BUG: the position was just found")
-        };
-        let token = self
-            .tokens
-            .next()
-            .map_err(|_| ResultRefused::TokensExhausted)?;
-        let (completion, answer) = completions.pending();
-        let (ticket, _hold) = self.mint().ticket(token, Rc::new(|| {}));
-        let outcome = Ok(self.result(token, waiting.code, waiting.carries_intent));
-        assert!(answer.resolve(outcome).is_ok(), "the owner runs");
-        Ok(self.mint().request(ticket, completion))
-    }
-
-    fn take_data(
-        &self,
-        _capability: &CapabilityId,
-        data: ResultIntent,
-        f: &mut dyn FnMut(JniFrame),
-    ) -> Result<(), DataRefused> {
-        self.intents_read.set(self.intents_read.get() + 1);
-        f(empty_frame());
-        drop(data);
-        Ok(())
-    }
-
-    fn lend(&self, _f: &mut dyn FnMut(JniFrame)) -> bool {
-        false
-    }
-
-    /// Work is refused with the next refusal the test queued, else run at
-    /// once with a frame that lends nothing, as if the main thread took it.
-    fn post(&self, work: PostedWork) {
-        self.posts.set(self.posts.get() + 1);
-        let refusal = self.post_refusals.borrow_mut().pop_front();
-        match refusal {
-            Some(reason) => work.refuse(reason),
-            None => work.run(empty_frame()),
-        }
-    }
+/// The key `key` of the capability named `capability`.
+pub(crate) fn key_of(capability: &'static str, key: ResultKey) -> RequestKey {
+    let capability = ResultKey::try_new(capability).expect("a capability's name is a key");
+    RequestKey::new(capability, key)
 }
 
 /// One document of a stand-in picker's answer.

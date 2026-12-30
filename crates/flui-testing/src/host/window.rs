@@ -439,6 +439,25 @@ impl HeadlessWindow {
         self
     }
 
+    /// Offer the application's providers the Android Activity `activity`
+    /// plays, through `ProviderContext::activity`, as an Android runner offers
+    /// its own (ADR-0154 §9): what a provider starts is asked of `activity`,
+    /// and what the test answers there reaches the provider at the next turn.
+    /// Without it a provider sees no Activity, as on every other system.
+    ///
+    /// A second window offered the same `activity` is the Activity Android starts
+    /// in place of the first: the first ends as this is called, and an answer
+    /// still to come reaches the provider that reattaches in the second.
+    ///
+    /// The bridge is the primary window's: of a window the host opens later it
+    /// is not read.
+    #[must_use]
+    pub fn with_activity(self, activity: &flui_platform::testing::ScriptedActivity) -> Self {
+        let offered = Rc::new(activity.clone());
+        drop(self.host_bridge.install_activity(Some(offered)));
+        self
+    }
+
     /// Name the window to a desktop portal as a Wayland window the compositor
     /// exports under `handle`: every request is answered
     /// `wayland:<handle>` and holds an export of its own until it ends or the

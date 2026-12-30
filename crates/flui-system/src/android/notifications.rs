@@ -203,7 +203,7 @@ mod tests {
         NotificationPermission, PermissionAnswer,
     };
     use crate::off_owner::OffOwner;
-    use crate::testing::android::{ActivityStandIn, TestOwner, reach_activity};
+    use crate::testing::android::{ScriptedActivity, TestOwner, key_of, reach_activity};
 
     /// What the system says before and after the user was asked.
     #[derive(Clone)]
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn the_user_is_asked_once_there_is_something_to_ask() {
         let owner = TestOwner::new();
-        let stand_in = Rc::new(ActivityStandIn::default());
+        let stand_in = Rc::new(ScriptedActivity::new());
         owner.offer_activity(Rc::clone(&stand_in) as Rc<dyn ActivityBridge>);
         let said = Said {
             now: NotificationPermission::NotAsked,
@@ -269,7 +269,7 @@ mod tests {
         };
 
         let asked = ask();
-        assert_eq!(stand_in.request(0).0.key(), QUESTION);
+        assert_eq!(stand_in.key(0).key(), QUESTION);
         owner.turn();
         assert!(said.calls.lock().is_empty(), "the dialog is up");
         assert!(!stand_in.is_cancelled(0), "the request is held");
@@ -321,9 +321,9 @@ mod tests {
         ] {
             for somebody_asks in [false, true] {
                 let owner = TestOwner::new();
-                let stand_in = Rc::new(ActivityStandIn::default());
+                let stand_in = Rc::new(ScriptedActivity::new());
                 owner.offer_activity(Rc::clone(&stand_in) as Rc<dyn ActivityBridge>);
-                stand_in.earlier_answer(QUESTION, code, false);
+                stand_in.earlier_answer(key_of("flui-system-test.activity", QUESTION), code, false);
                 let said = Said {
                     now: NotificationPermission::Denied,
                     asked: NotificationPermission::Denied,
@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn a_caller_past_the_bound_is_refused() {
         let owner = TestOwner::new();
-        let stand_in = Rc::new(ActivityStandIn::default());
+        let stand_in = Rc::new(ScriptedActivity::new());
         owner.offer_activity(Rc::clone(&stand_in) as Rc<dyn ActivityBridge>);
         let said = Said {
             now: NotificationPermission::NotAsked,
