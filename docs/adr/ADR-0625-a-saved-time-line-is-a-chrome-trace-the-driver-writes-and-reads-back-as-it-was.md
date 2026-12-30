@@ -21,7 +21,7 @@ writer of `flui-devtools` falls short:
 |---|---|
 | `flui-devtools` is above the framework (it builds on `flui-sdk`), and `flui-driver` links no widget | only the inspector could save or open a file, not a check in CI or an agent |
 | `Timeline` has no reader, one track for each `ThreadId` and whole microseconds | a new track type, a reader and a new unit in a published crate for one user |
-| The app tells when a node's work began in whole microseconds, and most nodes take less than one | a viewer, which nests by times alone, draws two nodes that ran one after the other as one in the other |
+| The app tells when a node's work began in whole microseconds, and half of the pieces of work in a scroll of the gallery take less than one | a viewer, which nests by times alone, draws two nodes that ran one after the other as one in the other |
 
 What writes the file, and in which form, so that it opens elsewhere and loses nothing?
 
@@ -69,9 +69,9 @@ and a reading passes them over.
 
 ### §3. A drawn time is not a measured one
 
-A bar is drawn from where the one before it ended if both began in one microsecond, and never past
-the end of the one that held it. Where that differs from what was measured, the arguments hold the
-measured number (`began_us`, `spent_us`), and a reading takes that one.
+A bar is drawn after the one before it, within the one that held it, and for a nanosecond at the least, since
+a viewer puts one that took no time into the next. Where that differs from what was measured, the
+arguments hold the measured number (`began_us`, `spent_us`), and a reading takes that one.
 
 ### §4. A file is untrusted
 
@@ -85,7 +85,8 @@ answer names the event.
   work on it as on a live one.
 - Good, because `flui check` and `flui mcp` can leave a file that a person opens.
 - Bad, because two crates write trace events. What they share is the names of a dozen JSON keys.
-- Bad, because the file is JSON, about 200 bytes an event: some 50 MB for a full ring.
+- Bad, because the file is JSON, about 150 bytes an event in a recording of the gallery: some 40 MB for a full
+  ring.
 - Bad, because the file names the types of the app and the paths of its sources, which whoever shares
   one shares too.
 
@@ -97,7 +98,9 @@ answer names the event.
 - `flui-inspector`: `a_recording_is_saved_to_a_file_and_shown_from_it`,
   `a_file_that_was_not_written_is_told`; `flui-cli`:
   `a_saved_time_line_is_shown_with_no_app_running`.
-- Perfetto's own engine reads a recording of the gallery and holds what the inspector does; run by hand.
+- Perfetto's own engine reads a scroll of the gallery (471 segments, 22 254 bars) with no import error and nests
+  every bar as the app told it. The same bars drawn from their measured times overlap 1397 times, and 6762 of
+  them stand at another depth. Run by hand.
 
 ## Pros and cons of the options
 

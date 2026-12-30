@@ -630,8 +630,8 @@ for on the chart, and "Go to its frame" then shows its frame.
 
 "Save" writes what was recorded so far to a file. `flui inspect --profile FILE` opens it, here or on another
 machine, with no app: the same chart, tables and memory, all of the recording shown at first.
-`ui.perfetto.dev` and `chrome://tracing` open the same file. It holds the names of the app's types and, in
-a debug build, the paths of its sources.
+`ui.perfetto.dev` and `chrome://tracing` open the same file. It holds the names of the app's types and the
+paths of its sources.
 
 It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
 frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A

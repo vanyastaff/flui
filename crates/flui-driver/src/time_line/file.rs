@@ -244,15 +244,26 @@ fn json(value: &impl Serialize) -> String {
     serde_json::to_string(value).expect("BUG: plain fields and string keys always make JSON")
 }
 
-/// A time in tenths of a microsecond as the file has it.
-fn in_us(tenths: u64) -> f64 {
-    tenths as f64 / 10.0
+/// A time in nanoseconds as the file has it.
+fn in_us(ns: u64) -> f64 {
+    ns as f64 / 1000.0
 }
 
-/// From when to when each of the bars of `segment` is drawn, in tenths of a microsecond, the first
-/// of them from `free` on. None is drawn over the one before it or out of the one that held it.
+/// From when to when each of the bars of `segment` is drawn, in nanoseconds, the first of them from
+/// `free` on: after the one before it, within the one that held it, and never for no time at all,
+/// since a viewer puts one that took none into the next.
 fn drawn(segment: &Segment, free: u64) -> Vec<(u64, u64)> {
     let places = places(&segment.bars);
+    // The shortest a bar can be drawn, with room for those it held, and what of that is still to be
+    // given to them. One ends after those it held, and so stands after them.
+    let mut least = vec![1; places.len()];
+    let mut owed = vec![0; places.len()];
+    for (at, place) in places.iter().enumerate() {
+        if let Some(holder) = place.holder {
+            least[holder] += least[at];
+            owed[holder] += least[at];
+        }
+    }
     let mut drawn = vec![(0, 0); places.len()];
     // Where the next bar that a bar holds may begin, and where the next that none holds.
     let mut free_in = vec![0; places.len()];
@@ -260,14 +271,20 @@ fn drawn(segment: &Segment, free: u64) -> Vec<(u64, u64)> {
     for placed in segment.in_order() {
         let (at, bar) = (placed.bar, segment.bars[placed.bar]);
         let holder = places[at].holder;
-        let (from, to) = holder.map_or((free, u64::MAX), |holder| {
-            (free_in[holder], drawn[holder].1)
-        });
-        let began = bar.began_us.saturating_mul(10).clamp(from, to);
+        let (from, to) = match holder {
+            Some(holder) => {
+                owed[holder] -= least[at];
+                (free_in[holder], drawn[holder].1 - owed[holder])
+            }
+            None => (free, u64::MAX),
+        };
+        // Past the last time there is they are drawn over one another.
+        let latest = to - least[at];
+        let began = bar.began_us.saturating_mul(1000);
+        let began = began.clamp(from.min(latest), latest);
         // A cast of a time that is no number is 0, and of one past all others the last there is.
-        let ended = began
-            .saturating_add((bar.spent_us * 10.0).round() as u64)
-            .min(to);
+        let spent = (bar.spent_us * 1000.0).round() as u64;
+        let ended = began.saturating_add(spent.max(least[at])).min(to);
         drawn[at] = (began, ended);
         free_in[at] = began;
         match holder {

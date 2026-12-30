@@ -48,6 +48,7 @@ const SMALL: Work<'_> = &[
     (11, 1.4, WorkKind::Layout, 2, 5),
     (10, 2.0, WorkKind::Layout, 1, 6),
     (13, 0.0, WorkKind::Unknown, 1, 7),
+    (13, 0.5, WorkKind::Paint, 1, 8),
     (10, 4.9, WorkKind::Phase, 0, 1),
 ];
 
@@ -161,8 +162,8 @@ fn drawn(read: &TimeLine) -> Vec<(String, f64, f64)> {
 /// Red-check: draw a bar from the microsecond it began in.
 /// ```diff
 /// src/time_line/file.rs
-/// -        let began = bar.began_us.saturating_mul(10).clamp(from, to);
-/// +        let began = bar.began_us.saturating_mul(10).clamp(0, to);
+/// -        let began = began.clamp(from.min(latest), latest);
+/// +        let began = began.min(latest);
 /// ```
 #[test]
 fn small_pieces_of_work_are_drawn_one_after_another_in_what_held_them() {
@@ -182,7 +183,9 @@ fn small_pieces_of_work_are_drawn_one_after_another_in_what_held_them() {
         (10.3, 10.5),
         (10.6, 12.6),
         (11.0, 12.4),
-        (13.0, 13.0),
+        // One that took no time has one, or a viewer would put it into the next.
+        (13.0, 13.001),
+        (13.001, 13.501),
         // The next segment began in the microsecond this one ended in.
         (14.9, 16.9),
     ];
@@ -230,4 +233,22 @@ fn a_file_larger_than_any_time_line_is_not_read() {
         TimeLine::open(&path),
         Err(Error::Unreadable { .. })
     ));
+}
+
+/// Times past any clock are an app's mistake, and no reason to lose what else was recorded.
+#[test]
+fn work_at_the_end_of_time_is_written() {
+    let last = u64::MAX;
+    let read = worked(vec![
+        entry(1, true, &[(last, f64::MAX, WorkKind::Phase, 0, 1)]),
+        entry(
+            2,
+            true,
+            &[
+                (last, 1.0, WorkKind::Build, 1, 2),
+                (last, 1.0, WorkKind::Phase, 0, 1),
+            ],
+        ),
+    ]);
+    assert_eq!(drawn(&read).len(), 3);
 }
