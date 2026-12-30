@@ -505,8 +505,7 @@ pub mod platform {
         pub use flui_platform::http::{
             BodySource, HeaderName, HeaderValue, Headers, Http, HttpAuthority, HttpCapability,
             HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, HttpUrl, InvalidHeader,
-            InvalidUrl,
-            Keep, Method, RequestBody, ResponseBody, StatusCode,
+            InvalidUrl, Keep, Method, RequestBody, ResponseBody, StatusCode,
         };
     }
     /// The regions of a window the system treats as caption, buttons or resize edges.

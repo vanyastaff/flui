@@ -40,13 +40,13 @@ pub mod keys {
 
     use crate::input::physical_keys::code_of_evdev;
 
-    /// A key the native queue delivers while the input method composes and that
-    /// leaves the text alone ([`keys::edits_text`]) belongs
-    /// to the input method. Android hands every key to the input method before
-    /// native code (`NativePreImeInputStage` pre-dispatches it), so a key that
-    /// reaches FLUI during a composition is one the input method passed on; it
-    /// arrives marked [`ImeComposition::Active`] so no shortcut, focus traversal
-    /// or drag cancellation takes it from the composition.
+    /// A key the native queue delivers while the input method composes, and that
+    /// leaves the text alone ([`edits_text`]), belongs to the input method.
+    /// Android hands every key to the input method before native code
+    /// (`NativePreImeInputStage` pre-dispatches it), so a key that reaches FLUI
+    /// during a composition is one the input method passed on; it arrives marked
+    /// [`ImeComposition::Active`] so no shortcut, focus traversal or drag
+    /// cancellation takes it from the composition.
     #[must_use]
     pub const fn key_composition(composing: bool) -> ImeComposition {
         if composing {
