@@ -1098,27 +1098,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A scroll of a nested scrollable reaches the outer scroll view only as the remainder the nested one leaves at its edge (ADR-0209 §1, §5): the outer view takes part as a scrollable link, which is offered remainders and never a step before its child (`Participant::Scrollable` in `crates/flui-widgets/src/scroll/nested/chain.rs`). The remainder moves the outer view as a user scroll, in the user's direction, so the header returns by it and snaps when the sequence ends (`ScrollOwner::take_remainder`, `a_floating_header_returns_on_a_scroll_of_its_nested_body`).
 - The entry closes when a floating header can take a scroll toward the start before the scrollable nested after it, through a connection the outer view offers its children or a decision of ADR-0209 that lets a scrollable link take part before its child, with a row in `flui-widgets` where the header returns while the nested list is away from its start.
 
-### A drag at a nested scrollable's edge never stretches the scrollable around it
-
-> **Environments:** all · **Who it hurts:** Apps with a clamping list inside a bouncing scroll view: a drag past the inner list's start moves neither list, while a fling into the same edge bounces the outer view · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- A drag remainder moves an enclosing scrollable through `ScrollOwner::take_within_extents` (`crates/flui-widgets/src/scroll/scroll_owner.rs`), which stops at the scrollable's extents whatever its physics. A fling residual is run by the enclosing scrollable's own physics (`ScrollOwner::accept_fling`), so a bouncing one overshoots (`nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent`), and a bouncing inner list overscrolls itself (`a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it`). So a clamping list at the start of a bouncing list at its own start, dragged past it, moves neither list, while a fling there takes the outer list past its start. No row holds either half yet.
-- ADR-0209 says how a remainder moves an ancestor already past an extent (§6a) and how a fling residual reaches a bouncing one (§4), and nothing about whether a drag remainder may take an ancestor past its extent. Flutter's `NestedScrollView` has the same shortfall open (flutter/flutter#54059: the outer view is assumed never to overscroll).
-- The entry closes when ADR-0209 decides whether a drag remainder may take a bouncing ancestor past its extent, with a row in `flui-widgets` for a clamping list at the start of a bouncing one.
-
 ### A reversed scroll view and a reversed layout are read as they are declared
 
 > **Environments:** all · **Who it hurts:** Users of Tab and of a screen reader in a layout that shows its children last to first (`Column` with `VerticalDirection::Up`, `ListBody::reverse`, an `OverflowBar` or a `Wrap` upwards) and in `ListView::reverse(true)`: both go up the screen · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - The layouts are what the proposed [ADR-0587](adr/ADR-0587-a-container-that-shows-its-children-in-another-order-says-in-which-they-are-read.md) decides. It leaves the scroll views out (§6): their slivers grow both ways from a centre, and `SliverConstraints` does not say how text reads, so a horizontal list cannot tell a reversal from right-to-left text.
 - The entry closes when the layouts answer in which order their children are read and a decision says what a reversed scroll view is read by, each with a row in `crates/flui-widgets/tests/tab_order.rs`.
-
-### A fling is never handed from a scrollable to the one inside it
-
-> **Environments:** all · **Who it hurts:** Apps with a scrollable inside a scrollable: a fling the outer one runs stops at its edge instead of going on in the inner one · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- ADR-0209 §4 offers a fling residual to the participants above the leaf that ran it (`crates/flui-widgets/src/scroll/nested/chain.rs`), never to a scrollable below it, so the "and back" half of R18's fling behaviour has no path and no row. `a_fling_handed_across_the_boundary_keeps_its_speed` flings from the inner list outward only.
-- The entry closes when ADR-0209 decides whether a residual may go down the chain, with a row in `flui-widgets` that hands a fling from the outer scrollable to the inner one at its speed.
 
 ### A field of many lines describes its whole text on every edit
 
