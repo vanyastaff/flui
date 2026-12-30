@@ -527,7 +527,9 @@ it replaces `ProbeRoot`, `StateCreations` and the copied `Probe` views
 (masonry's `Recorder`, `masonry_testing/src/recorder_widget.rs`).
 A `strategy` module lives in the kit of the layer that owns the generated type (constraints and
 sizes in `flui_rendering::testing`, geometry in `flui_foundation::testing`), because a unit test
-below `flui-testing` cannot reach it (§8). A model is a test file of the crate that owns the feature:
+below `flui-testing` cannot reach it (§8). It is behind a feature `strategy` of its own, so a kit links no
+`proptest` until a test asks for one, and it is written with the first test that draws from it. A model is
+a test file of the crate that owns the feature:
 its steps, its reference and what it compares are the feature's own, and what models share, the count
 of their cases and the states they must reach, is `flui_foundation::testing::goals`, so the kit has no
 trait for them.
