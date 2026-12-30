@@ -1748,7 +1748,6 @@ impl FramePainter {
                 DrawItem::Segment(segment) => segment.ir_bytes(&mut out),
                 DrawItem::Backdrop(_)
                 | DrawItem::OpacityLayer(_)
-                | DrawItem::AdvancedShape(_)
                 | DrawItem::PathShadow(_)
                 | DrawItem::Filter(_)
                 | DrawItem::Spatial(_) => out.extend_from_slice(b"<item>"),

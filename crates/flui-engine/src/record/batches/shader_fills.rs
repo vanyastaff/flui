@@ -107,9 +107,9 @@ impl DrawBatcher {
         };
         // The box of the contour, which `uv` spans: the box of the ink is the half pixel wider
         // that a pixel's own reaches, so it changes with the scale of the tiles.
-        let [left, top, right, bottom] = tiles.contour();
+        let [left, top, right, bottom] = tiles.contour;
         let [across, down] = tiles.anchor;
-        let unit = scale.units().recip();
+        let unit = tiles.scale.units().recip();
         let bounds = Rect::from_ltrb(
             across + left * unit,
             down + top * unit,
@@ -120,6 +120,7 @@ impl DrawBatcher {
             slot: tiles.slot,
             generation: tiles.generation,
             unit: unit as f32,
+            lean: tiles.scale.drawn_lean(),
             origin: [
                 (across - bounds.left()) as f32,
                 (down - bounds.top()) as f32,

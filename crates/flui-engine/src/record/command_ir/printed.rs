@@ -23,9 +23,9 @@ use flui_painting::paint::{FragmentShader, ImageShader};
 use rustc_hash::FxHasher;
 
 use super::{
-    AdvancedShapeOp, BackdropOp, DrawItem, DrawRun, DrawSegment, ExternalSource, FilterOp,
-    ImageFilterPass, PathShadowOp, PendingOpacityLayer, RecordedRun, ScissorRect, ShaderFill,
-    ShaderFillGeometry, ShaderFillPaint, Silhouette,
+    BackdropOp, DrawItem, DrawRun, DrawSegment, ExternalSource, FilterOp, ImageFilterPass,
+    PathShadowOp, PendingOpacityLayer, RecordedRun, ScissorRect, ShaderFill, ShaderFillGeometry,
+    ShaderFillPaint, Silhouette,
 };
 use crate::record::clip_chain::ClipForm;
 use crate::record::glyph_quad::GlyphQuad;
@@ -55,7 +55,6 @@ impl PrintedIr {
                 DrawItem::Segment(segment) => self.segment(depth, segment),
                 DrawItem::Backdrop(op) => self.backdrop(depth, op),
                 DrawItem::OpacityLayer(layer) => self.layer(depth, layer),
-                DrawItem::AdvancedShape(op) => self.advanced_shape(depth, op),
                 DrawItem::PathShadow(op) => self.path_shadow(depth, op),
                 DrawItem::Filter(op) => self.filter(depth, op),
                 DrawItem::Spatial(op) => self.spatial(depth, op),
@@ -406,14 +405,6 @@ impl PrintedIr {
         );
         self.items(depth + 1, &layer.items);
         self.segment(depth + 1, &layer.final_segment);
-    }
-
-    fn advanced_shape(&mut self, depth: usize, op: &AdvancedShapeOp) {
-        self.line(
-            depth,
-            format_args!("Blended {:?} bounds={:?}", op.mode, op.device_bounds),
-        );
-        self.segment(depth + 1, &op.segment);
     }
 
     fn path_shadow(&mut self, depth: usize, op: &PathShadowOp) {

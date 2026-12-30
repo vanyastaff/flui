@@ -2,7 +2,8 @@
 
 - **Status:** Implemented (2026-12-28)
 - **Date:** 2026-12-28
-- **Revised:** 2026-12-28 (§1: a path without anti-aliasing is tiles too, ADR-0512 §2)
+- **Revised:** 2026-12-30 (§1: a transform that leans the path's axes keeps its tiles, ADR-0512 §1),
+  2026-12-28 (§1: a path without anti-aliasing is tiles too, ADR-0512 §2)
 - **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
   §4 only, and only for an image over a path among what it lists as drawn as before
 - **Supersedes:** [ADR-0522](ADR-0522-a-path-in-a-gradient-is-an-instance-that-names-the-gradients-header.md)
@@ -70,7 +71,7 @@ stroke's is the box of its outline, its width included. The box the draw may ink
 most a pixel reaches past a contour, and the frame's order and damage read it.
 
 `PathCache::tiles` decides what is drawn as tiles, as for a colour: a fill or a stroke that does not share
-smooth edges, under a transform whose axes are near a right angle. Without anti-aliasing its tiles have whole
+smooth edges, under any transform that leaves it an area. Without anti-aliasing its tiles have whole
 pixels (ADR-0512 §2). The rest is the triangles, at one sample: they leave whole pixels, and no seam between
 two fills that share an edge.
 

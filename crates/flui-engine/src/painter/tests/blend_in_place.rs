@@ -171,9 +171,9 @@ fn pixel(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
 /// Red-check: draw a shape under another mode than `SrcOver` apart, or answer
 /// `TessEdges::Free` for a rectangle on whole pixels.
 /// ```diff
-/// src/record/batches.rs
-/// -if !target.blends.draws_in_place(key.blend_mode()) {
-/// +if key.blend_mode() != BlendMode::SrcOver {
+/// src/painter/layer.rs
+/// -if sources.draws_in_place(mode) {
+/// +if sources.draws_in_place(mode) && mode == BlendMode::SrcOver {
 /// ```
 /// ```diff
 /// src/record/batches/shapes.rs

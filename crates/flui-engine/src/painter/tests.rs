@@ -43,6 +43,7 @@ mod image_routes;
 mod image_sampling;
 mod image_tiles;
 mod kept_masks;
+mod layer_charges;
 mod layer_coloring;
 mod layer_share;
 mod mask_filter_miter_points;
@@ -464,7 +465,7 @@ fn render_to_rgba(
     clear: wgpu::Color,
     draw: impl FnOnce(&mut FramePainter),
 ) -> Vec<u8> {
-    let (target, target_view) = crate::tests::support::create_target(
+    let (target, _) = crate::tests::support::create_target(
         device,
         "readback target",
         size,
@@ -484,7 +485,7 @@ fn render_to_rgba(
     painter.begin_frame().expect("public painter frame begins");
     draw(&mut painter);
     painter
-        .render_to_view_with_load(&target_view, wgpu::LoadOp::Clear(clear), &mut encoder)
+        .render_to_texture_with_load(&target, wgpu::LoadOp::Clear(clear), &mut encoder)
         .expect("painter.render must succeed for readback");
     painter
         .submit_encoder(encoder)
@@ -1120,8 +1121,8 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
             recording_limits::recording_quota_is_shared_by_isolated_layers,
         ),
         (
-            "recording quota shared by advanced siblings",
-            recording_limits::advanced_sibling_segments_charge_one_frame_budget,
+            "recording quota shared by mixed draws",
+            recording_limits::draws_that_are_mixed_charge_one_frame_budget,
         ),
         (
             "clip and effect work restart each frame",

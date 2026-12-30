@@ -74,6 +74,13 @@ pub(super) const KINDS: u32 = 22;
 const KEPT_APART: u32 = KINDS;
 /// The kind that is a layer mixed with a copy of what is under it.
 pub(super) const READING_LAYER: u32 = 20;
+/// The kind that is an image under such a mode, which is drawn as such a layer.
+const READING_IMAGE: u32 = 14;
+
+/// Whether a draw of `kind` is a layer mixed with a copy of what is under it.
+pub(super) fn reads_the_page(kind: u32) -> bool {
+    matches!(kind, READING_LAYER | READING_IMAGE)
+}
 
 /// One draw at random of the first `kinds`, within the frame or across its clip.
 fn draw_any(painter: &mut FramePainter, random: &mut Numbers, kinds: u32, contents: &Contents) {
@@ -148,7 +155,7 @@ pub(super) fn draw(
         12 => painter.draw_rect(area, &shaded(Shader::Fragment(contents.program.shader()))),
         13 => painter.draw_image(&contents.image, area, BlendMode::SrcOver),
         // Images, which are fitted to whole pixels: a rectangle of these modes is [`KEPT_APART`].
-        14 => painter.draw_image(&contents.image, area, BlendMode::Overlay),
+        READING_IMAGE => painter.draw_image(&contents.image, area, BlendMode::Overlay),
         15 => painter.draw_image(&contents.image, area, BlendMode::Src),
         16 => painter.draw_texture(TEXTURE, area, None, FilterQuality::Low, 0.8),
         17 => painter.draw_paragraph(&contents.line, area.min, color),
