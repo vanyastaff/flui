@@ -2097,10 +2097,11 @@ renderer, so a host without a GPU refuses what one with a GPU refuses, and a fai
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The
 facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
 
-The same target holds the look of the Material catalog (`tests/material_sheets.rs`): a sheet for each
-family of controls, in the light and the dark theme, with a hovered, a focused, a disabled and a
-failed form beside the plain ones. A change of a default moves its sheet, and a new component joins
-the sheet of its family. `FLUI_SHEETS=<dir>` writes every sheet there on any adapter, to look at.
+The same target holds the look of the Material and the Cupertino catalog (`tests/material_sheets.rs`,
+`tests/cupertino_sheets.rs`, held by `tests/sheet.rs`): a sheet for each family of controls, in the light
+and the dark theme, with a hovered, a focused, a disabled and a failed form beside the plain ones. A
+change of a default moves its sheet, and a new component joins the sheet of its family.
+`FLUI_SHEETS=<dir>` writes every sheet there on any adapter, to look at.
 
 An author runs them by `flui test` and sets no variable:
 
@@ -2147,7 +2148,7 @@ nothing: under `FLUI_REQUIRE_GOLDENS` it is `CannotVerify` as before, and it is 
 ```sh
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's "Goldens on lavapipe" step does
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_BLESS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # rewrite the references that changed, on the named adapter only
-LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden,material --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
+LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden,material,cupertino --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-showcase --features golden --test showcase_it --locked --no-fail-fast --test-threads 1   # the README's pictures, in the same step
 ```
 

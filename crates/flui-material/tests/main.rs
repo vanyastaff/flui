@@ -1154,6 +1154,14 @@ fn navigation_and_layout_contracts() {
             app_bar::a_right_to_left_app_bar_starts_its_toolbar_at_the_right,
         ),
         (
+            "app_bar::a bar implies a button for each drawer of its scaffold",
+            app_bar::a_bar_implies_a_button_for_each_drawer_of_its_scaffold,
+        ),
+        (
+            "app_bar::a drawer's button takes the place of the way back",
+            app_bar::a_drawers_button_takes_the_place_of_the_way_back,
+        ),
+        (
             "sliver_app_bar::a pinned bar holds its collapsed height at deep scroll",
             sliver_app_bar::a_pinned_bar_holds_its_collapsed_height_at_deep_scroll,
         ),
@@ -1371,6 +1379,14 @@ fn surface_contracts() {
         (
             "card::card theme slot reaches the mounted materials color and elevation",
             card::card_theme_slot_reaches_the_mounted_materials_color_and_elevation,
+        ),
+        (
+            "card::a card takes the look of its variant",
+            card::a_card_takes_the_look_of_its_variant,
+        ),
+        (
+            "card::the card theme overrides each variant",
+            card::the_card_theme_overrides_each_variant,
         ),
         (
             "child_form::optional child is a builder and may be absent",
