@@ -20,13 +20,15 @@ use crate::input::assembly::{NativeContact, NativeReading, ReadingAction};
 pub struct ControlClick(Option<NativeContact>);
 
 impl ControlClick {
-    /// `reading` as the page hears it. Every reading of the pointer goes
+    /// `reading` as the page hears it; a pointer `locked` in place opens no menu, so a press
+    /// of it stays the primary one. Every reading of the pointer goes
     /// through here on its way to [`decode`](crate::input::assembly::decode).
     #[must_use]
-    pub fn read(&mut self, mut reading: NativeReading) -> NativeReading {
+    pub fn read(&mut self, mut reading: NativeReading, locked: bool) -> NativeReading {
         let (primary, secondary) = (PointerButton::PRIMARY, PointerButton::SECONDARY);
         if reading.action == ReadingAction::Press(primary) {
-            let clicks = matches!(reading.kind, PointerKind::Mouse | PointerKind::Pen { .. })
+            let clicks = !locked
+                && matches!(reading.kind, PointerKind::Mouse | PointerKind::Pen { .. })
                 && reading.modifiers.contains(Modifiers::CONTROL);
             self.0 = clicks.then_some(reading.contact);
         }
@@ -48,6 +50,16 @@ impl ControlClick {
             *held = held.without(primary).with(secondary);
         }
         reading
+    }
+
+    /// The button the page hears `button` of `contact` as, while it is held.
+    #[must_use]
+    pub fn heard(&self, contact: NativeContact, button: PointerButton) -> PointerButton {
+        if self.0 == Some(contact) && button == PointerButton::PRIMARY {
+            PointerButton::SECONDARY
+        } else {
+            button
+        }
     }
 }
 
@@ -72,7 +84,7 @@ mod tests {
     ///
     /// Red-check:
     /// ```diff
-    /// crates/flui-native/src/input/control_click.rs
+    /// src/input/control_click.rs
     /// -            self.0 = clicks.then_some(reading.contact);
     /// +            self.0 = clicks.then_some(reading.contact).filter(|_| false);
     /// ```
@@ -80,8 +92,10 @@ mod tests {
     fn a_control_click_is_a_secondary_press_to_its_release() {
         let mut click = ControlClick::default();
         let mut read = |action, modifiers, held| {
-            let read =
-                click.read(reading(PointerKind::Mouse, action, modifiers).with_buttons(held));
+            let read = click.read(
+                reading(PointerKind::Mouse, action, modifiers).with_buttons(held),
+                false,
+            );
             (read.action, read.buttons.expect("the set was reported"))
         };
         let (control, none) = (Modifiers::CONTROL, Modifiers::NONE);
@@ -121,6 +135,28 @@ mod tests {
         }
     }
 
+    /// The lock may begin while a click is held, whose release is still its own.
+    #[test]
+    fn a_press_of_a_locked_pointer_is_the_button_that_went_down() {
+        let mut click = ControlClick::default();
+        let press = reading(PointerKind::Mouse, PRESS, Modifiers::CONTROL);
+        assert_eq!(click.read(press, true), press);
+        assert_eq!(
+            click.heard(press.contact, PointerButton::PRIMARY),
+            PointerButton::PRIMARY
+        );
+        let _clicked = click.read(press, false);
+        assert_eq!(
+            click.heard(press.contact, PointerButton::PRIMARY),
+            PointerButton::SECONDARY
+        );
+        let released = click.read(reading(PointerKind::Mouse, RELEASE, Modifiers::NONE), true);
+        assert_eq!(
+            released.action,
+            ReadingAction::Release(PointerButton::SECONDARY)
+        );
+    }
+
     /// A finger has no second button to stand for, and the other buttons keep
     /// what they are.
     #[test]
@@ -128,7 +164,7 @@ mod tests {
         let middle = ReadingAction::Press(PointerButton::AUXILIARY);
         for (kind, action) in [(PointerKind::Touch, PRESS), (PointerKind::Mouse, middle)] {
             let given = reading(kind, action, Modifiers::CONTROL);
-            assert_eq!(ControlClick::default().read(given), given);
+            assert_eq!(ControlClick::default().read(given, false), given);
         }
     }
 }

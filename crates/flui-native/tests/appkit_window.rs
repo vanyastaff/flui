@@ -1599,7 +1599,7 @@ mod cases {
         // is its own.
         // Red-check:
         // ```diff
-        // crates/flui-native/src/owner/apple/macos/content_view.rs
+        // src/owner/apple/macos/content_view.rs
         // -            self.content().show_cursor_again();
         // +            drop(self.content());
         // ```
@@ -1615,9 +1615,8 @@ mod cases {
     ///
     /// Red-check:
     /// ```diff
-    /// crates/flui-native/src/input/apple/macos/events.rs
-    /// -            self.control_click.read(reading)
-    /// +            reading
+    /// src/input/apple/macos/events.rs
+    /// -        let reading = self.control_click.read(reading, locked);
     /// ```
     fn a_control_click_is_a_secondary_click() {
         use flui_platform::PlatformInput;

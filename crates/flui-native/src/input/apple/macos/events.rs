@@ -406,12 +406,7 @@ impl MacInputState {
         } else {
             return Vec::new();
         };
-        // A press of a locked pointer opens no menu: every button is the application's own.
-        let reading = if locked && matches!(reading.action, ReadingAction::Press(_)) {
-            reading
-        } else {
-            self.control_click.read(reading)
-        };
+        let reading = self.control_click.read(reading, locked);
         decode(&mut self.contacts, &reading)
             .unwrap_or_else(DecodeError::into_inputs)
             .into_vec()

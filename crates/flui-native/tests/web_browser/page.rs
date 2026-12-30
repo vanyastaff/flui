@@ -10,7 +10,7 @@ use std::rc::Rc;
 use flui_native::testing::app::{AppCall, AppLog, run_keeping_owner};
 use flui_native::{HostWindow, OwnerPlatform, Platform as _, WebPlatform};
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers};
-use flui_platform::input::pointer::{PointerEvent, PointerMove};
+use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerMove};
 use flui_platform::{
     Cursor, CursorIcon, CursorImage, InputLatency, Launch, OpenTarget, Opened, PlatformInput,
     SessionEndPhase, SurfaceChange, SystemNavigationState, WindowCommand, WindowExecutionState,
@@ -95,6 +95,15 @@ export function moveThrough(type) {
     Object.defineProperty(move, 'getCoalescedEvents', { value: () => [sample(10), sample(20), sample(30)] });
     canvas().dispatchEvent(move);
 }
+// A mouse event at (20, 10) of the button 0, with Control held or not.
+export function primaryWith(type, buttons, ctrlKey) {
+    const over = canvas().getBoundingClientRect();
+    canvas().dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        button: type === 'pointermove' ? -1 : 0, buttons, ctrlKey,
+        clientX: over.left + 20, clientY: over.top + 10,
+    }));
+}
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = documentTitle)]
@@ -125,6 +134,8 @@ extern "C" {
     fn key_with(kind: &str, key: &str, code: &str, shift: bool, repeat: bool);
     #[wasm_bindgen(js_name = keyUnder)]
     fn key_under(kind: &str, key: &str, code: &str, meta: bool);
+    #[wasm_bindgen(js_name = primaryWith)]
+    fn primary_with(kind: &str, buttons: u16, control: bool);
     #[wasm_bindgen(js_name = pretendPlatform)]
     fn pretend_platform(platform: &str);
     #[wasm_bindgen(js_name = hasRawUpdates)]
@@ -471,4 +482,52 @@ fn a_move_holds_its_samples_and_low_latency_hears_raw_updates() {
         assert_eq!(step(0), 10.0, "{latency:?}: {past:?}");
         assert_eq!(x(event.current()) - past[1], 10.0, "{latency:?}: {past:?}");
     }
+}
+
+/// A browser on macOS reports a click with Control held as the button 0, and
+/// raises the context menu for it: the page hears the secondary button from
+/// its press to its release, whenever Control is let go. Elsewhere it is a
+/// primary press with Control held.
+///
+/// Red-check:
+/// ```diff
+/// src/input/web/events.rs
+/// -            control_click: on_apple.then(RefCell::default),
+/// +            control_click: (!on_apple).then(RefCell::default),
+/// ```
+#[wasm_bindgen_test]
+fn a_control_click_on_a_mac_is_a_secondary_click() {
+    let heard = |platform: &str| {
+        pretend_platform(platform);
+        fresh_canvas();
+        let page = WebPlatform::try_new().expect("a browser platform");
+        let handler = RecordingWindowHandler::new();
+        let window = page
+            .open_window(WindowOptions::default(), handler.clone())
+            .expect("the page's canvas opens");
+        pretend_platform("");
+        primary_with("pointerdown", 1, true);
+        primary_with("pointermove", 1, false);
+        primary_with("pointerup", 0, false);
+        window.close_for_cleanup();
+        let mut held = Vec::new();
+        for input in handler.inputs() {
+            match input {
+                PlatformInput::Pointer(PointerEvent::Down(press)) => held.push(press.button()),
+                PlatformInput::Pointer(PointerEvent::Move(moved)) => {
+                    let buttons = moved.current().buttons;
+                    held.extend(
+                        [PointerButton::PRIMARY, PointerButton::SECONDARY]
+                            .into_iter()
+                            .filter(|button| buttons.contains(*button)),
+                    );
+                }
+                PlatformInput::Pointer(PointerEvent::Up(release)) => held.push(release.button()),
+                _ => {}
+            }
+        }
+        held
+    };
+    assert_eq!(heard("macOS"), [PointerButton::SECONDARY; 3]);
+    assert_eq!(heard("Windows"), [PointerButton::PRIMARY; 3]);
 }

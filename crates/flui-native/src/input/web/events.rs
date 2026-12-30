@@ -3,7 +3,7 @@
 //! through [`WebInput`], the loop's input hook.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, Ref, RefCell, RefMut},
     rc::Rc,
 };
 
@@ -26,6 +26,7 @@ use crate::input::assembly::{
     GestureReading, MoveBatch, NativeCancel, NativeClock, NativeContact, NativeReading,
     NativeSurface, NativeTime, PenAngles, RawPoint, RawSensors, ReadingAction, ReadingTime, decode,
 };
+use crate::input::control_click::ControlClick;
 use crate::input::keys::{Followed, LostUnderCommand};
 use crate::owner::web::event::{answer, client_position, holds_pointer_lock, pointer_position};
 use flui_platform::DispatchEventResult;
@@ -38,6 +39,58 @@ use wasm_bindgen::prelude::*;
 use crate::owner::web::{Accepting, CanvasKeys, CanvasRegistration, HostInput, PointerCustody};
 use crate::owner::window_delivery::WindowDelivery;
 use flui_platform::PlatformInput;
+
+/// Whether the page runs on macOS or iOS, by what the browser says.
+fn on_apple() -> bool {
+    matches!(
+        crate::web_client_platform(),
+        flui_platform::TargetPlatform::MacOS | flui_platform::TargetPlatform::iOS
+    )
+}
+
+/// The contacts of the canvas, and how the presses of its mouse and pen are read on their way there.
+struct Pointers {
+    contacts: RefCell<ContactRegistry>,
+    /// On a Mac, where a click with Control held is a secondary one; `None` elsewhere.
+    control_click: Option<RefCell<ControlClick>>,
+    canvas: web_sys::HtmlCanvasElement,
+}
+
+impl Pointers {
+    fn new(contacts: ContactRegistry, on_apple: bool, canvas: web_sys::HtmlCanvasElement) -> Self {
+        Self {
+            contacts: RefCell::new(contacts),
+            control_click: on_apple.then(RefCell::default),
+            canvas,
+        }
+    }
+
+    fn borrow(&self) -> Ref<'_, ContactRegistry> {
+        self.contacts.borrow()
+    }
+
+    fn borrow_mut(&self) -> RefMut<'_, ContactRegistry> {
+        self.contacts.borrow_mut()
+    }
+
+    /// `pe` as a reading of its contact, as the page hears it.
+    fn reading(&self, pe: &web_sys::PointerEvent, action: ReadingAction) -> NativeReading {
+        // DOM getters run before the borrow: they can reenter.
+        let reading = pointer_reading(pe, action);
+        match &self.control_click {
+            Some(click) => {
+                let locked = reading.kind == PointerKind::Mouse && holds_pointer_lock(&self.canvas);
+                click.borrow_mut().read(reading, locked)
+            }
+            None => reading,
+        }
+    }
+
+    /// The button the page hears `button` of `contact` as.
+    fn heard(&self, contact: NativeContact, button: PointerButton) -> PointerButton {
+        (self.control_click.as_ref()).map_or(button, |click| click.borrow().heard(contact, button))
+    }
+}
 
 /// The page's input, as the web loop holds it ([`HostInput`]).
 pub(crate) struct WebInput;
@@ -64,8 +117,10 @@ impl HostInput for WebInput {
     ) -> Result<Rc<dyn CanvasKeys>, crate::OpenWindowError> {
         let accepting = registration.accepting();
         let clock = page_clock();
-        let contacts = Rc::new(RefCell::new(
+        let contacts = Rc::new(Pointers::new(
             ContactRegistry::new(clock).with_reserved_contact(MOUSE_CONTACT),
+            on_apple(),
+            canvas.clone(),
         ));
         let pinch = Rc::new(Pinch {
             delivery: Rc::clone(delivery),
@@ -82,11 +137,7 @@ impl HostInput for WebInput {
             accepting,
             composing: Cell::new(false),
             pressed_as: std::cell::RefCell::default(),
-            lost_under_command: matches!(
-                crate::web_client_platform(),
-                flui_platform::TargetPlatform::MacOS | flui_platform::TargetPlatform::iOS
-            )
-            .then(RefCell::default),
+            lost_under_command: on_apple().then(RefCell::default),
         });
 
         // The pointers the canvas holds captured, by DOM pointer id with
@@ -296,7 +347,7 @@ fn move_event(input_latency: flui_platform::InputLatency) -> &'static str {
 
 fn register_pointer_events(
     canvas: &web_sys::HtmlCanvasElement,
-    contacts: &Rc<RefCell<ContactRegistry>>,
+    contacts: &Rc<Pointers>,
     captured: &Captured,
     pinch: &Rc<Pinch>,
     menu: &Rc<MenuAnswer>,
@@ -428,7 +479,7 @@ fn register_pointer_events(
                 dispatch(
                     &pinch,
                     &pe,
-                    assemble(&contacts, &pointer_reading(&pe, action)),
+                    assemble(&contacts, &contacts.reading(&pe, action)),
                 );
             }),
         )?;
@@ -605,7 +656,7 @@ impl MenuAnswer {
 /// (a press released after Alt+Tab reaches no page). Without it, the next
 /// press of a button the registry still holds would be no press at all.
 struct PointerLoss {
-    contacts: Rc<RefCell<ContactRegistry>>,
+    contacts: Rc<Pointers>,
     pinch: Rc<Pinch>,
     active: Captured,
     custody: Rc<dyn PointerCustody>,
@@ -704,7 +755,7 @@ const PINCH_CONTACT: NativeContact = NativeContact(1 << 32);
 struct Pinch {
     delivery: Rc<WindowDelivery>,
     accepting: Accepting,
-    contacts: Rc<RefCell<ContactRegistry>>,
+    contacts: Rc<Pointers>,
     /// The clock the contacts are stamped on, for the times the pinch and the
     /// keys read outside a borrow of them.
     clock: NativeClock,
@@ -1272,41 +1323,38 @@ fn pointer_reading(pe: &web_sys::PointerEvent, action: ReadingAction) -> NativeR
     .with_sensors(pointer_sensors(pe))
 }
 
-fn assemble(contacts: &RefCell<ContactRegistry>, reading: &NativeReading) -> Assembled {
+fn assemble(contacts: &Pointers, reading: &NativeReading) -> Assembled {
     decode(&mut contacts.borrow_mut(), reading).unwrap_or_else(DecodeError::into_inputs)
 }
 
-fn convert_pointer_down(
-    pe: &web_sys::PointerEvent,
-    contacts: &RefCell<ContactRegistry>,
-) -> Assembled {
-    let Some(button) = map_button(pe.button()) else {
-        return Assembled::new();
-    };
-    assemble(contacts, &pointer_reading(pe, ReadingAction::Press(button)))
-}
-
-fn convert_pointer_up(
-    pe: &web_sys::PointerEvent,
-    contacts: &RefCell<ContactRegistry>,
-) -> Assembled {
+fn convert_pointer_down(pe: &web_sys::PointerEvent, contacts: &Pointers) -> Assembled {
     let Some(button) = map_button(pe.button()) else {
         return Assembled::new();
     };
     assemble(
         contacts,
-        &pointer_reading(pe, ReadingAction::Release(button)),
+        &contacts.reading(pe, ReadingAction::Press(button)),
+    )
+}
+
+fn convert_pointer_up(pe: &web_sys::PointerEvent, contacts: &Pointers) -> Assembled {
+    let Some(button) = map_button(pe.button()) else {
+        return Assembled::new();
+    };
+    assemble(
+        contacts,
+        &contacts.reading(pe, ReadingAction::Release(button)),
     )
 }
 
 fn convert_pointer_cancel(
     pe: &web_sys::PointerEvent,
     reason: NativeCancel,
-    contacts: &RefCell<ContactRegistry>,
+    contacts: &Pointers,
 ) -> Assembled {
     assemble(
         contacts,
-        &pointer_reading(pe, ReadingAction::Cancel(reason)),
+        &contacts.reading(pe, ReadingAction::Cancel(reason)),
     )
 }
 
@@ -1314,6 +1362,7 @@ fn convert_pointer_cancel(
 /// to `push`.
 fn batch_events(
     pe: &web_sys::PointerEvent,
+    contacts: &Pointers,
     values: Result<js_sys::Array, JsValue>,
     mut push: impl FnMut(NativeReading),
 ) {
@@ -1325,31 +1374,28 @@ fn batch_events(
         .iter()
         .filter_map(|value| value.dyn_into::<web_sys::PointerEvent>().ok())
         .filter(|sample| sample.pointer_id() == id && sample.pointer_type() == kind)
-        .for_each(|sample| push(pointer_reading(&sample, ReadingAction::Move)));
+        .for_each(|sample| push(contacts.reading(&sample, ReadingAction::Move)));
 }
 
 /// A `pointermove`: a chorded button change when `pe.button()` names a button
 /// whose held state differs from the contact's, otherwise a move carrying the
 /// browser's coalesced and predicted events.
-fn convert_pointer_move(
-    pe: &web_sys::PointerEvent,
-    contacts: &RefCell<ContactRegistry>,
-) -> Assembled {
+fn convert_pointer_move(pe: &web_sys::PointerEvent, contacts: &Pointers) -> Assembled {
     if let Some(change) = chorded_change(pe, contacts) {
         return change;
     }
     let extended: &ExtendedPointerEvent = pe.unchecked_ref();
     let mut batch = MoveBatch::new();
-    batch_events(pe, extended.coalesced_events(), |reading| {
+    batch_events(pe, contacts, extended.coalesced_events(), |reading| {
         batch.push_coalesced(reading);
     });
-    batch_events(pe, extended.predicted_events(), |reading| {
+    batch_events(pe, contacts, extended.predicted_events(), |reading| {
         batch.push_predicted(reading);
     });
     batch
         .decode(
             &mut contacts.borrow_mut(),
-            &pointer_reading(pe, ReadingAction::Move),
+            &contacts.reading(pe, ReadingAction::Move),
         )
         .unwrap_or_else(DecodeError::into_inputs)
 }
@@ -1357,16 +1403,12 @@ fn convert_pointer_move(
 /// The press or release a `pointermove` carries when `pe.button()` names
 /// a button whose held state differs from the contact's: a chorded button
 /// change; `None` for a plain move.
-fn chorded_change(
-    pe: &web_sys::PointerEvent,
-    contacts: &RefCell<ContactRegistry>,
-) -> Option<Assembled> {
+fn chorded_change(pe: &web_sys::PointerEvent, contacts: &Pointers) -> Option<Assembled> {
     let reported = buttons_from_mask(pe.buttons());
-    let held = contacts
-        .borrow()
-        .buttons(SURFACE, None, pointer_label(pe))?;
+    let label = pointer_label(pe);
+    let held = contacts.borrow().buttons(SURFACE, None, label)?;
     let button = map_button(pe.button())?;
-    if held.contains(button) == reported.contains(button) {
+    if held.contains(contacts.heard(label, button)) == reported.contains(button) {
         return None;
     }
     let action = if reported.contains(button) {
@@ -1374,7 +1416,7 @@ fn chorded_change(
     } else {
         ReadingAction::Release(button)
     };
-    Some(assemble(contacts, &pointer_reading(pe, action)))
+    Some(assemble(contacts, &contacts.reading(pe, action)))
 }
 
 /// A locked mouse's `pointermove`: its chorded button change, or its
@@ -1383,10 +1425,7 @@ fn chorded_change(
 /// host asks for is unadjusted). No position move is delivered: the
 /// pointer rests where it was locked. A motion of nothing delivers
 /// nothing.
-fn convert_locked_motion(
-    pe: &web_sys::PointerEvent,
-    contacts: &RefCell<ContactRegistry>,
-) -> Assembled {
+fn convert_locked_motion(pe: &web_sys::PointerEvent, contacts: &Pointers) -> Assembled {
     if let Some(change) = chorded_change(pe, contacts) {
         return change;
     }
@@ -1426,7 +1465,7 @@ fn convert_wheel_event(
     we: &web_sys::WheelEvent,
     time: EventTime,
     canvas: &web_sys::HtmlCanvasElement,
-    contacts: &RefCell<ContactRegistry>,
+    contacts: &Pointers,
     inversion_key: Option<&JsValue>,
 ) -> Option<PlatformInput> {
     // DOM getters run before the registry is borrowed: they can reenter.
