@@ -665,6 +665,9 @@ impl<R: Routable> RouterShared<R> {
             if !dismissed && (matched != target.0.len() || kept != current) {
                 dismissed = true;
                 self.dismiss_above_top(&navigator);
+                if within.is_none() {
+                    self.dismiss_under_leaving(&navigator, &target.0);
+                }
                 self.require_current(within)?;
                 continue;
             }
@@ -734,6 +737,37 @@ impl<R: Routable> RouterShared<R> {
             parks: true,
         };
         self.apply_over(next, added, &held, within, leaving, None)
+    }
+
+    /// Take off the popups on `navigator`, the outer one, between the last page a `go` to `target`
+    /// keeps and the first it takes off, so that none is left under the pages it adds, however
+    /// many those are.
+    fn dismiss_under_leaving(&self, navigator: &NavigatorHandle, target: &[Rc<R>]) {
+        let entries = self.entries();
+        let kept = entries
+            .0
+            .iter()
+            .zip(target)
+            .take_while(|(entry, to)| *entry.route == ***to || entry.route.__same_page(to))
+            .count();
+        let (kept, leaving) = entries.0.split_at(kept);
+        let Some(under) = kept.last().map(|entry| entry.page_at(0)) else {
+            return;
+        };
+        if leaving.iter().all(|entry| entry.page_at(0) == under) {
+            return;
+        }
+        let id = {
+            let pages = self.pages.borrow();
+            let shows = pages.iter().find(|(_, shown)| **shown == under);
+            shows.map(|(&id, _)| id)
+        };
+        let popups = id.map_or_default(|id| self.popups_over(navigator, id));
+        let mut first = FirstPanic::new();
+        for popup in popups.into_iter().rev() {
+            first.contain(|| navigator.take_off(popup, None));
+        }
+        first.resume();
     }
 
     /// What is parked for the branch whose root is the last of `location`, when

@@ -411,6 +411,7 @@ impl PageHandle {
 
     /// Remove this route from its navigator even when another popup or route
     /// covers it, completing its [`RouteResult`] with `None`.
+    /// The popups that belong to it leave with it.
     ///
     /// Returns `Ok(false)` when removing this route would take a Router's last
     /// page, when the Router's guard is deciding an edit, or when blocked by an
