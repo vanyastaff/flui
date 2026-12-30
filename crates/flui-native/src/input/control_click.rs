@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 use flui_platform::input::keyboard::Modifiers;
-use flui_platform::input::pointer::{PointerButton, PointerButtons, PointerKind};
+use flui_platform::input::pointer::{PointerButton, PointerKind};
 
 use crate::input::assembly::{NativeContact, NativeReading, ReadingAction};
 
@@ -68,6 +68,7 @@ mod tests {
     use super::*;
     use crate::input::assembly::{NativeCancel, ReadingTime};
     use flui_platform::EventTime;
+    use flui_platform::input::pointer::PointerButtons;
 
     const PRESS: ReadingAction = ReadingAction::Press(PointerButton::PRIMARY);
     const RELEASE: ReadingAction = ReadingAction::Release(PointerButton::PRIMARY);
