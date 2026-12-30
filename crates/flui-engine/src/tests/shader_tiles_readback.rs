@@ -148,16 +148,25 @@ fn a_program_reads_the_box_of_the_contour_at_every_scale() {
         path.close();
         path
     };
-    for scale in [0.9, 1.0, 1.9, 2.1] {
+    // `x` takes this much of `y`: past 0.58 the tiles lean with the path.
+    for (scale, lean) in [
+        (0.9, 0.0),
+        (1.0, 0.0),
+        (1.9, 0.0),
+        (2.1, 0.0),
+        (0.9, 1.3),
+        (1.0, -0.9),
+    ] {
         for (paint, past) in [
             (Paint::fill(Color::WHITE), 0.0),
             (Paint::stroke(Color::WHITE, 6.0), 3.0),
         ] {
-            let what = format!("{:?} at {scale}", paint.style);
+            let what = format!("{:?} at {scale} leaned by {lean}", paint.style);
             let mut draw = |paint: &Paint| {
                 bench.frame(|painter| {
                     painter.save();
                     painter.scale(scale, scale);
+                    painter.transform(&Matrix4::skew_2d(f64::from(lean).atan(), 0.0));
                     painter.draw_path(&framed, paint);
                     painter.restore();
                 })
@@ -165,18 +174,18 @@ fn a_program_reads_the_box_of_the_contour_at_every_scale() {
             let (_, share) = draw(&paint);
             let (work, drawn) = draw(&paint.clone().with_shader(uv_program()));
             assert_eq!(work.multisample_passes, 0, "{what}: {work:?}");
-            let span = |at: usize, low: f32, high: f32| {
-                let place = (at as f32 + 0.5) / scale;
-                ((place - low) / (high - low)).clamp(0.0, 1.0)
-            };
+            let place = |at: usize| (at as f32 + 0.5) / scale;
+            let span =
+                |place: f32, low: f32, high: f32| ((place - low) / (high - low)).clamp(0.0, 1.0);
             let side = SIZE as usize;
             let mut covered = 0;
             for (at, (drawn, share)) in drawn.iter().zip(&share).enumerate() {
                 let share = f32::from(share[3]);
                 covered += usize::from(share > 0.0);
+                let (x, y) = (place(at % side), place(at / side));
                 let uv = [
-                    span(at % side, 5.0 - past, 45.0 + past),
-                    span(at / side, 6.0 - past, 46.0 + past),
+                    span(x - lean * y, 5.0 - past, 45.0 + past),
+                    span(y, 6.0 - past, 46.0 + past),
                     0.25,
                     1.0,
                 ];
@@ -404,6 +413,55 @@ fn the_ink_of_a_shaded_path_is_that_of_its_solid_self() {
         assert_eq!((solid.len(), shaded.len()), (1, 1), "{:?}", paint.style);
         for (solid, shaded) in solid[0].into_iter().zip(shaded[0]) {
             assert!((solid - shaded).abs() < 0.01, "{solid} and {shaded}");
+        }
+    }
+}
+
+/// Tiles that lean with a shaded path reach further past its contour along the path's own axes, and
+/// the box of its ink holds every pixel they colour.
+///
+/// Red-check: leave out how far a leaned pixel reaches.
+/// ```diff
+/// src/record/ink.rs
+/// -                let grown = MAX_HALF_BOX * placed.unit * placed.lean.reach();
+/// +                let grown = MAX_HALF_BOX * placed.unit;
+/// ```
+#[test]
+fn the_ink_of_a_leaned_path_holds_its_pixels() {
+    let Some(mut bench) = Bench::new("ink of leaned shader tiles") else {
+        return;
+    };
+    // A sheared square: at two of its corners both axes of a pixel's box count.
+    let paint = Paint::fill(Color::WHITE).with_shader(uv_program());
+    for (lean, place) in [1.0_f64, -1.0, 2.9]
+        .into_iter()
+        .flat_map(|lean| (0..16).map(move |place| (lean, f64::from(place) / 16.0)))
+    {
+        let mut boxes = Vec::new();
+        let (_, pixels) = bench.frame(|painter| {
+            painter.save();
+            painter.translate(Offset::new(64.0 + place, 64.0 - place));
+            painter.transform(&Matrix4::skew_2d(lean.atan(), 0.0));
+            let side = 8.0 + place;
+            let square = [(-side, -side), (side, -side), (side, side), (-side, side)];
+            let mut square = polygon(&square, PathFillType::EvenOdd);
+            square.move_to(Point::new(0.0, 0.0));
+            square.line_to(Point::new(2.0, 0.0));
+            square.line_to(Point::new(1.0, 2.0));
+            square.close();
+            painter.draw_path(&square, &paint);
+            painter.restore();
+            boxes = painter.drawn_ink();
+        });
+        let [left, top, right, bottom] = boxes[0];
+        let side = SIZE as usize;
+        for (at, _) in pixels.iter().enumerate().filter(|(_, pixel)| pixel[3] > 0) {
+            let (x, y) = ((at % side) as f32 + 0.5, (at / side) as f32 + 0.5);
+            assert!(
+                (left..=right).contains(&x) && (top..=bottom).contains(&y),
+                "({x}, {y}) is past {:?} at {lean} and {place}",
+                boxes[0]
+            );
         }
     }
 }

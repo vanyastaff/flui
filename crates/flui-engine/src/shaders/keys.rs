@@ -60,8 +60,9 @@ impl PipelineKey {
     /// The key a fill's tiles draw with under `mode` on a device of `sources`: `None` unless
     /// their coverage, which is worked out in the fragment stage, reaches the blender exactly.
     /// With two sources it does under every mode drawn in place but `Plus`, whose sum is
-    /// clamped; with one, under the `Absorbing` class of [`BlendMode::coverage_class`]. A fill
-    /// under another mode is drawn from triangles (ADR-0512 §4, ADR-0527 §4).
+    /// clamped; with one, under the `Absorbing` class of [`BlendMode::coverage_class`]. Under
+    /// another mode a colour that is mixed with a copy of what is under it is tiles all the same,
+    /// apart, by the key of `SrcOver`, and the rest is triangles (ADR-0512 §4, ADR-0527 §4).
     pub(crate) fn for_tiles(mode: BlendMode, sources: BlendSources) -> Option<Self> {
         let is_exact = match mode.coverage_class() {
             CoverageClass::Absorbing => true,

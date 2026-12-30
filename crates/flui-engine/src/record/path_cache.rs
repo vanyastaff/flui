@@ -118,17 +118,17 @@ impl TileHit {
 
 /// The most times the tiles of a path are doubled for its grid to fit: sixteen times as wide, a
 /// pixel's box is a sixteenth of a unit, and a path of 65,000 pixels a side still fits.
-const MAX_COARSER: u32 = 4;
+const MAX_COARSER: u8 = 4;
 
 /// Cuts `path`, filled or stroked, into tiles at `scale`, or at the first coarser one whose grid
-/// has no more cells than it may, and answers which.
+/// has no more cells than it may, and answers which and how many times coarser by two.
 fn cut_no_finer<'t>(
     tiler: &'t mut PathTiler,
     path: &Path,
     stroke: Option<Stroke<'_>>,
     mut scale: TileScale,
     anchor: glam::DVec2,
-) -> (Result<&'t mut PathTiles, TileRefusal>, TileScale) {
+) -> (Result<&'t mut PathTiles, TileRefusal>, TileScale, u8) {
     let mut cut = |scale| {
         match stroke {
             Some(stroke) => tiler.stroke_tiles(path, stroke, scale, anchor),
@@ -137,14 +137,13 @@ fn cut_no_finer<'t>(
         .map(|_| ())
     };
     let mut done = cut(scale);
-    for _ in 0..MAX_COARSER {
-        if done != Err(TileRefusal::TooManyCells) {
-            break;
-        }
+    let mut doublings = 0;
+    while done == Err(TileRefusal::TooManyCells) && doublings < MAX_COARSER {
+        doublings += 1;
         scale = scale.coarser();
         done = cut(scale);
     }
-    (done.map(|()| tiler.last()), scale)
+    (done.map(|()| tiler.last()), scale, doublings)
 }
 
 /// Whether pages of `bytes` more may be made. What needs none has room in a
@@ -192,6 +191,8 @@ enum TileFill {
         contour: [f64; 4],
         /// What it is cut at ([`TileHit::scale`]).
         scale: TileScale,
+        /// How often its tiles were doubled for the grid to fit ([`MAX_COARSER`]).
+        doublings: u8,
         /// The entry's own triangles, for a frame that draws its fills from
         /// them (ADR-0515).
         mesh: TileMesh,
@@ -745,7 +746,8 @@ impl<S: BuildHasher> PathCache<S> {
         } else {
             self.room_for(&key)?;
             let stroke = key.params.stroke(key.dash);
-            let (cut, scale) = cut_no_finer(&mut self.tiler, path, stroke, scale, anchor);
+            let (cut, scale, doublings) =
+                cut_no_finer(&mut self.tiler, path, stroke, scale, anchor);
             let fill = match cut {
                 Ok(tiles) => {
                     if !paint.anti_alias {
@@ -759,6 +761,7 @@ impl<S: BuildHasher> PathCache<S> {
                             bounds,
                             contour,
                             scale,
+                            doublings,
                             mesh: TileMesh::NotCut,
                         },
                     )
@@ -807,15 +810,20 @@ impl<S: BuildHasher> PathCache<S> {
         std::mem::take(&mut self.dashed_strokes_drawn_solid)
     }
 
-    /// The pieces the tiles at `(slot, generation)` list; none when the entry
-    /// is gone.
-    pub(crate) fn tile_pieces(&self, slot: EntryId, generation: Generation) -> u32 {
+    /// What the tiles at `(slot, generation)` cost, in pieces of tiles that were not doubled; none
+    /// when the entry is gone. A pixel adds up every piece of its tile, and each doubling
+    /// has a tile hold four times the pixels.
+    pub(crate) fn tile_cost(&self, slot: EntryId, generation: Generation) -> f64 {
         self.recency
             .peek(slot)
             .filter(|entry| entry.generation == Some(generation))
-            .map_or(0, |entry| match &entry.tiles {
-                Some(TileFill::Placed { placement, .. }) => placement.pieces(),
-                _ => 0,
+            .map_or(0.0, |entry| match &entry.tiles {
+                Some(TileFill::Placed {
+                    placement,
+                    doublings,
+                    ..
+                }) => f64::from(placement.pieces()) * f64::from(2 * doublings).exp2(),
+                _ => 0.0,
             })
     }
 
@@ -845,10 +853,18 @@ impl<S: BuildHasher> PathCache<S> {
         if entry.generation != Some(generation) {
             return Some(gone);
         }
-        let Some(TileFill::Placed { mesh, scale, .. }) = &mut entry.tiles else {
+        let Some(TileFill::Placed {
+            mesh,
+            scale,
+            doublings,
+            ..
+        }) = &mut entry.tiles
+        else {
             return Some(gone);
         };
         let scale = *scale;
+        // A pixel reaches up to a unit of the tiles before they were doubled.
+        let units = scale.units() * f64::from(*doublings).exp2();
         match mesh {
             TileMesh::Cut => {
                 return Some(CutMesh {
@@ -866,7 +882,7 @@ impl<S: BuildHasher> PathCache<S> {
         // Four samples lose a line that passes between them, which the tiles
         // draw as faint as it is: its frame keeps to the tiles.
         let stroke = entry.params.stroke(entry.dash.as_ref());
-        if stroke.is_some_and(|stroke| 2.0 * stroke.width * scale.units() <= 1.0) {
+        if stroke.is_some_and(|stroke| 2.0 * stroke.width * units <= 1.0) {
             *mesh = TileMesh::Failed;
             return None;
         }

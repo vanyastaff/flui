@@ -259,8 +259,8 @@ where a pass cannot take four samples (ADR-0454 §3) such a fill has an aliased 
   triangle, a star under both fill rules and a circle with a hole against 256 samples a pixel;
   `a_turned_and_stretched_fill_stays_within_an_eighth_of_its_share` does under four transforms,
   and compares the fill with the one drawn from triangles;
-  `a_leaned_fill_stays_within_an_eighth_of_its_share` holds §2's bound under leans up to a few degrees from flat,
-  and `a_fill_of_twelve_thousand_pixels_keeps_its_smooth_edge` the coarser tiles of §1.
+  `a_leaned_fill_stays_within_an_eighth_of_its_share` holds §2's bound under leans that leave 28 degrees and more between the
+  axes, `any_lean_leaves_tile_space_near_a_right_angle` (`record/path_tiles/contours.rs`) works them out to a degree, and `a_fill_of_twelve_thousand_pixels_keeps_its_smooth_edge` the coarser tiles of §1.
 - `a_path_without_anti_aliasing_is_whole_pixels_whatever_its_frame_draws`,
   `of_two_hard_paths_that_meet_through_centres_one_has_the_pixel` and
   `a_hard_stroke_thinner_than_a_pixel_has_no_gaps` (`src/tests/hard_tiles_readback.rs`) hold what a paint

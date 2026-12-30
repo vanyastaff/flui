@@ -428,7 +428,7 @@ fn a_leaned_fill_stays_within_an_eighth_of_its_share() {
         let path = polygon(points, PathFillType::NonZero);
         for (lean, [xx, xy, yx, yy]) in leans {
             let name = format!("{shape}, {lean}");
-            let (work, pixels) = bench.frame(|painter| {
+            let draw = |painter: &mut FramePainter| {
                 painter.save();
                 painter.translate(Offset::new(64.3, 63.6));
                 painter.transform(&Matrix4::new(
@@ -436,7 +436,8 @@ fn a_leaned_fill_stays_within_an_eighth_of_its_share() {
                 ));
                 painter.draw_path(&path, &Paint::fill(Color::WHITE));
                 painter.restore();
-            });
+            };
+            let (work, pixels) = bench.frame(draw);
             assert_eq!(work.multisample_passes, 0, "{name}: the route");
             let det = xx * yy - yx * xy;
             let inside = |x: f64, y: f64| {
@@ -447,6 +448,22 @@ fn a_leaned_fill_stays_within_an_eighth_of_its_share() {
             assert!(
                 error.edge_pixels > 100 && error.past == 0 && error.mean <= 1.0 / 12.0,
                 "{name}: {error:?}"
+            );
+            // Its triangles lie in the space of its tiles, and lean with it.
+            bench
+                .painter
+                .follow_fills(Some(crate::record::batches::FillRoute::Triangles));
+            let (_, pixels) = bench.frame(draw);
+            assert_eq!(
+                bench.painter.fills_drawn(),
+                crate::record::batches::FillRoute::Triangles,
+                "{name}"
+            );
+            bench.painter.follow_fills(None);
+            let error = edge_error(&pixels, inside, 0.3);
+            assert!(
+                error.past <= 4 && error.mean <= 0.125,
+                "{name}, from triangles: {error:?}"
             );
         }
     }
