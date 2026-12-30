@@ -181,9 +181,9 @@ repository = "https://github.com/vanyastaff/flui"
 tokio = { version = "1.43" }
 # D-Bus on its own runtime, not tokio: the features unify, and a capability
 # crate must not reach tokio (ADR-0154 §1). zbus still awaits fine on tokio.
-# 6.9 is the floor: earlier releases stop reading a connection at an unknown
-# header field (RUSTSEC-2026-0724).
-zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"] }
+# 6.10 is the floor: with an earlier release one message from another program ends the
+# connection to the bus or uses up the memory (RUSTSEC-2026-0740).
+zbus = { version = "6.10", default-features = false, features = ["default-rt", "proxy"] }
 # Structured cancellation for the runtime-owned execution services
 # (`CancellationToken`; adopted with the unified execution services,
 # ADR-0047, issue #557). `default-features = false` and no
