@@ -591,7 +591,8 @@ pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
 pub(crate) fn a_menu_stays_as_the_page_under_it_is_built_again() {
     let area = SelectionArea::new(Text::new(WORDS).style(style()));
     let controller = TextEditingController::with_text(WORDS);
-    let field = EditableText::new(controller, FocusNode::with_debug_label("field"));
+    let field =
+        EditableText::new(controller, FocusNode::with_debug_label("field")).semantic_label("Words");
     for (name, page) in [("an area", area.boxed()), ("a field", field.boxed())] {
         let page = Column::new((SizedBox::new(400.0, 40.0).child(page),));
         let window = TestWindow::new(WindowSpec::new(400, 300));
