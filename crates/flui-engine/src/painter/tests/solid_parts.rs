@@ -97,12 +97,11 @@ fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
             && depths.windows(2).all(|pair| pair[1].0 < pair[0].0),
         "each stands before the last and within the target: {depths:?}"
     );
-    let differing: Vec<_> = (0..SIZE * SIZE)
-        .map(|at| (at % SIZE, at / SIZE))
-        .filter(|&(x, y)| {
-            let at = ((y * SIZE + x) * 4) as usize;
-            hidden[at..at + 4] != ordered[at..at + 4]
-        })
+    // The two routes cover an arc by shaders of their own, which a card may round a level apart.
+    let differing: Vec<_> = std::iter::zip(hidden.as_chunks::<4>().0, ordered.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (one, other))| std::iter::zip(*one, *other).any(|(a, b)| a.abs_diff(*b) > 1))
+        .map(|(at, (one, other))| (at as u32 % SIZE, at as u32 / SIZE, *one, *other))
         .collect();
     assert!(
         differing.is_empty(),

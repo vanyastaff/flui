@@ -14,6 +14,7 @@ fn main() {
             cases::activation_peer();
             return;
         }
+        exceptions::are_told();
         let mut arguments = libtest_mimic::Arguments::from_args();
         // One thread: the cases run on the main thread.
         arguments.test_threads = Some(1);
@@ -44,6 +45,9 @@ mod drags_out;
 #[cfg(target_os = "macos")]
 #[path = "appkit_window/drops.rs"]
 mod drops;
+#[cfg(target_os = "macos")]
+#[path = "appkit_window/exceptions.rs"]
+mod exceptions;
 #[cfg(target_os = "macos")]
 #[path = "appkit_window/native_views.rs"]
 mod native_views;

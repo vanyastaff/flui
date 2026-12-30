@@ -6,14 +6,15 @@ use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::AlignmentDirectional;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::platform::SystemUiOverlayStyle;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment};
 use flui_sdk::semantics::HeadingLevel;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible, IconTheme,
-    IconThemeData, Padding, PageHandle, Positioned, PreferredSizeView, Row, SafeArea, Semantics,
-    SizedBox, Spacer, Stack,
+    Align, AnnotatedRegion, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible,
+    IconTheme, IconThemeData, Padding, PageHandle, Positioned, PreferredSizeView, Row, SafeArea,
+    Semantics, SizedBox, Spacer, Stack,
 };
 
 use crate::back_button::BackButton;
@@ -131,6 +132,11 @@ const TITLE_SPACING: f64 = 16.0;
 /// - `flexibleSpace` — stacked behind the toolbar+bottom; no consumer or
 ///   support for it here yet.
 ///
+/// ## The icons of the status bar
+///
+/// The bar names the [`SystemUiOverlayStyle`] that is seen on its background; an
+/// [`AnnotatedRegion`] of the same type inside it, over the middle of its top edge, goes before it.
+///
 /// ## Shadow
 ///
 /// The M3 bar casts no shadow at any elevation: its default
@@ -175,6 +181,7 @@ pub struct AppBar {
     foreground_color: Option<Color>,
     elevation: Option<f64>,
     shadow_color: Option<Color>,
+    system_overlay_style: Option<SystemUiOverlayStyle>,
     bottom: Option<BoxedView>,
     /// A widget painted behind the toolbar and above this bar's own
     /// [`Material`] — the flexible-space slot. Inert at the
@@ -209,6 +216,7 @@ impl AppBar {
             foreground_color: None,
             elevation: None,
             shadow_color: None,
+            system_overlay_style: None,
             bottom: None,
             flexible_space: None,
             bottom_preferred_height: 0.0,
@@ -301,6 +309,15 @@ impl AppBar {
     #[must_use]
     pub fn shadow_color(mut self, color: Color) -> Self {
         self.shadow_color = Some(color);
+        self
+    }
+
+    /// Sets the icons of the status bar over this bar. By default they are those seen on its
+    /// background, and a background one sees through is read over the theme's surface: name them
+    /// where a picture lies under the bar or in its flexible space.
+    #[must_use]
+    pub fn system_overlay_style(mut self, style: SystemUiOverlayStyle) -> Self {
+        self.system_overlay_style = Some(style);
         self
     }
 
@@ -608,11 +625,22 @@ impl StatelessView for AppBar {
             None => safe_toolbar.boxed(),
         };
 
-        Material::new()
-            .color(background_color)
-            .elevation(elevation)
-            .shadow_color(shadow_color)
-            .child(surface_content)
+        // Flutter 3.50.4's `AppBar` names the style by its background too, but reads a transparent
+        // one as black; here the surface of the theme shows through it.
+        let ground = background_color.blend_over(theme.color_scheme.surface);
+        let bar_icons = self.system_overlay_style.unwrap_or(if ground.is_dark() {
+            SystemUiOverlayStyle::Light
+        } else {
+            SystemUiOverlayStyle::Dark
+        });
+        AnnotatedRegion::new(
+            bar_icons,
+            Material::new()
+                .color(background_color)
+                .elevation(elevation)
+                .shadow_color(shadow_color)
+                .child(surface_content),
+        )
     }
 }
 

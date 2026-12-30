@@ -411,8 +411,8 @@ there to read. While no tree is published every view is found.
   `every_announced_frame_settles_its_views_once` (each way out, a panic included), `the_placement_is_of_the_presented_frame` with a track above the
   view, `a_view_the_frame_cannot_show_is_not_placed`, `native_views_move_as_the_window_shows_the_layer_of_their_frame`.
 - `flui-platform`, `tests/native_views.rs`: the life of a view in `NativeViews`, a host that refuses, code that panics and a window that closes.
-- `flui-native`: on a real window `win32_native_views` (whose the pointer, the wheel, a contact, the cursor and the keyboard are, a view that goes under
-  a press, one whose code panics) and `a_window_is_composed_of_the_layers_of_one_tree`; the tests of `input::view_routes` for §6 on Windows.
+- `flui-native`: on a real window `win32_native_views` (whose the pointer, the wheel, a contact and the keyboard are, a view that goes under
+  a press, one whose code panics), `win32_a_visual_sets_the_cursor` and `a_window_is_composed_of_the_layers_of_one_tree`; the tests of `input::view_routes` for §6 on Windows.
 - `flui-objects`, the harness: `native_view_has_the_presses_nothing_over_it_takes` compares the parts with the hit test pixel by pixel over six scenes.
 - `flui-widgets`, `tests/native_view.rs`, over the headless host; `tab_goes_through_a_view`, `the_page_s_focus_and_the_keyboard_stay_together` and
   `a_view_alone_on_its_page_is_gone_round` for §7.
