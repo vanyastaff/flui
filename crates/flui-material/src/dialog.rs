@@ -69,7 +69,7 @@ const INSET_PADDING_VERTICAL: f64 = 24.0;
 /// The dialog stands in the room the soft keyboard leaves: its inset is counted from the
 /// keyboard's edge ([`MediaQueryData::view_insets`]), in the frame the keyboard moves, and its
 /// content reads no view insets, so it makes no room for the keyboard a second time. Flutter
-/// follows the keyboard with a 100 ms `AnimatedPadding`, during which the dialog is partly under
+/// follows the keyboard with a 100 ms `AnimatedPadding`, during which the dialog can be partly under
 /// it; here there is no such time. The safe area is left to [`show_dialog`]. A keyboard that
 /// floats over the window covers no edge, and the dialog does not move from it.
 ///

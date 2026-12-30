@@ -409,6 +409,7 @@ pub mod rendering {
         pub use flui_objects::HitShape;
         pub use flui_objects::MainAxisAlignment;
         pub use flui_objects::MainAxisSize;
+        pub use flui_objects::OverflowBarAlignment;
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
         pub use flui_objects::WheelDiameterRatio;

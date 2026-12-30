@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_material::{AlertDialog, Dialog, TextButton, Theme, ThemeData};
 use flui_platform::{KeyboardPlacement, SoftKeyboard};
-use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalRect;
 use flui_protocol::wire::Role;
 use flui_sdk::foundation::TextDirection;
@@ -172,9 +171,5 @@ pub fn a_dialog_stands_above_the_soft_keyboard() {
         LogicalRect::new(60.0, 100.0, 280.0, 200.0)
     );
     assert_eq!(seen.get(), Some(EdgeInsets::ZERO));
-    t.expect_finding(
-        AuditRule::ContentOverflow,
-        "the content is a box with a word in it",
-    );
     t.finish();
 }
