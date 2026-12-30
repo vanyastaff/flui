@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_painting::{
-    Canvas,
     paint::{
         BlendMode, FilterQuality, Image, ImageShader, Paint, Path, Shader, TextureId, TileMode,
     },
