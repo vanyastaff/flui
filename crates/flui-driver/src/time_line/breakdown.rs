@@ -88,19 +88,10 @@ impl Segment {
         told
     }
 
-    /// The steps the engine took the first time it drew this segment's frame.
-    ///
-    /// A frame whose tracks redraw at every tick has a set of steps for each, seconds after its
-    /// work: the first set ends where the name of its first raster step comes again.
+    /// The steps the engine took the first time it drew this segment's frame. A frame whose tracks
+    /// redraw at every tick has others, seconds after its work.
     pub fn first_steps(&self) -> impl Iterator<Item = &Step> {
-        let mut rasters = self.steps.iter().filter(|step| step.lane == Lane::Raster);
-        let again = rasters.next().and_then(|first| {
-            rasters
-                .find(|step| step.name == first.name)
-                .map(|step| step.began_us)
-        });
-        let is_first = move |step: &&Step| again.is_none_or(|again| step.began_us < again);
-        self.steps.iter().filter(is_first)
+        self.steps.iter().filter(|step| step.set == 0)
     }
 }
 

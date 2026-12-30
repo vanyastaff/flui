@@ -6,7 +6,7 @@ use flui_driver::protocol::timeline::{
 use flui_driver::protocol::tree::WindowId;
 use std::sync::Arc;
 
-use flui_driver::time_line::{Bar, KEPT_EVENTS, Lane, SEGMENT_STEPS, Segment, Step, TimeLine};
+use flui_driver::time_line::{Bar, KEPT_EVENTS, Lane, SEGMENT_STEPS, Segment, TimeLine};
 
 fn window() -> WindowId {
     WindowId::nth(1).expect("a window")
@@ -288,27 +288,37 @@ fn below_the_deepest_step_what_began_within_a_bar_is_what_it_held() {
     assert_eq!(segment.breakdown().rest_us, 120.0);
 }
 
-/// A frame whose tracks redraw at every tick has a set of steps for each.
+/// A frame whose tracks redraw at a tick has a set of steps for each time, and the engine may have
+/// told the passes of one alone.
 #[test]
 fn a_frame_that_is_drawn_again_is_told_as_it_was_drawn_first() {
-    let step = |lane, name: &str, began_us, spent_us| Step {
-        lane,
-        name: name.into(),
-        began_us,
-        spent_us,
+    let mut work = TimeLine::of(window());
+    let whole = entry(1, 1, true, &[(0, 1000.0, WorkKind::Phase, 0)]);
+    work.take(TimelineJournal::Work, of_work(vec![whole]));
+    let mut submitted = fact(1, FrameFactKind::Submitted, 7);
+    submitted.segment = Some(1);
+    let timed = |seq, kind, spans: &[(&str, u64, u64)]| {
+        let mut timed = fact(seq, kind, 7);
+        let spans = spans.iter();
+        timed.spans = spans
+            .map(|&(name, began, spent)| TimedSpan::new(name, began, spent))
+            .collect();
+        timed
     };
-    let segment = Segment {
-        steps: vec![
-            step(Lane::Raster, "draw", 1000, 300),
-            step(Lane::Gpu, "pass", 1300, 50),
-            step(Lane::Raster, "present", 1350, 100),
-            step(Lane::Raster, "draw", 17_000, 7000),
-            step(Lane::Gpu, "pass", 24_000, 900),
-        ],
-        ..worked()
-    };
+    let (steps, passes) = (FrameFactKind::Steps, FrameFactKind::Passes);
+    let facts = vec![
+        submitted,
+        timed(2, steps, &[("draw", 1000, 300), ("present", 1350, 100)]),
+        timed(3, passes, &[("runs", 1300, 50), ("runs", 1350, 20)]),
+        timed(4, passes, &[("runs", 17_000, 900)]),
+        timed(5, steps, &[("draw", 33_000, 7000)]),
+    ];
+    work.take(TimelineJournal::Frames, of_frames(facts));
+
+    let segment = &segments(&work)[0];
+    assert_eq!(segment.steps.len(), 6, "all are kept");
     let told = segment.breakdown();
-    assert_eq!((told.raster_us, told.gpu_us), (400.0, 50.0));
+    assert_eq!((told.raster_us, told.gpu_us), (400.0, 70.0));
 }
 
 /// Render objects are told by their type, so a row in a row is a subject within itself.

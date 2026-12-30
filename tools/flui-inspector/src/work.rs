@@ -701,6 +701,7 @@ mod tests {
         let mut redrawn = Segment::clone(&sheet.segments[0]);
         redrawn.steps.push(Step {
             lane: Lane::Raster,
+            set: 1,
             name: "draw".into(),
             began_us: 40_000,
             spent_us: 100,
