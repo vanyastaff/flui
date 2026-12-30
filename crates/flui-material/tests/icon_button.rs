@@ -258,8 +258,13 @@ pub fn a_selected_icon_button_hovers_in_primary() {
 /// presses the button, as Flutter's `Icon` (a label with no image flag)
 /// does under its button.
 ///
-/// Red-check: give the icon's `Semantics` the `Image` role again (each
-/// button is a nameless node over an `Image` node).
+/// Red-check: give a labelled icon a node of its own (the label sits on a
+/// child of each button, which is nameless).
+/// ```diff
+/// /crates/flui-widgets/src/icon/icon.rs
+/// -            semantics = semantics.label(label.clone());
+/// +            semantics = semantics.label(label.clone()).container(true);
+/// ```
 pub fn a_labelled_icon_names_the_button_it_sits_in() {
     use flui_material::{ElevatedButton, FloatingActionButton};
     use flui_sdk::widgets::IconData;

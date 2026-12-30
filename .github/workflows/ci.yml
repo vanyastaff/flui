@@ -447,6 +447,7 @@ jobs:
           tools/main-runs.test.sh || failed=1
           tools/pull-request-runs.test.sh || failed=1
           tools/perf-culprit.test.sh || failed=1
+          tools/perf-missed.test.sh || failed=1
           tools/pull-request-runs.sh --check || failed=1
           exit "$failed"
 

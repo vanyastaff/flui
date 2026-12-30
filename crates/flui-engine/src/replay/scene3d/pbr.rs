@@ -3,13 +3,16 @@
 
 use std::sync::Arc;
 
-use flui_painting::scene3d::{AlphaMode, Scene3d};
+use flui_painting::scene3d::{AlphaMode, MeshInstance3d, Scene3d};
 
 use crate::{
     device::{encoder::FrameEncoder, samples::Samples},
     error::Result,
     replay::{GpuReplay, ReplayContext},
-    resources::{mipmap::PendingMipmaps, texture_pool::PooledTexture},
+    resources::{
+        GpuResources, image_range::ImageRangeBinding, mipmap::PendingMipmaps,
+        texture_pool::PooledTexture,
+    },
 };
 
 use super::{
@@ -128,92 +131,40 @@ impl GpuReplay {
                 recording: None,
             };
         };
+        let gpu = SceneGpu {
+            device,
+            queue,
+            pipelines: pipes_3d,
+        };
         let scenes = replay_resources.scene3d_mut();
-
-        // Whether the recording draws every instance with every texture its
-        // material names at the samples the scene asks for and the device has:
-        // only such an image may be kept.
-        let mut complete = drawn.len() == scene.instances().len();
-
-        // The textures and buffers the draws name. The mipmaps go into the
-        // replaying thread's encoder, which the GPU runs before the recording
-        // wherever it is encoded (ADR-0432).
+        // The mipmaps go into the replaying thread's encoder, which the GPU runs before the
+        // recording wherever it is encoded (ADR-0432).
         let mut instances = std::mem::take(&mut scenes.instances);
-        complete &= instances.resolve(drawn, instance_surfaces, live_textures, resources);
+        let textured = instances.resolve(drawn, instance_surfaces, live_textures, resources);
         resources
             .texture_cache_mut()
             .encode_pending_mipmaps(encoder);
-        for surface in live_textures.iter().flatten() {
-            let texture = surface.texture();
-            resources.texture_cache().mipmaps().encode_with(
-                &pipes_3d.surface_levels,
-                device,
-                encoder,
-                &PendingMipmaps {
-                    texture: texture.clone(),
-                    image: [texture.width(), texture.height()],
-                    levels: texture.mip_level_count(),
-                    straight: false,
-                    cutoff: None,
-                },
-            );
-        }
-        for inst in drawn {
-            scenes.ensure_mesh(device, &inst.mesh, inst.is_mirrored());
-        }
-        complete &= scenes.bent.bend(drawn, device, queue);
-        let fallbacks = scenes.ensure_fallbacks(device, queue).clone();
-        let mut shadows = std::mem::take(&mut scenes.shadows);
-        shadows.plan(scene, drawn);
-        let atlas = (shadows.atlas()).map(|size| scenes.ensure_shadow_atlas(device, size));
-        let environment = (scene.environment().reflection.as_ref())
-            .map(|map| scenes.ensure_environment(device, queue, map));
+        encode_surface_levels(live_textures, &gpu, resources, encoder);
 
-        let sdr_range = resources.texture_cache().sdr_range();
-        let view = scene.camera().view_matrix();
-        complete &= instances.arrange(drawn, &fallbacks, sdr_range, &view, |mesh| {
-            scenes.has_mesh(mesh)
-        });
-        let region = instances.region(
-            &scene_uniforms(
+        let RecordedDraws {
+            mut recording,
+            atlas,
+            whole,
+        } = record_draws(
+            &DrawnScene {
                 scene,
-                shadows.lights(),
-                viewport.aspect(),
-                surface_format,
-                self.output_headroom,
-            ),
-            shadows.views(),
-            drawn,
-            surface_format.has_srgb_suffix()
-                || matches!(surface_format, wgpu::TextureFormat::Rgba16Float),
-        );
-        let region = scenes.frame_data.write(device, queue, region);
-
-        let gpu = SceneGpu {
-            device,
-            pipelines: pipes_3d,
-        };
-        let mut recording = scenes.spare_recordings.pop().unwrap_or_default();
-        recording.clear();
-        fill_recording(
-            &mut recording,
-            &instances,
-            SceneInputs {
-                shadows: &shadows,
-                binding: SceneBinding {
-                    buffer: region.buffer,
-                    shadow: atlas.clone().unwrap_or(fallbacks.no_shadow),
-                    environment: environment.unwrap_or(fallbacks.no_environment),
-                },
-                offset: region.offset,
-                dfg: &fallbacks.dfg,
+                drawn,
+                viewport,
+                format: surface_format,
+                headroom: self.output_headroom,
+                sdr_range: resources.texture_cache().sdr_range(),
             },
+            &mut instances,
             &gpu,
             scenes,
         );
         instances.release();
         scenes.instances = instances;
-        scenes.shadows = shadows;
 
         let translucent = !recording.translucent_batches.is_empty();
         let four = four_sample_pipelines(scene, translucent, pipes_3d);
@@ -234,13 +185,12 @@ impl GpuReplay {
             scenes,
             encoder,
         );
-        complete &= targets.samples() == asked;
-        let is_four = targets.samples() == Samples::Four;
-        let (label, pipelines) = match four.filter(|_| is_four) {
-            Some(four) => ("Scene3d PBR MSAA Pass", four),
-            None => ("Scene3d PBR 1x Pass", &pipes_3d.meshes.one_sample),
-        };
-
+        // Whether the image shows every instance with every texture its material names, at the
+        // samples the scene asks for and the device has: only such an image may be kept.
+        let complete = drawn.len() == scene.instances().len()
+            && textured
+            && whole
+            && targets.samples() == asked;
         let kept = key.filter(|_| complete).and_then(|key| {
             replay_resources
                 .scene_images_mut()
@@ -257,26 +207,11 @@ impl GpuReplay {
             )),
         };
         let scenes = replay_resources.scene3d_mut();
-        let cutouts = pipes_3d.cutouts.as_ref().filter(|_| has_cutouts);
         if let Some(atlas) = atlas {
-            let pipelines = pipes_3d.shadow.pipelines.clone();
-            let cutouts = cutouts.map(|cutouts| cutouts.shadow.clone());
-            recording.push_pass(
-                ScenePass::shadow("Scene3d Shadow Pass", atlas),
-                SceneDraws::Shadow { pipelines, cutouts },
-                encoder,
-            );
+            push_shadow_pass(&mut recording, atlas, has_cutouts, pipes_3d, encoder);
         }
-        let draw = MeshDraw {
-            label,
-            pipelines,
-            cutouts: cutouts.map(|cutouts| match &cutouts.four_samples {
-                Some(four) if is_four => four,
-                _ => &cutouts.one_sample,
-            }),
-            image: resolved.view(),
-            clear,
-        };
+        let four = four.filter(|_| targets.samples() == Samples::Four);
+        let draw = MeshDraw::new(pipes_3d, four, has_cutouts, resolved.view(), clear);
         push_mesh_passes(&mut recording, &targets, &draw, &gpu, scenes, encoder);
 
         scenes.held_live.extend(live_textures.drain(..).flatten());
@@ -302,6 +237,7 @@ fn surface_levels((width, height): (u32, u32)) -> u32 {
 /// What every step that binds needs of the device.
 struct SceneGpu<'a> {
     device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
     pipelines: &'a Scene3dPipelines,
 }
 
@@ -311,6 +247,114 @@ impl<'a> SceneGpu<'a> {
             pipelines: self.pipelines,
             samplers,
         }
+    }
+}
+
+/// Fills the smaller levels of the live surfaces the scene shows.
+fn encode_surface_levels(
+    surfaces: &[Option<PooledTexture>],
+    gpu: &SceneGpu<'_>,
+    resources: &GpuResources,
+    encoder: &mut FrameEncoder,
+) {
+    for surface in surfaces.iter().flatten() {
+        let texture = surface.texture();
+        resources.texture_cache().mipmaps().encode_with(
+            &gpu.pipelines.surface_levels,
+            gpu.device,
+            encoder,
+            &PendingMipmaps {
+                texture: texture.clone(),
+                image: [texture.width(), texture.height()],
+                levels: texture.mip_level_count(),
+                straight: false,
+                cutoff: None,
+            },
+        );
+    }
+}
+
+/// A scene, the instances of it that are drawn, and the image they are drawn for.
+struct DrawnScene<'a> {
+    scene: &'a Scene3d,
+    drawn: &'a [MeshInstance3d],
+    viewport: SpatialViewport,
+    format: wgpu::TextureFormat,
+    headroom: f32,
+    sdr_range: &'a ImageRangeBinding,
+}
+
+/// The draws of a scene, which its passes execute.
+struct RecordedDraws {
+    recording: Scene3dRecording,
+    /// The atlas its shadows are drawn into; `None` where nothing casts one.
+    atlas: Option<wgpu::TextureView>,
+    /// Whether every instance is among the draws, in its pose.
+    whole: bool,
+}
+
+/// Records the draws of `on`, whose textures `instances` holds: makes the buffers they read,
+/// places the shadows, and writes the scene's region of the frame buffer.
+fn record_draws(
+    on: &DrawnScene<'_>,
+    instances: &mut SceneInstances,
+    gpu: &SceneGpu<'_>,
+    scenes: &mut Scene3dResources,
+) -> RecordedDraws {
+    let SceneGpu { device, queue, .. } = *gpu;
+    let DrawnScene { scene, drawn, .. } = *on;
+    for inst in drawn {
+        scenes.ensure_mesh(device, &inst.mesh, inst.is_mirrored());
+    }
+    let posed = scenes.bent.bend(drawn, device, queue);
+    let fallbacks = scenes.ensure_fallbacks(device, queue).clone();
+    let mut shadows = std::mem::take(&mut scenes.shadows);
+    shadows.plan(scene, drawn);
+    let atlas = (shadows.atlas()).map(|size| scenes.ensure_shadow_atlas(device, size));
+    let environment = (scene.environment().reflection.as_ref())
+        .map(|map| scenes.ensure_environment(device, queue, map));
+
+    let view = scene.camera().view_matrix();
+    let placed = instances.arrange(drawn, &fallbacks, on.sdr_range, &view, |mesh| {
+        scenes.has_mesh(mesh)
+    });
+    let region = instances.region(
+        &scene_uniforms(
+            scene,
+            shadows.lights(),
+            on.viewport.aspect(),
+            on.format,
+            on.headroom,
+        ),
+        shadows.views(),
+        drawn,
+        on.format.has_srgb_suffix() || matches!(on.format, wgpu::TextureFormat::Rgba16Float),
+    );
+    let region = scenes.frame_data.write(device, queue, region);
+
+    let mut recording = scenes.spare_recordings.pop().unwrap_or_default();
+    recording.clear();
+    fill_recording(
+        &mut recording,
+        instances,
+        SceneInputs {
+            shadows: &shadows,
+            binding: SceneBinding {
+                buffer: region.buffer,
+                shadow: atlas.clone().unwrap_or(fallbacks.no_shadow),
+                environment: environment.unwrap_or(fallbacks.no_environment),
+            },
+            offset: region.offset,
+            dfg: &fallbacks.dfg,
+        },
+        gpu,
+        scenes,
+    );
+    scenes.shadows = shadows;
+    RecordedDraws {
+        recording,
+        atlas,
+        whole: posed && placed,
     }
 }
 
@@ -383,6 +427,56 @@ struct MeshDraw<'a> {
     cutouts: Option<&'a CutoutSampledPipelines>,
     image: &'a wgpu::TextureView,
     clear: wgpu::Color,
+}
+
+impl<'a> MeshDraw<'a> {
+    /// Draws with `four`, or at one sample where it is `None`.
+    fn new(
+        pipelines: &'a Scene3dPipelines,
+        four: Option<&'a MeshSampledPipelines>,
+        has_cutouts: bool,
+        image: &'a wgpu::TextureView,
+        clear: wgpu::Color,
+    ) -> Self {
+        let cutouts = (pipelines.cutouts.as_ref())
+            .filter(|_| has_cutouts)
+            .map(|cutouts| match &cutouts.four_samples {
+                Some(cutouts) if four.is_some() => cutouts,
+                _ => &cutouts.one_sample,
+            });
+        let (label, pipelines) = match four {
+            Some(four) => ("Scene3d PBR MSAA Pass", four),
+            None => ("Scene3d PBR 1x Pass", &pipelines.meshes.one_sample),
+        };
+        Self {
+            label,
+            pipelines,
+            cutouts,
+            image,
+            clear,
+        }
+    }
+}
+
+/// Adds the pass that draws every light's shadows into `atlas`.
+fn push_shadow_pass(
+    recording: &mut Scene3dRecording,
+    atlas: wgpu::TextureView,
+    has_cutouts: bool,
+    pipelines: &Scene3dPipelines,
+    encoder: &mut FrameEncoder,
+) {
+    let cutouts = (pipelines.cutouts.as_ref())
+        .filter(|_| has_cutouts)
+        .map(|cutouts| cutouts.shadow.clone());
+    recording.push_pass(
+        ScenePass::shadow("Scene3d Shadow Pass", atlas),
+        SceneDraws::Shadow {
+            pipelines: pipelines.shadow.pipelines.clone(),
+            cutouts,
+        },
+        encoder,
+    );
 }
 
 /// Adds the opaque pass, then the accumulation and the composite of what is translucent.
