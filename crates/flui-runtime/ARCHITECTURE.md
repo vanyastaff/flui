@@ -1674,11 +1674,14 @@ are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed lay
 `PipelineOwner::labels_off_centre` for the controls of `SemanticsOwner::pressed_controls`, and `text_contrast` its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
-drops). The target-size minimum is the presentation's gesture settings' `min_target` for the
+drops). `no_alternative` (`agent_audit/gestures.rs`, ADR-0596) takes the shown pointer targets from the
+pipeline (`PipelineOwner::shown_pointer_targets`), asks their handlers what they take with the pipeline
+borrowed by nobody (`PressProbe::gestures`), and gives `SemanticsOwner::audit_no_alternative` the claims.
+The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+before the first applied frame, `no_alternative`, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
 the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
 beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control

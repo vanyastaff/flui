@@ -420,3 +420,44 @@ pub fn cupertino_app_page_pops_on_an_edge_swipe_through_the_tester() {
     t.expect(&find::button("Open next"), matcher::exists());
     t.finish();
 }
+
+/// The swipe that takes a pushed page back is no finding, by the word its strip gives, and it leaves nothing on the page for
+/// a reader to stop at. A card on the page that drags to the side has no other way of its own.
+pub fn the_back_swipe_of_a_page_is_no_finding_and_a_card_on_it_is() {
+    use flui_protocol::audit::AuditRule;
+    use flui_protocol::wire::Role;
+    use flui_sdk::widgets::{Center, DragSlot, GestureDetector};
+    use flui_testing::scenario::TestError;
+
+    let router = Router::new(Screen::Home, |screen: &Screen, _ctx| match screen {
+        Screen::Home => OpensNext.boxed(),
+        Screen::Next => Center::new()
+            .child(
+                GestureDetector::new()
+                    .drag(DragSlot::horizontal().on_update(|_, _| {}))
+                    .child(Text::new("Card")),
+            )
+            .boxed(),
+    });
+    let mut t = Tester::mount_in(CupertinoApp::router(router), window());
+    t.tap(&find::button("Open next"));
+    drop(t.settle());
+
+    let Err(TestError::AuditFailed { report, .. }) = t.try_audit(&[AuditRule::NoAlternative])
+    else {
+        panic!("the card is dragged and offers nothing");
+    };
+    let found: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.detail.as_str())
+        .collect();
+    assert!(
+        matches!(*found, [one] if one.contains("\"Card\" takes a horizontal drag")),
+        "the card alone is found, not the strip: {found:#?}"
+    );
+
+    t.expect(&find::role(Role::Group).all(), matcher::count(0));
+    t.expect_finding(AuditRule::NoAlternative, "the card is what the page shows");
+    t.finish();
+}

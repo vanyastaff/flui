@@ -38,6 +38,7 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
+mod no_alternative;
 mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;

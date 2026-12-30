@@ -826,6 +826,10 @@ lane is gone, it refuses with `OwnerGone`, which its callers treat as "do not
 begin". The handler's answer may run user code (admission predicates) and runs
 with no lane borrow held.
 
+The probe answers a second question, without a Down: which gestures a target takes that ask more than a press
+(`PressProbe::gestures`, a set of `PointerGestures`). An audit asks another way for each (ADR-0596). A recognizer names
+its own by the required `GestureRecognizer::gestures`, read from its configuration and not from a gesture under way.
+
 `RenderListener::claims_presses` answers a different question, a title bar's:
 whether a press must reach the application instead of moving the window, which
 any pointer-down callback or recognizer makes so.

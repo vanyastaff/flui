@@ -24,8 +24,8 @@ use flui_interaction::{
         DragDownDetails, DragEndDetails, DragGestureRecognizer, DragPointerStrategy,
         DragStartDetails, DragUpdateDetails, ForcePressDetails, ForcePressGestureRecognizer,
         GestureArenaMember, GestureContest, GestureRecognizer, LongPressGestureRecognizer,
-        MultiTapGestureRecognizer, RecognizerSet, TapDetails, TapDownDetails, TapGestureRecognizer,
-        TapUpDetails, TransformLock, cancel_all,
+        MultiTapGestureRecognizer, PointerGestures, RecognizerSet, TapDetails, TapDownDetails,
+        TapGestureRecognizer, TapUpDetails, TransformLock, cancel_all,
     },
     pointer::PointerDispatch,
 };
@@ -40,6 +40,7 @@ use super::raw_gesture_detector::{
     ContactAdmission, ErasedFactory, FactoryEntry, GestureRecognizerFactory, LiveRecognizer,
     RawGestureDetector, RecognizerContext,
 };
+use super::told_gestures::ToldGestures;
 use crate::Semantics;
 use crate::widget_state::WidgetStatesController;
 use flui_view::handler::{EventCallback, ValueCallback, event_callback, value_callback};
@@ -493,6 +494,22 @@ impl PressCallbacks {
         }
     }
 
+    /// The gestures the slots set now take that ask more than a press.
+    fn gestures(&self) -> PointerGestures {
+        let slots = [
+            (self.secondary_tap.is_some(), PointerGestures::SECONDARY_TAP),
+            (self.long_press.is_some(), PointerGestures::LONG_PRESS),
+            (
+                self.double_tap.is_some() || self.double_tap_down.is_some(),
+                PointerGestures::DOUBLE_TAP,
+            ),
+        ];
+        slots
+            .into_iter()
+            .filter(|(is_set, _)| *is_set)
+            .fold(PointerGestures::NONE, |all, (_, one)| all | one)
+    }
+
     pub(super) fn shape(&self) -> PressShape {
         PressShape {
             tap: self.tap.is_some()
@@ -701,6 +718,7 @@ pub struct GestureDetector {
     behavior: HitTestBehavior,
     recognizer_owner: Option<Rc<()>>,
     admission: Option<ContactAdmission>,
+    told_gestures: Option<ToldGestures>,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -719,6 +737,7 @@ impl Default for GestureDetector {
             behavior: HitTestBehavior::DeferToChild,
             recognizer_owner: None,
             admission: None,
+            told_gestures: None,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -950,6 +969,35 @@ impl GestureDetector {
     #[must_use]
     pub fn transform(mut self, slot: TransformSlot) -> Self {
         self.transform = Some(slot);
+        self
+    }
+
+    /// Say why nothing but the gesture can do what it does: drawing by hand, a signature. An audit of the
+    /// screen then asks for no other way (`audit.screen`'s `no_alternative`), of this one alone and of nothing
+    /// within it. Where another way can be, offer it instead: an action of the element
+    /// ([`Semantics::on_increment`](crate::Semantics::on_increment),
+    /// [`Semantics::custom_action`](crate::Semantics::custom_action)) or a
+    /// [`GestureAlternatives`](crate::GestureAlternatives).
+    #[must_use]
+    pub fn essential_gestures(mut self, why: &'static str) -> Self {
+        self.told_gestures = Some(ToldGestures::Essential(why));
+        self
+    }
+
+    /// Say what else on the screen does what the gestures do: the button that opens the drawer a strip of the edge
+    /// is swiped for. An audit takes the word, of this detector alone, and asks for no other way. An action of
+    /// the element or of one around it needs no word: the audit finds it by itself.
+    #[must_use]
+    pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
+        self.told_gestures = Some(ToldGestures::Elsewhere(what));
+        self
+    }
+
+    /// Answer an audit as `told` says: a recognizer stays mounted while
+    /// its owner passes over what it tells.
+    #[must_use]
+    pub(crate) fn told_gestures(mut self, told: Option<ToldGestures>) -> Self {
+        self.told_gestures = told;
         self
     }
 
@@ -1352,6 +1400,11 @@ impl GestureRecognizer for PressRecognizers {
             .members()
             .any(|member| live.acts_on(member, press.button()))
             .then_some(DownTake::Press)
+    }
+
+    /// What the slots set now act on: a tap is mounted for every button.
+    fn gestures(&self) -> PointerGestures {
+        self.live.press().gestures()
     }
 
     /// Offered only a Down [`Self::takes_down`] takes: the set the detector
@@ -2160,6 +2213,7 @@ impl GestureDetectorState {
         let owner = self.owner_generation;
         let mut raw = RawGestureDetector::new()
             .behavior(view.behavior)
+            .told_gestures(view.told_gestures.clone())
             .contact_input();
         if let Some(admission) = &view.admission {
             raw = raw.admission(admission.clone());

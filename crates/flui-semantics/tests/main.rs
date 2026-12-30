@@ -27,6 +27,7 @@ mod derive;
 mod dirty_room;
 #[path = "fixture.rs"]
 mod fixture;
+mod gestures;
 #[path = "identifier.rs"]
 mod identifier;
 #[path = "identity_source.rs"]
