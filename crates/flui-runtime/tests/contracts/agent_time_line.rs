@@ -195,10 +195,10 @@ fn a_frames_facts_are_entries_in_the_order_they_were_learned() {
             .as_u64()
             .expect("a subject's number");
         assert_eq!(named(subject), "frame");
-        for kind in ["build", "layout", "paint"] {
+        for kind in ["build", "layout", "paint", "semantics", "scene"] {
             assert!(
                 kinds.contains(&json!(kind)),
-                "a pressed counter is built, laid out and painted again; no `{kind}` in {entry}"
+                "a pressed counter is built, laid out, painted, told and shown again; no `{kind}` in {entry}"
             );
         }
     }

@@ -79,6 +79,28 @@ fn even_colors_stand_at_even_steps() {
     assert_eq!(mesh.bounds(), Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
 }
 
+/// In an even grid every handle is a third of the way to the neighbour on its side, in a grid of many
+/// columns too, and none where no neighbour is.
+#[test]
+fn the_handles_of_an_even_grid_are_a_third_of_the_way() {
+    let mesh = even(8, 5);
+    let (across, down) = (1.0 / 7.0 / 3.0, 1.0 / 4.0 / 3.0);
+    for row in 0..5 {
+        for column in 0..8 {
+            let handles = mesh.handles(column, row);
+            let there = |is_there: bool, way: f64| if is_there { way } else { 0.0 };
+            for (is, dx, dy) in [
+                (handles.left, there(column > 0, -across), 0.0),
+                (handles.right, there(column < 7, across), 0.0),
+                (handles.top, 0.0, there(row > 0, -down)),
+                (handles.bottom, 0.0, there(row < 4, down)),
+            ] {
+                assert!(near(is, Offset::new(dx, dy)), "{column}, {row}: {is:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_curve_passes_its_point_smoothly() {
     // The neighbours in the row stand 0.3 before and 0.6 after, on a slope.

@@ -1,23 +1,28 @@
 //! Pixels: the metric, baselines and their files, masks, stable captures and predicates.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use flui_driver::pixels::metric::{self, MAX_YIQ_DELTA};
 use flui_driver::pixels::{
-    BaselineOptions, BaselineStatus, Baselines, Capture, CaptureSource, DeviceRect, Image,
-    MASK_COLOR, Tolerance, UpdateMode,
+    BaselineKey, BaselineOptions, BaselineStatus, Baselines, Capture, CaptureSource, DeviceRect,
+    Image, MASK_COLOR, Tolerance,
 };
 use flui_driver::protocol::framing::{BlobId, Frame};
 use flui_driver::protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_driver::protocol::method::{self, Method as _};
+use flui_driver::protocol::references::{ReferenceChange, ReferenceChanges};
 use flui_driver::protocol::tree::Rect;
 use flui_driver::protocol::window::{Pixels, Screenshot, ScreenshotParams};
+use flui_driver::references::answer;
+use flui_driver::testing::references::{Scene, as_test};
 use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
-use flui_driver::{Awaited, Driver, Error, Isolation, Launch, Locator, TextMatch};
+use flui_driver::{Awaited, Driver, Error, Interrupt, Isolation, Launch, Locator, TextMatch};
+use flui_foundation::testing::references::{BLESS, LOG, REQUIRE, ReferenceRun};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::fixtures::{Counter, Probe};
 
@@ -30,6 +35,17 @@ fn image(width: u32, height: u32, color: [u8; 4]) -> Image {
 
 fn capture_of(image: Image) -> Capture {
     Capture::new(image, CaptureSource::Os, "scripted", 1.0)
+}
+
+/// The baselines under `dir`, held by a run of which the environment says nothing.
+fn held_in(dir: &Path) -> Baselines {
+    Baselines::new(dir).held_by(ReferenceRun::from_vars(|_| None))
+}
+
+/// The baselines under `dir`, held by a run that blesses.
+fn blessing(dir: &Path) -> Baselines {
+    let run = ReferenceRun::from_vars(|name| (name == BLESS).then(|| "1".into()));
+    Baselines::new(dir).held_by(run)
 }
 
 #[test]
@@ -308,151 +324,221 @@ fn the_predicates_check_one_capture_without_a_baseline() {
     assert!(later.expect_differs_from(&drawn, left, &exact).is_err());
 }
 
-#[test]
-fn an_update_is_refused_in_ci_and_a_misspelled_one_everywhere() {
-    for (setting, ci, mode) in [
-        (None, None, Some(UpdateMode::None)),
-        (Some(""), Some("true"), Some(UpdateMode::None)),
-        (Some("none"), Some("1"), Some(UpdateMode::None)),
-        (Some("missing"), None, Some(UpdateMode::Missing)),
-        (Some("changed"), Some(""), Some(UpdateMode::Changed)),
-        (Some("all"), Some("false"), Some(UpdateMode::All)),
-        (Some("all"), Some("0"), Some(UpdateMode::All)),
-        (Some("missing"), Some("true"), None),
-        (Some("all"), Some("1"), None),
-        (Some("everything"), None, None),
-    ] {
-        let read = UpdateMode::from_setting(setting, ci);
-        assert_eq!(
-            read.as_ref().ok(),
-            mode.as_ref(),
-            "{setting:?} with CI={ci:?}: {read:?}"
-        );
-    }
+/// A run of tests over `scene` that blesses.
+fn blesses(scene: &Scene) -> ReferenceRun {
+    let mut run = scene.run();
+    run.bless = true;
+    run
 }
 
-#[test]
-fn a_missing_baseline_fails_and_leaves_the_capture_as_new() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let baselines = Baselines::new(dir.path());
-    let capture = capture_of(image(6, 4, [10, 120, 200, 255]));
-    let comparison = baselines
-        .compare("home", &capture, &[], &Tolerance::default())
-        .expect("a comparison");
-    let BaselineStatus::Missing { new } = &comparison.status else {
-        panic!("a missing baseline: {comparison}");
+/// Every file under `dir`.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
     };
-    assert!(!comparison.passed());
+    let of = |entry: std::io::Result<std::fs::DirEntry>| {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            files_in(&path)
+        } else {
+            vec![path]
+        }
+    };
+    let mut files: Vec<_> = entries.flat_map(of).collect();
+    files.sort();
+    files
+}
+
+/// The way from a failed test over the reader of the store to the next run: a capture that differs is
+/// listed, shown and taken, and what is taken is the file a bless writes.
+#[test]
+fn a_capture_that_differs_waits_and_is_what_a_bless_writes() {
+    let scene = Scene::new();
+    let exact = Tolerance::exact();
+    let white = capture_of(image(6, 4, WHITE));
+    let mut marked = image(6, 4, WHITE);
+    marked.fill(DeviceRect::new(0, 0, 3, 4), BLACK);
+    let marked = capture_of(marked);
+    let baselines = |folder: &str| Baselines::new(scene.file(folder)).held_by(scene.run());
+    let compare = |baselines: Baselines, capture: &Capture| {
+        let mask = [DeviceRect::new(5, 3, 1, 1)];
+        let mut comparison = None;
+        as_test("panel::is_drawn", || {
+            comparison = Some(baselines.compare("panel", capture, &mask, &exact));
+        });
+        comparison.expect("compared").expect("a comparison")
+    };
+    let asked = |method: &str, params: Value| {
+        answer(&scene.pending(), method, params, &Interrupt::new()).expect("answered")
+    };
+    let listed = || {
+        let (list, _) = asked("references.list", json!({}));
+        let mut list: ReferenceChanges = serde_json::from_value(list).expect("a list");
+        assert_eq!(list.changes.len(), 1, "{list:?}");
+        list.changes.remove(0)
+    };
+    let take = |change: &ReferenceChange| {
+        let (outcome, _) = asked("references.accept", json!({ "ids": [change.id] }));
+        assert_eq!(outcome["failed"], json!([]), "{outcome}");
+    };
+
+    // The first capture of a project has no baseline, and its directory is not there.
+    let missing = compare(baselines("held"), &white);
+    assert_eq!(missing.status, BaselineStatus::Missing);
+    let said = missing.to_string();
     assert!(
-        !comparison.baseline.exists(),
-        "nothing is written as the baseline"
+        said.contains("`flui test --bless`") && said.contains("It waits"),
+        "{said}"
+    );
+    assert!(missing.into_result().is_err());
+    assert_eq!(files_in(&scene.file("held")), [] as [PathBuf; 0]);
+    let os = std::env::consts::OS;
+    let file = format!("panel/os-scripted-{os}.png");
+    let first = listed();
+    assert_eq!((&*first.kind, first.is_new), ("capture", true));
+    assert_eq!(first.reference, format!("held/{file}"));
+    assert_eq!(
+        first.summary,
+        format!("panel: there is no baseline [os from scripted on {os} at scale 1]")
+    );
+    assert!(first.held_by[0].test.starts_with("panel::is_drawn in "));
+    take(&first);
+    assert!(compare(baselines("held"), &white).passed());
+
+    let differs = compare(baselines("held"), &marked);
+    let status = BaselineStatus::Differs {
+        differing: 12,
+        compared: 24,
+    };
+    assert_eq!(differs.status, status);
+    let change = listed();
+    assert!(
+        change
+            .summary
+            .starts_with("panel: 12 of 24 pixels differ [")
+    );
+    let (shown, png) = asked("references.show", json!({ "id": change.id }));
+    assert!(png.is_some(), "{shown}");
+    let marks = scene.only().difference().expect("the difference is kept");
+    let marks = flui_driver::pixels::read_png(&marks).expect("a picture");
+    assert_eq!(marks.pixel(0, 0), Some(metric::DIFF_COLOR));
+    take(&change);
+    // The failed run left nothing beside the baseline.
+    let held = scene.file(&format!("held/{file}"));
+    assert_eq!(files_in(&scene.file("held")), [&*held]);
+    let again = compare(baselines("held"), &marked);
+    assert_eq!(again.status, BaselineStatus::Matched { differing: 0 });
+
+    let blessing = Baselines::new(scene.file("blessed")).held_by(blesses(&scene));
+    let blessed = compare(blessing, &marked);
+    assert_eq!(blessed.status, BaselineStatus::Blessed { replaced: false });
+    let bytes = |file| std::fs::read(file).expect("a baseline");
+    assert_eq!(bytes(held), bytes(scene.file(&format!("blessed/{file}"))));
+}
+
+/// A capture that matches again takes its own change away.
+#[test]
+fn a_capture_that_matches_again_waits_no_more() {
+    let scene = Scene::new();
+    let tolerance = Tolerance::default();
+    let held = |run, color| {
+        let baselines = Baselines::new(scene.file("held")).held_by(run);
+        let drawn = capture_of(image(6, 4, color));
+        let compared = baselines.compare("panel", &drawn, &[], &tolerance);
+        compared.expect("a comparison").passed()
+    };
+    assert!(held(blesses(&scene), WHITE));
+    assert!(!held(scene.run(), BLACK));
+    assert_eq!(scene.waiting().len(), 1);
+    assert!(held(scene.run(), WHITE));
+    assert_eq!(scene.waiting().len(), 0);
+}
+
+/// What a run of `flui test` means for a golden it means for a capture: a bless writes what differs and
+/// passes, a run that requires its references fails where there is none as any other does, and one that names
+/// no store leaves nothing and says nothing of one. Each hold says in the log what it came to.
+#[test]
+fn a_capture_is_held_by_the_policy_of_the_run() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let log = dir.path().join("log");
+    let held = |variable: Option<&str>, width, color| {
+        let run = ReferenceRun::from_vars(|name| match name {
+            LOG => Some(log.clone().into()),
+            name if Some(name) == variable => Some("1".into()),
+            _ => None,
+        });
+        Baselines::new(dir.path().join("held"))
+            .held_by(run)
+            .compare(
+                "panel",
+                &capture_of(image(width, 4, color)),
+                &[],
+                &Tolerance::default(),
+            )
+            .expect("a comparison")
+    };
+    // Within the default tolerance of white.
+    let near = [254, 255, 255, 255];
+
+    for variable in [None, Some(REQUIRE)] {
+        let missing = held(variable, 6, WHITE);
+        assert_eq!(missing.status, BaselineStatus::Missing);
+        assert_eq!(missing.waits, None);
+        assert!(!missing.to_string().contains("--review"), "{missing}");
+        let refused = missing.into_result().expect_err("no baseline is no pass");
+        assert!(matches!(refused, Error::Expectation { .. }), "{refused:?}");
+    }
+    let created = held(Some(BLESS), 6, WHITE);
+    assert_eq!(created.status, BaselineStatus::Blessed { replaced: false });
+    created
+        .into_result()
+        .expect("a bless passes, as a golden's");
+    assert!(held(None, 6, near).passed());
+    assert_eq!(
+        held(None, 7, WHITE).status,
+        BaselineStatus::SizeDiffers {
+            expected: (6, 4),
+            actual: (7, 4)
+        }
+    );
+    assert!(!held(None, 6, BLACK).passed());
+    assert_eq!(
+        held(Some(BLESS), 6, WHITE).status,
+        BaselineStatus::Unchanged
     );
     assert_eq!(
-        new,
-        &dir.path()
-            .join("home")
-            .join(format!("os-scripted-{}.new.png", std::env::consts::OS))
+        held(Some(BLESS), 6, near).status,
+        BaselineStatus::Blessed { replaced: true }
     );
-    let written = flui_driver::pixels::read_png(new).expect("the new capture reads back");
-    assert_eq!(&written, capture.image());
-    let refused = comparison
-        .into_result()
-        .expect_err("a missing baseline is no pass");
-    assert!(matches!(refused, Error::Expectation { .. }), "{refused:?}");
+    assert_eq!(files_in(&dir.path().join("held")).len(), 1);
+
+    let log = std::fs::read_to_string(&log).expect("a log");
+    let words: Vec<_> = (log.lines().filter_map(|line| line.split_once('\t')))
+        .map(|(word, _)| word)
+        .collect();
+    assert_eq!(
+        words.join(" "),
+        "differs differs blessed matches differs differs unchanged blessed"
+    );
 }
 
 #[test]
-fn update_modes_write_baselines_and_a_written_one_still_fails() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let first = capture_of(image(6, 4, WHITE));
-    let mut moved = image(6, 4, WHITE);
-    moved.fill(DeviceRect::new(0, 0, 3, 4), BLACK);
-    let second = capture_of(moved);
-    let tolerance = Tolerance::default();
-
-    let created = Baselines::new(dir.path())
-        .update(UpdateMode::Missing)
-        .compare("panel", &first, &[], &tolerance)
-        .expect("a comparison");
-    assert_eq!(created.status, BaselineStatus::Written { replaced: false });
-    assert!(!created.passed(), "a run that only created baselines fails");
-    assert!(created.baseline.exists());
-
-    let matched = Baselines::new(dir.path())
-        .compare("panel", &first, &[], &tolerance)
-        .expect("a comparison");
-    assert_eq!(matched.status, BaselineStatus::Matched { differing: 0 });
-
-    // `missing` leaves a differing baseline alone.
-    let kept = Baselines::new(dir.path())
-        .update(UpdateMode::Missing)
-        .compare("panel", &second, &[], &tolerance)
-        .expect("a comparison");
-    let BaselineStatus::Differs {
-        differing,
-        new,
-        diff,
-        ..
-    } = &kept.status
-    else {
-        panic!("a differing capture: {kept}");
-    };
-    assert_eq!(*differing, 12);
-    assert!(
-        new.exists() && diff.exists(),
-        "the capture and the diff are left for review"
-    );
-    let marked = flui_driver::pixels::read_png(diff).expect("the diff reads back");
-    assert_eq!(marked.pixel(0, 0), Some(metric::DIFF_COLOR));
-
-    let rewritten = Baselines::new(dir.path())
-        .update(UpdateMode::Changed)
-        .compare("panel", &second, &[], &tolerance)
-        .expect("a comparison");
-    assert_eq!(rewritten.status, BaselineStatus::Written { replaced: true });
-    assert!(
-        !new.exists() && !diff.exists(),
-        "a written baseline clears what was left"
-    );
-
-    let again = Baselines::new(dir.path())
-        .compare("panel", &second, &[], &tolerance)
-        .expect("a comparison");
-    assert!(again.passed(), "{again}");
-    let all = Baselines::new(dir.path())
-        .update(UpdateMode::All)
-        .compare("panel", &second, &[], &tolerance)
-        .expect("a comparison");
-    assert_eq!(all.status, BaselineStatus::Written { replaced: true });
-
-    let resized = Baselines::new(dir.path())
-        .compare("panel", &capture_of(image(7, 4, WHITE)), &[], &tolerance)
-        .expect("a comparison");
-    assert!(
-        matches!(
-            resized.status,
-            BaselineStatus::SizeDiffers {
-                expected: (6, 4),
-                actual: (7, 4),
-                ..
-            }
-        ),
-        "{resized}"
-    );
-    assert!(
-        Baselines::new(dir.path())
-            .path("../escape", &flui_driver::pixels::BaselineKey::of(&first))
-            .is_err()
-    );
+fn a_baselines_name_is_one_segment_of_a_path() {
+    let key = BaselineKey::of(&capture_of(image(6, 4, WHITE)));
+    let baselines = Baselines::new("held");
+    for name in ["../escape", "a/b", "", ".hidden", "-flag", "a b"] {
+        assert!(baselines.path(name, &key).is_err(), "{name:?}");
+    }
+    assert!(baselines.path("a_panel-2.0", &key).is_ok());
 }
 
 #[test]
 fn a_baseline_past_its_bounds_or_not_a_png_is_refused_before_it_is_decoded() {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    let baselines = Baselines::new(dir.path());
+    let baselines = held_in(dir.path());
     let capture = capture_of(image(2, 2, WHITE));
     let path = baselines
-        .path("broken", &flui_driver::pixels::BaselineKey::of(&capture))
+        .path("broken", &BaselineKey::of(&capture))
         .expect("a path");
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
     std::fs::write(&path, b"not a png").expect("the file");
@@ -575,37 +661,29 @@ fn a_mask_hides_a_changing_clock() {
         .timeout(Duration::from_secs(1));
 
     let missing = window
-        .expect_baseline(&Baselines::new(dir.path()), "counter", &masked)
+        .expect_baseline(&held_in(dir.path()), "counter", &masked)
         .expect_err("no baseline yet");
     assert!(matches!(missing, Error::Expectation { .. }), "{missing:?}");
-    let new = dir
-        .path()
-        .join("counter")
-        .join(format!("os-scripted-{}.new.png", std::env::consts::OS));
-    let left = flui_driver::pixels::read_png(&new).expect("the capture is left as new");
+
+    window
+        .expect_baseline(&blessing(dir.path()), "counter", &masked)
+        .expect("a bless passes, as a golden's");
+    let written = files_in(dir.path());
+    let written = flui_driver::pixels::read_png(&written[0]).expect("the capture is written");
     assert_eq!(
-        left.pixel(clock.x as u32, clock.y as u32),
+        written.pixel(clock.x as u32, clock.y as u32),
         Some(MASK_COLOR),
         "the clock is masked"
     );
-
-    let created = window
-        .expect_baseline(
-            &Baselines::new(dir.path()).update(UpdateMode::Missing),
-            "counter",
-            &masked,
-        )
-        .expect_err("a written baseline is no pass");
-    assert!(matches!(created, Error::Expectation { .. }), "{created:?}");
     let matched = window
-        .expect_baseline(&Baselines::new(dir.path()), "counter", &masked)
+        .expect_baseline(&held_in(dir.path()), "counter", &masked)
         .expect("the clock moved, and the mask hides it");
     assert!(matched.passed(), "{matched}");
 
     // Unmasked, the clock that moves on every capture never settles.
     let unmasked = BaselineOptions::new(CaptureSource::Os).timeout(Duration::from_secs(1));
     let never = window
-        .expect_baseline(&Baselines::new(dir.path()), "counter", &unmasked)
+        .expect_baseline(&held_in(dir.path()), "counter", &unmasked)
         .expect_err("a moving clock is never stable");
     assert!(
         matches!(
@@ -620,7 +698,7 @@ fn a_mask_hides_a_changing_clock() {
     let mask_of_nothing =
         BaselineOptions::new(CaptureSource::Os).mask(Locator::named("nothing like it"));
     let refused = window
-        .expect_baseline(&Baselines::new(dir.path()), "counter", &mask_of_nothing)
+        .expect_baseline(&held_in(dir.path()), "counter", &mask_of_nothing)
         .expect_err("a mask that matches nothing");
     assert!(matches!(refused, Error::NotFound { .. }), "{refused:?}");
 }
@@ -861,7 +939,7 @@ fn a_capture_called_by_its_method_holds_the_pixels() {
 #[test]
 fn a_baseline_compares_the_apps_own_capture() {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    let baselines = || Baselines::new(dir.path());
+    let baselines = || held_in(dir.path());
     let options = BaselineOptions::new(CaptureSource::Presented);
     let (_agent, mut driver) = capturing(image(2, 1, WHITE));
     let mut window = driver.main_window().expect("a window");
@@ -873,8 +951,8 @@ fn a_baseline_compares_the_apps_own_capture() {
         .expect_stable_for(CaptureSource::Presented, 2)
         .expect("nothing moves");
     window
-        .expect_baseline(&baselines().update(UpdateMode::Missing), "own", &options)
-        .expect_err("a written baseline is no pass");
+        .expect_baseline(&blessing(dir.path()), "own", &options)
+        .expect("a bless passes, as a golden's");
     window
         .expect_baseline(&baselines(), "own", &options)
         .expect("the same picture matches");

@@ -71,7 +71,7 @@
 //!   error, which outlive the process and its own endpoint;
 //! - [`record`]: `recording.start` and `recording.stop`, a driver's recording of a window's UI runtime
 //!   in the input recording's format, sent to it row by row as `recording.row` events;
-//! - [`references`]: `references.*`, the goldens and layouts a run of the tests would change, which the
+//! - [`references`]: `references.*`, the files that a run of the tests would change, which the
 //!   driver serves with no app;
 //! - [`reload`]: `app.reload`, which the tool that started the app serves at its own endpoint:
 //!   a rebuild applied at a [`ReloadTier`](reload::ReloadTier) and its [`ReloadReport`](reload::ReloadReport),

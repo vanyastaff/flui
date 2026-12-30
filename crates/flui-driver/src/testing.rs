@@ -54,7 +54,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use std::convert::Infallible;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -587,6 +587,8 @@ pub struct ScriptedAgent {
     written: Arc<AtomicUsize>,
     /// The role its client said hello in, shared with the serving thread.
     role: Arc<CrossThreadMutex<Option<ClientRole>>>,
+    /// Whether a request that asks is told that it is queued, shared with the serving thread.
+    tells_queued: Arc<AtomicBool>,
 }
 
 impl ScriptedAgent {
@@ -658,6 +660,8 @@ impl ScriptedAgent {
         let counted = Arc::clone(&written);
         let role = Arc::new(CrossThreadMutex::new(None));
         let admitted = Arc::clone(&role);
+        let tells_queued = Arc::new(AtomicBool::new(true));
+        let tells = Arc::clone(&tells_queued);
         let thread = thread::Builder::new()
             .name("flui-driver-scripted-agent".into())
             .spawn(move || {
@@ -667,7 +671,12 @@ impl ScriptedAgent {
                     for _ in 0..connections {
                         let stream = accept(&listener)?;
                         serving.push(scope.spawn(|| {
-                            serve(stream, &served_token, &hello, &script, &counted, &admitted)
+                            let said = Said {
+                                hello: &hello,
+                                tells_queued: &tells,
+                                written: &counted,
+                            };
+                            serve(stream, &served_token, said, &script, &admitted)
                         }));
                     }
                     serving.into_iter().try_for_each(|one| {
@@ -685,7 +694,14 @@ impl ScriptedAgent {
             thread: Some(thread),
             written,
             role,
+            tells_queued,
         })
+    }
+
+    /// From here on no request is told that it is queued, though it asks: an app whose window has yet to
+    /// take the client in. One that tells says so before its script is asked for the answer.
+    pub fn queue_nothing(&self) {
+        self.tells_queued.store(false, Ordering::SeqCst);
     }
 
     /// How many lines it has written whole so far, the hello's answer included.
@@ -772,6 +788,15 @@ fn accept(
         .ok_or_else(|| io::Error::other("the listener ended"))?
 }
 
+/// What a stand-in says of itself, whatever its script answers.
+#[derive(Clone, Copy)]
+struct Said<'a> {
+    hello: &'a ServerLine<Value>,
+    tells_queued: &'a AtomicBool,
+    /// How many lines it wrote whole.
+    written: &'a AtomicUsize,
+}
+
 /// Serves `stream` until it closes or the script closes it.
 #[expect(
     clippy::needless_pass_by_value,
@@ -780,11 +805,15 @@ fn accept(
 fn serve(
     stream: interprocess::local_socket::Stream,
     token: &str,
-    hello: &ServerLine<Value>,
+    said: Said<'_>,
     script: &CrossThreadMutex<Script>,
-    written: &AtomicUsize,
     presented_role: &CrossThreadMutex<Option<ClientRole>>,
 ) -> io::Result<()> {
+    let Said {
+        hello,
+        tells_queued,
+        written,
+    } = said;
     // `&Stream` reads and writes, so the loop reads and writes through two shared borrows.
     let (mut reading, mut writing) = (&stream, &stream);
     let mut lines = LineReader::new(crate::connection::MAX_REPLY);
@@ -845,6 +874,10 @@ fn serve(
                         .is_some_and(|row| !role.may_call(row.effect))
                         .then(|| ErrorObject::new(ErrorCode::NotDriver, "an observer only reads"))
                 });
+            let is_queued = refused.is_none() && tells_queued.load(Ordering::SeqCst);
+            if request.tells_queued && is_queued {
+                write_line(writing, &queued(&request.id), written)?;
+            }
             let reply = match refused {
                 Some(refused) => Reply::Error(refused),
                 None => script.lock()(&request.method, &request.params),
@@ -916,6 +949,11 @@ fn serve(
             }
         }
     }
+}
+
+/// The word of a stand-in that request `id` is queued, said before its script is asked what comes of it.
+fn queued(id: &RequestId) -> ServerLine<Value> {
+    ServerLine::Queued { queued: id.clone() }
 }
 
 /// The request a stand-in holds until its client withdraws it, and the error it then answers.

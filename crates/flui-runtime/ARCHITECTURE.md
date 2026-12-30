@@ -1757,11 +1757,12 @@ the `worst` frames asked for and refuses a second start through the same lease `
 span. A span goes when its lease ends, and
 a closed window drops its spans with its slot.
 A span that asks with `timeline` holds the window's time line (`agent_perf/time_line.rs`,
-ADR-0603): one `WorkTrack` the window's build owner and pipeline owner write each build, layout
-and paint to, and a journal of what became of each segment's frame. The spans hold it and the
+ADR-0603): one `WorkTrack` the window's build owner and pipeline owner write each build, layout,
+paint and pass to, and a journal of what became of each segment's frame. The spans hold it and the
 window's agent slot holds it weakly, so the first asking span makes it, a later one joins it and
-it goes with the last. The frame path tells it five things through `AgentSide::frame_fact`: a
-segment began, it ended, its frame was handed over under an epoch, an epoch was counted under a frame number,
+it goes with the last. The frame path tells it through `AgentSide::frame_fact` that a
+segment began, the making of its scene began and ended, it ended, its frame was handed over under an
+epoch, an epoch was counted under a frame number,
 and the steps and passes the sink timed, which the runtime asks of the sink only while
 `AgentSide::times_frames`. `perf.read` answers one journal after `since` and takes nothing, so a
 read asked again answers the same; it is refused `invalid_argument` through a lease whose span

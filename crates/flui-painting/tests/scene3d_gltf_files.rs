@@ -426,7 +426,7 @@ fn a_model_shares_its_pictures_with_those_beside_its_folder() {
 /// ```diff
 /// src/scene3d/glb/materials.rs
 /// -            (None, Some(uri)) => ImagePlace::Beside(files.path(uri)?),
-/// +            (None, Some(uri)) => return image_of(files.at(&files.path(uri)?)?),
+/// +            (None, Some(uri)) => return image_of(files.at(&files.path(uri)?)?, &mut room),
 /// ```
 #[test]
 fn a_picture_named_in_two_ways_is_one() {
@@ -530,4 +530,56 @@ fn json_of_another_version_is_refused() {
         None,
         "after a byte order mark"
     );
+}
+
+/// A picture that says it is of 8192 by 8192 texels, 256 MiB decoded, and holds one.
+fn claimed_picture() -> Vec<u8> {
+    let mut png = picture();
+    png[16..24].copy_from_slice(&[0, 0, 32, 0, 0, 0, 32, 0]);
+    // The CRC-32 of the chunk with its name.
+    let crc = png[12..29].iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+        })
+    });
+    png[29..33].copy_from_slice(&(!crc).to_be_bytes());
+    png
+}
+
+/// Red-check: pictures take no room
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -        take((u64::from(width) * u64::from(height)).saturating_mul(4))?;
+/// +        take(u64::from(width.min(height).min(0)))?;
+/// ```
+#[test]
+fn pictures_past_the_limit_of_a_file_are_left_out() {
+    let buffer = r#"{"byteLength":36,"uri":"mesh.bin"}"#;
+    // 2 GiB are for all of them.
+    for (claimed, expected) in [(7, Some(COLOUR)), (8, None)] {
+        let names = (0..claimed).map(|at| format!("{at}.png"));
+        let names: Vec<_> = names.chain(["skin.png".to_owned()]).collect();
+        let images: Vec<_> = names
+            .iter()
+            .map(|name| format!(r#"{{"uri":"{name}"}}"#))
+            .collect();
+        let sources: Vec<_> = (0..=claimed)
+            .map(|at| format!(r#"{{"source":{at}}}"#))
+            .collect();
+        let text = json(buffer, 0, &images.join(","))
+            .replace(r#"{"source":0}"#, &sources.join(","))
+            .replace(
+                r#""emissiveTexture":{"index":0}"#,
+                &format!(r#""emissiveTexture":{{"index":{claimed}}}"#),
+            );
+        let mut file = ModelFile3d::try_new(text.into_bytes()).expect("the file reads");
+        file.bring("mesh.bin", corners()).expect("it is asked for");
+        for name in &names[..claimed] {
+            file.bring(name, claimed_picture())
+                .expect("it is asked for");
+        }
+        file.bring("skin.png", picture()).expect("it is asked for");
+        let scene = file.scene().expect("a model reads without a picture");
+        assert_eq!(shown(&scene), (2.0, expected), "{claimed}");
+    }
 }

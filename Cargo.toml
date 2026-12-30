@@ -588,6 +588,12 @@ yazi = { version = "0.2.1", default-features = false, features = ["std"] }
 # `ktx2-software-decode` (ADR-0431): pure Rust, no_std with `alloc`, which
 # its Crunch decoders need to build.
 texture2ddecoder = { version = "0.1.2" }
+# The meshes of a glTF file packed by Draco, behind flui-painting's `draco` (ADR-0618): pure Rust that
+# forbids `unsafe`, without its encoder, its point clouds and the layouts older than the bitstream 2.2 of glTF.
+draco-core = { version = "2.7", default-features = false, features = [
+    "decoder",
+    "edgebreaker_valence_decode",
+] }
 # Host font discovery (ADR-0416 §7): one scan of the platform's font
 # directories, and fontconfig's configuration through a pure-Rust parser.
 fontdb = { version = "0.24", default-features = false, features = [
@@ -1000,6 +1006,8 @@ cupertino-icons = ["flui-painting/cupertino-icons"]
 # Decode BC7, ETC2 and ASTC 4x4 KTX2 images on the CPU, so every `Ktx2Format`
 # shows on an adapter without the matching block compression (ADR-0431).
 ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
+# Read the meshes of a `.glb` or a `.gltf` that Draco packed (ADR-0618).
+draco = ["flui-painting/draco"]
 
 # === Capability crates (ADR-0154 §8) ===
 # Off by default like every capability (ADR-0088 §6): `system` gives

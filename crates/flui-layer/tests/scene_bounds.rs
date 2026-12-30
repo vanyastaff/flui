@@ -847,8 +847,8 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
         list.owner.apply(SURFACE).expect("the list scrolls");
         assert_eq!(
             list.owner.placed_chains() - chains,
-            2,
-            "{rows} rows of one list: its chain before and after"
+            1,
+            "{rows} rows of one list: its chain, the same before and after"
         );
 
         let folded = list.owner.bounds_reads();

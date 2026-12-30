@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::work_track::WorkKind;
 use flui_layer::{Effect, OffsetLayer, SceneWriter, TransformLayer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -142,6 +143,10 @@ impl PipelineOwner {
         )
         .entered();
 
+        let track = self.work_track.upgrade();
+        let _pass = track
+            .as_deref()
+            .map(|track| track.open_pass(WorkKind::Paint, "paint pass"));
         self.scheduler.enter_phase(PhaseKind::Paint);
         self.local_dirty.begin_paint();
         // A render object's paint that panics is caught at its node and fills

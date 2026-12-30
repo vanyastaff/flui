@@ -5,12 +5,15 @@
 //! (`0x004E4942`) chunks, `bufferViews`, `accessors`, node hierarchies (`matrix`
 //! and `translation`/`rotation`/`scale` TRS), skins, morph targets, `pbrMetallicRoughness` materials,
 //! embedded `KTX2` textures, `KHR_lights_punctual` lights, the integers of `KHR_mesh_quantization` and the
-//! views `KHR_meshopt_compression` packs without pulling
+//! views `KHR_meshopt_compression` packs, and with the feature `draco` the primitives
+//! `KHR_draco_mesh_compression` packs, without pulling
 //! `gltf` or `serde_json` into production dependencies.
 
 mod animations;
 mod buffers;
 mod coordinates;
+#[cfg(feature = "draco")]
+mod draco;
 mod files;
 mod json;
 mod lights;
@@ -45,7 +48,7 @@ pub const MAX_GLB_PRIMITIVES: usize = 1_024;
 /// Maximum decoded vertices admitted across all primitives in a `.glb` asset (`1_048_576`).
 pub const MAX_GLB_TOTAL_VERTICES: usize = 1_048_576;
 
-/// The extensions a file may require.
+/// The extensions a file may require, beside that of the feature `draco`.
 const READ_EXTENSIONS: [&str; 8] = [
     meshopt::EXTENSIONS[0],
     meshopt::EXTENSIONS[1],
@@ -77,6 +80,7 @@ pub enum GlbError {
     #[error("glTF 2.0 node hierarchy exceeds maximum depth")]
     NodeHierarchyCycle,
     /// The file requires an extension of glTF that is not read, and would be drawn as another without it.
+    /// `KHR_draco_mesh_compression` is read with the feature `draco`.
     #[error("the glTF 2.0 asset requires the extension `{0}`, which is not read")]
     UnreadExtension(String),
     /// A buffer is in no file beside the glTF one: its URI has a scheme, is absolute or leaves the folder.
@@ -98,7 +102,8 @@ impl Mesh3d {
     ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` header, JSON, or binary accessors are invalid,
-    /// [`GlbError::UnreadExtension`] for one that requires what is not read, such as Draco compression, and
+    /// [`GlbError::UnreadExtension`] for one that requires what is not read, such as Draco compression
+    /// without the feature `draco`,
     /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         let scene = Scene3d::from_glb_bytes(bytes)?;
@@ -133,7 +138,8 @@ impl Scene3d {
     ///
     /// # Errors
     /// Returns [`GlbError`] if the `.glb` container, JSON schema, or binary accessors are invalid,
-    /// [`GlbError::UnreadExtension`] for one that requires what is not read, such as Draco compression, and
+    /// [`GlbError::UnreadExtension`] for one that requires what is not read, such as Draco compression
+    /// without the feature `draco`,
     /// and [`GlbError::EmptyScene`] for a valid file with no triangle mesh primitive.
     pub fn from_glb_bytes(bytes: &[u8]) -> Result<Self, GlbError> {
         let model = read(bytes, |_, _, _| Ok(Vec::new()))?;
@@ -184,9 +190,9 @@ fn read_model(
     files: Files<'_>,
     animations: impl FnOnce(&JsonObject, &Buffers<'_>, &Placed) -> Result<Vec<Motion>, GlbError>,
 ) -> Result<Model3d, GlbError> {
-    let buffers = Buffers::read(root, files)?;
+    let mut buffers = Buffers::read(root, files)?;
     let materials = materials::read_materials(root, &buffers)?;
-    let meshes = meshes::read_meshes(root, &buffers, &materials)?;
+    let meshes = meshes::read_meshes(root, &mut buffers, &materials)?;
     let placed = nodes::place(root, &meshes)?;
     let skins = skins::read_skins(root, &buffers, &placed)?;
     let motions = animations(root, &buffers, &placed)?;
@@ -205,6 +211,23 @@ fn read_model(
     Model3d::try_new(parts).ok_or(GlbError::MalformedChunk)
 }
 
+/// Whether `root` requires the extension `name`.
+#[cfg(feature = "draco")]
+fn requires(root: &JsonObject, name: &str) -> bool {
+    let required = root.get("extensionsRequired").and_then(JsonValue::as_arr);
+    let mut required = required.unwrap_or_default().iter();
+    required.any(|stated| stated.as_str() == Some(name))
+}
+
+/// Whether a file may require the extension `name`.
+fn is_read(name: &str) -> bool {
+    #[cfg(feature = "draco")]
+    if name == draco::EXTENSION {
+        return true;
+    }
+    READ_EXTENSIONS.contains(&name)
+}
+
 /// Refuses the file whose `extensionsRequired` names one that is not read.
 fn check_required(root: &JsonObject) -> Result<(), GlbError> {
     let Some(required) = root.get("extensionsRequired") else {
@@ -212,7 +235,7 @@ fn check_required(root: &JsonObject) -> Result<(), GlbError> {
     };
     for name in required.as_arr().ok_or(GlbError::MalformedChunk)? {
         let name = name.as_str().ok_or(GlbError::MalformedChunk)?;
-        if !READ_EXTENSIONS.contains(&name) {
+        if !is_read(name) {
             return Err(GlbError::UnreadExtension(name.to_owned()));
         }
     }

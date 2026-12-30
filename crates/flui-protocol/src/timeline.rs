@@ -143,12 +143,19 @@ vocabulary! {
     pub enum WorkKind {
         /// The build of a view.
         Build => "build",
-        /// The layout of a render object, its children's included.
+        /// The layout of a render object, its children's included; and the pass around all of them.
         Layout => "layout",
-        /// The paint of a render object's own content.
+        /// The paint of a render object's own content; and the pass around all of them.
         Paint => "paint",
-        /// A phase of the frame.
+        /// The whole of a window's run for a frame, over all the others.
         Phase => "phase",
+        /// The assembly of what an accessibility reader is told of the tree.
+        Semantics => "semantics",
+        /// What was painted made the scene that is shown.
+        Scene => "scene",
+        /// A kind this vocabulary has no name for. One a newer schema added reads as this one.
+        #[cfg_attr(feature = "serde", serde(other))]
+        Unknown => "unknown",
     }
 }
 
