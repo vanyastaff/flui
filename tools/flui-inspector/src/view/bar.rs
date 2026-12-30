@@ -3,7 +3,7 @@
 use flui::painting::typography::{FontWeight, TextOverflow, TextStyle};
 use flui::prelude::*;
 
-use crate::desk::{Desk, Status};
+use crate::desk::{Desk, Status, Tab};
 use crate::tree::{Listed, Stage, TreeKind};
 
 /// The bar over the panes.
@@ -18,6 +18,7 @@ impl StatelessView for Bar {
         Padding::symmetric(12.0, 6.0).child(
             Row::new((
                 Expanded::new(Standing { desk: desk() }),
+                TabChoice { desk: desk() },
                 WindowChoice { desk: desk() },
                 TreeChoice { desk: desk() },
                 Following { desk: desk() },
@@ -108,8 +109,14 @@ struct TreeChoice {
 impl StatelessView for TreeChoice {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let looked_at = self.desk.look.tree.get(ctx);
-        let mut choices: Vec<FilterChip> = TreeKind::ALL
-            .into_iter()
+        // The time line is of no tree.
+        let kinds = match self.desk.tab.get(ctx) {
+            Tab::Inspect => &TreeKind::ALL[..],
+            Tab::Work => &[],
+        };
+        let mut choices: Vec<FilterChip> = kinds
+            .iter()
+            .copied()
             .map(|kind| {
                 let desk = self.desk.clone();
                 FilterChip::new(Text::new(kind.name()))
@@ -118,7 +125,7 @@ impl StatelessView for TreeChoice {
                     .on_selected(move |ctx, _| desk.look.list(ctx, kind))
             })
             .collect();
-        if looked_at == TreeKind::Widgets {
+        if looked_at == TreeKind::Widgets && !kinds.is_empty() {
             let widgets = self.desk.look.widgets;
             choices.push(
                 FilterChip::new(Text::new("Library widgets"))
@@ -148,5 +155,30 @@ impl StatelessView for Following {
             .identifier("live")
             .selected(self.desk.live.get(ctx))
             .on_selected(move |ctx, live| desk.follow_frames(ctx, live))
+    }
+}
+
+/// Which panes are shown: those that look at the window, or the time line of its work.
+#[derive(Clone, PartialEq, StatelessView)]
+struct TabChoice {
+    desk: Desk,
+}
+
+impl StatelessView for TabChoice {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let shown = self.desk.tab.get(ctx);
+        let choices: Vec<FilterChip> = [(Tab::Inspect, "Inspect"), (Tab::Work, "Time line")]
+            .into_iter()
+            .map(|(tab, name)| {
+                let chosen = self.desk.tab;
+                FilterChip::new(Text::new(name))
+                    .identifier(format!("tab-{name}"))
+                    .selected(tab == shown)
+                    .on_selected(move |ctx, _| chosen.set(ctx, tab))
+            })
+            .collect();
+        Row::new(choices)
+            .spacing(6.0)
+            .main_axis_size(MainAxisSize::Min)
     }
 }
