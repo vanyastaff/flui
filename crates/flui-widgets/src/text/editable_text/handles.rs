@@ -884,8 +884,8 @@ impl FieldHandles {
 
     /// The long-pressing touch lifted or was cancelled: its magnifier goes,
     /// and the handles show for what it selected, with the toolbar as the
-    /// menu's policy says: over the selection a word press left, or over
-    /// the caret a caret press left, though the field shows no handle for
+    /// menu's policy says: over the selection a word press left, or over the
+    /// caret of a press that selected nothing, though the field shows no handle for
     /// it.
     pub(super) fn long_press_ended(self: &Rc<Self>, failure: &mut FirstPanic) {
         let pressed = self.press.borrow_mut().take().is_some();
