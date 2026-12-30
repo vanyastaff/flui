@@ -834,8 +834,8 @@ The rule is [ADR-0446](../../docs/adr/ADR-0446-a-window-is-opened-through-a-cont
   window's included, and `compose` and `OpenRouting` hand it to `on_ready` and `on_open_files`.
   Android, iOS and the web build no table (`loop_windows` answers `None`).
 - An open is admitted at once (refused as `Quitting` while a quit is notified or lets the loop go,
-  `LoopGone` once the table is gone
-  or with the loop's state busy) and holds a window reservation from its admission, so
+  `LoopGone` once the table is gone or with the loop's state busy) and holds a window
+  reservation from its admission, so
   `ExitPolicy::OnLastWindowClosed` does not end the loop while it waits. It waits in
   `RunnerWindowHost::waiting`: a widget opens from a lifecycle hook inside a frame, where the
   owner platform is not reachable (ADR-0039 §6). The next healthy owner turn starts it
