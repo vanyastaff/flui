@@ -12,7 +12,7 @@
 //! node put back; any other step ends the frame first.
 //!
 //! Not here: places on the screen (Tab follows the tree), groups, units, overrides and arrows,
-//! which are `focus_invariants`' and `focus_keys`'; a request on a scope's own node, a node
+//! which are `focus_invariants`' and `focus_keys`'; a node
 //! replaced, an `autofocus` that takes a provisional focus, the cause of a move, a listener that
 //! moves the focus, a closed manager.
 
@@ -65,8 +65,8 @@ fn step() -> impl Strategy<Value = Step> {
         2 => (node(), any::<bool>()).prop_map(|(node, can)| Step::Can(node, can)),
         2 => (0..NODES, any::<bool>()).prop_map(|(node, can)| Step::Descendants(node, can)),
         1 => (node(), any::<bool>()).prop_map(|(node, skip)| Step::Skip(node, skip)),
-        // A scope is entered, not asked for.
-        4 => select(vec![2, 3, 5, 6, 8, 9]).prop_map(Step::Request),
+        // A scope asked for holds the focus itself, unless it waited and one came.
+        4 => node().prop_map(Step::Request),
         1 => Just(Step::Unfocus),
         3 => Just(Step::Next),
         3 => Just(Step::Previous),
@@ -100,9 +100,18 @@ enum Held {
 enum Waits {
     No,
     Yes,
+    /// The focus went from it elsewhere: it waits again once it holds the focus itself.
+    Left,
     /// Out of the tree, where one that Tab skips came to take the focus: the scope asked for it if
     /// it remembers it.
     Perhaps,
+}
+
+impl Waits {
+    /// The focus went from the scope.
+    fn left(self) -> Self {
+        if self == Self::Yes { Self::Left } else { self }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -212,8 +221,7 @@ impl Model {
     /// The focus went to `node`: the scopes around it have what they waited for.
     fn hold(&mut self, node: usize) {
         self.primary = Some(node);
-        if is_scope(node) {
-            // Held for the first that comes.
+        if self.waits[node] == Waits::Left {
             self.waits[node] = Waits::Yes;
         }
         let mut around = self.parent[node];
@@ -223,13 +231,27 @@ impl Model {
         }
     }
 
+    /// Where the focus is once `node` was asked for: a scope that waits sends it on to one that came
+    /// while it was left, or that it is known to have sent it to (`inside`).
+    fn asked_to_hold(&mut self, node: usize, inside: bool) -> Held {
+        if !matches!(self.waits[node], Waits::Yes | Waits::Left) {
+            return Held::By(Some(node));
+        }
+        if inside || self.order(node).into_iter().any(|it| self.tab_stop(it)) {
+            self.waits[node] = Waits::No;
+            return Held::In(node);
+        }
+        self.waits[node] = Waits::Yes;
+        Held::By(Some(node))
+    }
+
     /// A scope that waits out of the tree asks for one as soon as one can take the focus.
     fn settle_what_waits_outside(&mut self) {
         for node in 0..NODES {
             self.maybe[node] &= !self.live(node);
         }
         for scope in 0..NODES {
-            if self.waits[scope] == Waits::No || self.live(scope) {
+            if matches!(self.waits[scope], Waits::No | Waits::Left) || self.live(scope) {
                 continue;
             }
             let mut below = self.order(scope);
@@ -400,13 +422,26 @@ impl Tree {
             for it in std::iter::once(node).chain(model.order(node)) {
                 self.told.borrow_mut()[it] = read(&self.nodes[it]);
             }
+            let mut expected = Held::By(held);
             for it in std::iter::once(node).chain(model.order(node)) {
-                if std::mem::take(&mut model.asked[it]) && model.takes(it) {
-                    held = Some(it);
-                    // Held by a scope for a moment only, unless it is the last that asked.
-                    model.waits[it] = Waits::No;
+                if !std::mem::take(&mut model.asked[it]) || !model.takes(it) {
+                    continue;
+                }
+                if let Held::By(Some(before)) = expected {
+                    // Held for a moment only.
+                    model.waits[before] = model.waits[before].left();
+                }
+                if model.waits[it] != Waits::No && model.waits[it] != Waits::Perhaps {
+                    for inside in model.order(it) {
+                        model.maybe[inside] |= !is_scope(inside) && model.takes(inside);
+                    }
+                }
+                expected = model.asked_to_hold(it, false);
+                for scope in model.ancestors(it).collect::<Vec<_>>() {
+                    model.waits[scope] = Waits::No;
                 }
             }
+            return Some(expected);
         }
         Some(Held::By(held))
     }
@@ -474,6 +509,9 @@ impl Tree {
                 None
             }
             Step::Request(node) => {
+                if self.model.waits[node] == Waits::Perhaps {
+                    return None;
+                }
                 let outcome = self.nodes[node].request_focus();
                 let (takes, live) = (self.model.takes(node), self.model.live(node));
                 let expected = match (takes, live) {
@@ -483,7 +521,11 @@ impl Tree {
                 };
                 assert_eq!(outcome, expected, "the answer to a request");
                 self.model.asked[node] |= takes && !live;
-                (takes && live).then_some(Held::By(Some(node)))
+                (takes && live).then(|| {
+                    // One that Tab skips may be what the scope remembers.
+                    let inside = self.primary().is_some_and(|it| self.model.below(it, node));
+                    self.model.asked_to_hold(node, inside)
+                })
             }
             Step::Unfocus => {
                 self.manager.unfocus();
@@ -548,7 +590,8 @@ impl Tree {
         match next {
             Step::Request(to) => {
                 let model = &self.model;
-                to != node && !model.below(to, node) && model.live(to) && model.takes(to)
+                let known = model.waits[to] != Waits::Perhaps;
+                known && to != node && !model.below(to, node) && model.live(to) && model.takes(to)
             }
             Step::Unfocus => true,
             _ => false,
@@ -615,10 +658,13 @@ impl Tree {
                 && model.live(*scope)
                 && model.order(*scope).iter().any(|&it| model.tab_stop(it))
         };
-        let due: Vec<_> = (0..NODES).filter(due).collect();
+        // One the focus came into with what holds it has what it waited for.
+        let has_it = |scope: &usize| now.is_some_and(|it| model.below(it, *scope));
+        let due: Vec<_> = (0..NODES).filter(|it| due(it) && !has_it(it)).collect();
         let waited = lets_in
             && now.is_some_and(|it| {
-                let waits = |scope: usize| model.waits[scope] != Waits::No;
+                let waits =
+                    |scope: usize| matches!(model.waits[scope], Waits::Yes | Waits::Perhaps);
                 model.maybe[it] || (!is_scope(it) && model.ancestors(it).any(waits))
             });
         // A request met in the same step may come before what a scope waited for, or after it.
@@ -634,7 +680,7 @@ impl Tree {
         if let Some(was) = was.filter(|&was| Some(was) != now && is_scope(was)) {
             // Left while it could have kept the focus.
             if self.model.live(was) && self.model.takes(was) {
-                self.model.waits[was] = Waits::No;
+                self.model.waits[was] = self.model.waits[was].left();
             }
         }
         let model = &self.model;
@@ -642,8 +688,9 @@ impl Tree {
             assert!(model.live(now), "{now} holds the focus and is in no tree");
             assert!(model.takes(now), "{now} holds the focus and takes none");
             assert!(
-                !is_scope(now) || !model.order(now).into_iter().any(|it| model.tab_stop(it)),
-                "the scope {now} holds the focus beside one that would take it"
+                model.waits[now] != Waits::Yes
+                    || !model.order(now).into_iter().any(|it| model.tab_stop(it)),
+                "the scope {now} waits beside one that would take the focus"
             );
             self.model.hold(now);
         } else {

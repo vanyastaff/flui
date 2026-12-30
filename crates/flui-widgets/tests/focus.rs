@@ -294,6 +294,10 @@ pub(crate) fn widget_scope_edge_configuration_reaches_the_tab_path() {
         .dispatch_key_event(&tab_event(false));
     assert_eq!(result, KeyEventResult::SkipRemainingHandlers);
     assert!(harness.focus_manager().primary_focus().is_none());
+    // What the page shows later does not take it back.
+    let late = FocusNode::new();
+    let _late = scope.attach_node(&late).expect("a field of the page");
+    assert!(harness.focus_manager().primary_focus().is_none());
 }
 
 /// A root that can drop the focus subtree without changing its own type —

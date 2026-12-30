@@ -140,6 +140,10 @@ fn focus_transition_contracts() {
             a_page_left_while_it_waits_does_not_take_the_focus_back,
         ),
         (
+            "a page given the focus back waits again",
+            a_page_given_the_focus_back_waits_again,
+        ),
+        (
             "a page whose field came holds no focus of its own",
             a_page_whose_field_came_holds_no_focus_of_its_own,
         ),
@@ -266,6 +270,44 @@ fn a_page_left_while_it_waits_does_not_take_the_focus_back() {
         page.as_focus_node().set_can_request_focus(true);
         assert_eq!(field.has_primary_focus(), row == 2, "{leaves}");
         assert_eq!(other.has_primary_focus(), row == 1, "{leaves}");
+    }
+}
+
+/// The page waits again once it has the focus back, as from a menu bar that borrowed it: the field
+/// takes it, whether it comes after that or came before. A listener that moves the focus on and
+/// enters the page anew does not cost it the wait either.
+fn a_page_given_the_focus_back_waits_again() {
+    for (row, order) in ["field last", "field first", "entered anew by a listener"]
+        .into_iter()
+        .enumerate()
+    {
+        let manager = FocusManager::new();
+        let page = FocusScopeNode::with_debug_label("page");
+        let bar = FocusNode::with_debug_label("bar");
+        let field = FocusNode::with_debug_label("field");
+        let root = manager.root_scope();
+        let _page = root.attach_node(page.as_focus_node()).expect("page");
+        let _bar = root.attach_node(&bar).expect("bar");
+        let _borrows = (row == 2).then(|| {
+            let (page, bar, done) = (Rc::clone(&page), Rc::clone(&bar), Cell::new(false));
+            manager.listen(move |_, _| {
+                if !done.replace(true) {
+                    let _ = bar.request_focus();
+                    assert!(page.set_first_focus());
+                }
+            })
+        });
+        assert!(page.set_first_focus());
+        if row < 2 {
+            let _ = bar.request_focus();
+        }
+        let _early = (row == 1).then(|| page.attach_node(&field).expect("field"));
+        assert!(!field.has_primary_focus(), "{order}");
+        if row < 2 {
+            let _ = page.as_focus_node().request_focus();
+        }
+        let _late = (row != 1).then(|| page.attach_node(&field).expect("field"));
+        assert!(field.has_primary_focus(), "{order}");
     }
 }
 

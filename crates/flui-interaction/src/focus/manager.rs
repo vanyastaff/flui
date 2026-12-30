@@ -344,6 +344,10 @@ impl FocusManager {
             return false;
         }
         self.set_primary_focus(Some(Rc::clone(node)), cause);
+        // A scope that waits again may hold by now what it waited for.
+        if let Some(scope) = node.as_scope() {
+            scope.fulfill_pending_first_focus();
+        }
         true
     }
 
@@ -696,12 +700,15 @@ impl FocusManager {
         }
         self.count_transition();
         let previous = std::mem::replace(&mut *self.primary_focus.borrow_mut(), node.clone());
-        // A scope that held the focus while it waited for its first, and could hold it still, was
-        // left: what it shows later does not take the focus back.
+        // A scope the focus leaves while it waits for its first: what it shows later does not take
+        // the focus back. One that is barred or removed was not left, and waits on.
         if let Some(left) = previous.as_ref().filter(|left| self.is_eligible(left))
             && let Some(scope) = left.as_scope()
         {
-            scope.stop_waiting_for_first_focus();
+            scope.leave_first_focus();
+        }
+        if let Some(scope) = node.as_ref().and_then(|node| node.as_scope()) {
+            scope.resume_first_focus();
         }
         let (mut previous_path, _) = self.retell_path();
         if let Some(previous) = &previous {
