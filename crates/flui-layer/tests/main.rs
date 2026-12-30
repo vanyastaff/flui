@@ -1375,3 +1375,15 @@ fn updates_of_a_crowded_content_equal_it_built_anew() {
         scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew(&mut run);
     }
 }
+
+/// An update of many effects is applied in the room of the last one
+/// ([`scene_effect_update::an_update_of_many_effects_is_applied_in_kept_room`]).
+#[test]
+fn an_update_of_many_effects_is_applied_in_kept_room() {
+    for mut run in [
+        scene_effect_update::Run::shared(),
+        scene_effect_update::Run::unshared(),
+    ] {
+        scene_effect_update::an_update_of_many_effects_is_applied_in_kept_room(&mut run);
+    }
+}
