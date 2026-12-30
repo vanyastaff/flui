@@ -131,7 +131,8 @@ impl FramePainter {
         let reached = match list.damage_extent()? {
             DamageExtent::Unbounded => shown?,
             DamageExtent::Bounded(extent) => {
-                let mapped = map.transform_rect(&extent).inflate(FRINGE, FRINGE);
+                let fringe = FRINGE + list.physical_reach();
+                let mapped = map.transform_rect(&extent).inflate(fringe, fringe);
                 let mapped = PixelBox::of(mapped).rounded_out();
                 shown.map_or(mapped, |shown| mapped.cut_to(shown))
             }

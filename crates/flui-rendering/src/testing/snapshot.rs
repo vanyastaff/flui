@@ -405,6 +405,18 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             }
         }
 
+        DrawOp::LineMesh { lines, color } => {
+            let lines = cmd.payload(*lines);
+            DrawCommandSummary {
+                line: format!(
+                    "DrawLineMesh points={} width={:?} color={}",
+                    lines.mesh.points().len(),
+                    lines.width,
+                    hex_color(*color),
+                ),
+            }
+        }
+
         DrawOp::Vertices {
             mesh,
             blend_mode,

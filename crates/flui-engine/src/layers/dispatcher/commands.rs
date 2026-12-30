@@ -507,6 +507,18 @@ impl LayerDispatcher<'_> {
         });
     }
 
+    /// Record the lines of a mesh.
+    pub(crate) fn render_line_mesh(
+        &mut self,
+        lines: &flui_painting::DrawnLines,
+        color: Color,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            painter.draw_line_mesh(&lines.mesh, &lines.width, color);
+        });
+    }
+
     /// Narrow the clip to a rectangle.
     pub(crate) fn clip_rect(
         &mut self,

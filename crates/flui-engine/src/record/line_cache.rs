@@ -1,0 +1,202 @@
+//! The points of line meshes on the GPU: each mesh a frame draws has a stretch of a page of
+//! points, placed at its first draw and kept between frames.
+//!
+//! A mesh never changes, so its address names what it holds; the cache keeps a weak hold on it,
+//! and no other mesh takes the address while that stands. The width, the colour and the transform
+//! are the draw's, so none of them is part of the key.
+
+use std::ops::Range;
+
+use flui_foundation::MemoryHolderKind;
+use flui_painting::{LineMesh, WeakLineMesh};
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+
+use super::gpu_pages::{self, Held, PageGpu, PageUploads, Shelf, Span};
+use crate::resources::{
+    generation::{Generation, GenerationMint},
+    memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    recency::{EntryId, RecencyList},
+};
+
+/// The draws a mesh stays on the GPU after its last: two seconds at 60 frames a second.
+const DRAWS_KEPT: u64 = 120;
+
+/// The points of a mesh on their way to the GPU or there.
+#[derive(Debug)]
+struct Placed {
+    mesh: WeakLineMesh,
+    address: usize,
+    span: Span,
+    generation: Generation,
+    last_used: DrawTick,
+}
+
+/// Where the points of a mesh are, as a recorded draw keeps it: [`LineCache::placed`] tells what
+/// the slot holds now from what it held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LinePlace {
+    pub(crate) slot: EntryId,
+    pub(crate) generation: Generation,
+}
+
+/// The meshes on the GPU, from the least to the most recently drawn.
+#[derive(Debug)]
+pub(crate) struct LineCache {
+    recency: RecencyList<Placed>,
+    by_address: FxHashMap<usize, EntryId>,
+    points: Shelf,
+    generations: GenerationMint,
+    now: DrawTick,
+    /// The bytes of pages dropped since the last report.
+    dropped: DroppedBytes,
+}
+
+impl LineCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            recency: RecencyList::new(),
+            by_address: FxHashMap::default(),
+            points: Shelf::new(Held::Points),
+            generations: GenerationMint::default(),
+            now: DrawTick::from_count(0),
+            dropped: DroppedBytes::default(),
+        }
+    }
+
+    /// The place of the points of `mesh`, which has some; given now unless it has one. `None`
+    /// where no page can take them.
+    pub(crate) fn place(&mut self, mesh: &LineMesh) -> Option<LinePlace> {
+        let address = mesh.address();
+        if let Some(&slot) = self.by_address.get(&address) {
+            let placed = self.recency.touch(slot);
+            placed.last_used = self.now;
+            return Some(LinePlace {
+                slot,
+                generation: placed.generation,
+            });
+        }
+        let generation = self.generations.next().ok()?;
+        let span = self.points.place(bytemuck::cast_slice(mesh.points()))?;
+        let slot = self.recency.push_newest(Placed {
+            mesh: mesh.downgrade(),
+            address,
+            span,
+            generation,
+            last_used: self.now,
+        });
+        self.by_address.insert(address, slot);
+        Some(LinePlace { slot, generation })
+    }
+
+    /// Whether each of `places` still holds what it held; where all do, they are drawn in this
+    /// frame as [`Self::place`] would have them.
+    pub(crate) fn retain(&mut self, places: impl Iterator<Item = LinePlace> + Clone) -> bool {
+        let holds = |place: LinePlace| {
+            (self.recency.peek(place.slot))
+                .is_some_and(|placed| placed.generation == place.generation)
+        };
+        if !places.clone().all(holds) {
+            return false;
+        }
+        for place in places {
+            self.recency.touch(place.slot).last_used = self.now;
+        }
+        true
+    }
+
+    /// Makes the pages placed in since the last call and uploads what was placed, returning the
+    /// bytes written.
+    ///
+    /// # Errors
+    ///
+    /// The ledger refuses the frame when a new page would pass its hard limit. What was placed
+    /// waits for the next call.
+    pub(crate) fn prepare(&mut self, uploads: &mut PageUploads<'_>) -> crate::error::Result<u64> {
+        self.points
+            .prepare(uploads, "line mesh page bytes", |device, capacity| {
+                gpu_pages::buffer(device, Held::Points, capacity)
+            })
+    }
+
+    /// The buffer that holds the points at `place` and which of its elements they are; `None` once
+    /// the slot holds others or none, or before [`Self::prepare`].
+    pub(crate) fn placed(&self, place: LinePlace) -> Option<(&wgpu::Buffer, Range<u32>)> {
+        let placed = self.recency.peek(place.slot)?;
+        if placed.generation != place.generation {
+            return None;
+        }
+        match self.points.gpu(placed.span)? {
+            PageGpu::Buffer(buffer) => Some((buffer, placed.span.range())),
+            PageGpu::Sheet { .. } => None,
+        }
+    }
+
+    fn held(&self) -> u64 {
+        let entries = self.recency.len() * RecencyList::<Placed>::NODE_BYTES;
+        self.points.bytes().saturating_add(entries as u64)
+    }
+
+    fn remove(&mut self, slot: EntryId) {
+        let placed = self.recency.remove(slot);
+        self.by_address.remove(&placed.address);
+        self.points.release(placed.span, &mut self.dropped);
+    }
+}
+
+impl MemoryHolder for LineCache {
+    fn report(&mut self, report: &mut HolderReport<'_>) {
+        report.held(
+            MemoryHolderKind::LineMeshes,
+            MemoryClass::Cache,
+            self.held(),
+        );
+        report.dropped(MemoryHolderKind::LineMeshes, &mut self.dropped);
+    }
+
+    fn begin_draw(&mut self, now: DrawTick) {
+        self.now = now;
+        // A mesh nobody holds is drawn no more, wherever it stands among the others. There are as
+        // many as an application has pictures of lines, not as many as they have segments.
+        let is_gone =
+            |slot: &EntryId| (self.recency.peek(*slot)).is_some_and(|placed| placed.mesh.is_gone());
+        let gone: SmallVec<[EntryId; 8]> = (self.by_address.values().copied())
+            .filter(is_gone)
+            .collect();
+        for slot in gone {
+            self.remove(slot);
+        }
+    }
+
+    fn oldest(&self, class: MemoryClass, now: DrawTick) -> Option<DrawTick> {
+        if class != MemoryClass::Cache {
+            return None;
+        }
+        let oldest = self.recency.peek_oldest()?.last_used;
+        (oldest < now).then_some(oldest)
+    }
+
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+        if class != MemoryClass::Cache {
+            return Evicted::default();
+        }
+        let held = self.held();
+        while held.saturating_sub(self.held()) < need
+            && (self.recency.peek_oldest()).is_some_and(|placed| placed.last_used < before)
+            && let Some(oldest) = self.recency.oldest()
+        {
+            self.remove(oldest);
+        }
+        if self.recency.len() == 0 {
+            self.recency.release();
+            self.by_address = FxHashMap::default();
+        }
+        Evicted {
+            bytes: held.saturating_sub(self.held()),
+        }
+    }
+
+    fn max_age(&self, class: MemoryClass) -> Option<u64> {
+        (class == MemoryClass::Cache).then_some(DRAWS_KEPT)
+    }
+}

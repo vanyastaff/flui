@@ -167,6 +167,9 @@ fn dispatch_command(command: DrawCommand<'_>, dispatcher: &mut LayerDispatcher<'
         DrawOp::MeshGradient { rect, mesh, paint } => {
             dispatcher.render_mesh_gradient(command.payload(*mesh), *rect, paint, transform);
         }
+        DrawOp::LineMesh { lines, color } => {
+            dispatcher.render_line_mesh(command.payload(*lines), *color, transform);
+        }
         DrawOp::Color { color, blend_mode } => {
             dispatcher.render_color(*color, *blend_mode, transform);
         }
