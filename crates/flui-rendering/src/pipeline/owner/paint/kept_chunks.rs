@@ -1,6 +1,6 @@
 //! Which chunks of a repainted content keep their recording (ADR-0304 §2).
 //!
-//! A repaint reruns every render object's paint in the content, but a chunk
+//! A repaint reruns the paint of what it does not take over whole (`stretches`), but a chunk
 //! keeps its [`ContentVersion`](flui_layer::ContentVersion) when its paint
 //! records what the content's previous paint recorded there, so the engine's
 //! recording cache, keyed by that version, replays it. The paint walk decides
@@ -51,6 +51,7 @@ use flui_layer::{BoundaryContent, Chunk, Entry, Lineage};
 use rustc_hash::FxHashMap;
 
 use super::child_order::PaintedChildren;
+use super::stretches::PaintSerial;
 
 /// The content a boundary published before the pass that repaints it, for
 /// that pass to keep the unchanged chunks of.
@@ -59,7 +60,7 @@ pub(super) struct PreviousChunks {
     content: Arc<BoundaryContent>,
     /// The serial of the content being built over it, which keys its
     /// entries in [`ChunkIndex`].
-    serial: u64,
+    serial: PaintSerial,
     /// Where the next lookup starts: chunks come back in the order they were
     /// recorded unless a parent reordered its children.
     cursor: usize,
@@ -71,7 +72,7 @@ pub(super) struct PreviousChunks {
 
 impl PreviousChunks {
     /// The content `serial` builds over `content`.
-    pub(super) fn new(serial: u64, content: &Arc<BoundaryContent>) -> Self {
+    pub(super) fn new(serial: PaintSerial, content: &Arc<BoundaryContent>) -> Self {
         Self {
             content: Arc::clone(content),
             serial,
@@ -79,13 +80,22 @@ impl PreviousChunks {
             indexed: false,
         }
     }
+
+    pub(super) fn content(&self) -> &BoundaryContent {
+        &self.content
+    }
+
+    /// Goes on to the entry at `to`: those before it were taken over whole.
+    pub(super) fn pass(&mut self, to: usize) {
+        self.cursor = to;
+    }
 }
 
 /// The chunks of the previous contents a pass builds over that were looked
 /// up out of order, by content serial, owner and ordinal. A pass's working
 /// collection, kept between passes so it allocates only when outgrown.
 #[derive(Debug, Default)]
-pub(super) struct ChunkIndex(FxHashMap<(u64, RenderId, u32), usize>);
+pub(super) struct ChunkIndex(FxHashMap<(PaintSerial, RenderId, u32), usize>);
 
 impl ChunkIndex {
     /// The chunk `owner` recorded at `ordinal` in `previous`, if it is one
@@ -254,6 +264,7 @@ mod tests {
     use flui_layer::SceneOwner;
     use flui_painting::DisplayList;
 
+    use super::super::stretches::PaintSerials;
     use super::*;
 
     /// A content of an effect and then one chunk for each of four render
@@ -277,7 +288,8 @@ mod tests {
             chunks.push(chunk);
         }
         let content = Arc::new(builder.finish());
-        (PreviousChunks::new(1, &content), chunks, lineage)
+        let serial = PaintSerials::default().next();
+        (PreviousChunks::new(serial, &content), chunks, lineage)
     }
 
     /// Chunks looked up in another order than they were recorded in are

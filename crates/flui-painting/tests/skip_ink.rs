@@ -186,6 +186,45 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
             2,
         ),
         (
+            "tails of another run",
+            painter(
+                TextSpan::styled("ax", style().with_decoration(TextDecoration::UNDERLINE))
+                    .with_child(TextSpan::styled(
+                        "my",
+                        TextStyle::new().with_font_size(120.0),
+                    ))
+                    .with_child(TextSpan::styled(
+                        "xg",
+                        TextStyle::new().with_font_size(140.0),
+                    )),
+            ),
+            4000.0,
+            1.0,
+            2,
+        ),
+        (
+            "tails of one size in other faces",
+            painter(
+                TextSpan::styled("", style().with_decoration(TextDecoration::UNDERLINE))
+                    .with_child(TextSpan::styled(
+                        "\u{f6aa}",
+                        TextStyle::new().with_font_family("CupertinoIcons"),
+                    ))
+                    .with_child(TextSpan::new("xjxg"))
+                    .with_child(TextSpan::styled(
+                        "xj",
+                        TextStyle::new().with_font_weight(FontWeight::W900),
+                    ))
+                    .with_child(TextSpan::styled(
+                        "xj",
+                        TextStyle::new().with_font_style(FontStyle::Italic),
+                    )),
+            ),
+            4000.0,
+            1.0,
+            4,
+        ),
+        (
             "a second line, centred",
             underlined("a quay beyond\nmy").with_text_align(TextAlign::Center),
             4000.0,

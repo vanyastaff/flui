@@ -192,12 +192,7 @@ impl WindowContext {
         from: u32,
         to: u32,
     ) {
-        use windows::Win32::{
-            Graphics::Gdi::{
-                GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-            },
-            UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos},
-        };
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
 
         let mode = self.mode.get();
         if let Some(bounds) = mode.fullscreen_bounds() {
@@ -227,24 +222,11 @@ impl WindowContext {
                 }));
             }
         }
-        let target = if mode.is_fullscreen() {
-            let mut monitor = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: `monitor` is a stack local with `cbSize` set; the
-            // monitor handle comes from the live window.
-            let read = unsafe {
-                GetMonitorInfoW(
-                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
-                    &raw mut monitor,
-                )
-            };
-            read.as_bool().then_some(monitor.rcMonitor)
-        } else {
-            suggested
-        };
-        let Some(rect) = target else {
+        if mode.is_fullscreen() {
+            self.cover_monitor(hwnd);
+            return;
+        }
+        let Some(rect) = suggested else {
             return;
         };
         let (Some(width), Some(height)) = (
@@ -253,8 +235,6 @@ impl WindowContext {
         ) else {
             return;
         };
-        // A fullscreen window covers its monitor whatever its limits say.
-        self.limits_waived.set(mode.is_fullscreen());
         // SAFETY: plain integer and flag arguments on the live window, with
         // `None` as the documented no-op z-order handle.
         let moved = unsafe {
@@ -268,7 +248,6 @@ impl WindowContext {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             )
         };
-        self.limits_waived.set(false);
         if let Err(error) = moved {
             tracing::warn!(handle = ?hwnd, ?error, "SetWindowPos (DPI change) failed");
         }

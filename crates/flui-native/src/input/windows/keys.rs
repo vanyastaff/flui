@@ -11,8 +11,6 @@
 //!
 //! # The WM_CHAR pairing model
 //!
-//! # The WM_CHAR pairing model
-//!
 //! Win32 splits one keystroke across two wire messages: `WM_KEYDOWN` carries
 //! the key identity (virtual key + scancode), and `TranslateMessage` posts a
 //! follow-up `WM_CHAR` carrying the fully-translated character: shift, caps
@@ -78,7 +76,7 @@ mod vk {
     pub const DECIMAL: u16 = 0x6E;
     pub const DIVIDE: u16 = 0x6F;
     pub const F1: u16 = 0x70;
-    pub const F12: u16 = 0x7B;
+    pub const F24: u16 = 0x87;
     pub const NUMLOCK: u16 = 0x90;
     pub const SCROLL: u16 = 0x91;
     pub const LSHIFT: u16 = 0xA0;
@@ -94,10 +92,13 @@ mod vk {
     pub const OEM_PERIOD: u16 = 0xBE;
     pub const OEM_2: u16 = 0xBF;
     pub const OEM_3: u16 = 0xC0;
+    /// The separator of a Brazilian keyboard's number pad.
+    pub const ABNT_C2: u16 = 0xC2;
     pub const OEM_4: u16 = 0xDB;
     pub const OEM_5: u16 = 0xDC;
     pub const OEM_6: u16 = 0xDD;
     pub const OEM_7: u16 = 0xDE;
+    pub const OEM_8: u16 = 0xDF;
     pub const OEM_102: u16 = 0xE2;
     pub const PROCESSKEY: u16 = 0xE5;
     pub const PACKET: u16 = 0xE7;
@@ -216,6 +217,92 @@ pub fn letter_under_alt(units: impl IntoIterator<Item = u16>) -> Option<String> 
     (is_letter && !typed.is_ascii()).then_some(typed)
 }
 
+/// F1 to F24, in virtual-key order.
+const FUNCTIONS: [NamedKey; 24] = [
+    NamedKey::F1,
+    NamedKey::F2,
+    NamedKey::F3,
+    NamedKey::F4,
+    NamedKey::F5,
+    NamedKey::F6,
+    NamedKey::F7,
+    NamedKey::F8,
+    NamedKey::F9,
+    NamedKey::F10,
+    NamedKey::F11,
+    NamedKey::F12,
+    NamedKey::F13,
+    NamedKey::F14,
+    NamedKey::F15,
+    NamedKey::F16,
+    NamedKey::F17,
+    NamedKey::F18,
+    NamedKey::F19,
+    NamedKey::F20,
+    NamedKey::F21,
+    NamedKey::F22,
+    NamedKey::F23,
+    NamedKey::F24,
+];
+
+/// The virtual keys that type nothing beside those [`vk_to_key`] spells out,
+/// with the W3C key of each
+/// (<https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes>).
+///
+/// `VK_KANA` (0x15) and `VK_KANJI` (0x19) are left out: a Korean keyboard sends
+/// the same two for Hangul and Hanja.
+const NAMED: &[(u16, NamedKey)] = &[
+    (0x03, NamedKey::Cancel),
+    (0x0C, NamedKey::Clear),
+    (0x17, NamedKey::JunjaMode),
+    (0x18, NamedKey::FinalMode),
+    (0x1C, NamedKey::Convert),
+    (0x1D, NamedKey::NonConvert),
+    (0x1E, NamedKey::Accept),
+    (0x1F, NamedKey::ModeChange),
+    (0x29, NamedKey::Select),
+    (0x2A, NamedKey::Print),
+    (0x2B, NamedKey::Execute),
+    (0x2F, NamedKey::Help),
+    (0x5F, NamedKey::Standby),
+    (0xA6, NamedKey::BrowserBack),
+    (0xA7, NamedKey::BrowserForward),
+    (0xA8, NamedKey::BrowserRefresh),
+    (0xA9, NamedKey::BrowserStop),
+    (0xAA, NamedKey::BrowserSearch),
+    (0xAB, NamedKey::BrowserFavorites),
+    (0xAC, NamedKey::BrowserHome),
+    (0xAD, NamedKey::AudioVolumeMute),
+    (0xAE, NamedKey::AudioVolumeDown),
+    (0xAF, NamedKey::AudioVolumeUp),
+    (0xB0, NamedKey::MediaTrackNext),
+    (0xB1, NamedKey::MediaTrackPrevious),
+    (0xB2, NamedKey::MediaStop),
+    (0xB3, NamedKey::MediaPlayPause),
+    (0xB4, NamedKey::LaunchMail),
+    (0xB5, NamedKey::LaunchMediaPlayer),
+    (0xB6, NamedKey::LaunchApplication1),
+    (0xB7, NamedKey::LaunchApplication2),
+    (0xF6, NamedKey::Attn),
+    (0xF7, NamedKey::CrSel),
+    (0xF8, NamedKey::ExSel),
+    (0xF9, NamedKey::EraseEof),
+    (0xFA, NamedKey::Play),
+    (0xFB, NamedKey::ZoomToggle),
+];
+
+/// Whether `vk_code` is a punctuation key, whose character only the layout
+/// knows: `VK_OEM_PLUS` types "+" in Germany and "=" in the United States, and
+/// `VK_OEM_3` is "ö" there and "`" here.
+///
+/// A chord that types nothing asks the layout for it
+/// (`Ctrl++` zooms in wherever "+" is), as X11 and Wayland report a chord by
+/// what the layout puts on the key.
+#[must_use]
+pub fn is_named_by_layout(vk_code: u16) -> bool {
+    matches!(vk_code, vk::OEM_1..=vk::ABNT_C2 | vk::OEM_4..=vk::OEM_8 | vk::OEM_102)
+}
+
 /// The layout-independent `Key` a virtual-key code falls back to when no
 /// `WM_CHAR` text is available for the event: key-ups, and chords whose
 /// translation is a control character (Ctrl+S delivers `WM_CHAR` `0x13`,
@@ -223,10 +310,9 @@ pub fn letter_under_alt(units: impl IntoIterator<Item = u16>) -> Option<String> 
 ///
 /// `shift` upcases the letter fallbacks so a Ctrl+Shift+S chord reports
 /// `"S"`, matching the W3C `key` value and winit's
-/// `logical_key`. Punctuation (`OEM_*`) uses the US-layout positions, the
-/// only layout-independent choice available without the live keyboard
-/// layout; a real typed character never takes this path because the
-/// `WM_CHAR` merge wins.
+/// `logical_key`. Punctuation (`OEM_*`) uses the US-layout positions, for a
+/// release and where the layout answers nothing: a chord asks the layout first
+/// ([`is_named_by_layout`]).
 pub fn vk_to_key(vk_code: u16, shift: bool) -> Key {
     use Key as K;
 
@@ -289,23 +375,7 @@ pub fn vk_to_key(vk_code: u16, shift: bool) -> Key {
         vk::DECIMAL => K::character("."),
         vk::DIVIDE => K::character("/"),
 
-        c @ vk::F1..=vk::F12 => {
-            let named = [
-                NamedKey::F1,
-                NamedKey::F2,
-                NamedKey::F3,
-                NamedKey::F4,
-                NamedKey::F5,
-                NamedKey::F6,
-                NamedKey::F7,
-                NamedKey::F8,
-                NamedKey::F9,
-                NamedKey::F10,
-                NamedKey::F11,
-                NamedKey::F12,
-            ][(c - vk::F1) as usize];
-            K::Named(named)
-        }
+        c @ vk::F1..=vk::F24 => K::Named(FUNCTIONS[usize::from(c - vk::F1)]),
 
         // OEM punctuation, US-layout positions (unshifted).
         vk::OEM_1 => K::character(";"),
@@ -320,7 +390,12 @@ pub fn vk_to_key(vk_code: u16, shift: bool) -> Key {
         vk::OEM_6 => K::character("]"),
         vk::OEM_7 => K::character("'"),
 
-        _ => K::Named(NamedKey::Unidentified),
+        other => K::Named(
+            NAMED
+                .iter()
+                .find(|(vk, _)| *vk == other)
+                .map_or(NamedKey::Unidentified, |(_, key)| *key),
+        ),
     }
 }
 
@@ -344,6 +419,12 @@ pub(crate) const CHARACTER_WITHOUT_A_KEY: flui_platform::input::keyboard::Locati
 /// released even when the release reports `VK_PROCESSKEY`.
 pub fn taken_by_input_method(vk_code: u16) -> bool {
     vk_code == vk::PROCESSKEY
+}
+
+/// Whether `vk_code` is the Print Screen key, which Windows tells the release
+/// of alone.
+pub fn is_print_screen(vk_code: u16) -> bool {
+    vk_code == vk::SNAPSHOT
 }
 
 /// Whether a key message whose virtual key is `vk_code` carries a UTF-16 unit a
@@ -598,5 +679,52 @@ fn key_states_say_which_modifiers_are_held_and_which_locks_are_on() {
             of_key.map_or(0, |(_, state)| *state)
         };
         assert_eq!(modifiers_of_key_states(state), modifiers, "{name}");
+    }
+}
+
+#[cfg(test)]
+mod virtual_keys {
+    use super::{Key, NamedKey, is_named_by_layout, vk_to_key};
+
+    /// The function keys past F12, the media keys and the others that type
+    /// nothing are named, as X11 and Wayland name them.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/input/windows/keys.rs
+    /// -        c @ vk::F1..=vk::F24 => K::Named(FUNCTIONS[usize::from(c - vk::F1)]),
+    /// +        c @ vk::F1..=0x7B => K::Named(FUNCTIONS[usize::from(c - vk::F1)]),
+    /// ```
+    #[test]
+    fn a_key_that_types_nothing_is_named() {
+        for (vk, key) in [
+            (0x70, NamedKey::F1),
+            (0x7B, NamedKey::F12),
+            (0x7C, NamedKey::F13),
+            (0x87, NamedKey::F24),
+            // F24 is the last there is.
+            (0x88, NamedKey::Unidentified),
+            (0x0C, NamedKey::Clear),
+            (0x2F, NamedKey::Help),
+            (0xA6, NamedKey::BrowserBack),
+            (0xAD, NamedKey::AudioVolumeMute),
+            (0xB3, NamedKey::MediaPlayPause),
+            (0xB7, NamedKey::LaunchApplication2),
+        ] {
+            assert_eq!(vk_to_key(vk, false), Key::Named(key), "{vk:#x}");
+        }
+    }
+
+    /// The layout is asked for the punctuation keys alone: letters and digits
+    /// keep their virtual key, so Ctrl+C is "c" on a Russian layout and Ctrl+1
+    /// is "1" on a French one.
+    #[test]
+    fn the_layout_names_the_punctuation_keys_alone() {
+        for vk in (0xBA..=0xC2).chain(0xDB..=0xDF).chain([0xE2]) {
+            assert!(is_named_by_layout(vk), "{vk:#x}");
+        }
+        for vk in [0x20, 0x30, 0x39, 0x41, 0x5A, 0x6B, 0x70, 0xB7, 0xE5, 0xE7] {
+            assert!(!is_named_by_layout(vk), "{vk:#x}");
+        }
     }
 }

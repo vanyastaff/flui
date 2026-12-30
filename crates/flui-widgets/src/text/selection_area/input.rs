@@ -27,7 +27,7 @@ use flui_painting::typography::{LineMetrics, TextAffinity, TextPosition};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers};
 use flui_rendering::pipeline::PipelineOwner;
-use flui_semantics::{DocumentPosition, DocumentSelection};
+use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 
@@ -559,6 +559,12 @@ impl SelectionModel {
         }
     }
 
+    /// Whether the drag in progress started in `text`.
+    pub(super) fn drag_began_in(&self, text: &SemanticsAnchor) -> bool {
+        let drag = self.pointer.drag.borrow();
+        drag.as_ref().is_some_and(|drag| drag.start.text() == text)
+    }
+
     /// A text the drag in progress started on left: the drag goes on from
     /// `kept`'s anchor, the end that stays put, by character; without a
     /// selection left, it ends. `held` says whether a position's text is
@@ -664,7 +670,9 @@ impl SelectionModel {
         if !modifiers.contains(Modifiers::SHIFT) {
             return KeyEventResult::Ignored;
         }
-        let Some(selection) = self.selection.borrow().clone() else {
+        // An end that new words left inside a character goes from where it is shown.
+        let selection = self.selection.borrow().clone();
+        let Some(selection) = selection.and_then(|it| self.registry.snap(&it)) else {
             return KeyEventResult::Ignored;
         };
         let ordered = self.ordered();

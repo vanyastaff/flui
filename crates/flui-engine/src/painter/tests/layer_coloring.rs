@@ -122,10 +122,9 @@ fn a_quad_filters_a_layer_as_a_pass_of_its_own_does() {
             let (quad, passes) = (shown(filters.clone()), shown(in_passes(filters)));
             let worst = farthest(&quad.pixels, &passes.pixels);
             assert!(worst.0 <= 1, "{filters:?} under {clip}: {worst:?} apart");
-            // A mask cuts what colours clear pixels under the turned clip: a composite of its own.
             let is_all_the_quads =
                 filters.len() == 1 || matches!(filters[0], LayerFilter::Mode { .. });
-            let most = passes.work.render_passes - u64::from(clip != 2 && is_all_the_quads);
+            let most = passes.work.render_passes - u64::from(is_all_the_quads);
             assert!(
                 quad.work.render_passes <= most,
                 "{filters:?} under {clip}: {} passes",

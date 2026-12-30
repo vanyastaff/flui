@@ -1323,6 +1323,31 @@ pub(crate) fn an_obscured_field_never_hands_its_real_text_to_the_render_object()
     t.finish();
 }
 
+/// Every widget of a password field prints its controller, and none of them, nor the controller
+/// alone, prints what was typed, its length or its selection.
+pub(crate) fn no_debug_output_of_a_field_holds_what_was_typed() {
+    use flui_widgets::{RawTextField, RawTextFormField};
+
+    let controller = TextEditingController::with_text("hunter2");
+    controller.set_selection(1, 6);
+    let of_another = TextEditingController::with_text("no");
+    assert_eq!(format!("{controller:?}"), format!("{of_another:?}"));
+
+    let printed: [&dyn std::fmt::Debug; 5] = [
+        &controller,
+        &EditableText::new(controller.clone(), FocusNode::with_debug_label("password"))
+            .obscure_text(true),
+        &RawTextField::new(controller.clone()).obscure_text(true),
+        &RawTextFormField::new(controller.clone()).obscure_text(true),
+        &RawTextFormField::with_initial_value("hunter2").obscure_text(true),
+    ];
+    for value in printed {
+        for text in [format!("{value:?}"), format!("{value:#?}")] {
+            assert!(!text.contains("hunter2"), "{text}");
+        }
+    }
+}
+
 /// A tap places the caret where it landed.
 ///
 /// The x is chosen from the field's own geometry rather than guessed: the

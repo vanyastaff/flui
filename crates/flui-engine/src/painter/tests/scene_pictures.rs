@@ -8,11 +8,13 @@ use super::{
     shown_contents::{blurred, frame},
     *,
 };
-use crate::{painter::scene3d::record_spatial_draw, tests::support::Numbers};
+use crate::{
+    painter::scene3d::record_spatial_draw, record::clip_chain::ClipOp, tests::support::Numbers,
+};
 use flui_foundation::geometry::{Matrix4, RRect};
 use flui_painting::{
     SpatialPlacement,
-    paint::{Clip, Image, Paint},
+    paint::{Clip, Image, Paint, Path},
     scene3d::{
         Camera3d, Card3d, CardScene3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial,
         Scene3d,
@@ -57,6 +59,11 @@ fn cards(color: [u8; 4], angle: f64) -> SpatialPlacement {
         .with_card(card(30.0, Matrix4::rotation_y(angle)))
         .with_card(card(12.0, Matrix4::translation(4.0, 0.0, 1.0)));
     SpatialPlacement::CardScene3d(Arc::new(group))
+}
+
+/// The half of `area` under one of its diagonals, which only a mask cuts out.
+fn corner_off(area: Rect<f64>) -> Path {
+    Path::polygon(&[area.top_left(), area.bottom_right(), area.bottom_left()])
 }
 
 fn draw_board(painter: &mut FramePainter, area: Rect<f64>, board: &SpatialPlacement) {
@@ -111,12 +118,17 @@ fn scenes_shown_by_a_segment_look_as_on_their_own() {
                 let area = Rect::from_xywh(left, top, width, height);
                 let color = Color::rgba(random.below(256) as u8, 60, 200, 150);
                 painter.save();
-                match random.below(6) {
+                match random.below(7) {
                     0 => painter.clip_rect(area.inflate(-1.5, 3.0), Clip::AntiAlias),
                     1 | 2 => {
                         painter.clip_rrect(RRect::from_rect_circular(area, 6.0), Clip::AntiAlias);
                     }
                     3 => painter.rotate(0.05),
+                    4 => painter.clip_path_operation(
+                        &corner_off(area),
+                        Clip::AntiAlias,
+                        ClipOp::Intersect,
+                    ),
                     _ => {}
                 }
                 let board = &boards[random.below(4) as usize];

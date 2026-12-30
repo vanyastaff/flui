@@ -16,7 +16,7 @@ use super::stretch::SceneStretch;
 ///
 /// Rules that differ from the ones before them end a run under way, since its way was judged by
 /// the old ones.
-pub(crate) trait SceneRules: Clone + PartialEq + fmt::Debug + 'static {
+pub trait SceneRules: Clone + PartialEq + fmt::Debug + 'static {
     /// What is looked at.
     type Place: Copy + PartialEq + fmt::Debug + 'static;
 
@@ -45,7 +45,11 @@ pub(crate) trait SceneRules: Clone + PartialEq + fmt::Debug + 'static {
 
 /// One step of a gesture, in points of the view.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum SceneStep {
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the rules of a scene answer every step there is"
+)]
+pub enum SceneStep {
     /// The scene moves by this much. Each axis is taken as far as it goes.
     Pan(Offset<f64>),
     /// Fingers move, spread and turn about `focal`, where they are after the step. Taken as far
@@ -85,19 +89,23 @@ pub(crate) enum SceneStep {
 
 /// A step as the rules took it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Taken<P> {
+pub struct Taken<P> {
     /// Where it led.
-    pub(crate) place: P,
+    pub place: P,
     /// How far the scene moved, per axis within what a [`SceneStep::Pan`] asked for. Zero for
     /// any other step.
-    pub(crate) pan: Offset<f64>,
+    pub pan: Offset<f64>,
     /// The natural logarithm of the factor the scene was scaled by.
-    pub(crate) log_scale: f64,
+    pub log_scale: f64,
 }
 
 /// What a double tap does.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum DoubleTap {
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a double tap is a command or a size, and the rules pick one"
+)]
+pub enum DoubleTap {
     /// Performs the first command of the gestures' alternatives, about the tapped point.
     FirstCommand,
     /// Shows the scene at this reading, about the tapped point.
@@ -106,11 +114,11 @@ pub(crate) enum DoubleTap {
 
 /// How large a scene is shown, as assistive technology reads and sets it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SceneReading {
+pub struct SceneReading {
     /// The size, in the scene's own unit; outside the bounds while a gesture pulls past them.
-    pub(crate) value: f64,
+    pub value: f64,
     /// The least and the greatest value.
-    pub(crate) bounds: (f64, f64),
+    pub bounds: (f64, f64),
     /// How much one step adds.
-    pub(crate) step: f64,
+    pub step: f64,
 }

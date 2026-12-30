@@ -483,6 +483,14 @@ status = { windows = "partial", macos = "partial", wayland = "missing", x11 = "m
 note = "`Video`, `VideoView` and `VideoProgress` over a player of `flui-video` (ADR-0604): the system shows the picture under the interface, so a video that plays builds nothing and asks for no frame, its position is a place, a moment and a speed, and one that nobody sees stands still and gives its decoder back after others. On the Web it is a `<video>` element, which plays what the browser can and waits for a press where a film is heard. On Windows it is Media Foundation's media engine, which draws by the graphics card into a buffer of its own that the window shows as it is, and plays files, addresses and HLS streams. On macOS and iOS it is AVFoundation's queue player, whose layer the window shows; on iOS it says what its sound does to that of other applications, and goes on after a call where the system says so; it is type-checked and has not run yet. The others have none and refuse a video with `NotYetOnThisHost`, whose place shows its placeholder."
 evidence = "The scripted player runs the rules, the holds, the position and the life of a video in `flui-platform` (`video`) and the widgets in `flui-widgets` (`video`), on every pull request."
 
+[[group.section.row]]
+id = "map-inside-the-ui"
+unheld = { windows = "drawn by FLUI, the same on every system: the headless tests hold it, no run against a server yet", macos = "drawn by FLUI, as on Windows", ios = "drawn by FLUI, as on Windows", android = "drawn by FLUI, as on Windows", wayland = "drawn by FLUI, as on Windows", x11 = "drawn by FLUI, as on Windows", web = "drawn by FLUI, as on Windows; that a browser lets a page read the tiles is the server's to say" }
+feature = 'Map inside the UI, held by the application'
+status = { windows = "partial", macos = "partial", wayland = "partial", x11 = "partial", ios = "partial", android = "partial", web = "partial", headless = "yes" }
+note = "`flui::map` draws the tiles of a server the application names (ADR-0613), with no view of the system's: a camera the application holds and moves, every gesture of `InteractiveViewer`, widgets as markers at places of the map, and the words of the source. A pan builds and lays out nothing. Vector tiles, lines and routes are not there yet."
+evidence = "`crates/flui-map/tests` run it over a scripted server in the headless window, on every pull request: which tiles are asked for and in what order, stand-ins, failures, gestures, flights and markers. `tile_seam_readback` of `flui-engine` holds that no pixel between two tiles shows what lies under them."
+
 [[group.section]]
 name = 'Displays and metrics'
 

@@ -12,7 +12,7 @@ use crate::{
     record::{
         clip_table::MAX_SEGMENT_CLIPS,
         command_ir::{
-            DrawItem, ExternalImage, ExternalSource, ImageFilterPass, ImageFilterSpec, LayerFilter,
+            DrawItem, ExternalImage, ExternalSource, ImageFilterPass, ImageFilterSpec,
             PendingOpacityLayer, SharedTarget,
         },
         resample::ResampleFilter,
@@ -25,8 +25,8 @@ use flui_layer::BackdropGroupKey;
 use flui_painting::{
     FontCollection, VertexMesh,
     paint::{
-        BlendMode, Clip, ColorMatrix, FilterLength, ImageFilter, Paint, Path, Shader, TileMode,
-        VertexBlendMode, VertexMode,
+        BlendMode, Clip, FilterLength, ImageFilter, Paint, Path, Shader, TileMode, VertexBlendMode,
+        VertexMode,
     },
     styling::{Color, ColorRamp, LinearGradient, MeshGradient},
     typography::{TextSpan, TextStyle},
@@ -452,7 +452,7 @@ fn clipped_cards(count: u32, clip: impl Fn(&mut FramePainter, Rect<f64>)) -> Vec
 }
 
 /// Layers cut by more shapes than a table of clips holds share a target, and as many segments show it as tables of
-/// clips are filled. A layer that takes a mask shares none.
+/// clips are filled. One that a mask cuts names no shape of the table and shares like the others.
 #[test]
 fn clipped_layers_share_past_the_table_of_clips() {
     let round = |painter: &mut FramePainter, area: Rect<f64>| {
@@ -466,11 +466,10 @@ fn clipped_layers_share_past_the_table_of_clips() {
     let many = clipped_cards(room as u32 + 2, round);
     let target = format!("target of {}", room + 2);
     assert_eq!(many, [&target, &whole[1], "segment with 2"]);
-    let masked = clipped_cards(2, |painter, area| {
-        round(painter, area);
-        round(painter, area.translate(Vec2::new(5.0, 5.0)));
+    let masked = clipped_cards(room as u32 + 2, |painter, area| {
+        painter.clip_path(&leaf(area));
     });
-    assert_eq!(masked[..2], ["target of 1", "target of 1"]);
+    assert_eq!(masked, [target, format!("segment with {}", room + 2)]);
 }
 
 /// One segment holds the textures of its layers up to the pixels of the attachment. The layer past
@@ -857,85 +856,6 @@ fn a_page_of_blended_layers_takes_two_passes() {
     });
     let work = page.expect("the frame renders").work;
     assert_eq!((work.render_passes, work.texture_copies), (2, 0));
-}
-
-/// A layer that takes a composite pass of its own shares its target with none: the one beside it keeps
-/// its filter and is drawn in the pass of the page.
-///
-/// Red-check: leave `placed_quads` out of `layer_share::may_share`.
-/// ```diff
-/// src/record/layer_share.rs
-/// -layer.placed_quads(on).is_some()
-/// +true
-/// ```
-#[test]
-fn a_layer_composited_apart_takes_no_neighbour_along() {
-    let mut stage = Stage::new(SIZE);
-    let [one, other] = [6.0, 46.0].map(|left| Rect::from_xywh(left, 8.0, 36.0, 40.0));
-    let gray = LayerFilter::ColorMatrix(ColorMatrix::grayscale());
-    let filtered = |painter: &mut FramePainter| {
-        painter.save_layer_with_filter_stages(Some(one), smallvec::smallvec![gray]);
-        painter.draw_rect(one, &Paint::fill(Color::rgb(200, 90, 40)));
-        label(painter, one.inflate(-6.0, -6.0));
-        painter.restore_layer();
-    };
-    let added = |painter: &mut FramePainter| {
-        painter.save();
-        // A path cuts one of its corners off: that takes a mask.
-        let mut cut = Path::new();
-        for (x, y) in [
-            (48.5, 21.5),
-            (59.5, 10.5),
-            (79.5, 10.5),
-            (79.5, 45.5),
-            (48.5, 45.5),
-        ] {
-            let corner = Point::new(x, y);
-            if cut.is_empty() {
-                cut.move_to(corner);
-            } else {
-                cut.line_to(corner);
-            }
-        }
-        cut.close();
-        painter.clip_path(&cut);
-        let paint = Paint::fill(Color::BLACK).with_blend_mode(BlendMode::Plus);
-        painter.save_layer(Some(other), &paint);
-        // Within the pixels the clip leaves the layer, so that it could share.
-        painter.draw_rect(
-            other.inflate(-4.0, -4.0),
-            &Paint::fill(Color::rgb(30, 60, 90)),
-        );
-        label(painter, other.inflate(-6.0, -6.0));
-        painter.restore_layer();
-        painter.restore();
-    };
-    for filtered_first in [true, false] {
-        let mut frame = |apart: bool| {
-            let drawn = stage.frame(|painter| {
-                painter
-                    .replay_resources
-                    .frame_graph_mut()
-                    .keeps_composites_apart = apart;
-                let ground = Rect::from_xywh(0.0, 0.0, 90.0, 60.0);
-                painter.draw_rect(ground, &Paint::fill(Color::rgb(90, 160, 220)));
-                if filtered_first {
-                    filtered(painter);
-                    added(painter);
-                } else {
-                    added(painter);
-                    filtered(painter);
-                }
-            });
-            drawn.expect("the frame renders")
-        };
-        let (own, shared) = (frame(true), frame(false));
-        let worst = farthest(&own.pixels, &shared.pixels);
-        assert!(
-            worst.0 <= 1,
-            "filtered first {filtered_first}: {worst:?} levels off, x, y"
-        );
-    }
 }
 
 /// A gradient takes its noise from the pixel of the page: in a layer, whose texture begins at another

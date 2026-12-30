@@ -22,6 +22,7 @@
 
 use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::work_track::WorkKind;
 use flui_foundation::{RenderId, TextDirection};
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions, SemanticsTree};
 use rustc_hash::FxHashMap;
@@ -93,6 +94,17 @@ impl PipelineOwner {
         )
         .entered();
 
+        // A pass that finds nothing marked assembles nothing, and is no work to tell of.
+        let assembles = self.scheduler.semantics_queue_len() > 0
+            || self.semantics_root_vacated
+            || self
+                .semantics_owner
+                .as_ref()
+                .is_some_and(|owner| owner.tree().is_empty());
+        let track = assembles.then(|| self.work_track.upgrade()).flatten();
+        let _pass = track
+            .as_deref()
+            .map(|track| track.open_pass(WorkKind::Semantics, "semantics"));
         self.scheduler.enter_phase(PhaseKind::Semantics);
         // Assembly runs authored code (configurations, Flow delegates). Every
         // return leaves the phase itself; an unwind leaves it here, so a host
