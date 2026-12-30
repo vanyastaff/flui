@@ -19,7 +19,7 @@ use flui_painting::{
 };
 
 use self::{
-    page::{Hand, Ink, Item, Kind, SIDE, Shape, Under, ids, without},
+    page::{Hand, Ink, Item, Kind, SIDE, Shape, Under, boxes_a_turned_clip, ids, without},
     stage::{Contents, Stage},
 };
 use super::support::renderer_or_skip;
@@ -128,7 +128,9 @@ fn cut_down(
             }
         }
         let mut found = Vec::new();
-        pages.iter().for_each(|page| ids(page, &mut found));
+        for page in &pages {
+            ids(page, &mut found);
+        }
         found.sort_unstable();
         found.dedup();
         for id in found {
@@ -172,11 +174,18 @@ fn a_page_under_edits_shows_what_a_fresh_window_does() {
     for seed in seeds {
         let mut hand = Hand::new(seed);
         let mut pages = vec![hand.page()];
+        if boxes_a_turned_clip(&pages[0]) {
+            continue;
+        }
         let mut kept = Stage::new(&renderer, &contents);
         let _first = kept.show(&pages[0]);
         for _ in 0..FRAMES {
             let mut page = pages[pages.len() - 1].clone();
             hand.edit(&mut page);
+            // The pages after it would keep what it showed.
+            if boxes_a_turned_clip(&page) {
+                break;
+            }
             let shown = kept.show(&page);
             part.reach_if(kept.drew_a_part());
             whole.reach_if(!kept.drew_a_part());

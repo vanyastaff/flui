@@ -1409,6 +1409,12 @@ The limits of `flui-engine`, each stated where the code holds it:
   viewport;
 - the bandwidth the retained target's blit costs on a tile-based mobile GPU is not measured.
 
+### A hidden draw under a turned clip moves the box of a filter
+
+> **Environments:** all · **Who it hurts:** An application whose fragment program, or blur that is not `Decal`, is over a clip turned by a map with a draw the clip hides whole · **Parity:** none (the engine)
+
+- A fragment program reads its place in the box of what its layer holds, and such a blur carries the edges of that box on. Under a map that turns, the renderer knows a clip and a draw by the upright boxes around them on the surface, which can meet where the two do not. So the hidden draw counts in the box, while the damage of a change, which is read in the space of the clip, says nothing of it shows and repaints nothing: the old picture stays until something else repaints the layer. What it takes: the box of a draw read in the space of the clips over it, in the bounds of the recorder (`crates/flui-engine/src/painter/bounds.rs`). The random scenes draw no such page (`boxes_a_turned_clip` in `crates/flui-engine/src/tests/random_scenes/page.rs`).
+
 ### A clamped blur over content 2^24 pixels away draws nothing
 
 > **Environments:** all · **Who it hurts:** An application whose filtered layer scrolls a list millions of pixels out of the window under a blur of `TileMode::Clamp` · **Parity:** none (the engine)

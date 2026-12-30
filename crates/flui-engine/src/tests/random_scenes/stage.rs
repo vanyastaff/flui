@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     sync::Arc,
 };
 
@@ -172,34 +173,34 @@ impl Publisher<'_, '_> {
             match &item.kind {
                 Kind::Ink(ink) => {
                     let description = format!("{ink:?}");
-                    told.push_str(&format!("{}: {description};", item.id));
+                    write!(told, "{}: {description};", item.id).expect("a string takes it");
                     let kept = self.chunks.get(&item.id);
-                    let chunk = match kept.filter(|(from, _)| *from == description) {
-                        Some((_, chunk)) => Arc::clone(chunk),
-                        None => {
-                            let version = self
-                                .writer
-                                .next_content_version()
-                                .expect("a content version");
-                            let mut canvas = Canvas::new();
-                            draw(&mut canvas, *ink, self.contents);
-                            let chunk = Arc::new(Chunk::new(owner, 0, version, canvas.finish()));
-                            self.chunks
-                                .insert(item.id, (description, Arc::clone(&chunk)));
-                            chunk
-                        }
+                    let same = kept.filter(|(from, _)| *from == description);
+                    let chunk = if let Some((_, chunk)) = same {
+                        Arc::clone(chunk)
+                    } else {
+                        let version = self
+                            .writer
+                            .next_content_version()
+                            .expect("a content version");
+                        let mut canvas = Canvas::new();
+                        draw(&mut canvas, *ink, self.contents);
+                        let chunk = Arc::new(Chunk::new(owner, 0, version, canvas.finish()));
+                        self.chunks
+                            .insert(item.id, (description, Arc::clone(&chunk)));
+                        chunk
                     };
                     content.chunk(chunk);
                 }
                 Kind::Under(under, items) => {
-                    told.push_str(&format!("{}: {under:?} (", item.id));
+                    write!(told, "{}: {under:?} (", item.id).expect("a string takes it");
                     content.push_effect(effect(*under, self.contents), owner, 0);
                     self.fill(items, content, told);
                     content.pop_effect();
                     told.push(')');
                 }
                 Kind::Node { at, items } => {
-                    told.push_str(&format!("{};", item.id));
+                    write!(told, "{};", item.id).expect("a string takes it");
                     let writer = &mut *self.writer;
                     let shown = self.nodes.entry(item.id).or_insert_with(|| Shown {
                         node: writer.mint_node(),

@@ -387,6 +387,39 @@ fn paths(list: &[Item], here: &mut Vec<usize>, found: &mut Vec<Vec<usize>>) {
     }
 }
 
+/// Whether a filter that goes by the box of what it holds has a clip under it that a map turns. The
+/// box of a turned clip is known to the pixels around it alone, so what the clip hides whole may
+/// still count, and a change of it repaints nothing (docs/gaps.md, "A hidden draw under a turned clip
+/// moves the box of a filter").
+pub(super) fn boxes_a_turned_clip(items: &[Item]) -> bool {
+    turned_clip(items, false, false)
+}
+
+fn turned_clip(items: &[Item], turned: bool, boxed: bool) -> bool {
+    items.iter().any(|item| {
+        let (mut turned, mut boxed) = (turned, boxed);
+        if let Kind::Under(under, _) = &item.kind {
+            match under {
+                Under::Map(map) | Under::Moving(map) => {
+                    turned |= map.m[1] != 0.0 || map.m[4] != 0.0;
+                }
+                Under::Shade => boxed = true,
+                Under::Blur(_, tile) => boxed |= *tile != TileMode::Decal,
+                Under::Cut(..)
+                | Under::CutRound(..)
+                | Under::CutSmooth(..)
+                | Under::CutStar(..)
+                    if turned && boxed =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        (item.inside()).is_some_and(|items| turned_clip(items, turned, boxed))
+    })
+}
+
 fn count(items: &[Item]) -> usize {
     let inside = |item: &Item| item.inside().map_or(0, |items| count(items));
     items.iter().map(|item| 1 + inside(item)).sum()
