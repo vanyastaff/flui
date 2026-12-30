@@ -144,8 +144,19 @@ const LEANS: [[f64; 2]; 4] = [[8.0, 3.0], [5.0, 7.0], [2.0, 9.0], [8.0, -3.0]];
 /// Red-check: both sides of an edge take the same samples first
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let reached = vec4<f32>(there.share) >= select(threshold, 1.0 - threshold, is_other);
-/// +    let reached = vec4<f32>(there.share) >= threshold;
+/// -    let reached = vec4<f32>(share) >= select(threshold, 1.0 - threshold, is_other);
+/// +    let reached = vec4<f32>(share) >= threshold;
+/// ```
+///
+/// Red-check: one row and one column answer for four pixels, as the plain derivatives of an Adreno do
+/// (Mesa's software device answers `dpdxCoarse` for each pixel)
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let toward = vec2<f32>(dpdxFine(alpha), dpdyFine(alpha));
+/// +    let is_second = fract(floor(in.clip_pos.xy) * 0.5) > vec2<f32>(0.25);
+/// +    let of_row = select(alpha, alpha - dpdyFine(alpha), is_second.y);
+/// +    let of_column = select(alpha, alpha - dpdxFine(alpha), is_second.x);
+/// +    let toward = vec2<f32>(dpdxFine(of_row), dpdyFine(of_column));
 /// ```
 #[test]
 fn cut_outs_that_meet_at_an_edge_leave_no_gap() {
@@ -209,7 +220,15 @@ fn an_edge_of_a_low_alpha_lies_where_that_of_a_whole_one_does() {
 }
 
 /// The edge of a cut-out and that of a solid mesh along the same line part the samples as two meshes do:
-/// each sample is asked for where the device has it.
+/// each sample is asked for where the device has it. So they do where the two lie 1/64 of a pixel apart,
+/// about as far as a device may round one line two ways.
+///
+/// Red-check: a cut-out ends right at its edge
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let share = there.share + CUTOUT_REACH * (1.0 - texel.past);
+/// +    let share = there.share;
+/// ```
 ///
 /// Red-check: the samples are the other way up
 /// ```diff
@@ -237,20 +256,28 @@ fn a_cut_out_and_a_solid_edge_leave_no_gap() {
         // Where the alpha is half way in the middle row, in pixels from the left.
         let start = (727.5 + f64::midpoint(across, down) - 50.0 * down) / across;
         let [right, up] = [across, -down].map(|part| part / across.hypot(down));
-        // Four units wide, its right side on the line.
-        let mut solid = MeshInstance3d::new(
-            Mesh3d::quad(4.0, 8.0),
-            PbrMaterial::from_color(Color::BLACK, 1.0).emissive([GLOW; 3]),
-            Matrix4::IDENTITY,
-        );
-        solid.transform = Matrix4::translation(start / 50.0 - 1.6 - 2.0 * right, -2.0 * up, 0.0)
-            * Matrix4::rotation_z(up.atan2(right));
-        let cut = cutout(leaning(slope, 1, false), 0.5, [GLOW; 3]);
-        let scene = unlit(front_orthographic())
-            .with_msaa_samples(4)
-            .with_instance(solid)
-            .with_instance(wall(cut));
-        assert_no_gap(&renderer, scene, &format!("{slope:?}"));
+        for apart in [0.0, 1.0 / 64.0] {
+            // Four units wide, its right side on the line.
+            let mut solid = MeshInstance3d::new(
+                Mesh3d::quad(4.0, 8.0),
+                PbrMaterial::from_color(Color::BLACK, 1.0).emissive([GLOW; 3]),
+                Matrix4::IDENTITY,
+            );
+            let back = 2.0 + apart / 50.0;
+            solid.transform =
+                Matrix4::translation(start / 50.0 - 1.6 - back * right, -back * up, 0.0)
+                    * Matrix4::rotation_z(up.atan2(right));
+            let cut = cutout(leaning(slope, 1, false), 0.5, [GLOW; 3]);
+            let scene = unlit(front_orthographic())
+                .with_msaa_samples(4)
+                .with_instance(solid)
+                .with_instance(wall(cut));
+            assert_no_gap(
+                &renderer,
+                scene,
+                &format!("{slope:?}, {apart} of a pixel apart"),
+            );
+        }
     }
 }
 
