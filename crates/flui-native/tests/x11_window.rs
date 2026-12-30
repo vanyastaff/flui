@@ -121,6 +121,18 @@ mod cases {
             "a_decorated_window_is_placed_and_measured_by_its_frame",
             a_decorated_window_is_placed_and_measured_by_its_frame,
         ),
+        (
+            "a_window_of_a_fixed_size_takes_the_size_it_is_asked_for",
+            a_window_of_a_fixed_size_takes_the_size_it_is_asked_for,
+        ),
+        (
+            "a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it",
+            a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it,
+        ),
+        (
+            "a_minimized_window_comes_back_in_the_mode_it_is_asked_for",
+            a_minimized_window_comes_back_in_the_mode_it_is_asked_for,
+        ),
         ("the_x11_window_conforms", the_x11_window_conforms),
         (
             "a_window_names_itself_to_a_portal_by_its_xid",
@@ -1423,6 +1435,11 @@ mod cases {
     /// A window kept while it was open is unmapped, not destroyed, once it
     /// closes. Red-check: with `X11Window::retire` destroying the window
     /// whatever was recorded, the server no longer has the kept window.
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -NativeFate::Keep => xcb.unmap_window(xid).map(drop),
+    /// +NativeFate::Keep => xcb.destroy_window(xid).map(drop),
+    /// ```
     fn a_window_kept_past_its_close_is_unmapped_not_destroyed() {
         close_a_kept_window(KeepAt::Open);
     }
@@ -1430,6 +1447,13 @@ mod cases {
     /// A keep the handler's release makes is honoured: the fate settles after
     /// the release. Red-check: with `X11Window::retire` settling the fate
     /// before the release, the server no longer has the kept window.
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -let fate = retirement.settle();
+    /// @@
+    /// +let fate = retirement.settle();
+    ///  self.delivery.clear_then(move || {
+    /// ```
     fn a_keep_the_handler_release_makes_is_honoured() {
         close_a_kept_window(KeepAt::HandlerRelease);
     }
@@ -1438,6 +1462,11 @@ mod cases {
     /// reaches the caller, and the handler is still let go of and the X
     /// window destroyed. Red-check: with `X11Window::close` running its steps
     /// uncontained, the handler stays held and the server keeps the window.
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -failure.contain(|| self.delivery.dispatch_close());
+    /// +self.delivery.dispatch_close();
+    /// ```
     fn a_close_whose_handler_panics_still_releases_the_window() {
         let platform = X11Platform::try_new().expect("the X11 platform");
         let server = RustConnection::connect(None)
@@ -2227,6 +2256,28 @@ mod cases {
     /// Red-check: write one of the two marks, leave the hint once the window
     /// has the focus or is hidden, ask for the end of no mark but the window's
     /// own, or leave the mark out as a hidden window is shown.
+    /// ```diff linux
+    /// src/window/linux/x11/window/manager_hints.rs
+    /// -self.send_state(StateAction::Add, mark, 0);
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/x11/window/manager_hints.rs
+    /// -self.ask_attention(false);
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/x11/window/manager_hints.rs
+    /// -self.record.borrow_mut().asks_attention = asks;
+    /// +let asked = std::mem::replace(&mut self.record.borrow_mut().asks_attention, asks);
+    /// @@
+    /// -} else {
+    /// -    self.send_state(StateAction::Remove, mark, 0);
+    /// +} else if asked {
+    /// +    self.send_state(StateAction::Remove, mark, 0);
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -self.keep_attention();
+    /// ```
     fn a_window_asks_for_attention_until_it_has_the_focus() {
         const URGENCY: u32 = 1 << 8;
         /// `_NET_WM_STATE`'s actions.
@@ -2841,6 +2892,12 @@ mod cases {
     /// taking the selection and announcing it with `MANAGER` as one does.
     /// Red-check: hear no change of the selection's owner, and the window
     /// keeps saying it cannot tell a covering after each way of going.
+    /// ```diff linux
+    /// src/window/linux/x11/window/compositing.rs
+    /// -matches!(event, Event::XfixesSelectionNotify(notify) if self.heard && notify.selection == self.selection)
+    /// +let _ = event;
+    /// +false
+    /// ```
     fn a_compositing_manager_that_goes_gives_the_covering_report_back() {
         use flui_platform::WindowCapability;
         const UNAVAILABLE: WindowCapability =
@@ -2962,6 +3019,126 @@ mod cases {
             .expect("a window shows");
         fixture.settle();
         assert!(fixture.window.state().visible, "shown again");
+    }
+
+    /// A window the user cannot resize takes the size its application asks
+    /// for: the limits it is held at move with the request, since a window
+    /// manager holds every request between them (Mutter, KWin).
+    fn a_window_of_a_fixed_size_takes_the_size_it_is_asked_for() {
+        let mut fixture = X11Fixture::open_with_options(
+            WindowOptions::default()
+                .title("fixed")
+                .size(flui_platform::WindowExtent::try_new(Size::new(400.0, 300.0)).expect("one"))
+                .resizable(false),
+            RecordingWindowHandler::new(),
+        );
+        let asked = Size::new(520.0, 260.0);
+        fixture
+            .window
+            .admit_and_apply(WindowCommand::SetSize(
+                flui_platform::WindowExtent::try_new(asked).expect("an extent"),
+            ))
+            .expect("a window is resized");
+        assert_eq!(held_between(&fixture), Some(((520, 260), (520, 260))));
+        fixture.settle();
+        assert_eq!(fixture.window.state().content_size, asked);
+        assert_eq!(held_between(&fixture), Some(((520, 260), (520, 260))));
+    }
+
+    /// A window of a fixed size covers the screen when it is asked to and
+    /// returns to its own size, not the screen's, whichever came first: a
+    /// window manager keeps a window whose limits leave it one size out of a
+    /// mode that has another, or in one it was fixed in (KWin, Xfwm).
+    fn a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it() {
+        use WindowCommand::{SetMode, SetResizable};
+        for mode in [WindowMode::Maximized, WindowMode::Fullscreen] {
+            // Each step is what the window is asked in one turn, with the
+            // window manager's answers after it.
+            let ways: [(&[&[WindowCommand]], _); 4] = [
+                (&[&[SetResizable(false)], &[SetMode(mode)]], true),
+                (&[&[SetMode(mode)], &[SetResizable(false)]], true),
+                (
+                    &[
+                        &[SetMode(mode)],
+                        &[SetMode(WindowMode::Minimized)],
+                        &[SetResizable(false)],
+                        &[SetMode(mode)],
+                    ],
+                    true,
+                ),
+                (
+                    &[
+                        &[SetMode(mode)],
+                        &[SetMode(WindowMode::Normal), SetResizable(false)],
+                    ],
+                    false,
+                ),
+            ];
+            for (steps, covers) in ways {
+                let case = format!("{steps:?}");
+                let mut fixture = X11Fixture::open("fixed, over the screen");
+                for step in steps {
+                    for command in *step {
+                        fixture
+                            .window
+                            .admit_and_apply(command.clone())
+                            .expect("applied");
+                    }
+                    fixture.settle();
+                }
+                if covers {
+                    assert_eq!(fixture.window.state().mode, mode, "{case}");
+                    assert_eq!(held_between(&fixture), None, "{case}");
+                }
+                fixture
+                    .window
+                    .admit_and_apply(SetMode(WindowMode::Normal))
+                    .expect("applied");
+                fixture.settle();
+                let state = fixture.window.state();
+                assert_eq!(state.mode, WindowMode::Normal, "{case}");
+                assert_eq!(state.content_size, Size::new(400.0, 300.0), "{case}");
+                let own = (400, 300);
+                assert_eq!(held_between(&fixture), Some((own, own)), "{case}");
+            }
+        }
+    }
+
+    /// A minimized window comes back in the mode it is asked for, also under
+    /// a window manager that keeps it mapped while it is minimized (Mutter).
+    fn a_minimized_window_comes_back_in_the_mode_it_is_asked_for() {
+        for mode in [
+            WindowMode::Normal,
+            WindowMode::Maximized,
+            WindowMode::Fullscreen,
+        ] {
+            let mut fixture = X11Fixture::open("minimized and back");
+            let watcher = watch_root();
+            let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
+            for asked in [WindowMode::Minimized, mode] {
+                fixture
+                    .window
+                    .admit_and_apply(WindowCommand::SetMode(asked))
+                    .expect("a managed window changes its mode");
+                fixture.settle();
+                assert_eq!(fixture.window.state().mode, asked, "then {mode:?}");
+            }
+            assert!(fixture.readback().focused, "{mode:?}: it has the keyboard");
+            // Openbox unmaps the windows it minimizes, and maps them back without
+            // the message Mutter needs.
+            let asked = asked_of_the_manager(&watcher, active_window).count();
+            assert_eq!(asked, 1, "{mode:?}: asked to come forward");
+        }
+    }
+
+    /// The least and the greatest content size `WM_NORMAL_HINTS` holds the
+    /// window between.
+    fn held_between(fixture: &X11Fixture) -> Option<((i32, i32), (i32, i32))> {
+        let hints = x11rb::properties::WmSizeHints::get_normal_hints(&fixture.server, fixture.xid)
+            .expect("request")
+            .reply()
+            .expect("the hints")?;
+        hints.min_size.zip(hints.max_size)
     }
 
     /// A `SetMode` the window manager carries out in several answers changes
@@ -3603,6 +3780,14 @@ mod cases {
     /// too when it closes without a word.
     ///
     /// Red-check: keep the saver suspended past the close; suspend nothing.
+    /// ```diff linux
+    /// src/window/linux/x11/window.rs
+    /// -self.screen_on.let_go();
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/x11/window/screen.rs
+    /// -saver.suspend(true);
+    /// ```
     fn a_window_keeps_the_servers_screen_saver_off() {
         use x11rb::protocol::screensaver::{ConnectionExt as _, State};
         use x11rb::protocol::xproto::{Blanking, Exposures, ScreenSaver};
@@ -3683,6 +3868,12 @@ mod cases {
     /// end of it, also by the window's close.
     ///
     /// Red-check: suspend the server's saver alone.
+    /// ```diff linux
+    /// src/window/linux/desktop_idle.rs
+    /// -if let Err(error) = keep(connect(), &application, dropped).await {
+    /// +let _ = (&application, dropped);
+    /// +if let Err(error) = Ok::<(), zbus::Error>(()) {
+    /// ```
     fn a_window_keeps_the_desktops_session_from_idling() {
         let Some(session) = SessionSaver::serve() else {
             eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");

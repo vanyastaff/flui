@@ -420,6 +420,8 @@ mod scene3d_glb_layout;
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
 mod scene3d_glb_maps;
+#[path = "scene3d_glb_packed.rs"]
+mod scene3d_glb_packed;
 #[path = "scene3d_glb_quantized.rs"]
 mod scene3d_glb_quantized;
 #[path = "scene3d_morph_targets.rs"]
@@ -2098,6 +2100,7 @@ fn text_contract() {
         "text",
         &[
             ("exact_profiles_reach_every_measurement_and_painted_run", text_layout_pipeline::exact_profiles_reach_every_measurement_and_painted_run),
+            ("a_limit_holds_every_kind_of_sizing_to_its_factor", text_layout_pipeline::a_limit_holds_every_kind_of_sizing_to_its_factor),
             ("exact_frontier_is_complete_and_does_not_publish_stale_geometry", text_layout_pipeline::exact_frontier_is_complete_and_does_not_publish_stale_geometry),
             ("captured_answers_reach_retained_clones_without_reshaping_old_geometry", text_layout_pipeline::captured_answers_reach_retained_clones_without_reshaping_old_geometry),
             ("captured_live_geometry_rejects_conflicts_after_warm_eviction", text_layout_pipeline::captured_live_geometry_rejects_conflicts_after_warm_eviction),

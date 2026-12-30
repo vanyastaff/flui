@@ -18,6 +18,10 @@ use super::{
 /// The `mode` of a primitive of triangles, which is what one without a `mode` is.
 const TRIANGLES: usize = 4;
 
+/// The most indices the primitives of a file may have, together: six for each vertex it may have, as a closed
+/// surface has. Many primitives may name one list of them.
+const MAX_TOTAL_INDICES: usize = 6 * MAX_GLB_TOTAL_VERTICES;
+
 /// A mesh of a file.
 pub(super) struct Parts {
     /// The triangles of each material.
@@ -65,6 +69,7 @@ impl Parts {
 struct Allowance {
     primitives: usize,
     vertices: usize,
+    indices: usize,
     /// What its morph targets take.
     targets: TargetAllowance,
 }
@@ -84,6 +89,12 @@ impl Allowance {
         self.vertices = left.ok_or(GlbError::InvalidAccessor)?;
         Ok(())
     }
+
+    fn take_indices(&mut self, count: usize) -> Result<(), GlbError> {
+        let left = self.indices.checked_sub(count);
+        self.indices = left.ok_or(GlbError::InvalidAccessor)?;
+        Ok(())
+    }
 }
 
 /// The meshes `root` lists, in its order. A primitive of points or lines is left out.
@@ -96,6 +107,7 @@ pub(super) fn read_meshes(
     let mut allowance = Allowance {
         primitives: MAX_GLB_PRIMITIVES,
         vertices: MAX_GLB_TOTAL_VERTICES,
+        indices: MAX_TOTAL_INDICES,
         targets: TargetAllowance::new(),
     };
     let mut read = Vec::new();
@@ -166,7 +178,10 @@ fn read_triangles(
     }
 
     let indices = match whole_number(primitive, "indices")? {
-        Some(at) => buffers.indices(at)?,
+        Some(at) => {
+            allowance.take_indices(buffers.count(at)?)?;
+            buffers.indices(at)?
+        }
         None => (0..count as u32).collect(),
     };
     let are_triangles = !indices.is_empty() && indices.len().is_multiple_of(3);

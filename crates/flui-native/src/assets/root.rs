@@ -54,6 +54,15 @@ mod tests {
     /// the current directory.
     ///
     /// Red-check: accept a relative development root, or fall back to `.`.
+    /// ```diff
+    /// src/assets/root.rs
+    /// -        && development.is_absolute()
+    /// ```
+    /// ```diff
+    /// src/assets/root.rs
+    /// -    resources.map(|resources| resources.join(PACKAGE_DIR))
+    /// +    Some(resources.unwrap_or_else(|| PathBuf::from(".")).join(PACKAGE_DIR))
+    /// ```
     #[test]
     fn a_package_root_is_never_the_current_directory() {
         let project = std::env::temp_dir().join("project");

@@ -64,7 +64,6 @@ impl ViewState<Marked> for MarkedState {
             .child_point(AlignmentDirectional::CENTER_START);
         let text = Text::new(PARAGRAPH).anchor(&self.phrase, place_of(view.phrase));
         Column::new((
-            SizedBox::height(24.0).child(Text::new(format!("Reported: {}", last.get(ctx)))),
             TextAnchorObserver::new(
                 &self.phrase,
                 move |ctx, place| last.set(ctx, reported(place)),
@@ -74,6 +73,7 @@ impl ViewState<Marked> for MarkedState {
                     over(dot),
                 ])),
             ),
+            Text::new(format!("Reported: {}", last.get(ctx))),
         ))
         .cross_axis_alignment(CrossAxisAlignment::Start)
     }

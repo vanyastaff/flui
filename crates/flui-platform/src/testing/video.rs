@@ -1,5 +1,8 @@
 //! The double of the system's player of videos (ADR-0154 §10, ADR-0604 §5).
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod conformance;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;

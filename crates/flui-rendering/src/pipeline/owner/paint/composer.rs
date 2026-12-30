@@ -1,6 +1,7 @@
 //! The composer that replays paint fragments into the contents of the boundaries a pass paints,
 //! and the outcome it hands to `run_paint`.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
@@ -209,6 +210,17 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
 
     pub(super) fn note_measured(&mut self) {
         self.counts.nodes_measured += 1;
+    }
+
+    /// The children the operation at `at` splices, each at its laid-out place or at the one the
+    /// operation names; `None` for any other operation. They are read in place: an operation is
+    /// as large as a run, and most are this.
+    pub(super) fn children_at(&mut self, at: usize) -> Option<(Range<usize>, Option<Offset>)> {
+        match self.work.recorder.0.ops_mut().get(at)? {
+            FragmentOp::Children(slots) => Some((slots.clone(), None)),
+            &FragmentOp::ChildAt { index, offset } => Some((index..index + 1, Some(offset))),
+            _ => None,
+        }
     }
 
     /// Takes the operation at `at` of the fragment being replayed out of the pass's
@@ -599,15 +611,15 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// local to that run; a run of another paint seals the open chunk first,
     /// so a chunk's ordinal names its place in one paint of its owner. The
     /// recorder records the next run into the emptied buffer.
-    pub(super) fn append_run(&mut self, visit: &PaintVisit, mut run: DisplayList) {
+    pub(super) fn append_run(&mut self, visit: &PaintVisit, run: &mut DisplayList) {
         // An empty run draws nothing, so it seals nothing; it is still
         // appended for the refusal counts it carries.
         if !run.is_empty() && self.build().open_run.is_none_or(|open| open.id != visit.id) {
             self.seal_picture();
             self.build().open_run = Some(*visit);
         }
-        self.build().open.append_isolated(&mut run);
-        self.work.recorder.0.record_into(run);
+        self.build().open.append_isolated(run);
+        self.work.recorder.0.record_into(std::mem::take(run));
     }
 
     /// Seals the open run into a chunk: the one the boundary published

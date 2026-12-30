@@ -1147,6 +1147,21 @@ mod cases {
     /// Red-check: name the last input for both; hand back the token of a
     /// request that was taken back; ask for a token of its own with an
     /// activation that names no input.
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    /// -!needs_token || self.ask_for_token(TokenPurpose::Attention, None)
+    /// +!needs_token || self.ask_for_token(TokenPurpose::Attention, self.last_input.latest())
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/wayland/activation.rs
+    /// -TokenPurpose::Attention if self.asks_attention => self.attention = Some(token),
+    /// +TokenPurpose::Attention => self.attention = Some(token),
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    /// -None => self.ask_attention(true),
+    /// +None => self.ask_for_token(TokenPurpose::Activation, None),
+    /// ```
     fn a_window_asks_for_attention_with_a_token_that_names_no_input() {
         let session = Session::open(
             Offer::default()
@@ -1193,8 +1208,17 @@ mod cases {
     /// with the token the desktop gave for that, once: the application is told to show
     /// it and to activate it, and asks for no token of its own.
     ///
-    /// Red-check: drop `come_forward` from the show or from the activation; spend the
-    /// token without the show.
+    /// Red-check: drop `come_forward` from the show or from the activation.
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    ///  if !self.visible.replace(shows) && shows {
+    /// -    self.come_forward();
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    /// -if self.come_forward() {
+    /// +if false {
+    /// ```
     fn a_window_shown_for_a_choice_comes_forward_with_the_token_of_it() {
         let session = Session::open(
             Offer::default()
@@ -1235,6 +1259,15 @@ mod cases {
             2,
             "once each"
         );
+
+        // The show alone brings a hidden window forward.
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        choose("third");
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the token of the show", |session| {
+            session.compositor.heard().given_tokens == ["chosen", "again", "third"]
+        });
     }
 
     /// An alert is the compositor's bell where it has one, which rings no more
@@ -1292,6 +1325,10 @@ mod cases {
     /// the desktop's session, which the window says.
     ///
     /// Red-check: keep the inhibitor past the close.
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    /// -failure.contain(|| self.screen_on.let_go());
+    /// ```
     fn a_window_keeps_its_output_from_idling() {
         let lit = |session: &Session| session.window.state().capabilities.keeps_screen_on();
         let session = Session::open(

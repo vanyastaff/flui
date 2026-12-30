@@ -464,6 +464,11 @@ mod tests {
                 json!({ "window": window, "state": "building" }),
                 true,
             ),
+            (
+                "perf.read",
+                json!({ "window": window, "journal": "work" }),
+                true,
+            ),
             ("perf.start", json!({ "window": window }), false),
             ("perf.stop", json!({ "window": window }), false),
             (

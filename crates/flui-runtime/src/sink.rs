@@ -300,6 +300,24 @@ pub trait FrameSink {
         let _ = into;
     }
 
+    /// Whether the sink keeps, from the next [`Self::submit`] on, when each step of a frame's
+    /// raster ran and when each of its GPU passes did, for [`Self::take_frame_timings`]. The
+    /// runtime says so before each frame it sends: `true` while a perf span of the window holds a
+    /// time line (ADR-0603 §3). A sink that times neither keeps the default.
+    fn keep_frame_timings(&mut self, keep: bool) {
+        let _ = keep;
+    }
+
+    /// Move into `into` the timings of the frames this sink was handed, kept since the last
+    /// call, each under the epoch its frame was submitted with. The runtime asks after each
+    /// frame it sends while [`Self::keep_frame_timings`] was told `true`, so the timings of a
+    /// window's last frame wait for its next one. A frame's steps come with or after its
+    /// verdict, its passes a frame or two later, and a frame redrawn at a tick of its motion
+    /// tracks has a second set under the same epoch.
+    fn take_frame_timings(&mut self, into: &mut Vec<flui_foundation::FrameTiming>) {
+        let _ = into;
+    }
+
     /// Take the raster counters of the frame this sink just answered inline in
     /// [`Self::submit`], when the sink renders synchronously on a raster
     /// backend that records them. Queued frames carry their counters on their

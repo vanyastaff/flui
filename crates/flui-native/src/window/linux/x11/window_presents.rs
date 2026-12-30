@@ -382,6 +382,11 @@ mod tests {
     /// since no completion will come. A frame that waits for nothing starts all the same.
     ///
     /// Red-check: count the presents made alone, and two frames start for one room.
+    /// ```diff
+    /// src/window/linux/x11/window_presents.rs
+    /// -chain.state(self.turns.on_their_way())
+    /// +chain.state(0)
+    /// ```
     #[test]
     fn a_frame_on_its_way_keeps_its_room() {
         let mut window = Window::of(FrameLatency::Low);
@@ -450,6 +455,15 @@ mod tests {
     /// nothing of holds back neither.
     ///
     /// Red-check: let each tick go, and the frame after it finds the chain full.
+    /// ```diff
+    /// src/window/linux/x11/window_presents.rs
+    /// -self.turns.tick_starts();
+    /// -}
+    /// -room
+    /// +self.turns.tick_starts();
+    /// +}
+    /// +true
+    /// ```
     #[test]
     fn a_tick_has_the_room_no_frame_needs() {
         let mut untold = WindowPresents::default();
@@ -500,6 +514,16 @@ mod tests {
     /// Red-check: take the newest present for a frame's own, and a window that animates answers
     /// a resize later at each frame; or the present before for a frame the next one replaced,
     /// and the resize is answered before either is drawn.
+    /// ```diff
+    /// src/window/linux/x11/window_presents.rs
+    /// -let present = self.in_flight.that_shows(frame);
+    /// +let present = self.in_flight.on_its_way();
+    /// ```
+    /// ```diff
+    /// src/window/linux/x11/window_presents.rs
+    /// -Some(next) => Drawn::By(Some(OnItsWay::Frame(next))),
+    /// +Some(next) => Drawn::By(self.in_flight.on_its_way().map(OnItsWay::Present)),
+    /// ```
     #[test]
     fn a_resize_waits_for_the_present_of_its_frame() {
         let mut window = Window::of(FrameLatency::Balanced);
@@ -556,6 +580,11 @@ mod tests {
     ///
     /// Red-check: take the newest on its way, and the window manager is told of a frame of
     /// the old size.
+    /// ```diff
+    /// src/window/linux/x11/window_presents.rs
+    /// -self.became_of_last()
+    /// +Drawn::By(self.on_its_way())
+    /// ```
     #[test]
     fn a_frame_that_drew_nothing_is_not_answered_by_those_before_it() {
         let mut window = Window::of(FrameLatency::Balanced);

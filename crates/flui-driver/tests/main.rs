@@ -22,6 +22,8 @@ mod coordinates;
 mod deep_trees;
 mod device;
 #[cfg(any(unix, windows))]
+mod emulation;
+#[cfg(any(unix, windows))]
 mod events;
 mod explore;
 // The tests `Found::to_test` writes from failures of the shop, compiled and run here as they were written.

@@ -2161,7 +2161,7 @@ handlers.
 **Choice:** `EditableTextState::wrap_double_tap_word_select` composes the
 generic `flui_widgets::GestureDetector` as the OUTER parent of
 `install_pointer_handlers`'s `Listener`-based field, not the reverse.
-`Listener` stays arena-free, so plain tap-to-place-caret and
+`Listener` acts before the arena decides, so plain tap-to-place-caret and
 drag-to-select are unaffected by the double-tap
 recognizer's presence next to them. `GestureDetector`'s
 `DoubleTapGestureRecognizer` watches the SAME pointer stream in parallel
@@ -2180,16 +2180,23 @@ position" with a different one. A double-tap and a keyboard word-jump can
 therefore disagree at the exact boundary between two segments; they are not
 unified behind one primitive.
 The same callback makes the contact go on by word: what the drag selected stays selected
-and grows word by word (`PressUnit`). A finger selects nothing more after it, since it is
-seldom still between down and up. The clicks after the second are counted in the field
+and grows word by word (`PressUnit`). A finger goes on as a long press of the word does, under
+the magnifier, once it has left the reach of a tap. The clicks after the second are counted in the field
 (`PressRun`), from the one this callback found and by the rule `TapAndDragGestureRecognizer`
 counts by, `GestureSettings::continues_taps`: a third selects a paragraph, or a line on
 Linux, and so on by platform (`PressUnit::of`).
 
 **Why the field counts on.** A press places its caret at once, though an ancestor holds the
 arena, so it goes through `Listener`; `TapAndDragGestureRecognizer` tells of a press only
-when it has won. The double tap stays in the arena, where it takes the contact from the
-scrollable around the field.
+when it has won.
+
+**Whose contact a drag is.** `SelectionClaim`, a recognizer on the same `Listener`, joins the
+arena for the field's contact and accepts it once it leaves a tap's reach while it selects
+(`SelectionDrag::takes_its_contact`): a mouse or a pen that drags, a finger that drags on from
+a double tap. A page that scrolls or a `SelectionArea` around the field then lose it. The
+double-tap recognizer cannot do that, since it gives up a contact that moves so far. A finger
+that has not tapped twice claims nothing, so it scrolls the page or the field. A second tap that
+rests until it is a long press goes on as that long press: on iOS it moves the caret.
 
 **Consequences, named rather than left to be discovered:**
 

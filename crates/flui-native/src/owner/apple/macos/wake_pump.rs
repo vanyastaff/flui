@@ -428,6 +428,12 @@ mod tests {
     /// has the asking runtime checked out and its hook answers `Busy`; the
     /// counter app aborted on start that way. The arm schedules the look
     /// instead of taking it. Red-check: consult in `arm` again.
+    /// ```diff macos
+    /// src/owner/apple/macos/wake_pump.rs
+    /// -        self.ticks.arm();
+    /// +        let _ = self.consult();
+    /// +        self.ticks.arm();
+    /// ```
     #[test]
     fn an_arm_schedules_the_look_instead_of_consulting() {
         use std::sync::atomic::AtomicUsize;
@@ -463,6 +469,12 @@ mod tests {
     /// A look that finds nothing armed stops the chain: the next look comes
     /// with a redraw request, a window's run or an owner turn. Red-check:
     /// leave the tick's instant queued.
+    /// ```diff macos
+    /// src/owner/apple/macos/wake_pump.rs
+    ///  self.pending_at,
+    /// -                0,
+    /// +                self.pending_at,
+    /// ```
     #[test]
     fn an_empty_look_stops_the_chain() {
         let (pump, app, _run) = silent_pump();
@@ -483,6 +495,11 @@ mod tests {
     /// pump's delivery built, however late, raises the pump's count and asks
     /// for the look that delivers the same instant again. Red-check: build
     /// the window's delivery with `WindowDelivery::new`.
+    /// ```diff macos
+    /// src/owner/apple/pump_delivery.rs
+    /// -        WindowDelivery::counting_frames(handler, capabilities, frames).after_each_run(look),
+    /// +        WindowDelivery::new(handler, capabilities),
+    /// ```
     #[test]
     fn a_frame_of_a_pump_window_lets_the_deadline_be_delivered_again() {
         use std::sync::atomic::AtomicUsize;
@@ -536,6 +553,14 @@ mod tests {
     /// A tick whose hook panics is contained by the GCD boundary, and must not
     /// leave the expired tick looking queued: `arm` would then refuse every
     /// later deadline. Red-check: drop the `TickEnd` guard.
+    /// ```diff macos
+    /// src/owner/apple/macos/wake_pump.rs
+    /// -        let _end = TickEnd {
+    /// -            ticks: &self.ticks,
+    /// -            generation,
+    /// -            pending_at: self.ticks.pending_at.load(Ordering::Acquire),
+    /// -        };
+    /// ```
     #[test]
     fn a_tick_whose_hook_panics_leaves_no_tick_queued() {
         let (pump, app, _run) = silent_pump();
@@ -565,6 +590,18 @@ mod tests {
     /// A hook that scheduled a newer tick before it panicked keeps that tick:
     /// only the failed tick stops reading as queued. Red-check: clear
     /// `pending_at` without comparing the generation and instant.
+    /// ```diff macos
+    /// src/owner/apple/macos/wake_pump.rs
+    /// -        if self.ticks.generation.load(Ordering::Acquire) == self.generation {
+    /// -            let _ = self.ticks.pending_at.compare_exchange(
+    /// -                self.pending_at,
+    /// -                0,
+    /// -                Ordering::AcqRel,
+    /// -                Ordering::Acquire,
+    /// -            );
+    /// -        }
+    /// +        self.ticks.pending_at.store(0, Ordering::Release);
+    /// ```
     #[test]
     fn a_tick_whose_hook_rearms_then_panics_keeps_the_newer_tick() {
         use std::sync::atomic::AtomicBool;

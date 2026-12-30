@@ -180,6 +180,10 @@ impl DrawBatcher {
             return;
         }
 
+        let hairline = (paint.style == PaintStyle::Stroke && paint.stroke_width <= 0.0)
+            .then(|| within_miter_limit(paint, 0.0));
+        let paint = hairline.as_deref().unwrap_or(paint);
+
         // The pixels of a stroke without anti-aliasing are whole, so one thinner than a pixel would
         // miss some: it is a hairline of a fainter colour whatever draws it (ADR-0454 §5).
         let whole_pixels = (!paint.anti_alias).then(|| effective_stroke_paint(paint, state));
@@ -473,6 +477,22 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
     Rect::from_ltrb(left, top, right, bottom)
 }
 
+/// The miter limit up to which a corner of a stroke a pixel wide stays within two pixels of its
+/// path.
+const SHORT_MITER: f64 = 4.0;
+
+/// `paint` of a stroke `width` pixels wide that is drawn a pixel wide, with its corners cut to no more
+/// than two pixels past what they would reach at its own width, which is what the extent of a display
+/// list tells. `FramePainter::go_beneath` adds those two.
+fn within_miter_limit(paint: &Paint, width: f64) -> std::borrow::Cow<'_, Paint> {
+    let most = SHORT_MITER + paint.stroke_miter_limit * width;
+    if paint.stroke_miter_limit.is_finite() && paint.stroke_miter_limit > most {
+        std::borrow::Cow::Owned(paint.clone().with_stroke_miter_limit(most))
+    } else {
+        std::borrow::Cow::Borrowed(paint)
+    }
+}
+
 /// The paint a tessellated stroke thinner than a pixel draws with
 /// (ADR-0454 §5), after Skia's `DrawTreatAAStrokeAsHairline`.
 ///
@@ -512,9 +532,9 @@ pub(super) fn effective_stroke_paint<'a>(
     if !(len0.is_finite() && len1.is_finite()) || len0 > 1.0 || len1 > 1.0 {
         return std::borrow::Cow::Borrowed(paint);
     }
-    let mut adjusted = paint.clone();
-    adjusted.stroke_width = 1.0 / max_scale;
     let coverage = len0.midpoint(len1);
+    let mut adjusted = within_miter_limit(paint, coverage).into_owned();
+    adjusted.stroke_width = 1.0 / max_scale;
     adjusted.color = paint
         .color
         .with_opacity((f64::from(paint.color.opacity()) * coverage).clamp(0.0, 1.0));

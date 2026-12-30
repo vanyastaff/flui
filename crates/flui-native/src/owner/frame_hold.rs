@@ -308,6 +308,11 @@ mod tests {
     /// doubles the next grace, up to the ceiling, and room ends the backoff.
     /// Red-check: start the grace again at each ask, and a window whose
     /// animation asks every turn never gets its frame.
+    /// ```diff
+    /// src/owner/frame_hold.rs
+    /// -            *self.until.get_or_insert_with(|| now + grace(unanswered))
+    /// +            *self.until.insert(now + grace(unanswered))
+    /// ```
     #[test]
     fn a_frame_waits_for_room_as_long_as_its_grace() {
         let start = Instant::now();
@@ -352,6 +357,11 @@ mod tests {
     /// room it had, and the next one that finds none has its whole grace.
     /// Red-check: keep the time for the end of a grace, and a frame that started as late
     /// as it should doubles the next grace.
+    /// ```diff
+    /// src/owner/frame_hold.rs
+    /// -            self.until = None;
+    /// +            self.until = Some(starts);
+    /// ```
     #[test]
     fn a_frame_with_room_waits_for_its_time_alone() {
         let (start, refresh) = (Instant::now(), Duration::from_millis(10));
@@ -394,7 +404,12 @@ mod tests {
     /// time keeps to the window's pace. One that does not leaves what the window's frames taught
     /// as it is.
     /// Red-check: say of each frame that it is paced, and so are one that waits for nothing and
-    /// one that starts under a menu before its time; weigh the lead of those by a pace of each
+    /// one that starts under a menu before its time.
+    /// ```diff
+    /// src/owner/frame_hold.rs
+    /// -            paced: self.paced_from.is_some_and(|from| from <= now),
+    /// +            paced: true,
+    /// ```
     /// refresh, and the frame after such a one starts as if none before was known.
     #[test]
     fn a_frame_that_keeps_to_no_refresh_is_not_paced_and_teaches_nothing() {
@@ -447,6 +462,11 @@ mod tests {
     /// it, so a chain that lost a signal does not hold back every one, and none
     /// goes without for ever.
     /// Red-check: let every step wait, and three hundred of them wait as often.
+    /// ```diff
+    /// src/owner/frame_hold.rs
+    /// -        self.skips == 0
+    /// +        true
+    /// ```
     #[test]
     fn steps_the_display_does_not_answer_wait_less_and_less() {
         let mut wait = ShownWait::default();

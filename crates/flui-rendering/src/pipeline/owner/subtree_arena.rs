@@ -449,6 +449,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// The owner's set of the hosts with a committed demand, written as each demand commits, so
     /// that a walk that unwinds has recorded what a finished one has.
     lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
+    /// The window's time line, where a perf span keeps one: each layout of the walk writes an
+    /// event into it (ADR-0603 §2).
+    work: Option<std::rc::Rc<flui_foundation::work_track::WorkTrack>>,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -503,6 +506,7 @@ impl<'tree> SubtreeArena<'tree> {
             refusals: Cell::new(0),
             provisional_events: Cell::new(0),
             lazy_hosts,
+            work: None,
             dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
@@ -549,6 +553,23 @@ impl<'tree> SubtreeArena<'tree> {
     #[inline]
     fn note_laid_out(&self) {
         self.laid_out_count.set(self.laid_out_count.get() + 1);
+    }
+
+    /// Writes each layout of the walk into `track`.
+    pub(super) fn track_work(
+        &mut self,
+        track: Option<std::rc::Rc<flui_foundation::work_track::WorkTrack>>,
+    ) {
+        self.work = track;
+    }
+
+    /// Opens the event of a layout of a render object of `kind`, where a time line is kept. The
+    /// event spans the layouts of the children the object lays out, which open theirs inside it.
+    fn open_layout(&self, kind: &'static str) -> Option<flui_foundation::work_track::OpenWork<'_>> {
+        use flui_foundation::work_track::{SubjectKey, WorkKind};
+        let track = self.work.as_deref()?;
+        let subject = track.subject(SubjectKey::Kind(kind), kind, None);
+        Some(track.open(WorkKind::Layout, subject))
     }
 
     /// The walk's degradation count so far (see [`Self::degradation_events`]).
@@ -1311,6 +1332,7 @@ fn layout_subtree_borrowed_impl(
         if is_leaf {
             let mut dry_invalidated = false;
             let mut provisional = false;
+            let work = arena.open_layout(entry.render_object().kind());
             let result = entry.layout_leaf_only_tracking(
                 constraints,
                 arena.text.source(id),
@@ -1319,6 +1341,7 @@ fn layout_subtree_borrowed_impl(
                 &mut dry_invalidated,
                 &mut provisional,
             );
+            drop(work);
             if dry_invalidated {
                 arena.record_dry_cache_invalidation(id);
             }
@@ -1471,6 +1494,7 @@ fn layout_subtree_borrowed_impl(
         // depth-first and synchronous), which is what the flag below records.
         let events_before = arena.degradation_count();
         let render_object = entry.render_object_mut();
+        let work = arena.open_layout(render_object.kind());
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0287: perform_layout runs contained; a panic poisons the node"
@@ -1478,6 +1502,7 @@ fn layout_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(&mut ctx)
         }));
+        drop(work);
         if ctx.dry_cache_invalidated {
             entry.state_mut().clear_dry_layout_cache();
             arena.record_dry_cache_invalidation(id);
@@ -1917,6 +1942,7 @@ fn layout_sliver_subtree_borrowed_impl(
         // See the box twin: the delta over this call is this subtree's.
         let events_before = arena.degradation_count();
         let render_object = entry.render_object_mut();
+        let work = arena.open_layout(render_object.kind());
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0287: a sliver's perform_layout runs contained; a panic poisons the node"
@@ -1924,6 +1950,7 @@ fn layout_sliver_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(&mut ctx)
         }));
+        drop(work);
         let geometry = match unwind_result {
             Ok(inner) => inner?,
             Err(payload) => {

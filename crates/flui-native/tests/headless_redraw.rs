@@ -87,6 +87,11 @@ fn a_redraw_requested_on_the_owner_dispatches_at_once() {
 /// A window that nobody sees is given no frame, as no window system gives it one, and the
 /// frame it asked for meanwhile, once, as it is seen again.
 /// Red-check: forget that it asked, and what changed unseen is not drawn.
+/// ```diff
+/// src/owner/headless.rs
+/// -self.owed.set(true);
+/// +self.owed.set(self.paced);
+/// ```
 fn a_covered_windows_frame_comes_as_it_is_seen_again() {
     let session = session();
     let (window, frames) = session.open();
@@ -115,6 +120,16 @@ fn a_covered_windows_frame_comes_as_it_is_seen_again() {
 /// refresh that shows it.
 /// Red-check: leave the request owed as its frame runs, and the window is drawn at every refresh
 /// for ever; give it as it is asked, and an animated window never lets the owner's turn end.
+/// ```diff
+/// src/owner/headless.rs
+/// -&& self.owed.replace(false)
+/// +&& self.owed.get()
+/// ```
+/// ```diff
+/// src/owner/headless.rs
+/// -if self.withheld.get() || self.paced {
+/// +if self.withheld.get() {
+/// ```
 fn a_paced_window_has_one_frame_at_each_refresh() {
     let platform = HeadlessPlatform::new().with_paced_frames();
     let (screen, turns) = (platform.open_windows(), platform.owner_turns());

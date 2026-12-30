@@ -12,7 +12,7 @@ use crate::pages::swatch;
 shows!(ListWheelScrollView);
 
 /// The length of an item along the axis.
-const ITEM: f64 = 32.0;
+const ITEM: f64 = 44.0;
 
 /// A wheel in the middle of a panel seven items high, over a band where its selected item stands.
 fn picker(wheel: ListWheelScrollView) -> BoxedView {

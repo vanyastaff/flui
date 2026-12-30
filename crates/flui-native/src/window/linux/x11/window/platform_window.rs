@@ -107,7 +107,11 @@ impl PlatformWindow for X11Window {
                 self.write_size_hints(None);
             }
             WindowCommand::SetResizable(resizable) => {
-                self.record.borrow_mut().resizable = resizable;
+                if resizable {
+                    self.record.borrow_mut().fixed = None;
+                } else {
+                    self.fix_the_size();
+                }
                 self.write_size_hints(None);
             }
             WindowCommand::SetFrame(frame) => {

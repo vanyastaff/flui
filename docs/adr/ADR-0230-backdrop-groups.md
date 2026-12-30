@@ -8,6 +8,7 @@
   goes before the draws recorded since the pane before it where it meets none of them.
 - **Revised:** 2026-12-30: panes in no group share a backdrop where nothing they read was drawn since, and the
   runs of one capture blur in the same passes.
+- **Revised:** 2026-12-30: a display list that meets no pane before it is recorded beneath them.
 - **Related:** ADR-0115 (image source regions)
 
 ## Context
@@ -89,6 +90,16 @@ between them, a layer or a segment sealed for another reason, ends the walk. Two
 its own. Under an image filter the layer may reach past the target, and what is drawn out there is not compared. In any
 open layer the group the application gave another pane is not taken: a layer that composites nothing puts its panes
 into the list around it, where that group may already have an older backdrop.
+
+What lies between two panes need not part them. A display list that shares no pixel with what the panes before it read
+or write, nor with a draw of the segment on them, looks the same beneath them, so it is recorded there, at the end of
+the segment they stand on (`FramePainter::go_beneath`), and the next pane follows them directly: a feed of pictures
+with a frosted button on each copies one page with every picture on it, where each button copied a page of its own.
+The pixels of a list are its damage extent (ADR-0545 §3) and two more on each side, since a stroke thinner than a pixel is
+drawn a pixel wide, its corners cut to reach no farther than that. A list keeps its place where its extent says too
+little: under a map that turns, and in a layer that is filtered. So it does after a pane of a group the application gave,
+since a later pane of the group shows the page without what was drawn after the first; where the blur of a pane reaches
+it; and after more than 32 panes in a row, so that a long feed copies the page once for as many.
 
 Rejected: a pass held open from one segment to the next, since a segment uploads its instances by
 commands no pass may hold; and moving the draws of a later segment into an earlier one after

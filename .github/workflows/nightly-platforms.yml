@@ -254,6 +254,24 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo nextest run -p flui-webview --locked --no-fail-fast
 
+      # The players of videos, over real ones: AVFoundation, and Media Foundation, which an edition
+      # of Windows for servers has as a feature to add. The picture is read from the screen, on
+      # Windows from the desktop that takes input.
+      - name: Media Foundation
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        shell: powershell
+        run: |
+          $added = Install-WindowsFeature Server-Media-Foundation
+          $added | Format-List Success, RestartNeeded, ExitCode
+          if (-not $added.Success) { exit 1 }
+
+      - name: cargo nextest run -p flui-video
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: cargo nextest run -p flui-video --locked --no-fail-fast --success-output final
+
       # What a build tool started, after the tool exits and after its build is
       # cancelled: the cancellation case is Windows' kill-on-close job, which
       # no Linux job compiles. With it the image manifest replaced while the

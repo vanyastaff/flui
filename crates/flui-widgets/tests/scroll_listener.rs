@@ -895,6 +895,11 @@ fn a_rebuilt_listener_calls_its_latest_callback() {
 /// scroll view's place.
 #[test]
 fn a_panic_at_the_end_of_a_scroll_view_taken_mid_scroll_is_not_swallowed() {
+    if crate::common::is_not_for_recomputation(
+        "a build panics once, so a reassemble builds what the error view stands for",
+    ) {
+        return;
+    }
     let scroll = ScrollController::new();
     let (upper, lower) = (heard(), heard());
     let absorb = SharedSignal::new(false);
@@ -1122,6 +1127,11 @@ fn a_scroll_view_heard_to_end_is_let_go_before_the_callback_runs() {
 /// later move of its controller is not heard.
 #[test]
 fn a_panic_at_the_start_of_a_scroll_view_taken_up_mid_scroll_lets_it_go() {
+    if crate::common::is_not_for_recomputation(
+        "a build panics once, so a reassemble builds what the error view stands for",
+    ) {
+        return;
+    }
     let scroll = ScrollController::new();
     let (upper, lower) = (heard(), heard());
     let absorb = SharedSignal::new(true);
@@ -1390,6 +1400,11 @@ fn a_scroll_view_carried_elsewhere_changes_who_hears_it() {
 /// scroll end.
 #[test]
 fn a_panic_in_the_middle_of_a_chain_reaches_no_listener_above_it() {
+    if crate::common::is_not_for_recomputation(
+        "a build panics once, so a reassemble builds what the error view stands for",
+    ) {
+        return;
+    }
     let scroll = ScrollController::new();
     let (top, middle, bottom) = (heard(), heard(), heard());
     let absorb = SharedSignal::new(true);

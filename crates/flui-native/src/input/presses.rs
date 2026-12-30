@@ -237,6 +237,11 @@ mod tests {
     }
 
     /// Red-check: give each key back with the newest press of its code.
+    /// ```diff
+    /// src/input/presses.rs
+    /// -            }) if *told == from => {
+    /// +            }) if true => {
+    /// ```
     #[test]
     fn a_key_an_input_method_makes_up_is_of_no_press() {
         let (mint, mut presses) = (IdMint::new(), Presses::default());
@@ -272,6 +277,11 @@ mod tests {
 
     /// An input method that kept both ends of a key makes one up after a click. Red-check: look past
     /// the button in `given_back`.
+    /// ```diff
+    /// src/input/presses.rs
+    /// -        match newest.find(|kept| kept.is_of(key) || (down && kept.key.is_none())) {
+    /// +        match newest.find(|kept| kept.is_of(key)) {
+    /// ```
     #[test]
     fn a_key_made_up_after_a_click_is_of_no_press() {
         let (mint, mut presses) = (IdMint::new(), Presses::default());
@@ -283,6 +293,11 @@ mod tests {
 
     /// A key let go in this window that went down in another one, a press of it here having ended.
     /// Red-check: look for the newest press of the key, ended or not.
+    /// ```diff
+    /// src/input/presses.rs
+    /// -        }) = newest.find(|kept| of_it(kept) && kept.key.is_some_and(|held| !held.ended))
+    /// +        }) = newest.find(|kept| of_it(kept))
+    /// ```
     #[test]
     fn a_release_of_a_key_pressed_elsewhere_is_of_no_press() {
         let (mint, mut presses) = (IdMint::new(), Presses::default());
@@ -306,6 +321,11 @@ mod tests {
 
     /// A press with no name of its own ends the one of its key before it, which stays the name of
     /// what it opened. Red-check: forget the older press as `of_key` finds none to mint.
+    /// ```diff
+    /// src/input/presses.rs
+    ///              let Some(press) = minted() else {
+    /// +                self.kept.retain(|kept| !of_it(kept));
+    /// ```
     #[test]
     fn a_press_of_no_name_ends_the_one_before_it() {
         let (mint, mut presses) = (IdMint::new(), Presses::default());
@@ -318,6 +338,11 @@ mod tests {
     }
 
     /// Red-check: keep keys and buttons in one count.
+    /// ```diff
+    /// src/input/presses.rs
+    /// -        let of_its_kind = |kept: &Kept<N>| kept.key.is_some() == new.key.is_some();
+    /// +        let of_its_kind = |_: &Kept<N>| true;
+    /// ```
     #[test]
     fn typing_forgets_no_press_of_a_button() {
         let (mint, mut presses) = (IdMint::new(), Presses::default());
