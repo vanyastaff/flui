@@ -33,6 +33,7 @@
 //! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedMeshGradient` | `harness_animated_mesh_gradient_*` | yes | yes | yes | yes | track, cut at its box |
+//! | `RenderAnimatedMatrix` | `harness_animated_matrix_*` | yes | yes | yes | yes | step patches, refused value, pivot |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | no | yes | tick relayout, refused value |
 //! | `RenderAnimatedSizeFactor` | `harness_animated_size_factor_*` | yes | yes | no | yes | tick relayout, queries, overshoot |
@@ -383,6 +384,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedClipRRect",
     "RenderAnimatedClipRSuperellipse",
     "RenderAnimatedMeshGradient",
+    "RenderAnimatedMatrix",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedSizeFactor",
@@ -20645,6 +20647,14 @@ fn family_clips_and_effects() {
             (
                 "animated_transform_states_its_motion",
                 transform_motion::harness_animated_transform_states_its_motion,
+            ),
+            (
+                "animated_matrix_is_shown_as_the_animation_goes",
+                transform_motion::harness_animated_matrix_is_shown_as_the_animation_goes,
+            ),
+            (
+                "animated_matrix_pivots_about_its_alignment",
+                transform_motion::harness_animated_matrix_pivots_about_its_alignment,
             ),
             (
                 "an_animated_transforms_track_follows_its_node",
