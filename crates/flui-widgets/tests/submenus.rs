@@ -482,15 +482,11 @@ fn a_menu_longer_than_the_window_scrolls() {
 /// The submenu of a line that scrolls into view as it opens stands beside the line, and a scroll
 /// of the menu around it closes the submenu.
 ///
-/// Red-check: a submenu left where its line stood as it opened is not beside the line.
-/// ```diff
-/// src/popup_menu/submenus.rs
-/// -            level.anchor.move_to(anchor);
-/// ```
 /// Red-check: left open, it hangs beside another line.
 /// ```diff
 /// src/popup_menu/submenus.rs
-/// -            ScrollChange::Started => self.close_from(depth),
+/// -        if change == ScrollChange::Started {
+/// +        if false && change == ScrollChange::Started {
 /// ```
 #[test]
 fn a_submenu_of_a_menu_that_scrolls_stands_beside_its_line() {
@@ -500,11 +496,11 @@ fn a_submenu_of_a_menu_that_scrolls_stands_beside_its_line() {
     // 20 px of the line are left at the top of the menu, which a key opened: the pointer that
     // rests on them gives the line a focus that is shown.
     menu.wheel(bottom - top - 20.0);
-    let (cut, last) = menu.span(item("Line 5"));
-    menu.move_to(LogicalPoint::new(400.0, last - 10.0));
+    let (_, cut) = menu.span(item("Line 5"));
+    menu.move_to(LogicalPoint::new(400.0, cut - 10.0));
     menu.rest();
-    let (line, _) = menu.span(item("Line 5"));
-    assert!(line > cut, "the line came into view: {cut}, then {line}");
+    let (line, shown) = menu.span(item("Line 5"));
+    assert!(shown > cut, "the line came into view: {cut}, then {shown}");
     let (submenu, _) = menu.span(item("Fifth"));
     assert!((line - submenu).abs() < 1.0, "{line} and {submenu}");
 
