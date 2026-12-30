@@ -227,7 +227,8 @@ pub(crate) fn an_arrow_and_a_selection_over_turning_text() {
 /// ```
 pub(crate) fn an_edit_leaves_the_caret_beside_the_text_before_it() {
     let (line, lines) = ("\u{5D0}\u{5D1}", "\n\u{5D0}\u{5D1}");
-    let edits: [(&str, &str, fn(&mut Scene)); 5] = [
+    type Edit = fn(&mut Scene);
+    let edits: [(&str, &str, Edit); 5] = [
         ("inserted", line, |scene| scene.controller.insert_str("abc")),
         ("committed", line, |scene| {
             let field = find::role(Role::TextInput);
@@ -286,7 +287,8 @@ pub(crate) fn an_edit_leaves_the_caret_beside_the_text_before_it() {
 /// ```
 pub(crate) fn a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it() {
     let text = "wonderful ".repeat(15);
-    let deletions: [(&str, fn(&mut Scene, usize)); 4] = [
+    type Deletion = fn(&mut Scene, usize);
+    let deletions: [(&str, Deletion); 4] = [
         ("Delete", |scene, wrap| {
             scene.controller.set_caret_byte_offset(wrap);
             scene.controller.delete_forward();

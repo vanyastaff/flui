@@ -693,7 +693,6 @@ impl EditableTextStore {
                     ledger,
                     replaced: Replaced::default(),
                     since: Replaced::default(),
-                    breaks: false,
                 };
                 body(&session);
                 self.orphans.borrow_mut().let_go(session.doc.text);
@@ -707,7 +706,6 @@ impl EditableTextStore {
                     ledger: original.ledger(),
                     replaced: Replaced::default(),
                     since,
-                    breaks: false,
                 };
                 body(&mut session);
                 let Session {
@@ -715,25 +713,18 @@ impl EditableTextStore {
                     ledger,
                     mut replaced,
                     since,
-                    breaks,
                     ..
                 } = session;
                 doc.origin = ledger.origin(doc.text.as_str()).unwrap_or_default();
                 doc.text = replaced.apply(&original.text, doc.text);
-                let written = if doc == original && !breaks {
-                    drop(doc);
-                    None
-                } else {
-                    self.write_back(
-                        &controller,
-                        generation,
-                        doc,
-                        since,
-                        &mut replaced,
-                        breaks,
-                        &original,
-                    )
-                };
+                let written = self.write_back(
+                    &controller,
+                    generation,
+                    doc,
+                    since,
+                    &mut replaced,
+                    &original,
+                );
                 // Every content the session held is one of `original`'s, so this is where its
                 // last holder can let go, also of a session that is dropped.
                 self.orphans.borrow_mut().let_go(original.text);
@@ -751,8 +742,7 @@ impl EditableTextStore {
     /// platform hears of the edit once the lock is released (ADR-0142
     /// item 3). A controller whose edit count ran out drops every session.
     ///
-    /// `replaced` is what the session wrote. It `breaks` where that holds a line break, which the
-    /// field may not take.
+    /// `replaced` is what the session wrote, of which the field may not take the line breaks.
     ///
     /// The listeners and `on_changed` are owed, not called: they run in
     /// [`Self::settle`], after the lock is released. `None` for a session that changed nothing or
@@ -764,7 +754,6 @@ impl EditableTextStore {
         mut doc: Doc,
         mut since: Replaced,
         replaced: &mut Replaced,
-        breaks: bool,
         original: &Doc,
     ) -> Option<Written> {
         // A grant that unmounted the field (its owner code detached the
@@ -774,6 +763,11 @@ impl EditableTextStore {
         }
         // A break written over a break of the field leaves the document as it was, and may still go.
         let as_it_was = doc == *original;
+        let breaks = |range: Range<usize>| doc.text.as_str()[range].contains(['\n', '\r']);
+        let breaks = replaced.written().any(breaks);
+        if as_it_was && !breaks {
+            return None;
+        }
         // The platform holds what it wrote; the settle tells it of a break the
         // field did not take, as of any other change it did not make.
         let reported = Told::of(&doc);
@@ -1127,8 +1121,6 @@ struct Session<'a> {
     replaced: Replaced,
     /// [`ControllerInner::since`](controller::ControllerInner::since) and what the session wrote.
     since: Replaced,
-    /// Whether the session wrote a line break.
-    breaks: bool,
 }
 
 impl Session<'_> {
@@ -1481,9 +1473,7 @@ impl TextStoreEdit for Session<'_> {
         let bytes = utf16::byte_range(self.doc.text.as_str(), range)?;
         self.since.record(&bytes, text.len());
         self.ledger.replace(self.doc.text.as_str(), bytes, text);
-        let change = self.doc.replace(range, text, &mut self.replaced)?;
-        self.breaks |= text.contains(['\n', '\r']);
-        Ok(change)
+        self.doc.replace(range, text, &mut self.replaced)
     }
 
     fn insert_at_selection(&mut self, text: &str) -> Result<TextChange, TextStoreError> {
