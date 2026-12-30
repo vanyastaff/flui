@@ -36,8 +36,7 @@ fn floats(kind: &str, count: usize) -> String {
     format!(r#"{{"componentType":5126,"type":"{kind}","count":{count}}}"#)
 }
 
-/// The file whose primitive packs `attributes` in `packed`, over `accessors`. View 1 is `beside` as it is, and
-/// `required` says whether the file states that it cannot be read without Draco.
+/// The file whose primitive packs `attributes` in `packed`, over `accessors`. View 1 is `beside` as it is.
 fn file(
     packed: &[u8],
     attributes: &str,
@@ -154,29 +153,31 @@ fn a_box_packed_by_draco_reads_as_a_box() {
 /// ```
 #[test]
 fn a_packed_primitive_has_its_own_attributes_and_those_beside_it() {
-    let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+    let uvs = [[0, 0], [255, 0], [0, 255], [255, 51]];
     let numbers = [7_i64, 8, 9, 10].iter().flat_map(|part| part.to_le_bytes());
     let packed = packed_square(vec![
-        attribute(3, DataType::Uint8, colors.as_flattened().to_vec()),
+        attribute(2, DataType::Uint8, uvs.as_flattened().to_vec()),
         attribute(1, DataType::Int64, numbers.collect()),
     ]);
-    let uvs = [[0.0_f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.5]];
-    let beside = uvs
-        .as_flattened()
-        .iter()
-        .flat_map(|part| part.to_le_bytes());
-    let beside: Vec<u8> = beside.collect();
+    let colors = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0, 0.5],
+    ];
+    let beside = colors.as_flattened().iter();
+    let beside: Vec<u8> = beside.flat_map(|part: &f32| part.to_le_bytes()).collect();
     // The accessors state fewer vertices than the packed mesh has, as real encoders do.
     let accessors = [
         floats("VEC3", 3),
-        r#"{"componentType":5121,"type":"VEC3","count":3,"normalized":true}"#.to_owned(),
+        r#"{"componentType":5121,"type":"VEC2","count":3,"normalized":true}"#.to_owned(),
         floats("SCALAR", 3),
-        r#"{"bufferView":1,"componentType":5126,"type":"VEC2","count":4}"#.to_owned(),
+        r#"{"bufferView":1,"componentType":5126,"type":"VEC4","count":4}"#.to_owned(),
         floats("SCALAR", 3),
     ]
     .join(",");
-    let primitive = r#"{"attributes":{"POSITION":0,"COLOR_0":1,"_NUMBER":2,"TEXCOORD_0":3},"indices":4,PACKED}"#;
-    let attributes = r#"{"POSITION":0,"COLOR_0":1,"_NUMBER":2}"#;
+    let primitive = r#"{"attributes":{"POSITION":0,"TEXCOORD_0":1,"_NUMBER":2,"COLOR_0":3},"indices":4,PACKED}"#;
+    let attributes = r#"{"POSITION":0,"TEXCOORD_0":1,"_NUMBER":2}"#;
     let file = file(&packed, attributes, primitive, &accessors, &beside);
     let mesh = mesh_of(&file).expect("the square reads");
 
@@ -184,16 +185,8 @@ fn a_packed_primitive_has_its_own_attributes_and_those_beside_it() {
     assert_eq!(corners, CORNERS);
     assert_eq!(mesh.indices(), TRIANGLES.as_flattened());
     let read: Vec<_> = mesh.vertices().iter().map(|at| at.uv).collect();
-    assert_eq!(read, uvs);
-    let colors = colors.map(|[red, green, blue]| {
-        let share = |part: i32| if part == 0 { 0.0 } else { 1.0 };
-        VertexColor3d::linear([
-            share(red.into()),
-            share(green.into()),
-            share(blue.into()),
-            1.0,
-        ])
-    });
+    assert_eq!(read, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.2]]);
+    let colors = colors.map(VertexColor3d::linear);
     assert_eq!(mesh.colors(), Some(&colors[..]));
 }
 
