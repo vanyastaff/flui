@@ -6,6 +6,7 @@
 //! ← {"hello":{"protocol":"0.28","epoch":"3k7f2m9","app":{…},…}}  ServerLine::Hello
 //! → {"id":7,"epoch":"3k7f2m9","method":"element.locate","params":{…}}        Request
 //! → {"cancel":7}                      the client waits for it no longer:     Cancel
+//! ← {"queued":7}                      to a request that asked to be told:    ServerLine::Queued
 //! ← {"id":7,"result":{…}}                                                    ServerLine::Answered
 //! ← {"id":7,"error":{"code":…,"message":…,"retry":…}}                        ServerLine::Failed
 //! ← {"error":{…}}                    a refusal that answers no request:      ServerLine::Failed
@@ -16,11 +17,11 @@
 //! representation: a client writes a method's typed parameters, and a server reads them as its
 //! JSON library's value until it knows the method. This crate names no JSON library.
 //!
-//! A [`ServerLine`] is told apart by its keys: `hello`, `event`, `error` or `result`, exactly one
-//! of them. A line naming none, or several, is refused with a message that says so. An event line
-//! names its `event` before its `params`, as every app writes it. Keys a reader does not know are
-//! ignored, so a newer app's additions read in an older client. Every line is a JSON object: a
-//! line written as an array is refused, though serde's derive would read a struct from one.
+//! A [`ServerLine`] is told apart by its keys: `hello`, `queued`, `event`, `error` or `result`,
+//! exactly one of them. A line naming none, or several, is refused with a message that says so. An
+//! event line names its `event` before its `params`, as every app writes it. Keys a reader does not
+//! know are ignored, so a newer app's additions read in an older client. Every line is a JSON object:
+//! a line written as an array is refused, though serde's derive would read a struct from one.
 
 use std::fmt;
 
@@ -105,6 +106,14 @@ pub struct Request<P> {
     pub epoch: Option<Epoch>,
     /// The method's wire name.
     pub method: String,
+    /// Whether the client asks to be told, by a [`ServerLine::Queued`], that the request stands in
+    /// the queue of its window. A request answered at once, and one no window is asked for, is only
+    /// answered; so is every request to a server that is not the app itself (`flui run`, a drive session).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub tells_queued: bool,
     /// The method's parameters. The `default` below is for the schema; the reader in
     /// `read_client` defaults absent params itself.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -119,8 +128,16 @@ impl<P> Request<P> {
             id: id.into(),
             epoch: None,
             method: method.into(),
+            tells_queued: false,
             params,
         }
+    }
+
+    /// The same request, whose client asks to be [told](Self::tells_queued) that it is queued.
+    #[must_use]
+    pub fn telling_queued(mut self) -> Self {
+        self.tells_queued = true;
+        self
     }
 
     /// The same request, meant for run `epoch` alone.
@@ -209,6 +226,14 @@ pub enum ServerLine<R> {
         /// The protocol the app speaks on this connection, the app and what it can do.
         hello: Box<HelloReply>,
     },
+    /// A request that [asked to be told](Request::tells_queued) stands in its window's queue:
+    /// `{"queued": 7}`. The window takes it before whatever any client asks of that window once this
+    /// line was read. Nothing is said of the app's other windows, each of which has a queue of its
+    /// own. The answer follows.
+    Queued {
+        /// The request.
+        queued: RequestId,
+    },
     /// An event a subscription selected: `{"event": "window.frame", "params": {…}}`.
     Event(Event),
     /// A request that failed, or a refusal that answers none: `{"id": …, "error": {…}}`.
@@ -286,7 +311,7 @@ impl<R> ServerLine<R> {
         match self {
             Self::Failed { id, .. } => id.as_ref(),
             Self::Answered { id, .. } => Some(id),
-            Self::Hello { .. } | Self::Event(_) => None,
+            Self::Hello { .. } | Self::Queued { .. } | Self::Event(_) => None,
         }
     }
 }
@@ -313,6 +338,7 @@ mod read {
     #[serde(field_identifier, rename_all = "snake_case")]
     enum Key {
         Hello,
+        Queued,
         Id,
         Error,
         Result,
@@ -334,11 +360,14 @@ mod read {
         type Value = ServerLine<R>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a server line: an object naming `hello`, `event`, `error` or `result`")
+            f.write_str(
+                "a server line: an object naming `hello`, `queued`, `event`, `error` or `result`",
+            )
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut hello: Option<HelloReply> = None;
+            let mut queued: Option<RequestId> = None;
             let mut id: Option<Option<RequestId>> = None;
             let mut error: Option<ErrorObject> = None;
             let mut result: Option<R> = None;
@@ -347,6 +376,7 @@ mod read {
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
                     Key::Hello => once(&mut hello, "hello", map.next_value()?)?,
+                    Key::Queued => once(&mut queued, "queued", map.next_value()?)?,
                     Key::Id => once(&mut id, "id", map.next_value()?)?,
                     Key::Error => once(&mut error, "error", map.next_value()?)?,
                     Key::Result => once(&mut result, "result", map.next_value()?)?,
@@ -367,6 +397,7 @@ mod read {
             }
             let named = [
                 hello.is_some(),
+                queued.is_some(),
                 kind.is_some(),
                 error.is_some(),
                 result.is_some(),
@@ -376,12 +407,15 @@ mod read {
             .count();
             if named > 1 {
                 return Err(de::Error::custom(
-                    "a server line names one of `hello`, `event`, `error` and `result`; this one \
-                     names several",
+                    "a server line names one of `hello`, `queued`, `event`, `error` and `result`; \
+                     this one names several",
                 ));
             }
             if let Some(hello) = hello {
                 return Ok(ServerLine::hello(hello));
+            }
+            if let Some(queued) = queued {
+                return Ok(ServerLine::Queued { queued });
             }
             if kind.is_some() {
                 // Every event carries params.
@@ -400,8 +434,8 @@ mod read {
                 return Ok(ServerLine::Answered { id, result });
             }
             Err(de::Error::custom(
-                "a server line names one of `hello`, `event`, `error` and `result`; this one \
-                 names none",
+                "a server line names one of `hello`, `queued`, `event`, `error` and `result`; \
+                 this one names none",
             ))
         }
     }
@@ -540,6 +574,7 @@ mod read_client {
         Id,
         Epoch,
         Method,
+        TellsQueued,
         Params,
         Cancel,
         #[serde(other)]
@@ -566,7 +601,13 @@ mod read_client {
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
                     Key::Hello => once(&mut hello, "hello", map.next_value::<Hello>()?)?,
-                    Key::Id | Key::Epoch | Key::Method | Key::Params | Key::Cancel | Key::Other => {
+                    Key::Id
+                    | Key::Epoch
+                    | Key::Method
+                    | Key::TellsQueued
+                    | Key::Params
+                    | Key::Cancel
+                    | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
@@ -616,6 +657,7 @@ mod read_client {
         id: Option<RequestId>,
         epoch: Option<Epoch>,
         method: Option<String>,
+        tells_queued: Option<bool>,
         params: Option<P>,
         cancel: Option<RequestId>,
     }
@@ -626,6 +668,7 @@ mod read_client {
                 id: self.id.ok_or_else(|| E::missing_field("id"))?,
                 epoch: self.epoch,
                 method: self.method.ok_or_else(|| E::missing_field("method"))?,
+                tells_queued: self.tells_queued.unwrap_or_default(),
                 params: self.params.unwrap_or_default(),
             })
         }
@@ -657,6 +700,7 @@ mod read_client {
                 id: None,
                 epoch: None,
                 method: None,
+                tells_queued: None,
                 params: None,
                 cancel: None,
             };
@@ -665,6 +709,9 @@ mod read_client {
                     Key::Id => once(&mut fields.id, "id", map.next_value()?)?,
                     Key::Epoch => once(&mut fields.epoch, "epoch", map.next_value()?)?,
                     Key::Method => once(&mut fields.method, "method", map.next_value()?)?,
+                    Key::TellsQueued => {
+                        once(&mut fields.tells_queued, "tells_queued", map.next_value()?)?;
+                    }
                     Key::Params => once(&mut fields.params, "params", map.next_value()?)?,
                     Key::Cancel => once(&mut fields.cancel, "cancel", map.next_value()?)?,
                     Key::Hello | Key::Other => {
@@ -700,6 +747,7 @@ mod read_client {
                     Key::Hello
                     | Key::Epoch
                     | Key::Method
+                    | Key::TellsQueued
                     | Key::Params
                     | Key::Cancel
                     | Key::Other => {

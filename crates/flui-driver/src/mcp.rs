@@ -27,7 +27,7 @@
 //!   its turn it is never made, and after it is [withdrawn](Interrupt), so the next one is made within a
 //!   moment.
 //! - **A wait holds up no other call.** `wait_until` and its like are made in their turn too, over a
-//!   connection of their own, and the calls after one are made while it waits.
+//!   connection of their own, and the calls after one are made once the app queued it for its window.
 //! - **A long call says that it goes on**, every two seconds, to a client that gave it a
 //!   `progressToken`.
 //! - **The end.** Once the client closes the input, the calls it asked for are answered while each
@@ -253,8 +253,8 @@ enum Event {
     Written(io::Result<()>),
     /// What happened to the connections before the call that is made now.
     News(News),
-    /// The app is being asked for the wait of this ticket, which holds up no call from here on.
-    Asked(u64),
+    /// The app queued the wait of this ticket for its window: it holds up no call from here on.
+    Queued(u64),
     /// A call ended.
     Made(Made),
     /// The thread that makes the calls is gone. Unless none was to come, it panicked.
@@ -347,7 +347,7 @@ impl Server {
                 self.news.add(news);
                 Ok(())
             }
-            Event::Asked(ticket) => {
+            Event::Queued(ticket) => {
                 self.turns.stands_apart(ticket);
                 Ok(())
             }
