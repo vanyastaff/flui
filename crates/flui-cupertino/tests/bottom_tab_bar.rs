@@ -53,13 +53,12 @@ pub fn every_item_mounts_its_icon_and_label() {
 /// tab), or drop its `selected` (no item reports its selection).
 /// ```diff
 /// src/bottom_tab_bar.rs
-/// -                    .semantics(Description::new(SemanticsRole::Tab).selected(is_active));
-/// +                    .semantics(Description::new(SemanticsRole::Button).selected(is_active));
+/// -                        Description::new(SemanticsRole::Tab)
+/// +                        Description::new(SemanticsRole::Button)
 /// ```
 /// ```diff
 /// src/bottom_tab_bar.rs
-/// -                    .semantics(Description::new(SemanticsRole::Tab).selected(is_active));
-/// +                    .semantics(Description::new(SemanticsRole::Tab));
+/// -                            .selected(is_active)
 /// ```
 pub fn each_item_is_one_node_its_click_reaches_on_tap() {
     use std::cell::Cell;
