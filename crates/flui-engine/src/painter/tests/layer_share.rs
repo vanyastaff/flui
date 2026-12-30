@@ -1433,7 +1433,7 @@ fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
     let blur = |painter: &mut FramePainter, area: Rect<f64>| glow(painter, area, 3.0);
     let turn = |painter: &mut FramePainter, area: Rect<f64>| {
         turned(painter, area, [0.4, -0.3], |painter| {
-            label(painter, Rect::from_xywh(0.0, 0.0, 40.0, 40.0))
+            label(painter, Rect::from_xywh(0.0, 0.0, 40.0, 40.0));
         });
     };
     let two_blurs = |painter: &mut FramePainter, area: Rect<f64>| {
@@ -1549,9 +1549,9 @@ fn layers_that_came_to_share_count_as_they_are() {
                     });
                     return;
                 }
-                for (half, edge) in [(0.0, 2.0), (46.0, 80.0)] {
+                for (half, edge) in [(0.0, 2.0), (46.0, 74.0)] {
                     let half = Rect::from_xywh(area.left() + half, area.top(), 44.0, 90.0);
-                    let edge = Rect::from_xywh(area.left() + edge, area.top() + 5.0, 8.0, 80.0);
+                    let edge = Rect::from_xywh(area.left() + edge, area.top() + 5.0, 14.0, 80.0);
                     fading_with(painter, half, |painter| fading(painter, edge, 0.5));
                 }
             });
