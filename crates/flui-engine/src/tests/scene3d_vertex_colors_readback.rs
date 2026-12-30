@@ -83,8 +83,8 @@ fn a_colour_of_vertices_is_that_of_their_surface() {
 /// Red-check: every bent vertex has the colour of the first
 /// ```diff
 /// src/replay/scene3d/uniforms.rs
-/// -            Self::new(vertex, colors.map_or(VertexColor3d::WHITE, |colors| colors[at]))
-/// +            Self::new(vertex, colors.map_or(VertexColor3d::WHITE, |colors| colors[at * 0]))
+/// -                colors.map_or(VertexColor3d::WHITE, |colors| colors[at]),
+/// +                colors.map_or(VertexColor3d::WHITE, |colors| colors[at * 0]),
 /// ```
 #[test]
 fn a_bent_mesh_keeps_its_colours() {

@@ -175,8 +175,8 @@ fn colours_are_written_as_they_are() {
 /// Red-check: a ray asks the texture alone
 /// ```diff
 /// src/scene3d/scene.rs
-/// -            |hit: &MeshHit| self.material.is_there(hit.uv, self.mesh.alpha_at(hit));
-/// +            |hit: &MeshHit| self.material.is_there(hit.uv, 1.0);
+/// -        let is_there = |hit: &MeshHit| self.material.is_there(hit.uv, self.mesh.alpha_at(hit));
+/// +        let is_there = |hit: &MeshHit| self.material.is_there(hit.uv, 1.0);
 /// ```
 ///
 /// Red-check: two corners of a triangle are taken for one another

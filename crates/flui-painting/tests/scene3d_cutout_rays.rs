@@ -153,8 +153,8 @@ fn a_ray_goes_through_a_hole_to_the_instance_behind_it() {
 /// Red-check: the alpha of the base colour left out
 /// ```diff
 /// src/scene3d/alpha.rs
-/// -        f64::from(self.base_color[3]) * texel >= f64::from(cutoff)
-/// +        texel >= f64::from(cutoff)
+/// -        f64::from(self.base_color[3]) * f64::from(share) * texel >= f64::from(cutoff)
+/// +        f64::from(share) * texel >= f64::from(cutoff)
 /// ```
 #[test]
 fn a_ray_finds_the_edge_where_the_picture_has_it() {

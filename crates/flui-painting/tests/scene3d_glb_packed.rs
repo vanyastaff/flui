@@ -286,7 +286,7 @@ fn indices_come_out_of_every_packing() {
 /// ```diff
 /// src/scene3d/glb/meshopt/filters.rs
 /// -    let whole = (1 << bits) - 1;
-/// +    let whole = (1 << bits.max(8)) - 1;
+/// +    let whole = (1 << bits.max(16)) - 1;
 /// ```
 ///
 /// Red-check: the largest part of a rotation is always its first
