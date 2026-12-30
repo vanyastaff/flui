@@ -465,7 +465,8 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
         if (i >= scene_u.counts.y) {
             break;
         }
-        let light = scene_u.punctual[i];
+        // A reference: Adreno's compiler fails on some copies of a whole struct out of an indexed array.
+        let light = &scene_u.punctual[i];
         let to_light = light.position.xyz - in.world_pos;
         let distance_sq = max(dot(to_light, to_light), 1e-8);
         let l_dir = to_light * inverseSqrt(distance_sq);

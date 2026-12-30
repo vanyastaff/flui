@@ -609,7 +609,7 @@ pub(super) fn harness_overflow_bar_mirrors_its_row_in_rtl() {
 }
 
 /// A child with an alphabetic baseline `alphabetic` (from its top), or none.
-fn with_baseline(width: f64, height: f64, alphabetic: Option<f64>) -> TreeNode {
+pub(super) fn with_baseline(width: f64, height: f64, alphabetic: Option<f64>) -> TreeNode {
     box_node(SizedBaselineProbe {
         box_size: Size::new(width, height),
         alphabetic_offset: alphabetic,
@@ -618,7 +618,7 @@ fn with_baseline(width: f64, height: f64, alphabetic: Option<f64>) -> TreeNode {
 
 /// `bar`, laid out under `constraints`, answers `expected` for its line of `kind`, in a layout that
 /// reads it and to a question alike.
-fn assert_line(
+pub(super) fn assert_line(
     case: &str,
     bar: TreeNode,
     constraints: BoxConstraints,
