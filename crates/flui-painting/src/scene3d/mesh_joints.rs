@@ -50,8 +50,8 @@ impl IntoIterator for VertexJoints {
 /// use flui_painting::scene3d::{Mesh3d, MeshJoints, VertexJoints};
 ///
 /// let page = Mesh3d::quad(1.0, 1.0);
-/// let held = page.vertices().iter().map(|_| VertexJoints::whole(0));
-/// let page = page.with_joints(held.collect())?;
+/// let held: MeshJoints = page.vertices().iter().map(|_| VertexJoints::whole(0)).collect();
+/// let page = page.with_joints(held)?;
 ///
 /// // A cheek that five joints pull at.
 /// let cheek = vec![(0, 0.3), (1, 0.3), (2, 0.2), (3, 0.1), (4, 0.1)];
