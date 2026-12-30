@@ -204,7 +204,7 @@ impl<S> Headless<S> {
     /// A window that still has work, presents no frame, or whose renderer gives no image has
     /// nothing to compare, and the checks of the end that read it say so.
     pub(crate) fn stale_at_the_end(&mut self) -> Option<UnpassedCheck> {
-        if !std::env::var_os(AT_THE_END).is_some_and(|asked| !asked.is_empty())
+        if std::env::var_os(AT_THE_END).is_none_or(|asked| asked.is_empty())
             || !self.host()?.unsettled().is_empty()
         {
             return None;
