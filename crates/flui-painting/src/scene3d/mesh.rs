@@ -13,6 +13,7 @@ use rustc_hash::FxHasher;
 use super::{
     bvh::{MeshBvh, MeshHit, Ray3d, Sides},
     morph::{MorphTarget3d, MorphTargets},
+    second_uvs::SecondUvs,
     skin::{MeshSkin, VertexJoints},
     vertex_color::{VertexColor3d, VertexColors},
 };
@@ -60,6 +61,14 @@ pub enum MeshError {
     ColorCount {
         /// Colours given.
         colors: usize,
+        /// The vertices of the mesh.
+        vertices: usize,
+    },
+    /// A mesh is given another number of second texture coordinates than it has vertices.
+    #[error("{uvs} pairs of texture coordinates for a mesh of {vertices} vertices")]
+    UvCount {
+        /// Pairs given.
+        uvs: usize,
         /// The vertices of the mesh.
         vertices: usize,
     },
@@ -139,6 +148,7 @@ pub struct Mesh3d {
     skin: Option<Arc<MeshSkin>>,
     morph: Option<Arc<MorphTargets>>,
     colors: Option<VertexColors>,
+    second_uvs: Option<SecondUvs>,
 }
 
 impl PartialEq for Mesh3d {
@@ -149,7 +159,8 @@ impl PartialEq for Mesh3d {
                 && self.vertices == other.vertices
                 && self.joints() == other.joints()
                 && self.morph_targets() == other.morph_targets()
-                && self.colors() == other.colors())
+                && self.colors() == other.colors()
+                && self.second_uvs() == other.second_uvs())
     }
 }
 
@@ -208,6 +219,7 @@ impl Mesh3d {
             skin: None,
             morph: None,
             colors: None,
+            second_uvs: None,
         })
     }
 
@@ -282,6 +294,36 @@ impl Mesh3d {
         Self { colors, ..self }.renewed()
     }
 
+    /// This mesh with a second set of texture coordinates, one pair for each of its vertices, for the maps its
+    /// material [reads there](super::PbrMaterial::at_second_uvs): the bricks of a wall repeat along the first, and
+    /// the shade in its corners lies once over the second. They stay with the vertices where targets and joints
+    /// move those.
+    ///
+    /// ```
+    /// use flui_painting::scene3d::Mesh3d;
+    ///
+    /// let wall = Mesh3d::quad(4.0, 2.0);
+    /// let once = wall.vertices().iter().map(|vertex| vertex.uv).collect();
+    /// let wall = wall.with_second_uvs(once)?;
+    /// assert_eq!(wall.second_uvs().map(<[_]>::len), Some(4));
+    /// # Ok::<(), flui_painting::scene3d::MeshError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`MeshError::UvCount`] for another number of pairs than vertices, [`MeshError::NonFiniteAttribute`] for one
+    /// that is not finite.
+    pub fn with_second_uvs(self, uvs: Vec<[f32; 2]>) -> Result<Self, MeshError> {
+        let second_uvs = Some(SecondUvs::try_new(uvs, self.vertices.len())?);
+        Self { second_uvs, ..self }.renewed()
+    }
+
+    /// The second texture coordinates of the vertices, where the mesh has any. A map read there on a mesh without
+    /// them is read at the first.
+    #[must_use]
+    pub fn second_uvs(&self) -> Option<&[[f32; 2]]> {
+        self.second_uvs.as_ref().map(SecondUvs::uvs)
+    }
+
     /// The mesh under an id of its own, with the hash of what it now has.
     fn renewed(self) -> Result<Self, MeshError> {
         let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
@@ -289,8 +331,9 @@ impl Mesh3d {
             self.skin.as_deref().map(MeshSkin::content_hash),
             self.morph.as_deref().map(MorphTargets::content_hash),
             self.colors.as_ref().map(VertexColors::content_hash),
+            self.second_uvs.as_ref().map(SecondUvs::content_hash),
         );
-        let content_hash = if beside == (None, None, None) {
+        let content_hash = if beside == (None, None, None, None) {
             self.geometry_hash
         } else {
             let mut hasher = FxHasher::default();

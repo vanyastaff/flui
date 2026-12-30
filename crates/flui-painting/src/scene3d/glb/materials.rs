@@ -1,6 +1,11 @@
 //! The materials a `.glb` lists, with the images its binary chunk holds.
 
-use super::super::{alpha::AlphaMode, scene::PbrMaterial, texture_wrap::TextureWrap};
+use super::super::{
+    alpha::AlphaMode,
+    scene::PbrMaterial,
+    second_uvs::{MaterialMap, MaterialMaps},
+    texture_wrap::TextureWrap,
+};
 use super::{
     GlbError,
     buffers::Buffers,
@@ -96,27 +101,35 @@ impl Textures {
 /// What a material has of a map it names.
 enum Taken {
     Map(Image),
-    /// Nothing of a picture that is there but is read at other coordinates than the map named first: it would
-    /// lie on the wrong places.
+    /// Nothing of a picture that is there but is read at a third pair of coordinates: it would lie on the wrong
+    /// places.
     LeftOut,
     /// None is named, or its picture could not be read. The factor beside it and the coordinates stay for one
     /// an application puts there.
     Nothing,
 }
 
-/// The maps of one material as they are taken from the file, all of them read at the same coordinates: a
-/// [`Vertex3d`](super::super::mesh::Vertex3d) has one pair.
+/// The maps of one material as they are taken from the file, read at one or two pairs of coordinates: a mesh has
+/// so many.
 struct Maps<'a> {
     textures: &'a Textures,
     /// Those of the first map the material names.
     coordinates: Option<Coordinates>,
-    /// That of the first map too.
+    /// Those of the first map that is read at others.
+    second: Option<Coordinates>,
+    /// The maps read at the second.
+    at_second: MaterialMaps,
+    /// That of the first map.
     sampling: Option<Sampling>,
 }
 
 impl Maps<'_> {
-    /// The map `info`, a `textureInfo`, names.
-    fn take(&mut self, info: Option<&JsonValue>) -> Result<Taken, GlbError> {
+    /// The map `info`, a `textureInfo`, names, which is `map` of the material, or the base colour.
+    fn take(
+        &mut self,
+        map: Option<MaterialMap>,
+        info: Option<&JsonValue>,
+    ) -> Result<Taken, GlbError> {
         let Some(info) = info.and_then(JsonValue::as_obj) else {
             return Ok(Taken::Nothing);
         };
@@ -126,10 +139,17 @@ impl Maps<'_> {
         let coordinates = Coordinates::read(info)?;
         let sampling = self.textures.samplings.get(texture);
         (self.sampling).get_or_insert(sampling.copied().unwrap_or_default());
-        let shared = self.coordinates.get_or_insert_with(|| coordinates.clone());
-        let lies_with_first = *shared == coordinates;
+        let first = self.coordinates.get_or_insert_with(|| coordinates.clone());
+        let mut has_a_place = *first == coordinates;
+        if let (false, Some(map)) = (has_a_place, map) {
+            let second = self.second.get_or_insert_with(|| coordinates.clone());
+            has_a_place = *second == coordinates;
+            if has_a_place {
+                self.at_second = self.at_second.with(map);
+            }
+        }
         Ok(match self.textures.image(texture) {
-            Some(image) if lies_with_first => Taken::Map(image),
+            Some(image) if has_a_place => Taken::Map(image),
             Some(_) => Taken::LeftOut,
             None => Taken::Nothing,
         })
@@ -141,6 +161,8 @@ impl Maps<'_> {
 pub(super) struct FileMaterial {
     pub(super) material: PbrMaterial,
     pub(super) coordinates: Coordinates,
+    /// Those of the maps at the second set of a mesh, where one is.
+    pub(super) second: Option<Coordinates>,
 }
 
 /// What glTF 2.0 gives a material that states nothing, and a primitive without a material: both
@@ -155,6 +177,7 @@ impl Default for FileMaterial {
         Self {
             material,
             coordinates: Coordinates::default(),
+            second: None,
         }
     }
 }
@@ -208,6 +231,8 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
     let mut maps = Maps {
         textures,
         coordinates: None,
+        second: None,
+        at_second: MaterialMaps::default(),
         sampling: None,
     };
     let mut material = FileMaterial::default().material;
@@ -231,17 +256,21 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
         info.and_then(|info| info.get(name)?.as_f32())
             .unwrap_or(1.0)
     };
-    if let Taken::Map(normals) = maps.take(stated.get("normalTexture"))? {
+    if let Taken::Map(normals) =
+        maps.take(Some(MaterialMap::Normal), stated.get("normalTexture"))?
+    {
         let scale = part("normalTexture", "scale");
         material = material.normal_map(normals).normal_scale(scale);
     }
-    match maps.take(stated.get("emissiveTexture"))? {
+    match maps.take(Some(MaterialMap::Emissive), stated.get("emissiveTexture"))? {
         Taken::Map(glow) => material = material.emissive_map(glow),
         // The factor is for the texels that glow. Without them the whole surface would.
         Taken::LeftOut => material.emissive = [0.0; 3],
         Taken::Nothing => {}
     }
-    if let Taken::Map(open) = maps.take(stated.get("occlusionTexture"))? {
+    if let Taken::Map(open) =
+        maps.take(Some(MaterialMap::Occlusion), stated.get("occlusionTexture"))?
+    {
         let strength = part("occlusionTexture", "strength");
         material = material.occlusion_map(open).occlusion_strength(strength);
     }
@@ -262,10 +291,12 @@ fn read_material(stated: &JsonObject, textures: &Textures) -> Result<FileMateria
             (sampling.wrap).map(|wrap| Some(wrap).filter(|wrap| *wrap != TextureWrap::Repeat));
         material.pixelated = sampling.pixelated;
     }
+    material.second_uvs = maps.at_second;
     material.unlit = extension(stated, "KHR_materials_unlit").is_some();
     Ok(FileMaterial {
         material,
         coordinates: maps.coordinates.unwrap_or_default(),
+        second: maps.second,
     })
 }
 
@@ -287,14 +318,12 @@ fn read_surface(
     if let Some(roughness) = surface.get("roughnessFactor").and_then(JsonValue::as_f32) {
         material.roughness = roughness.clamp(0.04, 1.0);
     }
-    if let Taken::Map(color) = maps.take(surface.get("baseColorTexture"))? {
+    if let Taken::Map(color) = maps.take(None, surface.get("baseColorTexture"))? {
         material = material.base_color_image(color);
     }
-    match maps.take(surface.get("metallicRoughnessTexture"))? {
-        Taken::Map(finish) => material = material.metallic_roughness_map(finish),
-        // The factor is for the texels that are metal, and most surfaces have none.
-        Taken::LeftOut => material.metallic = 0.0,
-        Taken::Nothing => {}
+    let finish = surface.get("metallicRoughnessTexture");
+    if let Taken::Map(finish) = maps.take(Some(MaterialMap::MetallicRoughness), finish)? {
+        material = material.metallic_roughness_map(finish);
     }
     Ok(material)
 }

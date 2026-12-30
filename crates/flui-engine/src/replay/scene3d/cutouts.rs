@@ -152,7 +152,7 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] = [
     ),
     attribute(
         wgpu::VertexFormat::Float32x2,
-        offset_of!(GpuVertex3d, uv),
+        offset_of!(GpuVertex3d, uvs),
         3,
     ),
     attribute(

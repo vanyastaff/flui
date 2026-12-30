@@ -3,7 +3,9 @@
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
     paint::Image,
-    scene3d::{AlphaMode, GlbError, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, TextureWrap},
+    scene3d::{
+        AlphaMode, GlbError, MaterialMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, TextureWrap,
+    },
 };
 use image::{ImageFormat, Rgba, RgbaImage};
 
@@ -295,14 +297,21 @@ fn a_vertex_stands_where_its_maps_are_read() {
     }
 }
 
-/// A map the file reads at other coordinates than the first one is left out, and with it the glow and the
-/// metal it would have placed. Maps read at the same ones all stay.
+/// The maps of a material are read at two pairs of coordinates, that of the first map and one more, and the mesh has
+/// both. A map at a third pair is left out, and with it the glow it would have placed.
 ///
-/// Red-check: a map lies where the first one does
+/// Red-check: a map lies at the second pair wherever the file puts it
 /// ```diff
 /// src/scene3d/glb/materials.rs
-/// -        let lies_with_first = *shared == coordinates;
-/// +        let lies_with_first = *shared == coordinates || texture < 9;
+/// -            has_a_place = *second == coordinates;
+/// +            has_a_place = *second == coordinates || texture < 9;
+/// ```
+///
+/// Red-check: a map at the second pair is read at the first
+/// ```diff
+/// src/scene3d/glb/materials.rs
+/// -                self.at_second = self.at_second.with(map);
+/// +                let _ = map;
 /// ```
 ///
 /// Red-check: a surface whose map is left out glows whole
@@ -312,37 +321,55 @@ fn a_vertex_stands_where_its_maps_are_read() {
 /// +        Taken::LeftOut => {}
 /// ```
 #[test]
-fn a_map_read_at_other_coordinates_is_left_out() {
-    let stated = |base: &str, others: &str| {
-        load(&format!(
+fn the_maps_of_a_file_lie_at_two_pairs_of_coordinates() {
+    use MaterialMap::{Emissive, MetallicRoughness, Normal, Occlusion};
+    let at_set_1 = r#","texCoord":1"#;
+    let moved = r#","extensions":{"KHR_texture_transform":{"scale":[2,2]}}"#;
+    let twice = SETS[0].map(|uv| uv.map(|part| 2.0 * part));
+    let all: &[_] = &[MetallicRoughness, Normal, Emissive, Occlusion];
+    let (body, rest) = all.split_at(2);
+    // Where the first map, those of the body and the rest are read, the pairs of the mesh, and the maps at the second.
+    for (stated, uvs, at_second, are_left_out) in [
+        (["", "", ""], (SETS[0], None), &[][..], false),
+        ([moved, moved, moved], (twice, None), &[], false),
+        (["", moved, moved], (SETS[0], Some(twice)), all, false),
+        ([at_set_1, "", ""], (SETS[1], Some(SETS[0])), all, false),
+        (["", at_set_1, ""], (SETS[0], Some(SETS[1])), body, false),
+        (["", "", at_set_1], (SETS[0], Some(SETS[1])), rest, false),
+        (["", at_set_1, moved], (SETS[0], Some(SETS[1])), body, true),
+    ] {
+        let [base, body, rest] = stated;
+        let instance = read(&format!(
             r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0{base}}},
-            "metallicRoughnessTexture":{{"index":1{others}}}}},"normalTexture":{{"index":1{others}}},
-            "occlusionTexture":{{"index":1{others}}},"emissiveTexture":{{"index":2{others}}},
+            "metallicRoughnessTexture":{{"index":1{body}}}}},"normalTexture":{{"index":1{body}}},
+            "occlusionTexture":{{"index":1{rest}}},"emissiveTexture":{{"index":2{rest}}},
             "emissiveFactor":[1,1,1]}}"#
         ))
-    };
-    let maps = |material: &PbrMaterial| {
-        [
-            &material.metallic_roughness_texture,
-            &material.normal_texture,
-            &material.occlusion_texture,
-            &material.emissive_texture,
-        ]
-        .map(Option::is_some)
-    };
-    let moved = r#","extensions":{"KHR_texture_transform":{"scale":[2,2]}}"#;
-    for (base, others, stay) in [
-        ("", "", true),
-        (moved, moved, true),
-        ("", moved, false),
-        ("", r#","texCoord":1"#, false),
-    ] {
-        let material = stated(base, others);
-        assert!(material.base_color_texture.is_some());
-        assert_eq!(maps(&material), [stay; 4], "{base} and {others}");
-        let (glow, metal) = if stay { (1.0, 1.0) } else { (0.0, 0.0) };
-        assert_eq!(material.emissive, [glow; 3], "{base} and {others}");
-        assert_eq!(material.metallic, metal, "{base} and {others}");
+        .expect("the model reads");
+        let (mesh, material) = (instance.mesh, instance.material);
+        let first: Vec<_> = mesh.vertices().iter().map(|vertex| vertex.uv).collect();
+        assert_eq!(first, uvs.0, "{stated:?}");
+        assert_eq!(
+            mesh.second_uvs(),
+            uvs.1.as_ref().map(|uvs| &uvs[..]),
+            "{stated:?}"
+        );
+        assert_eq!(
+            material.second_uvs,
+            at_second.iter().copied().collect(),
+            "{stated:?}"
+        );
+        let has = [
+            material.base_color_texture.is_some(),
+            material.metallic_roughness_texture.is_some(),
+            material.normal_texture.is_some(),
+        ];
+        assert_eq!(has, [true; 3], "{stated:?}");
+        let stays = !are_left_out;
+        assert_eq!(material.occlusion_texture.is_some(), stays, "{stated:?}");
+        assert_eq!(material.emissive_texture.is_some(), stays, "{stated:?}");
+        let glow = if stays { 1.0 } else { 0.0 };
+        assert_eq!(material.emissive, [glow; 3], "{stated:?}");
     }
 }
 
@@ -382,8 +409,15 @@ fn a_picture_that_could_not_be_read_leaves_its_factors() {
 /// Red-check: the coordinates stay as the set has them
 /// ```diff
 /// src/scene3d/glb/meshes.rs
-/// -    let uvs = uvs.map(|uvs| coordinates.place(uvs));
-/// +    let uvs = uvs.inspect(|uvs| drop(coordinates.place(uvs.clone())));
+/// -        Ok::<_, GlbError>(read.transpose()?.map(|uvs| coordinates.place(uvs)))
+/// +        read.transpose()
+/// ```
+///
+/// Red-check: a tangent goes along the first pair
+/// ```diff
+/// src/scene3d/glb/meshes.rs
+/// -    let normal_uvs = if uvs.along_second && second_uvs.is_some() {
+/// +    let normal_uvs = if false {
 /// ```
 #[test]
 fn a_tangent_goes_along_the_picture_as_it_lies() {
@@ -401,6 +435,22 @@ fn a_tangent_goes_along_the_picture_as_it_lies() {
         let mesh = read(&material).expect("the model reads").mesh;
         for vertex in mesh.vertices() {
             assert_eq!(vertex.tangent, expected, "{scale}");
+        }
+    }
+
+    // The map of the normals alone has a say, also at the second pair.
+    let over = r#""extensions":{"KHR_texture_transform":{"scale":[-1,1]}}"#;
+    for (base, normals, expected) in [
+        ("", format!(",{over}"), [-1.0, 0.0, 0.0, 1.0]),
+        (&format!(",{over}"), String::new(), [1.0, 0.0, 0.0, -1.0]),
+    ] {
+        let material = format!(
+            r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0{base}}}}},
+            "normalTexture":{{"index":1{normals}}}}}"#
+        );
+        let mesh = read(&material).expect("the model reads").mesh;
+        for vertex in mesh.vertices() {
+            assert_eq!(vertex.tangent, expected, "{material}");
         }
     }
 }
