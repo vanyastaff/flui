@@ -172,13 +172,13 @@ impl TouchInputState {
         let usage = key.keyCode().0;
         let characters = key.characters().to_string();
         let ignoring = key.charactersIgnoringModifiers().to_string();
-        let modifier_bits = key.modifierFlags().0;
+        let modifier_flags = key.modifierFlags().0.cast_unsigned();
         let event = crate::input::apple::ios_keys::translate_press(
             phase,
             usage,
             &characters,
             &ignoring,
-            modifier_bits,
+            modifier_flags,
             time,
             &mut self.pressed_as,
         );

@@ -43,12 +43,7 @@ toml = { workspace = true }
 flui-foundation = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 wasm-bindgen-test = { workspace = true }
-web-sys = { version = "0.3", features = [
-    "History",
-    "HtmlCollection",
-    "Location",
-    "NodeList",
-] }
+web-sys = { version = "0.3", features = ["History", "HtmlCollection", "Location", "NodeList"] }
 
 [lints]
 workspace = true

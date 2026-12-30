@@ -5,11 +5,11 @@
 [dashboard_click_compare_300]
 allocated_bytes = 346703
 allocations = 733
-builds_run = 92
+builds_run = 93
 damage_full = 0
 damage_rects = 1
 elements_mounted = 13
-elements_rebuilt = 92
+elements_rebuilt = 93
 elements_unmounted = 0
 frames_produced = 3
 hit_test_nodes_visited = 704
