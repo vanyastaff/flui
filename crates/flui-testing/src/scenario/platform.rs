@@ -512,7 +512,7 @@ where
 impl TestPlatform<'_, Observed> {
     /// The accessibility tree the window last published to the platform's accessibility adapter,
     /// every update of it folded in: what a screen reader is told, in AccessKit's own terms. A
-    /// [`Node`](super::Node) carries what an agent acts on; this is for the rest, such as a live
+    /// [`Node`](flui_protocol::tree::Node) carries what an agent acts on; this is for the rest, such as a live
     /// region, a placeholder or an invalid state. A frame publishes what it changed, so the tree is
     /// that of the last frame. A window with no agent collects no semantics and has none to read.
     #[track_caller]
