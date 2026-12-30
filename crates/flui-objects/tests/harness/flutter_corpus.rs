@@ -4,12 +4,12 @@
 //! 3.50.4's answer, the offset from the case's root and the size of every node.
 //!
 //! A node is one render box: `SizedBox`, `ConstrainedBox`, `Padding`, `Align`, `AspectRatio`,
-//! `IntrinsicWidth`, `IntrinsicHeight`, `Baseline`, `Flex`, `Stack` or `Wrap`, named as the
-//! widget whose render object it is, or a `Line`: a box of a size and a baseline of its own, what
-//! a line of text is without a font. A `Flex` child's slot carries `flex` and `fit`, a `Stack`
-//! child's slot its insets and size. The answers list the nodes in the order the case does: a
-//! node, then its children. A case whose layout FLUI keeps apart from Flutter's on purpose says
-//! why in `departs` (ADR-0027).
+//! `IntrinsicWidth`, `IntrinsicHeight`, `Baseline`, `Flex`, `Stack`, `Table` or `Wrap`, named as
+//! the widget whose render object it is, or a `Line`: a box of a size and a baseline of its own,
+//! what a line of text is without a font. A `Flex` child's slot carries `flex` and `fit`, a
+//! `Stack` child's slot its insets and size, a `Table` child's slot its `alignment`. The answers
+//! list the nodes in the order the case does: a node, then its children. A case whose layout FLUI
+//! keeps apart from Flutter's on purpose says why in `departs` (ADR-0027).
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset, Size};
