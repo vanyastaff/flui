@@ -103,6 +103,8 @@ fn background_work() {
         ],
     );
 }
+#[path = "activity_results.rs"]
+mod activity_results;
 #[path = "capability_seam.rs"]
 mod capability_seam;
 
