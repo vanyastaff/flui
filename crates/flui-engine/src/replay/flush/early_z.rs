@@ -584,10 +584,10 @@ impl GpuReplay {
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
         let size = ctx.viewport_size;
-        let pass = ctx
-            .encoder
-            .begin_occluder_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Ordered Geometry Runs (Early-Z)"),
+        let pass = ctx.encoder.begin_occluder_pass(
+            "Ordered Geometry Runs (Early-Z)",
+            &wgpu::RenderPassDescriptor {
+                label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target.view,
                     resolve_target: None,
@@ -608,7 +608,8 @@ impl GpuReplay {
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
-            });
+            },
+        );
         let mut open = OpenPass {
             pass,
             size,

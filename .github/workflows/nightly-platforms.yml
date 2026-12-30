@@ -309,14 +309,27 @@ jobs:
           WGPU_BACKEND: ${{ matrix.gpu }}
           NEXTEST_PROFILE: ${{ matrix.profile }}
           NEXTEST_TEST_THREADS: ${{ matrix.threads }}
+          GOLDEN_IMAGES: ${{ runner.temp }}/golden-images
         run: |
           status=0
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
+            --locked --no-fail-fast || status=1
+          # The goldens, drawn on lavapipe, held to look alike here (docs/testing.md, "Engine goldens").
+          FLUI_READBACK_DUMP_DIR="$GOLDEN_IMAGES" cargo nextest run -p flui-engine --features testing --test golden \
             --locked --no-fail-fast || status=1
           cargo nextest run -p flui --no-default-features --run-ignored all \
             --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast \
             || status=1
           exit "$status"
+
+      # The actual, expected and diff images of a golden that does not look alike.
+      - name: Upload golden images on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golden-images-${{ matrix.gpu }}
+          path: ${{ runner.temp }}/golden-images
+          if-no-files-found: ignore
 
   # The desktop scenarios, beside the suites rather than after them: on Windows they take about 80
   # minutes, most of it building.

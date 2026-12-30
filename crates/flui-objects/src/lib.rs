@@ -104,7 +104,7 @@ pub use proxy::{
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
-    SemanticsActionRoute,
+    RoutedActions, SemanticsActionRoute,
 };
 pub use proxy::{PhysicalClipShape, PhysicalClipSource, RenderPhysicalClip, SurfaceOutline};
 pub use shimmer::{ShimmerBand, ShimmerSweep};

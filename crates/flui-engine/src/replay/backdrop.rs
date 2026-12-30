@@ -192,19 +192,22 @@ impl GpuReplay {
             .read
             .map(|read| read.pad(draw.copy, self.attachment_origin));
         if pad.is_none_or(|pad| pad.iter().any(|&texels| texels > 0)) {
-            let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Backdrop Resample Halo Clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &source.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: source.ops,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let _clear = ctx.encoder.begin_render_pass(
+                "FLUI Backdrop Resample Halo Clear",
+                &wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &source.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: source.ops,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                },
+            );
         }
         if let (Some(read), Some(pad)) = (draw.read, pad) {
             ctx.encoder.copy_texture_to_texture(

@@ -79,6 +79,8 @@ pub enum HoldOutcome {
     Blessed,
     /// It differs from its reference.
     Differs,
+    /// Drawn on another adapter than its reference, it looks like it.
+    Alike,
     /// The run could not verify it.
     Unverified,
 }
@@ -90,6 +92,7 @@ impl HoldOutcome {
             Self::Unchanged => "unchanged",
             Self::Blessed => "blessed",
             Self::Differs => "differs",
+            Self::Alike => "alike",
             Self::Unverified => "unverified",
         }
     }

@@ -1016,16 +1016,16 @@ fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
     painter.finish_frame();
 }
 
-/// A warm slot frame read back from its timestamp ring allocates nothing of
-/// the ring's own, with pass scopes disarmed and with a full entry of them armed: the
-/// ring's entries, its published times and its pass times have their room from
+/// A warm slot frame read back from its timestamp ring allocates nothing while nobody asked for the times of
+/// its passes, and otherwise the one list that is handed over: the
+/// ring's entries, its published times and what it collects pass times in have their room from
 /// the start (ADR-0516, ADR-0328). The no-op backend offers
 /// timestamp queries, so this runs on a host without a GPU.
 ///
-/// Red-check: collect a frame's pass times into a new `Vec` in
-/// `GpuTimestamps::publish_stamps` and the armed step allocates.
+/// Red-check: collect the ticks of the passes in a `Vec` in
+/// `timestamps::pass_times`, or arm the ring for every frame.
 #[test]
-fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
+fn a_warm_timed_frame_allocates_only_the_pass_times_it_was_asked_for() {
     let _guard = HEAP_LOCK.lock();
     use flui_engine::wgpu;
 
@@ -1045,7 +1045,7 @@ fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
         ..Default::default()
     }))
     .expect("a no-op device with timestamp queries");
-    for (armed, passes) in [(false, 1), (true, 128)] {
+    for (armed, passes, lists) in [(false, 128, 0), (true, 128, 1)] {
         let spent = flui_engine::testing::measure_warm_timestamp_readback(
             &device,
             &queue,
@@ -1059,7 +1059,7 @@ fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
         )
         .expect("a device with timestamp queries builds a ring");
         assert_eq!(
-            spent.allocations, 0,
+            spent.allocations, lists,
             "armed: {armed}, {passes} passes: {spent:?}"
         );
     }

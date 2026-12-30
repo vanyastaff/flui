@@ -22,8 +22,8 @@ pub(super) fn read_skins(
 ) -> Result<Vec<Skin>, GlbError> {
     let listed = root.get("skins").and_then(JsonValue::as_arr).unwrap_or(&[]);
     let mut needed = vec![0; listed.len()];
-    for (followed, instance) in placed.followed.iter().zip(placed.scene.instances()) {
-        if let (Followed::Skin(skin), Some(mesh)) = (*followed, instance.mesh.skin()) {
+    for (held, instance) in placed.held.iter().zip(placed.scene.instances()) {
+        if let (Followed::Skin(skin), Some(mesh)) = (held.by, instance.mesh.skin()) {
             let needed = needed.get_mut(skin).ok_or(GlbError::MalformedChunk)?;
             *needed = mesh.joint_count().max(*needed);
         }

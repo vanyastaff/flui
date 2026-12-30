@@ -143,6 +143,8 @@ first the window has the host's own: the theme's, and on a phone the launch scre
 - **Under a native view** that has painted nothing, on Windows, macOS and iOS
   ([ADR-0577](ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §5),
   in a window on a material too.
+- **The system bars of a phone** draw the icons that are seen on it, until the content asks for others
+  ([ADR-0232](ADR-0232-annotated-regions-and-overlay-style.md)).
 
 ### §2. Every clear reads the frame's value
 

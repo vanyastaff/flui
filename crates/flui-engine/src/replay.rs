@@ -524,7 +524,8 @@ impl GpuReplay {
         }
         let mut caught = flui_foundation::panic::FirstPanic::new();
         let loop_res = caught.contain(|| {
-            let _replay_phase = crate::device::phases::Phase::Replay.span().entered();
+            let _replay_phase =
+                crate::device::phases::trace_span(flui_foundation::RasterStep::Replay).entered();
             let mut ctx = ReplayContext {
                 viewport_size,
                 surface_format,
