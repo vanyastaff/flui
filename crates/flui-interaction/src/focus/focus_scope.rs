@@ -2512,7 +2512,8 @@ impl FocusScopeNode {
     ///
     /// If no eligible descendant exists yet, the request remains pending and
     /// primary focus is parked on this scope's backing node. The first
-    /// descendant that later becomes eligible consumes the pending request.
+    /// descendant that later becomes eligible consumes the pending request, unless the focus left
+    /// this scope before: a Tab out of it, or a request elsewhere, ends the wait.
     /// This lets a route request focus before its lazily built subtree mounts
     /// without a second manager-side "active scope" state.
     pub fn set_first_focus(self: &Rc<Self>) -> bool {
@@ -2551,7 +2552,7 @@ impl FocusScopeNode {
         }
 
         if let Some(target) = self.preferred_first_focus() {
-            self.pending_first_focus.set(false);
+            self.stop_waiting_for_first_focus();
             return matches!(
                 enter(&target, FocusCause::Programmatic),
                 FocusRequestOutcome::Focused | FocusRequestOutcome::Queued
@@ -2593,6 +2594,13 @@ impl FocusScopeNode {
         })
     }
 
+    /// Gives up the first focus this scope waits for, its own request to hold the focus meanwhile
+    /// included.
+    pub(super) fn stop_waiting_for_first_focus(&self) {
+        self.pending_first_focus.set(false);
+        self.inner.pending_focus_request.set(None);
+    }
+
     /// Attempt an already-queued first-focus intent after a tree or
     /// focusability change.
     fn fulfill_pending_first_focus(self: &Rc<Self>) {
@@ -2605,7 +2613,7 @@ impl FocusScopeNode {
 
         // Clear before the synchronous request: focus listeners may mutate
         // this tree reentrantly. A rejected request restores the intent.
-        self.pending_first_focus.set(false);
+        self.stop_waiting_for_first_focus();
         if matches!(
             enter(&target, FocusCause::Programmatic),
             FocusRequestOutcome::Rejected

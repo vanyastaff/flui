@@ -6,9 +6,15 @@
 //! manager's hear a chain of moves that ends where the focus is, and what a node's listener last
 //! read of its node is still so.
 //!
-//! The model leaves one choice to the tree: which descendant a scope remembers. It holds that a
-//! scope is entered at one that can take the focus. No node has a place on the screen here, so Tab
-//! follows the tree; places, groups, units and overrides are `focus_invariants`' and `focus_keys`'.
+//! The model does not know which descendant a scope remembers, so it holds only that a scope is
+//! entered at one that can take the focus, and that an entry made out of the tree lands on one of
+//! them or on none. Between a removal and the end of its frame comes a request, a release or the
+//! node put back; any other step ends the frame first.
+//!
+//! Not here: places on the screen (Tab follows the tree), groups, units, overrides and arrows,
+//! which are `focus_invariants`' and `focus_keys`'; a request on a scope's own node, a node
+//! replaced, an `autofocus` that takes a provisional focus, the cause of a move, a listener that
+//! moves the focus, a closed manager.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -39,8 +45,17 @@ enum Step {
     Enter(usize),
 }
 
-/// A step, and whether the frame ends after it: a removed focus is settled there.
-type Turn = (Step, bool);
+/// What comes after a removal of the focused node, before the frame ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    End,
+    /// The node put back where it was, last.
+    PutBack,
+    /// The next step, where it asks for the focus or releases it.
+    Next,
+}
+
+type Turn = (Step, After);
 
 fn step() -> impl Strategy<Value = Step> {
     let node = || 1..NODES;
@@ -80,6 +95,16 @@ enum Held {
     PerhapsIn(usize),
 }
 
+/// Whether a scope waits for its first focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waits {
+    No,
+    Yes,
+    /// Out of the tree, where one that Tab skips came to take the focus: the scope asked for it if
+    /// it remembers it.
+    Perhaps,
+}
+
 #[derive(Clone, Debug)]
 struct Model {
     parent: [Option<usize>; NODES],
@@ -91,7 +116,7 @@ struct Model {
     /// Requests made while a node was in no live tree.
     asked: [bool; NODES],
     /// Scopes entered with nothing in them to focus: the first that comes gets it.
-    waiting: [bool; NODES],
+    waits: [Waits; NODES],
     /// A scope that waits out of the tree asks for one of these as they come, and it alone knows which.
     maybe: [bool; NODES],
     primary: Option<usize>,
@@ -187,14 +212,53 @@ impl Model {
     /// The focus went to `node`: the scopes around it have what they waited for.
     fn hold(&mut self, node: usize) {
         self.primary = Some(node);
-        for scope in self.ancestors(node).collect::<Vec<_>>() {
-            self.waiting[scope] = false;
+        if is_scope(node) {
+            // Held for the first that comes.
+            self.waits[node] = Waits::Yes;
+        }
+        let mut around = self.parent[node];
+        while let Some(scope) = around {
+            self.waits[scope] = Waits::No;
+            around = self.parent[scope];
+        }
+    }
+
+    /// A scope that waits out of the tree asks for one as soon as one can take the focus.
+    fn settle_what_waits_outside(&mut self) {
+        for node in 0..NODES {
+            self.maybe[node] &= !self.live(node);
+        }
+        for scope in 0..NODES {
+            if self.waits[scope] == Waits::No || self.live(scope) {
+                continue;
+            }
+            let mut below = self.order(scope);
+            below.retain(|&it| !is_scope(it) && self.takes(it));
+            if below.is_empty() {
+                continue;
+            }
+            self.asked[scope] = false;
+            if below.iter().any(|&it| self.tab_stop(it)) {
+                self.waits[scope] = Waits::No;
+            } else {
+                self.waits[scope] = Waits::Perhaps;
+                self.maybe[scope] = true;
+            }
+            for it in below {
+                self.maybe[it] = true;
+            }
         }
     }
 }
-
 /// What a listener reads of its node.
 type Read = (bool, bool, bool, bool);
+
+/// Where the focus last went, and how often it moved.
+#[derive(Default)]
+struct Heard {
+    to: RefCell<Option<Weak<FocusNode>>>,
+    moves: Cell<u64>,
+}
 
 fn read(node: &FocusNode) -> Read {
     (
@@ -207,9 +271,12 @@ fn read(node: &FocusNode) -> Read {
 
 struct Reached {
     settled: Goal,
+    put_back: Goal,
+    replaced: Goal,
     asked: Goal,
     waited: Goal,
     left_scope: Goal,
+    left_view: Goal,
     moved: Goal,
 }
 
@@ -220,7 +287,7 @@ struct Tree {
     /// What each node's listener last read.
     told: Rc<RefCell<Vec<Read>>>,
     /// Where the manager's listener last heard the focus go, and how often it heard.
-    heard: Rc<(RefCell<Option<Weak<FocusNode>>>, Cell<u64>)>,
+    heard: Rc<Heard>,
     _listeners: Vec<Subscription>,
     model: Model,
 }
@@ -257,10 +324,10 @@ impl Tree {
                 })
             })
             .collect();
-        let heard: Rc<(RefCell<Option<Weak<FocusNode>>>, Cell<u64>)> = Rc::default();
+        let heard: Rc<Heard> = Rc::default();
         let hears = Rc::clone(&heard);
         listeners.push(manager.listen(move |from, to| {
-            let last = hears.0.borrow().as_ref().and_then(Weak::upgrade);
+            let last = hears.to.borrow().as_ref().and_then(Weak::upgrade);
             let id = |node: &Option<Rc<FocusNode>>| node.as_ref().map(|node| node.id());
             assert_eq!(
                 id(&from),
@@ -268,8 +335,8 @@ impl Tree {
                 "a move begins where the last one ended"
             );
             assert_ne!(id(&from), id(&to), "a move goes somewhere");
-            *hears.0.borrow_mut() = to.as_ref().map(Rc::downgrade);
-            hears.1.set(hears.1.get() + 1);
+            *hears.to.borrow_mut() = to.as_ref().map(Rc::downgrade);
+            hears.moves.set(hears.moves.get() + 1);
         }));
         Self {
             manager,
@@ -281,7 +348,7 @@ impl Tree {
                 skip: std::array::from_fn(|at| nodes[at].skip_traversal()),
                 edges: behaviors,
                 asked: [false; NODES],
-                waiting: [false; NODES],
+                waits: [Waits::No; NODES],
                 maybe: [false; NODES],
                 primary: None,
             },
@@ -336,6 +403,8 @@ impl Tree {
             for it in std::iter::once(node).chain(model.order(node)) {
                 if std::mem::take(&mut model.asked[it]) && model.takes(it) {
                     held = Some(it);
+                    // Held by a scope for a moment only, unless it is the last that asked.
+                    model.waits[it] = Waits::No;
                 }
             }
         }
@@ -425,10 +494,13 @@ impl Tree {
                 self.manager.settle_orphaned_focus();
                 self.model.primary = self.primary();
                 let to = self.model.tab(forward);
-                if forward {
-                    self.manager.focus_next();
+                let moved = if forward {
+                    self.manager.focus_next()
                 } else {
-                    self.manager.focus_previous();
+                    self.manager.focus_previous()
+                };
+                if to != self.model.primary || to.is_none() {
+                    assert_eq!(moved, to.is_some(), "whether a Tab went somewhere");
                 }
                 Some(Held::By(to))
             }
@@ -447,15 +519,15 @@ impl Tree {
                 let model = &mut self.model;
                 if !model.live(scope) {
                     let any = below.iter().any(|&it| model.tab_stop(it));
-                    model.asked[scope] |= !any && model.takes(scope);
-                    model.waiting[scope] = true;
+                    model.asked[scope] = !any && (model.asked[scope] || model.takes(scope));
+                    model.waits[scope] = Waits::Yes;
                     return None;
                 }
                 let order = model.order(scope);
                 if order.iter().any(|&it| model.tab_stop(it)) {
                     return Some(Held::In(scope));
                 }
-                model.waiting[scope] = true;
+                model.waits[scope] = Waits::Yes;
                 // A remembered node that Tab skips may still take it.
                 if self.primary().is_some_and(|it| self.model.below(it, scope)) {
                     return Some(Held::In(scope));
@@ -471,26 +543,101 @@ impl Tree {
         (!self.model.takes(held)).then_some(Held::By(None))
     }
 
-    /// Holds the tree to `expected`, or to the model as it was.
-    fn check(&mut self, expected: Option<Held>, reached: &Reached) {
+    /// Whether `next` says where the focus goes with `node` taken out just before it.
+    fn replaces(&self, next: Step, node: usize) -> bool {
+        match next {
+            Step::Request(to) => {
+                let model = &self.model;
+                to != node && !model.below(to, node) && model.live(to) && model.takes(to)
+            }
+            Step::Unfocus => true,
+            _ => false,
+        }
+    }
+
+    /// One step and the end of its frame.
+    fn turn(&mut self, step: Step, reached: &Reached) {
+        let before = self.model.clone();
+        let expected = self.follow(step);
+        self.settle(step, expected, reached);
+        let (from, to) = (before.primary, self.model.primary);
+        match step {
+            Step::Detach(_) => reached.settled.reach_if(from != to && to.is_some()),
+            Step::Put(node, _) => {
+                let was_live = before.live(node);
+                reached
+                    .asked
+                    .reach_if(!was_live && before.asked[node] && to == Some(node));
+                let elsewhere = was_live && before.parent[node] != self.model.parent[node];
+                reached
+                    .moved
+                    .reach_if(elsewhere && from == Some(node) && to == from);
+            }
+            Step::Next | Step::Previous => {
+                let left = |from, to| {
+                    let scope = before.scope_of(from);
+                    scope.is_some_and(|scope| !before.below(to, scope))
+                };
+                reached
+                    .left_scope
+                    .reach_if(from.zip(to).is_some_and(|(from, to)| left(from, to)));
+                reached
+                    .left_view
+                    .reach_if(from.is_some_and(is_scope) && to.is_none());
+            }
+            _ => {}
+        }
+    }
+
+    fn settle(&mut self, step: Step, expected: Option<Held>, reached: &Reached) {
+        self.manager.settle_orphaned_focus();
+        self.check(step, expected, reached);
+    }
+
+    /// Holds the tree to `expected`, or to the model as it was. A node that `step` lets in may be
+    /// the one a scope waited for.
+    fn check(&mut self, step: Step, expected: Option<Held>, reached: &Reached) {
         let now = self.primary();
-        let expected = expected.unwrap_or(Held::By(self.model.primary));
+        let was = self.model.primary;
+        let expected = expected.unwrap_or(Held::By(was));
         let model = &self.model;
+        let lets_in = matches!(
+            step,
+            Step::Put(..) | Step::Can(..) | Step::Descendants(..) | Step::Skip(..)
+        );
         let as_expected = match expected {
             Held::By(node) => now == node,
             Held::In(scope) => now.is_some_and(|it| model.below(it, scope) && !is_scope(it)),
             Held::PerhapsIn(scope) => now.is_none_or(|it| model.below(it, scope) && !is_scope(it)),
         };
-        // A scope that waits gets the first that comes, whatever the step was.
-        let waited = now.is_some_and(|it| {
-            !is_scope(it)
-                && (model.maybe[it] || model.ancestors(it).any(|scope| model.waiting[scope]))
-        });
+        let due = |scope: &usize| {
+            model.waits[*scope] == Waits::Yes
+                && model.live(*scope)
+                && model.order(*scope).iter().any(|&it| model.tab_stop(it))
+        };
+        let due: Vec<_> = (0..NODES).filter(due).collect();
+        let waited = lets_in
+            && now.is_some_and(|it| {
+                let waits = |scope: usize| model.waits[scope] != Waits::No;
+                model.maybe[it] || (!is_scope(it) && model.ancestors(it).any(waits))
+            });
+        // A request met in the same step may come before what a scope waited for, or after it.
+        let asked = as_expected && was != now;
         assert!(
-            as_expected || waited,
-            "the focus is on {now:?}, not {expected:?}, in {model:?}"
+            waited || asked || (as_expected && due.is_empty()),
+            "the focus is on {now:?}, not {expected:?}, and {due:?} wait no more, in {model:?}"
         );
         reached.waited.reach_if(waited && !as_expected);
+        for scope in due {
+            self.model.waits[scope] = Waits::No;
+        }
+        if let Some(was) = was.filter(|&was| Some(was) != now && is_scope(was)) {
+            // Left while it could have kept the focus.
+            if self.model.live(was) && self.model.takes(was) {
+                self.model.waits[was] = Waits::No;
+            }
+        }
+        let model = &self.model;
         if let Some(now) = now {
             assert!(model.live(now), "{now} holds the focus and is in no tree");
             assert!(model.takes(now), "{now} holds the focus and takes none");
@@ -502,30 +649,19 @@ impl Tree {
         } else {
             self.model.primary = None;
         }
-        let model = &mut self.model;
-        for node in 0..NODES {
-            model.maybe[node] &= !model.live(node);
-        }
-        for scope in 0..NODES {
-            let below = model.order(scope);
-            if model.waiting[scope]
-                && !model.live(scope)
-                && below.iter().any(|&it| model.tab_stop(it))
-            {
-                for it in below {
-                    model.maybe[it] = true;
-                }
-            }
-        }
+        self.model.settle_what_waits_outside();
+        self.check_listeners();
+    }
 
-        let last = self.heard.0.borrow().as_ref().and_then(Weak::upgrade);
+    fn check_listeners(&self) {
+        let last = self.heard.to.borrow().as_ref().and_then(Weak::upgrade);
         assert_eq!(
             last.map(|node| node.id()),
             self.manager.primary_focus().map(|node| node.id()),
             "the last move that was heard"
         );
         assert_eq!(
-            self.heard.1.get(),
+            self.heard.moves.get(),
             self.manager.transitions(),
             "each move is heard"
         );
@@ -554,45 +690,44 @@ fn a_focus_tree_does_what_the_model_of_it_says() {
     let goals = Goals::new();
     let reached = Reached {
         settled: goals.must("a removed focus went on to another node"),
+        put_back: goals.must("a removed focus was put back in its frame and kept"),
+        replaced: goals.must("a request in the frame of a removal had the focus"),
         asked: goals.must("a request made out of the tree was met in it"),
         waited: goals.must("a scope that waited got the focus into it"),
         left_scope: goals.must("a Tab left a scope"),
+        left_view: goals.must("a Tab left the view from a scope with nothing to enter"),
         moved: goals.must("the focused node moved and kept the focus"),
     };
-    let turns = vec((step(), prop::bool::weighted(0.8)), 1..24);
+    let after =
+        prop_oneof![6 => Just(After::End), 1 => Just(After::PutBack), 2 => Just(After::Next)];
+    let turns = vec((step(), after), 1..24);
     let start = vec(0..NODES, NODES - 1);
     proptest!(ProptestConfig::with_cases(cases(4096)), |(edges in vec(edge(), 4), start in start, turns in turns)| {
         let mut tree = Tree::new(&edges);
-        let start = start.iter().enumerate().map(|(at, parent)| (Step::Put(at + 1, parent % (at + 1)), true));
-        let turns: Vec<Turn> = start.chain(turns.iter().copied()).collect();
-        let mut removed = None;
-        for (step, ends) in turns {
-            let before = tree.model.clone();
-            if removed.is_some() {
-                // One removal a frame: the rule of the first position is `focus_keys`'.
-                tree.manager.settle_orphaned_focus();
-                tree.check(removed.take(), &reached);
-            }
-            let expected = tree.follow(step);
-            if matches!(step, Step::Detach(_)) && expected.is_some() && !ends {
-                removed = expected;
-                continue;
-            }
-            tree.manager.settle_orphaned_focus();
-            tree.check(expected, &reached);
-            let (from, to) = (before.primary, tree.model.primary);
-            match step {
-                Step::Detach(_) => reached.settled.reach_if(from != to && to.is_some()),
-                Step::Put(node, _) => {
-                    reached.asked.reach_if(!before.live(node) && before.asked[node] && to == Some(node));
-                    reached.moved.reach_if(from == Some(node) && to == Some(node) && before.parent[node] != tree.model.parent[node]);
+        for (at, parent) in start.iter().enumerate() {
+            tree.turn(Step::Put(at + 1, parent % (at + 1)), &reached);
+        }
+        let mut turns: std::iter::Peekable<std::vec::IntoIter<Turn>> = turns.into_iter().peekable();
+        while let Some((step, after)) = turns.next() {
+            let next = turns.peek().map(|&(next, _)| next);
+            match (step, after) {
+                (Step::Detach(node), After::PutBack) => {
+                    let Some(parent) = tree.model.parent[node] else { continue };
+                    let held = tree.model.primary;
+                    if tree.detach(node).is_some() {
+                        tree.turn(Step::Put(node, parent), &reached);
+                        reached.put_back.reach_if(tree.model.primary == held);
+                    } else {
+                        tree.settle(step, None, &reached);
+                    }
                 }
-                Step::Next | Step::Previous => reached.left_scope.reach_if(
-                    from.zip(to).is_some_and(|(from, to)| {
-                        before.scope_of(from).is_some_and(|scope| !before.below(to, scope))
-                    }),
-                ),
-                _ => {}
+                (Step::Detach(node), After::Next) if next.is_some_and(|next| tree.replaces(next, node)) => {
+                    let removed = tree.detach(node).is_some();
+                    let (next, _) = turns.next().expect("just seen");
+                    tree.turn(next, &reached);
+                    reached.replaced.reach_if(removed && tree.model.primary.is_some());
+                }
+                _ => tree.turn(step, &reached),
             }
         }
     });

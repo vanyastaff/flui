@@ -11,6 +11,7 @@ use flui_interaction::__runtime::mark_widget_owned;
 use flui_interaction::focus::{
     EntryTarget, FocusAttachment, FocusCause, FocusDirection, FocusManager, FocusNode,
     FocusNodeRegistration, FocusRequestOutcome, FocusScopeNode, FocusTreeError, KeyEventResult,
+    TraversalEdgeBehavior,
 };
 use flui_interaction::ids::FocusNodeId;
 use flui_platform::{
@@ -135,6 +136,14 @@ fn focus_transition_contracts() {
             first_focus_behind_a_barred_ancestor_lands_when_it_reopens,
         ),
         (
+            "a page left while it waits does not take the focus back",
+            a_page_left_while_it_waits_does_not_take_the_focus_back,
+        ),
+        (
+            "a page whose field came holds no focus of its own",
+            a_page_whose_field_came_holds_no_focus_of_its_own,
+        ),
+        (
             "a superseded inner first focus leaves the scope's restoration",
             superseded_inner_first_focus_leaves_the_scope_restoration,
         ),
@@ -229,6 +238,51 @@ fn first_focus_behind_a_barred_ancestor_lands_when_it_reopens() {
     let pending = pending_inner_first_focus(&gate);
     gate.set_descendants_are_focusable(true);
     assert!(pending.field.has_primary_focus());
+}
+
+/// A page that waits for its first field and is left, by Tab or by a focus asked for elsewhere, does
+/// not take the focus back when the field comes. One that is barred while it waits still takes it.
+fn a_page_left_while_it_waits_does_not_take_the_focus_back() {
+    for (row, leaves) in ["tab out of the view", "request elsewhere", "barred"]
+        .iter()
+        .enumerate()
+    {
+        let manager = FocusManager::new();
+        let page = FocusScopeNode::with_debug_label("page");
+        let other = FocusNode::with_debug_label("other");
+        let field = FocusNode::with_debug_label("field");
+        let root = manager.root_scope();
+        let _page = root.attach_node(page.as_focus_node()).expect("page");
+        let _other = root.attach_node(&other).expect("other");
+        page.set_traversal_edge_behavior(TraversalEdgeBehavior::LeaveView);
+        assert!(page.set_first_focus() && page.as_focus_node().has_primary_focus());
+        match row {
+            0 => assert!(!manager.focus_next()),
+            1 => assert_eq!(other.request_focus(), FocusRequestOutcome::Focused),
+            _ => page.as_focus_node().set_can_request_focus(false),
+        }
+        assert!(!page.as_focus_node().has_primary_focus(), "{leaves}");
+        let _field = page.attach_node(&field).expect("field");
+        page.as_focus_node().set_can_request_focus(true);
+        assert_eq!(field.has_primary_focus(), row == 2, "{leaves}");
+        assert_eq!(other.has_primary_focus(), row == 1, "{leaves}");
+    }
+}
+
+/// A page entered out of the tree asks to hold the focus until a field comes. The field that comes
+/// takes that request over, so a page put in after the field stopped taking the focus holds nothing.
+fn a_page_whose_field_came_holds_no_focus_of_its_own() {
+    let manager = FocusManager::new();
+    let page = FocusScopeNode::with_debug_label("page");
+    let field = FocusNode::with_debug_label("field");
+    assert!(page.set_first_focus());
+    let _field = page.attach_node(&field).expect("field");
+    field.set_can_request_focus(false);
+    let _page = manager
+        .root_scope()
+        .attach_node(page.as_focus_node())
+        .expect("page");
+    assert!(manager.primary_focus().is_none());
 }
 
 /// A scope that restores its own focus (a route a closing dialog uncovers)

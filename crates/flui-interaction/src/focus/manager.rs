@@ -696,6 +696,13 @@ impl FocusManager {
         }
         self.count_transition();
         let previous = std::mem::replace(&mut *self.primary_focus.borrow_mut(), node.clone());
+        // A scope that held the focus while it waited for its first, and could hold it still, was
+        // left: what it shows later does not take the focus back.
+        if let Some(left) = previous.as_ref().filter(|left| self.is_eligible(left))
+            && let Some(scope) = left.as_scope()
+        {
+            scope.stop_waiting_for_first_focus();
+        }
         let (mut previous_path, _) = self.retell_path();
         if let Some(previous) = &previous {
             previous_path.retain(|told| !Rc::ptr_eq(told, previous));
@@ -1115,7 +1122,8 @@ impl FocusManager {
     /// for its first eligible descendant, there is no position to move from:
     /// the direction enters that scope (the root when nothing is focused) in
     /// traversal order, Down and Right at its first node and Up and Left at
-    /// its last, so the first arrow or D-pad press brings focus in.
+    /// its last, so the first arrow or D-pad press brings focus in. A scope with nothing to enter
+    /// does what its [`TraversalEdgeBehavior`](super::TraversalEdgeBehavior) says of its edge.
     pub fn focus_in_direction(&self, direction: super::FocusDirection) -> bool {
         use super::FocusDirection;
         if self.closed.get() {
