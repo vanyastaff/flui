@@ -513,6 +513,9 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
                 }
             };
             if is_second {
+                if let Some(entry) = self.contact.entry() {
+                    entry.win_on_release();
+                }
                 let candidate = caught(|| {
                     invoke_callback(
                         self.callbacks.on_double_tap_down.clone(),

@@ -57,6 +57,10 @@ fn tap_builder_lifecycle_contract() {
             "a_held_press_is_told_to_the_tap_a_release_would_run",
             a_held_press_is_told_to_the_tap_a_release_would_run,
         ),
+        (
+            "a_held_second_press_of_a_double_tap_is_told_to_no_tap_behind_it",
+            a_held_second_press_of_a_double_tap_is_told_to_no_tap_behind_it,
+        ),
     ] {
         if let Err(payload) = std::panic::catch_unwind(row) {
             eprintln!("tap contract `{name}` failed");
@@ -184,10 +188,11 @@ fn a_held_press_is_told_to_the_tap_a_release_would_run() {
                     .build()
             }
         };
-        let (down, tap) = (entry("far down"), entry("far tap"));
+        let (down, tap, cancel) = (entry("far down"), entry("far tap"), entry("far cancel"));
         let far = TapGestureRecognizer::builder(arena.clone())
             .on_tap_down(move |_| down())
             .on_tap(move |_| tap())
+            .on_tap_cancel(move |_| cancel())
             .build();
         // A rival that never decides, as a list around both is, keeps a tap
         // that is left alone from winning before the release.
@@ -216,6 +221,50 @@ fn a_held_press_is_told_to_the_tap_a_release_would_run() {
         assert_eq!(&*log.borrow(), released, "{nearer:?}: released");
         assert!(arena.is_empty());
     }
+}
+
+/// The second press of a double tap is won by its release, so while it is held a
+/// tap behind it shows nothing. The first press is not: its release leaves the
+/// contact to that tap if no second press follows.
+fn a_held_second_press_of_a_double_tap_is_told_to_no_tap_behind_it() {
+    let clock = flui_foundation::ManualClock::new();
+    let arena = GestureArena::binding_driven(Rc::new(clock.clone()));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let entry = |name: &'static str| {
+        let log = Rc::clone(&log);
+        move || log.borrow_mut().push(name)
+    };
+    let double = entry("double tap");
+    let near = DoubleTapGestureRecognizer::builder(arena.clone())
+        .on_double_tap(move |_| double())
+        .build();
+    let (down, tap, cancel) = (entry("far down"), entry("far tap"), entry("far cancel"));
+    let far = TapGestureRecognizer::builder(arena.clone())
+        .on_tap_down(move |_| down())
+        .on_tap(move |_| tap())
+        .on_tap_cancel(move |_| cancel())
+        .build();
+    let press = make_down_event(Offset::ZERO, PointerKind::Touch).expect("valid fixture sample");
+    let release = make_up_event(Offset::ZERO, PointerKind::Touch).expect("valid fixture sample");
+    let pointer = press.pointer_id().expect("fixture contact identity");
+    let mut held = |millis| {
+        near.add_pointer(PointerDispatch::at_root(&press));
+        far.add_pointer(PointerDispatch::at_root(&press));
+        arena.close(pointer);
+        arena.drain_deferred_resolutions();
+        clock.advance(std::time::Duration::from_millis(millis));
+        arena.poll_deadlines();
+        let shown = log.borrow().clone();
+        near.handle_event(PointerDispatch::at_root(&release));
+        far.handle_event(PointerDispatch::at_root(&release));
+        arena.sweep(pointer);
+        arena.drain_deferred_resolutions();
+        shown
+    };
+    assert!(held(50).is_empty(), "the first press is short");
+    clock.advance(std::time::Duration::from_millis(60));
+    assert!(held(150).is_empty(), "the second press, held for 150 ms");
+    assert_eq!(&*log.borrow(), &["double tap"]);
 }
 
 /// An arena member that decides nothing.

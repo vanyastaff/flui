@@ -45,10 +45,11 @@ from the well's `overlay_color` (alpha included), else the ambient
 `RippleConfiguration` colour or the theme's `on_surface` at the token alpha; a
 `RippleScope` without a configuration turns both parts off. Waves follow the
 press the tap recognizer shows: a wave starts at `on_tap_down` (at once when
-no rival holds the contact, else at the press timeout or the win) and ends with
+no rival holds the contact, else at the press timeout or the win; at the win alone
+while a tap nearer the contact would take a release, ADR-0595) and ends with
 `on_tap_up` or `on_tap_cancel`; the raw contact ends (the up, a primary
 release under another button, a pointer cancel) end it too. A second contact
-beside a pending tap grows no wave. `Pressed` is the node's from the down to
+beside a pending tap grows no wave. `Pressed` is the node's from the tap's down to
 the up, and an activation holds it 100 ms more (ADR-0322 §3). The state layer drops
 `Pressed` only while a wave carries it, and shows a held contact as pressed
 when no wave runs (reduced motion). An idle well attaches no painter, so it

@@ -171,6 +171,17 @@ impl ArenaEntryData {
         self.competitors().next().and_then(Weak::upgrade)
     }
 
+    /// Records that a release makes `member` the winner from now on.
+    pub(super) fn win_on_release(&mut self, member: &Member) {
+        if let Some((_, admission)) = self
+            .admissions
+            .iter_mut()
+            .find(|(candidate, _)| Weak::ptr_eq(candidate, member))
+        {
+            admission.wins_on_release = true;
+        }
+    }
+
     /// Whether a live member that wins on a release competes ahead of `member`:
     /// [`Self::sweep`] gives a released contact to the first competitor, and a
     /// member that does not win on a release has left by then.

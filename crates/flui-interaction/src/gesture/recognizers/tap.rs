@@ -210,6 +210,8 @@ impl TapGestureRecognizerBuilder {
         self
     }
     /// Register a callback before building the recognizer.
+    ///
+    /// A move inside the slop is told whether or not the down was yet.
     pub fn on_tap_move(mut self, callback: impl Fn(TapDetails) + 'static) -> Self {
         self.callbacks.on_tap_move = Some(Rc::new(callback));
         self
@@ -464,7 +466,9 @@ impl TapGestureRecognizer {
                 return;
             };
             let sequence = &mut sequences.live[index];
-            sequence.down_sent = true;
+            if std::mem::replace(&mut sequence.down_sent, true) {
+                return;
+            }
             (sequence.down, sequence.button)
         };
         if self.is_live(id) {

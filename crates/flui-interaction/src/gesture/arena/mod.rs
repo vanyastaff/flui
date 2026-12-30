@@ -572,9 +572,19 @@ impl GestureArenaEntry {
         }
     }
 
+    /// Say that a release of this contact now makes the member its winner,
+    /// where the other contacts of the same member do not
+    /// ([`ArenaMembership::winning_on_release`](crate::gesture::ArenaMembership::winning_on_release)):
+    /// the second press of a double tap.
+    pub(crate) fn win_on_release(&self) {
+        if let Some(slot) = self.slot.upgrade() {
+            slot.data.borrow_mut().win_on_release(&self.member);
+        }
+    }
+
     /// Whether a release now would give the contact to another member: one that
-    /// wins on a release joined before this member, so on a target nearer the
-    /// contact, and still competes. A press this member would show is then the
+    /// wins on a release joined before this member, as one on a nearer target
+    /// does, and still competes. A press this member would show is then the
     /// other one's.
     pub(crate) fn release_is_anothers(&self) -> bool {
         self.slot
