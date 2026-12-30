@@ -447,7 +447,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderFollowerLayer", leader_and_follower),
     ("RenderPhysicalModel", || {
-        box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0)).child(leaf())
+        box_node(Mounted::new(
+            RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0),
+        ))
+        .child(leaf())
     }),
     // Live values of one source: the configuration reads each value from it,
     // and attaching subscribes it once (ADR-0423 §3).
@@ -461,11 +464,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .record(),
             (),
         );
-        box_node(
+        box_node(Mounted::new(
             RenderPhysicalShape::new(PaintValue::live(Rc::clone(&surface), FILL))
                 .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
                 .with_elevation(PaintValue::live(surface, ELEVATION)),
-        )
+        ))
         .child(leaf())
     }),
     ("RenderRepaintBoundary", || {
@@ -499,15 +502,15 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )
     }),
     ("RenderSliverClipRect", || {
-        in_viewport(sliver_node(RenderSliverClipRect::new()).child(adapter()))
+        in_viewport(sliver_node(Mounted::new(RenderSliverClipRect::new())).child(adapter()))
     }),
     ("RenderSliverClipRRect", || {
-        in_viewport(sliver_node(RenderSliverClipRRect::new()).child(adapter()))
+        in_viewport(sliver_node(Mounted::new(RenderSliverClipRRect::new())).child(adapter()))
     }),
     ("RenderDecoratedSliver", || {
         in_viewport(
-            sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(
-                Color::BLUE,
+            sliver_node(Mounted::new(RenderDecoratedSliver::new(
+                BoxDecoration::with_color(Color::BLUE),
             )))
             .child(adapter()),
         )
