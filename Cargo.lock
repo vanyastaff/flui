@@ -1828,6 +1828,7 @@ dependencies = [
  "flui-system",
  "flui-testing",
  "flui-view",
+ "flui-webview",
  "flui-widgets",
  "pollster",
  "serde",
@@ -2834,6 +2835,20 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "flui-webview"
+version = "0.1.0-dev"
+dependencies = [
+ "flui-foundation",
+ "flui-platform",
+ "js-sys",
+ "toml",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]

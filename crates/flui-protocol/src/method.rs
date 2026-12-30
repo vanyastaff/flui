@@ -633,6 +633,15 @@ macro_rules! __method_table {
             /// What is running: the application's name and identifier, and the build of it.
             AppBuild = "app.build", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::session::AppDescription;
+            /// Say what is wrong with the application and where it is slow, in one report with a score: build
+            /// it as its sources are now, start it afresh and use it as somebody would who tries everything.
+            /// Answers with the failures, the steps to each and a Rust test that takes them; the steps whose
+            /// frames ran late and the views that cost most; the views that could be skipped; the defects of
+            /// the screens; the ways there and back that leave memory behind; and what is new since an earlier
+            /// check of this run asked for alike. The app that runs is left alone, but what the application writes to files
+            /// or sends is written and sent.
+            AppCheck = "app.check", Supervisor, Destructive, leaves nothing, Control,
+                $crate::check::CheckParams => $crate::check::CheckReport;
             /// What the application that runs was configured with.
             AppConfig = "app.config", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::app::AppConfigReading;

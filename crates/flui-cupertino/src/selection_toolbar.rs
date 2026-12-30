@@ -24,10 +24,9 @@
 //! stays empty and takes no touch. The host places the whole box, so the
 //! bar stands 7 px further from the window's edge than Flutter's, and a
 //! toolbar needs 7 px more room above the line than Flutter's to stand
-//! there. No arrow is drawn where the placement's anchor lies inside the
-//! box: the toolbar covers the selection, or, placed under it, the window
-//! pushed it up into the room the host keeps for the handle under the line,
-//! since the anchor below is the handle's foot.
+//! there. No arrow is drawn where the selection's line reaches inside the box:
+//! the toolbar covers it. A toolbar under the line that the window pushed up over
+//! the handle still points at the line.
 //! Flutter's back chevron points left and
 //! sits at the left under a right-to-left direction too; here the pages
 //! mirror and each chevron points the way its button steps.
@@ -35,9 +34,9 @@
 //! Flutter shows this toolbar on iOS, Android and Fuchsia
 //! (`CupertinoAdaptiveTextSelectionToolbar.build`,
 //! `cupertino/adaptive_text_selection_toolbar.dart:211-225`); under any other
-//! [`PlatformConvention`] the menu shows the plain toolbar, which the macOS
-//! and desktop looks are still to replace. The popup a secondary click opens
-//! stays the plain one. The toolbar is built in the overlay, so its colours
+//! [`PlatformConvention`] a touch shows the plain toolbar, and a secondary click
+//! the menu of `selection_popup`, which Flutter shows for both. The toolbar is
+//! built in the overlay, so its colours
 //! follow the app's `CupertinoTheme`, not one a page wraps the selection in.
 //! A button is tinted while a tap on it is held, until the contact lifts or
 //! moves past the tap slop. The bar cuts its buttons to its rounded corners,
@@ -72,6 +71,7 @@ use flui_sdk::widgets::{
 };
 
 use crate::colors::CupertinoDynamicColor;
+use crate::selection_popup::CupertinoSelectionPopup;
 use crate::theme::CupertinoTheme;
 
 /// The bar's corner radius, Flutter's `_kToolbarBorderRadius`.
@@ -441,6 +441,6 @@ impl SelectionMenu for CupertinoSelectionMenu {
     }
 
     fn popup(&self) -> Rc<dyn SelectionPopup> {
-        PlainSelectionMenu.popup()
+        Rc::new(CupertinoSelectionPopup::default())
     }
 }

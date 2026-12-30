@@ -183,6 +183,7 @@ mod text_field;
 
 #[path = "text_form_field.rs"]
 mod text_form_field;
+mod text_limits;
 #[path = "theme.rs"]
 mod theme;
 
@@ -1056,6 +1057,10 @@ fn navigation_and_layout_contracts() {
         (
             "tabs::a selection change keeps every tab in place",
             tabs::a_selection_change_keeps_every_tab_in_place,
+        ),
+        (
+            "app_bar::a title stands clear of the edge and its neighbours",
+            app_bar::a_title_stands_clear_of_the_edge_and_its_neighbours,
         ),
         (
             "app_bar::actions without a title stay at the end edge",

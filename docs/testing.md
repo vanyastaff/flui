@@ -1602,6 +1602,13 @@ shortcut with the controller. A failure prints the shortest list of steps `propt
 found becomes a row of `editable_text_history`, not a kept seed. A new method of the controller is a `Step`
 of the model.
 
+`crates/flui-widgets/tests/router_model.rs` holds a mounted `Router` to a list of entries. Navigations
+through the Router's handle, a run's, a page's and the system's Back come with frames between them or none,
+so that an edit meets a transition the one before it started. The stack and what a call answered are
+compared after each, and at rest the pages and the popups that are mounted: a page kept is the one that was
+there. A new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what stays is a rule of its
+`Model`.
+
 ### Where random cases have to get
 
 A property holds of every case that never gets near the state in question, so a test over random or
@@ -1642,6 +1649,22 @@ A pull request runs sixty trees, in about two seconds; `weekly.yml` runs 20,000 
 one of them finds is kept as a test of the crate that owns the line, without widgets where it can be, and
 not as a seed: the model grows, and the seed becomes another tree. A new widget, or a new way a widget
 builds its children, is a `Kind` of the model.
+
+### Random scenes
+
+`crates/flui-engine/src/tests/random_scenes.rs` edits a random page of shapes, clips, maps, filters and
+repaint boundaries, one edit a frame. A window that kept every frame before, with its retained image,
+its recordings and its atlases, must show the pixels of a window that never saw the page until then. A
+failure is cut down before it is printed: to the frames that matter, and in them to the items that do. A
+case is run again by its seed:
+
+```bash
+FLUI_RANDOM_SCENES=371..372 cargo nextest run -p flui-engine --features testing,vulkan --lib -E 'test(a_page_under_edits)'
+```
+
+A pull request runs forty pages, in about six seconds; `weekly.yml` runs 20,000 that no run has seen. A
+channel may be four levels apart, and two pixels further, where an edge goes right through the point a
+pixel is told by. A new draw or effect layer is a `Shape` or an `Under` of the model.
 
 ### Accessibility
 

@@ -301,6 +301,8 @@ mod routable_derive;
 #[path = "router.rs"]
 mod router;
 mod router_guard;
+#[path = "router_model.rs"]
+mod router_model;
 #[path = "router_nextgen.rs"]
 mod router_nextgen;
 mod router_refusals;
@@ -416,6 +418,7 @@ mod tap_region;
 #[path = "text.rs"]
 mod text;
 mod text_anchor;
+mod text_cut;
 #[path = "text_field.rs"]
 mod text_field;
 #[path = "text_field_widget.rs"]
@@ -450,6 +453,8 @@ mod varied_extent_list;
 mod visibility;
 #[path = "visibility_observer.rs"]
 mod visibility_observer;
+#[path = "web_page.rs"]
+mod web_page;
 #[path = "widgets_app.rs"]
 mod widgets_app;
 #[path = "widgets_app_router.rs"]

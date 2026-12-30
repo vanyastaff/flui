@@ -654,7 +654,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
 fn shown_runs(frame: &FrameGraph, items: &[DrawItem]) -> Vec<u32> {
     let shown = items.iter().flat_map(|item| match item {
         DrawItem::Backdrop(op) => {
-            let shown = op.stage.and_then(|stage| frame.backdrop(stage).1);
+            let shown = op.stage.and_then(|stage| frame.backdrop(stage).2);
             Vec::from_iter(shown.map(|shown| shown.run))
         }
         DrawItem::Segment(segment) => runs_beneath(segment),
@@ -809,7 +809,7 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
     );
 
     let (content, _) = frame.layer(layer.stage);
-    let (runs, _) = frame.backdrop(backdrop.stage.expect("a lowered read"));
+    let (runs, ..) = frame.backdrop(backdrop.stage.expect("a lowered read"));
     let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(runs.start));
     let backdrop_bytes = std::iter::once(copy)
         .chain(effect.iter().copied())

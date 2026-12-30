@@ -11,12 +11,15 @@ use std::time::Duration;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset};
-use flui_objects::CrossAxisAlignment;
-use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
+use flui_objects::{CrossAxisAlignment, RenderBackdropFilter, RenderClipRRect, RenderDecoratedBox};
+use flui_painting::DrawOp;
+use flui_painting::paint::{FilterLength, ImageFilter};
+use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, BoxShadow, Color};
 use flui_painting::typography::TextStyle;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
@@ -537,7 +540,7 @@ fn a_menu_with_no_items_does_not_open() {
 fn a_menu_style_keeps_its_values_and_refuses_the_rest() {
     let plain = MenuStyle::new();
     let red = Color::rgb(200, 0, 0);
-    let rows: [(&str, MenuStyle, bool); 16] = [
+    let rows: [(&str, MenuStyle, bool); 18] = [
         ("default", MenuStyle::default(), true),
         (
             "surface",
@@ -580,6 +583,14 @@ fn a_menu_style_keeps_its_values_and_refuses_the_rest() {
             false,
         ),
         ("hover", plain.clone().hover(red), false),
+        ("hover label", plain.clone().hover_label(red), false),
+        (
+            "backdrop",
+            plain
+                .clone()
+                .backdrop(ImageFilter::blur(FilterLength::new(2.0))),
+            false,
+        ),
         (
             "item radius",
             plain.clone().item_radius(BorderRadius::circular(6.0)),
@@ -653,6 +664,130 @@ fn an_item_takes_the_hover_colour_under_the_mouse() {
         .expect("the window is drawn")
         .rects_of(hover);
     assert!(drawn.is_empty(), "the item gave the colour up: {drawn:?}");
+}
+
+/// The label of the item under the mouse takes the style's hover label colour
+/// with the hover colour, and no other label does.
+///
+/// Red-check: colour every label as if under the mouse; none.
+/// ```diff
+/// src/popup_menu.rs
+/// -            self.hover_label.filter(|_| lit)
+/// +            self.hover_label
+/// ```
+/// ```diff
+/// src/popup_menu.rs
+/// -            self.hover_label.filter(|_| lit)
+/// +            None
+/// ```
+#[test]
+fn the_label_under_the_mouse_takes_its_own_colour() {
+    let (plain, lit) = (Color::rgb(4, 5, 6), Color::rgb(7, 8, 9));
+    let style = MenuStyle::new()
+        .hover(Color::rgb(1, 2, 3))
+        .hover_label(lit)
+        .label(TextStyle::default().with_color(plain));
+    let mut live = Scene::new().style(style).mount();
+    live.press_export();
+    let csv = live.item(CSV);
+    let labels = |live: &mut Live| {
+        let drawn = live
+            .t
+            .frame()
+            .draw_commands(&find::role(Role::Menu))
+            .expect("the menu is drawn");
+        let mut counts = (0, 0);
+        for command in &drawn {
+            if let DrawOp::Paragraph { fill, .. } = &command.op {
+                counts.0 += usize::from(fill.color() == Some(plain));
+                counts.1 += usize::from(fill.color() == Some(lit));
+            }
+        }
+        counts
+    };
+    assert_eq!(labels(&mut live), (2, 0), "no item is under the mouse");
+    let mouse = HeldPointer::mouse();
+    mouse.move_to(&mut live.t, center(csv));
+    live.settle();
+    assert_eq!(labels(&mut live), (1, 1), "one is");
+}
+
+/// A row taller than the style's item height keeps its label whole: the height is
+/// the least a row takes.
+///
+/// Red-check: hold the row to the height.
+/// ```diff
+/// src/popup_menu.rs
+/// -        let height = BoxConstraints::new(0.0, f64::INFINITY, height, f64::INFINITY);
+/// +        let height = BoxConstraints::new(0.0, f64::INFINITY, height, height);
+/// ```
+#[test]
+fn a_row_grows_with_a_label_taller_than_its_height() {
+    let style = MenuStyle::new()
+        .item_height(20.0)
+        .item_padding(EdgeInsets::symmetric(4.0, 8.0))
+        .label(TextStyle::default().with_font_size(40.0));
+    let mut live = Scene::new().style(style).mount();
+    live.press_export();
+    let csv = live.item(CSV);
+    assert!(csv.height > 40.0 + 2.0 * 4.0, "{csv:?}");
+}
+
+/// A menu with a backdrop filters what lies under its surface, within the
+/// surface's corners, and casts its shadow outside that clip.
+///
+/// Red-check: leave the filter unclipped; leave the shadow inside the clip.
+/// ```diff
+/// src/popup_menu.rs
+/// -            .border_radius(radius.unwrap_or(BorderRadius::ZERO))
+/// +            .border_radius(BorderRadius::ZERO)
+/// ```
+/// ```diff
+/// src/popup_menu.rs
+/// -    let shadow = pane.box_shadow.take();
+/// +    let shadow = None;
+/// ```
+#[test]
+fn a_backdrop_is_filtered_within_the_surface_s_corners() {
+    let shadow = BoxShadow::new(Color::rgb(9, 9, 9), Offset::ZERO, 4.0, 0.0);
+    let surface = BoxDecoration::with_color(Color::rgba(250, 250, 250, 100))
+        .set_border_radius(Some(BorderRadius::circular(8.0)))
+        .set_box_shadow(Some(vec![shadow]));
+    let style = MenuStyle::new()
+        .surface(surface)
+        .backdrop(ImageFilter::blur(FilterLength::new(2.0)));
+    let mut live = Scene::new().style(style).mount();
+    live.press_export();
+    let menu = live.menu().expect("the press opened the menu");
+    let mut frame = live.t.frame();
+    let glass = frame
+        .only::<Mounted<RenderBackdropFilter>>()
+        .expect("one backdrop is filtered");
+    assert_eq!(
+        glass.size.map(|size| (size.width, size.height)),
+        Some((menu.width, menu.height)),
+        "the filter covers the menu"
+    );
+    let clips = frame.read_all::<Mounted<RenderClipRRect>, f64>(|clip| {
+        clip.configuration().shape().0.top_left.x
+    });
+    assert_eq!(
+        clips
+            .iter()
+            .map(|(_, radius)| *radius)
+            .collect::<Vec<f64>>(),
+        [8.0],
+        "the filter ends at the surface's corners"
+    );
+    let decorations = frame.read_all::<Mounted<RenderDecoratedBox>, (bool, bool)>(|decorated| {
+        let decoration = decorated.configuration().decoration();
+        (decoration.color.is_some(), decoration.box_shadow.is_some())
+    });
+    assert!(
+        decorations.iter().any(|(_, seen)| *seen == (false, true))
+            && decorations.iter().any(|(_, seen)| *seen == (true, false)),
+        "the shadow is cast around the clip and the surface drawn inside: {decorations:?}"
+    );
 }
 
 /// The application closes a menu as it hears that the menu takes the focus,

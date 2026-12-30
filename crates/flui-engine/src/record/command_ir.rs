@@ -1778,6 +1778,9 @@ pub(crate) struct BackdropOp {
     /// Grouped filters read the backdrop where the first of them in an item
     /// list and pass stands.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,
+    /// Whether the pane was recorded with a group. Others of it may stand before it in a list its layer is
+    /// put into later, where a key the painter made is on no other pane.
+    pub(crate) is_group_given: bool,
     /// The pass of a partial frame the filter was recorded in
     /// (`FramePainter::begin_region_pass`); `0` in a frame of one pass.
     pub(crate) region_pass: u32,
@@ -1797,9 +1800,17 @@ impl BackdropOp {
 
     /// The box of the pixels the filter writes; `None` where its clips leave none.
     pub(crate) fn written(&self) -> Option<Rect<f64>> {
+        let own = self.within_own_clips()?;
+        (self.layer_clip_bounds)
+            .map_or(Some(own), |shown| own.intersect(&shown))
+            .filter(|written| !written.is_empty())
+    }
+
+    /// The box of the filter in the layer that holds it: under the clips in that layer, whatever the
+    /// clips around the layer show of it. `None` where its clips leave none.
+    pub(crate) fn within_own_clips(&self) -> Option<Rect<f64>> {
         let shown = [
             self.scissor.map(crate::pixel_space::RootRect::bounds),
-            self.layer_clip_bounds,
             // Replay reports a clip whose bounds are refused.
             self.clip.chain.root_pixels().ok().flatten(),
         ];

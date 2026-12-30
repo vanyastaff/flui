@@ -236,7 +236,8 @@ impl<R: Routable> RouterHandle<R> {
     /// of the current one, the pages above it pop with their exit transitions.
     /// Otherwise the pages above the shared part are removed, the new pages
     /// beneath the new top are added without a transition, and only the new
-    /// top runs its entrance.
+    /// top runs its entrance. The popups that belong to a page that leaves go with it, and so do
+    /// those under the lowest of them.
     ///
     /// A handle of a run reads `location` as a child location (`/privacy`, not
     /// `/settings/privacy`) and reconciles the run's entries alone, under the
