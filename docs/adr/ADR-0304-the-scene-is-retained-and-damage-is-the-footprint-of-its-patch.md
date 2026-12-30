@@ -68,6 +68,9 @@
   far a turned pixel stands beside what a clip left in device pixels; it grew the box by a pixel's reach,
   which a node took at a scale of 1 for a turn inside it. 2026-12-30: §4 folds a long parent over runs of its slots; it
   read each effect and slot whenever a child drew back from a side it alone held.
+  2026-12-30: §2 takes the stretch of a clean child over without a walk of it; a repaint ran the paint of every
+  node of the boundary in view. §4 reads a footprint with no bound in its space by its parts; it took
+  all the clips around it showed.
 
 ## Context and problem statement
 
@@ -244,6 +247,27 @@ A new scene owner takes a new lineage, so a restarted `seq` never equals an old 
 deleted. `renew` keeps the owner's mint running, so within one owner a `seq`, which an inspection
 handle names its scene by, is issued once; only a spent mint starts over, under the new lineage.
 
+The paint of a boundary calls only what changed in it. A child that its parent paints beside others
+leaves what its paint added side by side in the content, and the owner keeps where that stretch
+begins in the one around it, how long it is, what the walk learned of the child's reach, and all the
+walk took from outside the child: its origin, the place of its layer space, the paint anchor in
+force and the clips open around it. The next paint of the content copies the stretch whole, its
+chunks shared, its effects, its slots and its followers with it, and calls no render object of the
+subtree, when the child owes no paint work, stands at the same values, and nothing below it may have
+changed without a mark that reaches it. A boundary queued below the child and a composited-layer
+update are such changes: they set a stretch aside at the points that forget its reach
+([ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
+§6). Each stretch names the paint that left it and the stretch it is in, and it counts only where
+the content published before is that paint's, so a content that was never published or a child its
+parent did not paint for a while is walked. The values decide and not the flags of the parent: by
+those a list that lays out again to replace one row would paint each of the others, which stand
+where they stood. A parent with one child keeps nothing, since its own stretch holds the child's.
+The record is 168 bytes for each child in the content that has siblings there, less than a boundary for
+each of them would take in a node and a content, and what surrounds the children of one parent is kept
+once for all of them. The records no lookup answers with, as those inside a child that left the content,
+go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
+keeps those of about what shows.
+
 §3. **Paint writes a patch of typed operations, applied all or nothing.**
 
 ```rust
@@ -403,7 +427,9 @@ taken to the box of its projected corners. What stands behind the camera lands n
 the layer. A
 node's stored bound, which the cull and the footprint of a placed or slotted node read, keeps the strip
 however far the content is, and keeps whole a clip that cuts a blur or that a motion track turns. It has no
-bound across a camera, since how far the flat pixels show follows from the maps above the node. A
+bound across a camera, since how far the flat pixels show follows from the maps above the node: a footprint
+whose scope has none in its space is the union of its parts, effects and slots read down to those that have
+one, each through the whole chain, or the clips around it past 1024 of them. The cull enters such a node. A
 follower's map counts as it resolves. A chain takes
 each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
 inside the other, flatten one after another and do not add up as their product would (ADR-0437). A

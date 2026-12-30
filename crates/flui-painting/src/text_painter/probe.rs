@@ -16,11 +16,12 @@ use super::sizing::Policy;
 use super::{TextResolvedSize, TextSizing};
 use crate::parley_text::{Dropped, ParagraphLayout, ShapingBuffers};
 use crate::text_layout::FontsKey;
+use crate::typography::TextLanguage;
 
 /// A text laid out to measure it, in the last box it was measured in.
 pub(super) struct Probe {
-    /// The fonts and the sizing it was shaped with: another painter's measurement, or the
-    /// layout, may be asked under others.
+    /// The fonts and the sizing it was shaped with (its layout tells the language): another
+    /// painter's measurement, or the layout, may be asked under others.
     pub(super) fonts: FontsKey,
     pub(super) sizing: Policy,
     /// Kept as [`TextLayoutCache::answers`](super::TextLayoutCache::answers) is.
@@ -51,16 +52,19 @@ enum Start {
 pub(super) struct NextShaping(Cell<Start>);
 
 impl NextShaping {
-    /// Takes the text a measurement shaped with `fonts` and `sizing`. One of others stays until the
-    /// next takes its place.
+    /// Takes the text a measurement shaped with `fonts` and `sizing` in `language`. One of others
+    /// stays until the next takes its place.
     pub(super) fn take_measured(
         &self,
         fonts: &FontsKey,
         sizing: &TextSizing,
+        language: Option<TextLanguage>,
     ) -> Option<Box<Probe>> {
         match self.0.take() {
             Start::Measured(probe)
-                if probe.fonts.matches(fonts) && probe.sizing.matches(sizing) =>
+                if probe.fonts.matches(fonts)
+                    && probe.sizing.matches(sizing)
+                    && probe.layout.language() == language =>
             {
                 Some(probe)
             }
@@ -71,11 +75,16 @@ impl NextShaping {
         }
     }
 
-    /// Takes what a shaping with `fonts` and `sizing` starts from. A text measured with others is not
-    /// that: it is this same text, which is shaped in new buffers under another size or font
-    /// (`Shaping::serves`).
-    pub(super) fn take(&self, fonts: &FontsKey, sizing: &TextSizing) -> Option<Dropped> {
-        if let Some(probe) = self.take_measured(fonts, sizing) {
+    /// Takes what a shaping with `fonts` and `sizing` in `language` starts from. A text measured with
+    /// others is not that: it is this same text, which is shaped in new buffers under another size,
+    /// font or language (`Shaping::serves`).
+    pub(super) fn take(
+        &self,
+        fonts: &FontsKey,
+        sizing: &TextSizing,
+        language: Option<TextLanguage>,
+    ) -> Option<Dropped> {
+        if let Some(probe) = self.take_measured(fonts, sizing, language) {
             return Some(Dropped::Shaping(probe.layout));
         }
         match self.0.take() {

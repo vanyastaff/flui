@@ -129,15 +129,9 @@ pub struct ButtonStyle {
     /// The maximum size of the button itself.
     pub maximum_size: Option<WidgetStateProperty<Option<Size>>>,
 
-    /// The color and weight of the button's outline.
-    ///
-    /// **Data-complete, not yet painted**: this slot resolves correctly
-    /// (exercised by [`OutlinedButton`](crate::OutlinedButton)'s
-    /// resolved-style tests), but [`MaterialShape`] is fill-and-clip-only —
-    /// `Material.shape`'s border painting is a pre-existing named deferral
-    /// (see `shape.rs`'s "Named deferral: `OutlinedBorder` sides"). An
-    /// `OutlinedButton` in this crate resolves an outline color/width but does not
-    /// yet draw a stroke.
+    /// The line along the button's shape, painted under the label
+    /// ([`Material::side`](crate::Material::side)). It takes no room in
+    /// layout.
     pub side: Option<WidgetStateProperty<Option<BorderSide>>>,
 
     /// The shape of the button's underlying `Material` (a

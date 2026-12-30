@@ -224,8 +224,10 @@ no more pixels than the two and 131 072 more, the price of a pass, and no more t
 last quad, whatever passes stand between, so those that wait for a layer hold no more pixels together than the
 attachment, or are one: the oldest waits no longer. No layer joins past the end of a rect of a partial frame. A layer is left alone that holds items besides one
 segment and the layers, filters and path shadows it shows, has a filter its quad does not apply, holds a program that masks it (one
-that is refused clears its whole target, ADR-0467 §3), or draws past its bounds inside the
-attachment or the rect, where a target of its own cuts what a shared one would show in a neighbour.
+that is refused clears its whole target, ADR-0467 §3). What a layer draws past its bounds inside the
+attachment or the rect, where a target of its own would cut it, is cut by a scissor before another layer joins it
+(`DrawSegment::cut_to`): a picture that covers more than the rounded card it fades in under. A layer inside a card holds no
+more than the card, and is cut again when the lists of several cards are joined, for the target they share holds what lies past one of them.
 Of two targets whose contents need more clips than one segment's table holds each stays. A gradient looks the
 same in a shared one: its noise is that of the pixels of the page (ADR-0525 §4).
 
@@ -234,7 +236,7 @@ quad of that one's segment. Where layers that share a target hold such layers, t
 the layers in the joined list share by the same rule, then those inside them. So 24 cards of a page that each hold a layer in a
 layer are 3 passes, in place of 49: one for each depth and one for the page. Layers of one card that lie on each other take
 a target each, as on a page. What a target is drawn from stands in its own list, so it is made first at every depth. A layer keeps
-its inner ones to itself, and its target, where one is wider than it or takes a pass of its own to composite, or where it
+its inner ones to itself, and its target, where one takes a pass of its own to composite, or where it
 holds a pane of glass. One segment shows all the targets of a joined list, so they are held together: they
 join only while they hold no more pixels than the target around them, or where a join adds none. Rejected:
 moving the inner layers out to the list of the page, where a target would have to be kept ahead of all that shows it by a rule

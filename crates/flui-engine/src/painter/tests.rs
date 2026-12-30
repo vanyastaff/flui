@@ -14,6 +14,7 @@ mod card_pictures;
 mod chunk_scope;
 mod clip_frames;
 mod colour_glyph_route;
+mod coloured_glass;
 mod command_transform;
 mod cut_by_a_path;
 mod dashes;

@@ -38,7 +38,9 @@ pub use flui_painting::{
 };
 /// Paint, style and text values: paths, shaders, colours, borders, decorations, text styles.
 pub use flui_painting::{paint, styling, typography};
-pub use flui_rendering::delegates::{CustomPaintContext, CustomPainter, InkMotion};
+pub use flui_rendering::delegates::{
+    CustomPaintContext, CustomPainter, InkMotion, PainterLanguage,
+};
 pub use flui_semantics::{
     InterleavedRegion, SemanticsRegion, SemanticsRegionId, SemanticsRegionKey, SemanticsRegions,
 };

@@ -5,22 +5,22 @@
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect, Size};
 use flui_foundation::testing::goals::Goals;
 use flui_foundation::{LayerId, RenderId, SurfaceGeneration, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
-    BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
-    ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
-    EntryAddress, FollowerLayer, FullReason, GroupComposite, ImageFilterLayer, Layer, LayerDiffer,
-    LayerLink, LayerNode, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer,
-    OpacityLayer, PictureLayer, Placement, RasterBase, Region, SceneNodeId, SceneOp, SceneOwner,
-    SceneVersion, ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer,
-    close_over, resolve_follower_transform,
+    BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipPathLayer, ClipRRectLayer,
+    ClipRectLayer, ClipSuperellipseLayer, Closures, ColorFilterLayer, ContentToken, ContentVersion,
+    DamageMode, DamageRect, DamageRegion, Entry, EntryAddress, FollowerLayer, FullReason,
+    GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode, LeaderClip,
+    LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer, Placement,
+    RasterBase, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer,
+    StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
-    ImageTransform, MaskFilter, TileMode,
+    ImageTransform, MaskFilter, Path, TileMode,
 };
 use flui_painting::styling::Color;
 use flui_painting::typography::TextBox;
@@ -301,6 +301,43 @@ pub(crate) fn an_unattached_leader_never_shadows_the_attached_one() {
         covered(&damage, covering(300.0, 300.0, 320.0, 320.0)),
         "{damage:?}"
     );
+}
+
+/// A clip layer that does not clip leaves what it holds outside its shape drawn, so a change
+/// there is damaged.
+pub(crate) fn a_layer_that_clips_nothing_keeps_the_damage_outside_it() {
+    let rect = Rect::from_ltrb(10.0, 10.0, 50.0, 50.0);
+    for clip in [
+        Effect::from(ClipRectLayer::new(rect, Clip::None)),
+        Effect::from(ClipRRectLayer::new(
+            RRect::from_rect_circular(rect, 4.0),
+            Clip::None,
+        )),
+        Effect::from(ClipPathLayer::new(Path::rectangle(rect), Clip::None)),
+        Effect::from(ClipSuperellipseLayer::new(
+            RSuperellipse::from_rect_circular(rect, 4.0),
+            Clip::None,
+        )),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut draw = |clip: Effect| {
+            let mut writer = owner.writer();
+            let version = writer.next_content_version().expect("a version");
+            let root = writer.current().root();
+            let mut content = BoundaryContent::builder();
+            content.push_effect(clip, RenderId::new(1), 0);
+            content.chunk(chunk(2, version, Rect::from_xywh(200.0, 200.0, 20.0, 20.0)));
+            writer.push(publish(root, content.finish()));
+            owner.apply(SURFACE).expect("the scene applies");
+            rects(owner.patch_damage())
+        };
+        draw(clip.clone());
+        let damage = draw(clip);
+        assert!(
+            covered(&damage, covering(200.0, 200.0, 220.0, 220.0)),
+            "{damage:?}"
+        );
+    }
 }
 
 /// Damage that meets one member of a backdrop group takes the rect over

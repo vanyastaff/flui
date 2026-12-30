@@ -23,6 +23,7 @@ use smallvec::SmallVec;
 
 use super::child_blocks::BlockCache;
 use super::own_reach::OwnReach;
+use super::stretches::Stretches;
 use crate::context::FragmentScope;
 use crate::storage::RenderTree;
 use crate::traits::PaintClip;
@@ -510,6 +511,8 @@ pub(super) struct ReachCache {
     pass: u32,
     /// The unions of what is kept of neighbours, for the parents with many children.
     pub(super) blocks: BlockCache,
+    /// What the last paint of each child left in the content.
+    pub(super) stretches: Stretches,
 }
 
 impl ReachCache {
@@ -526,6 +529,7 @@ impl ReachCache {
     pub(in crate::pipeline::owner) fn clear(&mut self) {
         self.learned.clear();
         self.blocks.clear();
+        self.stretches.clear();
     }
 
     /// Forgets how far `child` reaches: something below it changed without a mark that
@@ -545,6 +549,7 @@ impl ReachCache {
         while let Some(node) = at {
             self.forget(node);
             self.blocks.unsettle(node);
+            self.stretches.unsettle(node);
             at = tree.parent(node);
         }
     }

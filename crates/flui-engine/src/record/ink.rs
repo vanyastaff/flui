@@ -3,6 +3,7 @@
 
 use flui_foundation::geometry::Rect;
 
+use crate::pixel_space::RootRect;
 use crate::record::command_ir::{
     DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill,
     ShaderFillGeometry, TessellatedBatch, spans_within,
@@ -89,6 +90,28 @@ impl PixelBox {
                 edge(self.top),
                 edge(self.right),
                 edge(self.bottom),
+            )
+        })
+    }
+
+    /// The whole pixels the box touches as a scissor, `None` where they are not finite.
+    pub(crate) fn scissor(self) -> ScissorRect {
+        let Self {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.rounded_out();
+        let is_finite = [left, top, right, bottom]
+            .iter()
+            .all(|edge| edge.is_finite());
+        is_finite.then(|| {
+            let side = |from: f32, to: f32| (to - from).max(0.0) as u32;
+            RootRect::new(
+                left as i64,
+                top as i64,
+                side(left, right),
+                side(top, bottom),
             )
         })
     }

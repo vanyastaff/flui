@@ -188,6 +188,20 @@ define_class!(
             Self::input(self, "a popup's mouseExited:", event);
         }
 
+        /// The page shows the cursor of its window: `NSResponder`'s own answer is the arrow.
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, _event: &NSEvent) {
+            let selector = "a popup's cursorUpdate:";
+            os_entry(selector, (), AfterPanic::Answer(|()| ()), || {
+                let popup = self.ivars();
+                if !popup.gone.get()
+                    && let Some(window) = popup.window.load()
+                {
+                    window.content().show_cursor_again();
+                }
+            });
+        }
+
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
             Self::input(self, "a popup's mouseMoved:", event);

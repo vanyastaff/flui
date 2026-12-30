@@ -23,6 +23,7 @@ use super::{
     records::{BoundaryRecord, Orphan, Placed, Refreshed},
     retire::Retiring,
     spilled::SpilledPool,
+    stretches::PaintSerial,
 };
 
 /// The collections a paint pass fills and empties, kept by the owner across
@@ -92,6 +93,7 @@ impl PaintScratch {
     /// Lets go of what is kept between passes for each parent in `removed`, which left the tree.
     pub(in crate::pipeline::owner) fn evict(&mut self, removed: &SlotSet<RenderId>) {
         self.composer.reach.blocks.evict(removed);
+        self.composer.reach.stretches.evict(removed);
     }
 
     /// Hands back the maps a staged patch held, for the next pass to stage
@@ -252,8 +254,8 @@ pub(super) struct ComposerScratch {
     pub(super) child_paint_orders: Vec<(RenderId, Option<ChildPaintOrder>)>,
     pub(super) consumed_updates: Vec<RenderId>,
     pub(super) visited: FxHashSet<RenderId>,
-    pub(super) ordinals: FxHashMap<(u64, RenderId), (u32, u32)>,
-    pub(super) effect_owner: FxHashMap<(u64, RenderId), usize>,
+    pub(super) ordinals: FxHashMap<(PaintSerial, RenderId), (u32, u32)>,
+    pub(super) effect_owner: FxHashMap<(PaintSerial, RenderId), usize>,
     /// The records of the open contents' effect slots that took one more
     /// index after they were made, in the order they took them, each content's
     /// after its outer one's: what a subtree left out gives back of a render

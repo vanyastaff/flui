@@ -11,6 +11,7 @@ use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
 use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Size;
+use flui_sdk::painting::DrawOp;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::widgets::SizedBox;
 use flui_sdk::widgets::Text;
@@ -552,4 +553,36 @@ pub fn a_plain_button_paints_its_resolved_colour_with_its_own_alpha() {
         assert_eq!(fills, [alpha], "{brightness:?}: the fill's alpha");
         t.finish();
     }
+}
+
+/// The ring of a focused button runs along the rounded fill, not along its box.
+///
+/// Red-check:
+/// ```diff
+/// src/button.rs
+/// -            .focus_ring(SurfaceOutline::Rounded(corners))
+/// +            .focus_ring(SurfaceOutline::RECTANGLE)
+/// ```
+pub fn the_focus_ring_follows_the_corners_of_the_fill() {
+    let button = CupertinoButton::filled(Text::new("Tap")).on_pressed(|_ctx| {});
+    let mut t = Tester::mount_in(button, button_window());
+    t.press_keys(&["Tab"]);
+    let ops = t.frame().draw_list();
+    let fill = ops
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::RRect { rrect, .. } => Some(*command.payload(*rrect)),
+            _ => None,
+        })
+        .expect("the fill has corners");
+    let ring = ops
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::DRRect { rrects, .. } => Some(command.payload(*rrects).outer),
+            _ => None,
+        })
+        .next_back()
+        .expect("the button draws its ring");
+    assert_eq!(ring, fill);
+    t.finish();
 }

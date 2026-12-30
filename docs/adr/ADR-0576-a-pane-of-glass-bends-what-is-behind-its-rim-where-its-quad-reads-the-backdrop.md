@@ -71,7 +71,7 @@ how far it faces it, 0.45 of that on the far side, over the width of the light.
 
 **§6 Where it is drawn.** The lens is in the instance of the quad, and its shape is an entry in the
 segment's table of clips, beside the one that cuts the pane. A pane the pass of its neighbours cannot take
-(a mask cuts it, the table is full, nothing follows it) is drawn with the same pipeline in its own pass.
+(the table is full, nothing follows it) is a segment of one quad with the same pipeline, in a pass of its own.
 
 ### Consequences
 

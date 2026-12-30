@@ -79,6 +79,21 @@ fn the_video_plugin_is_available_through_the_facade() {
     assert_plugin::<flui::services::video::VideoPlugin>();
 }
 
+/// A map is told where to look through the facade alone.
+#[cfg(feature = "map")]
+#[test]
+fn a_map_is_available_through_the_facade() {
+    use flui::map::{Attribution, GeoPoint, MapCamera, TileSource, Zoom};
+
+    let paris = GeoPoint::try_new(48.86, 2.35).expect("a place");
+    assert_eq!(MapCamera::at(paris, Zoom::new(11.0)).zoom().get(), 11.0);
+    TileSource::try_new(
+        "https://tiles.example.org/{z}/{x}/{y}.png",
+        Attribution::new("© Example"),
+    )
+    .expect("a source");
+}
+
 /// Nothing is presented at an address no runtime issued, so `with_window`
 /// answers `None` and does not run the closure.
 #[cfg(feature = "native")]

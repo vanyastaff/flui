@@ -9,6 +9,7 @@
 //! bounds of a scope and a subtree (`Scope`): the device pixels of a filter and
 //! of a turned pixel, added once the bounds are mapped to the surface.
 
+mod by_part;
 mod camera;
 mod chain;
 mod followers;
@@ -580,7 +581,7 @@ impl<'v> Geometry<'v> {
         {
             return self.effect_reach(&links, key, entry, self.effect_inside(key, entry));
         }
-        map_out_spread(&links, scope)
+        self.closer(map_out_spread(&links, scope), scope, key, Some(entry))
     }
 
     /// The links from the surface into the space that holds `entry` of
@@ -612,11 +613,11 @@ impl<'v> Geometry<'v> {
             if own.has_camera() {
                 let mut into = chain.clone();
                 self.effect_links(layer, at, &mut into, 0);
-                return map_out_spread(&into, inside);
+                return self.closer(map_out_spread(&into, inside), inside, key, Some(entry));
             }
         }
         let scope = inside.through(&own, ToSurface::through(chain));
-        map_out_spread(chain, scope)
+        self.closer(map_out_spread(chain, scope), scope, key, Some(entry))
     }
 
     /// The node whose content slots `key`.
@@ -637,7 +638,8 @@ impl<'v> Geometry<'v> {
         if self.node_links(key, &mut links, 0).is_err() {
             return Reach::Nothing;
         }
-        map_out_spread(&links, self.record(key).scope())
+        let scope = self.record(key).scope();
+        self.closer(map_out_spread(&links, scope), scope, key, None)
     }
 
     /// The map from the space under the effect at `at` (its own map applied)

@@ -411,12 +411,12 @@ impl StatelessView for NodeRow {
 /// What stands before a row's name: the triangle that says whether the row is open, down when it is
 /// and to its name when it is not, and the line that joins it to the rows of its chain.
 #[derive(Debug, PartialEq)]
-struct Marker {
+pub(super) struct Marker {
     /// `None` where nothing is listed under the row.
-    is_open: Option<bool>,
-    chain: Chain,
-    color: Color,
-    line: Color,
+    pub(super) is_open: Option<bool>,
+    pub(super) chain: Chain,
+    pub(super) color: Color,
+    pub(super) line: Color,
 }
 
 impl CustomPainter for Marker {

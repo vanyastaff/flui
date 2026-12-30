@@ -477,14 +477,14 @@ impl WeakController {
 }
 
 impl std::fmt::Debug for TextEditingController {
+    /// Names the type and nothing of what was typed, its length and selection included.
+    ///
+    /// A controller does not know that the field it serves is
+    /// [obscured](super::EditableText::obscure_text), and every widget and state that holds one
+    /// prints it, so a password would reach a log through any of them. [`Self::text`] is how a
+    /// caller that means to print the text asks for it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let guard = self.inner.borrow();
         f.debug_struct("TextEditingController")
-            .field("text", &guard.text)
-            .field("selection", &guard.selection)
-            .field("composing", &guard.composing)
-            // `notifier` is intentionally omitted: its Rc-backed listener list
-            // is noise in debug output and has no stable representation.
             .finish_non_exhaustive()
     }
 }

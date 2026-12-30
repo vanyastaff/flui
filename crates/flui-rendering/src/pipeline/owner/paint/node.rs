@@ -171,8 +171,8 @@ impl PipelineOwner {
         // (`commit_needs_paint` sets `PAINT_CHANGED` on the node it marks), a
         // layout of it, or a composited-layer update of it. `needs_paint` alone
         // does not retry: a descendant's mark sets it on every node up to the
-        // boundary, and a sibling's repaint walks every inline node of its
-        // boundary. The decision stands here, after the node's flags were taken
+        // boundary, and the paint of that boundary walks each of them. The decision
+        // stands here, after the node's flags were taken
         // and cleared and a pending layer update was recorded as consumed above:
         // a node skipped with `NEEDS_PAINT` still set would refuse its own next
         // mark by the scheduler's idempotence rule, and never be painted again.

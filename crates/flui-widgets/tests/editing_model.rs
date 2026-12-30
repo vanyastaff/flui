@@ -575,6 +575,7 @@ fn follow(steps: &[Step], reached: &Reached) {
 
     for (at, &step) in steps.iter().enumerate() {
         let (before, history) = (model.field.clone(), model.undo.len());
+        let beside = controller.caret_position();
         told.set(0);
         both(step, &controller, &mut kept, &alive, &mut model, reached);
 
@@ -589,8 +590,11 @@ fn follow(steps: &[Step], reached: &Reached) {
             (!model.undo.is_empty(), !model.redo.is_empty()),
             "what can be undone and redone after {steps:?}"
         );
-        // An insertion says it happened though it put nothing in.
-        let changed = model.field != before || matches!(step, Step::Insert(_));
+        // An insertion says it happened though it put nothing in, and an undo and a redo may give
+        // back the same field with the caret beside its other text, which the model does not hold.
+        let changed = model.field != before
+            || matches!(step, Step::Insert(_))
+            || controller.caret_position() != beside;
         assert_eq!(
             told.get(),
             usize::from(changed),

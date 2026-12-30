@@ -2090,7 +2090,7 @@ changed. A new attribute of `Paint` or a new kind of draw is a row or a sheet th
 
 An application's test holds a frame the same way. `Tester::settle` or `Tester::freeze_at` gives
 a `Settled`, and `Settled::golden(&goldens, name)` draws that frame's layer tree with the same
-`HeadlessRenderer`, at the window's size in device pixels, and holds it against
+`HeadlessRenderer`, at the window's size in device pixels and at the instant the frame is held at, and holds it against
 `tests/goldens/<name>.png` of the crate under test. `flui::testing::golden::goldens!()` (the
 facade's `golden` feature) opens that directory with the engine's renderer, or with none on a
 host without a usable GPU. The kit cannot name the engine, so the renderer reaches it through
@@ -2101,6 +2101,11 @@ the renderer `Goldens::renderer` gives. A golden's name and the held frame are c
 renderer, so a host without a GPU refuses what one with a GPU refuses, and a failure is the
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The
 facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
+
+The same target holds the look of the Material catalog (`tests/material_sheets.rs`): a sheet for each
+family of controls, in the light and the dark theme, with a hovered, a focused, a disabled and a
+failed form beside the plain ones. A change of a default moves its sheet, and a new component joins
+the sheet of its family. `FLUI_SHEETS=<dir>` writes every sheet there on any adapter, to look at.
 
 An author runs them by `flui test` and sets no variable:
 
@@ -2147,7 +2152,7 @@ nothing: under `FLUI_REQUIRE_GOLDENS` it is `CannotVerify` as before, and it is 
 ```sh
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's "Goldens on lavapipe" step does
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_BLESS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # rewrite the references that changed, on the named adapter only
-LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
+LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden,material --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-showcase --features golden --test showcase_it --locked --no-fail-fast --test-threads 1   # the README's pictures, in the same step
 ```
 
@@ -2159,6 +2164,12 @@ the two golden targets with `FLUI_REQUIRE_GOLDENS` and uploads the directory in 
 `readback-frames-workspace-1` artifact when a step fails; CI never sets `FLUI_BLESS`. A bless
 writes a reference only for a test that reached its hold, and leaves a reference equal to the
 frame byte for byte untouched.
+
+A Linux machine without that rasteriser takes the references itself in a root of the CI image's
+release: `debootstrap` Ubuntu 26.04 with its updates, `mesa-vulkan-drivers` in it at the version
+`driver_info` names, then the built target run through `chroot` with the variables above and the crate's
+`tests/goldens` at the path the build knew. An existing golden that passes there under
+`FLUI_REQUIRE_GOLDENS` says that the adapter is the named one.
 
 A rendering change that moves a golden blesses it in the same pull request, and the body says
 which image moved and why. When the CI image moves the rasteriser, every pull request fails as
