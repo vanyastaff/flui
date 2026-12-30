@@ -140,7 +140,10 @@ fn read_offsets(
         normal: if offset.normal == [0.0; 3] {
             vertex.normal
         } else {
-            unit(sum(vertex.normal, offset.normal), vertex.normal)
+            unit(
+                sum(vertex.normal, offset.normal).map(f64::from),
+                vertex.normal,
+            )
         },
         ..*vertex
     };

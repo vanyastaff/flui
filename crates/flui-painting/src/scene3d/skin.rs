@@ -209,22 +209,24 @@ impl MeshSkin {
         last.map_or(0, |reach| usize::from(reach.joint) + 1)
     }
 
-    /// A box around the mesh in `pose`, each vertex first moved within `moved`. A vertex stands between the
-    /// places its joints take it to, each of them in the box of that joint.
-    pub(super) fn bounds(&self, pose: &SkinPose3d, moved: Extent) -> ([f32; 3], [f32; 3]) {
+    /// A box around the mesh in `pose`, after `reach` has taken the box of some vertices to where they stand
+    /// before their joints move them. A vertex stands between the places its joints take it to, each of them
+    /// in the box of that joint.
+    pub(super) fn bounds(
+        &self,
+        pose: &SkinPose3d,
+        reach: impl Fn(([f32; 3], [f32; 3])) -> Extent,
+    ) -> ([f32; 3], [f32; 3]) {
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];
-        for reach in &self.reaches {
-            let joint = pose.joint(reach.joint);
+        for followed in &self.reaches {
+            let (near, far) = reach((followed.low, followed.high));
+            let joint = pose.joint(followed.joint);
             for (axis, row) in joint.iter().enumerate() {
                 let wide = row.map(f64::from);
                 let (mut least, mut greatest) = (wide[3], wide[3]);
                 for of in 0..3 {
-                    let ends = [
-                        f64::from(reach.low[of]) + moved.0[of],
-                        f64::from(reach.high[of]) + moved.1[of],
-                    ];
-                    let ends = ends.map(|end| wide[of] * end);
+                    let ends = [near[of], far[of]].map(|end| wide[of] * end);
                     least += ends[0].min(ends[1]);
                     greatest += ends[0].max(ends[1]);
                 }
@@ -271,11 +273,11 @@ fn bent(vertex: &Vertex3d, map: &JointMap) -> Vertex3d {
     });
     let [tx, ty, tz, handedness] = vertex.tangent;
     let tangent = [tx, ty, tz];
-    let [tx, ty, tz] = unit(turned(tangent), tangent);
+    let [tx, ty, tz] = unit(turned(tangent).map(f64::from), tangent);
     let moved = turned(vertex.position);
     Vertex3d {
         position: std::array::from_fn(|axis| moved[axis] + map[axis][3]),
-        normal: unit(normal, vertex.normal),
+        normal: unit(normal.map(f64::from), vertex.normal),
         tangent: [tx, ty, tz, handedness * side],
         uv: vertex.uv,
     }

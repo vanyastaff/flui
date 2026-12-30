@@ -66,14 +66,16 @@ fn assert_near<const N: usize>(is: [f32; N], expected: [f32; N], case: &str) {
 /// Red-check: a target is all there or not at all
 /// ```diff
 /// src/scene3d/morph.rs
-/// -                    vertex.position[axis] += weight * offset.position[axis];
-/// +                    vertex.position[axis] += offset.position[axis];
+/// -                    position[axis] += weight * f64::from(offset.position[axis]);
+/// +                    position[axis] += f64::from(offset.position[axis]);
 /// ```
 ///
 /// Red-check: the first vertex stated is the only one moved
 /// ```diff
 /// src/scene3d/morph.rs
+/// -            let weight = f64::from(weight);
 /// -            for offset in &*target.offsets {
+/// +            let weight = f64::from(weight);
 /// +            for offset in &target.offsets[..1] {
 /// ```
 #[test]
@@ -111,14 +113,15 @@ fn a_vertex_goes_as_far_as_the_weights_of_its_targets_say() {
 /// Red-check: a vertex no target moves is taken to a normal of one
 /// ```diff
 /// src/scene3d/morph.rs
-/// -            if moved == vertex {
-/// +            if false && moved == vertex {
+/// -            if sum == made(vertex) {
+/// +            if false && sum == made(vertex) {
 /// ```
 ///
 /// Red-check: a normal is as long as its parts add up to
 /// ```diff
 /// src/scene3d/morph.rs
-/// -            moved.normal = unit(moved.normal, vertex.normal);
+/// -                normal: unit(normal, vertex.normal),
+/// +                normal: normal.map(|part| part as f32),
 /// ```
 #[test]
 fn a_normal_turns_with_its_target() {
@@ -200,8 +203,8 @@ fn joints_bend_what_the_targets_made() {
 /// Red-check: the box of a joint is that of the mesh as it was made
 /// ```diff
 /// src/scene3d/bent.rs
-/// -            return skin.bounds(pose, moved.unwrap_or_default());
-/// +            return skin.bounds(pose, Default::default());
+/// -            return skin.bounds(pose, reach);
+/// +            return skin.bounds(pose, |(low, high)| (low.map(f64::from), high.map(f64::from)));
 /// ```
 #[test]
 fn the_box_of_a_changed_mesh_holds_all_of_it() {
@@ -360,32 +363,83 @@ fn a_list_reads_apart_by_the_shape_of_what_it_shows() {
     }
 }
 
-/// Weights that take a vertex past an `f32` make a scene that is not drawn.
+/// A target that takes each corner of a square so far.
+fn all_corners(position: [f32; 3], normal: [f32; 3]) -> MorphTarget3d {
+    MorphTarget3d::new((0..4).map(|vertex| VertexOffset3d {
+        vertex,
+        position,
+        normal,
+        ..VertexOffset3d::default()
+    }))
+}
+
+/// Weights that take a vertex past an `f32` make a scene that is not drawn, also where a joint brings it back.
 ///
-/// Red-check: the sum of the targets is all that is looked at
+/// Red-check: the vertices are looked at after their joints alone
 /// ```diff
 /// src/scene3d/bent.rs
-/// -        low.iter().chain(&high).all(|part| part.is_finite()) && ((made + way) as f32).is_finite()
-/// +        low.iter().chain(&high).all(|part| part.is_finite()) && made.is_finite()
+/// -            && changes.is_none_or(|(targets, weights)| is_finite(targets.reach(made, weights)))
+/// +            && changes.is_none_or(|_| is_finite(made))
 /// ```
 #[test]
 fn weights_past_the_numbers_of_a_shader_are_not_finite() {
     assert!(seen(shown(&[1e37, 1e37])).is_finite());
     assert!(!seen(shown(&[0.0, 3e38])).is_finite());
-    // Two that take the whole as far apart: added up it stands where it did, and on the way nowhere.
-    let far = |x: f32| {
-        let offset = |vertex| VertexOffset3d {
-            vertex,
-            position: [x, 0.0, 0.0],
-            ..VertexOffset3d::default()
-        };
-        MorphTarget3d::new((0..4).map(offset))
-    };
-    let apart = Mesh3d::quad(1.0, 1.0).with_morph_targets(vec![far(1e38), far(-1e38)]);
-    let apart = apart.expect("targets of the mesh");
-    let scene = |weight: f32| seen(shown_of(apart.clone(), &[weight; 2]));
-    assert!(scene(1.0).is_finite());
-    assert!(!scene(4.0).is_finite());
+    let jointed = sheet().with_joints(vec![VertexJoints::whole(0); 4]);
+    let jointed = jointed.expect("a joint for each vertex");
+    let small = SkinPose3d::new([Matrix4::scaling(1e-10, 1e-10, 1e-10)]);
+    let small = |weight| seen(shown_of(jointed.clone(), &[0.0, weight]).posed(small.clone()));
+    assert!(small(1e37).is_finite());
+    assert!(!small(3e38).is_finite());
+}
+
+/// Targets that go far apart and back leave a vertex where their sum has it, and the box around it holds it,
+/// whatever is lost of the numbers on the way. A normal turned by a great offset has a length of one.
+///
+/// Red-check: the box is rounded in another order than the vertices
+/// ```diff
+/// src/scene3d/bent.rs
+/// -            let made = (low.map(f64::from), high.map(f64::from));
+/// -            changed.map_or(made, |(targets, weights)| targets.reach(made, weights))
+/// +            let made = (low.map(f64::from), high.map(f64::from));
+/// +            let by = changed.map(|(targets, weights)| targets.reach(Extent::default(), weights));
+/// +            let by = by.unwrap_or_default();
+/// +            let add = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+/// +            (add(made.0, by.0), add(made.1, by.1))
+/// ```
+#[test]
+fn targets_that_cancel_leave_a_mesh_in_its_box() {
+    let still = [0.0; 3];
+    for (case, far) in [("near an f32", 1e38), ("as far as an f64 is exact", 1e18)] {
+        let there = all_corners([far, 0.0, 0.0], still);
+        let back = all_corners([-far, 0.0, 0.0], still);
+        // Away from the origin, where a sum that lost its first number ends.
+        let square = Mesh3d::quad(1.0, 1.0);
+        let mut corners = square.vertices().to_vec();
+        for corner in &mut corners {
+            corner.position[0] += 2.0;
+        }
+        let mesh = Mesh3d::try_new(corners, square.indices().to_vec());
+        let mesh = mesh.and_then(|mesh| mesh.with_morph_targets(vec![there, back]));
+        let instance = shown_of(mesh.expect("an offset a corner"), &[4.0; 2]);
+        assert!(seen(instance.clone()).is_finite(), "{case}");
+        let (low, high) = instance.bounds();
+        for vertex in vertices(&instance) {
+            let is_in = |axis: usize| {
+                let at = vertex.position[axis];
+                low[axis] <= at && at <= high[axis]
+            };
+            assert!(
+                (0..3).all(is_in),
+                "{case}: {vertex:?} is not in {low:?} to {high:?}"
+            );
+        }
+    }
+
+    let turned = all_corners(still, [1e20, 0.0, 0.0]);
+    let turned = Mesh3d::quad(1.0, 1.0).with_morph_targets(vec![turned]);
+    let turned = shown_of(turned.expect("an offset a corner"), &[1.0]);
+    assert_near(vertices(&turned)[0].normal, [1.0, 0.0, 0.0], "turned far");
 }
 
 /// A target that names no vertex of the mesh, or an offset that is no number, makes no mesh. What a target
@@ -426,6 +480,8 @@ fn a_target_that_does_not_fit_a_mesh_is_refused() {
         "stated twice",
     );
     assert_near(twice.bounds().1, [3.5, 0.5, 0.0], "its box");
+    let apart = MorphTarget3d::new([2e38, 2e38, -2e38, -2e38].map(|x| at(0, x)));
+    assert!(apart.offsets().is_empty(), "a sum of nothing");
     let still = with(at(2, 0.0)).expect("an offset of nothing");
     assert_eq!(still.morph_targets()[0].offsets(), [at(0, 1.0)]);
 }

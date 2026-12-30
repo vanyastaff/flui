@@ -69,9 +69,9 @@ whose weights are all zero is not bent, and is drawn with the buffers of its mes
 each target times its weight. The box holds the mesh at every weight; it is wider than it where targets move
 different vertices.
 
-Two targets may take a vertex far apart and leave it near where it was. A scene is finite, and drawn, only
-where an `f32` holds the way there too: the box of the mesh and the longest offset of each target times its
-weight.
+The sums are kept in `f64`, which no sum of an `f32` times an `f32` is past, so targets that take a vertex far
+apart leave it where they say. The box adds the same numbers in the same order and holds what is rounded of
+them. A scene is drawn only where an `f32` holds the vertices, before their joints too.
 
 A recorded scene is another where its weights are: the comparison of display lists reads every field of an
 instance by its name, its pose and its weights with them, and names a mesh by its id, which tells its joints
@@ -91,19 +91,21 @@ a model beside those of its nodes.
 `sparse` accessors, which glTF has for targets above all, are read for every use, and so is an accessor with
 no view, whose elements are zeros. Indices without a view stay refused.
 
-Targets of unlike number in the primitives of one mesh, weights that are not one for each target and values
+Targets of unlike number in the primitives of one mesh that have any, weights that are not one for each target
+and values
 that are not a row for each key refuse the file.
 
 A small file may name one accessor in many targets and one mesh in many nodes, so three sums are bounded, and
 a file past one is refused: 4 194 304 offsets that move a vertex in all its targets, as many in all the
-instances that have weights, and 67 108 864 vertices looked at in all its targets, with the indices where normals
+instances that have weights, one more counted for each target there, and 67 108 864 vertices looked at in all
+its targets, with the indices where normals
 or tangents are computed. Before this record targets were passed over, so a file past those was shown without
 them.
 
 ### Consequences
 
 - Good, because a frame costs what it shows: 10 000 vertices with five of 52 dense targets shown take
-  0.27 ms on one core of a virtual machine, optimized as a release is, and with all 52 shown 2 ms.
+  0.39 ms on one core of a virtual machine, optimized as a release is, and with all 52 shown 2.5 ms.
 - Good, because an instance takes one buffer of its vertices in a frame, whatever the number of its targets.
 - Good, because the hit test, a child on the mesh and the shadow go with the shape without a line of their own.
 - Bad, because an offset takes 40 bytes, a target that moves positions alone too: the targets of a file may
@@ -119,6 +121,7 @@ them.
   `the_box_of_a_changed_mesh_holds_all_of_it`, `weights_are_a_part_of_what_a_scene_shows`,
   `meshes_with_other_targets_are_other_meshes`, `a_list_reads_apart_by_the_shape_of_what_it_shows`,
   `weights_past_the_numbers_of_a_shader_are_not_finite`, `a_target_keeps_the_vertices_it_moves`,
+  `targets_that_cancel_leave_a_mesh_in_its_box`,
   `a_target_that_does_not_fit_a_mesh_is_refused`, `a_node_says_how_much_of_each_target_is_shown`,
   `an_animation_changes_the_shape_of_a_node`, `offsets_stated_for_a_few_vertices_are_read`,
   `normals_a_file_leaves_out_go_with_its_targets`, `a_target_gltf_does_not_allow_refuses_the_file`,

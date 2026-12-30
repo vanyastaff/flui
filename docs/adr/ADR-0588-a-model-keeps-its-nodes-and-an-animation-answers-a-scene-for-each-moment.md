@@ -75,7 +75,7 @@ direction of its last light is dark, and a light carried past an `f32` does not 
 ### §4 A file is refused for what glTF does not allow
 
 Times that do not rise, values that fit no interpolation, a rotation of no length, two channels for one
-property and a channel for a node placed by a matrix refuse the `Model3d`. The vectors that all
+property and one that moves, turns or scales a node placed by a matrix refuse the `Model3d`. The vectors that all
 animations of a file hold together are bounded (4 194 304), since many channels may name one accessor. The
 `weights` of the morph targets a node shows are a channel beside those of its place (ADR-0600). The pointers
 of `KHR_animation_pointer` move nothing, and their keys count

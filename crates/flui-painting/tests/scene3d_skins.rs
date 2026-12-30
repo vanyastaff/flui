@@ -140,12 +140,12 @@ fn a_normal_stays_square_to_what_a_joint_stretches() {
             [1.0, 0.0, 0.0, 1.0],
         ),
         (
-            "past an f32 on the way",
+            "its normal past an f32 on the way",
             Matrix4::rotation_y(0.7)
                 * Matrix4::rotation_x(0.6)
                 * Matrix4::scaling(1e20, 1e20, 1e20),
             [0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0, 1.0],
+            [0.764_842_2, 0.0, -0.644_217_7, 1.0],
         ),
     ] {
         let foot = vertices(&posed([joint]))[0];
@@ -404,11 +404,13 @@ struct File {
     joints: &'static str,
     weights: &'static str,
     skin: String,
+    binds: &'static str,
     foot: &'static str,
     head: &'static str,
 }
 
 const SKIN: &str = r#"{"joints":[1,2],"inverseBindMatrices":3}"#;
+const BINDS: &str = r#""bufferView":3,"componentType":5126,"count":2,"type":"MAT4""#;
 /// Joints as bytes and weights as 16-bit shares.
 const JOINTS: &str = r#""bufferView":1,"componentType":5121,"count":6,"type":"VEC4""#;
 const WIDE_JOINTS: &str = r#""bufferView":1,"componentType":5123,"count":6,"type":"VEC4""#;
@@ -420,6 +422,7 @@ impl Default for File {
             joints: JOINTS,
             weights: WEIGHTS,
             skin: SKIN.to_owned(),
+            binds: BINDS,
             foot: r#""translation":[3,0,0]"#,
             head: r#""translation":[0,1,0]"#,
         }
@@ -477,6 +480,7 @@ impl File {
             joints,
             weights,
             skin,
+            binds,
             foot,
             head,
         } = self;
@@ -490,7 +494,7 @@ impl File {
                 "channels":[{{"sampler":0,"target":{{"node":2,"path":"translation"}}}}]}}],
             "accessors":[{{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}},
                 {{{joints}}},{{{weights}}},
-                {{"bufferView":3,"componentType":5126,"count":2,"type":"MAT4"}},
+                {{{binds}}},
                 {{"bufferView":4,"componentType":5121,"count":12,"type":"SCALAR"}},
                 {{"bufferView":5,"componentType":5126,"count":2,"type":"SCALAR"}},
                 {{"bufferView":6,"componentType":5126,"count":2,"type":"VEC3"}}],
@@ -718,3 +722,29 @@ fn joints_of_either_width_are_read() {
 
 /// An accessor of floats where joints are wanted.
 const WEIGHTS_AS_SHARES: &str = r#""bufferView":0,"componentType":5126,"count":4,"type":"VEC4""#;
+
+/// Many skins may name one long accessor, so of the matrices it states apart no more are looked at than the
+/// joints of the skin.
+///
+/// Red-check: all of them are looked at
+/// ```diff
+/// src/scene3d/glb/buffers.rs
+/// -                    break;
+/// +                    continue;
+/// ```
+#[test]
+fn the_matrices_past_the_joints_of_a_skin_are_not_looked_at() {
+    // The two stated apart are both the third, which no accessor may have.
+    let binds = r#""componentType":5126,"count":4,"type":"MAT4","sparse":{"count":2,
+        "indices":{"bufferView":4,"byteOffset":5,"componentType":5121},"values":{"bufferView":3}}"#;
+    let read = |skin: &str| {
+        let file = File {
+            binds,
+            skin: skin.to_owned(),
+            ..File::default()
+        };
+        file.read().is_ok()
+    };
+    assert!(read(SKIN));
+    assert!(!read(r#"{"joints":[1,2,1,2],"inverseBindMatrices":3}"#));
+}

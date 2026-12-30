@@ -234,9 +234,12 @@ impl<'a> Buffers<'a> {
                     return Err(GlbError::InvalidAccessor);
                 }
                 next = index + 1;
-                if let Some(element) = elements.get_mut(index) {
-                    *element = read(value);
-                }
+                // Those after it are past the elements asked for as well, and none of them is read: many a skin
+                // may ask for the first matrices of one long accessor.
+                let Some(element) = elements.get_mut(index) else {
+                    break;
+                };
+                *element = read(value);
             }
         }
         Ok(elements)
