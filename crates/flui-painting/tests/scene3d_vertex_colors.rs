@@ -48,8 +48,8 @@ fn a_colour_holds_shares_of_linear_light() {
 /// Red-check: meshes with other colours are alike
 /// ```diff
 /// src/scene3d/mesh.rs
-/// -                && self.colors() == other.colors())
-/// +                && self.colors().is_some() == other.colors().is_some())
+/// -                && self.colors() == other.colors()
+/// +                && self.colors().is_some() == other.colors().is_some()
 /// ```
 #[test]
 fn colours_are_a_part_of_a_mesh() {
