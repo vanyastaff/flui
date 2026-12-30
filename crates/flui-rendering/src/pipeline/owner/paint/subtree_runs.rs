@@ -64,8 +64,7 @@ impl SubtreeRuns {
         );
         debug_assert!(list.is_empty(), "BUG: the room of a list is empty");
         self.list = list;
-        // A room a little short of the expected is not doubled for it.
-        self.list.reserve_exact(expected);
+        self.list.reserve(expected);
         self.files = Some(true);
     }
 
