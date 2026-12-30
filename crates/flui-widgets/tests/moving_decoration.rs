@@ -368,7 +368,8 @@ fn a_container_moves_its_child_with_the_border_that_insets_it() {
 #[test]
 fn a_container_sent_on_midway_goes_on_from_what_it_shows() {
     let at = |color: Color, width: f64| {
-        let side = BorderSide::new(color, width, BorderStyle::Solid);
+        // A share of 2 is drawn as one of 1, and is that on the way.
+        let side = BorderSide::new(color, width, BorderStyle::Solid).with_stroke_align(2.0);
         let look = BoxDecoration::with_color(Color::WHITE).set_border(Some(Border::all(side)));
         let container = AnimatedContainer::new().width(100.0).height(60.0);
         let container = container

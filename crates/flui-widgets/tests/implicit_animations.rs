@@ -577,6 +577,17 @@ fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: u
         2.0,
         "refused progress must preserve the previously admitted matrix run"
     );
+    let owner = laid.pipeline_owner();
+    let look = owner.with(|owner| {
+        let node = owner.render_object::<Mounted<RenderContainer>>(laid.current_root());
+        let container = node.expect("a container").configuration();
+        (container.color(), container.decoration().cloned())
+    });
+    assert_eq!(
+        look,
+        (Some(Color::BLUE), Some(bordered(100.0))),
+        "a refused property must preserve the admitted look"
+    );
 
     laid.pump_widget(tree(200.0, 4.0, linear()));
     laid.pump_for(Duration::from_millis(1));

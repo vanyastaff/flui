@@ -240,8 +240,10 @@ impl MovingDecoration {
 fn insets_alike(one: &BoxDecoration, other: &BoxDecoration) -> bool {
     let sides = |decoration: &BoxDecoration| {
         let border = decoration.border.unwrap_or_default();
+        // A share past either end is that end, and one that is not a number is inside: so it is drawn.
+        let align = |share: f64| share.clamp(0.0, 1.0).max(0.0);
         [border.top, border.right, border.bottom, border.left]
-            .map(|side| side.map(|side| (side.width, side.stroke_align, side.style)))
+            .map(|side| side.map(|side| (side.width, align(side.stroke_align), side.style)))
     };
     sides(one) == sides(other)
 }
