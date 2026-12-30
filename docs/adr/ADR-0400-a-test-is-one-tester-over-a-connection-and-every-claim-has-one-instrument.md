@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-24)
 - **Date:** 2026-11-24
+- **Revised:** 2026-12-30 (§6: a catalog's goldens are sheets of the facade's `golden` target, and the seam takes the time the tracks are drawn at)
 - **Revised:** 2026-12-30 (§1: the driver keeps its type, `Driver`, the methods of its window and its in-process lane, which exploration starts the app in; §8: `HeadlessHost` stays public as the bench of the runtime)
 - **Revised:** 2026-12-30 (§2: an action asked of a node by name waits for the node as a gesture does)
 - **Revised:** 2026-12-30 (`platform` is the host's report alone, `Tester::emulate` the preferences on every connection, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
@@ -562,7 +563,7 @@ was answered on and its `SettleScope`, not a `Settled`.
 `golden` exists on `Settled<'_, Headless<S>>`, which renders the frame's layer tree with the
 engine's own `HeadlessRenderer`. `flui-testing` is in tier K, above `flui-engine`'s tier R, and
 tier K may not reach the engine, nor the engine name a crate above it. So the seam (`Rasterize`,
-a layer tree in, pixels out) is declared in `flui_layer::testing`, which both name; the kit
+a layer tree and the time its tracks are drawn at in, pixels out) is declared in `flui_layer::testing`, which both name; the kit
 re-exports it as `golden::Rasterize`, and `flui-engine`'s `testing` feature implements it
 (ADR-0406 §5 adds one method to it and a second trait beside it). The facade's `golden` feature
 joins the two, and a crate below the facade names `flui-engine` as a dev-dependency (ADR-0081's
@@ -598,7 +599,9 @@ differ across processors on one rasteriser version, the bound it measured is wri
 Goldens are a thin tier. A paint claim is an assertion over `DrawList` first (§5), and a crate
 keeps few, small images; a text golden (an outline of a tree or a scene) is held by the same
 `Goldens` holder and blessed the same way. `FLUI_BLESS=1` rewrites, and a run that failed writes
-nothing. A crate's goldens are one `golden` test target that runs one test at a time.
+nothing. A crate's goldens are one `golden` test target that runs one test at a time, and a
+catalog's are sheets of the facade's: a crate below the facade reaches the engine only through a
+dev-dependency, and the facade already joins the two.
 
 The bounded PNG codec moves beside the one image decoder, into `flui-painting`'s `codec`
 feature, and the pixel metric and the baseline store into its `pixels` feature: the kit's `golden`

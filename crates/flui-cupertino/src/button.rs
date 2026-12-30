@@ -19,6 +19,7 @@ use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
 use flui_sdk::platform::Brightness;
+use flui_sdk::rendering::objects::SurfaceOutline;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::environment::VsyncScope;
@@ -678,12 +679,12 @@ impl CupertinoButton {
             Some(_) if !enabled => Some(self.disabled_color.resolve(ctx)),
             other => other,
         };
+        let corners = self
+            .border_radius
+            .unwrap_or_else(|| size_border_radius(self.size_style));
         let decoration = BoxDecoration::<f64>::new()
             .set_color(fill_color)
-            .set_border_radius(Some(
-                self.border_radius
-                    .unwrap_or_else(|| size_border_radius(self.size_style)),
-            ));
+            .set_border_radius(Some(corners));
 
         // An explicit `minimum_size` (including `(0.0, 0.0)`, which
         // genuinely removes the floor) passes straight through unmodified —
@@ -760,7 +761,7 @@ impl CupertinoButton {
             .semantics(description)
             .focusable("CupertinoButton")
             .cursor(ControlCursor::CLICKABLE_ON_THE_WEB)
-            .focus_ring()
+            .focus_ring(SurfaceOutline::Rounded(corners))
             .bindings(&state.bindings);
         if enabled {
             let mut tap = ControlTap::new();

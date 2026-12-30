@@ -3,7 +3,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, Point, RRect, Radius, Rect, Size};
 use flui_painting::Canvas;
 use flui_painting::paint::{Paint, StrokeCap};
 use flui_painting::styling::Color;
@@ -14,8 +14,8 @@ use super::{PhaseKeys, RepeatTrack, TrackError, TrackTime};
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum LineFigure {
-    /// Level, at `y` from `from` to `to`, which may lie to the left of it: right to left. Its parts end
-    /// straight across.
+    /// Level, at `y` from `from` to `to`, which may lie to the left of it: right to left. Its parts have
+    /// round ends, within the shares they are lit in.
     Level {
         /// Where the middle of the line lies.
         y: f64,
@@ -192,7 +192,9 @@ impl LitLine {
                     let (one, other) = (from + (to - from) * start, from + (to - from) * end);
                     let left = origin.dx + one.min(other);
                     let size = Size::new((other - one).abs(), self.width);
-                    canvas.draw_rect(Rect::from_origin_size(Point::new(left, top), size), paint);
+                    let bar = Rect::from_origin_size(Point::new(left, top), size);
+                    let end = Radius::circular(size.width.min(size.height) / 2.0);
+                    canvas.draw_rrect(RRect::from_rect_and_radius(bar, end), paint);
                 };
                 if let Some((color, gap)) = self.rest {
                     let paint = Paint::fill(color);

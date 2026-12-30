@@ -69,7 +69,8 @@
   which a node took at a scale of 1 for a turn inside it. 2026-12-30: §4 folds a long parent over runs of its slots; it
   read each effect and slot whenever a child drew back from a side it alone held.
   2026-12-30: §2 takes the stretch of a clean child over without a walk of it; a repaint ran the paint of every
-  node of the boundary in view.
+  node of the boundary in view. §4 reads a footprint with no bound in its space by its parts; it took
+  all the clips around it showed.
 
 ## Context and problem statement
 
@@ -261,8 +262,11 @@ the content published before is that paint's, so a content that was never publis
 parent did not paint for a while is walked. The values decide and not the flags of the parent: by
 those a list that lays out again to replace one row would paint each of the others, which stand
 where they stood. A parent with one child keeps nothing, since its own stretch holds the child's.
-The record is 256 bytes for each child in the content that has siblings there, less than a boundary for
-each of them would take in a node and a content.
+The record is 168 bytes for each child in the content that has siblings there, less than a boundary for
+each of them would take in a node and a content, and what surrounds the children of one parent is kept
+once for all of them. The records no lookup answers with, as those inside a child that left the content,
+go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
+keeps those of about what shows.
 
 §3. **Paint writes a patch of typed operations, applied all or nothing.**
 
@@ -423,7 +427,9 @@ taken to the box of its projected corners. What stands behind the camera lands n
 the layer. A
 node's stored bound, which the cull and the footprint of a placed or slotted node read, keeps the strip
 however far the content is, and keeps whole a clip that cuts a blur or that a motion track turns. It has no
-bound across a camera, since how far the flat pixels show follows from the maps above the node. A
+bound across a camera, since how far the flat pixels show follows from the maps above the node: a footprint
+whose scope has none in its space is the union of its parts, effects and slots read down to those that have
+one, each through the whole chain, or the clips around it past 1024 of them. The cull enters such a node. A
 follower's map counts as it resolves. A chain takes
 each transform as the renderer does, by what it makes of the plane: two turns out of the plane, one
 inside the other, flatten one after another and do not add up as their product would (ADR-0437). A

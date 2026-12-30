@@ -1840,13 +1840,21 @@ impl FramePainter {
         &self.domain
     }
 
-    /// Submit the encoder containing this painter's prepared draws.
+    /// Submits the frame of a test, and fails the test on any error the device raised since the last one:
+    /// a refused frame leaves its target as it was, so a test that compares two of them compares nothing.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn submit_encoder(
         &mut self,
         encoder: crate::device::encoder::FrameEncoder,
     ) -> crate::error::Result<Option<wgpu::SubmissionIndex>> {
-        self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
+        let submitted =
+            self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new());
+        let raised = self.domain.frame_errors().take_log();
+        assert!(
+            raised.is_empty(),
+            "the device refused the frame: {raised:#?}"
+        );
+        submitted
     }
 
     /// Lends the painter the submission faults a test armed, for the frame

@@ -409,7 +409,9 @@ fn a_standing_image_is_drawn_by_its_frames_alone() {
     let scene = columns(&[]);
     let slot = standing.slot;
     let refused = [
-        standing.context.render_slot(slot, &scene),
+        standing
+            .context
+            .render_slot(slot, &scene, flui_layer::TrackTime::REST),
         standing.context.read_slot(slot).map(drop),
         (standing.context).set_debug_overlays(slot, DebugOverlays::LAYER_BOUNDS),
         standing.context.attach(

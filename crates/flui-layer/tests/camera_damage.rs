@@ -6,14 +6,15 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
-    BoundaryContent, ClipRectLayer, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
-    ImageFilterLayer, LayerLink, LeaderLayer, OffsetLayer, SceneNodeId, SceneOwner, SceneWriter,
-    TransformLayer,
+    BoundaryContent, ClipRectLayer, ColorFilterLayer, ContentBuilder, DamageRect, DamageRegion,
+    Effect, FollowerLayer, FullReason, ImageFilterLayer, LayerLink, LeaderLayer, OffsetLayer,
+    OpacityLayer, SceneNodeId, SceneOwner, SceneWriter, TransformLayer,
 };
-use flui_painting::paint::{Clip, FilterLength, ImageFilter, TileMode};
+use flui_painting::paint::{BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, TileMode};
+use flui_painting::styling::Color;
 
 use crate::scene_cull::address;
-use crate::scene_damage::{SURFACE, chunk, covered, covering, publish, shown};
+use crate::scene_damage::{SURFACE, chunk, covered, covering, place, publish, shown};
 
 /// The card every scene here turns, in the space of its layer.
 const CARD: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 200.0, 120.0);
@@ -403,4 +404,272 @@ pub(crate) fn another_box_of_a_card_damages_all_of_it() {
         seen(&[map], CARD),
         LOOSE,
     );
+}
+
+/// A page in a boundary of its own, under one effect of the root: a box of it beside the card, and
+/// the card, which holds a box and an icon in one more boundary.
+struct CardPage {
+    owner: SceneOwner,
+    root: SceneNodeId,
+    page: SceneNodeId,
+}
+
+/// Where the card stands on its page, and the box beside it.
+const ON_PAGE: Offset = Offset::new(40.0, 30.0);
+const BESIDE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 300.0, 20.0);
+
+impl CardPage {
+    /// The page under `over`, with `more` last in what it holds.
+    fn new(over: &[Effect], more: impl FnOnce(&mut SceneWriter<'_>, &mut ContentBuilder)) -> Self {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let (page, icon) = (writer.mint_node(), writer.mint_node());
+        let version = writer.next_content_version().expect("a version");
+        let mut content = BoundaryContent::builder();
+        content.chunk(chunk(1, version, Rect::from_ltrb(0.0, 0.0, 10.0, 10.0)));
+        writer.push(publish(icon, content.finish()));
+        let mut content = BoundaryContent::builder();
+        content.chunk(chunk(2, version, BESIDE));
+        content.push_effect(Effect::from(OffsetLayer::new(ON_PAGE)), RenderId::new(3), 0);
+        content.push_effect(at_rest(turned(0.9, 500.0)), RenderId::new(4), 0);
+        content.chunk(chunk(5, version, CARD));
+        content.slot(icon);
+        content.pop_effect();
+        content.pop_effect();
+        more(&mut writer, &mut content);
+        writer.push(publish(page, content.finish()));
+        writer.push(place(icon, INK.left(), INK.top()));
+        writer.push(publish(root, Self::holding(page, over)));
+        owner.apply(SURFACE).expect("a finite scene");
+        Self { owner, root, page }
+    }
+
+    fn plain(over: &[Effect]) -> Self {
+        Self::new(over, |_, _| {})
+    }
+
+    /// The content of the root: the page under `over`.
+    fn holding(page: SceneNodeId, over: &[Effect]) -> BoundaryContent {
+        let mut content = BoundaryContent::builder();
+        for (at, effect) in (10..).zip(over) {
+            content.push_effect(effect.clone(), RenderId::new(at), 0);
+        }
+        content.slot(page);
+        content.finish()
+    }
+
+    /// Publishes the root with the page under `over`, and answers the damage.
+    fn show(&mut self, over: &[Effect]) -> DamageRegion {
+        let content = Self::holding(self.page, over);
+        self.owner.writer().push(publish(self.root, content));
+        self.damage()
+    }
+
+    fn damage(&mut self) -> DamageRegion {
+        self.owner.apply(SURFACE).expect("a finite scene");
+        self.owner.patch_damage()
+    }
+
+    /// The box over all the page shows where `around` maps its space.
+    fn shown(around: Matrix4) -> Rect<f64> {
+        let on_page = Matrix4::translation(ON_PAGE.dx, ON_PAGE.dy, 0.0);
+        seen(&[around], BESIDE).union(&seen(&[around, on_page, turned(0.9, 500.0)], CARD))
+    }
+}
+
+fn faded(alpha: f64) -> Effect {
+    Effect::from(OpacityLayer::new(alpha))
+}
+
+/// A fade above a boundary that holds a card, a change of what maps it and the boundary's own move
+/// damage where the page shows, whatever scale it has: no bound of it is stored.
+pub(crate) fn a_page_that_holds_a_card_damages_where_it_shows() {
+    let at = Matrix4::translation(200.0, 150.0, 0.0);
+    for (name, map) in [
+        ("as it is", at),
+        ("small", at * Matrix4::scaling(0.4, 0.4, 1.0)),
+        (
+            "coming out of a point",
+            at * Matrix4::scaling(0.02, 0.02, 1.0),
+        ),
+        ("squeezed", at * Matrix4::scaling(1.2, 0.1, 1.0)),
+        ("leaning", at * Matrix4::rotation_z(0.5)),
+    ] {
+        // The flat box of a turned one is wider than it.
+        let loose = if name == "leaning" { 70.0 } else { LOOSE };
+        let mut page = CardPage::plain(&[faded(1.0), at_rest(map)]);
+        let damage = page.show(&[faded(0.5), at_rest(map)]);
+        assert_fits(
+            &format!("{name}, it fades"),
+            damage,
+            CardPage::shown(map),
+            loose,
+        );
+
+        let node = page.page;
+        page.owner.writer().push(place(node, 30.0, 0.0));
+        let moved = map * Matrix4::translation(30.0, 0.0, 0.0);
+        let both = CardPage::shown(map).union(&CardPage::shown(moved));
+        assert_fits(&format!("{name}, it slides"), page.damage(), both, loose);
+
+        let further = Matrix4::translation(0.0, 9.0, 0.0) * map;
+        let damage = page.show(&[faded(0.5), at_rest(further)]);
+        let both = CardPage::shown(moved).union(&CardPage::shown(
+            further * Matrix4::translation(30.0, 0.0, 0.0),
+        ));
+        assert_fits(&format!("{name}, it is mapped"), damage, both, loose);
+    }
+}
+
+/// The clips around the page cut what its parts land in, and a page a
+/// clip around it holds is damaged where it shows, not all the clip.
+pub(crate) fn the_clips_around_a_card_page_cut_its_damage() {
+    let at = Matrix4::translation(200.0, 150.0, 0.0);
+    let all = CardPage::shown(at);
+    for (name, window, exact) in [
+        ("a wide clip", SCREEN.expand(-5.0), all),
+        (
+            "a clip through it",
+            Rect::from_ltrb(0.0, 0.0, 800.0, 200.0),
+            Rect::from_ltrb(all.left(), all.top(), all.right(), 200.0),
+        ),
+    ] {
+        let clip = Effect::from(ClipRectLayer::new(window, Clip::HardEdge));
+        let over = |alpha| [clip.clone(), faded(alpha), at_rest(at)];
+        let mut page = CardPage::plain(&over(1.0));
+        assert_fits(name, page.show(&over(0.5)), exact, LOOSE);
+    }
+}
+
+/// What has no bound of its own still damages all the clips around it allow, and so does a page
+/// with more in it than one footprint reads.
+pub(crate) fn a_card_page_with_no_bound_damages_the_window() {
+    let over = |alpha| {
+        [
+            faded(alpha),
+            at_rest(Matrix4::translation(200.0, 150.0, 0.0)),
+        ]
+    };
+    let mut everywhere = CardPage::new(&over(1.0), |_, content| {
+        let filled = ColorFilter::Mode {
+            color: Color::BLUE,
+            blend_mode: BlendMode::Src,
+        };
+        content.push_effect(
+            Effect::from(ColorFilterLayer::new(filled)),
+            RenderId::new(6),
+            0,
+        );
+        content.pop_effect();
+    });
+    assert_eq!(
+        everywhere.show(&over(0.5)),
+        DamageRegion::Full(FullReason::Unbounded),
+        "a filter that colours the whole window"
+    );
+    let clip = Effect::from(ClipRectLayer::new(
+        Rect::from_ltrb(150.0, 100.0, 400.0, 300.0),
+        Clip::HardEdge,
+    ));
+    let within = |alpha| {
+        let [fade, map] = over(alpha);
+        [clip.clone(), fade, map]
+    };
+    everywhere.show(&within(0.5));
+    assert_eq!(
+        shown(everywhere.show(&within(0.8))),
+        [covering(150.0, 100.0, 400.0, 300.0)],
+        "and one under a clip"
+    );
+    // 1024 are read: the map around the page, the page, the two effects around the card and the
+    // icon on it beside the rows.
+    for (rows, whole) in [(1019, false), (1020, true)] {
+        let mut long = CardPage::new(&over(1.0), |writer, content| {
+            for row in 0..rows {
+                let node = writer.mint_node();
+                let version = writer.next_content_version().expect("a version");
+                let mut line = BoundaryContent::builder();
+                line.chunk(chunk(
+                    100 + row,
+                    version,
+                    Rect::from_ltrb(0.0, 0.0, 9.0, 9.0),
+                ));
+                writer.push(publish(node, line.finish()));
+                content.slot(node);
+            }
+        });
+        let damage = long.show(&over(0.5));
+        assert_eq!(
+            matches!(damage, DamageRegion::Full(FullReason::Unbounded)),
+            whole,
+            "{rows} rows: {damage:?}"
+        );
+        if whole {
+            long.show(&within(0.5));
+            assert_eq!(
+                shown(long.show(&within(0.8))),
+                [covering(150.0, 100.0, 400.0, 300.0)],
+                "{rows} rows under a clip"
+            );
+        }
+    }
+}
+
+/// The parts of a page that holds a card are each read where they stand: an effect before the card
+/// and a boundary after it count in the page's move, and in no fade of the card alone.
+pub(crate) fn what_stands_beside_a_card_counts_with_the_page_alone() {
+    let place_at = Offset::new(300.0, 200.0);
+    let card = turned(0.9, 500.0);
+    let (left, right) = (
+        Rect::from_xywh(5.0, 500.0, 20.0, 20.0),
+        Offset::new(700.0, 40.0),
+    );
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (page, side) = (writer.mint_node(), writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let chunks = [left, CARD].map(|rect| chunk(100, version, rect));
+    let content = |alpha| {
+        let mut content = BoundaryContent::builder();
+        content.push_effect(faded(0.7), RenderId::new(1), 0);
+        content.chunk(Arc::clone(&chunks[0]));
+        content.pop_effect();
+        content.push_effect(faded(alpha), RenderId::new(2), 0);
+        content.push_effect(
+            Effect::from(OffsetLayer::new(place_at)),
+            RenderId::new(3),
+            0,
+        );
+        content.push_effect(at_rest(card), RenderId::new(4), 0);
+        content.chunk(Arc::clone(&chunks[1]));
+        for _ in 0..3 {
+            content.pop_effect();
+        }
+        content.slot(side);
+        content.finish()
+    };
+    let mut last = BoundaryContent::builder();
+    last.chunk(chunk(200, version, Rect::from_ltrb(0.0, 0.0, 30.0, 10.0)));
+    writer.push(publish(side, last.finish()));
+    writer.push(publish(page, content(1.0)));
+    let mut all = BoundaryContent::builder();
+    all.slot(page);
+    writer.push(publish(root, all.finish()));
+    writer.push(place(side, right.dx, right.dy));
+    owner.apply(SURFACE).expect("a page");
+
+    let on_page = seen(
+        &[Matrix4::translation(place_at.dx, place_at.dy, 0.0), card],
+        CARD,
+    );
+    owner.writer().push(publish(page, content(0.5)));
+    owner.apply(SURFACE).expect("the card fades");
+    assert_fits("the card fades", owner.patch_damage(), on_page, LOOSE);
+
+    owner.writer().push(place(page, 3.0, 0.0));
+    owner.apply(SURFACE).expect("the page slides");
+    let all = (on_page.union(&left)).union(&Rect::from_xywh(right.dx, right.dy, 33.0, 10.0));
+    assert_fits("the page slides", owner.patch_damage(), all, LOOSE);
 }

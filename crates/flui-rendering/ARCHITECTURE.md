@@ -1184,7 +1184,9 @@ content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the con
 it in the content writes one stretch and leaves the ones inside it true.
 
 **What keeps none.** The only child of its parent: the parent's stretch holds it. A child painted twice in one
-content, a child left out by a clip, and anything after a pass that unwound, which clears them all.
+content, a child left out by a clip, and anything after a pass that unwound, which clears them all. The
+stretches inside such a child go at the start of a later pass, when they may be half of what is kept
+(`Stretches::drop_out_of_use`).
 
 **A missing mark is visible** here too, for the whole subtree.
 

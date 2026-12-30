@@ -1064,7 +1064,12 @@ fn a_fill_whose_tessellation_panics_is_drawn_from_tiles() {
     let scene = builder.build();
     let slot = stage.slot;
     let mut caught = FirstPanic::new();
-    let drawn = caught.contain(|| stage.executor.backend_mut().render_slot(slot, &scene));
+    let drawn = caught.contain(|| {
+        stage
+            .executor
+            .backend_mut()
+            .render_slot(slot, &scene, flui_layer::TrackTime::REST)
+    });
     assert!(drawn.is_none(), "a capture unwinds");
     let payload = caught.into_payload().expect("the panic is held");
     assert_eq!(payload_text(&*payload), Some("injected panic in lyon"));

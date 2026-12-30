@@ -664,6 +664,11 @@ impl SealedSegment {
         self.0
     }
 
+    /// [`DrawSegment::cut_to`].
+    pub(crate) fn cut_to(&mut self, target: PixelBox, on: PixelBox) {
+        self.0.cut_to(target, on);
+    }
+
     /// [`DrawSegment::append`], once nothing is recorded into either any more.
     pub(crate) fn append(&mut self, other: &Self) -> bool {
         self.0.append(&other.0)

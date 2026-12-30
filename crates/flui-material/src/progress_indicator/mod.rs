@@ -34,7 +34,7 @@ pub use wavy::{
 };
 
 use flui_sdk::animation::MotionPolicy;
-use flui_sdk::geometry::Rect;
+use flui_sdk::geometry::{RRect, Radius, Rect};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{Canvas, LitLine};
@@ -98,6 +98,12 @@ fn moves(ctx: &dyn BuildContext) -> bool {
     TickerMode::is_enabled(ctx) && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce)
 }
 
+/// A piece of a line, with round ends within `bar`.
+fn paint_bar(canvas: &mut Canvas, bar: Rect<f64>, color: Color) {
+    let end = Radius::circular(bar.width().min(bar.height()) / 2.0);
+    canvas.draw_rrect(RRect::from_rect_and_radius(bar, end), &Paint::fill(color));
+}
+
 /// A linear indicator's flat parts: the track pieces around `spans` in `track`, each `height`
 /// tall and centred, and, for a determinate indicator, the stop dot at the track's end. The
 /// spans, at most the two bars of an indeterminate indicator, come in any order.
@@ -124,10 +130,8 @@ fn paint_linear_track(
     for (start, end) in LitLine::unlit(parts, gap) {
         last = Some((start, end));
         let left = if rtl { 1.0 - end } else { start };
-        canvas.draw_rect(
-            Rect::from_ltwh(left * width, top, (end - start) * width, thickness),
-            &Paint::fill(track),
-        );
+        let piece = Rect::from_ltwh(left * width, top, (end - start) * width, thickness);
+        paint_bar(canvas, piece, track);
     }
     // The stop marks the end of the work, on the track; once the active indicator reaches
     // it there is no track left to mark.

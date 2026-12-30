@@ -536,13 +536,13 @@ fn positions_bounds(positions: &[[f32; 2]]) -> Rect<f64> {
     Rect::from_ltrb(left, top, right, bottom)
 }
 
-/// The miter limit up to which a corner of a stroke a pixel wide stays within two pixels of its
-/// path.
-const SHORT_MITER: f64 = 4.0;
+/// The miter limit up to which a corner of a stroke a pixel wide stays within a pixel of its
+/// path, the one the damage of a list adds to its extent (`DamageRect::AA_MARGIN`).
+const SHORT_MITER: f64 = 2.0;
 
 /// `paint` of a stroke `width` pixels wide that is drawn a pixel wide, with its corners cut to no more
-/// than two pixels past what they would reach at its own width, which is what the extent of a display
-/// list tells. `FramePainter::go_beneath` adds those two.
+/// than a pixel past what they would reach at its own width, which is what the extent of a display
+/// list tells.
 fn within_miter_limit(paint: &Paint, width: f64) -> std::borrow::Cow<'_, Paint> {
     let most = SHORT_MITER + paint.stroke_miter_limit * width;
     if paint.stroke_miter_limit.is_finite() && paint.stroke_miter_limit > most {

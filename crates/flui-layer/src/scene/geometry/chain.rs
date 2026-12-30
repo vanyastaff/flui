@@ -227,17 +227,30 @@ impl Chain {
         self
     }
 
-    /// Where `scope`, in the chain's space, lands on the surface: mapped,
-    /// grown by its kernel and the pixels the chain's moving translations
-    /// carry, then through the steps outside it.
+    /// The same map, with none of the steps outside it.
+    pub(super) fn without_steps(self) -> Self {
+        Self {
+            innermost: None,
+            ..self
+        }
+    }
+
+    /// Where `scope`, in the chain's space, lands before any step outside takes it: mapped,
+    /// grown by its kernel and the pixels the chain's moving translations carry.
+    pub(super) fn draws(&self, scope: Scope) -> Reach {
+        landed(&self.ctm, scope, self.carried)
+    }
+
+    /// Where `scope`, in the chain's space, lands on the surface: what it draws there
+    /// ([`Self::draws`]), through the steps outside it.
     pub(crate) fn lands(&self, geometry: Geometry<'_>, steps: &Steps, scope: Scope) -> Reach {
-        let landed = landed(&self.ctm, scope, self.carried);
+        let landed = self.draws(scope);
         self.outward(geometry, steps, landed)
     }
 
     /// `out`, cut, spread or grown by the steps outside this chain,
     /// innermost first.
-    fn outward(&self, geometry: Geometry<'_>, steps: &Steps, mut out: Reach) -> Reach {
+    pub(super) fn outward(&self, geometry: Geometry<'_>, steps: &Steps, mut out: Reach) -> Reach {
         let mut next = self.innermost;
         while let Some(at) = next {
             let (step, outward) = steps.get(at);
@@ -344,15 +357,19 @@ impl<'v> ContentLanding<'v> {
                 version.subtree_reach(child)
             });
         };
+        let mut by_part = 0;
         let space = self.space(slot, content.entries()[slot.get()].parent());
-        versions.map(|version| {
+        let reaches = versions.map(|version| {
             space.map_or(Reach::Nothing, |(chain, steps)| {
                 let record = version.record(child);
-                chain
-                    .placed(record.placement())
-                    .lands(version, steps, record.scope())
+                let scope = record.scope();
+                by_part += u64::from(scope.local == Reach::Unbounded);
+                let chain = chain.placed(record.placement());
+                version.closer(chain.lands(version, steps, scope), scope, child, None)
             })
-        })
+        });
+        self.chains += by_part;
+        reaches
     }
 
     /// Lands the node's entries under `geometry`, another version, from here on. Its chain is read

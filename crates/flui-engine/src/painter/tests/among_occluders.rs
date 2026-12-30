@@ -30,6 +30,8 @@ fn fill(red: u8, green: u8, blue: u8) -> Paint {
 
 /// The texture of an application, which [`Stage::lend`] fills.
 const TEXTURE: TextureId = TextureId::new(10);
+/// Its two texels, the second translucent.
+const HALF_SEEN: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 120];
 
 fn styled(text: &str, style: TextStyle) -> (Arc<ShapedParagraph>, flui_painting::GlyphFill) {
     let text = TextSpan::styled(text.to_owned(), style.with_font_size(20.0));
@@ -270,7 +272,7 @@ fn every_kind_beside_a_card_is_drawn_in_its_pass_and_changes_no_pixel() {
     let text = words("On the card");
     for (what, draw) in kinds() {
         let mut stage = Stage::new(SIZE);
-        stage.lend(TEXTURE);
+        stage.lend(TEXTURE, HALF_SEEN);
         let shared = stage
             .frame(|painter| around_the_card(painter, &text, &draw))
             .expect("the frame renders");
@@ -292,7 +294,7 @@ fn the_kinds_follow_each_other_in_one_pass() {
         }
     };
     let mut stage = Stage::new(SIZE);
-    stage.lend(TEXTURE);
+    stage.lend(TEXTURE, HALF_SEEN);
     let shared = stage.frame(all).expect("the frame renders");
     assert_eq!(shared.early_z_passes, 1);
     let ordered = stage.in_order(all);
@@ -434,7 +436,7 @@ fn draws_at_random_among_cards_change_no_pixel() {
     let kinds = kinds();
     let text = words("Letters");
     let mut stage = Stage::new(SIZE);
-    stage.lend(TEXTURE);
+    stage.lend(TEXTURE, HALF_SEEN);
     for seed in 0..12_u32 {
         let picture = |painter: &mut FramePainter| {
             let mut state = seed.wrapping_mul(0x9E37_79B9) | 1;
