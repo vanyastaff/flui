@@ -12,9 +12,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use flui_foundation::ValueKey;
 use flui_foundation::geometry::Size;
 use flui_foundation::testing::goals::{Goal, Goals, cases};
+use flui_foundation::{ValueKey, ViewKey};
 use flui_objects::RenderDecoratedBox;
 use flui_painting::styling::Color;
 use flui_rendering::layout::Mounted;
@@ -24,7 +24,10 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::*;
-use flui_widgets::{ColoredBox, ScrollController};
+use flui_widgets::{
+    ColoredBox, CustomScrollView, ItemExtentDelegate, ItemExtentDimensions, ScrollController,
+    SliverList,
+};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -97,13 +100,66 @@ impl ViewState<Told> for ToldState {
     }
 }
 
+/// What shows the rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Host {
+    /// A list that learns the extent of a row by laying it out.
+    Measured,
+    /// A list told the extents.
+    Authored,
+    /// The first [`UPPER`] rows in one measured list and the others in another, one after the
+    /// other in one scroll view.
+    Two,
+}
+
+/// How many rows the upper list of [`Host::Two`] holds.
+const UPPER: usize = 6;
+
+/// What shows the rows, and whether it is told where the row of a key went.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    host: Host,
+    finds: bool,
+}
+
+impl Shape {
+    /// Whether one list holds the rows at both places, so that a row that goes from one to the
+    /// other is the same row to it.
+    fn holds_both(self, one: usize, other: usize) -> bool {
+        self.host != Host::Two || (one < UPPER) == (other < UPPER)
+    }
+}
+
+fn shape() -> impl Strategy<Value = Shape> {
+    let host = prop_oneof![Just(Host::Measured), Just(Host::Authored), Just(Host::Two)];
+    (host, any::<bool>()).prop_map(|(host, finds)| Shape { host, finds })
+}
+
+/// The extents an authored list is told.
+#[derive(Debug, PartialEq)]
+struct Extents(Rc<[u8]>);
+
+impl ItemExtentDelegate for Extents {
+    fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
+        f64::from(self.0[index])
+    }
+
+    fn depends_on_dimensions(&self) -> bool {
+        false
+    }
+
+    fn should_relayout(&self, old: &dyn ItemExtentDelegate) -> bool {
+        (old as &dyn std::any::Any).downcast_ref::<Self>() != Some(self)
+    }
+}
+
 /// The list over what it is given now.
 #[derive(Clone, StatefulView)]
 struct Listed {
     given: SharedSignal<Given>,
     controller: ScrollController,
     lives: Lives,
-    finds: bool,
+    shape: Shape,
 }
 
 struct ListedState {
@@ -122,25 +178,60 @@ impl StatefulView for Listed {
 impl ViewState<Listed> for ListedState {
     fn build(&self, view: &Listed, ctx: &dyn BuildContext) -> impl IntoView {
         let given = self.given.get(ctx);
-        let rows: Rc<[Row]> = given.rows.into();
-        let (built, lives) = (Rc::clone(&rows), Rc::clone(&view.lives));
-        let mut list = ListView::builder(rows.len(), GUESS, move |index| {
-            built.get(index).map(|&row| -> BoxedView {
-                Told {
-                    row,
-                    key: ValueKey::new(row.name),
-                    lives: Rc::clone(&lives),
-                }
-                .boxed()
-            })
-        })
-        .controller(view.controller.clone());
-        if view.finds {
-            list = list.find_index_by_key(move |key| {
+        let rows = given.rows;
+        let lives = Rc::clone(&view.lives);
+        let rows_of = |rows: &[Row]| {
+            let rows: Rc<[Row]> = rows.into();
+            let lives = Rc::clone(&lives);
+            let builder = Rc::clone(&rows);
+            let builder = move |index: usize| {
+                builder.get(index).map(|&row| -> BoxedView {
+                    Told {
+                        row,
+                        key: ValueKey::new(row.name),
+                        lives: Rc::clone(&lives),
+                    }
+                    .boxed()
+                })
+            };
+            let finder = move |key: &dyn ViewKey| {
                 let key = (key as &dyn std::any::Any).downcast_ref::<ValueKey<u16>>()?;
                 rows.iter().position(|row| row.name == *key.value())
-            });
-        }
+            };
+            (builder, finder)
+        };
+        let controller = view.controller.clone();
+        let finds = view.shape.finds;
+        let list = match view.shape.host {
+            Host::Measured | Host::Authored => {
+                let (builder, finder) = rows_of(&rows);
+                let mut list = if view.shape.host == Host::Measured {
+                    ListView::builder(rows.len(), GUESS, builder)
+                } else {
+                    let extents = rows.iter().map(|row| row.extent).collect();
+                    ListView::varied_extent(rows.len(), Extents(extents), builder)
+                };
+                if finds {
+                    list = list.find_index_by_key(finder);
+                }
+                list.controller(controller).boxed()
+            }
+            Host::Two => {
+                let (upper, lower) = rows.split_at(rows.len().min(UPPER));
+                let sliver = |rows: &[Row]| {
+                    let (builder, finder) = rows_of(rows);
+                    let list = SliverList::new(rows.len(), GUESS, Rc::new(builder));
+                    if finds {
+                        list.find_index_by_key(finder).boxed()
+                    } else {
+                        list.boxed()
+                    }
+                };
+                CustomScrollView::new((sliver(upper), sliver(lower)))
+                    .controller(controller)
+                    .boxed()
+            }
+        };
         Constrain::tight(Size::new(WIDTH, f64::from(given.viewport))).child(list)
     }
 }
@@ -216,13 +307,13 @@ struct Run<'a> {
     model: Given,
     controller: ScrollController,
     next: u16,
-    finds: bool,
+    shape: Shape,
     shown: Vec<Shown>,
     reached: &'a Reached,
 }
 
 impl<'a> Run<'a> {
-    fn open(extents: &[u8], viewport: u8, finds: bool, reached: &'a Reached) -> Self {
+    fn open(extents: &[u8], viewport: u8, shape: Shape, reached: &'a Reached) -> Self {
         let rows: Vec<Row> = (0..)
             .zip(extents)
             .map(|(name, &extent)| Row { name, extent })
@@ -234,7 +325,7 @@ impl<'a> Run<'a> {
             given: given.clone(),
             controller: controller.clone(),
             lives: Lives::default(),
-            finds,
+            shape,
         };
         let window = TestWindow::new(WindowSpec::new(200, 300));
         Self {
@@ -243,7 +334,7 @@ impl<'a> Run<'a> {
             next: u16::try_from(extents.len()).expect("a case has few rows"),
             model,
             controller,
-            finds,
+            shape,
             shown: Vec::new(),
             reached,
         }
@@ -430,7 +521,8 @@ impl<'a> Run<'a> {
                 .relocated
                 .reach_if(was.index.abs_diff(row.index) > 3);
             // Without `find_index_by_key` a row is matched among the indices built before.
-            let sought = self.finds || before.iter().any(|was| was.index == row.index);
+            let sought = self.shape.holds_both(was.index, row.index)
+                && (self.shape.finds || before.iter().any(|was| was.index == row.index));
             assert!(
                 !sought || was.life == row.life,
                 "row {} lost its state {}",
@@ -463,10 +555,10 @@ fn a_lazy_list_shows_what_the_model_of_its_rows_says() {
     proptest!(ProptestConfig::with_cases(cases(512)), |(
         extents in vec(extent(), 0..40),
         viewport in 60_u8..=250,
-        finds in any::<bool>(),
+        shape in shape(),
         steps in vec(step(), 1..20),
     )| {
-        let mut run = Run::open(&extents, viewport, finds, &reached);
+        let mut run = Run::open(&extents, viewport, shape, &reached);
         run.at_rest(&Step::By(0), None);
         for step in &steps {
             run.follow(step);
@@ -479,7 +571,7 @@ struct Refused {
     what: &'static str,
     extents: &'static [u8],
     viewport: u8,
-    finds: bool,
+    shape: Shape,
     steps: Vec<Step>,
 }
 
@@ -494,7 +586,10 @@ fn a_lazy_list_does_what_the_model_once_refused() {
             what: "past the end",
             extents: &[10, 10, 10, 10, 10, 68, 13, 10, 10],
             viewport: 60,
-            finds: false,
+            shape: Shape {
+                host: Host::Measured,
+                finds: false,
+            },
             steps: vec![
                 Insert(35, vec![48, 10, 10, 10]),
                 By(50),
@@ -509,14 +604,20 @@ fn a_lazy_list_does_what_the_model_once_refused() {
                 197, 10,
             ],
             viewport: 220,
-            finds: false,
+            shape: Shape {
+                host: Host::Measured,
+                finds: false,
+            },
             steps: vec![Move(207, 102), To(255)],
         },
         Refused {
             what: "a row under two put in",
             extents: &[10, 10, 10],
             viewport: 60,
-            finds: true,
+            shape: Shape {
+                host: Host::Measured,
+                finds: true,
+            },
             steps: vec![
                 Extent(0, 21),
                 Insert(143, vec![52, 26, 175, 196]),
@@ -528,7 +629,10 @@ fn a_lazy_list_does_what_the_model_once_refused() {
             what: "a row under four put in",
             extents: &[1, 10, 10, 150, 52, 16, 208, 10],
             viewport: 60,
-            finds: true,
+            shape: Shape {
+                host: Host::Measured,
+                finds: true,
+            },
             steps: vec![Viewport(155), Insert(121, vec![1, 1, 10, 10])],
         },
     ];
@@ -536,7 +640,7 @@ fn a_lazy_list_does_what_the_model_once_refused() {
         println!("{}", case.what);
         let goals = Goals::new();
         let reached = Reached::at_least(0, &goals);
-        let mut run = Run::open(case.extents, case.viewport, case.finds, &reached);
+        let mut run = Run::open(case.extents, case.viewport, case.shape, &reached);
         run.at_rest(&By(0), None);
         for step in &case.steps {
             run.follow(step);
