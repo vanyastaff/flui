@@ -1262,6 +1262,10 @@ impl PaintContext<'_, Single> {
     /// keeps at the edge of a viewport moves against the content the viewport scrolls. The child
     /// keeps its recording wherever it moves, and only the layer changes (ADR-0622 §5). It costs a
     /// layer, so a child that moves with its siblings is better in a space with them.
+    ///
+    /// A repaint boundary and a child under a transform its parent gives have a layer of their own that
+    /// holds the place, and a child at the origin has none to hold: those are painted as by
+    /// [`Self::paint_child`].
     pub fn paint_child_in_own_space(&mut self) {
         if self.child_count > 0 {
             self.rec.child_in_own_space(0);

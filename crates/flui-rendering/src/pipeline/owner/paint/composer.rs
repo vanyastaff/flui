@@ -241,6 +241,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let (slots, offset) = match inside.get(groups)? {
             FragmentOp::Children(slots) => (slots.clone(), None),
             &FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
+            &FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
             _ => return None,
         };
         let mut after = inside[groups + 1..].iter().take(groups + 1);

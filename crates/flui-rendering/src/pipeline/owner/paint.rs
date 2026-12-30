@@ -1186,7 +1186,7 @@ impl PipelineOwner {
         composer.work.reach.keep(child_id, origin, painted)
     }
 
-    /// Paints the child `child_id`, one of several, at `site`, or takes what it left in the
+    /// Paints the child `child_id`, one of several or in a space of its own, at `site`, or takes what it left in the
     /// content published before over whole where a walk of it would record the same.
     fn paint_or_take_over(
         &self,

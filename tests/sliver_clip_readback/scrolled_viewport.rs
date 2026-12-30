@@ -9,7 +9,10 @@
 use flui_engine::HeadlessRenderer;
 use flui_foundation::Leaf;
 use flui_foundation::geometry::{DevicePixelRatio, Rect, Size};
-use flui_objects::{RenderColoredBox, RenderSliverToBoxAdapter, RenderViewport};
+use flui_objects::{
+    HeaderFrameRecord, RenderColoredBox, RenderPinnedHeaderSliver, RenderSliverToBoxAdapter,
+    RenderViewport,
+};
 use flui_painting::paint::Paint;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
@@ -34,9 +37,11 @@ fn color(row: u32) -> Color {
 }
 
 /// The rows of a viewport scrolled to `scroll`, drawn where they lie in the window.
+/// `pinned`, the first stands at the top edge over the others.
 #[derive(Debug)]
 struct Rows {
     scroll: f64,
+    pinned: bool,
 }
 
 impl flui_foundation::inspect::Inspect for Rows {
@@ -59,8 +64,10 @@ impl RenderBox for Rows {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        for row in 0..ROWS {
-            let top = f64::from(row) * ROW - self.scroll;
+        let first = u32::from(self.pinned);
+        for row in (first..ROWS).chain(0..first) {
+            let by = if row < first { 0.0 } else { self.scroll };
+            let top = f64::from(row) * ROW - by;
             let place = Rect::from_ltwh(0.0, top, SIDE, ROW);
             ctx.canvas().draw_rect(place, &Paint::fill(color(row)));
         }
@@ -112,13 +119,14 @@ impl Shown {
 }
 
 /// One window scrolled on and on shows at each offset what the rows drawn with no layer show, at
-/// the end of its range too.
+/// the end of its range too, and so does a header it keeps at its top edge in a space of its own.
 pub(super) fn a_scrolled_viewport_shows_its_rows_on_the_pixels_they_have_without_its_layer() {
     // No skip without an adapter: a readback that passes without one proves nothing.
     let renderer =
         pollster::block_on(HeadlessRenderer::try_new()).expect("a GPU adapter for readback");
 
-    for ratio in [1.0, 1.25, 1.5] {
+    let cases = [1.0, 1.25, 1.5].map(|ratio| [(ratio, false), (ratio, true)]);
+    for (ratio, pinned) in cases.into_iter().flatten() {
         let (position, writer) = ScrollPosition::with_writer(0.0);
         let mut viewport = box_node(RenderViewport::with_offset(
             AxisDirection::TopToBottom,
@@ -132,7 +140,12 @@ pub(super) fn a_scrolled_viewport_shows_its_rows_on_the_pixels_they_have_without
                 RenderColoredBox::blue(SIDE, ROW)
             };
             let shown = box_node(shown);
-            viewport = viewport.child(sliver_node(RenderSliverToBoxAdapter::new()).child(shown));
+            let sliver = if pinned && row == 0 {
+                sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+            } else {
+                sliver_node(RenderSliverToBoxAdapter::new())
+            };
+            viewport = viewport.child(sliver.child(shown));
         }
         let mut viewport = Shown::new(viewport, ratio);
         let _ = viewport.column(&renderer);
@@ -142,11 +155,11 @@ pub(super) fn a_scrolled_viewport_shows_its_rows_on_the_pixels_they_have_without
         // Whole device pixels, as a viewport is laid out at, and the end of the range.
         for scroll in [4.0, 20.0, 60.0, 100.0, end, 36.0] {
             writer.set_pixels(scroll, OffsetWriteCause::Ballistic);
-            let rows = box_node(Rows { scroll });
+            let rows = box_node(Rows { scroll, pinned });
             assert_eq!(
                 viewport.column(&renderer),
                 Shown::new(rows, ratio).column(&renderer),
-                "scrolled to {scroll} at {ratio}"
+                "scrolled to {scroll} at {ratio}, pinned {pinned}"
             );
         }
     }

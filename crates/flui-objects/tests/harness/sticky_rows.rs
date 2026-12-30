@@ -801,15 +801,18 @@ pub(super) fn harness_sticky_row_is_painted_once_while_the_rows_scroll() {
     for list_kind in LISTS {
         for axis in AXES {
             let paints = Rc::new(Cell::new(0));
-            let header = item(0, box_node(CountsPaints::long(axis, ROW, &paints)));
-            let list = list(list_kind, axis, ROW, true, &[]).child(header);
-            let rows = (1..12).map(|index| {
-                item(
-                    index,
-                    box_node(row_box(axis, index, &Extents { header: ROW })),
-                )
-            });
-            let mut run = mounted(axis, 30.0, [rows.fold(list, TreeNode::child)]);
+            let content = |paints: &Rc<Cell<usize>>| {
+                let header = item(0, box_node(CountsPaints::long(axis, ROW, paints)));
+                let list = list(list_kind, axis, ROW, true, &[]).child(header);
+                let rows = (1..12).map(|index| {
+                    item(
+                        index,
+                        box_node(row_box(axis, index, &Extents { header: ROW })),
+                    )
+                });
+                rows.fold(list, TreeNode::child)
+            };
+            let mut run = mounted(axis, 30.0, [content(&paints)]);
             assert!(paints.replace(0) > 0, "premise: it was painted");
             for pixels in [33.0, 41.5, 60.0] {
                 scroll_to(&mut run, pixels);
@@ -819,6 +822,16 @@ pub(super) fn harness_sticky_row_is_painted_once_while_the_rows_scroll() {
                     .find_map(|(rect, color)| (color == Color::BLUE).then_some(rect));
                 let edge = physical(axis, (0.0, ROW), (0.0, CROSS));
                 assert_eq!(drawn, Some(edge), "{case}");
+            }
+            // At its own place it is one of the rows again, and leaves it as the first time.
+            for pixels in [0.0, 7.0, 0.0, 41.5] {
+                scroll_to(&mut run, pixels);
+                let fresh = mounted(axis, pixels, [content(&Rc::default())]);
+                assert_eq!(
+                    run.draw_list().rects(),
+                    fresh.draw_list().rects(),
+                    "{list_kind:?}, {axis:?}, back at {pixels}"
+                );
             }
         }
     }

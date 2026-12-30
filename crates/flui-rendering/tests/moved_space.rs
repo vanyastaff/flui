@@ -16,9 +16,10 @@ use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, update_render_object};
 use flui_rendering::traits::RenderBox;
 
+use crate::hidden_blocks::Column;
 use crate::measured_children::{drawn, only_children};
 use crate::own_moves::{AROUND, Reads, apart, run, shows};
-use crate::paint_reach::{STRIPS, Stage, Strip, Strips, strip_at};
+use crate::paint_reach::{STRIPS, Stage, Strip, Strips, Window, strip_at};
 
 /// A window that shows its children `scroll` further up, row `i` at `20 * i`, each at `pinned`
 /// in its own space where that is set for it, between two lines of its own.
@@ -136,6 +137,7 @@ fn a_moved_space_shows_what_stands_in_it_where_it_would_stand_without_it() {
             of_space.count()
         });
         assert_eq!(layers[..2], [0, 1], "{name}");
+        assert!(layers[2] >= 1, "{name}");
         for to in [5.0, 2.0, 0.0, 9.0] {
             for (run, _) in &mut runs {
                 scrolled(run, to);
@@ -486,4 +488,49 @@ fn a_boundary_inside_a_row_knows_the_space_it_stands_in_after_a_scroll() {
     let _ = run.pump();
     let read = reads.0.get().expect("an anchor stands above");
     assert_eq!(read.offset, Offset::new(0.0, -8.0));
+}
+
+/// A hidden row is measured as far as it reaches whichever space it paints its children in, so a
+/// scroll that brings in one of them alone shows it.
+///
+/// Red-check: measure the child at the origin of its space.
+/// ```diff
+/// src/pipeline/owner/paint/measure.rs
+/// -                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
+/// +                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, Some(Offset::ZERO)),
+/// ```
+#[test]
+fn a_hidden_child_in_a_space_of_its_own_is_measured_where_it_would_show() {
+    let rows = |apart: bool| {
+        let mut stage = Stage::of_rows(Window::new(), |_| {
+            let draw = move |ctx: &mut PaintContext<'_, Variable>| {
+                for child in 0..ctx.child_count() {
+                    if apart {
+                        ctx.paint_child_in_own_space(child);
+                    } else {
+                        ctx.paint_child(child);
+                    }
+                }
+            };
+            let mut strips = Strips::default();
+            let row = box_node(Column::new(20.0, draw));
+            row.child(strips.next()).child(strips.next())
+        });
+        let first = stage.frame();
+        let measured = stage.owner.counters().nodes_measured;
+        let shown = [45.0, 90.0, 101.0].map(|scroll| {
+            stage.update_window(|window| window.scroll = scroll);
+            stage.frame()
+        });
+        (first, measured, shown)
+    };
+    let (plain, apart) = (rows(false), rows(true));
+    assert!(plain.1 > 0, "premise: a row is measured");
+    assert_eq!(apart, plain);
+    let last = &plain.2[2];
+    assert_eq!(
+        last.len(),
+        1,
+        "premise: the second strip of the last row alone"
+    );
 }

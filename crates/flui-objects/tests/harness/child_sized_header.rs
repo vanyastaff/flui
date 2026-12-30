@@ -3044,7 +3044,8 @@ pub(super) fn harness_a_header_at_the_edge_is_painted_once_while_the_content_scr
     use ScrollDirection::{Forward, Reverse};
     const HEADER: f64 = 30.0;
     let record = HeaderFrameRecord::new;
-    let kinds: [(&str, fn(HeaderFrameRecord) -> TreeNode); 6] = [
+    type Kind = (&'static str, fn(HeaderFrameRecord) -> TreeNode);
+    let kinds: [Kind; 6] = [
         ("pinned", |record| {
             sliver_node(RenderPinnedHeaderSliver::new(record))
         }),

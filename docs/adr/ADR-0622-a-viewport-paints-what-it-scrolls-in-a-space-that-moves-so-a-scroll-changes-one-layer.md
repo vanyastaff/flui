@@ -31,7 +31,7 @@ How does a scroll cost what it changes, with slivers, hit testing and semantics 
 
 - A row that only moved is not painted, not recorded and not placed again, in a boundary or out of one.
 - The scene stays a function of the render tree (ADR-0406), and the picture is the same to the pixel.
-- A sliver, a pinned header and an application's own render object need not know of it.
+- A sliver, a pinned header and an application's own render object show the same without knowing of it.
 - What a clip hides is still left out (ADR-0490).
 
 ## Considered options
@@ -74,7 +74,7 @@ what is drawn in it are carried over its edge by the offset, both ways, so a cli
 - its child stands where it stood within 2⁻²⁰ of a pixel. A row's place is the sum of an offset that grew and one
   that shrank by the same amount, and comes back within their rounding. The place compared with is the one the
   child was recorded at, so what is let through does not add up;
-- the clips around it are the same, or show all of what it reached both then and now. The space moves under the
+- the clips around it are the same within that distance, or show all of what it reached both then and now. The space moves under the
   clip, so the clip moves in the space with every scroll;
 - it slots no boundary and no paint anchor is in force, or the space has not moved. A boundary's record says where
   its layer space begins, through which an anchor above it is read.
@@ -97,9 +97,11 @@ scene where it comes to a stop. One that an edge of the window cuts is painted a
 
 - Good, because a scroll sends the scene one changed effect: the frame above takes 641 000 instructions for
   803 000, and applying the patch 97 000 for 255 000. A row out of a boundary keeps its recording as one in it.
-- Good, because an application's sliver gains it with no change.
+- Good, because an application's sliver that scrolls gains it with no change.
 - Good, because a header of 24 texts over a list costs a scroll nothing but its layer: four frames paint 15 nodes
   for 251 and take 1 541 000 instructions for 2 888 000.
+- Bad, because an application's sliver that keeps something at the edge has to ask for the space of §5: with
+  `paint_child` it shows the same and is painted in each frame of a scroll.
 - Neutral, because a scroll by a whole window costs what it did: every row in it is new.
 - Bad, because a row that slots a boundary beside its own drawing, or whose reach has no bound (something under a
   transform, a leader, an annotated region), is painted in each frame of a scroll, as before.
