@@ -46,8 +46,10 @@
 //! window manager the modes and the level, asked with the EWMH client
 //! messages, or, for a window it does not manage yet (one not mapped), in the
 //! window's own `_NET_WM_STATE`, which it reads when it maps the window. A
-//! window opened in a mode is mapped only once that property holds it, so it
-//! never appears in normal mode first. The cursor and a hold of the pointer
+//! window opened in a mode with no place of its own is mapped only once that
+//! property holds it, so it never appears in normal mode first; one with a
+//! place appears there and takes its mode next (`to_map`). The cursor and a
+//! hold of the pointer
 //! are the input's (`LoopInput`), which lets a hold go when the window loses
 //! the focus, is unmapped or closes.
 //!
@@ -109,6 +111,7 @@ mod room;
 mod screen;
 mod surface;
 mod sync;
+mod to_map;
 mod windows;
 
 use surface::{X11Redraw, X11Surface};
@@ -140,9 +143,8 @@ use self::popups::Popups;
 use self::present_events::PresentEvents;
 use self::screen::LitScreen;
 use self::sync::SyncCounters;
-use super::mode::{
-    LevelAtoms, NetWmState, NetWmStateAtoms, WmState, level_of, mode_flags, with_mode,
-};
+use self::to_map::ToMap;
+use super::mode::{LevelAtoms, NetWmState, NetWmStateAtoms, WmState, level_of, mode_flags};
 use super::placement::{
     FrameExtents, device_extent, display_of, logical_geometry, outer_bounds, window_scale,
     x11_coordinates,
@@ -450,6 +452,10 @@ struct Record {
     /// screen: a window manager keeps a window of a fixed size out of a mode
     /// that has another, and in one it was fixed in.
     limits_lifted: bool,
+    /// What the window is mapped with, while it is not mapped.
+    to_map: ToMap,
+    /// The level asked of the window manager, until its state changes.
+    level_asked: Option<WindowLevel>,
     /// The frame the window was last asked for: the window manager's
     /// decorations are on for the system's alone.
     frame: WindowFrame,
@@ -839,11 +845,24 @@ impl X11Window {
         };
         // What a window manager wrote on the window stands while one runs.
         let frame = support.kept(read.frame);
-        let mode = mode_of(support.kept(mode_flags(read.wm_state, read.net_state)));
+        // A window not mapped is in the mode it is mapped in: what a window
+        // manager wrote there it takes back as it lets go of the window.
+        let unmapped = record.reveal_pending || !record.shown || record.to_map.is_on_its_way();
+        let (wm_state, net_state, level) = if unmapped {
+            let state = &record.to_map.state;
+            (
+                None,
+                NetWmState::from_atoms(state, &self.atoms.states),
+                level_of(state, &self.atoms.levels),
+            )
+        } else {
+            (read.wm_state, read.net_state, read.level)
+        };
+        let mode = mode_of(support.kept(mode_flags(wm_state, net_state)));
         record.mode = mode;
         record.viewable = read.map_state == MapState::VIEWABLE;
         let settled = self.settles_in(mode, Instant::now());
-        let level = support.kept(read.level);
+        let level = support.kept(level);
         let cursor_grab = self.input.pointer_grab(self.window_ref());
         let outer = outer_bounds(read.origin, read.content, frame);
         // The frame extents are not negative, so the content lies within
@@ -879,7 +898,9 @@ impl X11Window {
             ))?;
             let normal = match mode {
                 WindowMode::Normal => {
-                    if settled {
+                    // A hidden window has no frame, and may not lie where it is
+                    // mapped again.
+                    if settled && (!unmapped || record.normal.geometry().is_none()) {
                         record.normal.read(NormalGeometry::new(geometry, content));
                     }
                     None
@@ -1223,42 +1244,6 @@ impl X11Window {
         !self.closed.get() && self.record.borrow().shown
     }
 
-    /// Write `mode` into `_NET_WM_STATE` of the unmapped window, when the
-    /// window manager supports it: it reads the mode there as it maps the
-    /// window, and ignores a request about a window it does not manage.
-    fn seed_mode(&self, mode: WindowMode) {
-        let support = self.support();
-        let supported = match mode {
-            WindowMode::Maximized => support.maximizes,
-            WindowMode::Fullscreen => support.fullscreen,
-            _ => true,
-        };
-        if !supported {
-            return;
-        }
-        if let Some(atoms) = with_mode(&self.own_net_wm_state(), mode, &self.atoms.states) {
-            self.seed_state(&atoms);
-        }
-    }
-
-    /// The atoms of the window's `_NET_WM_STATE` now; none where it cannot
-    /// be read.
-    fn own_net_wm_state(&self) -> Vec<u32> {
-        self.xcb()
-            .get_property(
-                false,
-                self.xid,
-                self.atoms.net_wm_state,
-                AtomEnum::ATOM,
-                0,
-                PROPERTY_READ_LENGTH,
-            )
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .and_then(|reply| Some(reply.value32()?.collect()))
-            .unwrap_or_default()
-    }
-
     /// Enter `mode`. Leaving fullscreen first keeps entering a mode from
     /// depending on what the window manager makes of two states at once.
     fn enter_mode(&self, mode: WindowMode) -> Result<(), ApplyError> {
@@ -1274,13 +1259,14 @@ impl X11Window {
         if self.unmapped() {
             self.record.borrow_mut().minimize_on_map = mode == WindowMode::Minimized;
             self.end_mode_wait();
-            self.seed_mode(mode);
+            self.map_in_mode(mode);
             return Ok(());
         }
         let states = self.atoms.states;
         let current = self.mode_now();
         self.expect_mode(mode);
         self.hold_the_size_of_the_mode();
+        self.is_mapped_in_mode_instead(mode);
         let minimized = current == WindowMode::Minimized;
         match mode {
             WindowMode::Minimized => self.send_to_root(ClientMessageEvent::new(
@@ -1342,6 +1328,7 @@ impl X11Window {
         }
         let minimize = std::mem::take(&mut self.record.borrow_mut().minimize_on_map);
         if minimize {
+            self.expect_mode(WindowMode::Minimized);
             self.send_to_root(ClientMessageEvent::new(
                 32,
                 self.xid,
@@ -1372,7 +1359,7 @@ impl X11Window {
             was_unmapped
         };
         if was_unmapped {
-            self.keep_attention();
+            self.before_it_is_mapped();
         }
         let brought_forward =
             (was_unmapped || self.mode_now() == WindowMode::Minimized) && self.map();
@@ -1386,6 +1373,11 @@ impl X11Window {
     /// window has no first frame to wait for.
     fn hide(&self) {
         self.end_attention();
+        if !self.unmapped() {
+            self.keep_what_it_is_mapped_with();
+            // Nothing answers a window no window manager manages.
+            self.end_mode_wait();
+        }
         {
             let mut record = self.record.borrow_mut();
             record.reveal_pending = false;
@@ -1454,9 +1446,16 @@ impl X11Window {
                 "{size:?} is not a size an X11 window takes"
             )));
         };
-        let mode = self.mode_now();
-        if !self.unmapped() && matches!(mode, WindowMode::Maximized | WindowMode::Fullscreen) {
+        // The mode the properties say, or one on its way to them.
+        let modes = [
+            Some(self.mode_now()),
+            self.cell.mode_in_flight(Instant::now()),
+        ];
+        let covers = modes.contains(&Some(WindowMode::Maximized))
+            || modes.contains(&Some(WindowMode::Fullscreen));
+        if !self.unmapped() && covers {
             self.expect_mode(WindowMode::Normal);
+            self.is_mapped_in_mode_instead(WindowMode::Normal);
             let states = self.atoms.states;
             self.send_state(StateAction::Remove, states.fullscreen, 0);
             self.send_state(
@@ -1522,9 +1521,16 @@ impl X11Window {
             .cell
             .mode_in_flight(Instant::now())
             .unwrap_or_else(|| self.mode_now());
-        if self.unmapped() || !covering(mode) {
+        let on_its_way = self.record.borrow().to_map.is_on_its_way();
+        if self.unmapped() || on_its_way || !covering(mode) {
             let mut record = self.record.borrow_mut();
             record.normal.ask(|normal| normal.at(Some(at)));
+        }
+        if self.unmapped() || on_its_way {
+            self.record.borrow_mut().to_map.placed = true;
+        }
+        if self.unmapped() {
+            self.write_the_state_to_map();
         }
         Ok(())
     }
@@ -1681,6 +1687,9 @@ impl X11Window {
                         [ICONIC_STATE, 0, 0, 0, 0],
                     ));
                 }
+                if !self.unmapped() {
+                    self.once_it_is_mapped();
+                }
                 self.mark_stale();
             }
             Event::VisibilityNotify(visibility) => {
@@ -1688,6 +1697,9 @@ impl X11Window {
                 self.mark_stale();
             }
             Event::PropertyNotify(property) if self.atoms.concerns_window(property.atom) => {
+                if property.atom == self.atoms.net_wm_state {
+                    self.record.borrow_mut().level_asked = None;
+                }
                 self.mark_stale();
             }
             Event::ClientMessage(message) if message.type_ == self.atoms.wm_protocols => {
