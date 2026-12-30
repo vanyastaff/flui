@@ -251,7 +251,7 @@ fn what_is_behind_translucent_vertices_shows() {
             if !glass_first {
                 both.reverse();
             }
-            let scene = unlit(front_orthographic()).with_environment(light);
+            let scene = unlit(front_orthographic()).with_environment(light.clone());
             let scene = both.into_iter().fold(scene, Scene3d::with_instance);
             pixel_at(&render_160x100(&renderer, scene), 160, 80, 50)
         });
