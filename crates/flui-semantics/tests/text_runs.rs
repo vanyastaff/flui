@@ -621,7 +621,7 @@ fn a_text_that_comes_back_is_told_whole() {
     fixture
         .rebuild(2, &[], |c| c.set_role(SemanticsRole::Button))
         .flush();
-    assert_eq!(told(&received), []);
+    assert!(told(&received).is_empty());
     fixture
         .rebuild(2, &[], |c| c.set_role(SemanticsRole::TextInput))
         .flush();
