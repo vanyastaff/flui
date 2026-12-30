@@ -295,8 +295,8 @@ pub(super) const LABEL_GLYPHS: usize = 64;
 
 impl Shaping {
     /// How far any glyph of the shaping inks from its pen across, or from the end of its cluster where
-    /// the pen is past that, and from the baseline of its line
-    /// down, found the first time it is asked; `None` when a face gives no bounds.
+    /// the pen is past that, and from the baseline of its line down, found the first time it is asked;
+    /// `None` when a face gives no bounds.
     pub(super) fn glyph_overhang(&self) -> Option<InkBox> {
         *self.overhang.get_or_init(|| {
             let around = ink_of(self.lines(), |run, baseline| {
