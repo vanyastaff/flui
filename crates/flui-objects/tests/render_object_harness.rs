@@ -22521,6 +22521,14 @@ fn family_paragraph_overflow() {
                 paragraph_overflow::harness_paragraph_tells_the_links_its_box_shows,
             ),
             (
+                "paragraph_is_cut_by_what_leaves_some_of_it_out",
+                paragraph_overflow::harness_paragraph_is_cut_by_what_leaves_some_of_it_out,
+            ),
+            (
+                "paragraph_tells_whether_it_is_cut",
+                paragraph_overflow::harness_paragraph_tells_whether_it_is_cut,
+            ),
+            (
                 "paragraph_shows_its_carets_in_its_box",
                 paragraph_overflow::harness_paragraph_shows_its_carets_in_its_box,
             ),

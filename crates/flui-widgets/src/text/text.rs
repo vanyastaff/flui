@@ -18,11 +18,13 @@ use flui_view::{
 };
 
 use super::anchor::{AnchorClaims, AnchoredPlaces, TextAnchor};
+use super::default_text_limits::DefaultTextLimits;
 use super::default_text_style::DefaultTextStyle;
 use super::inline_content::InlineContent;
 use super::linked_text::{LinkRouting, LinkedText};
 use super::rich_text::RichText;
 use super::selection_area::{SelectionMembership, handle_leaders};
+use super::text_cut::{ReportedCut, TextCut};
 use flui_view::handler::ref_callback;
 use smallvec::SmallVec;
 
@@ -33,7 +35,9 @@ use smallvec::SmallVec;
 /// It is one element that owns its paragraph, and reads what is around it:
 ///
 /// - the ambient [`DefaultTextStyle`], merged under its own style, and that
-///   style's alignment and line cap where it sets none;
+///   style's alignment where it sets none;
+/// - the ambient [`DefaultTextLimits`], where it sets no line limit or
+///   overflow;
 /// - the ambient [`MediaQuery`]'s text sizing and its bold-text weight
 ///   adjustment (ADR-0174), as Flutter's reads `MediaQuery.textScalerOf` and
 ///   `boldTextOf` (`text.dart:757` and `:729`);
@@ -92,6 +96,7 @@ pub struct Text {
     indent: TextIndent,
     links: Option<Rc<ReachedLinks>>,
     anchors: AnchoredPlaces,
+    cut: Option<TextCut>,
     site: CreationSite,
 }
 
@@ -128,6 +133,7 @@ impl std::fmt::Debug for Text {
             .field("indent", &self.indent)
             .field("links", &self.links.is_some())
             .field("anchors", &self.anchors)
+            .field("cut", &self.cut)
             .finish_non_exhaustive()
     }
 }
@@ -163,6 +169,7 @@ impl Text {
             indent: TextIndent::None,
             links: None,
             anchors: AnchoredPlaces::default(),
+            cut: None,
             site: CreationSite::here(),
         }
     }
@@ -192,7 +199,7 @@ impl Text {
     }
 
     /// Cap the number of lines before truncating. Unset, the ambient
-    /// [`DefaultTextStyle`]'s cap applies.
+    /// [`DefaultTextLimits`] apply.
     #[must_use]
     pub fn max_lines(mut self, max_lines: u32) -> Self {
         self.max_lines = Some(max_lines);
@@ -209,7 +216,7 @@ impl Text {
     }
 
     /// What the text does with what its box cannot show (ADR-0503). Unset, the ambient
-    /// [`DefaultTextStyle`] says, and without one it
+    /// [`DefaultTextLimits`] say, and without them it
     /// is painted past the edge of the box ([`TextOverflow::Visible`]).
     ///
     /// An ellipsis keeps as many lines as [`max_lines`](Self::max_lines) allows
@@ -259,6 +266,13 @@ impl Text {
     #[must_use]
     pub fn anchor(mut self, anchor: &TextAnchor, place: AnchoredText) -> Self {
         self.anchors.add(anchor, place);
+        self
+    }
+
+    /// Says in `cut` whether this text is cut, for a widget that shows only then: see [`TextCut`].
+    #[must_use]
+    pub fn report_cut(mut self, cut: &TextCut) -> Self {
+        self.cut = Some(cut.clone());
         self
     }
 
@@ -335,6 +349,7 @@ impl PartialEq for Text {
             && self.hyphens == other.hyphens
             && self.indent == other.indent
             && self.anchors == other.anchors
+            && self.cut == other.cut
             && match (&self.links, &other.links) {
                 (Some(links), Some(others)) => Rc::ptr_eq(links, others),
                 (None, None) => true,
@@ -349,6 +364,9 @@ impl Text {
         // No scope above behaves as an empty style with no alignment or cap.
         let ambient = ctx
             .depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient)
+            .unwrap_or_default();
+        let limits = ctx
+            .depend_on::<DefaultTextLimits, _>(DefaultTextLimits::limits)
             .unwrap_or_default();
         let (sizing, weight) = ctx
             .depend_on_field::<MediaQuery, _>(
@@ -377,9 +395,9 @@ impl Text {
                 .or(ambient.text_align)
                 .unwrap_or(TextAlign::Start),
             direction: self.direction,
-            max_lines: self.max_lines.or(ambient.max_lines),
+            max_lines: self.max_lines.or(limits.max_lines),
             wrap: self.wrap,
-            overflow: self.overflow.or(ambient.overflow).unwrap_or_default(),
+            overflow: self.overflow.or(limits.overflow).unwrap_or_default(),
             hyphens: self.hyphens,
             indent: self.indent,
             text_sizing: sizing,
@@ -406,6 +424,7 @@ impl Text {
         paragraph.set_anchor(state.anchor());
         let impact = paragraph.set_link_routes(routes)
             | paragraph.set_link_focus(links.and_then(|links| links.focus));
+        let impact = impact | paragraph.set_cut_listener(state.cut.listener());
         let anchored = state.claims.leaders(&self.anchors);
         let Some(selection) = &state.selection else {
             return impact
@@ -445,6 +464,8 @@ pub struct TextState {
     selection: Option<Box<SelectionMembership>>,
     /// Kept with the view's anchors.
     claims: AnchorClaims,
+    /// Kept with the view's [`TextCut`].
+    cut: ReportedCut,
 }
 
 impl std::fmt::Debug for TextState {
@@ -477,6 +498,7 @@ impl StatefulRenderView for Text {
             links_anchor: self.links.as_ref().map(|links| links.anchor.clone()),
             selection: None,
             claims: AnchorClaims::of(&self.anchors),
+            cut: ReportedCut::of(self.cut.as_ref()),
         }
     }
 
@@ -543,10 +565,12 @@ impl RenderViewState<Text> for TextState {
 
     fn did_update_view(&mut self, _old: &Text, new: &Text) {
         self.claims.follow(&new.anchors);
+        self.cut.follow(new.cut.as_ref());
     }
 
     fn dispose(&mut self) {
         self.claims.withdraw();
+        self.cut.follow(None);
         if let Some(selection) = self.selection.take() {
             selection.leave();
         }
