@@ -1,5 +1,6 @@
 use flui::material::OutlinedButton;
-use flui::platform::web_page::{Loading, PageEngine, Told, WebPageRules};
+use flui::platform::Told;
+use flui::platform::web_page::{Loading, PageEngine, WebPageRules};
 use flui::prelude::*;
 
 use super::native_view::among_buttons;

@@ -969,7 +969,17 @@ pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
 
 /// A hover is entered in its own time after a stronger state that showed nothing.
 ///
-/// Red-check: remember the states whose colour is none, and the hover is on its way at 40 ms.
+/// Red-check: remember the states whose colour is none, and the hover that follows one is on
+/// its way at 40 ms.
+/// ```diff
+/// src/ripple.rs
+/// -                self.layer_states_shown.set(if target.is_transparent() {
+/// -                    WidgetStates::default()
+/// -                } else {
+/// -                    effective
+/// -                });
+/// +                self.layer_states_shown.set(effective);
+/// ```
 pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
     let hovered = Color::BLUE.with_opacity(0.1);
     let states = WidgetStatesController::default();
@@ -989,6 +999,14 @@ pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
     states.update(WidgetState::Hovered, true);
     t.pump_for(ms(40));
     assert_eq!(resting(&mut t), Some(hovered));
+    // And again while the layer still fades out, before the well lets it go.
+    states.update(WidgetState::Dragged, true);
+    states.update(WidgetState::Hovered, false);
+    t.pump_for(ms(40));
+    states.update(WidgetState::Dragged, false);
+    states.update(WidgetState::Hovered, true);
+    t.pump_for(ms(40));
+    assert_eq!(resting(&mut t), Some(hovered), "entered during the fade");
     t.finish();
 }
 

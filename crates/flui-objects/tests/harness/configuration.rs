@@ -329,6 +329,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         let place = RenderNativeView::new(SubtreeAnchor::new()).showing(view);
         box_node(Mounted::new(place)).child(leaf())
     }),
+    ("RenderVideo", || {
+        let view = flui_foundation::IdMint::new().next().ok();
+        let (fit, middle) = (BoxFit::Contain, Alignment::CENTER);
+        let video = RenderVideo::new(SubtreeAnchor::new(), fit, middle).showing(view);
+        box_node(Mounted::new(video)).child(leaf())
+    }),
     ("RenderOverPopups", || {
         box_node(Mounted::new(RenderOverPopups)).child(leaf())
     }),

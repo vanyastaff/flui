@@ -3,43 +3,8 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use crate::Unsupported;
 use crate::http::HttpUrl;
-
-/// A fact the engine tells of a page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "a fact is told, will be, or never is"
-)]
-pub enum Told<T> {
-    /// Not yet.
-    #[default]
-    NotYet,
-    /// This engine never tells it, as a browser of a page of another origin.
-    Never,
-    /// It is this.
-    Is(T),
-}
-
-impl<T> Told<T> {
-    /// The fact, if it was told.
-    pub fn ok(self) -> Option<T> {
-        match self {
-            Self::Is(fact) => Some(fact),
-            Self::NotYet | Self::Never => None,
-        }
-    }
-
-    /// The fact by reference.
-    pub const fn as_ref(&self) -> Told<&T> {
-        match self {
-            Self::NotYet => Told::NotYet,
-            Self::Never => Told::Never,
-            Self::Is(fact) => Told::Is(fact),
-        }
-    }
-}
+use crate::{Told, Unsupported};
 
 /// What a page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]

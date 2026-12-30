@@ -188,6 +188,11 @@ fn mount_and_capture(root_builder: impl FnOnce(PrimaryColorCapture) -> BoxedView
 /// falls back to system blue without one; an authored primary keeps its own.
 /// Goes through the runtime's preference delivery, not an authored
 /// `MediaQuery`. Red-check: resolve an unset primary to system blue always.
+/// ```diff
+/// src/theme.rs
+/// -            (None, Some(accent)) => accent,
+/// +            (None, Some(_)) => colors.dynamic(CupertinoColors::SYSTEM_BLUE),
+/// ```
 pub fn an_unset_primary_follows_the_system_accent() {
     use flui_sdk::platform::{SrgbColor, SystemPreferences};
 
@@ -299,6 +304,17 @@ fn brightness_forced(brightness: Brightness) -> CupertinoThemeData {
 /// variant; and the colour on an accent is whichever of white and black
 /// contrasts more with it. Red-check: take the accent whatever the theme's
 /// brightness, or keep white on every accent.
+/// ```diff
+/// src/theme.rs
+/// -                    Some(brightness) == MediaQuery::platform_brightness_of(ctx)
+/// +                    let _ = brightness;
+/// +                    true
+/// ```
+/// ```diff
+/// src/theme.rs
+/// -            (None, Some(accent)) => accent.contrasting_text_color(),
+/// +            (None, Some(_)) => CupertinoColors::WHITE,
+/// ```
 pub fn a_forced_brightness_or_a_light_accent_keeps_the_theme_legible() {
     let pink = Color::rgb(255, 45, 85);
     let dark = resolved_under_accent(brightness_forced(Brightness::Dark), pink);
@@ -407,6 +423,16 @@ const TEXT_ROLES: [TextRole; 9] = [
 /// keeps its default. The text theme's own primary colour recolours the
 /// default action roles only. Red-check: resolve one role from another's
 /// slot, or drop a set role for its default.
+/// ```diff
+/// src/text_theme.rs
+/// -            picker_text_style: role(&self.picker_text_style, &PICKER, label),
+/// +            picker_text_style: role(&self.text_style, &PICKER, label),
+/// ```
+/// ```diff
+/// src/text_theme.rs
+/// -            action_text_style: role(&self.action_text_style, &ACTION, primary),
+/// +            action_text_style: role(&None, &ACTION, primary),
+/// ```
 pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
     let defaults = resolved(CupertinoThemeData::default()).text_theme;
     for (index, (name, slot, _)) in TEXT_ROLES.iter().enumerate() {
@@ -449,6 +475,11 @@ pub fn every_text_role_set_on_the_theme_reaches_a_reader() {
 /// contrast or brightness change through `MediaQuery` rebuilds them with
 /// another; flipping back reuses the first. Red-check: resolve afresh on
 /// every `CupertinoTheme::of`.
+/// ```diff
+/// src/theme.rs
+/// -            .find(|(key, _)| *key == inputs)
+/// +            .find(|_| false)
+/// ```
 pub fn readers_under_one_context_share_one_resolution() {
     use flui_sdk::widgets::Column;
 

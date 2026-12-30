@@ -475,6 +475,14 @@ status = { windows = "partial", macos = "partial", wayland = "missing", x11 = "m
 note = "`WebPage` and `WebView` over an engine of `flui-webview` (ADR-0597): a page keeps to the origins the application asked for, a link the user presses to another one opens in the user's browser, and a page is heard only from an origin the application names. On Windows it is Edge's WebView2, whose windows, downloads, printing, dialogs and permissions are off, and which is kept hidden, muted and asleep while off the screen; a touch and a pen reach the page as a mouse. On macOS and iOS it is `WKWebView` under the same limits, stopped and out of the window while off the screen; type-checked only. On the Web it is an `iframe`, which nobody asks where it goes, so a page is shown under `WebPageRules::anywhere` alone, its address, title and history are never told, and it is kept while off the screen where the browser has `moveBefore`. The other systems have no engine yet and refuse a page with its reason ([gaps](gaps.md#a-web-page-is-not-shown-on-linux-and-android))."
 evidence = "The scripted engine runs the rules and the life of a page in `flui-platform` (`web_page`) and the widgets in `flui-widgets` (`web_page`), on every pull request."
 
+[[group.section.row]]
+id = "video-inside-the-ui"
+unheld = { web = "the player's tests run in Chrome in the full lane of `main`" }
+feature = 'Video inside the UI, played by the system'
+status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "partial", headless = "yes" }
+note = "`Video`, `VideoView` and `VideoProgress` over a player of `flui-video` (ADR-0604): the system shows the picture under the interface, so a video that plays builds nothing and asks for no frame, its position is a place, a moment and a speed, and one that nobody sees stands still and gives its decoder back after others. On the Web it is a `<video>` element, which plays what the browser can and waits for a press where a film is heard. The other systems have no player yet and refuse a video with `NotYetOnThisHost`, whose place shows its placeholder."
+evidence = "The scripted player runs the rules, the holds, the position and the life of a video in `flui-platform` (`video`) and the widgets in `flui-widgets` (`video`), on every pull request."
+
 [[group.section]]
 name = 'Displays and metrics'
 

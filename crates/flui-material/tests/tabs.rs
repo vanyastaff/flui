@@ -901,6 +901,11 @@ pub(crate) fn tab_controller_listener_writes_from_an_event_callback() {
 /// Red-check: make the tab's description `Description::new` in place of `Description::merging` (the
 /// label and the inner node stay nodes of their own, and the tab node
 /// carries no label).
+/// ```diff
+/// src/tabs.rs
+/// -        Description::merging(SemanticsRole::Tab)
+/// +        Description::new(SemanticsRole::Tab)
+/// ```
 ///
 /// Stays on the widget harness: the tester sends no accessibility focus
 /// action and reads no focus manager.
@@ -1027,6 +1032,22 @@ where
 /// Red-check: build the selected tab's description into a different view
 /// type than an unselected tab's (the tabs remount), or build the
 /// description while semantics are off (the tabs carry a semantics part).
+/// ```diff
+/// src/tabs.rs
+/// -    Expanded::new(ink_well).boxed()
+/// +    let shown = if selected {
+/// +        Center::new().child(ink_well).boxed()
+/// +    } else {
+/// +        ink_well.boxed()
+/// +    };
+/// +    Expanded::new(shown).boxed()
+/// ```
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+/// -        let next = ctx
+/// -            .collects_semantics()
+/// +        let next = (ctx.collects_semantics() || true)
+/// ```
 pub fn a_selection_change_keeps_every_tab_in_place() {
     let bar = |controller: &TabController| {
         Theme::new(

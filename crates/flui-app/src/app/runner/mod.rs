@@ -943,9 +943,13 @@ mod tests {
     /// for it: a field that attaches is focused on the host
     /// (`presentation_window`, ADR-0135).
     ///
-    /// Red-check: pass `None` to `with_text_store_host` in
-    /// `presentation_window` — the presentation falls back to the window's
-    /// push capability and the host hears nothing.
+    /// Red-check: pass `None` to `with_text_store_host` in `presentation_window`, and the presentation
+    /// falls back to the window's push capability: the host hears nothing.
+    /// ```diff
+    /// src/app/runner/mod.rs
+    /// -        .with_text_store_host(text_store_host)
+    /// +        .with_text_store_host(None)
+    /// ```
     fn presentation_window_hands_a_pull_window_s_host_to_its_presentation() {
         use std::sync::Arc;
 
@@ -1001,8 +1005,12 @@ mod tests {
     /// The colour an application configures is the one its window's first
     /// frame clears to, through the window every runner builds.
     ///
-    /// Red-check: drop `with_background` from
-    /// `configured_presentation_window` and the frame clears to white.
+    /// Red-check: drop `with_background` from `configured_presentation_window`, and the frame clears
+    /// to white.
+    /// ```diff
+    /// src/app/runner/mod.rs
+    /// -        .with_background(config.background)
+    /// ```
     fn a_configured_background_is_the_first_frame_s() {
         let platform = flui_native::testing::HeadlessPlatform::new();
         let published = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));

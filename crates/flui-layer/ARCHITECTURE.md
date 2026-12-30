@@ -98,7 +98,8 @@ follower's chain being counted: **Unasserted:** no test pins this.
 
 Both anchors, the follower's own `size` and its `LeaderClip` live on the layer so
 `FollowerLayer::linked_offset` (`Alignment::along_size` on both rectangles, plus
-`target_offset`, in the leader's coordinates) and the clip test run from the layer tree alone —
+`target_offset`, less the place its subtree is painted from, `FollowerLayer::origin`, in the
+leader's coordinates) and the clip test run from the layer tree alone. It is
 the same transform the GPU walk, the damage producers, the annotation lookup and the follower
 hit-test side table all read. Anchors outside `[-1, 1]` are legal off-rectangle pivots. Under
 `LeaderClip::Hide` the leader's anchor point is mapped up the leader's chain and tested against

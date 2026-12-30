@@ -444,8 +444,19 @@ pub(crate) fn a_failure_names_the_window_it_happened_in() {
 /// sees, which has no frames: there the loop gives the application its turn. No wait of the
 /// test's keeps either window going.
 /// Red-check: ask no window for a frame, and the resting one hears of the timer a tenth of a
-/// second late, as one whose frames do not come; give no turn at its deadline, and the covered
-/// one never does.
+/// second late, as one whose frames do not come.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame_clock.rs
+///          if self.runs_frames() {
+/// -            return self.next_wake();
+/// +            return None;
+/// ```
+/// Red-check: give no turn at its deadline, and the covered one never does.
+/// ```diff
+/// src/app/runtime.rs
+/// -            .chain([clipboard, raster_turn, way_back, background, freeing])
+/// +            .chain([clipboard, raster_turn, way_back, freeing])
+/// ```
 pub(crate) fn a_timer_rings_in_a_resting_window_and_in_a_covered_one() {
     for covered in [false, true] {
         let (run, shared) = start();

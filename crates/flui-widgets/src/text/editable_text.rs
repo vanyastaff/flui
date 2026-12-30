@@ -90,6 +90,7 @@ use field_semantics::FieldSemantics;
 pub(crate) use key_handler::is_word_jump_modifier;
 use key_handler::{KeptByTheField, KeyRules, build_key_handler, is_field_cut};
 pub(super) use line_keys::admitted;
+pub(crate) use line_keys::is_apple;
 use line_keys::{LineKeys, enter_breaks_line};
 use obscuring::DEFAULT_OBSCURING_CHARACTER;
 pub(super) use obscuring::{obscure, source_offset_for_masked_offset};

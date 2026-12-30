@@ -283,8 +283,18 @@ const HIDINGS: [Hiding; 3] = [
 /// A periodic timer goes on while its window is not seen, and no frame is drawn
 /// for it. A tick takes a turn, and its wake asks for one more.
 ///
-/// Red-check: leave the runtimes without frames out of the owner's turn, or
-/// their deadlines out of its turn deadline, and the count stands still.
+/// Red-check: leave the runtimes without frames out of the owner's turn.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -        for id in frameless {
+/// +        for id in frameless.into_iter().take(0) {
+/// ```
+/// Red-check: leave their deadlines out of its turn deadline, and the count stands still.
+/// ```diff
+/// src/app/runtime.rs
+/// -            .chain([clipboard, raster_turn, way_back, background, freeing])
+/// +            .chain([clipboard, raster_turn, way_back, freeing])
+/// ```
 pub(crate) fn a_timer_goes_on_in_a_window_nobody_sees() {
     for (how, set) in HIDINGS {
         let app = Started::new();
@@ -317,8 +327,16 @@ pub(crate) fn a_timer_goes_on_in_a_window_nobody_sees() {
 /// A window system that gives a window no frame, and does not say that nobody
 /// sees it, holds up its first tick alone, and by a tenth of a second.
 ///
-/// Red-check: serve the runtimes without frames alone, and the count stands
-/// still; or wait for a frame at each tick, and every one is late.
+/// Red-check: serve the runtimes without frames alone, and the count stands still.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame_clock.rs
+/// -            self.scheduler.withhold_frames();
+/// ```
+/// Red-check: wait for a frame at each tick, and every one is late.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame_clock.rs
+/// -            return due;
+/// ```
 pub(crate) fn a_timer_goes_on_in_a_window_whose_frames_do_not_come() {
     let app = Started::new();
     let ticks = app.reached.tick(Duration::from_secs(1));
@@ -349,8 +367,20 @@ pub(crate) fn a_timer_goes_on_in_a_window_whose_frames_do_not_come() {
 /// What another thread finished waits a tenth of a second for the frame it
 /// asked for, and nothing after it does until a frame comes.
 ///
-/// Red-check: count deadlines alone, or ask for a turn only while the frames
-/// are off.
+/// Red-check: count deadlines alone.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame_clock.rs
+/// -        self.frame_wait.over_at(now, due, ready)
+/// +        let _ = ready;
+/// +        self.frame_wait.over_at(now, due, false)
+/// ```
+/// Red-check: ask for a turn only while the frames are off.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame_clock.rs
+/// -        self.frame_wait.over_at(now, due, ready)
+/// +        let _ = (now, due, ready);
+/// +        None
+/// ```
 pub(crate) fn a_woken_task_runs_in_a_window_whose_frames_do_not_come() {
     let app = Started::new();
     let (first, got_first) = app.wait_for_mail();
@@ -375,6 +405,12 @@ pub(crate) fn a_woken_task_runs_in_a_window_whose_frames_do_not_come() {
 /// asks for nothing more: the wait for the frame itself has to end.
 ///
 /// Red-check: wait on deadlines and on ready work alone.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame_clock.rs
+/// -        let ready =
+/// -            self.has_ready_work() || self.needs_redraw() || self.scheduler.is_frame_scheduled();
+/// +        let ready = self.has_ready_work();
+/// ```
 pub(crate) fn work_queued_behind_a_frame_that_does_not_come_is_done() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
@@ -398,7 +434,15 @@ pub(crate) fn work_queued_behind_a_frame_that_does_not_come_is_done() {
 /// A frame that is only late serves its work itself, and the owner's turn that
 /// was to stand in for it is given up.
 ///
-/// Red-check: leave the frame out of the wait, and the deadline stays.
+/// Red-check: keep the wait of work the frame served, and a turn is still owed for it.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame_wait.rs
+///          self.free_since.set(None);
+/// -        self.ready_since.set(None);
+/// @@
+/// -        let ready = if ready {
+/// +        let ready = if ready || self.ready_since.get().is_some() {
+/// ```
 pub(crate) fn a_late_frame_serves_its_own_work() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
@@ -411,6 +455,11 @@ pub(crate) fn a_late_frame_serves_its_own_work() {
     app.window.simulate_frames_held(false);
     app.turn();
     assert_eq!(got.get(), Some(7));
+    let due = app.run.turn_deadline();
+    assert!(
+        due.is_none_or(|due| due > app.clock.now() + FRAME_WAIT),
+        "no turn is owed for what the frame served: {due:?}"
+    );
     app.pass(IDLE);
     assert_eq!(app.run.turn_deadline(), None);
 }
@@ -419,6 +468,11 @@ pub(crate) fn a_late_frame_serves_its_own_work() {
 /// one that does, though the frame asked for the change was asked for before.
 ///
 /// Red-check: go on without frames once a window is given one.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/input.rs
+/// -            first.contain(|| self.scheduler.frame_given());
+/// +            first.contain(|| {});
+/// ```
 pub(crate) fn a_change_made_without_frames_is_drawn_once_they_come() {
     let app = Started::new();
     app.stop_the_frames();
@@ -436,8 +490,19 @@ pub(crate) fn a_change_made_without_frames_is_drawn_once_they_come() {
 /// one before it was covered, and whether the owner's turns served it by then:
 /// AppKit tells that a window is covered up to a second after its last frame.
 ///
-/// Red-check: keep the wait, or that the frames were withheld, as they go off
-/// and come back.
+/// Red-check: keep the wait as the frames go off and come back.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/presentation_lifecycle.rs
+/// -        self.frame_wait.start_over();
+/// ```
+/// Red-check: keep that the frames were withheld as the lifecycle disables them.
+/// ```diff
+/// /crates/flui-scheduler/src/scheduler.rs
+/// -            self.inner
+/// -                .wake
+/// -                .frames_withheld
+/// -                .store(false, Ordering::SeqCst);
+/// ```
 pub(crate) fn a_window_seen_again_waits_for_its_first_frame() {
     for told_late in [false, true] {
         let app = Started::new();
@@ -472,6 +537,11 @@ pub(crate) fn a_window_seen_again_waits_for_its_first_frame() {
 /// covered: the first turn waits for no pace.
 ///
 /// Red-check: leave the owner's turn out of the runtime's wake.
+/// ```diff
+/// /crates/flui-runtime/src/runtime_services.rs
+/// -            owner_turn();
+/// +            let _ = &owner_turn;
+/// ```
 pub(crate) fn a_task_woken_from_a_thread_runs_in_a_covered_window() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
@@ -490,6 +560,11 @@ pub(crate) fn a_task_woken_from_a_thread_runs_in_a_covered_window() {
 /// done.
 ///
 /// Red-check: ask for no turn when the frames go off.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/presentation_lifecycle.rs
+/// -            owner_turn();
+/// +            let _ = owner_turn;
+/// ```
 pub(crate) fn work_queued_before_the_window_is_covered_is_done() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
@@ -506,8 +581,8 @@ pub(crate) fn work_queued_before_the_window_is_covered_is_done() {
 /// of the system does, is not entered again meanwhile, and what woke in there
 /// is served after it.
 ///
-/// Red-check: run the runtimes' turns without asking whether one is on the
-/// stack, and its turn inside its own code is refused as a defect.
+/// The loop refuses a turn inside a turn and keeps its wake; a turn that comes past it is what
+/// `a_runtime_on_the_stack_is_owed_the_owners_turn` holds.
 pub(crate) fn a_turn_inside_the_runtimes_own_code_is_given_again_after_it() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
@@ -518,8 +593,6 @@ pub(crate) fn a_turn_inside_the_runtimes_own_code_is_given_again_after_it() {
 }
 
 /// The same in a window whose frames do not come.
-///
-/// Red-check: owe the turn only to a runtime whose frames are off.
 pub(crate) fn a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again() {
     let app = Started::new();
     let (mail, got) = app.wait_for_mail();
@@ -532,6 +605,11 @@ pub(crate) fn a_turn_inside_a_runtime_without_word_of_its_frames_is_given_again(
 /// the whole processor.
 ///
 /// Red-check: admit every turn.
+/// ```diff
+/// src/app/runner/frame_pacing.rs
+/// -        let runs = self.next.get().is_none_or(|next| now >= next);
+/// +        let runs = true;
+/// ```
 pub(crate) fn a_restless_task_is_paced_in_a_covered_window() {
     let app = Started::new();
     app.window.simulate_occlusion(true);
@@ -552,6 +630,12 @@ pub(crate) fn a_restless_task_is_paced_in_a_covered_window() {
 /// A covered window with nothing to do lets the loop sleep.
 ///
 /// Red-check: have a turn without frames ask for the next.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+///          first.resume();
+/// -        None
+/// +        owner_wake
+/// ```
 pub(crate) fn an_idle_covered_window_asks_for_no_turns() {
     let app = Started::new();
     app.window.simulate_occlusion(true);
@@ -564,8 +648,8 @@ pub(crate) fn an_idle_covered_window_asks_for_no_turns() {
 /// What changed while the window was covered is on it in its first frame, and
 /// the window drew nothing for it before.
 ///
-/// Red-check: have the simulated window system forget the frame it was asked
-/// for, or the runtime take the redraw for done.
+/// The frame the simulated window system kept and the one asked for as the frames come back
+/// both draw it.
 pub(crate) fn a_change_made_unseen_is_drawn_when_the_window_is_seen() {
     let app = Started::new();
     app.window.simulate_occlusion(true);

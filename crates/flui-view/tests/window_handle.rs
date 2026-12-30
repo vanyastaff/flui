@@ -232,6 +232,14 @@ fn commands_reach_the_control_checked_and_in_order() {
 }
 
 #[test]
+fn two_handles_are_equal_where_they_are_of_one_window() {
+    let (_source, first) = mount(Some(StubControl::default()));
+    let (_other, second) = mount(Some(StubControl::default()));
+    let (first, second) = (first.expect("window"), second.expect("window"));
+    assert!(first == first.clone() && first != second);
+}
+
+#[test]
 fn closing_asks_the_control_and_does_not_close_the_handle() {
     let control = StubControl::default();
     let closes = Rc::clone(&control.closes);
@@ -1147,6 +1155,21 @@ fn a_covered_hold_keeps_the_way_up_its_page_had() {
     drop(page);
     window.asked();
 
+    content(400.0, 800.0);
+    let page = take(Current);
+    page.cover();
+    drop(take(Current));
+    content(800.0, 400.0);
+    window.asked();
+    page.uncover().expect("accepted");
+    assert_eq!(
+        window.asked(),
+        [hold(Some(Current))],
+        "a page that holds the screen as it is turns nobody over"
+    );
+    drop(page);
+    window.asked();
+
     let first = take(Portrait);
     let second = take(Landscape);
     first.cover();
@@ -1156,6 +1179,7 @@ fn a_covered_hold_keeps_the_way_up_its_page_had() {
     assert_eq!(window.asked(), [hold(Some(Portrait))], "it is the newest");
     drop(second);
     assert_eq!(window.asked(), []);
+
     window.source.close();
     assert_eq!(first.uncover(), Err(SubmitError::Closed));
 }
