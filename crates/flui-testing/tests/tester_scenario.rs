@@ -1656,38 +1656,27 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
         "the settled frame audits as the tester does"
     );
 
+    let every = t.audit(&[]);
+    assert_eq!(
+        (every.verdict, every.checked.as_slice()),
+        (Verdict::Pass, AuditRule::ALL),
+        "an empty list asks for every rule the protocol names: {every:?}"
+    );
+
+    t.replace_root(Center::new().child(text_of_a_disabled_control()));
+    t.pump();
     let held = t
         .settle()
-        .try_audit(&[AuditRule::Unnamed, AuditRule::NoAlternative])
-        .expect_err("a rule that does not run fails the settled frame's audit too");
+        .try_audit(&[AuditRule::Unnamed, AuditRule::TextContrast])
+        .expect_err("a rule that judges nothing fails the settled frame's audit too");
     assert!(
         matches!(held, TestError::AuditFailed { .. }),
         "the settled frame's audit fails as the tester's does: {held}"
     );
     drop(held);
-
-    let every = t
-        .try_audit(&[])
-        .expect_err("an empty list asks every rule, and the window does not run them all");
-    let TestError::AuditFailed { report, .. } = &every else {
-        panic!("rules that did not run fail the audit: {every}");
-    };
-    assert_eq!(
-        (report.verdict, report.findings.len()),
-        (Verdict::CannotVerify, 0),
-        "{report:?}"
-    );
-    assert!(!report.not_checked.is_empty(), "{report:?}");
-    assert_eq!(
-        report.checked.len() + report.not_checked.len(),
-        AuditRule::ALL.len(),
-        "every rule the protocol names is asked: {report:?}"
-    );
-    drop(every);
-
     let unverified = t
-        .try_audit(&[AuditRule::Unnamed, AuditRule::NoAlternative])
-        .expect_err("a rule that does not run is never a pass");
+        .try_audit(&[AuditRule::Unnamed, AuditRule::TextContrast])
+        .expect_err("a rule that judges nothing is never a pass");
     let TestError::AuditFailed { report, .. } = &unverified else {
         panic!("an audit that cannot verify fails as an audit: {unverified}");
     };
@@ -1698,13 +1687,13 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
             .iter()
             .map(|skipped| skipped.rule)
             .collect::<Vec<AuditRule>>(),
-        [AuditRule::NoAlternative],
+        [AuditRule::TextContrast],
         "{report:?}"
     );
     assert!(
         unverified
             .to_string()
-            .contains("`no_alternative` did not run"),
+            .contains("`text_contrast` did not run"),
         "the failure names the rule that did not run: {unverified}"
     );
     assert_eq!(
@@ -1742,6 +1731,17 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
     );
     drop(small);
     t.finish();
+}
+
+/// A text no rule of contrast judges: its control is disabled.
+fn text_of_a_disabled_control() -> flui_widgets::Semantics {
+    use flui_widgets::prelude::SemanticsRole;
+    use flui_widgets::{Semantics, Text};
+
+    Semantics::new()
+        .role(SemanticsRole::Button)
+        .enabled(false)
+        .child(Text::new("Send"))
 }
 
 /// `count` named buttons of 10 by 10, ten a row: each a target under the minimum size.
@@ -1795,9 +1795,12 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
     use std::fmt::Write as _;
 
     let clicks = Rc::new(Cell::new(0_u32));
-    let mut t = Tester::mount(small_targets(AuditReport::MAX_FINDINGS + 1, &clicks));
+    let mut t = Tester::mount(flui_widgets::Column::new((
+        small_targets(AuditReport::MAX_FINDINGS + 1, &clicks),
+        text_of_a_disabled_control(),
+    )));
     let failed = t
-        .try_audit(&[AuditRule::TargetSize, AuditRule::NoAlternative])
+        .try_audit(&[AuditRule::TargetSize, AuditRule::TextContrast])
         .expect_err("every target is under the minimum");
     let TestError::AuditFailed { report, .. } = &failed else {
         panic!("a finding fails the audit: {failed}");
@@ -1808,8 +1811,7 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
         "one finding past the most a report lists"
     );
     let message = failed.to_string();
-    let headline =
-        "256 element(s) break a rule and 1 more not listed\n`no_alternative` did not run";
+    let headline = "256 element(s) break a rule and 1 more not listed\n`text_contrast` did not run";
     let Some(starts) = message.find(headline) else {
         panic!(
             "the failure counts what it lists, what it does not and the rule not run: {message}"

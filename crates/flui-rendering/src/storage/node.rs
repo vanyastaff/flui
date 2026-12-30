@@ -892,6 +892,12 @@ impl RenderNode {
         });
     }
 
+    /// The handlers this node's entry of a hit path carries
+    /// ([`RenderObject::targets`]).
+    pub(crate) fn targets(&self) -> crate::layout::Targets {
+        with_entry!(self, entry => entry.render_object().targets())
+    }
+
     /// Whether this node's last committed layout laid out every child and
     /// each is hit only inside its own size. It describes that layout, so a
     /// reader checks [`Self::needs_layout`] too.

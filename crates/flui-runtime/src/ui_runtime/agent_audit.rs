@@ -5,7 +5,8 @@
 //! `FocusOrder`, over the order Tab has in the scope it moves in, are
 //! `flui-semantics`' ([`SemanticsOwner::audit_unnamed`], [`SemanticsOwner::audit_target_size`],
 //! [`SemanticsOwner::audit_unreachable`], [`SemanticsOwner::audit_no_keyboard`],
-//! [`SemanticsOwner::audit_focus_order`]); `TextContrast`,
+//! [`SemanticsOwner::audit_focus_order`]), and so is `NoAlternative`, over what the detectors of the frame
+//! answer for ([`gestures`]); `TextContrast`,
 //! `ContentOverflow`, `TextCut` and `OffCentre` are
 //! `flui-rendering`'s ([`PipelineOwner::audit_text_contrast`],
 //! [`PipelineOwner::audit_content_fit`], [`PipelineOwner::labels_off_centre`]). This module
@@ -18,9 +19,9 @@
 //! An empty `rules` asks for every rule the protocol names. A rule that ran is in `checked`,
 //! with its findings. A rule asked for that did not run is in `not_checked` with why, and keeps
 //! the report from `pass` (`cannot_verify` when nothing was found): a rule this agent does not
-//! run (`no_alternative`, `alternative_differs`), a semantics rule before the
+//! know, a semantics rule before the
 //! window's first semantics tree is committed, and `text_contrast` before the window's first
-//! frame is applied, as `off_centre`, `content_overflow` and `text_cut` before it paints one. A window whose
+//! frame is applied, as `off_centre`, `content_overflow`, `text_cut` and `no_alternative` before it paints one. A window whose
 //! tree is not committed yet is not an error: the audit
 //! answers which rules it could not run, as for any other rule it cannot run.
 //!
@@ -59,6 +60,7 @@
 //! [`SemanticsOwner::audit_focus_order`]: flui_semantics::SemanticsOwner::audit_focus_order
 
 mod fit;
+mod gestures;
 mod off_centre;
 
 use flui_foundation::FocusNodeId;
@@ -94,7 +96,7 @@ impl Serve for method::AuditScreen {
     /// Runs the rules asked for and answers what they found and what they could not check
     /// (module docs).
     fn serve(ctx: &mut ServeContext<'_, AuditReport>, params: AuditParams) -> Answer<AuditReport> {
-        // How a render object paints and how its content fits is app code.
+        // How a render object paints, how its content fits and what a recognizer says it takes is app code.
         ctx.if_panics.set(AgentError::InspectPanicked);
         Answer::Now(Ok(audit(
             ctx.state,
@@ -202,6 +204,7 @@ fn run(
         AuditRule::TextContrast => text_contrast(state, window, inactive_read_nodes),
         AuditRule::FocusOrder => focus_order(state, window),
         AuditRule::OffCentre => off_centre::run(state, window),
+        AuditRule::NoAlternative => gestures::run(state, window),
         AuditRule::NoKeyboard => semantics_rule(state, |owner| owner.audit_no_keyboard(placement)),
         AuditRule::Unreachable => semantics_rule(state, |owner| owner.audit_unreachable(placement)),
         _ => RuleOutcome::NotChecked("this app's agent does not run this rule".to_owned()),

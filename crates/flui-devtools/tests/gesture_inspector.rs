@@ -223,6 +223,7 @@ fn host() -> HeadlessHost {
     host.attach(
         &flui_sdk::widgets::GestureDetector::new()
             .on_tap(|_| {})
+            .essential_gestures("the contest is under test")
             .on_long_press(|_| {})
             .child(flui_sdk::widgets::ColoredBox::new(
                 flui_sdk::painting::styling::Color::RED,
@@ -345,6 +346,7 @@ impl StatelessView for App {
         self.builds.set(self.builds.get() + 1);
         flui_sdk::widgets::GestureDetector::new()
             .on_tap(|_| {})
+            .essential_gestures("the contest is under test")
             .on_long_press(|_| {})
             .child(flui_sdk::widgets::ColoredBox::new(
                 flui_sdk::painting::styling::Color::RED,

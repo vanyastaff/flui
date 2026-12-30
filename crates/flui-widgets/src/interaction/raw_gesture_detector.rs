@@ -22,6 +22,7 @@ use flui_platform::input::pointer::PointerKind;
 use flui_view::WriterSource;
 use flui_view::prelude::*;
 
+use super::told_gestures::ToldGestures;
 use crate::Listener;
 use flui_view::environment::{GestureArenaScope, GesturePolicy, MediaQuery};
 
@@ -284,6 +285,7 @@ pub struct RawGestureDetector {
     pan_zoom_claim: Option<PanZoomClaim>,
     smart_zoom_claim: Option<SmartZoomClaim>,
     admission: Option<ContactAdmission>,
+    told_gestures: Option<ToldGestures>,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -307,6 +309,7 @@ impl Default for RawGestureDetector {
             pan_zoom_claim: None,
             smart_zoom_claim: None,
             admission: None,
+            told_gestures: None,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -347,6 +350,35 @@ impl RawGestureDetector {
         factory: impl GestureRecognizerFactory,
     ) -> Self {
         self.factories.push(FactoryEntry::keyed(key, factory));
+        self
+    }
+
+    /// Say why nothing but the gesture can do what it does: drawing by hand, a signature. An audit of the
+    /// screen then asks for no other way (`audit.screen`'s `no_alternative`), of this one alone and of nothing
+    /// within it. Where another way can be, offer it instead: an action of the element
+    /// ([`Semantics::on_increment`](crate::Semantics::on_increment),
+    /// [`Semantics::custom_action`](crate::Semantics::custom_action)) or a
+    /// [`GestureAlternatives`](crate::GestureAlternatives).
+    #[must_use]
+    pub fn essential_gestures(mut self, why: &'static str) -> Self {
+        self.told_gestures = Some(ToldGestures::Essential(why));
+        self
+    }
+
+    /// Say what else on the screen does what the gestures do: the button that opens the drawer a strip of the edge
+    /// is swiped for. An audit takes the word, of this detector alone, and asks for no other way. An action of
+    /// the element or of one around it needs no word: the audit finds it by itself.
+    #[must_use]
+    pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
+        self.told_gestures = Some(ToldGestures::Elsewhere(what));
+        self
+    }
+
+    /// Answer an audit as `told` says: a recognizer stays mounted while
+    /// its owner passes over what it tells.
+    #[must_use]
+    pub(crate) fn told_gestures(mut self, told: Option<ToldGestures>) -> Self {
+        self.told_gestures = told;
         self
     }
 
@@ -637,7 +669,9 @@ impl ViewState<RawGestureDetector> for RawGestureDetectorState {
     }
 
     fn build(&self, view: &RawGestureDetector, _ctx: &dyn BuildContext) -> impl IntoView {
-        let mut listener = Listener::new().behavior(view.behavior);
+        let mut listener = Listener::new()
+            .behavior(view.behavior)
+            .told_gestures(view.told_gestures.clone());
         if view.contact_input {
             listener = listener.contact_recognizers();
         }
