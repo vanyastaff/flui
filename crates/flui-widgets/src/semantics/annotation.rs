@@ -12,7 +12,9 @@ use flui_foundation::geometry::{Axis, Offset};
 use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::pointer::{InteractionDispatchError, LocalPayloadTarget};
-use flui_objects::{GatedCustomAction, RenderSemanticsAnnotations, SemanticsActionRoute};
+use flui_objects::{
+    GatedCustomAction, RenderSemanticsAnnotations, RoutedActions, SemanticsActionRoute,
+};
 use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_semantics::{
@@ -62,7 +64,8 @@ impl SemanticsOptions {
 /// Annotates a subtree with accessibility semantics.
 #[derive(Clone)]
 pub struct Semantics {
-    configuration: SemanticsConfiguration,
+    /// Shared with the render object: a mounted node holds one description, not two.
+    configuration: Rc<SemanticsConfiguration>,
     event_actions: EventActions,
     refresh: Vec<ChangeNotifier>,
     options: SemanticsOptions,
@@ -109,7 +112,7 @@ impl Semantics {
     #[track_caller]
     pub fn from_configuration(configuration: SemanticsConfiguration) -> Self {
         Self {
-            configuration,
+            configuration: Rc::new(configuration),
             event_actions: EventActions::default(),
             refresh: Vec::new(),
             options: SemanticsOptions::default(),
@@ -170,7 +173,7 @@ impl Semantics {
     /// boundary. This subtree and later siblings keep their labels and actions.
     #[must_use]
     pub fn block_previous_siblings(mut self, blocking: bool) -> Self {
-        self.configuration.set_blocks_previous_siblings(blocking);
+        self.declared().set_blocks_previous_siblings(blocking);
         self
     }
 
@@ -190,7 +193,7 @@ impl Semantics {
     /// Set the accessible label.
     #[must_use]
     pub fn label(mut self, label: impl AsRef<str>) -> Self {
-        self.configuration.set_label(label);
+        self.declared().set_label(label);
         self
     }
 
@@ -200,7 +203,7 @@ impl Semantics {
     /// write and knows what that content is called, as a list row does.
     #[must_use]
     pub fn fallback_label(mut self, label: impl AsRef<str>) -> Self {
-        self.configuration.set_fallback_label(label);
+        self.declared().set_fallback_label(label);
         self
     }
 
@@ -221,7 +224,7 @@ impl Semantics {
     /// instead: a group there would cut the name its label gives it.
     #[must_use]
     pub fn identifier(mut self, identifier: impl Into<std::sync::Arc<str>>) -> Self {
-        self.configuration.set_identifier(identifier);
+        self.declared().set_identifier(identifier);
         self
     }
 
@@ -238,37 +241,37 @@ impl Semantics {
     /// Set the accessible value.
     #[must_use]
     pub fn value(mut self, value: impl AsRef<str>) -> Self {
-        self.configuration.set_value(value);
+        self.declared().set_value(value);
         self
     }
 
     /// Set the accessible hint.
     #[must_use]
     pub fn hint(mut self, hint: impl AsRef<str>) -> Self {
-        self.configuration.set_hint(hint);
+        self.declared().set_hint(hint);
         self
     }
 
     /// Set whether this node is enabled.
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
-        self.configuration.set_enabled(Some(enabled));
+        self.declared().set_enabled(Some(enabled));
         self
     }
 
     /// Make this node a check box in `state`.
     #[must_use]
     pub fn checkbox(mut self, state: Toggled) -> Self {
-        self.configuration.set_role(SemanticsRole::CheckBox);
-        self.configuration.set_toggled(Some(state));
+        self.declared().set_role(SemanticsRole::CheckBox);
+        self.declared().set_toggled(Some(state));
         self
     }
 
     /// Make this node one option of a mutually exclusive set, checked or not.
     #[must_use]
     pub fn radio(mut self, checked: bool) -> Self {
-        self.configuration.set_role(SemanticsRole::RadioButton);
-        self.configuration
+        self.declared().set_role(SemanticsRole::RadioButton);
+        self.declared()
             .set_toggled(Some(Toggled::from_bool(checked)));
         self
     }
@@ -276,8 +279,8 @@ impl Semantics {
     /// Make this node an on/off switch.
     #[must_use]
     pub fn switch(mut self, on: bool) -> Self {
-        self.configuration.set_role(SemanticsRole::Switch);
-        self.configuration.set_toggled(Some(Toggled::from_bool(on)));
+        self.declared().set_role(SemanticsRole::Switch);
+        self.declared().set_toggled(Some(Toggled::from_bool(on)));
         self
     }
 
@@ -285,21 +288,21 @@ impl Semantics {
     /// button: the node's role says which.
     #[must_use]
     pub fn toggled(mut self, state: Toggled) -> Self {
-        self.configuration.set_toggled(Some(state));
+        self.declared().set_toggled(Some(state));
         self
     }
 
     /// Set whether this node is selected.
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
-        self.configuration.set_selected(selected);
+        self.declared().set_selected(selected);
         self
     }
 
     /// Set whether this node has expanded state and is expanded.
     #[must_use]
     pub fn expanded(mut self, expanded: bool) -> Self {
-        self.configuration.set_expanded(expanded);
+        self.declared().set_expanded(expanded);
         self
     }
 
@@ -307,7 +310,7 @@ impl Semantics {
     /// readers announce and navigate by.
     #[must_use]
     pub fn heading_level(mut self, level: HeadingLevel) -> Self {
-        self.configuration.set_heading_level(level);
+        self.declared().set_heading_level(level);
         self
     }
 
@@ -319,7 +322,7 @@ impl Semantics {
     /// container ([`Self::size_of_set`]).
     #[must_use]
     pub fn position_in_set(mut self, index: usize) -> Self {
-        self.configuration.set_position_in_set(index);
+        self.declared().set_position_in_set(index);
         self
     }
 
@@ -328,14 +331,14 @@ impl Semantics {
     /// built so far is not its size.
     #[must_use]
     pub fn size_of_set(mut self, size: SetSize) -> Self {
-        self.configuration.set_size_of_set(size);
+        self.declared().set_size_of_set(size);
         self
     }
 
     /// Set the depth of this tree item, list item or row; `1` is the top level.
     #[must_use]
     pub fn level(mut self, level: NonZeroU32) -> Self {
-        self.configuration.set_level(level);
+        self.declared().set_level(level);
         self
     }
 
@@ -343,7 +346,7 @@ impl Semantics {
     /// node is.
     #[must_use]
     pub fn table_shape(mut self, shape: TableShape) -> Self {
-        self.configuration.set_table_shape(shape);
+        self.declared().set_table_shape(shape);
         self
     }
 
@@ -352,7 +355,7 @@ impl Semantics {
     /// each built cell its true place, not its place among the built.
     #[must_use]
     pub fn cell_position(mut self, position: CellPosition) -> Self {
-        self.configuration.set_cell_position(position);
+        self.declared().set_cell_position(position);
         self
     }
 
@@ -361,14 +364,14 @@ impl Semantics {
     /// together with [`Self::cell_position`].
     #[must_use]
     pub fn row_index(mut self, row: NonZeroUsize) -> Self {
-        self.configuration.set_row_index(row);
+        self.declared().set_row_index(row);
         self
     }
 
     /// Set the order the column or row this header heads is sorted in.
     #[must_use]
     pub fn sort_direction(mut self, direction: SortDirection) -> Self {
-        self.configuration.set_sort_direction(direction);
+        self.declared().set_sort_direction(direction);
         self
     }
 
@@ -376,56 +379,56 @@ impl Semantics {
     /// than one selected member.
     #[must_use]
     pub fn multiselectable(mut self, multiselectable: bool) -> Self {
-        self.configuration.set_multiselectable(multiselectable);
+        self.declared().set_multiselectable(multiselectable);
         self
     }
 
     /// Set whether this node is read-only.
     #[must_use]
     pub fn read_only(mut self, read_only: bool) -> Self {
-        self.configuration.set_read_only(read_only);
+        self.declared().set_read_only(read_only);
         self
     }
 
     /// Set whether this node is focusable.
     #[must_use]
     pub fn focusable(mut self, focusable: bool) -> Self {
-        self.configuration.set_focusable(focusable);
+        self.declared().set_focusable(focusable);
         self
     }
 
     /// Name `node` of the focus tree as the one this node stands for.
     #[must_use]
     pub(crate) fn stands_for(mut self, node: &FocusNode) -> Self {
-        self.configuration.set_focus_node(node.id());
+        self.declared().set_focus_node(node.id());
         self
     }
 
     /// Set whether this node is focused.
     #[must_use]
     pub fn focused(mut self, focused: bool) -> Self {
-        self.configuration.set_focused(focused);
+        self.declared().set_focused(focused);
         self
     }
 
     /// Set whether this node is hidden from accessibility.
     #[must_use]
     pub fn hidden(mut self, hidden: bool) -> Self {
-        self.configuration.set_hidden(hidden);
+        self.declared().set_hidden(hidden);
         self
     }
 
     /// Set whether this node scopes a route.
     #[must_use]
     pub fn scopes_route(mut self, scopes_route: bool) -> Self {
-        self.configuration.set_scopes_route(scopes_route);
+        self.declared().set_scopes_route(scopes_route);
         self
     }
 
     /// Set whether this node names a route.
     #[must_use]
     pub fn names_route(mut self, names_route: bool) -> Self {
-        self.configuration.set_names_route(names_route);
+        self.declared().set_names_route(names_route);
         self
     }
 
@@ -433,7 +436,7 @@ impl Semantics {
     /// resolve here (ADR-0205).
     #[must_use]
     pub fn anchor(mut self, anchor: SemanticsAnchor) -> Self {
-        self.configuration.add_anchor(anchor);
+        self.declared().add_anchor(anchor);
         self
     }
 
@@ -441,7 +444,7 @@ impl Semantics {
     /// its own: a dialog by its title.
     #[must_use]
     pub fn labelled_by(mut self, anchor: SemanticsAnchor) -> Self {
-        self.configuration
+        self.declared()
             .add_relation(SemanticsRelation::LabelledBy, anchor);
         self
     }
@@ -450,7 +453,7 @@ impl Semantics {
     /// the panel it opens.
     #[must_use]
     pub fn controls(mut self, anchor: SemanticsAnchor) -> Self {
-        self.configuration
+        self.declared()
             .add_relation(SemanticsRelation::Controls, anchor);
         self
     }
@@ -459,7 +462,7 @@ impl Semantics {
     /// helper line, read after its name.
     #[must_use]
     pub fn described_by(mut self, anchor: SemanticsAnchor) -> Self {
-        self.configuration
+        self.declared()
             .add_relation(SemanticsRelation::DescribedBy, anchor);
         self
     }
@@ -468,7 +471,7 @@ impl Semantics {
     /// a chart's data table.
     #[must_use]
     pub fn details(mut self, anchor: SemanticsAnchor) -> Self {
-        self.configuration
+        self.declared()
             .add_relation(SemanticsRelation::Details, anchor);
         self
     }
@@ -477,7 +480,7 @@ impl Semantics {
     /// one, overriding the order of the tree.
     #[must_use]
     pub fn flow_to(mut self, anchor: SemanticsAnchor) -> Self {
-        self.configuration
+        self.declared()
             .add_relation(SemanticsRelation::FlowTo, anchor);
         self
     }
@@ -486,7 +489,7 @@ impl Semantics {
     /// invalid.
     #[must_use]
     pub fn error_message(mut self, anchor: SemanticsAnchor) -> Self {
-        self.configuration
+        self.declared()
             .add_relation(SemanticsRelation::ErrorMessage, anchor);
         self
     }
@@ -496,7 +499,7 @@ impl Semantics {
     /// stays in its field.
     #[must_use]
     pub fn active_descendant(mut self, anchor: SemanticsAnchor) -> Self {
-        self.configuration
+        self.declared()
             .add_relation(SemanticsRelation::ActiveDescendant, anchor);
         self
     }
@@ -504,7 +507,7 @@ impl Semantics {
     /// Set whether this form control must be filled before submitting.
     #[must_use]
     pub fn required(mut self, required: bool) -> Self {
-        self.configuration.set_required(required);
+        self.declared().set_required(required);
         self
     }
 
@@ -512,7 +515,7 @@ impl Semantics {
     /// [`Invalid::False`] declares it validated and passed.
     #[must_use]
     pub fn invalid(mut self, invalid: Invalid) -> Self {
-        self.configuration.set_invalid(invalid);
+        self.declared().set_invalid(invalid);
         self
     }
 
@@ -520,28 +523,28 @@ impl Semantics {
     /// link leads to, the step of a process.
     #[must_use]
     pub fn current(mut self, current: Current) -> Self {
-        self.configuration.set_current(current);
+        self.declared().set_current(current);
         self
     }
 
     /// Declare what this node opens when activated.
     #[must_use]
     pub fn has_popup(mut self, popup: HasPopup) -> Self {
-        self.configuration.set_has_popup(popup);
+        self.declared().set_has_popup(popup);
         self
     }
 
     /// Declare how this text field or combo box completes typed text.
     #[must_use]
     pub fn auto_complete(mut self, auto_complete: AutoComplete) -> Self {
-        self.configuration.set_auto_complete(auto_complete);
+        self.declared().set_auto_complete(auto_complete);
         self
     }
 
     /// Declare the axis this control runs along.
     #[must_use]
     pub fn orientation(mut self, orientation: Axis) -> Self {
-        self.configuration.set_orientation(orientation);
+        self.declared().set_orientation(orientation);
         self
     }
 
@@ -549,35 +552,35 @@ impl Semantics {
     /// `aria-keyshortcuts` grammar (`"Control+S"`).
     #[must_use]
     pub fn keyboard_shortcut(mut self, shortcut: impl Into<String>) -> Self {
-        self.configuration.set_keyboard_shortcut(shortcut.into());
+        self.declared().set_keyboard_shortcut(shortcut.into());
         self
     }
 
     /// Set the BCP 47 language of this node's text (`"fr-FR"`).
     #[must_use]
     pub fn language(mut self, language: impl Into<String>) -> Self {
-        self.configuration.set_language(language.into());
+        self.declared().set_language(language.into());
         self
     }
 
     /// Set the address a link leads to or an image came from.
     #[must_use]
     pub fn url(mut self, url: impl Into<String>) -> Self {
-        self.configuration.set_url(url.into());
+        self.declared().set_url(url.into());
         self
     }
 
     /// Set the words a screen reader says for this node's role ("slide").
     #[must_use]
     pub fn role_description(mut self, description: impl Into<String>) -> Self {
-        self.configuration.set_role_description(description.into());
+        self.declared().set_role_description(description.into());
         self
     }
 
     /// Set what an empty text field shows in place of a value.
     #[must_use]
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
-        self.configuration.set_placeholder(placeholder.into());
+        self.declared().set_placeholder(placeholder.into());
         self
     }
 
@@ -585,7 +588,7 @@ impl Semantics {
     /// assistive technology reaches only it and its descendants.
     #[must_use]
     pub fn modal(mut self, modal: bool) -> Self {
-        self.configuration.set_modal(modal);
+        self.declared().set_modal(modal);
         self
     }
 
@@ -594,7 +597,7 @@ impl Semantics {
     /// [`LiveSetting::Off`] keeps it silent inside an enclosing region.
     #[must_use]
     pub fn live_region(mut self, setting: LiveSetting) -> Self {
-        self.configuration.set_live_region(setting);
+        self.declared().set_live_region(setting);
         self
     }
 
@@ -602,7 +605,7 @@ impl Semantics {
     /// changed. Undeclared, an alert or a status is atomic.
     #[must_use]
     pub fn live_atomic(mut self, atomic: bool) -> Self {
-        self.configuration.set_live_atomic(atomic);
+        self.declared().set_live_atomic(atomic);
         self
     }
 
@@ -610,21 +613,21 @@ impl Semantics {
     /// the announcements of its subtree until it is not.
     #[must_use]
     pub fn busy(mut self, busy: bool) -> Self {
-        self.configuration.set_busy(busy);
+        self.declared().set_busy(busy);
         self
     }
 
     /// Set the text direction used when merging text semantics.
     #[must_use]
     pub fn text_direction(mut self, text_direction: TextDirection) -> Self {
-        self.configuration.set_text_direction(text_direction);
+        self.declared().set_text_direction(text_direction);
         self
     }
 
     /// Set the platform semantics role.
     #[must_use]
     pub fn role(mut self, role: SemanticsRole) -> Self {
-        self.configuration.set_role(role);
+        self.declared().set_role(role);
         self
     }
 
@@ -749,7 +752,7 @@ impl Semantics {
     /// one (a spin button, a progress bar) keeps it.
     #[must_use]
     pub fn numeric_range(mut self, range: flui_semantics::NumericRange) -> Self {
-        self.configuration.set_numeric_range(range);
+        self.declared().set_numeric_range(range);
         self
     }
 
@@ -930,9 +933,8 @@ impl Semantics {
     /// does: for a control's node that describes itself (ADR-0322 §1).
     #[must_use]
     pub(crate) fn merging_descendants(mut self) -> Self {
-        self.configuration.set_semantics_boundary(true);
-        self.configuration
-            .set_merging_semantics_of_descendants(true);
+        self.declared().set_semantics_boundary(true);
+        self.declared().set_merging_semantics_of_descendants(true);
         self
     }
 
@@ -941,7 +943,7 @@ impl Semantics {
     /// it, so the controls and texts beneath it stay addressable.
     #[must_use]
     pub fn merge_boundary(mut self, merge_boundary: bool) -> Self {
-        self.configuration.set_merge_boundary(merge_boundary);
+        self.declared().set_merge_boundary(merge_boundary);
         self
     }
 
@@ -953,7 +955,7 @@ impl Semantics {
         mut self,
         selection: Option<flui_semantics::DocumentSelection>,
     ) -> Self {
-        self.configuration.set_document_selection(selection);
+        self.declared().set_document_selection(selection);
         self
     }
 
@@ -1175,25 +1177,20 @@ impl Semantics {
         self
     }
 
-    /// The configuration to mount: the widget's own, plus every owner-local
-    /// action advertised through `route`'s handler.
-    fn configuration_with(&self, route: Option<&SemanticsActionRoute>) -> SemanticsConfiguration {
-        let mut configuration = self.configuration.clone();
-        if let Some(route) = route {
-            for action in self.event_actions.actions() {
-                configuration.add_action(action, route.handler().clone());
-            }
-            if let Some(click) = &self.event_actions.click {
-                let handler = route.handler().clone().offering(click.arguments.clone());
-                configuration.add_action(SemanticsAction::Click, handler);
-            }
-            if self.event_actions.assistive_focus.is_some()
-                && let Some(handler) = route.assistive_focus_handler()
-            {
-                configuration.add_assistive_focus_handler(Rc::clone(handler));
-            }
-        }
-        configuration
+    /// What the node declares, to add to it.
+    fn declared(&mut self) -> &mut SemanticsConfiguration {
+        Rc::make_mut(&mut self.configuration)
+    }
+
+    /// The owner-local actions the render object offers through `route`.
+    fn routed_actions(&self, route: SemanticsActionRoute) -> RoutedActions {
+        let click = self.event_actions.click.as_ref();
+        let actions = click.map(|_| SemanticsAction::Click).into_iter();
+        RoutedActions::new(route, actions.chain(self.event_actions.actions()))
+            .with_click_arguments(
+                click.map_or_else(ArgumentForms::default, |click| click.arguments.clone()),
+            )
+            .hearing_assistive_focus(self.event_actions.assistive_focus.is_some())
     }
 
     /// The custom actions the render object offers beyond the configuration's
@@ -1277,14 +1274,14 @@ impl Semantics {
         route.with_assistive_focus(Self::assistive_focus_route(target))
     }
 
-    /// The route the mounted configuration advertises its actions through.
+    /// The route the mounted node offers its actions through.
     fn shown_route(shown: Option<&RenderSemanticsAnnotations>) -> Option<&SemanticsActionRoute> {
         shown.and_then(RenderSemanticsAnnotations::action_route)
     }
 
     /// Bring the render object's lane registration in line with this build:
     /// replace the table under the existing ticket (keeping its handler, so
-    /// the configuration still compares equal), register one if none exists,
+    /// what the node declares still compares equal), register one if none exists,
     /// or release it when this build has no actions left.
     fn sync_actions(
         &self,
@@ -1426,7 +1423,7 @@ impl ConfiguredView for Semantics {
     ) -> RenderSemanticsAnnotations {
         let route = self.route_while_collected(ctx, shown);
         let has = |option| self.options.contains(option);
-        RenderSemanticsAnnotations::from_configuration(self.configuration_with(route.as_ref()))
+        RenderSemanticsAnnotations::from_configuration(Rc::clone(&self.configuration))
             .with_container(has(SemanticsOptions::CONTAINER))
             .with_explicit_child_nodes(has(SemanticsOptions::EXPLICIT_CHILD_NODES))
             .with_exclude_semantics(has(SemanticsOptions::EXCLUDE_DESCENDANTS))
@@ -1439,7 +1436,7 @@ impl ConfiguredView for Semantics {
                 self.gated_custom_actions(route.as_ref()),
             )
             .with_refresh_sources(self.refresh.iter().cloned())
-            .with_action_route(route)
+            .with_routed_actions(route.map(|route| self.routed_actions(route)))
     }
 
     fn unmounted(&self, ctx: &RenderObjectContext<'_>, last: &RenderSemanticsAnnotations) {

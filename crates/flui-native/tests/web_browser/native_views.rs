@@ -118,7 +118,7 @@ export function positions() {
     return ['flui-native-views', '#flui-canvas', 'flui-pointer']
         .map(element => getComputedStyle(document.querySelector(element)).position).join(' ');
 }
-export function growTheCanvas() { canvas().style.height = '400px'; }
+export function growTheCanvas() { canvas().style.height = '260px'; }
 export function canvasTakes() { return getComputedStyle(canvas()).pointerEvents; }
 // A view of the page's own elements, with a field at its end.
 export function fieldsInABox(name) {
@@ -595,9 +595,9 @@ async fn the_pane_grows_with_the_canvas() {
     let shown = Shown::on(page_canvas);
     let _map = shown.mount("map", PAGE).await;
     shown.frame(&[]);
-    assert_ne!(pressed(60.0, 300.0), "flui-pointer");
+    assert_ne!(pressed(60.0, 230.0), "flui-pointer");
     grow_the_canvas();
-    assert!(until(|| pressed(60.0, 300.0) == "flui-pointer").await);
+    assert!(until(|| pressed(60.0, 230.0) == "flui-pointer").await);
 }
 
 /// A field the user goes to below what the frame shows of a view moves nothing: the page scrolls

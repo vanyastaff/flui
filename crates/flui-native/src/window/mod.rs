@@ -45,6 +45,8 @@ pub(crate) mod android;
 pub(crate) mod apple;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod back_invoked;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) mod bar_icons;
 #[cfg(any(target_os = "android", apple_host, test))]
 pub(crate) mod capabilities;
 #[cfg(any(target_arch = "wasm32", test))]

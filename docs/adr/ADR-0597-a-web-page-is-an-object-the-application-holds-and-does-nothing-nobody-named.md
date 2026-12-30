@@ -8,7 +8,7 @@
 ## Context and problem statement
 
 ADR-0577 lets the interface show a view of the system, and nothing in FLUI makes one. The first need is a web page:
-help, terms, an article, a report, a map a service draws. The gallery holds the code for three systems, 330 lines for Edge alone, and
+help, terms, an article, a report, a map a service draws. The gallery held the code for three systems, 330 lines for Edge alone, and
 each application would write it again. A sign-in is not such a need: Google refuses embedded views and RFC 8252 §8.12
 forbids them, so it goes to the user's browser by the launcher.
 
@@ -69,7 +69,7 @@ that one. Nothing is loaded before the page is first shown. Back, forward and st
 `show_text` and `reload` of a page whose engine was lost ask for another, at once where a widget shows the page and at the next showing otherwise. A page lost
 while it rested gets one at its next showing with no command, and takes its target, not the address it was at. One lost while it was shown stays `Lost` until a command, so that a page
 that kills its engine is not loaded in a loop. A reload of
-a text, or of an address that failed, is the target asked for again, since engines reload a text as an empty page. A text the page went back to is not its target: a reload leaves that one as it is, and is no refusal.
+a text, or of an address that failed, is the target asked for again, since engines reload a text as an empty page. A text the page went back to is not its target: a reload leaves that one as it is, and is no refusal. WebKit keeps no text in its history: back leads past one there, and from one to the page that was shown before it.
 
 ### §2. One place at a time, and one owner of it
 
@@ -97,16 +97,16 @@ The rules are plain data (`WebPageRules`), and one function of the contract crat
 grows for as long as the object lives and passes to a new engine, so that back never leads to a page that is refused. An origin is compared by scheme, host and port of an `HttpUrl`; what is no `HttpUrl` (`javascript:`, `data:`,
 `blob:`, another program's scheme) goes nowhere, and so does the rest, with one exception: a link the user pressed goes to the user's browser, once a second at most. Only a link:
 a form would be sent there without what was typed into it. On WebView2 a pressed navigation may be a script's, and goes as a link does, at the same rate. An engine that cannot tell a pressed link says so, and there it goes nowhere. A window a page asks for
-opens none and is asked as that navigation of the main frame, so that a link with `target="_blank"` is a link. A redirect of a pressed link is that link. The frames inside a page are the page's own matter.
+opens none and is asked as that navigation of the main frame, so that a link with `target="_blank"` is a link; a form that asks for one, by whatever name, is sent from the page itself, as WebView2 names no form that asks for a window (one in a shadow root that the page's HTML declares is not seen, and goes as a link does). One that is refused leaves alone what the application asked for. A redirect of a pressed link is that link. The frames inside a page are the page's own matter.
 
 `Loading::Refused` is of the application's own target and its redirects alone. What a page tried later and was refused leaves `loading` as it was and is counted in `WebPage::refusals()`, with the last address.
 
 **What it says.** The application hears a page through `WebPageRules::hears(origin)`, and `WebPage::on_message` is called with each message at a turn of the owner, where it may write the application's state, for as long as the state that opened the page, or had it shared with itself, is mounted. A message names its origin in the contract's own word (`HttpUrl::origin`), the same on every engine, so that the application compares it whole. At most 64 of at most 64 KiB wait for a callback, and those dropped are counted. A page whose rules name no origin has no channel at all, on every engine. Where some origin is named, WebView2 closes the channel for each document whose origin is not; WKWebView and the `iframe` keep it open. Every message is checked for its frame, its origin and its size.
-There are no commands a page could name.
+There are no commands a page could name. The page speaks by what each engine gives it (`chrome.webview`, `webkit.messageHandlers.flui`, `parent.postMessage`, all three with a text): FLUI adds no name of its own, since it can put none into the page of an `iframe`.
 
 **Text shown as a page** has an origin of nobody's on every engine, is not heard, and is at most 2 MB, the least of the engines'.
 
-**What an engine does by itself** is off: windows, downloads, printing, files dropped on it, the browser's keys, permissions, developer tools. Script dialogs answer as if dismissed. A file field still opens the system's chooser where the engine has one: no engine but the one of macOS lets it be refused, and what the user picks there is the user's to give.
+**What an engine does by itself** is off: windows, downloads, printing, files dropped on it, the browser's keys, permissions, developer tools. Script dialogs answer as if dismissed, but for the one by which a page would keep the application from leaving it (`beforeunload`). A server that asks for a name or a certificate is answered with none, and one whose certificate is not to be trusted is a failure without a way around it. An engine without a switch for one of these has it taken from the page's scripts before they run: `print` on both, `showSaveFilePicker` on Edge. The engine's menu keeps what a reader does with a page: back, reload, copy, paste, a word's spelling. A file field still opens the system's chooser where the engine has one, and what the user picks there is the user's to give; the engine of macOS has none, and nothing opens there. WebKit has no public switch for a file dropped on iOS, for a frame that asks for its cookies and for a picture of the screen, and none before 2026 for the location: a script that runs before the page's own refuses them.
 
 **An engine that does not ask where a page goes** says so (`asks_where_a_page_goes`), and it shows a page only under
 `WebPageRules::anywhere()`, by which the application says that the page may go to any address; any other page is `PageEngine::Unguarded` there. The browser's `iframe` is such an engine. Its `sandbox` leaves out the top window, popups and downloads. It guards nothing from a page at the application's own address, which is the application's own code there: what others write is shown from another origin. The address, the title, the history and a failure are never told there.
@@ -149,16 +149,16 @@ What each engine proves, which its tests hold:
 |---|---|---|---|
 | the main frame spoke | the event of the page and not of a frame | `frameInfo.isMainFrame` | `event.source` is the frame's window |
 | the origin that spoke | `Source` of the message | `frameInfo.securityOrigin` | `event.origin` |
-| a redirect | `IsRedirected` | no public mark at the question. The action is let go unasked while a navigation has begun and not committed, and asked about as soon as the engine says what it was: `didReceiveServerRedirectForProvisionalNavigation` is a redirect, `didStartProvisionalNavigation` a navigation of the page's own; one that may not go is stopped there. The engine's own upgrade of an address to `https` (`upgradeKnownHostsToHTTPS`) is told by neither ([WebKit 246529](https://bugs.webkit.org/show_bug.cgi?id=246529)): it asks about the other address as a redirect of that navigation once it sees it | nothing |
+| a redirect | `IsRedirected` | from macOS 27 and iOS 27, an action of the navigation that is on its way (`mainFrameNavigation`). Before them nothing public tells at the question: the action is let go unasked while a navigation has begun and not committed, and asked about as soon as the engine says what it was. `didReceiveServerRedirectForProvisionalNavigation` is a redirect, `didStartProvisionalNavigation` a navigation of the page's own; one that may not go is stopped there. The engine's own upgrade of an address to `https`, which neither tells ([WebKit 246529](https://bugs.webkit.org/show_bug.cgi?id=246529)), is off (`upgradeKnownHostsToHTTPS`) | nothing |
 | a pressed link | `IsUserInitiated`, a script's on a press too | a navigation of the type `linkActivated` | nothing |
-| a form | a pressed navigation whose `RequestHeaders` name a `Content-Type`; nothing documents it, so a row holds it ("a form posted elsewhere opens no browser") | `formSubmitted` | nothing |
+| a form | a pressed navigation whose `RequestHeaders` name a `Content-Type`; nothing documents it, so a row holds it ("a form opens no browser") | `formSubmitted` | nothing |
 
 ### §5. Where the code lives
 
 The rules, the types, the traits and the state of a page: `flui_platform::web_page`, since a widget names the handle (ADR-0154 §3). `WebPage` and `WebView`: `flui-widgets`. The
 engines: a capability crate of their own, `flui-webview`, whose permission is the network's. The facade has it behind the feature `web-page`.
 
-Windows without Edge's runtime answers `NotOnThisDevice`. A system whose engine is not built answers `NotYetOnThisHost`.
+Edge keeps cookies in the application's folder, `%LOCALAPPDATA%\<id>\web-page`; the pages of an application without an identifier are private and leave none, since the folder is every such application's. Windows without Edge's runtime answers `NotOnThisDevice`. A system whose engine is not built answers `NotYetOnThisHost`.
 
 ### Consequences
 
@@ -168,7 +168,7 @@ Windows without Edge's runtime answers `NotOnThisDevice`. A system whose engine 
 - Bad, because a page that needs the camera, a download or a popup needs a further decision, each a permission named in the rules.
 - Bad, because in a browser the application has to say `anywhere`, and in one without `moveBefore` a page hidden for a tab loads anew.
 - Bad, because an application on Windows needs Edge's runtime, which Windows 10 may lack.
-- Bad, because a refused address may have been asked for once: WebView2 says a `GET` may go out while it waits for the answer, and on WebKit a refused redirect is stopped on its way (§4).
+- Bad, because a refused address may have been asked for once: on a WebKit before 2026 a refused redirect is stopped on its way (§4). WebView2 sends a `GET` while it waits for the answer, and the engine answers that one with nothing, so that a link good for one time is left to the user's browser.
 - Neutral, because cookies are kept in the application's own directory on Windows and in its container on Apple: a choice of another store waits until one is asked for.
 
 ### Confirmation
@@ -177,7 +177,7 @@ Windows without Edge's runtime answers `NotOnThisDevice`. A system whose engine 
   a frame, a long text, the sixty-fifth message).
 - The same file, over a scripted engine: a command before the engine and after its loss, a late report of a navigation that was replaced, a page handed on and back, an engine that refuses, that dies and that panics.
 - `flui-widgets`, `tests/web_page.rs`: what a fact builds, a page that outlives its widget, two widgets of one page, a page of one window's state shown in another, a message to the application, a window without native views.
-- One table of conformance, `flui_platform::testing::web_page`, that every engine runs through, its rows chosen by what the engine asks: the scripted one on every pull request, Edge on the nightly Windows lane, WKWebView on the macOS lane, the `iframe` in Chrome.
+- One table of conformance, `flui_platform::testing::web_page_conformance`, over real pages of two servers of its own, that every engine that asks where a page goes runs through: Edge on the nightly Windows lane, WKWebView on the macOS lane. The `iframe` asks nothing and has tests of its own in Chrome (`crates/flui-webview/src/web/tests.rs`).
 - `perf/size.toml`: the facade without `web-page` has no new package.
 - Rows in `platform-parity.toml` for each host.
 

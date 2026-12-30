@@ -501,7 +501,12 @@ impl<'a> Patch<'a> {
                 self.scratch.unindexed.insert(key);
                 links.extend(before.links().iter().map(|(link, _, _)| link.id()));
                 textures.extend(before.textures().map(|(texture, _)| texture.get()));
-                self.next.holders.remove(key, &before, &mut self.cost);
+                self.next.holders.remove(
+                    key,
+                    &before,
+                    &mut self.scratch.spares.holders,
+                    &mut self.cost,
+                );
             }
             if let Some(after) = after {
                 added.push((key, after));
@@ -519,7 +524,8 @@ impl<'a> Patch<'a> {
             &mut self.cost,
         );
         for (key, after) in added.drain(..) {
-            self.next.index(key, &after, &mut self.cost);
+            self.next
+                .index(key, &after, &mut self.scratch.spares, &mut self.cost);
         }
         self.scratch.bucket_links = links;
         self.scratch.bucket_textures = textures;

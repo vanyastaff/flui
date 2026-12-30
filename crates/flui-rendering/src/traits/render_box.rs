@@ -1059,7 +1059,11 @@ where
         <T as RenderBox>::pinned_before_child(self, child_slot, parent_data)
     }
 
-    fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+    fn inspect_layout(
+        &self,
+        _size: flui_foundation::geometry::Size,
+        out: &mut flui_foundation::inspect::Fields<'_>,
+    ) {
         <T as RenderBox>::inspect_layout(self, out);
     }
 

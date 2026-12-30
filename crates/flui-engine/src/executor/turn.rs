@@ -13,8 +13,8 @@
 use std::sync::Arc;
 
 use flui_foundation::{
-    DebugOverlays, FrameLatency, FrameStamp, GpuFault, PresentGrant, SurfaceGeneration, SwapMode,
-    geometry::DeviceSize, panic::FirstPanic,
+    DebugOverlays, FrameLatency, FrameStamp, FrameTiming, GpuFault, PresentGrant,
+    SurfaceGeneration, SwapMode, geometry::DeviceSize, panic::FirstPanic,
 };
 use flui_layer::{DamageRegion, FullReason, SceneSnapshot, TextureUpdates, TrackTime};
 use flui_platform::{DisplayColor, SettledFrames, SubpixelOrder};
@@ -25,7 +25,7 @@ use super::{
     RasterExecutor, RedrawOwed, Report, SlotFailure, SlotId, SlotSize, SlotVisibility, SurfaceLoss,
     draw::{DrawState, Drawn, draw},
     hold, hold_panic,
-    inbox::{InboxState, SlotInbox, UNDRAINED_GPU_TIMES},
+    inbox::{InboxState, SlotInbox, UNDRAINED_GPU_TIMES, UNDRAINED_TIMINGS},
     over_limit, report, retire,
     shared::SharedState,
     surface::SurfaceEvent,
@@ -98,6 +98,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let previous = turn.slot.forget_tracks();
         let ending = turn.draw(&frame, inbox_wait_us, sampling.at, fault_rebuilds);
         let gpu_times = turn.take_gpu_times();
+        let timings = turn.take_timings();
         if let Some(settled) = ending.told {
             let _told = turn.ask(|backend, id| backend.frame_not_presented(id, settled));
         }
@@ -110,6 +111,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let settlement = Settlement {
             size,
             gpu_times,
+            timings,
             granted,
             passed_over: turn.passed_over(&frame, ending.status, &sampling),
         };
@@ -150,6 +152,7 @@ struct Settings {
     latency: Option<FrameLatency>,
     swap_mode: Option<SwapMode>,
     debug_overlays: Option<DebugOverlays>,
+    times_frames: Option<bool>,
     #[expect(
         clippy::option_option,
         reason = "nothing told and no stripes told are two answers, as in the inbox"
@@ -181,6 +184,7 @@ impl Taken {
             latency: state.latency.take(),
             swap_mode: state.swap_mode.take(),
             debug_overlays: state.debug_overlays.take(),
+            times_frames: state.times_frames.take(),
             subpixels: state.subpixels.take(),
             color: state.color.take(),
         };
@@ -276,6 +280,8 @@ struct Settlement {
     size: Option<SizeAnswer>,
     /// The GPU times read back for earlier frames, the oldest first.
     gpu_times: [Option<GpuFrameTime>; UNDRAINED_GPU_TIMES],
+    /// The parts of time lines the backend had, the oldest first.
+    timings: SmallVec<[FrameTiming; 2]>,
     granted: Option<PresentGrant>,
     /// The ticks of the slot's tracks nobody saw.
     passed_over: u64,
@@ -336,6 +342,7 @@ impl<B: RasterBackend> Turn<'_, B> {
             latency,
             swap_mode,
             debug_overlays,
+            times_frames,
             subpixels,
             color,
         } = settings;
@@ -366,6 +373,12 @@ impl<B: RasterBackend> Turn<'_, B> {
         }
         if let Some(overlays) = debug_overlays {
             self.set(|backend, id| backend.set_debug_overlays(id, overlays));
+        }
+        if let Some(asked) = times_frames {
+            self.set(|backend, id| {
+                backend.time_frames(id, asked);
+                Ok(())
+            });
         }
         if let Some(order) = subpixels {
             self.set(|backend, id| {
@@ -603,6 +616,18 @@ impl<B: RasterBackend> Turn<'_, B> {
         times
     }
 
+    /// The parts of its frames' time lines the backend has, the oldest first; none unless the owner asked
+    /// for them.
+    fn take_timings(&mut self) -> SmallVec<[FrameTiming; 2]> {
+        let mut timings = SmallVec::new();
+        while timings.len() < UNDRAINED_TIMINGS
+            && let Some(timing) = self.ask(B::take_timing).flatten()
+        {
+            timings.push(timing);
+        }
+        timings
+    }
+
     /// The window's picture stands for `frame`, which settles with `status`, or it does not.
     /// Answers the ticks nobody saw since the draw before it.
     fn passed_over(
@@ -641,6 +666,7 @@ impl<B: RasterBackend> Turn<'_, B> {
         let Settlement {
             size,
             gpu_times,
+            timings,
             granted,
             passed_over,
         } = settlement;
@@ -651,6 +677,9 @@ impl<B: RasterBackend> Turn<'_, B> {
         surface_lost(&mut state, &mut self.slot.applied, ending.loss);
         for time in gpu_times.into_iter().flatten() {
             state.hold_gpu_time(time);
+        }
+        for timing in timings {
+            state.hold_timing(timing);
         }
         // Held before the settlement, which carries the mark of every panic held since the slot's
         // last one.

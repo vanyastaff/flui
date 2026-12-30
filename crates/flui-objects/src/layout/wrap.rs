@@ -1059,48 +1059,24 @@ impl RenderWrap {
         Ok(())
     }
 
-    // ── Intrinsics simulation helper ──────────────────────────────────────────
+    // ── Intrinsic cross extent ────────────────────────────────────────────────
 
-    /// Simulate the run-building of [`Self::arrange_runs`] at `max_main`,
-    /// using as a proxy size each child's max-intrinsic main extent, bounded
-    /// by `max_main` as [`Self::child_constraints`] bounds the child, and
-    /// return the total cross-axis extent of the runs kept. The indicator's
-    /// room is its own max-intrinsic main extent: an intrinsic query has no
-    /// constraints to key a kept reserve by.
-    ///
-    /// This is an approximation (a dry layout would be exact), but it
-    /// gives reasonable intrinsic values.
-    fn simulate_wrap_cross(
+    /// The cross extent of the runs the children make with `max_main` to run in: that of a dry
+    /// layout with as much room across as the runs take. A child's own intrinsic extents do not
+    /// answer it, since a child that wraps too is as deep as its runs at the width it is given.
+    fn cross_extent_within(
         &self,
         max_main: f64,
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
-        let child_count = ctx.child_count();
-        let mut extents = Vec::with_capacity(child_count);
-        for i in 0..child_count {
-            extents.push(match self.direction {
-                Axis::Horizontal => {
-                    let w = ctx
-                        .child_max_intrinsic_width(i, f64::INFINITY)?
-                        .min(max_main);
-                    let h = ctx.child_min_intrinsic_height(i, w)?;
-                    (w, h)
-                }
-                Axis::Vertical => {
-                    let h = ctx
-                        .child_max_intrinsic_height(i, f64::INFINITY)?
-                        .min(max_main);
-                    let w = ctx.child_min_intrinsic_width(i, h)?;
-                    (h, w)
-                }
-            });
-        }
-        let reserve = self
-            .indicator_index(child_count)
-            .map(|index| extents[index].0);
-        let (runs, _, _) = self.arrange_runs(&extents, max_main, reserve);
-        Ok(runs.iter().map(|run| run.cross_axis_extent).sum::<f64>()
-            + self.run_spacing * runs.len().saturating_sub(1) as f64)
+        let constraints = match self.direction {
+            Axis::Horizontal => BoxConstraints::new(0.0, max_main, 0.0, f64::INFINITY),
+            Axis::Vertical => BoxConstraints::new(0.0, f64::INFINITY, 0.0, max_main),
+        };
+        let sized = self.compute_runs(constraints, ctx.child_count(), |i, c| {
+            ctx.child_dry_layout(i, c)
+        })?;
+        Ok(self.cross_extent(sized.container))
     }
 }
 
@@ -1372,8 +1348,8 @@ impl RenderBox for RenderWrap {
             Axis::Horizontal => self.widest_child(ctx, |ctx, i| {
                 ctx.child_min_intrinsic_width(i, f64::INFINITY)
             }),
-            // Vertical: simulate column wrapping at the given height.
-            Axis::Vertical => self.simulate_wrap_cross(height, ctx),
+            // Vertical: the columns the children make at the given height.
+            Axis::Vertical => self.cross_extent_within(height, ctx),
         }
     }
 
@@ -1386,8 +1362,8 @@ impl RenderBox for RenderWrap {
             Axis::Horizontal => self.one_run_extent(ctx, |ctx, i| {
                 ctx.child_max_intrinsic_width(i, f64::INFINITY)
             }),
-            // Vertical: simulate column wrapping at the given height.
-            Axis::Vertical => self.simulate_wrap_cross(height, ctx),
+            // Vertical: the columns the children make at the given height.
+            Axis::Vertical => self.cross_extent_within(height, ctx),
         }
     }
 
@@ -1397,8 +1373,8 @@ impl RenderBox for RenderWrap {
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         match self.direction {
-            // Horizontal: simulate row wrapping at the given width.
-            Axis::Horizontal => self.simulate_wrap_cross(width, ctx),
+            // Horizontal: the rows the children make at the given width.
+            Axis::Horizontal => self.cross_extent_within(width, ctx),
             // Worst case: every child in its own column → max of child min heights.
             Axis::Vertical => self.widest_child(ctx, |ctx, i| {
                 ctx.child_min_intrinsic_height(i, f64::INFINITY)
@@ -1412,8 +1388,8 @@ impl RenderBox for RenderWrap {
         ctx: &mut BoxIntrinsicsContext<'_>,
     ) -> flui_rendering::RenderResult<f64> {
         match self.direction {
-            // Horizontal: simulate row wrapping at the given width.
-            Axis::Horizontal => self.simulate_wrap_cross(width, ctx),
+            // Horizontal: the rows the children make at the given width.
+            Axis::Horizontal => self.cross_extent_within(width, ctx),
             Axis::Vertical => self.one_run_extent(ctx, |ctx, i| {
                 ctx.child_max_intrinsic_height(i, f64::INFINITY)
             }),

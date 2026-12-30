@@ -489,18 +489,30 @@ impl PaintClip {
         }
     }
 
+    /// Whether the shape holds nothing at any time. A path is not looked into: one that a function
+    /// gives, or whose curves enclose no area, is not called empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Rect { rect, .. } => rect.is_empty(),
+            Self::RRect { rrect, .. } => rrect.bounds().is_empty(),
+            Self::RSuperellipse { rsuperellipse, .. } => rsuperellipse.bounds().is_empty(),
+            Self::Path { .. } | Self::PathTarget { .. } => false,
+        }
+    }
+
     /// A rectangle that holds the part of the shape inside a box of `size`, for a reader that
-    /// asks what is certainly cut. It may be larger than the shape: the bounds of a path are the
-    /// box, since its own would take a walk over its curves. Of a shape that moves it is the one at rest.
+    /// asks what is certainly cut. It may be larger than the shape: the bounds of a path that a
+    /// function gives are the box, since its own would take a run of that function. Of a shape that
+    /// moves it is the one at rest.
     #[must_use]
     pub fn approximate_bounds(&self, size: Size) -> Rect {
         match self {
             Self::Rect { rect, .. } => *rect,
             Self::RRect { rrect, .. } => rrect.at_rest().outer(),
             Self::RSuperellipse { rsuperellipse, .. } => rsuperellipse.at_rest().outer(),
-            Self::Path { .. } | Self::PathTarget { .. } => {
-                Rect::from_origin_size(Point::ZERO, size)
-            }
+            Self::Path { path, .. } => path.compute_bounds(),
+            Self::PathTarget { .. } => Rect::from_origin_size(Point::ZERO, size),
         }
     }
 }

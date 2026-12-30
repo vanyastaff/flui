@@ -1525,7 +1525,7 @@ impl FocusManager {
     /// reaches them and nothing about `primary_focus` changes.
     ///
     /// Claims nest: the newest one that is still alive, attached and owned by
-    /// this manager is the target ([`Self::unfocused_key_target`]), so a
+    /// this manager is the target (`unfocused_key_target`), so a
     /// nested claimant going away hands the keys back to the one it covered.
     /// Held weakly: the node's owner decides its lifetime. Claiming a node
     /// again moves it to the top.
@@ -1546,7 +1546,7 @@ impl FocusManager {
     /// node is alive, attached and owned by this manager. A node of another
     /// window's tree never qualifies, so a key cannot reach its handlers.
     #[must_use]
-    pub fn unfocused_key_target(&self) -> Option<Rc<FocusNode>> {
+    pub(crate) fn unfocused_key_target(&self) -> Option<Rc<FocusNode>> {
         self.unfocused_key_claims
             .borrow()
             .iter()

@@ -1474,6 +1474,7 @@ mod tests {
     /// commit), and the cycle counts one allocation per state change.
     #[test]
     fn a_hover_and_press_after_the_first_allocate_nothing() {
+        use flui_rendering::layout::Mounted;
         use flui_rendering::testing::RenderTester;
         use flui_rendering::testing::tree::box_node;
         use flui_testing::heap::{CountingAllocator, HeapCounts};
@@ -1490,11 +1491,11 @@ mod tests {
         });
         let controller = WidgetStatesController::new(WidgetStates::NONE);
         build_now(&source, &controller);
-        let mut surface = RenderTester::mount(box_node(
+        let mut surface = RenderTester::mount(box_node(Mounted::new(
             RenderPhysicalModel::new(PaintValue::live(Rc::clone(&source), SURFACE_FILL))
                 .with_elevation(PaintValue::live(Rc::clone(&source), SURFACE_ELEVATION))
                 .with_shadow_color(PaintValue::live(Rc::clone(&source), SURFACE_SHADOW)),
-        ))
+        )))
         .run_frame();
         assert_eq!(source.listener_count(), 1, "the mounted surface's relay");
         let rebuilds = Rc::new(Cell::new(0_u32));

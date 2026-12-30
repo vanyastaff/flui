@@ -174,7 +174,8 @@ pub trait HostWindow: Any + sealed::Sealed + PlatformWindow {
     /// beside the frame of one orientation while a phone turns to the other, in what a window grew
     /// by before its frame came, under a native view that has painted nothing. The composition root
     /// passes the colour the frames clear to (ADR-0469 §1), each new one once. A window with a
-    /// material shows that instead, but under a native view.
+    /// material shows that instead, but under a native view. A phone's system bars take the icons
+    /// that are seen on the colour, until the content asks for others (ADR-0232).
     ///
     /// It does nothing where the host has no such place, or fills it itself.
     fn set_uncovered_color(&self, _color: flui_painting::styling::OpaqueColor) {}

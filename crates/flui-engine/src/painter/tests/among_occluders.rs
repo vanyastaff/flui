@@ -1,6 +1,8 @@
 //! The pass whose occluders hide what lies beneath them takes every kind of draw that has a
 //! twin for it (ADR-0427 §3), and shows what the ordered pass shows.
 
+use std::iter::zip;
+
 use super::{clip_frames::Stage, *};
 use crate::tests::support::shaped_paragraph;
 use flui_foundation::geometry::{Offset, Point, RRect, Radius};
@@ -237,10 +239,12 @@ fn around_the_card(painter: &mut FramePainter, text: &Arc<ShapedParagraph>, draw
     painter.draw_paragraph(text, Point::new(120.0, 120.0), Color::WHITE);
 }
 
+/// Holds two frames of a page to a level a channel: the shaders of the two passes state one coverage
+/// in terms of their own, and Metal and WARP round it apart at an edge.
 fn assert_same(what: &str, shared: &[u8], ordered: &[u8]) {
-    let differing: Vec<_> = std::iter::zip(shared.as_chunks::<4>().0, ordered.as_chunks::<4>().0)
+    let differing: Vec<_> = zip(shared.as_chunks::<4>().0, ordered.as_chunks::<4>().0)
         .enumerate()
-        .filter(|(_, (one, other))| one != other)
+        .filter(|(_, (one, other))| zip(*one, *other).any(|(a, b)| a.abs_diff(*b) > 1))
         .map(|(at, (one, other))| (at as u32 % SIZE.0, at as u32 / SIZE.0, *one, *other))
         .collect();
     assert!(

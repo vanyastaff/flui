@@ -37,8 +37,8 @@ value on rebuild does not repaint.
 default). After each painted frame a presentation probes the middle of its window's
 top edge and stages the topmost style; it delivers it once that frame is on screen
 (presented, or unchanged with no damage), and only when it differs from the last
-delivery, so refused, deferred and surface-withheld frames announce nothing. A frame without the annotation leaves the platform's style
-alone. `WindowExecutionState::Detached` forgets the last delivery, so the next frame
+delivery, so refused, deferred and surface-withheld frames announce nothing. A frame without the annotation
+gives the bar back to its host, which hears of it once (`None`). `WindowExecutionState::Detached` forgets the last delivery, so the next frame
 after reattaching resends. A window without the capability records no delivery, so a
 backend that gains it later still receives the current style.
 
@@ -49,9 +49,17 @@ visibility flag on API 23–29, nothing below 23 (the icon colour is not
 controllable). iOS installs a `FluiViewController` as each attachment's root view
 controller; its `preferredStatusBarStyle` reads the requested style
 (`LightContent` or `DarkContent`), answers
-`Default` until the first delivery so an unannotated window keeps UIKit's style, and a new
+the icons of the window's colour while it has none, and a new
 style calls `setNeedsStatusBarAppearanceUpdate` on the main thread. Desktop and Web
 backends return no capability.
+
+While a bar has no style, Android and iOS draw in it the icons that are seen on the colour the window's frames
+clear to (ADR-0469 §1), which `MaterialApp` and `CupertinoApp` keep the colour of their theme: dark icons where
+black contrasts with it more than white. The clock and Android's buttons are read in a dark application on a
+light phone, and an application of one's own says it with `AppConfig::background`.
+`AppBar` and `CupertinoNavigationBar` name the style that is seen on their own background, and where that is
+translucent on the page's colour of the theme under it; `system_overlay_style` names another. The lookup knows of
+no paint, so a drawer over a bar leaves the bar's style in force, as in Flutter.
 
 ## Verification
 

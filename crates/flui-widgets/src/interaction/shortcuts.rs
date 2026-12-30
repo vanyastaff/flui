@@ -16,10 +16,9 @@
 //! between the focused widget and the `Shortcuts` — a button's activation —
 //! is found (ADR-0079).
 //!
-//! Of the standard text-editing shortcuts, [`DefaultFocusTraversal`] binds only
-//! copy, cut, paste and select-all; the Insert-key clipboard chords
-//! (Ctrl/Shift+Insert, Shift+Delete) and the caret-movement intents are not
-//! bound (`EditableText`'s own key handler moves the caret).
+//! Of the standard text-editing shortcuts, [`DefaultFocusTraversal`] binds the clipboard,
+//! select-all and history chords; the ones that move the caret or delete are not bound
+//! (`EditableText`'s own key handler answers them).
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -37,8 +36,8 @@ use flui_view::{EventContext, EventOutcome};
 
 use super::actions::{
     Actions, ActivateIntent, ActivationPressIntent, AppleTextKey, AppleTextKeyIntent, BackIntent,
-    CopySelectionTextIntent, DirectionalFocusAction, DirectionalFocusIntent, DismissIntent,
-    EnclosingActions, Intent, NextFocusAction, NextFocusIntent, PasteTextIntent,
+    CopySelectionTextIntent, CutInFieldIntent, DirectionalFocusAction, DirectionalFocusIntent,
+    DismissIntent, EnclosingActions, Intent, NextFocusAction, NextFocusIntent, PasteTextIntent,
     PreviousFocusAction, PreviousFocusIntent, SelectAllTextIntent, ShowContextMenuIntent,
     TextHistoryIntent, chain_at, platform_at, resolve,
 };
@@ -622,11 +621,13 @@ impl ViewState<Shortcuts> for ShortcutsState {
 /// | unmodified arrows | [`DirectionalFocusIntent`] | yes |
 /// | Menu, Shift+F10 (Control+Enter on macOS and iOS; Menu alone on Android) | [`ShowContextMenuIntent`] | no |
 ///
-/// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS) copy, cut and paste in
+/// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS), and outside those two Ctrl+Insert and
+/// Shift+Insert, copy, cut and paste in
 /// the focused text field ([`CopySelectionTextIntent`], [`PasteTextIntent`]),
 /// and Ctrl+A (Cmd+A on Apple platforms) selects all its text
 /// ([`SelectAllTextIntent`]). Ctrl+Z undoes, Ctrl+Shift+Z and Ctrl+Y redo
 /// ([`TextHistoryIntent`]; Cmd+Z and Cmd+Shift+Z on Apple platforms).
+/// Shift+Delete cuts in a text field alone, outside macOS and iOS.
 ///
 /// The chords that differ by platform (select all, the clipboard, undo, back and
 /// the context menu) follow the
@@ -696,14 +697,21 @@ enum ClipboardBinding {
 }
 
 /// The clipboard chords `platform` uses: Cmd on macOS and iOS, Control
-/// everywhere else.
-fn clipboard_activators(platform: TargetPlatform) -> [(SingleActivator, ClipboardBinding); 3] {
+/// everywhere else, and there the older Ctrl+Insert and Shift+Insert too. Shift+Delete is
+/// [`CutInFieldIntent`]'s.
+fn clipboard_activators(platform: TargetPlatform) -> Vec<(SingleActivator, ClipboardBinding)> {
     let chord = |key: &str| command_activator(platform, key);
-    [
+    let mut chords = vec![
         (chord("c"), ClipboardBinding::Copy),
         (chord("x"), ClipboardBinding::Cut),
         (chord("v"), ClipboardBinding::Paste),
-    ]
+    ];
+    if !matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS) {
+        let insert = SingleActivator::named(NamedKey::Insert);
+        chords.push((insert.clone().control(), ClipboardBinding::Copy));
+        chords.push((insert.shift(), ClipboardBinding::Paste));
+    }
+    chords
 }
 
 /// The chords that go back one page on `platform`: Cmd+[ on macOS and iOS,
@@ -936,7 +944,7 @@ impl ConventionBindings {
 }
 
 /// [`DefaultFocusTraversal`]'s bindings whose chords differ by platform:
-/// select all and the clipboard on the command modifier, back, and the
+/// select all, the clipboard and history, back, and the
 /// context menu.
 fn convention_bindings(platform: TargetPlatform) -> Vec<Binding> {
     let once = |activator: SingleActivator| activator.allow_repeats(false);
@@ -971,6 +979,9 @@ fn text_bindings(platform: TargetPlatform) -> Vec<Binding> {
         for (activator, intent) in apple_text_activators() {
             bindings.push((activator, Rc::new(intent)));
         }
+    } else {
+        let cut = SingleActivator::named(NamedKey::Delete).shift();
+        bindings.push((cut, Rc::new(CutInFieldIntent)));
     }
     bindings
 }
