@@ -37,7 +37,7 @@
 
 mod activity;
 
-pub use activity::ScriptedActivity;
+pub use activity::{OfferedActivity, ScriptedActivity, ScriptedAnswer};
 
 mod assets;
 

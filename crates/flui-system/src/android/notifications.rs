@@ -248,8 +248,8 @@ mod tests {
     #[test]
     fn the_user_is_asked_once_there_is_something_to_ask() {
         let owner = TestOwner::new();
-        let stand_in = Rc::new(ScriptedActivity::new());
-        owner.offer_activity(Rc::clone(&stand_in) as Rc<dyn ActivityBridge>);
+        let stand_in = ScriptedActivity::new();
+        owner.offer_activity(stand_in.offer());
         let said = Said {
             now: NotificationPermission::NotAsked,
             asked: NotificationPermission::Granted,
@@ -280,14 +280,14 @@ mod tests {
         assert!(!stand_in.is_cancelled(0), "and stays so");
         let again = ask();
         assert_eq!(stand_in.taken(), 1, "one dialog answers both");
-        stand_in.answer(0, ResultCode::Canceled, false);
+        stand_in.answer(0, ResultCode::Canceled);
         for asked in [asked, again] {
             assert_eq!(owner.settle(asked), Ok(Ok(NotificationPermission::Granted)));
         }
         assert_eq!(said.calls.lock().split_off(0), ["ask", "ask"]);
 
         let asked = ask();
-        stand_in.answer(1, REQUEST_PERMISSIONS_NOT_ASKED, false);
+        stand_in.answer(1, REQUEST_PERMISSIONS_NOT_ASKED);
         assert_eq!(owner.settle(asked), Ok(Ok(said.now)));
         assert_eq!(
             said.calls.lock().split_off(0),
@@ -321,9 +321,9 @@ mod tests {
         ] {
             for somebody_asks in [false, true] {
                 let owner = TestOwner::new();
-                let stand_in = Rc::new(ScriptedActivity::new());
-                owner.offer_activity(Rc::clone(&stand_in) as Rc<dyn ActivityBridge>);
-                stand_in.earlier_answer(key_of("flui-system-test.activity", QUESTION), code, false);
+                let stand_in = ScriptedActivity::new();
+                owner.offer_activity(stand_in.offer());
+                stand_in.earlier_answer(key_of("flui-system-test.activity", QUESTION), code);
                 let said = Said {
                     now: NotificationPermission::Denied,
                     asked: NotificationPermission::Denied,
@@ -359,8 +359,8 @@ mod tests {
     #[test]
     fn a_caller_past_the_bound_is_refused() {
         let owner = TestOwner::new();
-        let stand_in = Rc::new(ScriptedActivity::new());
-        owner.offer_activity(Rc::clone(&stand_in) as Rc<dyn ActivityBridge>);
+        let stand_in = ScriptedActivity::new();
+        owner.offer_activity(stand_in.offer());
         let said = Said {
             now: NotificationPermission::NotAsked,
             asked: NotificationPermission::Granted,
@@ -384,7 +384,7 @@ mod tests {
             owner.settle(ask()),
             Ok(Err(Unsupported::new(UnsupportedReason::Unavailable).into()))
         );
-        stand_in.answer(0, ResultCode::Ok, false);
+        stand_in.answer(0, ResultCode::Ok);
         for asked in waiting {
             assert_eq!(owner.settle(asked), Ok(Ok(NotificationPermission::Granted)));
         }

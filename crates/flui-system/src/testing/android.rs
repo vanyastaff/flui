@@ -17,7 +17,7 @@ use crate::dialog::DialogError;
 
 pub(crate) use super::owner::TestOwner;
 pub(crate) use super::window::window;
-pub(crate) use flui_platform::testing::ScriptedActivity;
+pub(crate) use flui_platform::testing::{ScriptedActivity, ScriptedAnswer};
 
 /// The Activity `owner` offers, as a registered provider reaches it.
 pub(crate) fn reach_activity(owner: &TestOwner) -> flui_platform::capability::Activity {

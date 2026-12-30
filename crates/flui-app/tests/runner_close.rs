@@ -929,139 +929,6 @@ fn device_reports(observed: &Observed) -> Vec<DeviceRecovery> {
     observed.device_reports.lock().clone()
 }
 
-/// A close the application asks for through its window's handle is the
-/// owner's close (ADR-0446): refused by the handler or by a hold, it
-/// disposes nothing and is recorded for `CloseReason::Owner`. A quit asked
-/// after it still asks the window as the program's close and waits on that
-/// record; keeping the window open for its owner neither cancels nor carries
-/// out the quit, which goes ahead once its own record is carried out.
-///
-/// Red-check: ask the handle's close as `CloseReason::Program` in the window queue; the record
-/// reads `Program`.
-/// ```diff
-/// src/app/window_control.rs
-/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
-/// +        let _ = asker;
-/// +        if self.router.consult(self.address, CloseReason::Program) != CloseResponse::Close {
-/// ```
-pub(crate) fn a_handle_close_is_the_owners_and_holds_no_quit() {
-    for veto in [Veto::Handler, Veto::Hold] {
-        let observed = Observed::default();
-        let asked = Rc::new(RefCell::new(Vec::new()));
-        let counted = Rc::clone(&asked);
-        let handler = matches!(veto, Veto::Handler).then(|| {
-            CloseRequestHandler::new(move |request| {
-                counted.borrow_mut().push(request.reason());
-                CloseResponse::KeepOpen
-            })
-        });
-        let started = start_with(&observed, handler);
-        let hold = matches!(veto, Veto::Hold).then(|| observed.guard().hold());
-        let pending_reason = || observed.pending().map(|pending| pending.reason());
-
-        observed
-            .window
-            .borrow()
-            .as_ref()
-            .expect("the root mounted with its window's handle")
-            .request_close()
-            .expect("the window is open");
-        started.run.run_owner_turn();
-        started.run.run_owner_turn();
-        assert_nothing_disposed(&observed, &started, &format!("{veto:?}"));
-        assert_eq!(
-            pending_reason(),
-            Some(CloseReason::Owner),
-            "{veto:?}: recorded as the owner's close"
-        );
-
-        ask_quit(&started, QuitFrom::Application);
-        started.run.run_owner_turn();
-        started.run.run_owner_turn();
-        assert_nothing_disposed(&observed, &started, &format!("{veto:?} quit"));
-        if matches!(veto, Veto::Handler) {
-            assert_eq!(
-                *asked.borrow(),
-                [CloseReason::Owner, CloseReason::Program],
-                "the quit asked the window for itself"
-            );
-        }
-
-        observed
-            .pending()
-            .expect("the owner's close waits")
-            .stay_open()
-            .expect("the record is the current one");
-        for _ in 0..3 {
-            started.run.run_owner_turn();
-        }
-        assert_nothing_disposed(&observed, &started, &format!("{veto:?} kept open"));
-        assert_eq!(
-            pending_reason(),
-            Some(CloseReason::Program),
-            "{veto:?}: the quit's own record still waits"
-        );
-
-        match hold {
-            Some(hold) => drop(hold),
-            None => observed
-                .pending()
-                .expect("the quit's close waits")
-                .discard_and_close()
-                .expect("the record is the current one"),
-        }
-        turn_until_stopped(&started.run, 4);
-        assert!(
-            !started.run.is_running(),
-            "{veto:?}: the deferred quit went ahead"
-        );
-        join_ok(started.run);
-    }
-}
-
-/// A close asked through the handle as the user's (a drawn close button) is
-/// put to the close-request handler as `CloseReason::User` by the runner's
-/// window queue, and a refusal is recorded as the user's close.
-///
-/// Red-check: consult every queued close as `CloseReason::Owner` in the window queue; the handler
-/// hears `Owner`.
-/// ```diff
-/// src/app/window_control.rs
-/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
-/// +        let _ = asker;
-/// +        if self.router.consult(self.address, CloseReason::Owner) != CloseResponse::Close {
-/// ```
-pub(crate) fn a_handle_close_the_user_pressed_is_the_users() {
-    let observed = Observed::default();
-    let asked = Rc::new(RefCell::new(Vec::new()));
-    let counted = Rc::clone(&asked);
-    let handler = CloseRequestHandler::new(move |request| {
-        counted.borrow_mut().push(request.reason());
-        CloseResponse::KeepOpen
-    });
-    let started = start_with(&observed, Some(handler));
-
-    observed
-        .window
-        .borrow()
-        .as_ref()
-        .expect("the root mounted with its window's handle")
-        .request_user_close()
-        .expect("the window is open");
-    started.run.run_owner_turn();
-    started.run.run_owner_turn();
-    assert_nothing_disposed(&observed, &started, "user close");
-    assert_eq!(*asked.borrow(), [CloseReason::User], "asked as the user");
-    assert_eq!(
-        observed.pending().map(|pending| pending.reason()),
-        Some(CloseReason::User),
-        "recorded as the user's close"
-    );
-    ask_quit(&started, QuitFrom::Application);
-    turn_until_stopped(&started.run, 6);
-    join_ok(started.run);
-}
-
 /// R21: a lost device whose rebuild keeps failing is rebuilt on its backoff,
 /// not at once: the turn that lost it tries one rebuild, reports the failed
 /// rebuild with the dropped frame, and asks its loop to wake later instead of
@@ -1945,14 +1812,6 @@ fn runner_close() {
                 a_quit_the_window_stays_open_for_is_cancelled,
             ),
             (
-                "a_handle_close_is_the_owners_and_holds_no_quit",
-                a_handle_close_is_the_owners_and_holds_no_quit,
-            ),
-            (
-                "a_handle_close_the_user_pressed_is_the_users",
-                a_handle_close_the_user_pressed_is_the_users,
-            ),
-            (
                 "a_lost_device_waits_out_its_rebuild_backoff",
                 a_lost_device_waits_out_its_rebuild_backoff,
             ),
@@ -2079,10 +1938,12 @@ impl CloseHost for Runner {
 }
 
 impl ClosingApp for RunnerApp {
-    fn turn(&mut self) {
-        let _raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.run.run_owner_turn();
-        }));
+    fn turn(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run.run_owner_turn())).err()
+    }
+
+    fn turns_to_quit(&self) -> usize {
+        2
     }
 
     fn press_close(&mut self, window: usize) {
@@ -2117,6 +1978,25 @@ impl ClosingApp for RunnerApp {
     }
 }
 
+/// The runner keeps every rule of the shared table.
+///
+/// Red-check: ask the handle's close as `CloseReason::Program` in the window queue; the record
+/// reads `Program`.
+/// ```diff
+/// src/app/window_control.rs
+/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
+/// +        let _ = asker;
+/// +        if self.router.consult(self.address, CloseReason::Program) != CloseResponse::Close {
+/// ```
+///
+/// Red-check: consult every queued close as `CloseReason::Owner` in the window queue; the handler
+/// hears `Owner`.
+/// ```diff
+/// src/app/window_control.rs
+/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
+/// +        let _ = asker;
+/// +        if self.router.consult(self.address, CloseReason::Owner) != CloseResponse::Close {
+/// ```
 #[test]
 fn the_runner_keeps_the_close_rules() {
     assert_keeps_the_close_rules(&Runner);

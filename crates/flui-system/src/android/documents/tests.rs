@@ -22,8 +22,8 @@ use crate::dialog::{
 };
 use crate::off_owner::OffOwner;
 use crate::testing::android::{
-    Document, DocumentsStandIn, PickerStandIn, ScriptedActivity, Step, Steps, TestOwner, key_of,
-    window,
+    Document, DocumentsStandIn, PickerStandIn, ScriptedActivity, ScriptedAnswer, Step, Steps,
+    TestOwner, key_of, window,
 };
 
 const TYPES: [(&str, &str); 4] = [
@@ -395,7 +395,7 @@ fn a_document_that_was_not_opened_answers_what_its_provider_threw() {
 /// them.
 struct Bench {
     owner: TestOwner,
-    activity: Rc<ScriptedActivity>,
+    activity: ScriptedActivity,
     picker: Rc<PickerStandIn>,
     window: WindowRef,
     _closer: flui_platform::capability::WindowCloser,
@@ -404,10 +404,8 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let owner = TestOwner::new();
-        let activity = Rc::new(ScriptedActivity::new());
-        owner.offer_activity(
-            Rc::clone(&activity) as Rc<dyn flui_platform::capability::ActivityBridge>
-        );
+        let activity = ScriptedActivity::new();
+        owner.offer_activity(activity.offer());
         let (window, closer) = window();
         Self {
             owner,
@@ -479,7 +477,9 @@ fn an_open_dialog_answers_the_documents_the_picker_named_as_their_contents() {
         Document::new("a.png", "image/png", b"first"),
         Document::new("b.JPG", "image/jpeg", b"second"),
     ]);
-    bench.activity.answer(0, ResultCode::Ok, true);
+    bench
+        .activity
+        .answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
     let picks = bench
         .settle(opening)
         .expect("not abandoned")
@@ -496,7 +496,7 @@ fn an_open_dialog_answers_the_documents_the_picker_named_as_their_contents() {
     assert_eq!(bench.activity.intents_read(), 1);
 
     let backed_out = dialogs.open(OpenRequest::files());
-    bench.activity.answer(1, ResultCode::Canceled, false);
+    bench.activity.answer(1, ResultCode::Canceled);
     assert_eq!(bench.settle(backed_out), Ok(Ok(None)));
     assert_eq!(
         bench.activity.intents_read(),
@@ -545,7 +545,7 @@ fn a_request_the_activity_refuses_or_ends_answers_the_dialog_its_reason() {
 
     // `RESULT_OK` without an `Intent`, and more documents than are read.
     let empty = dialogs.open(OpenRequest::files());
-    bench.activity.answer(1, ResultCode::Ok, false);
+    bench.activity.answer(1, ResultCode::Ok);
     assert_eq!(
         bench.settle(empty),
         Ok(Err(DialogError::Failed(SystemFailure::MalformedAnswer)))
@@ -554,7 +554,9 @@ fn a_request_the_activity_refuses_or_ends_answers_the_dialog_its_reason() {
     bench
         .picker
         .will_answer(vec![Document::default(); MAX_PICKS + 1]);
-    bench.activity.answer(2, ResultCode::Ok, true);
+    bench
+        .activity
+        .answer(2, ScriptedAnswer::with_intent(ResultCode::Ok));
     assert_eq!(
         bench.settle(too_many),
         Ok(Err(DialogError::Failed(SystemFailure::MalformedAnswer)))
@@ -597,7 +599,9 @@ fn a_dialog_let_go_finishes_its_picker_and_stops_the_read_of_its_answer() {
         .picker
         .will_answer(vec![Document::new("a.png", "image/png", b"12345")]);
     let release = bench.picker.hold_reads();
-    bench.activity.answer(1, ResultCode::Ok, true);
+    bench
+        .activity
+        .answer(1, ScriptedAnswer::with_intent(ResultCode::Ok));
     // The answer settles at an owner turn, which starts the worker.
     bench.owner.turn_until(|| {
         bench
@@ -627,7 +631,9 @@ fn a_dialog_let_go_before_its_answer_is_read_reads_nothing() {
     bench
         .picker
         .will_answer(vec![Document::new("a.png", "image/png", b"12345")]);
-    bench.activity.answer(0, ResultCode::Ok, true);
+    bench
+        .activity
+        .answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
     // The answer has arrived; the caller lets go before its owner turn.
     drop(opening);
     // Turns until the owner is idle: the answer's settlement runs among
@@ -718,7 +724,9 @@ fn a_save_completes_once_the_user_chose_whoever_still_waits() {
     bench
         .picker
         .will_answer(vec![Document::new("report.pdf", "application/pdf", b"")]);
-    bench.activity.answer(0, ResultCode::Ok, true);
+    bench
+        .activity
+        .answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
     let saved: SaveResult = bench.settle(saving).expect("not abandoned");
     let location = saved.expect("written").expect("a location");
     assert_eq!(location.file().contents(), Some(&b"report"[..]));
@@ -727,7 +735,9 @@ fn a_save_completes_once_the_user_chose_whoever_still_waits() {
     bench
         .picker
         .will_answer(vec![Document::new("report.pdf", "application/pdf", b"")]);
-    bench.activity.answer(1, ResultCode::Ok, true);
+    bench
+        .activity
+        .answer(1, ScriptedAnswer::with_intent(ResultCode::Ok));
     // The answer has arrived; the caller lets go before its owner turn.
     drop(let_go);
     let wrote = Step::Wrote(0, b"report".to_vec());
@@ -777,7 +787,9 @@ fn a_save_is_the_persons_once_they_chose_its_place() {
     let save = saving.persons();
     assert!(!save.get(), "the picker is on screen");
     bench.picker.will_answer(pdf());
-    bench.activity.answer(0, ResultCode::Ok, true);
+    bench
+        .activity
+        .answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
     bench.owner.turn_until(|| save.get());
 
     let (opened, answer) = ctx.completions().pending::<OpenResult>();
@@ -786,7 +798,9 @@ fn a_save_is_the_persons_once_they_chose_its_place() {
     let is_read = Rc::clone(&read);
     opened.on_complete(move |_| is_read.set(true));
     bench.picker.will_answer(pdf());
-    bench.activity.answer(1, ResultCode::Ok, true);
+    bench
+        .activity
+        .answer(1, ScriptedAnswer::with_intent(ResultCode::Ok));
     bench.owner.turn_until(|| read.get());
     assert!(!hold.persons().get());
 }
@@ -797,15 +811,17 @@ fn a_save_is_the_persons_once_they_chose_its_place() {
 #[test]
 fn an_earlier_activitys_answers_are_claimed_once_and_hold_nothing() {
     let bench = Bench::new();
+    bench.activity.earlier_answer(
+        key_of("file-dialog", OPEN_KEY),
+        ScriptedAnswer::with_intent(ResultCode::Ok),
+    );
+    bench.activity.earlier_answer(
+        key_of("file-dialog", SAVE_KEY),
+        ScriptedAnswer::with_intent(ResultCode::Ok),
+    );
     bench
         .activity
-        .earlier_answer(key_of("file-dialog", OPEN_KEY), ResultCode::Ok, true);
-    bench
-        .activity
-        .earlier_answer(key_of("file-dialog", SAVE_KEY), ResultCode::Ok, true);
-    bench
-        .activity
-        .earlier_answer(key_of("file-dialog", SAVE_KEY), ResultCode::Canceled, false);
+        .earlier_answer(key_of("file-dialog", SAVE_KEY), ResultCode::Canceled);
     bench
         .picker
         .will_answer(vec![Document::new("report.pdf", "application/pdf", b"")]);

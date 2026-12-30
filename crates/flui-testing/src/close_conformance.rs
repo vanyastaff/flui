@@ -11,6 +11,7 @@
 //! host alone plays (another platform's session end, a browser's page, a
 //! budget on the test's clock) is that host's own test.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -37,9 +38,9 @@ pub trait CloseHost {
 /// A running application, its windows named by their place in the roots it
 /// started with.
 pub trait ClosingApp {
-    /// Run one owner turn. A panic of application code in it is the host's to
-    /// report, and does not leave here.
-    fn turn(&mut self);
+    /// Run one owner turn, and return the panic of application code the host
+    /// hands on from it. A host that reports such a panic itself returns none.
+    fn turn(&mut self) -> Option<Box<dyn Any + Send>>;
 
     /// The user closes `window` by its close button.
     fn press_close(&mut self, window: usize);
@@ -49,6 +50,9 @@ pub trait ClosingApp {
 
     /// The application asks itself to quit.
     fn request_quit(&mut self);
+
+    /// How many turns the host takes from a quit nothing holds to its end.
+    fn turns_to_quit(&self) -> usize;
 
     /// Whether the application has ended.
     fn has_ended(&self) -> bool;
@@ -99,8 +103,8 @@ const RULES: &[(&str, Rule)] = &[
         each_window_holds_its_own_close,
     ),
     (
-        "a_guard_survives_a_root_remount",
-        a_guard_survives_a_root_remount,
+        "a_guard_survives_its_contents_replacement",
+        a_guard_survives_its_contents_replacement,
     ),
     (
         "every_due_close_is_carried_out_past_one_that_panics",
@@ -133,6 +137,10 @@ const RULES: &[(&str, Rule)] = &[
     (
         "a_close_handler_is_asked_after_the_guard_and_first_at_a_session_end",
         a_close_handler_is_asked_after_the_guard_and_first_at_a_session_end,
+    ),
+    (
+        "a_session_end_asks_the_handler_before_the_guard_refuses",
+        a_session_end_asks_the_handler_before_the_guard_refuses,
     ),
     (
         "a_cancelled_session_end_withdraws_only_its_own_record",
@@ -256,9 +264,11 @@ fn observe(
     observation
 }
 
-/// Panics as its window detaches.
-#[derive(Clone, StatefulView)]
-struct FailsAsItDetaches;
+/// Panics as its window detaches, and counts that it did.
+#[derive(Clone, Default, StatefulView)]
+struct FailsAsItDetaches {
+    failed: Rc<Cell<usize>>,
+}
 
 struct FailsAsItDetachesState {
     _observation: LifecycleSubscription,
@@ -268,12 +278,13 @@ impl StatefulView for FailsAsItDetaches {
     type State = FailsAsItDetachesState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let failed = Rc::clone(&self.failed);
         FailsAsItDetachesState {
-            _observation: observe(ctx, |state| {
-                assert!(
-                    state != AppLifecycleState::Detached,
-                    "an observer fails as its window detaches"
-                );
+            _observation: observe(ctx, move |state| {
+                if state == AppLifecycleState::Detached {
+                    failed.set(failed.get() + 1);
+                    panic!("an observer fails as its window detaches");
+                }
             }),
         }
     }
@@ -285,14 +296,38 @@ impl ViewState<FailsAsItDetaches> for FailsAsItDetachesState {
     }
 }
 
+/// The application of [`two_held_windows`].
+struct TwoHeld {
+    app: Box<dyn ClosingApp>,
+    first: Seen,
+    second: Seen,
+    /// How many times the first window's observer failed.
+    failed: Rc<Cell<usize>>,
+}
+
+/// Run one turn in which no application code fails.
+#[track_caller]
+fn calm_turn(app: &mut dyn ClosingApp) {
+    if let Some(payload) = app.turn() {
+        std::panic::resume_unwind(payload);
+    }
+}
+
 /// Two windows that hold their close, the first of them failing as it
 /// detaches.
-fn two_held_windows(host: &dyn CloseHost) -> (Box<dyn ClosingApp>, Seen, Seen) {
+fn two_held_windows(host: &dyn CloseHost) -> TwoHeld {
     let (first_root, first) = holding();
     let (second_root, second) = holding();
-    let failing = flui_widgets::Column::new((first_root, FailsAsItDetaches)).boxed();
+    let fails = FailsAsItDetaches::default();
+    let failed = Rc::clone(&fails.failed);
+    let failing = flui_widgets::Column::new((first_root, fails)).boxed();
     let app = host.start(vec![failing, second_root], None);
-    (app, first, second)
+    TwoHeld {
+        app,
+        first,
+        second,
+        failed,
+    }
 }
 
 /// A close the guard holds is recorded, not carried out, and the turn after
@@ -303,15 +338,15 @@ fn a_held_close_is_carried_out_once_the_hold_is_released(host: &dyn CloseHost) {
 
     app.press_close(0);
     assert_eq!(seen.reason(), Some(CloseReason::User));
-    app.turn();
+    calm_turn(&mut *app);
     assert!(!app.is_closed(0), "a held close stays recorded");
     assert_eq!(seen.detached.get(), 0, "a refused close tears nothing down");
 
     seen.release();
-    app.turn();
+    calm_turn(&mut *app);
     assert!(app.is_closed(0), "the released close is carried out");
     assert_eq!(seen.detached.get(), 1);
-    app.turn();
+    calm_turn(&mut *app);
     assert_eq!(seen.detached.get(), 1, "and carried out once");
 }
 
@@ -327,14 +362,14 @@ fn a_decided_close_is_carried_out_past_the_hold(host: &dyn CloseHost) {
     seen.pending()
         .stay_open()
         .expect("the recording is current");
-    app.turn();
+    calm_turn(&mut *app);
     assert!(!app.is_closed(0), "kept open");
 
     app.press_close(0);
     seen.pending()
         .discard_and_close()
         .expect("the recording is current");
-    app.turn();
+    calm_turn(&mut *app);
     assert!(app.is_closed(0), "closed past the hold");
     assert_eq!(seen.detached.get(), 1);
     drop(decision);
@@ -349,14 +384,14 @@ fn each_window_holds_its_own_close(host: &dyn CloseHost) {
 
     app.press_close(1);
     app.press_close(0);
-    app.turn();
+    calm_turn(&mut *app);
     assert!(app.is_closed(1), "nothing holds the second window's close");
     assert_eq!(free.detached.get(), 1);
     assert!(!app.is_closed(0), "the hold refuses its own window's close");
     assert_eq!(held.detached.get(), 0);
 
     held.release();
-    app.turn();
+    calm_turn(&mut *app);
     assert!(app.is_closed(0), "the released close is carried out");
 }
 
@@ -403,7 +438,7 @@ impl ViewState<Swapped> for SwappedState {
 /// The guard belongs to the window, not to its content: a hold taken before
 /// the content is replaced still refuses the close, and the new content finds
 /// the same recorded close.
-fn a_guard_survives_a_root_remount(host: &dyn CloseHost) {
+fn a_guard_survives_its_contents_replacement(host: &dyn CloseHost) {
     let root = Swapped {
         first: Seen::default(),
         second: Seen::default(),
@@ -417,7 +452,7 @@ fn a_guard_survives_a_root_remount(host: &dyn CloseHost) {
         .as_ref()
         .expect("the root is mounted")
         .schedule(RebuildReason::StateChange);
-    app.turn();
+    calm_turn(&mut *app);
 
     app.press_close(0);
     assert_eq!(
@@ -425,11 +460,11 @@ fn a_guard_survives_a_root_remount(host: &dyn CloseHost) {
         Some(CloseReason::User),
         "the new content sees the close the old hold refused"
     );
-    app.turn();
+    calm_turn(&mut *app);
     assert!(!app.is_closed(0));
 
     root.first.release();
-    app.turn();
+    calm_turn(&mut *app);
     assert!(app.is_closed(0), "the released close is carried out");
     assert_eq!(root.second.detached.get(), 1);
 }
@@ -437,12 +472,21 @@ fn a_guard_survives_a_root_remount(host: &dyn CloseHost) {
 /// Two closes released in one turn are both carried out though an observer of
 /// the first window panics.
 fn every_due_close_is_carried_out_past_one_that_panics(host: &dyn CloseHost) {
-    let (mut app, first, second) = two_held_windows(host);
+    let TwoHeld {
+        mut app,
+        first,
+        second,
+        failed,
+    } = two_held_windows(host);
     app.press_close(0);
     app.press_close(1);
     first.release();
     second.release();
-    app.turn();
+    // A host hands the failure on or reports it; the count shows it happened.
+    if let Some(payload) = app.turn() {
+        flui_foundation::panic::discard_payload(payload);
+    }
+    assert_eq!(failed.get(), 1, "the first window's observer failed");
     assert!(app.is_closed(0));
     assert!(
         app.is_closed(1),
@@ -456,11 +500,8 @@ fn a_quit_nothing_holds_closes_every_window(host: &dyn CloseHost) {
     let mut app = host.start(vec![first_root, second_root], None);
     app.request_quit();
     assert!(!app.has_ended(), "the next turn asks the windows");
-    // How many turns the platform takes to stop is the host's.
-    for _ in 0..4 {
-        if !app.has_ended() {
-            app.turn();
-        }
+    for _ in 0..app.turns_to_quit() {
+        calm_turn(&mut *app);
     }
     assert!(app.has_ended(), "nothing held the quit");
     assert_eq!((first.detached.get(), second.detached.get()), (1, 1));
@@ -469,15 +510,24 @@ fn a_quit_nothing_holds_closes_every_window(host: &dyn CloseHost) {
 /// A quit a window's hold refuses waits for the hold: the windows stay as they
 /// were, and the turn after the last release closes them all.
 fn a_quit_a_hold_refuses_waits_for_its_release(host: &dyn CloseHost) {
-    let (mut app, first, second) = two_held_windows(host);
+    let TwoHeld {
+        mut app,
+        first,
+        second,
+        failed,
+    } = two_held_windows(host);
     app.request_quit();
-    app.turn();
+    calm_turn(&mut *app);
     assert!(!app.is_closed(0) && !app.is_closed(1), "held");
     first.release();
-    app.turn();
+    calm_turn(&mut *app);
     assert!(!app.has_ended(), "the second window still holds it");
     second.release();
-    app.turn();
+    // A host hands the failure on or reports it; the count shows it happened.
+    if let Some(payload) = app.turn() {
+        flui_foundation::panic::discard_payload(payload);
+    }
+    assert_eq!(failed.get(), 1, "the first window's observer failed");
     assert!(app.has_ended(), "the released quit closed every window");
 }
 
@@ -488,13 +538,13 @@ fn a_quit_a_window_stays_open_for_is_cancelled(host: &dyn CloseHost) {
     let mut app = host.start(vec![root], None);
     let decision = seen.guard().require_decision();
     app.request_quit();
-    app.turn();
+    calm_turn(&mut *app);
     seen.pending()
         .stay_open()
         .expect("the recording is current");
-    app.turn();
+    calm_turn(&mut *app);
     drop(decision);
-    app.turn();
+    calm_turn(&mut *app);
     assert!(!app.has_ended(), "the window stayed open: the quit is over");
     assert_eq!(seen.detached.get(), 0);
 }
@@ -522,14 +572,14 @@ fn a_quit_asks_the_handler_for_every_window_and_waits_for_each_record(host: &dyn
     let mut app = host.start(vec![first_root, second_root], Some(handler));
 
     app.request_quit();
-    app.turn();
+    calm_turn(&mut *app);
     assert_eq!(*asked.borrow(), [CloseReason::Program; 2]);
     for seen in [&first, &second] {
         assert!(!app.has_ended(), "a record is still waited on");
         seen.pending()
             .discard_and_close()
             .expect("the recording is current");
-        app.turn();
+        calm_turn(&mut *app);
     }
     assert!(app.has_ended(), "both records carried out");
     assert_eq!(asked.borrow().len(), 2, "nobody is asked again");
@@ -552,12 +602,12 @@ fn a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_asks(host: &d
             .expect("a hosted window has a handle")
             .request_close()
             .expect("the window is open");
-        app.turn();
+        calm_turn(&mut *app);
         assert!(!app.is_closed(0), "held={held}: the close was refused");
         assert_eq!(seen.reason(), Some(CloseReason::Owner), "held={held}");
 
         app.request_quit();
-        app.turn();
+        calm_turn(&mut *app);
         let expected: &[CloseReason] = if held {
             &[]
         } else {
@@ -569,7 +619,7 @@ fn a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_asks(host: &d
         seen.pending()
             .stay_open()
             .expect("the recording is current");
-        app.turn();
+        calm_turn(&mut *app);
         assert!(
             !app.has_ended() && !app.is_closed(0),
             "held={held}: staying open for the owner neither ends nor cancels the quit"
@@ -582,7 +632,7 @@ fn a_close_asked_through_the_handle_is_the_owners_and_a_quit_still_asks(host: &d
         seen.pending()
             .discard_and_close()
             .expect("the recording is current");
-        app.turn();
+        calm_turn(&mut *app);
         assert!(app.has_ended(), "held={held}: the quit went ahead");
     }
 }
@@ -601,7 +651,7 @@ fn a_close_asked_as_the_user_through_the_handle_is_the_users(host: &dyn CloseHos
             window.request_close()
         }
         .expect("the window is open");
-        app.turn();
+        calm_turn(&mut *app);
         assert!(!app.is_closed(0), "user={user}: the hold refuses");
         let expected = if user {
             CloseReason::User
@@ -635,13 +685,37 @@ fn a_close_handler_is_asked_after_the_guard_and_first_at_a_session_end(host: &dy
     assert_eq!(app.session_end_releases(), 0, "the refusal holds it");
 
     seen.release();
-    app.turn();
+    calm_turn(&mut *app);
     assert!(app.is_closed(0), "the released close is carried out");
     assert_eq!(
         app.session_end_releases(),
         1,
         "the window that refused lets the session go on"
     );
+}
+
+/// The handler hears the session's end before the guard is asked: with a decision
+/// open, which answers the user's close without the handler, it is asked, lets the
+/// session end, and the decision then refuses it.
+fn a_session_end_asks_the_handler_before_the_guard_refuses(host: &dyn CloseHost) {
+    let asked = Asked::default();
+    let log = Rc::clone(&asked);
+    let letting_close = CloseRequestHandler::new(move |request| {
+        log.borrow_mut().push(request.reason());
+        CloseResponse::Close
+    });
+    let (root, seen) = free();
+    let mut app = host.start(vec![root], Some(letting_close));
+    let _decision = seen.guard().require_decision();
+
+    app.press_close(0);
+    assert!(asked.borrow().is_empty(), "the decision answers the user");
+    assert_eq!(
+        app.end_session(SessionEndPhase::Query),
+        SessionEndAnswer::Block,
+        "the decision refuses the session end"
+    );
+    assert_eq!(*asked.borrow(), [CloseReason::SessionEnd]);
 }
 
 /// A session that ends past a close waiting for the user's decision: the query

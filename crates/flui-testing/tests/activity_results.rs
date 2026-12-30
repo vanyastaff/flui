@@ -12,7 +12,7 @@ use flui_platform::capability::{
     ResultOutcome, ResultRefused, ResultTicket,
 };
 use flui_platform::{Unsupported, UnsupportedReason};
-use flui_testing::host::{HeadlessHost, HeadlessWindow, ScriptedActivity};
+use flui_testing::host::{HeadlessHost, HeadlessWindow, ScriptedActivity, ScriptedAnswer};
 
 use crate::capability_seam::{acquire_capability, acquire_capability_in};
 
@@ -141,7 +141,7 @@ pub(crate) fn an_answer_reaches_the_service_at_the_next_turn() {
     turn(&mut host);
     assert!(picker.codes().is_empty(), "nobody answered");
 
-    activity.answer(0, ResultCode::Ok, true);
+    activity.answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
     assert!(picker.codes().is_empty(), "an answer waits for a turn");
     turn(&mut host);
     assert_eq!(picker.codes(), [Ok(ResultCode::Ok)]);
@@ -156,14 +156,15 @@ pub(crate) fn an_answer_reaches_the_service_at_the_next_turn() {
     drop(ticket);
 
     let _ticket = picker.pick().expect("admitted");
-    activity.answer(1, ResultCode::Ok, true);
+    activity.answer(1, ScriptedAnswer::with_intent(ResultCode::Ok));
     turn(&mut host);
     assert_eq!(picker.activity.take_data(picker.data(), |_| 7), Ok(7));
     assert_eq!(activity.intents_read(), 1);
     assert_eq!(activity.intents_held(), 0, "the host let it go");
 }
-/// A request whose ticket is let go ends as cancelled and frees its place, and
-/// a service holds no more than its bound.
+/// A request whose ticket is let go ends as cancelled and frees its place. One
+/// past the bound is accepted, as on Android, whose main thread refuses it
+/// later: it starts nothing and ends so at a turn.
 pub(crate) fn a_ticket_let_go_ends_its_request_and_frees_its_place() {
     let activity = ScriptedActivity::new();
     let mut host = host(&activity);
@@ -171,61 +172,120 @@ pub(crate) fn a_ticket_let_go_ends_its_request_and_frees_its_place() {
     let mut tickets: Vec<ResultTicket> = (0..MAX_OPEN_REQUESTS_PER_CAPABILITY)
         .map(|_| picker.pick().expect("within the bound"))
         .collect();
-    assert_eq!(
-        picker.pick().map(|_| ()),
-        Err(ResultRefused::TooManyOpen),
-        "one past the bound"
-    );
+    let _past = picker.pick().expect("refused later");
+    assert_eq!(activity.taken(), MAX_OPEN_REQUESTS_PER_CAPABILITY);
+    assert!(picker.codes().is_empty(), "the refusal waits for a turn");
+    turn(&mut host);
+    assert_eq!(picker.codes(), [Err(ResultRefused::TooManyOpen)]);
+
     assert!(!activity.is_cancelled(0));
     drop(tickets.remove(0));
     assert!(activity.is_cancelled(0));
     turn(&mut host);
-    assert_eq!(picker.codes(), [Err(ResultRefused::Cancelled)]);
+    assert_eq!(
+        picker.codes(),
+        [
+            Err(ResultRefused::TooManyOpen),
+            Err(ResultRefused::Cancelled)
+        ]
+    );
     tickets.push(picker.pick().expect("its place is free"));
+    turn(&mut host);
+    assert_eq!(activity.taken(), MAX_OPEN_REQUESTS_PER_CAPABILITY + 1);
+    assert_eq!(picker.codes().len(), 2, "it waits for its answer");
 }
 
-/// Android replaces the Activity while the started one is open, as it does
-/// where the application's process dies behind it: the request ends, and the
-/// answer reaches the service that reattaches in the next run, whether it
-/// reattaches before the answer or after.
+/// How the run that asked ends before its answer.
+#[derive(Debug, Clone, Copy)]
+enum RunEnds {
+    /// Android ends the Activity and the application still runs.
+    ActivityEnds,
+    /// The application quits.
+    Quit,
+    /// The host is dropped, as a process that dies.
+    Dropped,
+}
+
+/// A request outlives its Activity however the run ends: the answer reaches
+/// the service that reattaches in the next run, whether it reattaches before
+/// the answer or after, and the ended run's service reaches neither.
 pub(crate) fn an_answer_that_outlives_its_activity_reaches_the_next_run() {
-    for answered_first in [true, false] {
+    let cases = [RunEnds::ActivityEnds, RunEnds::Quit, RunEnds::Dropped]
+        .into_iter()
+        .flat_map(|ends| [true, false].map(|answered_first| (ends, answered_first)));
+    for (ends, answered_first) in cases {
         let activity = ScriptedActivity::new();
         let mut first = host(&activity);
-        let picker = acquire_capability::<Picker>(&mut first).expect("provided");
-        let _ticket = picker.pick().expect("admitted");
-        activity.finish();
-        assert_eq!(
-            picker.pick().map(|_| ()),
-            Err(ResultRefused::ActivityEnded),
-            "an Activity that ended starts nothing"
-        );
-        turn(&mut first);
-        assert_eq!(picker.codes(), [Err(ResultRefused::ActivityEnded)]);
+        let old = acquire_capability::<Picker>(&mut first).expect("provided");
+        let ticket = old.pick().expect("admitted");
+        match ends {
+            RunEnds::ActivityEnds => {
+                activity.finish();
+                turn(&mut first);
+                assert_eq!(old.codes(), [Err(ResultRefused::ActivityEnded)]);
+            }
+            RunEnds::Quit => {
+                first.request_quit();
+                turn(&mut first);
+                assert!(first.is_retired());
+            }
+            RunEnds::Dropped => {}
+        }
         drop(first);
+        drop(ticket);
+        assert!(
+            !activity.is_cancelled(0),
+            "{ends:?}: its Activity ended first"
+        );
 
         let mut next = host(&activity);
         let picker = acquire_capability::<Picker>(&mut next).expect("provided");
+        assert_eq!(
+            old.pick().map(|_| ()),
+            Err(ResultRefused::ActivityEnded),
+            "{ends:?}: the ended Activity starts nothing"
+        );
+        assert_eq!(
+            old.reattach().map(|_| ()),
+            Err(ResultRefused::ActivityEnded),
+            "{ends:?}: and hears nothing"
+        );
         if answered_first {
-            activity.answer(0, ResultCode::Ok, false);
+            activity.answer(0, ResultCode::Ok);
         }
         let _claim = picker.reattach().expect("one answer is still to come");
         assert_eq!(
             picker.reattach().map(|_| ()),
             Err(ResultRefused::NothingPending),
-            "and only one"
+            "{ends:?}: and only one"
         );
         if !answered_first {
-            activity.answer(0, ResultCode::Ok, false);
+            activity.answer(0, ResultCode::Ok);
         }
         turn(&mut next);
         assert_eq!(
             picker.codes(),
             [Ok(ResultCode::Ok)],
-            "answered_first={answered_first}"
+            "{ends:?}, answered_first={answered_first}"
         );
-        assert_eq!(activity.reattachments(), 2);
     }
+}
+
+/// The closure that fills an `Intent` is the provider's own code: an Activity
+/// it ends starts nothing.
+pub(crate) fn an_activity_that_ends_while_its_intent_is_made_starts_nothing() {
+    let activity = ScriptedActivity::new();
+    let mut host = host(&activity);
+    let picker = acquire_capability::<Picker>(&mut host).expect("provided");
+    let ending = activity.clone();
+    let request = picker
+        .activity
+        .launch_for_result(&picker.completions, PICK, move |_| {
+            ending.finish();
+            true
+        });
+    assert_eq!(request.map(|_| ()), Err(ResultRefused::ActivityEnded));
+    assert_eq!(activity.taken(), 0);
 }
 
 #[test]
@@ -244,6 +304,10 @@ fn activity_results() {
             (
                 "an_answer_that_outlives_its_activity_reaches_the_next_run",
                 an_answer_that_outlives_its_activity_reaches_the_next_run,
+            ),
+            (
+                "an_activity_that_ends_while_its_intent_is_made_starts_nothing",
+                an_activity_that_ends_while_its_intent_is_made_starts_nothing,
             ),
         ],
     );

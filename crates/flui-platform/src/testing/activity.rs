@@ -16,15 +16,17 @@ use crate::capability::{
 };
 
 /// An Android Activity played by a test: it takes a provider's requests and
-/// answers each as the test says, on any host.
+/// answers each as the test says, whatever system the test runs on.
 ///
-/// Cloning shares the one Activity, which the test keeps while a host offers
-/// it. Requests are named by the order they were taken in, from 0. The rules
-/// are the Android host's: a completion settles at an owner turn and once; a
-/// request whose ticket is let go ends as [`ResultRefused::Cancelled`]; a
-/// capability holds at most [`MAX_OPEN_REQUESTS_PER_CAPABILITY`] requests, and
-/// the Activity [`MAX_OPEN_REQUESTS`]; the answer to a request of an Activity
-/// that ended waits for a reattachment under its key.
+/// Cloning shares the one double, which the test keeps while a host
+/// [offers](Self::offer) it. Requests are named by the order they were taken
+/// in, from 0. The rules are the Android host's: a completion settles at an
+/// owner turn and once; a request whose ticket is let go ends as
+/// [`ResultRefused::Cancelled`]; past [`MAX_OPEN_REQUESTS_PER_CAPABILITY`]
+/// activities a capability has started, or [`MAX_OPEN_REQUESTS`] in all, a
+/// request is accepted and then ends as [`ResultRefused::TooManyOpen`], and no
+/// activity starts; the answer to a request of an Activity that ended waits
+/// for a reattachment under its key.
 ///
 /// There is no Java behind it. The frames it lends point at nothing, so a
 /// provider's JNI calls are compiled for Android alone, or stand behind a seam
@@ -33,12 +35,55 @@ use crate::capability::{
 #[derive(Clone, Default)]
 pub struct ScriptedActivity(Rc<Script>);
 
+/// What a started activity answers with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptedAnswer {
+    code: ResultCode,
+    carries_intent: bool,
+}
+
+impl ScriptedAnswer {
+    /// The code `code` with an `Intent`, as a picker answers with what was
+    /// picked. A [`ResultCode`] alone converts into an answer without one.
+    #[must_use]
+    pub const fn with_intent(code: ResultCode) -> Self {
+        Self {
+            code,
+            carries_intent: true,
+        }
+    }
+}
+
+impl From<ResultCode> for ScriptedAnswer {
+    fn from(code: ResultCode) -> Self {
+        Self {
+            code,
+            carries_intent: false,
+        }
+    }
+}
+
+/// One offer of a [`ScriptedActivity`] to a host: one Activity. It has ended
+/// until the host installs it ([`HostBridge::install_activity`]), and again once
+/// a later offer is installed, so a provider of an earlier one reaches nothing.
+///
+/// [`HostBridge::install_activity`]: crate::capability::HostBridge::install_activity
+pub struct OfferedActivity {
+    script: Rc<Script>,
+    ended: Rc<Cell<bool>>,
+}
+
+/// The Activity a host offers now.
+struct Live {
+    mint: ResultMint,
+    /// The offer's mark, set as it ends.
+    ended: Rc<Cell<bool>>,
+}
+
 #[derive(Default)]
 struct Script {
     tokens: ResultTokenMint,
-    mint: RefCell<Option<ResultMint>>,
-    /// The Activity ended and no host offered the next one yet.
-    ended: Cell<bool>,
+    live: RefCell<Option<Live>>,
     taken: RefCell<Vec<Taken>>,
     /// Reattachments whose answer is still to come, oldest first.
     waiting: RefCell<Vec<Open>>,
@@ -80,8 +125,7 @@ enum Stage {
 
 struct Earlier {
     key: RequestKey,
-    code: ResultCode,
-    carries_intent: bool,
+    outcome: Result<ScriptedAnswer, ResultRefused>,
 }
 
 /// An answer's `Intent` nobody took yet.
@@ -114,14 +158,25 @@ impl ScriptedActivity {
         self.0.refuse_next.set(Some(refused));
     }
 
-    /// The answer `code`, with an `Intent` when `carries_intent`, to a request
-    /// an earlier Activity took under `key`: it reaches the oldest
-    /// reattachment waiting under `key`, or waits for the next.
-    pub fn earlier_answer(&self, key: RequestKey, code: ResultCode, carries_intent: bool) {
+    /// The Activity a host offers its providers from the moment it installs
+    /// it ([`HostBridge::install_activity`]); the one offered before ends then.
+    ///
+    /// [`HostBridge::install_activity`]: crate::capability::HostBridge::install_activity
+    #[must_use]
+    pub fn offer(&self) -> Rc<OfferedActivity> {
+        Rc::new(OfferedActivity {
+            script: Rc::clone(&self.0),
+            ended: Rc::new(Cell::new(true)),
+        })
+    }
+
+    /// The answer to a request an earlier Activity took under `key`: it
+    /// reaches the oldest reattachment waiting under `key`, or waits for the
+    /// next. [`MAX_OPEN_REQUESTS`] wait at most; a later one is let go.
+    pub fn earlier_answer(&self, key: RequestKey, answer: impl Into<ScriptedAnswer>) {
         self.0.answer_earlier(Earlier {
             key,
-            code,
-            carries_intent,
+            outcome: Ok(answer.into()),
         });
     }
 
@@ -152,45 +207,28 @@ impl ScriptedActivity {
         matches!(self.0.taken.borrow()[index].stage, Stage::Cancelled)
     }
 
-    /// The activity request `index` started finishes with `code`, and an
-    /// `Intent` when `carries_intent`. If the Activity that took the request
-    /// has ended since, this is an
+    /// The activity request `index` started finishes with `answer`. If the
+    /// Activity that took the request has ended since, this is an
     /// [`earlier_answer`](Self::earlier_answer).
     ///
     /// # Panics
     ///
-    /// When request `index` is cancelled, or ended before.
+    /// When request `index` was never taken, is cancelled, or ended before.
     #[track_caller]
-    pub fn answer(&self, index: usize, code: ResultCode, carries_intent: bool) {
-        self.0.sweep();
-        let (key, stage) = self.0.end(index);
-        match stage {
-            Stage::Open(open) => {
-                let outcome = Ok(self
-                    .0
-                    .result(&open.capability, open.token, code, carries_intent));
-                settle(open.answer, outcome);
-            }
-            Stage::Outlived => self.earlier_answer(key, code, carries_intent),
-            Stage::Ended | Stage::Cancelled => {
-                panic!("request {index} under {key:?} is over: it has no answer to give")
-            }
-        }
+    pub fn answer(&self, index: usize, answer: impl Into<ScriptedAnswer>) {
+        self.0.end(index, Ok(answer.into()));
     }
 
-    /// Request `index` ends without an answer, as `refused` says.
+    /// Request `index` ends without an answer, as `refused` says. If the
+    /// Activity that took the request has ended since, a reattachment under
+    /// its key ends so.
     ///
     /// # Panics
     ///
-    /// When request `index` no longer waits in this Activity.
+    /// When request `index` was never taken, is cancelled, or ended before.
     #[track_caller]
     pub fn end(&self, index: usize, refused: ResultRefused) {
-        self.0.sweep();
-        let (key, stage) = self.0.end(index);
-        let Stage::Open(open) = stage else {
-            panic!("request {index} under {key:?} is over: it cannot end again");
-        };
-        settle(open.answer, Err(refused));
+        self.0.end(index, Err(refused));
     }
 
     /// The Activity ends, as Android ends one it replaces: each open request
@@ -239,29 +277,40 @@ impl fmt::Debug for ScriptedActivity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScriptedActivity")
             .field("taken", &self.taken())
-            .field("ended", &self.0.ended.get())
+            .field("offered", &self.0.live.borrow().is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl Script {
     fn mint(&self) -> ResultMint {
-        self.mint
+        self.live
             .borrow()
-            .clone()
-            .expect("BUG: a provider reaches the Activity through a host, which binds it first")
+            .as_ref()
+            .map(|live| live.mint.clone())
+            .expect("BUG: a request is open only while an Activity is offered")
     }
 
-    /// Request `index` is over; what it was.
+    /// Request `index` ends with `outcome`.
     #[track_caller]
-    fn end(&self, index: usize) -> (RequestKey, Stage) {
-        let mut taken = self.taken.borrow_mut();
-        let taken = &mut taken[index];
-        let over = match taken.stage {
-            Stage::Cancelled => Stage::Cancelled,
-            Stage::Open(_) | Stage::Outlived | Stage::Ended => Stage::Ended,
+    fn end(self: &Rc<Self>, index: usize, outcome: Result<ScriptedAnswer, ResultRefused>) {
+        self.sweep();
+        let (key, stage) = {
+            let mut taken = self.taken.borrow_mut();
+            let taken = &mut taken[index];
+            let over = match taken.stage {
+                Stage::Cancelled => Stage::Cancelled,
+                Stage::Open(_) | Stage::Outlived | Stage::Ended => Stage::Ended,
+            };
+            (taken.key, std::mem::replace(&mut taken.stage, over))
         };
-        (taken.key, std::mem::replace(&mut taken.stage, over))
+        match stage {
+            Stage::Open(open) => self.settle_with(open, outcome),
+            Stage::Outlived => self.answer_earlier(Earlier { key, outcome }),
+            Stage::Ended | Stage::Cancelled => {
+                panic!("request {index} under {key:?} is over: it cannot end again")
+            }
+        }
     }
 
     /// End what the providers let go: the requests as cancelled, the
@@ -286,27 +335,6 @@ impl Script {
         for open in gone {
             settle(open.answer, Err(ResultRefused::Cancelled));
         }
-    }
-
-    /// The answer `code` to the request `token` of `capability`, its `Intent`
-    /// held until the provider takes it.
-    fn result(
-        self: &Rc<Self>,
-        capability: &CapabilityId,
-        token: ResultToken,
-        code: ResultCode,
-        carries_intent: bool,
-    ) -> crate::capability::ActivityResult {
-        let data = carries_intent.then(|| {
-            let (data, hold) = self.mint().data(token, self.let_go());
-            self.held.borrow_mut().push(Held {
-                capability: capability.clone(),
-                token,
-                hold,
-            });
-            data
-        });
-        self.mint().result(code, data)
     }
 
     /// What a provider's drop of a ticket or an `Intent` calls.
@@ -343,13 +371,21 @@ impl Script {
         Ok((open, mint.request(ticket, completion)))
     }
 
-    fn settle_with(self: &Rc<Self>, open: Open, earlier: &Earlier) {
-        let outcome = Ok(self.result(
-            &open.capability,
-            open.token,
-            earlier.code,
-            earlier.carries_intent,
-        ));
+    /// Settle `open` with `outcome`, an `Intent` it carries held until the
+    /// provider takes it.
+    fn settle_with(self: &Rc<Self>, open: Open, outcome: Result<ScriptedAnswer, ResultRefused>) {
+        let outcome = outcome.map(|answer| {
+            let data = answer.carries_intent.then(|| {
+                let (data, hold) = self.mint().data(open.token, self.let_go());
+                self.held.borrow_mut().push(Held {
+                    capability: open.capability.clone(),
+                    token: open.token,
+                    hold,
+                });
+                data
+            });
+            self.mint().result(answer.code, data)
+        });
         settle(open.answer, outcome);
     }
 
@@ -360,15 +396,23 @@ impl Script {
             let at = waiting.iter().position(|open| open.key == answer.key);
             at.map(|at| waiting.remove(at))
         };
-        match oldest {
-            Some(open) => self.settle_with(open, &answer),
-            None => self.earlier.borrow_mut().push_back(answer),
+        if let Some(open) = oldest {
+            self.settle_with(open, answer.outcome);
+            return;
+        }
+        let mut earlier = self.earlier.borrow_mut();
+        if earlier.len() < MAX_OPEN_REQUESTS {
+            earlier.push_back(answer);
         }
     }
 
+    /// End the Activity offered now, if one is.
     fn finish(&self) {
+        let Some(live) = self.live.take() else {
+            return;
+        };
+        live.ended.set(true);
         self.sweep();
-        self.ended.set(true);
         let mut ended = Vec::new();
         for taken in self.taken.borrow_mut().iter_mut() {
             if matches!(taken.stage, Stage::Open(_))
@@ -398,16 +442,53 @@ impl Script {
     }
 }
 
-impl ActivityBridge for ScriptedActivity {
-    /// The Activity a host offers from now on. One that was offered before
-    /// ends first, since its owner's providers went with it.
-    fn bind(&self, mint: ResultMint) {
-        let offered_before = self.0.mint.borrow().is_some();
-        if offered_before && !self.0.ended.get() {
-            self.0.finish();
+impl OfferedActivity {
+    /// The Activity ends, unless it has already: what [`ScriptedActivity::finish`]
+    /// does, while no later offer took its place. A host calls it before its
+    /// providers go, as Android's does, so an answer still to come waits for
+    /// the next Activity.
+    pub fn end(&self) {
+        if !self.ended.get() {
+            self.script.finish();
         }
-        self.0.mint.replace(Some(mint));
-        self.0.ended.set(false);
+    }
+
+    /// Whether `capability` may launch now. An activity that is started holds
+    /// its place in Android, which answers one past the bound later.
+    fn admits(&self, capability: &CapabilityId) -> Result<(), ResultRefused> {
+        if self.ended.get() {
+            return Err(ResultRefused::ActivityEnded);
+        }
+        self.script.sweep();
+        let held = self.script.held.borrow();
+        let mine = held
+            .iter()
+            .filter(|held| held.capability == *capability)
+            .count();
+        if held.len() >= MAX_OPEN_REQUESTS || mine >= MAX_OPEN_REQUESTS_PER_CAPABILITY {
+            return Err(ResultRefused::TooManyOpen);
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for OfferedActivity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OfferedActivity")
+            .field("ended", &self.ended.get())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ActivityBridge for OfferedActivity {
+    /// The Activity a host offers from now on; the one offered before ends.
+    fn bind(&self, mint: ResultMint) {
+        self.script.finish();
+        self.ended.set(false);
+        self.script.live.replace(Some(Live {
+            mint,
+            ended: Rc::clone(&self.ended),
+        }));
     }
 
     fn launch_for_result(
@@ -417,38 +498,28 @@ impl ActivityBridge for ScriptedActivity {
         key: RequestKey,
         intent: &mut dyn FnMut(IntentFrame) -> bool,
     ) -> Result<ResultRequest, ResultRefused> {
-        let script = &self.0;
-        if script.ended.get() {
-            return Err(ResultRefused::ActivityEnded);
-        }
-        script.sweep();
+        let script = &self.script;
+        self.admits(capability)?;
         if let Some(refused) = script.refuse_next.take() {
             return Err(refused);
-        }
-        let of_this = |name: &RequestKey| name.capability() == key.capability();
-        let (held, mine) = {
-            let held = script.held.borrow();
-            let mine = held
-                .iter()
-                .filter(|held| held.capability == *capability)
-                .count();
-            (held.len(), mine)
-        };
-        if script.unanswered(|_| true) >= MAX_OPEN_REQUESTS
-            || script.unanswered(of_this) >= MAX_OPEN_REQUESTS_PER_CAPABILITY
-            || held >= MAX_OPEN_REQUESTS
-            || mine >= MAX_OPEN_REQUESTS_PER_CAPABILITY
-        {
-            return Err(ResultRefused::TooManyOpen);
         }
         if !intent(IntentFrame::new(empty_frame(), NonNull::dangling())) {
             return Err(ResultRefused::IntentNotMade);
         }
+        // The closure is the provider's: it may have launched, or ended this.
+        self.admits(capability)?;
+        let of_this = |name: &RequestKey| name.capability() == key.capability();
+        let too_many = script.unanswered(|_| true) >= MAX_OPEN_REQUESTS
+            || script.unanswered(of_this) >= MAX_OPEN_REQUESTS_PER_CAPABILITY;
         let (open, request) = script.open(completions, capability, key)?;
-        script.taken.borrow_mut().push(Taken {
-            key,
-            stage: Stage::Open(open),
-        });
+        if too_many {
+            settle(open.answer, Err(ResultRefused::TooManyOpen));
+        } else {
+            script.taken.borrow_mut().push(Taken {
+                key,
+                stage: Stage::Open(open),
+            });
+        }
         Ok(request)
     }
 
@@ -458,9 +529,9 @@ impl ActivityBridge for ScriptedActivity {
         capability: &CapabilityId,
         key: RequestKey,
     ) -> Result<ResultRequest, ResultRefused> {
-        let script = &self.0;
+        let script = &self.script;
         script.reattachments.set(script.reattachments.get() + 1);
-        if script.ended.get() {
+        if self.ended.get() {
             return Err(ResultRefused::ActivityEnded);
         }
         script.sweep();
@@ -483,7 +554,7 @@ impl ActivityBridge for ScriptedActivity {
         }
         let (open, request) = script.open(completions, capability, key)?;
         match earlier {
-            Some(earlier) => script.settle_with(open, &earlier),
+            Some(earlier) => script.settle_with(open, earlier.outcome),
             None => script.waiting.borrow_mut().push(open),
         }
         Ok(request)
@@ -495,8 +566,8 @@ impl ActivityBridge for ScriptedActivity {
         data: ResultIntent,
         f: &mut dyn FnMut(JniFrame),
     ) -> Result<(), DataRefused> {
-        let script = &self.0;
-        if !script.mint().made(&data) {
+        let script = &self.script;
+        if self.ended.get() || !script.mint().made(&data) {
             return Err(DataRefused::NotHeld);
         }
         {
@@ -522,12 +593,15 @@ impl ActivityBridge for ScriptedActivity {
     /// Work is refused with the next refusal the test queued, else run at once
     /// with a frame that lends nothing, as if the main thread took it.
     fn post(&self, work: PostedWork) {
-        let script = &self.0;
+        let script = &self.script;
         script.posts.set(script.posts.get() + 1);
+        if self.ended.get() {
+            work.refuse(MainThreadRefused::ActivityEnded);
+            return;
+        }
         let refusal = script.post_refusals.borrow_mut().pop_front();
         match refusal {
             Some(reason) => work.refuse(reason),
-            None if script.ended.get() => work.refuse(MainThreadRefused::ActivityEnded),
             None => work.run(empty_frame()),
         }
     }

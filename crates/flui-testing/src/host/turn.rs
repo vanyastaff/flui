@@ -42,6 +42,9 @@ impl HeadlessHost {
     /// held write; a panic goes to `first`.
     fn quit_into(&mut self, first: &mut FirstPanic) {
         self.quit.clear();
+        // As in `close_presentation`; a quit closes the first window with others open.
+        let ending = self.activity.take();
+        first.contain(move || drop(ending));
         self.quit_windows(first);
         self.close_every_window(first);
         first.contain(|| self.write_published());

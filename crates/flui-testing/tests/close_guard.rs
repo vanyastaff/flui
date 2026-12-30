@@ -1,6 +1,9 @@
 //! A presentation's close guard as its host consults it: a held close is
 //! recorded instead of carried out, and the pump after the last hold is
-//! released carries it out once.
+//! released carries it out once. The rules every host keeps are
+//! `close_conformance`'s, run here on this host; the rows beside them are what
+//! only it shows: the platform or page its window plays, its manual clock, and
+//! the panics it hands to the test.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,6 +12,7 @@ use std::time::Duration;
 use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
 use flui_testing::close_conformance::{CloseHost, ClosingApp, assert_keeps_the_close_rules};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
+use flui_testing::widgets::{lay_out, tight};
 use flui_view::{
     AppLifecycleState, BoxedView, BuildContext, CloseGuard, CloseHold, CloseReason, IntoView,
     LifecycleContext, StatefulView, View, ViewState,
@@ -161,6 +165,66 @@ fn two_held_windows() -> (
     .expect("second root");
     let _ = host.pump(Duration::ZERO);
     (host, first, second, failing, other)
+}
+
+/// The guard belongs to the presentation, not to the root: a hold taken
+/// before the root is replaced still refuses the close, and the new root
+/// finds the same recorded close.
+pub(crate) fn a_guard_survives_a_root_remount() {
+    let first = Seen::default();
+    let mut tree = lay_out(
+        Guarded {
+            hold: true,
+            seen: first.clone(),
+        },
+        tight(10.0, 10.0),
+    );
+    tree.pump_widget(flui_widgets::SizedBox::new(10.0, 10.0));
+    let second = Seen::default();
+    tree.pump_widget(Guarded {
+        hold: false,
+        seen: second.clone(),
+    });
+
+    assert!(
+        !tree.request_close(CloseReason::User),
+        "the hold from before the remount still refuses the close"
+    );
+    let guard = second.guard.borrow().clone().expect("guard acquired");
+    assert_eq!(
+        guard.pending().map(|pending| pending.reason()),
+        Some(CloseReason::User),
+        "the remounted root sees the same guard"
+    );
+
+    first.holds.borrow_mut().clear();
+    tree.pump_for(Duration::ZERO);
+    assert_eq!(
+        second.detached.get(),
+        1,
+        "the released close is carried out"
+    );
+}
+
+/// Two closes released in one turn are both carried out though the first
+/// one's observer panics: the panic reaches the test once both closed.
+///
+/// Fails against a turn that carries the closes out uncontained: the second
+/// window, its close already taken out of its guard, stays open.
+pub(crate) fn a_panicking_close_reaches_the_test_once_every_due_close_is_done() {
+    let (mut host, first, second, failing, other) = two_held_windows();
+    assert!(!host.request_close(first, CloseReason::User));
+    assert!(!host.request_close(second, CloseReason::User));
+    failing.holds.borrow_mut().clear();
+    other.holds.borrow_mut().clear();
+
+    let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.pump(Duration::ZERO)));
+    assert!(turn.is_err(), "the observer's panic reaches the test");
+    assert!(host.is_closed(first));
+    assert!(
+        host.is_closed(second),
+        "the second close was carried out past the first one's panic"
+    );
 }
 
 /// A close the program asked for that a hold refused is, once the hold is
@@ -345,60 +409,6 @@ fn keeping_open(asked: &Rc<RefCell<Vec<CloseReason>>>) -> CloseRequestHandler {
         asked.borrow_mut().push(request.reason());
         CloseResponse::KeepOpen
     })
-}
-
-/// A close handler that records the reason of every close it is asked and
-/// lets the window close.
-fn letting_close(asked: &Rc<RefCell<Vec<CloseReason>>>) -> CloseRequestHandler {
-    let asked = Rc::clone(asked);
-    CloseRequestHandler::new(move |request| {
-        asked.borrow_mut().push(request.reason());
-        CloseResponse::Close
-    })
-}
-
-/// A session-end close the test asks for is put to the window as a runner's
-/// session-end query puts it, the handler before the guard, while the user's
-/// close still asks the guard first: with a decision open, the handler hears
-/// the session end, and the decision then refuses it.
-///
-/// Fails against a host that asks the guard first for every reason: the
-/// decision refuses the session end and the handler is never asked.
-pub(crate) fn a_session_end_close_asks_the_handler_before_the_guard() {
-    use flui_platform::TargetPlatform;
-
-    let asked = Rc::new(RefCell::new(Vec::new()));
-    let mut host = HeadlessHost::new(
-        HeadlessWindow::new(10, 10)
-            .with_platform(TargetPlatform::Windows)
-            .with_close_request_handler(letting_close(&asked)),
-    );
-    let seen = Seen::default();
-    host.attach(&Guarded {
-        hold: false,
-        seen: seen.clone(),
-    })
-    .expect("root");
-    let _ = host.pump(Duration::ZERO);
-    let window = host.primary_window();
-    let guard = seen.guard.borrow().clone().expect("guard acquired");
-    let decision = guard.require_decision();
-
-    assert!(!host.request_close(window, CloseReason::User));
-    assert!(
-        asked.borrow().is_empty(),
-        "the decision answers the user's close before the handler"
-    );
-    assert!(
-        !host.request_close(window, CloseReason::SessionEnd),
-        "the decision refuses the session end"
-    );
-    assert_eq!(
-        *asked.borrow(),
-        [CloseReason::SessionEnd],
-        "the handler heard the session end before the guard refused it"
-    );
-    drop(decision);
 }
 
 /// Advances its host's clock by `spent` as the session-ended notice reaches
@@ -599,6 +609,14 @@ fn close_guard_hosting() {
         "close_guard_hosting",
         &[
             (
+                "a_guard_survives_a_root_remount",
+                a_guard_survives_a_root_remount as fn(),
+            ),
+            (
+                "a_panicking_close_reaches_the_test_once_every_due_close_is_done",
+                a_panicking_close_reaches_the_test_once_every_due_close_is_done,
+            ),
+            (
                 "a_window_of_another_window_system_is_refused",
                 a_window_of_another_window_system_is_refused,
             ),
@@ -609,10 +627,6 @@ fn close_guard_hosting() {
             (
                 "a_session_end_steps_panic_is_kept_before_the_host_logs_it",
                 a_session_end_steps_panic_is_kept_before_the_host_logs_it,
-            ),
-            (
-                "a_session_end_close_asks_the_handler_before_the_guard",
-                a_session_end_close_asks_the_handler_before_the_guard,
             ),
             (
                 "a_session_end_spends_the_budget_on_the_hosts_clock",
@@ -663,11 +677,15 @@ impl CloseHost for Headless {
 }
 
 impl ClosingApp for HeadlessApp {
-    fn turn(&mut self) {
-        // The host raises what a runner logs.
-        let _raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.host.pump(Duration::ZERO)
-        }));
+    fn turn(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = self.host.pump(Duration::ZERO);
+        }))
+        .err()
+    }
+
+    fn turns_to_quit(&self) -> usize {
+        1
     }
 
     fn press_close(&mut self, window: usize) {

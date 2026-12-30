@@ -58,6 +58,8 @@ pub struct HeadlessWindow {
     pub(super) assets: flui_platform::assets::AssetBundle,
     /// What the host offers the application's providers beside the window.
     pub(super) host_bridge: flui_platform::capability::HostBridge,
+    /// The Activity its host offers ([`with_activity`](Self::with_activity)).
+    pub(super) activity: Option<flui_platform::testing::ScriptedActivity>,
     pub(super) display: Cell<Option<DisplayId>>,
     /// Whether the platform lets the window run, as the test last reported it.
     pub(super) execution: Cell<flui_platform::WindowExecutionState>,
@@ -401,6 +403,7 @@ impl HeadlessWindow {
                 flui_platform::testing::MemoryAssets::new(),
             )),
             host_bridge: flui_platform::capability::HostBridge::new(),
+            activity: None,
             display: Cell::new(None),
             execution: Cell::new(flui_platform::WindowExecutionState::Running),
             focused: Cell::new(true),
@@ -445,16 +448,14 @@ impl HeadlessWindow {
     /// and what the test answers there reaches the provider at the next turn.
     /// Without it a provider sees no Activity, as on every other system.
     ///
-    /// A second window offered the same `activity` is the Activity Android starts
-    /// in place of the first: the first ends as this is called, and an answer
-    /// still to come reaches the provider that reattaches in the second.
-    ///
-    /// The bridge is the primary window's: of a window the host opens later it
-    /// is not read.
+    /// The Activity starts with the host and ends as its last window closes or
+    /// it is dropped, before its widgets go. A second host over the same
+    /// `activity` offers the one Android starts next: an answer still to come
+    /// reaches the provider that reattaches there. Of a window the host opens
+    /// later `activity` is not read.
     #[must_use]
-    pub fn with_activity(self, activity: &flui_platform::testing::ScriptedActivity) -> Self {
-        let offered = Rc::new(activity.clone());
-        drop(self.host_bridge.install_activity(Some(offered)));
+    pub fn with_activity(mut self, activity: &flui_platform::testing::ScriptedActivity) -> Self {
+        self.activity = Some(activity.clone());
         self
     }
 

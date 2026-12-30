@@ -10,7 +10,7 @@ use flui_sdk::platform::capability::{Capability, CapabilityRegistrar, Plugin, Pr
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{LifecycleContext, LifecycleContextExt};
 use flui_sdk::widgets::SizedBox;
-use flui_testing::scenario::{ScriptedActivity, TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{ScriptedActivity, ScriptedAnswer, TestWindow, Tester, WindowSpec};
 
 /// The package's capability: the battery level, as a percentage.
 enum Battery {}
@@ -278,7 +278,7 @@ fn a_package_tests_what_an_activity_answers() {
     let picker = answered.expect("the window has an Activity");
 
     picker.pick().expect("the Activity starts it");
-    activity.answer(0, ResultCode::Ok, true);
+    activity.answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
     tester.pump();
     picker.pick().expect("the Activity starts it");
     activity.finish();

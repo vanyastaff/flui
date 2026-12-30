@@ -339,8 +339,8 @@ mod tests {
         use crate::testing::android::{ScriptedActivity, TestOwner, reach_activity};
 
         let owner = TestOwner::new();
-        let stand_in = Rc::new(ScriptedActivity::new());
-        owner.offer_activity(Rc::clone(&stand_in) as Rc<dyn ActivityBridge>);
+        let stand_in = ScriptedActivity::new();
+        owner.offer_activity(stand_in.offer());
         let activity = reach_activity(&owner);
         let dismissed = Arc::new(AtomicUsize::new(0));
         let make = |dismissed: &Arc<AtomicUsize>| -> Dismissal {
