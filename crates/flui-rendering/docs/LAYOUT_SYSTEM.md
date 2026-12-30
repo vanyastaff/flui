@@ -68,7 +68,7 @@ For padding, derive deflated child constraints and reinflate the successful size
 the actual [`RenderPadding`](../../flui-objects/src/layout/padding.rs)
 implementation demonstrates this. Variable-child containers use indexed
 measurement and typed parent data. [`RenderFlex`](../../flui-objects/src/layout/flex.rs)
-performs the allocation and positioning passes; it propagates rejected child
+is a `BoxLayout`: one body for its layout and for every question; it propagates rejected child
 measurements instead of continuing with fabricated dimensions.
 
 ## Intrinsics, dry layout and baselines

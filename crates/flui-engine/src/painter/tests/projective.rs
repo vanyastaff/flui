@@ -189,3 +189,28 @@ fn a_command_matrix_with_a_perspective_row_draws_nothing_past_the_debug_check() 
         "nothing is drawn under the collapsed transform"
     );
 }
+
+/// What a turned layer holds is drawn an even number of pixels off where its parent would draw it: a shader takes
+/// its derivatives over the same quads of pixels, wherever the layer shows.
+///
+/// Red-check: round the move to whole pixels in `FramePainter::open_projection`.
+#[test]
+fn a_projective_layers_input_moves_by_an_even_number_of_pixels() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("Projective move");
+    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, SIZE);
+    for step in 0..8 {
+        let place = Matrix4::translation(f64::from(step), f64::from(2 * step), 0.0);
+        let layer = TransformLayer::at_rest(place * turned_card());
+        let scope = painter.open_transform_layer(&layer);
+        let origin = painter
+            .state
+            .current_transform_matrix()
+            .transform_point(0.0, 0.0);
+        painter.close_transform_layer(scope);
+        assert_ne!(origin, (0.0, 0.0), "step {step}: the layer shows elsewhere");
+        for along in <[f64; 2]>::from(origin) {
+            let off = along / 2.0;
+            assert!((off - off.round()).abs() < 1e-6, "step {step}: {origin:?}");
+        }
+    }
+}

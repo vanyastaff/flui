@@ -377,11 +377,11 @@ mod tests {
     use super::*;
     use crate::{
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-        ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer, DecorationMotionLayer,
-        DecorationTrack, EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer, LayerLink,
-        LeaderLayer, MeshMotionLayer, MeshSurfaceLayer, MeshTrack, OffsetLayer, OpacityLayer,
-        OverPopupsLayer, PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack,
-        TrackSample, TrackTime, TransformTrack,
+        ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer, DecorationTrack, EffectReach,
+        FollowerLayer, GroupComposite, ImageFilterLayer, LayerLink, LeaderLayer, MeshMotionLayer,
+        MeshSurfaceLayer, MeshTrack, OffsetLayer, OpacityLayer, OverPopupsLayer, PictureLayer,
+        PictureMotionLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample,
+        TrackTime, TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -411,7 +411,7 @@ mod tests {
             Layer::Popup(_) => 16,
             Layer::OverPopups(_) => 17,
             Layer::MeshMotion(_) => 18,
-            Layer::DecorationMotion(_) => 19,
+            Layer::PictureMotion(_) => 19,
             Layer::Crossing(_) => 20,
         }
     }
@@ -561,7 +561,7 @@ mod tests {
             Layer::from(MeshMotionLayer::new(MeshTrack::still(
                 MeshGradient::try_even(2, [Color::RED; 4]).expect("two rows of two"),
             ))),
-            Layer::from(DecorationMotionLayer::new(
+            Layer::from(PictureMotionLayer::decoration(
                 DecorationTrack::still(BoxDecoration::with_color(Color::RED)),
                 BOX,
                 DevicePixelRatio::ONE,

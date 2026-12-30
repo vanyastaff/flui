@@ -5201,9 +5201,15 @@ for the host's input method, and the cursor is the input's (below).
 Commands go to the server (title, place, size, `WM_NORMAL_HINTS`,
 `_MOTIF_WM_HINTS`, map and the ICCCM withdraw) or to the window manager (the
 EWMH `_NET_WM_STATE`, `WM_CHANGE_STATE` and `_NET_ACTIVE_WINDOW` messages); a
-window not mapped yet asks its mode in its own `_NET_WM_STATE`, which the window
-manager reads as it maps it, so a window opened in a mode is mapped only once
-the property holds it. Logical numbers become 16-bit X11 coordinates and
+window not mapped keeps the mode and the level it is to be mapped with, and its
+place, in `ToMap`, since the window manager takes all three back as it lets go
+of a window that hides. It writes the level to its own `_NET_WM_STATE`, which the
+window manager reads as it maps the window, and the mode too where the window has
+no place of its own; one that has a place asks for its mode at `MapNotify`, after
+the window manager took that place as the one to return to
+(`a_window_hidden_and_shown_keeps_its_mode_level_and_place`,
+`a_window_hidden_and_shown_in_one_turn_is_as_it_was_last_asked_to_be`). Logical
+numbers become 16-bit X11 coordinates and
 extents only when they are finite and fit (`window::linux::x11::placement`).
 
 The icon is `_NET_WM_ICON`, written before the window is mapped, at an icon theme's sizes up to
@@ -5297,7 +5303,11 @@ loop holds it by the hook `owner::linux::x11::LoopInput` and hands it every
 event before the windows. A core `FocusOut` the input follows and leaves to
 the window too, which hears it even when a handler panicked at what the input
 delivered first: the loop catches that panic, hands the window the event and
-raises the panic after. A window reaches the input through the loop as it
+raises the panic after. Another client's grab of the keyboard moves no focus and
+takes the key events, so at each `KeymapNotify`, which the server sends as the focus
+comes back from it too, the input releases the keys it holds that the server says are up
+(`a_key_let_go_under_a_grab_is_released_as_the_grab_ends`).
+A window reaches the input through the loop as it
 opens (its capabilities, then `window_opened` with an `InputTarget`: its
 `WindowRef`, its delivery and the `WindowScale` the window updates as it reads
 its display), as it closes (`window_closed`, keyed by identity, so an X id

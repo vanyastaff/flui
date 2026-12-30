@@ -314,7 +314,11 @@ fn a_row_past_the_edge_is_hidden_again_when_its_popup_goes() {
     );
     // A second child: what a frame knows of a subtree it keeps where the tree branches.
     let beside = container("beside").child(box_node(RenderColoredBox::red(5.0, 5.0)));
-    let row = container("row").child(box_node(RenderFlex::row()).child(beside).child(inner));
+    let row = container("row").child(
+        box_node(Mounted::new(RenderFlex::row()))
+            .child(beside)
+            .child(inner),
+    );
     let row = sliver_node(RenderSliverToBoxAdapter::new()).child(row);
     let mut run = frame(axis, viewport(axis, 0.0, [filler(axis, MAIN + 10.0), row]));
     let hidden = |run: &FrameRun| published(run, "row").1.config().is_hidden();

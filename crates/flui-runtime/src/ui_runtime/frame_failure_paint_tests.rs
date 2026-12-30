@@ -1,6 +1,7 @@
 //! A render object whose paint panics is contained in its frame and reported once per streak
 //! as a `PaintPanic`, drained after the whole attempt (ADR-0478 §5).
 
+use flui_rendering::layout::Mounted;
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -236,7 +237,8 @@ pub(crate) fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report()
         }
     })));
     ui_runtime.pipeline_for_test().with_mut(|owner| {
-        let mut column = flui_rendering::testing::box_node(flui_objects::RenderFlex::column());
+        let mut column =
+            flui_rendering::testing::box_node(Mounted::new(flui_objects::RenderFlex::column()));
         for _ in 0..panicking {
             column = column.child(flui_rendering::testing::box_node(TinyPanics));
         }

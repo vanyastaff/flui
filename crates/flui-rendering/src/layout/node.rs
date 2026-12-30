@@ -30,7 +30,8 @@ use crate::pipeline::{LocalRenderInvalidationHandle, TextSource};
 use crate::protocol::{BoxProtocol, ChildRects, MainAxisPosition, Protocol, SliverProtocol};
 use crate::storage::IntrinsicDimension;
 use crate::traits::{
-    HitTestOutcome, LineOwner, PaintClip, PaintEffects, PaintTransform, RenderObject, TextBaseline,
+    ContentFit, HitTestOutcome, LineOwner, PaintClip, PaintEffects, PaintTransform, RenderObject,
+    TextBaseline,
 };
 use crate::{RenderResult, RenderUpdateImpact};
 
@@ -238,6 +239,13 @@ impl<T: Render> Mounted<T> {
             Seen::Nowhere => return false,
             Seen::Under(presented) if presented.is_hit_where_seen() => presented,
             Seen::Under(_) | Seen::InPlace => {
+                let in_sequence = T::HOOKS
+                    .in_sequence
+                    .filter(|_| T::HOOKS.only_drawn.is_none())
+                    .and_then(|axis| axis(self.configuration()));
+                if let Some(axis) = in_sequence {
+                    return ctx.hit_test_children_in_sequence(axis);
+                }
                 return (0..ctx.child_count())
                     .rev()
                     .filter(|&slot| !self.is_only_drawn(slot))
@@ -408,6 +416,14 @@ macro_rules! answers_of_both_protocols {
             self.presents(child_slot, size)
         }
 
+        fn content_fit(&self, _: Size) -> ContentFit {
+            if T::HOOKS.holds_children {
+                ContentFit::HoldsChildren
+            } else {
+                ContentFit::Unjudged
+            }
+        }
+
         fn describe_semantics_configuration(&self, semantics: &mut SemanticsConfiguration) {
             if let Some(describe) = T::HOOKS.semantics {
                 describe(self.configuration(), semantics);
@@ -547,11 +563,22 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         size: Size,
         hit_child: &mut dyn FnMut(usize, Option<Offset>, Option<Matrix4>) -> bool,
     ) -> HitTestOutcome {
+        self.hit_test_raw_with_child_rects(position, child_count, size, ChildRects::NONE, hit_child)
+    }
+
+    fn hit_test_raw_with_child_rects(
+        &self,
+        position: Offset,
+        child_count: usize,
+        size: Size,
+        child_rects: ChildRects<'_>,
+        hit_child: &mut dyn FnMut(usize, Option<Offset>, Option<Matrix4>) -> bool,
+    ) -> HitTestOutcome {
         let mut ctx = BoxHitTestContext::<<T::Children as Children>::Arity, BoxParentData>::new(
             position,
             size,
             child_count,
-            ChildRects::NONE,
+            child_rects,
             hit_child,
         );
         const {
@@ -753,8 +780,9 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         }
         let reader = match self.line(baseline) {
             Line::Child => Reader::First,
+            Line::Of(slot) if slot < count => Reader::Of(slot),
             Line::Highest => Reader::Highest,
-            Line::None => return Ok(None),
+            Line::Of(_) | Line::None => return Ok(None),
             Line::At(line) => return Ok(line_seen_from_above(line, 0.0)),
         };
         if T::Children::PASSES_QUESTIONS_ON {
@@ -771,6 +799,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         }
         match self.line(baseline) {
             Line::Child => LineOwner::FirstChild,
+            Line::Of(slot) => LineOwner::Child(slot),
             Line::Highest => LineOwner::HighestChild,
             Line::At(line) if line_seen_from_above(line, 0.0).is_some() => LineOwner::FirstChild,
             Line::At(_) | Line::None => LineOwner::Itself,

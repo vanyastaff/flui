@@ -254,8 +254,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo nextest run -p flui-webview --locked --no-fail-fast
 
-      # The player of videos, over Media Foundation, which an edition of Windows for servers has as
-      # a feature to add. Its picture is read from the screen, so from the desktop that takes input.
+      # The players of videos, over real ones: AVFoundation, and Media Foundation, which an edition
+      # of Windows for servers has as a feature to add. The picture is read from the screen, on
+      # Windows from the desktop that takes input.
       - name: Media Foundation
         if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         shell: powershell
@@ -265,7 +266,7 @@ jobs:
           if (-not $added.Success) { exit 1 }
 
       - name: cargo nextest run -p flui-video
-        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        if: ${{ !cancelled() }}
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
           FLUI_REQUIRE_INPUT_DESKTOP: "1"

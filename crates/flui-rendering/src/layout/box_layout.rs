@@ -403,8 +403,10 @@ impl Walk for Commit<'_> {
 /// Whose line a question about one is after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reader {
-    /// That of the first child.
+    /// That of the first child that has one.
     First,
+    /// That of the child in this slot, one the box has.
+    Of(usize),
     /// The highest of the children.
     Highest,
 }
@@ -423,7 +425,7 @@ pub(super) struct Question<'a> {
     /// size alone is.
     reader: Option<Reader>,
     /// The children whose line may be the answer.
-    placed: RefCell<SmallVec<[Stood; 2]>>,
+    placed: RefCell<SmallVec<[Stood; 8]>>,
 }
 
 impl<'a> Question<'a> {
@@ -447,8 +449,12 @@ impl<'a> Question<'a> {
     /// The distance from the top of the box to the line it was asked about, of the children the run
     /// placed.
     pub(super) fn line_of_children(&self, kind: TextBaseline) -> RenderResult<Option<f64>> {
+        let mut placed = self.placed.take();
+        if self.reader == Some(Reader::First) {
+            placed.sort_unstable_by_key(|&(slot, ..)| slot);
+        }
         let mut highest: Option<f64> = None;
-        for &(slot, room, top) in &*self.placed.borrow() {
+        for &(slot, room, top) in &placed {
             let Some(constraints) = room.constraints() else {
                 return Err(RenderError::contract_violation(
                     "dry baseline query",
@@ -457,6 +463,9 @@ impl<'a> Question<'a> {
             };
             let line = Walk::line(self, slot, constraints, kind)?;
             if let Some(line) = line.and_then(|line| line_seen_from_above(line, top)) {
+                if self.reader == Some(Reader::First) {
+                    return Ok(Some(line));
+                }
                 highest = Some(highest.map_or(line, |highest| highest.min(line)));
             }
         }
@@ -524,12 +533,10 @@ impl Walk for Question<'_> {
     }
 
     fn place(&self, slot: usize, room: Room, shown: Placed) {
-        let is_read = match self.reader {
-            None => false,
-            Some(Reader::First) => slot == 0,
-            Some(Reader::Highest) => true,
-        };
-        if is_read {
+        if self
+            .reader
+            .is_some_and(|reader| !matches!(reader, Reader::Of(read) if read != slot))
+        {
             let top = shown.rect.origin().y;
             self.placed.borrow_mut().push((slot, room, top));
         }

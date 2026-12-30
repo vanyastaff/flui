@@ -250,7 +250,7 @@ fn page(
     scroll: f64,
 ) -> (FrameRun, ScrollOffsetWriter) {
     let (position, writer) = ScrollPosition::with_writer(scroll);
-    let column = box_node(RenderFlex::column())
+    let column = box_node(Mounted::new(RenderFlex::column()))
         .child(box_node(RenderColoredBox::red(10.0, ABOVE)))
         .child(box_node(Mounted::new(RenderConstrainedBox::new(constraints))).child(tree))
         .child(box_node(RenderColoredBox::red(10.0, ABOVE)));

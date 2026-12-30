@@ -495,7 +495,7 @@ fn a_matrix_that_panics_leaves_a_filled_box() {
     .label("trips")
     .child(box_node(RenderColoredBox::blue(20.0, 10.0)).label("child"));
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(trips)
             .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("sibling")),
     )
