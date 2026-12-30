@@ -101,7 +101,8 @@ fn blurs_in_one_sheet_look_as_in_their_own() {
             frame(&mut stage, false, draw),
         );
         let worst = farthest(&own.pixels, &shared.pixels);
-        assert!(worst.0 <= 1, "seed {seed}: {worst:?} levels off, x, y");
+        // The two passes of a blur round apart, each by a level: WARP and an Adreno do.
+        assert!(worst.0 <= 2, "seed {seed}: {worst:?} levels off, x, y");
         own_passes += own.work.render_passes;
         shared_passes += shared.work.render_passes;
     }

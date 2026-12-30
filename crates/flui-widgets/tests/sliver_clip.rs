@@ -2,11 +2,16 @@
 //! content gets keeps its leading edge at the header's trailing edge as the content scrolls
 //! under the header, whichever kind of pinned header it follows.
 
-use flui_foundation::geometry::{Radius, Rect, Size};
-use flui_objects::{ClipOverlapBehavior, RenderSliverClipRRect, RenderSliverClipRect};
+use flui_foundation::geometry::{RRect, Radius, Rect, Size};
+use flui_objects::{
+    ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
+    SliverClipGeometry,
+};
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BorderRadius, Color};
-use flui_rendering::traits::RenderSliver;
+use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::SliverProtocol;
+use flui_rendering::traits::RenderObject;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
 use flui_view::element::SliverPersistentHeaderDelegate;
@@ -98,14 +103,15 @@ fn scroll_view(controller: &ScrollController, header: Header, clipped: BoxedView
     )
 }
 
-/// The clip a sliver clip of type `R` reports, in the window's logical pixels.
-fn window_clip<R: RenderSliver>(t: &mut Tester) -> Rect {
+/// The clip a sliver clip of shape `S` reports, in the window's logical pixels.
+fn window_clip<S: SliverClipGeometry>(t: &mut Tester) -> Rect {
     let mut frame = t.frame();
-    let [(geometry, clip)] =
-        <[_; 1]>::try_from(frame.read_all::<R, Option<Rect>>(|clip| {
-            clip.describe_approximate_paint_clip(0, Size::ZERO)
-        }))
-        .expect("one sliver clip");
+    let [(geometry, clip)] = <[_; 1]>::try_from(
+        frame.read_all::<Mounted<RenderSliverClip<S>>, Option<Rect>>(|clip| {
+            RenderObject::<SliverProtocol>::describe_approximate_paint_clip(clip, 0, Size::ZERO)
+        }),
+    )
+    .expect("one sliver clip");
     let clip = clip.expect("a clip that clips reports its rectangle");
     let to_window = geometry.to_window.expect("the clip is laid out");
     let (left, top) = to_window.transform_point(clip.left(), clip.top());
@@ -143,9 +149,9 @@ fn a_pinned_header_keeps_a_following_clip_at_its_edge() {
                     "{case} at {pixels}: premise: the header is pinned"
                 );
                 let clip = if rounded {
-                    window_clip::<RenderSliverClipRRect>(&mut t)
+                    window_clip::<RRect>(&mut t)
                 } else {
-                    window_clip::<RenderSliverClipRect>(&mut t)
+                    window_clip::<Rect>(&mut t)
                 };
                 assert_eq!(
                     (clip.top(), clip.bottom()),
@@ -174,10 +180,12 @@ fn a_sliver_clip_widget_configures_its_render_object() {
     let rounded = BorderRadius::all(Radius::circular(12.0));
     let configured = |t: &mut Tester| -> Vec<Configured> {
         let mut frame = t.frame();
-        let rects = frame.read_all::<RenderSliverClipRect, Configured>(|clip| {
+        let rects = frame.read_all::<Mounted<RenderSliverClipRect>, Configured>(|clip| {
+            let clip = clip.configuration();
             (clip.clip_behavior(), clip.overlap_behavior(), None)
         });
-        let rrects = frame.read_all::<RenderSliverClipRRect, Configured>(|clip| {
+        let rrects = frame.read_all::<Mounted<RenderSliverClipRRect>, Configured>(|clip| {
+            let clip = clip.configuration();
             (
                 clip.clip_behavior(),
                 clip.overlap_behavior(),
@@ -284,7 +292,7 @@ fn a_sliver_clip_widget_update_reaches_the_shape_it_draws() {
     ));
     controller.jump_to(25.0).expect("not during a build");
     t.pump();
-    let clip = window_clip::<RenderSliverClipRect>(&mut t);
+    let clip = window_clip::<Rect>(&mut t);
     assert_eq!(
         clip.top(),
         HEADER,
@@ -295,7 +303,7 @@ fn a_sliver_clip_widget_update_reaches_the_shape_it_draws() {
         Header::Persistent,
         rect(ClipOverlapBehavior::None),
     ));
-    let clip = window_clip::<RenderSliverClipRect>(&mut t);
+    let clip = window_clip::<Rect>(&mut t);
     assert_eq!(
         clip.top(),
         HEADER - 25.0,
@@ -320,7 +328,7 @@ fn a_sliver_clip_widget_update_reaches_the_shape_it_draws() {
     ));
     controller.jump_to(190.0).expect("not during a build");
     t.pump();
-    let clip = window_clip::<RenderSliverClipRRect>(&mut t);
+    let clip = window_clip::<RRect>(&mut t);
     assert_eq!(
         clip.top(),
         HEADER,
@@ -331,7 +339,7 @@ fn a_sliver_clip_widget_update_reaches_the_shape_it_draws() {
         Header::Persistent,
         rounded(30.0, Clip::AntiAlias),
     ));
-    let clip = window_clip::<RenderSliverClipRRect>(&mut t);
+    let clip = window_clip::<RRect>(&mut t);
     assert_eq!(clip.top(), -10.0, "new radii move the edge");
     let rrect_layers = |t: &mut Tester| {
         t.frame()

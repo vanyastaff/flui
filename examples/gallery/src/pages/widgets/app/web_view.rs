@@ -2,6 +2,7 @@ use flui::material::OutlinedButton;
 use flui::platform::web_page::{Loading, PageEngine, Told, WebPageRules};
 use flui::prelude::*;
 
+use super::native_view::among_buttons;
 use crate::page::{Page, Story};
 use crate::pages::stage;
 
@@ -74,13 +75,49 @@ impl ViewState<Held> for HeldState {
     }
 }
 
+/// A page among three buttons.
+#[derive(Clone, StatefulView)]
+struct Between;
+
+struct BetweenState {
+    page: WebPage,
+    times: Signal<u32>,
+}
+
+impl StatefulView for Between {
+    type State = BetweenState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let rules = WebPageRules::new().anywhere();
+        BetweenState {
+            page: WebPage::of_text(ctx, HTML, rules).expect("a short text"),
+            times: ctx.signal(0),
+        }
+    }
+}
+
+impl ViewState<Between> for BetweenState {
+    fn build(&self, _view: &Between, ctx: &dyn BuildContext) -> impl IntoView {
+        let page = WebView::new(&self.page)
+            .semantic_label("A form")
+            .placeholder(Text::new("No web page here"));
+        among_buttons(page, self.times, ctx)
+    }
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "web-view",
     title: "WebView",
     summary: "Shows a web page the application holds: hidden for a tab, it keeps its text and its place.",
     shows: SHOWS,
-    stories: &[Story {
-        name: "Hide the page and show it as it was",
-        build: || stage::left(Held),
-    }],
+    stories: &[
+        Story {
+            name: "Hide the page and show it as it was",
+            build: || stage::left(Held),
+        },
+        Story {
+            name: "A page under a button, and Tab through the four",
+            build: || stage::left(Between),
+        },
+    ],
 };

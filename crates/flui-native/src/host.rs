@@ -804,7 +804,7 @@ impl<O> Lifecycle<O> for Absent<position::Lifecycle> {
 }
 
 impl PlatformSystemChrome for Absent<position::Chrome> {
-    fn set_overlay_style(&self, _: SystemBar, _: SystemUiOverlayStyle) {}
+    fn set_overlay_style(&self, _: SystemBar, _: Option<SystemUiOverlayStyle>) {}
 }
 
 /// Every window styles system bars that are not there.

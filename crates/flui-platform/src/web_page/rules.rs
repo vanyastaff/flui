@@ -43,6 +43,14 @@ impl WebPageRules {
     }
 
     /// The application hears a page of the origin of `address`. It does not let the page go there.
+    ///
+    /// A page speaks to its application as each system has it, a text at a time:
+    ///
+    /// ```js
+    /// const app = window.chrome?.webview ?? window.webkit?.messageHandlers?.flui;
+    /// if (app) app.postMessage(text);  // Windows, macOS and iOS
+    /// else parent.postMessage(text, "*");  // the Web
+    /// ```
     #[must_use]
     pub fn hears(mut self, address: &HttpUrl) -> Self {
         self.hears.insert(address.origin().into());

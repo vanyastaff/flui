@@ -25,6 +25,7 @@ use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ScrollPhase;
+use flui_rendering::layout::Mounted;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
@@ -860,7 +861,9 @@ pub(crate) fn horizontal_pull_refreshes_from_the_reading_start_under_rtl() {
                 let pull = inbox.refresh.pull_distance_px();
                 if pull > most.get() {
                     most.set(pull);
-                    if let Some(spinner) = t.frame().render_all::<RenderCustomPaint>().last() {
+                    if let Some(spinner) =
+                        t.frame().render_all::<Mounted<RenderCustomPaint>>().last()
+                    {
                         spinner_left.set(spinner.rect().expect("a laid out spinner").left());
                     }
                 }

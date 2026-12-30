@@ -4,9 +4,8 @@
 use flui_foundation::CreationSite;
 use flui_objects::{DecorationPosition, RenderDecoratedSliver};
 use flui_painting::styling::{BoxDecoration, DecorationGeometry};
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{Child, IntoView, RenderObjectContext, RenderView};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext};
 
 use crate::Directionality;
 
@@ -63,20 +62,16 @@ impl DecoratedSliver {
     }
 }
 
-impl RenderView for DecoratedSliver {
+impl ConfiguredView for DecoratedSliver {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderDecoratedSliver;
+    type Render = RenderDecoratedSliver;
 
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderDecoratedSliver::new(self.resolved(ctx)).with_position(self.position)
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
         ctx: &RenderObjectContext<'_>,
-        render: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        render.set_decoration(self.resolved(ctx)) | render.set_position(self.position)
+        _shown: Option<&RenderDecoratedSliver>,
+    ) -> RenderDecoratedSliver {
+        RenderDecoratedSliver::new(self.resolved(ctx)).with_position(self.position)
     }
 
     flui_view::single_child_view_children!();

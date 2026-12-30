@@ -387,7 +387,7 @@ pub enum RouteResolutionMiss {
 impl RouteResolutionMiss {
     /// The missing target's position in the requested hit path.
     #[must_use]
-    pub const fn path_index(self) -> usize {
+    pub(crate) const fn path_index(self) -> usize {
         match self {
             Self::TargetGone { path_index } => path_index,
         }
@@ -509,7 +509,7 @@ impl<'a> PointerDispatch<'a> {
     /// Name the transform that rewrote the event from the root's space into
     /// the target's, so a recognizer measures motion along its own axes.
     #[must_use]
-    pub const fn with_root_to_local(mut self, transform: &'a Matrix4) -> Self {
+    pub(crate) const fn with_root_to_local(mut self, transform: &'a Matrix4) -> Self {
         self.root_to_local = Some(transform);
         self
     }
@@ -2678,7 +2678,7 @@ impl InteractionDispatchHandle {
     ///
     /// Returns [`InteractionDispatchError`] when no lane is active, when the
     /// target belongs to a different lane, or when it is already gone.
-    pub fn invoke_smart_zoom_target(
+    pub(crate) fn invoke_smart_zoom_target(
         &self,
         target: SmartZoomTarget,
         event: SmartZoomDispatch,

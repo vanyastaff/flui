@@ -93,7 +93,6 @@ fn win32_native_views() {
                 "a_panic_of_a_visuals_code_takes_it_down_alone",
                 a_panic_of_a_visuals_code_takes_it_down_alone,
             ),
-            ("a_visual_sets_the_cursor", a_visual_sets_the_cursor),
             (
                 "the_keyboard_comes_back_from_a_visual",
                 the_keyboard_comes_back_from_a_visual,
@@ -687,7 +686,12 @@ fn menu_on_the_screen(call: HandlerCall) -> Option<HWND> {
     }
 }
 
-fn a_visual_sets_the_cursor() {
+/// The system answers where the cursor is only on the desktop that takes the user's input.
+#[test]
+fn win32_a_visual_sets_the_cursor() {
+    if !crate::input_desktop_for("a native view that sets the cursor") {
+        return;
+    }
     let shown = Shown::open();
     let (view, told) = shown.mount();
     // Wherever the cursor of this desktop stands.

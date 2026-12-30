@@ -181,10 +181,10 @@ pub(crate) fn encode_single_source_filter(
         pass.source,
         pass.sampler,
     );
-    let mut render_pass = encoder.begin_named_pass(
+    let mut render_pass = encoder.begin_render_pass(
         pass.label,
         &wgpu::RenderPassDescriptor {
-            label: Some(pass.label),
+            label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &pass.target.view,
                 resolve_target: None,

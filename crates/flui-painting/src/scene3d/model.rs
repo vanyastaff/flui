@@ -5,7 +5,11 @@ use std::{sync::Arc, time::Duration};
 
 use flui_foundation::geometry::{Matrix4, UnitQuaternion};
 
-use super::{scene::Scene3d, skin::SkinPose3d};
+use super::{
+    morph::MorphWeights3d,
+    scene::{InstancePlace, Scene3d},
+    skin::SkinPose3d,
+};
 
 mod animation;
 mod light;
@@ -40,11 +44,21 @@ pub(super) struct ModelParts {
     pub(super) scene: Scene3d,
     /// Each node after the one that holds it.
     pub(super) nodes: Vec<Node>,
-    /// What each instance of `scene` follows.
-    pub(super) followed: Vec<Followed>,
+    /// What moves each instance of `scene`.
+    pub(super) held: Vec<Held>,
     pub(super) skins: Vec<Skin>,
+    /// How much of each morph target of its mesh each node that has some shows at rest.
+    pub(super) weights: Vec<MorphWeights3d>,
     pub(super) lights: Vec<(usize, NodeLight)>,
     pub(super) motions: Vec<Motion>,
+}
+
+/// What moves an instance of a model.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Held {
+    pub(super) by: Followed,
+    /// Which of the weights of the model shape its mesh.
+    pub(super) weights: Option<usize>,
 }
 
 /// What puts an instance of a model in its place.
@@ -121,13 +135,13 @@ impl Place {
 }
 
 impl ModelParts {
-    /// The model with its nodes at `nodes`.
-    fn shown(&self, nodes: &[Node]) -> Scene3d {
+    /// The model with its nodes at `nodes` and its meshes shaped by `weights`.
+    fn shown(&self, nodes: &[Node], weights: &[MorphWeights3d]) -> Scene3d {
         let transforms = transforms(nodes);
         let poses = self.skins.iter().map(|skin| skin.pose(&transforms));
         let poses: Vec<Option<SkinPose3d>> = poses.collect();
-        let places = self.followed.iter().map(|followed| {
-            let place = match *followed {
+        let places = self.held.iter().map(|held| {
+            let place = match held.by {
                 Followed::Node(node) => {
                     is_drawable(&transforms[node]).then_some((transforms[node], None))
                 }
@@ -137,7 +151,12 @@ impl ModelParts {
                 }
             };
             // It keeps its number among the instances, and nothing of it is drawn or met.
-            place.unwrap_or((Matrix4::scaling(0.0, 0.0, 0.0), None))
+            let (transform, pose) = place.unwrap_or((Matrix4::scaling(0.0, 0.0, 0.0), None));
+            InstancePlace {
+                transform,
+                pose,
+                weights: held.weights.map(|at| weights[at].clone()),
+            }
         });
         let scene = self.scene.with_places(places);
         let placed = |(node, light): &(usize, NodeLight)| {
@@ -196,7 +215,7 @@ impl Model3d {
     /// The model at rest, as [`Scene3d::from_glb_bytes`] reads it.
     #[must_use]
     pub fn scene(&self) -> Scene3d {
-        self.parts.shown(&self.parts.nodes)
+        self.parts.shown(&self.parts.nodes, &self.parts.weights)
     }
 
     /// The animations of the model, in the order of its file.
@@ -242,11 +261,20 @@ impl<'a> Animation3d<'a> {
     #[must_use]
     pub fn scene_at(&self, time: Duration) -> Scene3d {
         let mut nodes = self.model.nodes.clone();
+        let mut weights = self.model.weights.clone();
         for channel in &self.motion.channels {
-            if let Place::Posed(pose) = &mut nodes[channel.node].place {
-                channel.track.pose(pose, time.as_secs_f64());
+            let time = time.as_secs_f64();
+            match channel {
+                Channel::Node { node, track } => {
+                    if let Place::Posed(pose) = &mut nodes[*node].place {
+                        track.pose(pose, time);
+                    }
+                }
+                Channel::Weights { weights: at, keys } => {
+                    weights[*at] = MorphWeights3d::new(keys.row(time).map(|weight| weight as f32));
+                }
             }
         }
-        self.model.shown(&nodes)
+        self.model.shown(&nodes, &weights)
     }
 }

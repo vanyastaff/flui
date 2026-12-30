@@ -51,7 +51,7 @@ pub enum EventPropagation {
 impl EventPropagation {
     /// Returns `true` if dispatch should stop at this entry.
     #[inline]
-    pub const fn should_stop(self) -> bool {
+    pub(crate) const fn should_stop(self) -> bool {
         matches!(self, Self::Stop)
     }
 }
@@ -110,10 +110,6 @@ pub(crate) struct PanZoomRoute {
 impl PanZoomRoute {
     pub(crate) fn same_target(&self, other: &Self) -> bool {
         self.target == other.target
-    }
-
-    pub(crate) fn dispatch(&self, event: &PanZoomEvent, claimed: impl FnOnce()) -> bool {
-        self.dispatch_admitted(event, claimed, None)
     }
 
     pub(crate) fn dispatch_admitted(
@@ -836,12 +832,12 @@ impl HitTestResult {
     }
 
     /// Returns an iterator over entries with scroll targets.
-    pub fn entries_with_scroll_targets(&self) -> impl Iterator<Item = &HitTestEntry> {
+    pub(crate) fn entries_with_scroll_targets(&self) -> impl Iterator<Item = &HitTestEntry> {
         self.path.iter().filter(|e| e.scroll_target.is_some())
     }
 
     /// Returns an iterator over entries with pan-zoom targets.
-    pub fn entries_with_pan_zoom_targets(&self) -> impl Iterator<Item = &HitTestEntry> {
+    pub(crate) fn entries_with_pan_zoom_targets(&self) -> impl Iterator<Item = &HitTestEntry> {
         self.path.iter().filter(|e| e.pan_zoom_target.is_some())
     }
 
@@ -1039,46 +1035,6 @@ impl HitTestResult {
                         ?error,
                         "smart zoom target unavailable during owner-lane dispatch"
                     );
-                }
-            }
-        }
-        false
-    }
-
-    /// Dispatches a trackpad pan-zoom event to the path's pan-zoom targets,
-    /// leaf-first, stopping at the first one that claims it.
-    ///
-    /// The pan-zoom counterpart of
-    /// [`dispatch_scroll`](Self::dispatch_scroll), and arbitrated for the
-    /// same reason: ordinary pointer delivery has no propagation result, so
-    /// without this walk every enabled consumer under the focal point acts on
-    /// the same tick and two nested viewers both zoom. A consumer returns
-    /// [`EventPropagation::Stop`] only when it will actually consume the tick,
-    /// so a viewer already clamped at its scale extent hands the pinch to the
-    /// one above it.
-    ///
-    /// A native gesture is admitted before its recognizer publishes callbacks.
-    /// The claimant receives the localized gesture alongside its original
-    /// root-space event, so both focal points retain their actual coordinates.
-    ///
-    /// Returns `true` when a target claimed the event.
-    pub fn dispatch_pan_zoom(&self, event: &PanZoomEvent) -> bool {
-        self.dispatch_pan_zoom_with_claim(event, |_| {})
-    }
-
-    pub(crate) fn dispatch_pan_zoom_with_claim(
-        &self,
-        event: &PanZoomEvent,
-        mut claimed: impl FnMut(PanZoomRoute),
-    ) -> bool {
-        for entry in &self.path {
-            if let Some(target) = entry.pan_zoom_target.clone() {
-                let route = PanZoomRoute {
-                    target,
-                    transform: entry.transform,
-                };
-                if route.dispatch(event, || claimed(route.clone())) {
-                    return true;
                 }
             }
         }
