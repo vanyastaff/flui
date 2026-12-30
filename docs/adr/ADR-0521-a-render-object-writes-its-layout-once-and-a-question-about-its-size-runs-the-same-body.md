@@ -360,12 +360,12 @@ forwards it: its method is `#[doc(hidden)]`.
 
 | Hook | Holds, of today's methods |
 |---|---|
-| `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: a function of the kind of line that answers `None`, `Child`, which is the first one of several, `At(f64)` or `Highest`; by default the child's for `One` and `Through`, none for `Many`, and none without a child |
+| `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: a function of the kind of line that answers `None`, `Child`, which is the first one of several, `At(f64)` or `Highest`; by default the child's for `One` and `Through`, none for `Many`, and none without a child. A box of the kind `()` has no line, and does not compile with the hook |
 | `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
 | `offstage` | none: the node paints and shows nothing, is not hit and leaves its descendants out of the semantics; its child is laid out as it would be shown, and the node takes the least room, whatever scroll correction the child asked for |
-| `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
+| `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks. Without the hook a node is hit where its child is, and one of the kind `()` in its whole size |
 | `hit_shape`, `hit_self`, `hit_child`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; the part `hit_test_children` asks the child in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
 | `hit_over_child`, `hit_under_child` | `hit_test` of a box that draws over its child or under it: whether the node is hit there before the child is asked, and where the child is not, each with the cursor over the position. The two say all of where the node itself is hit, so a type with one has neither `hit` nor `hit_self`. Of a box alone |
 | `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |

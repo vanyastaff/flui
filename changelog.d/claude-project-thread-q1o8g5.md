@@ -100,7 +100,7 @@
   child or under it is hit itself, with the cursor there, and `semantics_regions`, the parts of its picture
   assistive technology is told of.
 - **`flui-rendering`**: `()` as a kind of children, for a box that has none: its `BoxLayout` says its size,
-  and it is hit in all of it until its hook `hit` says otherwise.
+  and it is hit in all of it until its hit hooks say otherwise.
 
 ### Changed
 
@@ -298,8 +298,8 @@
   no baseline.
 - **`flui-rendering`**: an object a render object listens to that panics as it is listened to no longer
   leaves the others of that node unheard, nor the node showing what it was before the update.
-- **`flui-rendering`**: a mark made while the host is asked for a frame rides that frame. An animation that
-  changed at each such request asked for another without end.
+- **`flui-rendering`**: a mark an animation or a subscription makes while the host is asked for a frame
+  rides that frame. An animation that changed at each such request asked for another without end.
 
 ### Removed
 

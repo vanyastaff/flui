@@ -474,6 +474,9 @@ impl LocalRenderInvalidationHandle {
 
     /// Commit every phase of an update together before invoking the frame wake.
     ///
+    /// `Ok` says that the marks are kept until they are drained. Made while another mark wakes the host,
+    /// they ride the frame that one asks for; if that wake panics, the next mark of any node asks again.
+    ///
     /// # Errors
     /// Returns [`SendError::OwnerGone`] after detach or owner release.
     pub fn request_update(&self, impact: RenderUpdateImpact) -> Result<(), SendError> {

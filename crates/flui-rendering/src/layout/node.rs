@@ -203,9 +203,14 @@ impl<T: Render> Mounted<T> {
         if self.is_out_of_picture() {
             return Hit::NOTHING;
         }
-        T::HOOKS
-            .hit
-            .map_or(T::Children::HIT, |hit| hit(self.configuration()))
+        match T::HOOKS.hit {
+            Some(hit) => hit(self.configuration()),
+            // The two hooks say all of where the node itself is hit, also where it has no child.
+            None if T::HOOKS.hit_over_child.is_some() || T::HOOKS.hit_under_child.is_some() => {
+                Hit::CHILD
+            }
+            None => T::Children::HIT,
+        }
     }
 
     /// Whether the child in `slot` is a part of the picture alone.
@@ -588,6 +593,13 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                     || (T::HOOKS.hit.is_none() && T::HOOKS.hit_self.is_none()),
                 "a render object with a `hit_over_child` or a `hit_under_child` hook has no `hit` and \
                  no `hit_self` hook: the first two say all of where the node itself is hit"
+            );
+        }
+        const {
+            assert!(
+                T::HOOKS.line.is_none() || T::Children::MAY_HAVE_CHILD,
+                "a render object without children has no `line` hook: a line is read below a node \
+                 that has a child"
             );
         }
         let in_size = ctx.is_within_own_size();

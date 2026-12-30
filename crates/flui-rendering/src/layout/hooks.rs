@@ -397,7 +397,8 @@ impl<T: Render> Hooks<T> {
 
     /// Where the line of text of each kind is in a box, for a question before a layout and one
     /// after it. A field that changes the answer marks a layout. Without the hook, [`Line::Child`], and
-    /// [`Line::None`] for the kind [`Many`](super::Many), which says no line of its own. A sliver has no
+    /// [`Line::None`] for the kind [`Many`](super::Many), which says no line of its own. A box without
+    /// children (`()`) has no line, and the hook does not compile there. A sliver has no
     /// line, so there it says nothing.
     #[must_use]
     pub const fn line(mut self, hook: fn(&T, TextBaseline) -> Line) -> Self {
@@ -516,7 +517,8 @@ impl<T: Render> Hooks<T> {
     }
 
     /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`], and for a box with
-    /// no children (`()`) the node itself.
+    /// no children (`()`) the node itself. A type with [`hit_over_child`](Self::hit_over_child) or
+    /// [`hit_under_child`](Self::hit_under_child) has no `hit`: beside them the child alone is asked.
     #[must_use]
     pub const fn hit(mut self, hook: fn(&T) -> Hit) -> Self {
         self.hit = Some(hook);

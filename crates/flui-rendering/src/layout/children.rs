@@ -44,6 +44,10 @@ pub trait Children: sealed::Sealed + 'static {
     /// What a position in the area of a node meets that says nothing of it.
     #[doc(hidden)]
     const HIT: Hit = Hit::CHILD;
+
+    /// Whether there may be a child.
+    #[doc(hidden)]
+    const MAY_HAVE_CHILD: bool = true;
 }
 
 /// The kinds of children a box may have.
@@ -195,7 +199,7 @@ where
 
 /// No children: a box that is only what it draws, as large as its layout says.
 ///
-/// It is hit in its whole size until its [`Hooks::hit`](super::Hooks::hit) says otherwise.
+/// It is hit in its whole size until its hit hooks say otherwise.
 ///
 /// ```
 /// use flui_foundation::geometry::Size;
@@ -223,6 +227,7 @@ impl Children for () {
     const KNOWS_PLACE: bool = false;
     const LINE: Line = Line::None;
     const HIT: Hit = Hit::behind_child(HitTestBehavior::Opaque);
+    const MAY_HAVE_CHILD: bool = false;
 }
 impl sealed::Sealed for () {}
 impl InBox for () {
