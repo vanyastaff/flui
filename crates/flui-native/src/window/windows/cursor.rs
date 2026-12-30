@@ -24,8 +24,8 @@ use windows::Win32::{
         Input::{RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RIDEV_REMOVE, RegisterRawInputDevices},
         WindowsAndMessaging::{
             ClipCursor, GetClientRect, GetCursor, GetCursorPos, IDC_APPSTARTING, IDC_ARROW,
-            IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-            IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, LoadCursorW, SetCursor,
+            IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW,
+            IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, LoadCursorW, SetCursor,
         },
     },
 };
@@ -126,6 +126,7 @@ fn system_resource(icon: CursorIcon) -> PCWSTR {
         CursorIcon::Pointer | CursorIcon::Copy | CursorIcon::Grab | CursorIcon::Grabbing => {
             IDC_HAND
         }
+        CursorIcon::Help => IDC_HELP,
         CursorIcon::Progress => IDC_APPSTARTING,
         CursorIcon::Wait => IDC_WAIT,
         CursorIcon::Cell | CursorIcon::Crosshair => IDC_CROSS,
@@ -142,7 +143,7 @@ fn system_resource(icon: CursorIcon) -> PCWSTR {
         | CursorIcon::RowResize => IDC_SIZENS,
         CursorIcon::NeResize | CursorIcon::SwResize | CursorIcon::NeswResize => IDC_SIZENESW,
         CursorIcon::NwResize | CursorIcon::SeResize | CursorIcon::NwseResize => IDC_SIZENWSE,
-        // Default, ContextMenu, Help, Alias, ZoomIn, ZoomOut, DndAsk and
+        // Default, ContextMenu, Alias, ZoomIn, ZoomOut, DndAsk and
         // every future variant fall back to the arrow cursor.
         _ => IDC_ARROW,
     }
