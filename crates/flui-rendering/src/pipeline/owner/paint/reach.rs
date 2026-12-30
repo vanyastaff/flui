@@ -395,7 +395,7 @@ impl FragmentReach {
 
     /// What the walk learned of the whole fragment. Where a paint that read its anchor draws
     /// follows the anchor and not the node.
-    pub(super) fn finish(self, read_anchor: bool) -> Walked {
+    pub(super) fn finish(&self, read_anchor: bool) -> Walked {
         debug_assert!(
             self.open.is_empty(),
             "BUG: a fragment's scopes are balanced"
