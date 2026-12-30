@@ -204,30 +204,15 @@ fn did_work(segment: &Segment) -> bool {
     segment.bars.iter().any(|bar| bar.kind != WorkKind::Phase)
 }
 
-/// All that `segment` did and the engine did of its frame, on a chart `width` wide with a little
-/// room at each side.
+/// All that `segment` did and the engine did first of its frame, on a chart `width` wide with a
+/// little room at each side.
 fn fit(segment: &Segment, width: f64) -> Option<Shown> {
-    let (began, mut ended) = segment.span_us()?;
-    // A frame whose tracks redraw at every tick has a set of steps for each, seconds after its
-    // work: its first set ends where the name of its first step of the raster comes again.
-    let mut raster = segment
-        .steps
-        .iter()
-        .filter(|step| step.lane == Lane::Raster);
-    let again = raster.next().and_then(|first| {
-        raster
-            .find(|step| step.name == first.name)
-            .map(|step| step.began_us)
-    });
-    if let Some(again) = again {
-        let bars = segment.bars.iter().map(Bar::ended_us);
-        let steps = segment
-            .steps
-            .iter()
-            .filter(|step| step.began_us < again)
-            .map(|step| (step.began_us + step.spent_us) as f64);
-        ended = bars.chain(steps).fold(began, f64::max);
-    }
+    let (began, _) = segment.span_us()?;
+    let bars = segment.bars.iter().map(Bar::ended_us);
+    let steps = segment
+        .first_steps()
+        .map(|step| (step.began_us + step.spent_us) as f64);
+    let ended = bars.chain(steps).fold(began, f64::max);
     let room = ((ended - began) * 0.05).max(1.0);
     Some(Shown::whole_of((began - room, ended + room), width))
 }
@@ -510,6 +495,12 @@ impl Sheet {
     /// a window turns many times with nothing to do, as a pointer moves over it.
     pub(crate) fn followed(&self, width: f64) -> Option<Shown> {
         fit(self.last_with_work()?, width)
+    }
+
+    /// The last segment with work of its own on a chart `width` wide that shows `shown`.
+    pub(crate) fn last_shown(&self, shown: &Shown, width: f64) -> Option<&Arc<Segment>> {
+        let on_chart = self.between(shown.from_us, shown.us_at(width));
+        on_chart.iter().rfind(|segment| did_work(segment))
     }
 
     /// The last segment that built, laid out or painted something, or else the last one.

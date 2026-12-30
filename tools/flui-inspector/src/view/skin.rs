@@ -8,6 +8,7 @@ use flui::painting::typography::TextStyle;
 use flui::prelude::*;
 use flui::semantics::Toggled;
 use flui::view::SignalError;
+use flui::view::handler::value_callback;
 use flui::widgets::MergeSemantics;
 
 /// How large the text of a control and of a row is.
@@ -16,7 +17,7 @@ pub(super) const TEXT: f64 = 13.0;
 /// How large the text of a note is.
 pub(super) const NOTE: f64 = 11.5;
 
-/// How tall a control is.
+/// How tall a control is at the least.
 pub(super) const CONTROL: f64 = 28.0;
 
 /// The theme of `brightness`: the ground is `surface`, a panel `surface_container`, what is
@@ -68,7 +69,7 @@ pub(super) fn theme(brightness: Brightness) -> ThemeData {
 }
 
 /// What a [`Toggle`] does with what it is to be.
-type Turn = Rc<dyn Fn(&mut EventContext<'_>, bool) -> Result<(), SignalError>>;
+type Turn = Rc<dyn Fn(&mut EventContext<'_>, bool)>;
 
 /// A thin button that is on or off, with a ground of its own where it is on or pointed at.
 #[derive(Clone, StatefulView)]
@@ -109,11 +110,12 @@ impl Toggle {
     }
 
     /// Calls `turn` with what it is to be when it is pressed.
+    #[track_caller]
     pub(super) fn on_selected(
         mut self,
         turn: impl Fn(&mut EventContext<'_>, bool) -> Result<(), SignalError> + 'static,
     ) -> Self {
-        self.turn = Some(Rc::new(turn));
+        self.turn = Some(value_callback(turn));
         self
     }
 }
@@ -158,7 +160,7 @@ impl ViewState<Toggle> for ToggleState {
             BoxDecoration::with_color(ground).set_border_radius(Some(BorderRadius::circular(6.0))),
         )
         .child(
-            SizedBox::height(CONTROL).child(
+            ConstrainedBox::new(BoxConstraints::UNCONSTRAINED.with_min_height(CONTROL)).child(
                 Padding::symmetric(10.0, 0.0).child(
                     Row::new(parts)
                         .spacing(7.0)

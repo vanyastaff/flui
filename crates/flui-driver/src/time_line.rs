@@ -7,6 +7,8 @@
 //! passes of the epoch on the segment. Times are microseconds from the making of the app's time
 //! line, on one axis for all three.
 
+mod breakdown;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -17,6 +19,7 @@ use flui_protocol::timeline::{
 };
 use flui_protocol::tree::WindowId;
 
+pub use self::breakdown::{Breakdown, Share};
 use crate::{Driver, Result};
 
 /// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events. The

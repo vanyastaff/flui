@@ -427,11 +427,13 @@ impl CustomPainter for Bars {
         let scale = Scale {
             floor: size.height - MARKS,
             height: size.height - 2.0 * MARKS,
-            full_us: period_us(&self.strip)
+            full_us: self
+                .strip
+                .period_us()
                 .unwrap_or(USUAL_PERIOD_US)
                 .saturating_mul(2),
         };
-        if let Some(period) = period_us(&self.strip) {
+        if let Some(period) = self.strip.period_us() {
             let y = scale.top_of(period);
             let line = Paint::stroke(self.inks.line.with_opacity(0.6), 1.0);
             let mut x = 0.0;
@@ -553,12 +555,6 @@ fn parts(frame: &Frame, inks: &Inks) -> [(u64, Color); 6] {
     ]
 }
 
-/// How long the display shows a frame, as the last frame that knows it says.
-pub(super) fn period_us(strip: &Strip) -> Option<u64> {
-    let mut last = strip.frames.iter().rev();
-    last.find_map(|frame| frame.work?.period_us)
-}
-
 /// What the colours and the marks mean, the frame that is pointed at or chosen in words, and the
 /// way from one late frame to the next.
 #[derive(Clone, PartialEq, StatelessView)]
@@ -595,7 +591,7 @@ impl StatelessView for Legend {
         for (name, color, mark) in marks {
             parts.push(explained(color, mark, name.to_owned()));
         }
-        if let Some(period) = period_us(&frames.strip) {
+        if let Some(period) = frames.strip.period_us() {
             let line = Size::new(DASH, 1.0);
             parts.push(explained(
                 inks.line,
