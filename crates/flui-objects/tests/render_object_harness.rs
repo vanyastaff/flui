@@ -178,6 +178,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod harness_snapshot;
 
 // The modules of `harness/`, listed in `FAMILY_FILES`.
+#[path = "harness/any_constraints.rs"]
+mod any_constraints;
 #[path = "harness/blend_group.rs"]
 mod blend_group;
 #[path = "harness/child_sized_header.rs"]
@@ -18405,6 +18407,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     pointer_areas,
     popup,
     predictions,
+    any_constraints,
     shown,
     single_child_viewport,
     sliver_clip,

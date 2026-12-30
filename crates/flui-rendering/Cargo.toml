@@ -92,6 +92,8 @@ flui-scheduler = { workspace = true }
 # `InputRegionKind` and `InputRegion`: the contract `PlatformWindow::set_input_regions`
 # takes the collected regions in (ADR-0217 §5).
 flui-platform = { workspace = true }
+# The strategies of `testing::strategy`; test support, linked by the `strategy` feature alone.
+proptest = { workspace = true, optional = true }
 
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -164,7 +166,7 @@ proptest = { workspace = true }
 # standard Cargo pattern for shipping a feature-gated test-support module
 # without making it part of normal/release builds.
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
-flui-rendering = { path = ".", features = ["testing"] }
+flui-rendering = { path = ".", features = ["strategy"] }
 # Concrete render-object catalog. The integration tests in `tests/*.rs`
 # previously imported objects from `flui_rendering::objects`; after the
 # flui-objects extraction they import from `flui_objects` instead.
@@ -199,6 +201,9 @@ serde = ["dep:serde", "flui-painting/serde"]
 # `first_picture_bounds`, diagnostics dump) are reused rather than duplicated,
 # and to `flui-foundation/testing` for the writer `testing::seam` prints with.
 testing = ["flui-foundation/testing", "flui-layer/testing", "flui-semantics/testing"]
+# `testing::strategy`: proptest strategies for constraints. Apart from `testing`, so a kit that does
+# not draw them links no proptest.
+strategy = ["testing", "dep:proptest"]
 
 [lints]
 workspace = true

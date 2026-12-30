@@ -1820,7 +1820,8 @@ configuration (ADR-0521): over `Children = Through` where it takes the size of i
 `One<BoxProtocol>` where it has a size of its own without one (`RenderCustomPaint`). Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of
 `tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
-layout and dry baseline agree with its layout), `every_frame_is_finite_and_the_next_one_is_idle`
+layout and dry baseline agree with its layout; `every_box_predicts_its_own_layout_under_any_constraints`
+asks the same at random), `every_frame_is_finite_and_the_next_one_is_idle`
 and `a_hit_names_only_boxes_under_the_point`; `harness_deep_proxy_nesting_preserves_live_baselines`
 pins a baseline read through 80 nested proxies.
 

@@ -12,6 +12,7 @@ The module is **off by default** so it never lands in release builds.
 |----------|----------------|
 | This crate's own tests / benches / examples | Automatic via the self `dev-dependency` with `features = ["testing"]` |
 | Downstream crates | `flui-rendering = { features = ["testing"] }` |
+| `testing::strategy`, the `proptest` strategies | `features = ["strategy"]`, which turns `testing` on |
 
 ```bash
 cargo test -p flui-rendering
