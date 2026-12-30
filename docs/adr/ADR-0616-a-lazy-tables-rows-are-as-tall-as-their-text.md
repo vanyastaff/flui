@@ -1,4 +1,4 @@
-# ADR-0614: A lazy data table's rows are as tall as their text
+# ADR-0616: A lazy data table's rows are as tall as their text
 
 - **Status:** Proposed (2026-12-30)
 - **Date:** 2026-12-30
