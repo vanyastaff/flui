@@ -142,7 +142,7 @@ impl ViewState<EditableText> for EditableTextState {
                 }
                 drop(focus_node);
                 if now_focused && let Some(page) = page_reveal.upgrade() {
-                    page.caret_changed();
+                    page.took_the_focus();
                 }
                 rebuild_notifier_for_focus.notify_listeners();
             }
@@ -438,6 +438,7 @@ impl ViewState<EditableText> for EditableTextState {
             // new one has not changed since it was handed over. Its selection
             // is the one the primary selection holds now.
             calls.run(|| self.rebuild_notifier.notify_listeners());
+            calls.run(|| self.page_reveal.caret_changed());
             reclaim = true;
             calls.run(|| self.spelling.controller_replaced());
             // The input method's document is the replacement's too.
@@ -547,6 +548,7 @@ impl ViewState<EditableText> for EditableTextState {
 
                 if self.focus_node.has_primary_focus() {
                     calls.run(|| self.rebuild_notifier.notify_listeners());
+                    calls.run(|| self.page_reveal.took_the_focus());
                     if let Some(transition) = &self.ime_focus_transition {
                         calls.run(|| transition(true));
                         ime_reconciled = true;

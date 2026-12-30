@@ -160,7 +160,7 @@ impl CursorAreaLoop {
         if let Some(store) = &store {
             calls.run(|| store.settle_owed_layout());
         }
-        calls.run(|| self.page.settle());
+        calls.run(|| self.page.follow_room());
         calls.run(|| self.schedule());
         calls.resume();
     }

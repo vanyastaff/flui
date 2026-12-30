@@ -979,7 +979,7 @@ impl StatefulView for EditableText {
         let inner_anchor = flui_objects::SubtreeAnchor::new();
         let selection_drag = Rc::new(Cell::new(None));
         let lines = Rc::new(Cell::new(self.shown_lines()));
-        let cursor_area_alive = Rc::default();
+
         let page_reveal = Rc::new(PageReveal {
             field: Rc::clone(&chip_reveal),
             node: Rc::clone(&observed_focus_node),
@@ -988,7 +988,6 @@ impl StatefulView for EditableText {
             lines: Rc::clone(&lines),
             pipeline: RefCell::new(None),
             post_frame: RefCell::new(None),
-            loop_alive: Rc::clone(&cursor_area_alive),
             is_owed: Cell::new(false),
             room: Cell::default(),
         });
@@ -1021,7 +1020,7 @@ impl StatefulView for EditableText {
             ime_handle: None,
             ime_token: Rc::new(RefCell::new(None)),
             post_frame_handle: None,
-            cursor_area_alive,
+            cursor_area_alive: Rc::default(),
             writer: ctx.writer_source(),
             touch_handles: FieldHandles::new(),
             claims: AnchorClaims::of(&self.anchors),

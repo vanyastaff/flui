@@ -23,11 +23,12 @@ pub(crate) trait RevealTarget {
     /// Bring `rect`, in root coordinates, into view as far as this target
     /// can, and hand on to the scope above it. `target` names the focused
     /// render node when known, so a scrollable can read any leading
-    /// obstruction in front of it.
-    fn reveal(&self, rect: Rect<f64>, target: Option<RenderId>);
+    /// obstruction in front of it. A target that moves for it leaves `clearance` above and below it,
+    /// where the view has the room; the clearance is not itself what is to show.
+    fn reveal(&self, rect: Rect<f64>, clearance: f64, target: Option<RenderId>);
 
-    /// How much this target and those above it show, wherever they stand: a scroll moves them and
-    /// takes nothing, a keyboard under the page does.
+    /// How much this target and those above it can show, wherever they stand. A scroll, a header it
+    /// collapses or a pinch moves them and takes nothing of it, a keyboard under the page does.
     fn room(&self) -> Size<f64>;
 }
 
@@ -95,9 +96,34 @@ pub(crate) fn reveal_distance(start: f64, end: f64, viewport_start: f64, viewpor
     }
 }
 
+/// [`reveal_distance`] of `start..end` with `clearance` on both sides of it, or with as much of it
+/// as the span has room for.
+pub(crate) fn reveal_distance_clear_by(
+    clearance: f64,
+    start: f64,
+    end: f64,
+    viewport_start: f64,
+    viewport_end: f64,
+) -> f64 {
+    let room = ((viewport_end - viewport_start) - (end - start)) / 2.0;
+    let clearance = clearance.min(room).max(0.0);
+    reveal_distance(
+        start - clearance,
+        end + clearance,
+        viewport_start,
+        viewport_end,
+    )
+}
+
+/// [`RevealTarget::room`] of a target that shows `own` under the scope `above` it.
+pub(crate) fn room_under(own: Size<f64>, above: Option<&SharedRevealTarget>) -> Size<f64> {
+    let above = above.map_or(Size::ZERO, |above| above.room());
+    Size::new(own.width + above.width, own.height + above.height)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::reveal_distance;
+    use super::{reveal_distance, reveal_distance_clear_by};
 
     #[test]
     fn a_rect_that_covers_the_span_stays_put_even_on_a_shared_edge() {
@@ -113,10 +139,11 @@ mod tests {
         assert_eq!(reveal_distance(-30.0, 30.0, 0.0, 100.0), -30.0);
         assert_eq!(reveal_distance(70.0, 130.0, 0.0, 100.0), 30.0);
     }
-}
 
-/// [`RevealTarget::room`] of a target that shows `own` under the scope `above` it.
-pub(crate) fn room_under(own: Size<f64>, above: Option<&SharedRevealTarget>) -> Size<f64> {
-    let above = above.map_or(Size::ZERO, |above| above.room());
-    Size::new(own.width + above.width, own.height + above.height)
+    #[test]
+    fn a_clearance_gives_way_in_a_span_that_has_no_room_for_it() {
+        assert_eq!(reveal_distance_clear_by(20.0, 70.0, 90.0, 0.0, 100.0), 10.0);
+        assert_eq!(reveal_distance_clear_by(20.0, 25.0, 45.0, 0.0, 30.0), 20.0);
+        assert_eq!(reveal_distance_clear_by(20.0, 0.0, 40.0, 0.0, 30.0), 0.0);
+    }
 }

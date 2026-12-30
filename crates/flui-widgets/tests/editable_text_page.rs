@@ -4,18 +4,19 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::{EdgeInsets, Offset, Rect};
+use flui_foundation::geometry::{Axis, EdgeInsets, Offset, Rect};
 use flui_interaction::focus::FocusNode;
 use flui_objects::RenderEditable;
 use flui_platform::{InsetCurve, KeyboardPlacement};
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::gesture::{Gesture, Wheel, tap_at};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Column, EditableText, FieldLines, Padding, ScrollController, ScrollView, Semantics,
-    SingleChildScrollView, SizedBox, TextEditingController, WidgetsApp,
+    CollapsingHeader, Column, EditableText, FieldLines, Focus, HeaderExtents, Padding, Row,
+    ScrollController, ScrollView, Semantics, SingleChildScrollView, SizedBox,
+    TextEditingController, WidgetsApp,
 };
 
 /// A page 400 px wide and as high as the window less the keyboard: 1000 px, the field, 1000 px.
@@ -84,6 +85,18 @@ impl Scene {
         self.settle();
     }
 
+    /// The keyboard comes up over the lower 300 px of the window.
+    fn raise_keyboard(&mut self) {
+        let _ = self.t.platform().move_keyboard(
+            KeyboardPlacement::Docked {
+                inset: EdgeInsets::new(0.0, 0.0, 300.0, 0.0),
+            },
+            Duration::from_millis(100),
+            InsetCurve::Linear,
+        );
+        self.settle();
+    }
+
     /// The caret, in the window.
     fn caret(&mut self) -> Rect<f64> {
         let field = self.t.frame().only::<RenderEditable>().expect("one field");
@@ -109,7 +122,7 @@ impl Scene {
 /// Red-check: nothing asks for it.
 /// ```diff
 /// src/text/editable_text/view_state.rs
-/// -                    page.caret_changed();
+/// -                    page.took_the_focus();
 /// ```
 /// An edit does not ask.
 /// ```diff
@@ -119,8 +132,8 @@ impl Scene {
 /// The page is held at the caret.
 /// ```diff
 /// src/text/editable_text/page_reveal.rs
-/// -        let is_owed = self.is_owed.replace(false);
-/// +        let is_owed = true;
+/// -        if had.width - room.width > ROUNDING || had.height - room.height > ROUNDING {
+/// +        if true {
 /// ```
 #[test]
 fn a_focused_field_comes_into_view() {
@@ -163,8 +176,7 @@ fn the_caret_of_a_field_taller_than_the_page_comes_into_view() {
 /// Red-check: the press alone brings nothing into view.
 /// ```diff
 /// src/text/editable_text/page_reveal.rs
-/// -        if (is_owed || lost_room)
-/// +        if (is_owed || false && lost_room)
+/// -            self.show_caret();
 /// ```
 #[test]
 fn the_keyboard_that_comes_up_leaves_the_caret_in_view() {
@@ -177,14 +189,188 @@ fn the_keyboard_that_comes_up_leaves_the_caret_in_view() {
         .perform(&tap_at(LogicalPoint::new(at.left() + 5.0, at.top() + 5.0)));
     scene.settle();
     assert_eq!(scene.caret().top(), at.top(), "a press moves no page");
-    let _ = scene.t.platform().move_keyboard(
-        KeyboardPlacement::Docked {
-            inset: EdgeInsets::new(0.0, 0.0, 300.0, 0.0),
-        },
-        Duration::from_millis(100),
-        InsetCurve::Linear,
-    );
-    scene.settle();
+    scene.raise_keyboard();
     scene.assert_shown(300.0, "above the keyboard");
     scene.t.finish();
+}
+
+/// A page stays where it is under a finger pressed on a field in it, though the field is
+/// cut by the edge of the page. The keyboard that comes up meanwhile is answered when it lifts.
+///
+/// Red-check: a press brings its caret into view.
+/// ```diff
+/// src/text/editable_text/page_reveal.rs
+/// -        if !has_focus || self.contact.get().is_some() || self.is_owed.get() {
+/// +        if !has_focus || self.is_owed.get() {
+/// ```
+/// ```diff
+/// src/text/editable_text/page_reveal.rs
+/// -        if self.contact.get().is_none()
+/// -            && node.has_primary_focus()
+/// +        if node.has_primary_focus()
+/// ```
+/// What the keyboard took under the finger is forgotten.
+/// ```diff
+/// src/text/editable_text/page_reveal.rs
+/// -        self.room.set(self.field.room_around());
+/// ```
+#[test]
+fn a_page_waits_for_the_finger_to_lift() {
+    let mut scene = Scene::new("Oslo", FieldLines::ONE, false);
+    scene.wheel(500.0);
+    let at = scene.caret();
+    scene.wheel(at.top() - 590.0);
+    let at = scene.caret();
+    assert!(at.top() < 595.0 && at.bottom() > 600.0, "cut: {at:?}");
+    let on_field = LogicalPoint::new(at.left() + 5.0, at.top() + 3.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut scene.t, on_field);
+    scene.settle();
+    assert_eq!(scene.caret().top(), at.top(), "under the finger");
+    scene.raise_keyboard();
+    assert_eq!(scene.caret().top(), at.top(), "the keyboard waits too");
+    finger.release(&mut scene.t);
+    scene.settle();
+    scene.assert_shown(300.0, "the finger lifted");
+    scene.t.finish();
+}
+
+/// Another controller shows another caret.
+///
+/// Red-check: nobody says so.
+/// ```diff
+/// src/text/editable_text/view_state.rs
+/// -            calls.run(|| self.page_reveal.caret_changed());
+/// ```
+#[test]
+fn the_caret_of_a_replaced_controller_comes_into_view() {
+    let text = vec!["line"; 80].join("\n");
+    let mut scene = Scene::new(&text, FieldLines::many(1..), false);
+    scene.page.text.set_caret_byte_offset(0);
+    scene.focus();
+    scene.assert_shown(600.0, "the first line");
+    scene.page.text = TextEditingController::with_text(&text);
+    scene.page.text.set_caret_byte_offset(text.len());
+    let page = WidgetsApp::new(scene.page.clone());
+    scene.t.replace_root(page);
+    scene.settle();
+    scene.assert_shown(600.0, "the last line of the other");
+    scene.t.finish();
+}
+
+/// A caret at the side of a pager's page leaves the page in its place: the clearance is above and
+/// below the line.
+///
+/// Red-check: it is on every side.
+/// ```diff
+/// src/scroll/scrollable.rs
+/// -                    Axis::Horizontal => 0.0,
+/// +                    Axis::Horizontal => clearance,
+/// ```
+#[test]
+fn a_caret_at_the_side_of_a_page_does_not_turn_it() {
+    let focus = FocusNode::with_debug_label("field");
+    let text = TextEditingController::with_text("Oslo");
+    text.set_caret_byte_offset(0);
+    let pages = ScrollController::new();
+    let field = EditableText::new(text, Rc::clone(&focus));
+    let mut t = Tester::mount_in(
+        WidgetsApp::new(
+            SingleChildScrollView::new()
+                .controller(pages.clone())
+                .scroll_direction(Axis::Horizontal)
+                .child(Row::new((
+                    SizedBox::new(400.0, 600.0),
+                    SizedBox::width(400.0).child(Semantics::new().label("City").child(field)),
+                    SizedBox::new(400.0, 600.0),
+                ))),
+        ),
+        TestWindow::new(WindowSpec::new(400, 600)),
+    );
+    pages.jump_to(400.0).expect("no build is running");
+    t.pump();
+    let _ = focus.request_focus();
+    for _ in 0..30 {
+        t.pump_for(Duration::from_millis(16));
+    }
+    assert_eq!(pages.pixels(), 400.0);
+    t.finish();
+}
+
+/// A header that a scroll collapses takes no room: neither the field in it nor the one under it
+/// moves the page against the user.
+///
+/// Red-check: the header's room is what it shows.
+/// ```diff
+/// src/scroll/collapsing_header.rs
+/// -        let own = Size::new(0.0, self.model.config.get().extents.expanded);
+/// +        let own = self.header.rect().size();
+/// ```
+/// What the header takes back from the body is lost.
+/// ```diff
+/// src/scroll/collapsing_header.rs
+/// -            Size::new(0.0, self.0.header.rect().height()),
+/// +            Size::ZERO,
+/// ```
+#[test]
+fn a_collapsing_header_moves_no_page_against_the_user() {
+    let header = FocusNode::with_debug_label("in the header");
+    let body = FocusNode::with_debug_label("in the body");
+    let list = ScrollController::new();
+    let box_of_body = FocusNode::with_debug_label("the body");
+    let field = |label: &str, focus: &Rc<FocusNode>| {
+        let field = EditableText::new(TextEditingController::with_text("Oslo"), Rc::clone(focus));
+        SizedBox::width(400.0).child(Semantics::new().label(label).child(field))
+    };
+    let extents = HeaderExtents::try_new(56.0, 200.0).expect("56 is less than 200");
+    let app = CollapsingHeader::new(
+        extents,
+        Column::new((
+            SizedBox::new(400.0, 8.0),
+            field("Search", &header),
+            SizedBox::new(400.0, 50.0),
+        )),
+        Focus::new(
+            SingleChildScrollView::new()
+                .controller(list.clone())
+                .child(Column::new((
+                    SizedBox::new(400.0, 1000.0),
+                    field("City", &body),
+                    SizedBox::new(400.0, 1000.0),
+                ))),
+        )
+        .focus_node(Rc::clone(&box_of_body))
+        .can_request_focus(false),
+    );
+    let mut t = Tester::mount_in(
+        WidgetsApp::new(app),
+        TestWindow::new(WindowSpec::new(400, 600)),
+    );
+    let settle = |t: &mut Tester| {
+        for _ in 0..30 {
+            t.pump_for(Duration::from_millis(16));
+        }
+    };
+    let wheel = |t: &mut Tester, by: f64| {
+        let turned = Wheel::at(LogicalPoint::new(200.0, 400.0)).scroll(0.0, by);
+        t.perform(&Gesture::new().wheel(turned).build());
+        settle(t);
+    };
+
+    let _ = header.request_focus();
+    settle(&mut t);
+    wheel(&mut t, 300.0);
+    assert_eq!(box_of_body.rect().top(), 56.0, "the header stays collapsed");
+    t.press_keys(&["ArrowLeft"]);
+    settle(&mut t);
+    assert_eq!(box_of_body.rect().top(), 56.0, "its field shows whole");
+
+    let _ = body.request_focus();
+    settle(&mut t);
+    assert!(list.pixels() > 400.0, "the field in the body shows");
+    wheel(&mut t, -2000.0);
+    wheel(&mut t, -2000.0);
+    assert_eq!(list.pixels(), 0.0, "the user is at the top");
+    assert_eq!(box_of_body.rect().top(), 200.0, "with the whole header");
+    t.finish();
 }
