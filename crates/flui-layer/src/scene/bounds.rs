@@ -254,6 +254,7 @@ fn held_beside<'v>(
     let (entries, structural) = (content.entries(), content.structural());
     let at = structural.partition_point(|&index| index < slot);
     let parent = entries[slot.get()].parent();
+    let mut slots = next.slot_scopes();
     let mut beside = Scope::EMPTY;
     structural[..at]
         .iter()
@@ -276,7 +277,7 @@ fn held_beside<'v>(
                 next.content_links(node, index, &mut own, 0);
                 &own
             };
-            let Some(scope) = next.slot_scope(child.key()).through_by_side(links) else {
+            let Some(scope) = slots.of(child.key()).through_by_side(links) else {
                 return false;
             };
             beside = beside.join(scope);

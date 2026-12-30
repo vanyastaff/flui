@@ -134,10 +134,11 @@ impl SlotRuns {
                 .fold(Scope::EMPTY, Scope::join);
         }
         let first = block * BLOCK;
+        let mut slots = next.slot_scopes();
         entries[first..(first + BLOCK).min(entries.len())]
             .iter()
             .filter_map(|index| match &content.entries()[index.get()] {
-                Entry::Slot { node, .. } => Some(next.slot_scope(node.key())),
+                Entry::Slot { node, .. } => Some(slots.of(node.key())),
                 _ => None,
             })
             .fold(Scope::EMPTY, Scope::join)
