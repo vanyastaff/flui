@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-native`**: `AppHandler::refused_links` says which links of a launch the application does
+- **`flui-native`**: `AppHandler::refused_links`, a method every handler states, says which links of a launch the application does
   not open, `RefusedLinks` holds why, and `HostStart::Refused` tells it to the later process.
 
 ### Fixed

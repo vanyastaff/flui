@@ -442,14 +442,14 @@ pub(crate) fn a_drivers_process_runs_beside_the_running_instance() {
 }
 
 /// A later process of the application whose link the running one does not declare says so and
-/// ends as a failure, though the running one takes the other link the launch opens; one whose
-/// links are all declared ends well.
+/// ends as a failure; one whose links are all declared ends well, and one with a link too long
+/// to hand on runs beside it.
 ///
 /// Red-check: let the runner refuse no link as it is asked, and the later process ends well.
 /// ```diff
 /// src/app/runner/host.rs
-/// -                        routing.refused_links(opened)
-/// +                        flui_native::RefusedLinks::default()
+/// -                .map(|routing| routing.refused_links(opened))
+/// +                .map(|_| flui_native::RefusedLinks::default())
 /// ```
 pub(crate) fn a_later_process_whose_link_is_refused_ends_as_a_failure() {
     let (Some(server), Some(bus)) = (Xvfb::start(), SessionBus::start()) else {
@@ -474,6 +474,14 @@ pub(crate) fn a_later_process_whose_link_is_refused_ends_as_a_failure() {
         spawn_child_opening(&session, &["notes:///note/3"]),
         CHILD_BUDGET,
     );
+    // Longer than the running instance keeps a link: not handed on, so its process runs.
+    let long = format!("notes:{}", "x".repeat(9000));
+    let mut beside = spawn_child_opening(&session, &[&long]);
+    let mut beside_lines = OutputLines::follow(&mut beside);
+    let runs_beside = beside_lines.wait_for(TICK_LINE, CHILD_BUDGET);
+    drop(beside.stdin.take());
+    let mut beside = finish_child(beside, CHILD_BUDGET);
+    beside.stdout = beside_lines.finish();
     drop(first.stdin.take());
     let mut first = finish_child(first, CHILD_BUDGET);
     first.stdout = first_lines.finish();
@@ -495,6 +503,11 @@ pub(crate) fn a_later_process_whose_link_is_refused_ends_as_a_failure() {
         opened.status.success() && String::from_utf8_lossy(&opened.stdout).contains(HANDED_ON_LINE),
         "the launch whose link opens ends well\n{}",
         describe(&opened)
+    );
+    assert!(
+        runs_beside,
+        "a launch past what is handed on runs on its own\n{}",
+        describe(&beside)
     );
 }
 

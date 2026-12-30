@@ -225,8 +225,8 @@ impl flui_native::AppHandler for Page {
         &self,
         _: &flui_native::OwnerPlatform,
         _: &flui_platform::Opened,
-    ) -> flui_native::RefusedLinks {
-        flui_native::RefusedLinks::default()
+    ) -> Option<flui_native::RefusedLinks> {
+        Some(flui_native::RefusedLinks::default())
     }
 
     fn session_end(

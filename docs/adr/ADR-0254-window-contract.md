@@ -380,7 +380,8 @@ replaces the registrations `Platform` has today for application-level events and
 (`on_quit`, `on_reopen`, `on_session_end`, `on_host_notice`, `set_exit_policy_hook`,
 `set_wake_deadline_hook`) and the one-shot `PlatformReadyCallback`: one required method per
 obligation (`ready` with the `OwnerPlatform`, quit requested, reopened, opened, session end with its
-answer, host notice, and the two queries `exit_policy(&OwnerPlatform) -> ExitAnswer` and
+answer, host notice, and the queries `refused_links`, asked of a later launch (ADR-0339 §7),
+`exit_policy(&OwnerPlatform) -> ExitAnswer` and
 `wake_deadline(&OwnerPlatform) -> Option<Instant>`), each receiving `&OwnerPlatform` where the
 platform exists. `ExitAnswer` is `End`, `KeepRunning` or `HostDecides`; `HostDecides` leaves the
 exit to the host's own default, as with no handler bound (the Win32, AppKit, X11 and Wayland hosts

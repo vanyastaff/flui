@@ -430,7 +430,7 @@ fn a_failed_bootstrap_keeps_the_reports() {
         fn opened(&self, owner: &OwnerPlatform, opened: Opened) {
             self.0.opened(owner, opened);
         }
-        fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> RefusedLinks {
+        fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> Option<RefusedLinks> {
             self.0.refused_links(owner, opened)
         }
         fn reopen(&self, owner: &OwnerPlatform) {
@@ -597,8 +597,8 @@ fn a_released_handler_drops_outside_the_delivery_lock() {
         }
         fn reopen(&self, _: &OwnerPlatform) {}
         fn opened(&self, _: &OwnerPlatform, _: Opened) {}
-        fn refused_links(&self, _: &OwnerPlatform, _: &Opened) -> RefusedLinks {
-            RefusedLinks::default()
+        fn refused_links(&self, _: &OwnerPlatform, _: &Opened) -> Option<RefusedLinks> {
+            Some(RefusedLinks::default())
         }
         fn session_end(&self, _: &OwnerPlatform, _: SessionEndPhase) -> SessionEndAnswer {
             SessionEndAnswer::Proceed

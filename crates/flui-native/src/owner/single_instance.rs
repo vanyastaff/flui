@@ -120,9 +120,15 @@ mod inbox {
     /// application holds as many opened launches as it keeps waiting (a
     /// handler in a modal loop while launches come): the launch is refused to
     /// its caller, which runs as an instance of its own, so it is neither lost
-    /// nor opened twice.
+    /// nor opened twice. So is one the application cannot answer for.
     fn hand_on(app: &AppDelivery, opened: Opened, delivery: Delivery) -> bool {
-        let refused = app.refused_links(&opened);
+        let Some(refused) = app.refused_links(&opened) else {
+            tracing::warn!(
+                "the application could not say which links of a forwarded launch it opens; the \
+                 launch is refused and runs as an instance of its own"
+            );
+            return false;
+        };
         match app.try_opened(opened, move || delivery.delivered(refused)) {
             Ok(called) => {
                 called.or_contain((), "a launch another instance forwarded");
@@ -677,8 +683,8 @@ mod inbox {
         /// A launch's caller hears which of its links the application does
         /// not open as the launch is answered, also while the application is
         /// inside another handler, where the launch itself waits its turn.
-        /// An application whose answer panics is taken to refuse none, and
-        /// hears the launch all the same.
+        /// A launch the application cannot answer for, one whose question
+        /// panicked among them, is handed back and not opened here.
         #[test]
         fn a_launch_is_answered_with_the_links_the_application_refuses() {
             use std::cell::{Cell, RefCell};
@@ -697,62 +703,74 @@ mod inbox {
                 .0
             };
             let refused = || RefusedLinks::new(["undeclared scheme"]);
-            for (case, panics, nested) in [
-                ("asked between handlers", false, false),
-                ("asked inside a handler", false, true),
-                ("an answer that panics", true, false),
+            #[derive(Clone, Copy, PartialEq)]
+            enum Answers {
+                Refusing,
+                NotKnowing,
+                Panicking,
+            }
+            for (case, answers, nested) in [
+                ("asked between handlers", Answers::Refusing, false),
+                ("asked inside a handler", Answers::Refusing, true),
+                ("an application that cannot say", Answers::NotKnowing, false),
+                ("a question that panics", Answers::Panicking, false),
             ] {
+                let taken = answers == Answers::Refusing;
                 let runtime = timers();
                 let log = AppLog::new();
                 log.answer_refused_links_with(move |opened| {
-                    assert!(!panics, "the application's answer");
                     assert_eq!(opened.urls.len(), 2, "the whole launch is asked about");
-                    refused()
+                    match answers {
+                        Answers::Refusing => Some(refused()),
+                        Answers::NotKnowing => None,
+                        Answers::Panicking => panic!("the application's answer"),
+                    }
                 });
                 let run = Rc::new(bound(Rc::clone(&log) as Rc<dyn crate::platform::AppHandler>));
                 let inbox = Inbox::new(Duration::from_secs(15), runtime.handle().clone());
                 let posted = inbox.post("launch", Instant::now()).expect("room to wait");
                 let (_, delivery) = inbox.take_next().expect("the launch is taken");
-                let heard = || {
-                    log.calls()
-                        .iter()
-                        .filter(|call| matches!(call, AppCall::Opened { .. }))
-                        .count()
-                };
-                if nested {
-                    let waiting = RefCell::new(Some(delivery));
-                    let (inside, delivery_inside) =
-                        (Rc::downgrade(&run), Rc::new(Cell::new(false)));
-                    let ran = Rc::clone(&delivery_inside);
-                    log.react(move |call, _| {
-                        if let (AppCall::Notice(_), Some(delivery)) = (call, waiting.take()) {
+                let hand_on = {
+                    let inside = Rc::downgrade(&run);
+                    let (waiting, ran) = (RefCell::new(Some(delivery)), Cell::new(None));
+                    let hand_on = Rc::new((waiting, ran));
+                    let shared = Rc::clone(&hand_on);
+                    let hand = move || {
+                        if let Some(delivery) = shared.0.take() {
                             let run = inside.upgrade().expect("the run lives");
-                            ran.set(super::hand_on_forwarded(
+                            shared.1.set(Some(super::hand_on_forwarded(
                                 &run.delivery,
                                 opened(),
                                 delivery,
                                 || true,
-                            ));
+                            )));
                         }
-                    });
-                    run.delivery.host_notice(SystemNotice::Wake).or_resume(());
-                    assert!(delivery_inside.get(), "{case}: taken");
-                } else {
-                    assert!(
-                        super::hand_on_forwarded(&run.delivery, opened(), delivery, || true),
-                        "{case}: taken"
-                    );
-                }
-                assert_eq!(
-                    runtime.block_on(inbox.answer(posted)),
-                    Ok(if panics {
-                        RefusedLinks::default()
+                    };
+                    if nested {
+                        log.react(move |call, _| {
+                            if matches!(call, AppCall::Notice(_)) {
+                                hand();
+                            }
+                        });
+                        run.delivery.host_notice(SystemNotice::Wake).or_resume(());
                     } else {
-                        refused()
-                    }),
+                        hand();
+                    }
+                    hand_on.1.get()
+                };
+                assert_eq!(hand_on, Some(taken), "{case}: taken");
+                let answer = runtime.block_on(inbox.answer(posted));
+                assert_eq!(
+                    answer.ok(),
+                    taken.then(refused),
                     "{case}: its caller's answer"
                 );
-                assert_eq!(heard(), 1, "{case}: the application hears the launch");
+                let heard = log.opens();
+                assert_eq!(
+                    heard,
+                    if taken { vec![opened()] } else { Vec::new() },
+                    "{case}: the application hears the whole launch, or none of it"
+                );
             }
         }
     }

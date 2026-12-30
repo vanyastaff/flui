@@ -621,9 +621,9 @@ impl AppDelivery {
 
     /// The links of `opened` the application does not open
     /// ([`AppHandler::refused_links`]), asked as a launch is answered, while
-    /// another report is being handled too. None with no handler to ask, and
-    /// when it panics: the launch is the application's all the same, and what
-    /// it refuses of it is logged as it is routed.
+    /// another report is being handled too. `None` when the application
+    /// cannot say or panics, which leaves the launch to its own process;
+    /// with no handler to ask, none is refused.
     #[cfg_attr(
         not(any(all(windows, feature = "single-instance"), linux_host, test)),
         expect(
@@ -631,17 +631,17 @@ impl AppDelivery {
             reason = "only the hosts that keep one instance answer a launch"
         )
     )]
-    pub(crate) fn refused_links(&self, opened: &Opened) -> RefusedLinks {
+    pub(crate) fn refused_links(&self, opened: &Opened) -> Option<RefusedLinks> {
         if opened.urls.is_empty() {
-            return RefusedLinks::default();
+            return Some(RefusedLinks::default());
         }
         match self.ask(|handler, owner| handler.refused_links(owner, opened)) {
             Called::Returned(refused) => refused,
             Called::Panicked(failure) => {
                 failure.contain("the application's answer to a launch's links");
-                RefusedLinks::default()
+                None
             }
-            Called::Vacant => RefusedLinks::default(),
+            Called::Vacant => Some(RefusedLinks::default()),
         }
     }
 

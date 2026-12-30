@@ -197,10 +197,6 @@ pub(crate) fn body_len(prefix: [u8; 4]) -> Result<usize, FrameError> {
 /// some links were refused, the reasons: their length in bytes (`u16`,
 /// little-endian), then each as its length (one byte) and its UTF-8.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(any(windows, test)),
-    expect(dead_code, reason = "the pipe is a Windows host's")
-)]
 pub(crate) enum Answer {
     /// The launch was not taken: its process runs as an instance of its own.
     HandedBack,

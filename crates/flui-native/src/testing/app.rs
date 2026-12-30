@@ -93,7 +93,7 @@ pub enum AppCall {
 type Bootstrap = Box<dyn FnOnce(OwnerPlatform) -> Result<(), BootstrapError>>;
 type Reaction = Rc<dyn Fn(AppCall, &OwnerPlatform)>;
 /// What the application says of a launch's links.
-type LinksAnswer = Rc<dyn Fn(&Opened) -> RefusedLinks>;
+type LinksAnswer = Rc<dyn Fn(&Opened) -> Option<RefusedLinks>>;
 
 /// Records every call, runs what it was told to on each, and answers with
 /// what it was given: `Proceed`, keep running and no deadline until told
@@ -123,7 +123,7 @@ impl AppLog {
             session_end: RefCell::new(Rc::new(|_| SessionEndAnswer::Proceed)),
             exit: RefCell::new(Rc::new(|| ExitAnswer::KeepRunning)),
             quit: RefCell::new(Rc::new(|| QuitAnswer::Quit)),
-            refused_links: RefCell::new(Rc::new(|_| RefusedLinks::default())),
+            refused_links: RefCell::new(Rc::new(|_| Some(RefusedLinks::default()))),
             deadline: RefCell::new(Rc::new(|| None)),
             turn_deadline: RefCell::new(Rc::new(|| None)),
         })
@@ -170,7 +170,10 @@ impl AppLog {
     /// Answer which of a launch's links the application does not open with
     /// what `answer` says; none until told otherwise. The question is not
     /// among [`Self::calls`]: it opens nothing.
-    pub fn answer_refused_links_with(&self, answer: impl Fn(&Opened) -> RefusedLinks + 'static) {
+    pub fn answer_refused_links_with(
+        &self,
+        answer: impl Fn(&Opened) -> Option<RefusedLinks> + 'static,
+    ) {
         self.refused_links.replace(Rc::new(answer));
     }
 
@@ -292,7 +295,7 @@ impl AppHandler for AppLog {
         self.heard(call, owner);
     }
 
-    fn refused_links(&self, _: &OwnerPlatform, opened: &Opened) -> RefusedLinks {
+    fn refused_links(&self, _: &OwnerPlatform, opened: &Opened) -> Option<RefusedLinks> {
         let answer = self.refused_links.borrow().clone();
         answer(opened)
     }

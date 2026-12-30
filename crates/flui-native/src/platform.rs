@@ -103,10 +103,12 @@ pub trait AppHandler: 'static {
     /// as a host that keeps one instance answers a later launch whose links
     /// they are: the later process says so and ends as a failure (ADR-0339
     /// §7). [`opened`](Self::opened) follows with the whole of it, where the
-    /// same rule refuses the same links. The answer opens nothing, waits for
-    /// nothing and calls no code of the application: it can be asked while
-    /// another of these methods runs, a handler inside a modal loop included.
-    fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> RefusedLinks;
+    /// same rule refuses the same links. `None` when the application cannot
+    /// say: the launch is handed back to its process, which runs on its own.
+    /// The answer opens nothing, waits for nothing and calls none of the
+    /// application's callbacks: it can be asked while another of these
+    /// methods runs, a handler inside a modal loop included.
+    fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> Option<RefusedLinks>;
 
     /// A phase of the user's session ending (log off, restart, shut down),
     /// possibly inside a nested native loop. The answer to

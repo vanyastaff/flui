@@ -155,7 +155,8 @@ struct OpenedLoan { routing: Rc<OpenRouting>, urls: Vec<HeldUrl>, dropped_as: Lo
   reopen: the runner decides, and opens or shows a window (§2, §4) only for a URL it admits.
   Before its host answers the later process it asks the runner which of the launch's links it
   refuses (`AppHandler::refused_links`), and the runner answers by the rule of §1. The question
-  runs no application code and waits for no window, so it is answered inside a modal loop too. The
+  calls no callback of the application and waits for no window, so it is answered inside a modal
+  loop too; an application that cannot answer (the question panicked) takes nothing of the launch. The
   later process hears one of three answers: taken; taken, but for the links refused, each by its
   reason and none by its text; or handed back, and it runs as an instance of its own (ADR-0254).
   With links refused its `run` returns `LaunchError::LinksRefused` and the process ends as a

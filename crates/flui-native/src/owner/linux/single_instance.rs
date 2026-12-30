@@ -754,16 +754,21 @@ mod bus {
         match answered {
             Ok(_) => Ok(RefusedLinks::default()),
             Err(zbus::Error::MethodError(name, _, answer)) if name.as_str() == LINKS_REFUSED => {
-                // One whose reasons do not read is a refusal all the same:
-                // the instance holds the launch, which does not run twice.
-                let reasons = answer
-                    .body()
-                    .deserialize::<(String, Vec<String>)>()
-                    .map_or_else(|_| Vec::new(), |(_, reasons)| reasons);
-                Ok(RefusedLinks::heard(reasons))
+                Ok(refused_in(&answer))
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The refusal `answer`, a [`LINKS_REFUSED`] error, carries. One whose
+    /// reasons do not read is a refusal all the same: the instance holds the
+    /// launch, which does not run twice.
+    pub(super) fn refused_in(answer: &zbus::Message) -> RefusedLinks {
+        let reasons = answer
+            .body()
+            .deserialize::<(String, Vec<String>)>()
+            .map_or_else(|_| Vec::new(), |(_, reasons)| reasons);
+        RefusedLinks::heard(reasons)
     }
 }
 
@@ -782,42 +787,6 @@ mod tests {
         let app_id = flui_foundation::AppId::try_new("com.example.Notes").expect("an app id");
         assert_eq!(object_path(app_id.as_str()), "/com/example/Notes");
         assert_eq!(object_path("org.my-app.Notes_2"), "/org/my_app/Notes_2");
-    }
-
-    /// A second launch reports what bounding its arguments dropped before it
-    /// forwards the rest, and the first instance, which drops nothing of what
-    /// arrives, reports nothing: the drop is reported once, where it happens.
-    #[test]
-    fn a_forwarded_launch_reports_its_drop_where_it_happens() {
-        use std::ffi::OsString;
-
-        use crate::owner::file_uri::PathConvention;
-        use crate::owner::launch_arguments::opened_by_arguments;
-        use crate::owner::opened::reports_in;
-
-        let arguments = (0..100).map(|n| OsString::from(format!("notes:///note/{n}")));
-        let mut launch = None;
-        let second = reports_in(|| {
-            launch = Some(opened_by_arguments(
-                arguments,
-                PathConvention::Unix,
-                |_| false,
-                |path| Some(path.to_owned()),
-            ));
-        });
-        let forwarded = Forwarded::of_launch(launch.expect("bounded"), None);
-        assert_eq!(forwarded.uris.len(), flui_platform::MAX_OPENED_ITEMS);
-        let mut opened = None;
-        let first = reports_in(|| opened = Some(forwarded.opened()));
-        assert_eq!(
-            opened.expect("opened").urls.len(),
-            flui_platform::MAX_OPENED_ITEMS
-        );
-        assert_eq!(
-            (second, first),
-            (1, 0),
-            "reported once, by the second launch"
-        );
     }
 
     /// A second launch forwards its links as given and its files as absolute
@@ -1161,6 +1130,38 @@ mod bus_tests {
             };
             assert!(said.contains("undeclared scheme, not a URL"), "{said}");
         });
+    }
+
+    /// A refusal whose body is another signature than this build sends is a
+    /// refusal still, so the launch the instance holds does not run twice.
+    #[test]
+    fn a_refusal_whose_reasons_do_not_read_is_one_still() {
+        let call = zbus::Message::method_call("/", "Open")
+            .build(&())
+            .expect("a call");
+        let refused = zbus::Message::error(&call.header(), "dev.flui.Error.LinksRefused")
+            .build(&(7_u32,))
+            .expect("an error");
+        assert_eq!(super::bus::refused_in(&refused).len(), 1);
+    }
+
+    /// A launch that opens more, or a longer link, than the first instance
+    /// keeps hands nothing on: its process runs, and reports what it drops.
+    #[test]
+    fn a_launch_past_the_bounds_of_opened_is_not_handed_on() {
+        use crate::owner::launch_arguments::handed_on;
+
+        let long = format!("notes:{}", "x".repeat(flui_platform::MAX_OPENED_URL_LEN));
+        assert!(handed_on(vec!["notes:a".into(), long.into()]).is_none());
+        let links = |count: usize| {
+            handed_on((0..count).map(|n| format!("notes:{n}").into()).collect())
+                .map(|opened| opened.urls.len())
+        };
+        assert_eq!(links(flui_platform::MAX_OPENED_ITEMS + 1), None);
+        assert_eq!(
+            links(flui_platform::MAX_OPENED_ITEMS),
+            Some(flui_platform::MAX_OPENED_ITEMS)
+        );
     }
 
     /// A launch that hands nothing on is told that the name is held, and the first instance hears nothing of

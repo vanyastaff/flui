@@ -703,27 +703,28 @@ impl CurrentHost {
             // An application id is a D-Bus well-known name as it is.
             let bus_name = app_id.as_str();
             let hands_on = when_running == WhenRunning::HandOn;
+            // `Some(None)` opens more than the running instance would take.
             let launch = hands_on.then(|| {
-                Forwarded::of_launch(
-                    owner::launch_arguments::launched_by(
-                        owner::launch_arguments::process_arguments(),
-                    ),
-                    single_instance::launch_token(
-                        std::env::var_os("XDG_ACTIVATION_TOKEN"),
-                        std::env::var_os("DESKTOP_STARTUP_ID"),
-                    ),
-                )
+                owner::launch_arguments::handed_on(owner::launch_arguments::process_arguments())
+                    .map(|opened| {
+                        Forwarded::of_launch(
+                            opened,
+                            single_instance::launch_token(
+                                std::env::var_os("XDG_ACTIVATION_TOKEN"),
+                                std::env::var_os("DESKTOP_STARTUP_ID"),
+                            ),
+                        )
+                    })
+                    .filter(Forwarded::fits)
             });
-            if launch.as_ref().is_some_and(|launch| !launch.fits()) {
+            if matches!(launch, Some(None)) {
                 tracing::warn!(
                     bus_name,
-                    "a path this launch opens is too long to hand over: it runs on its own"
+                    "what this launch opens is too much to hand over: it runs on its own"
                 );
-                return self
-                    .launch(executor, None, identified)
-                    .map(HostStart::Started);
             }
-            let instance = match single_instance::claim(&executor, None, bus_name, launch) {
+            let instance = match single_instance::claim(&executor, None, bus_name, launch.flatten())
+            {
                 Ok(Claim::First(instance)) => Some(instance),
                 Ok(Claim::Forwarded(refused)) if refused.is_empty() => {
                     tracing::info!(bus_name, "another instance took this launch");
@@ -762,24 +763,20 @@ impl CurrentHost {
             // An application id holds no character a mutex or pipe name reserves.
             let name = app_id.as_str();
             let hands_on = when_running == WhenRunning::HandOn;
+            // `Some(None)` opens more than the running instance would take.
             let launch = hands_on.then(|| {
-                Forwarded::of_launch(owner::launch_arguments::launched_by(
-                    owner::launch_arguments::process_arguments(),
-                ))
+                owner::launch_arguments::handed_on(owner::launch_arguments::process_arguments())
+                    .map(Forwarded::of_launch)
+                    .filter(|launch| launch.encode().is_some())
             });
-            if launch
-                .as_ref()
-                .is_some_and(|launch| launch.encode().is_none())
-            {
+            if matches!(launch, Some(None)) {
                 tracing::warn!(
                     name,
-                    "what this launch opens is too long to hand over: it runs on its own"
+                    "what this launch opens is too much to hand over: it runs on its own"
                 );
-                return self
-                    .launch(executor, None, identified)
-                    .map(HostStart::Started);
             }
-            let instance = match single_instance::claim(&executor, name, launch.as_ref()) {
+            let instance = match single_instance::claim(&executor, name, launch.flatten().as_ref())
+            {
                 Ok(Claim::First(instance)) => Some(instance),
                 Ok(Claim::Forwarded(refused)) if refused.is_empty() => {
                     tracing::info!(name, "another instance took this launch");

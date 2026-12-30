@@ -1182,7 +1182,7 @@ trait depends on `flui-platform` instead.
   the call of `ready` (the bind holds the queue for it), or while `ready` or
   another method runs, it waits and is delivered in
   order on the owner thread; the quit is heard once per run. A question (session
-  end, quit, a launch's refused links, exit policy, wake deadline) is asked at once, re-entrantly if need be,
+  end, quit, exit policy, wake deadline) is asked at once, re-entrantly if need be,
   and a report it raises is delivered right after its answer; the answer is
   kept beside the panic of a report delivered after it (`Asked`), and that
   panic takes the path the same report's takes delivered alone, whether or

@@ -462,7 +462,11 @@ mod tests {
             fn opened(&self, owner: &OwnerPlatform, opened: Opened) {
                 self.log.opened(owner, opened);
             }
-            fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> RefusedLinks {
+            fn refused_links(
+                &self,
+                owner: &OwnerPlatform,
+                opened: &Opened,
+            ) -> Option<RefusedLinks> {
                 self.log.refused_links(owner, opened)
             }
             fn session_end(
