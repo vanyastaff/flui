@@ -885,7 +885,7 @@ fn a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage(
 /// ```
 /// ```diff
 /// src/replay/flush/coverage.rs
-/// -                    TessellatedEdges::from_present(run.mesh.is_some()),
+/// -                    TessellatedEdges::from_present(run.mesh().is_some()),
 /// +                    TessellatedEdges::Absent,
 /// ```
 fn an_isolated_edge_is_as_smooth_as_one_in_a_shared_pass(

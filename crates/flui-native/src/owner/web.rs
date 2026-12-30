@@ -134,6 +134,9 @@ pub(crate) trait CanvasKeys {
 
     /// The window's text input started or ended a composition.
     fn set_composing(&self, composing: bool);
+
+    /// The keyboard left the canvas's focus area: what is let go now is told elsewhere.
+    fn focus_left(&self);
 }
 
 /// What a canvas's window keeps registered for the features listening beside

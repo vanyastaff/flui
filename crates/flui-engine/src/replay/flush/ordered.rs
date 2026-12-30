@@ -921,7 +921,8 @@ fn check_coverage_blends(
             }
             gradient => {
                 for (_, span) in segment.gradient_spans(gradient) {
-                    check(span.blend, needs_portable(device, span.blend))?;
+                    let is_partial = span.covers_in_part(run);
+                    check(span.blend, is_partial && needs_portable(device, span.blend))?;
                 }
             }
         }
@@ -1955,7 +1956,7 @@ impl GpuReplay {
         for (piece, run) in inputs.segment.gradient_spans(draw) {
             // A bounded pass lends its one-sample pass no mesh: the rects
             // draw it (ADR-0482).
-            if run.mesh.is_some() && mesh.is_none() {
+            if run.mesh().is_some() && mesh.is_none() {
                 continue;
             }
             let depth = PassDepth::for_draw(pass_depth, run.single_coverage);
@@ -1977,7 +1978,7 @@ impl GpuReplay {
             }
             // A mesh run draws its one instance over its own triangles; any other
             // run draws a box, rebinding the quads after a mesh.
-            let indices = if let Some(range) = &run.mesh {
+            let indices = if let Some(range) = run.mesh() {
                 if !state.mesh_bound {
                     mesh.expect("BUG: a mesh run with no mesh is skipped above")
                         .bind(pass);
@@ -1989,7 +1990,7 @@ impl GpuReplay {
                     self.quads.bind(pass);
                     state.mesh_bound = false;
                 }
-                self.quads.of_box()
+                self.quads.of_gradient(&run.form)
             };
             if state.scissor(pass, run.scissor, *size, self.attachment_origin) {
                 pass.step_single_coverage(depth, *size);

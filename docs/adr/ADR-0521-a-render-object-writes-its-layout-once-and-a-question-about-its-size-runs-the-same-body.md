@@ -8,7 +8,7 @@
   memory and an edit of the tree by a listener do), 2026-12-30 (`hit_over_child`, `hit_under_child` and
   `semantics_regions` in §6, and what a source or a comparison that panics leaves; `prepare` and
   `Many<P, D, Kept>` in §3; the first and the highest line read from the children where they are asked for,
-  `in_sequence` and `holds_children`, §6)
+  `in_sequence`, `in_runs` and `holds_children`, §6)
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -392,6 +392,7 @@ forwards it: its method is `#[doc(hidden)]`.
 | `inspect` | `inspect_layout`, given `Shown`: what the hooks compute from the last layout |
 | `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area`, `bounds_no_hits` or `asks_child_outside_size` |
 | `in_sequence` | the `hit_test` that calls `hit_test_children_in_sequence` (ADR-0440 §4): the axis along which the layout placed the children one after another, none over the next, or `None` |
+| `in_runs` | the `hit_test` of a box of several runs (ADR-0440 §6): the axis of a run and the edges the children and the runs begin at |
 | `holds_children` | `content_fit` that answers `HoldsChildren`: a child past an edge of the box had no room |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: the anchor (`SubtreeAnchor`) that names the node while it is mounted, and an update of the configuration that brings another moves the name |

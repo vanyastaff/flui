@@ -22,7 +22,7 @@ fn mount_loose(side: f64, view: impl IntoView) -> Tester {
 fn wrap_layout(t: &mut Tester) -> (Size, Vec<Offset>) {
     let mut frame = t.frame();
     let wrap = frame
-        .only::<RenderWrap>()
+        .only::<Mounted<RenderWrap>>()
         .expect("the view forms one wrap")
         .size
         .expect("the wrap is laid out");
@@ -161,11 +161,9 @@ pub(crate) fn wrap_alignment_names_the_reading_edges() {
 /// Red-check: never hand the render object the ambient direction (every
 /// run starts at the left).
 /// ```diff
-/// src/wrap/wrap.rs
-/// -            .with_text_direction(text_direction)
-/// @@
-/// -        ) | render_object.set_text_direction(text_direction)
-/// +        )
+/// src/wrap/overflow_indicator.rs
+/// -            .with_text_direction(Directionality::of_render_object(ctx))
+/// +            .with_text_direction(flui_foundation::TextDirection::Ltr)
 /// ```
 pub(crate) fn wrap_starts_its_runs_at_the_reading_edge() {
     use flui_foundation::TextDirection;

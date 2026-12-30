@@ -40,7 +40,6 @@ use super::raw_gesture_detector::{
     ContactAdmission, ErasedFactory, FactoryEntry, GestureRecognizerFactory, LiveRecognizer,
     RawGestureDetector, RecognizerContext,
 };
-use super::told_gestures::ToldGestures;
 use crate::Semantics;
 use crate::widget_state::WidgetStatesController;
 use flui_view::handler::{EventCallback, ValueCallback, event_callback, value_callback};
@@ -718,7 +717,7 @@ pub struct GestureDetector {
     behavior: HitTestBehavior,
     recognizer_owner: Option<Rc<()>>,
     admission: Option<ContactAdmission>,
-    told_gestures: Option<ToldGestures>,
+    told_gestures: PointerGestures,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -737,7 +736,7 @@ impl Default for GestureDetector {
             behavior: HitTestBehavior::DeferToChild,
             recognizer_owner: None,
             admission: None,
-            told_gestures: None,
+            told_gestures: PointerGestures::ALL,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -980,7 +979,9 @@ impl GestureDetector {
     /// [`GestureAlternatives`](crate::GestureAlternatives).
     #[must_use]
     pub fn essential_gestures(mut self, why: &'static str) -> Self {
-        self.told_gestures = Some(ToldGestures::Essential(why));
+        // For the reader of the call: held, it would cost every detector its place.
+        let _ = why;
+        self.told_gestures = PointerGestures::NONE;
         self
     }
 
@@ -989,14 +990,16 @@ impl GestureDetector {
     /// the element or of one around it needs no word: the audit finds it by itself.
     #[must_use]
     pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
-        self.told_gestures = Some(ToldGestures::Elsewhere(what));
+        // As in `essential_gestures`.
+        let _ = what;
+        self.told_gestures = PointerGestures::NONE;
         self
     }
 
     /// Answer an audit as `told` says: a recognizer stays mounted while
     /// its owner passes over what it tells.
     #[must_use]
-    pub(crate) fn told_gestures(mut self, told: Option<ToldGestures>) -> Self {
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
         self.told_gestures = told;
         self
     }
@@ -2213,7 +2216,7 @@ impl GestureDetectorState {
         let owner = self.owner_generation;
         let mut raw = RawGestureDetector::new()
             .behavior(view.behavior)
-            .told_gestures(view.told_gestures.clone())
+            .told_gestures(view.told_gestures)
             .contact_input();
         if let Some(admission) = &view.admission {
             raw = raw.admission(admission.clone());

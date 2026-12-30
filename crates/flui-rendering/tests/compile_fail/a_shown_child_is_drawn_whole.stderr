@@ -2,7 +2,7 @@ error[E0080]: evaluation panicked: a render object with a `present` hook has no 
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Draws>>::hit_test_raw::{constant#1}` failed here
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Draws>>::hit_test_raw_with_child_rects::{constant#1}` failed here
   |
  ::: src/layout/node.rs
   |
@@ -26,7 +26,7 @@ note: erroneous constant encountered
   | |         }
   | |_________^
 
-note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Draws>>::hit_test_raw`
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Draws>>::hit_test_raw_with_child_rects`
   --> tests/compile_fail/a_shown_child_is_drawn_whole.rs:30:49
    |
 30 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Draws {}));
@@ -36,7 +36,7 @@ error[E0080]: evaluation panicked: a render object with a `present` hook has no 
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Cuts>>::hit_test_raw::{constant#1}` failed here
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Cuts>>::hit_test_raw_with_child_rects::{constant#1}` failed here
   |
  ::: src/layout/node.rs
   |
@@ -48,7 +48,7 @@ error[E0080]: evaluation panicked: a render object with a `present` hook has no 
   | |             );
   | |_____________- in this macro invocation
 
-note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Cuts>>::hit_test_raw`
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Cuts>>::hit_test_raw_with_child_rects`
   --> tests/compile_fail/a_shown_child_is_drawn_whole.rs:31:49
    |
 31 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Cuts {}));

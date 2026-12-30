@@ -19,6 +19,7 @@ use crate::animated::logical_length::LogicalLength;
 use crate::animated::property_motion::{PropertyMotion, relay_to};
 use crate::animated::sent_motion::{SentMotion, StagedSend};
 use crate::animated::tracked_motion::{StagedRun, TrackedMotion, clock_of};
+use crate::container::GroundTracks;
 use crate::{AnimatedBuilder, Container};
 use flui_view::environment::VsyncScope;
 
@@ -386,10 +387,14 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         let progress = self.transform_progress.animation();
         let alignment = self.alignment.animation();
         let padding = self.padding.animation();
-        let color =
-            (self.color.as_ref()).map(|color| (color.motion.stream(), color.motion.track()));
-        let decoration = (self.decoration.as_ref())
-            .map(|decoration| (decoration.motion.source(), decoration.motion.track()));
+        let color = (self.color.as_ref()).map(|color| color.motion.stream());
+        let decoration = (self.decoration.as_ref()).map(|decoration| decoration.motion.source());
+        let tracks = GroundTracks {
+            color: (self.color.as_ref()).and_then(|color| color.motion.track()),
+            decoration: (self.decoration.as_ref()).and_then(|moving| moving.motion.track()),
+        };
+        let tracks =
+            (tracks.color.is_some() || tracks.decoration.is_some()).then(|| Rc::new(tracks));
         let width = self.width.animation();
         let height = self.height.animation();
         let margin = self.margin.animation();
@@ -399,20 +404,18 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             // An overshooting curve extrapolates the tweens past their targets; the
             // insets and the size are clamped into their non-negative domain here,
             // where they meet the property (ADR-0149).
-            let mut container = Container::new();
+            let mut container = Container::new().tracks(tracks.clone());
             if let Some(value) = &alignment {
                 container = container.alignment(value.value());
             }
             if let Some(value) = &padding {
                 container = container.padding(value.value().clamp_non_negative());
             }
-            if let Some((value, track)) = &color {
-                container = container.color(value.value()).color_track(track.clone());
+            if let Some(value) = &color {
+                container = container.color(value.value());
             }
-            if let Some((value, track)) = &decoration {
-                container = container
-                    .decoration(value.value())
-                    .decoration_track(track.clone());
+            if let Some(value) = &decoration {
+                container = container.decoration(value.value());
             }
             if let Some(value) = &width {
                 container = container.width(non_negative(value.value().0));

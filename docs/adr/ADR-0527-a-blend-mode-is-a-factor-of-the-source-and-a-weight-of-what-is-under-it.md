@@ -15,6 +15,7 @@
   - [ADR-0115](ADR-0115-image-source-affine-paint-boundary.md) for the
     modes an image isolates and those the portable compositor mixes only.
 - **Revised:** 2026-12-24: §2 and §3 take in images and layers, whose shaders have the second source too.
+  2026-12-30: §4, a gradient that lays a mask over whole pixels has no edge to mix apart.
 - **Superseded-by:** [ADR-0559](ADR-0559-a-picture-between-pixels-covers-its-sides-in-its-own-draw.md)
   for §2's statement that an image's coverage is its clip's alone only.
 - **Related:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md) (the portable compositor, which keeps coverage
@@ -147,6 +148,13 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
 - A rectangle on whole pixels is two triangles whose sides lie on the sides of pixels (`TessEdges::OnPixels`), which one
   sample draws as four do. It asks its pass for no more, and a pass that bounds its four samples to rects (ADR-0482) draws it
   outside them. A rectangle between pixels is drawn as its path.
+- A gradient that lays a mask (`Modulate`, `DstIn` or `SrcIn`: `lays_a_mask`) over a box that ends between pixels, has square
+  corners and has a colour everywhere covers each of its pixels whole. It is a quad without an edge
+  (`GradientForm::WholePixels`), so where its clip leaves whole pixels too a device with one source draws it by the mode's
+  state, in the pass of its neighbours. A decal, and a radial gradient between two circles other than a point and a circle
+  about it, may have pixels without a colour, which such a draw would blend: they keep the box with an edge. So does a
+  gradient under another mode: the other `Replacing` and `Masking` ones no widget draws a gradient under, and twelve pipelines
+  each would be built for them; `Plus` holds alpha to 1 on a float target only in the portable compositor.
 - A path is drawn as tiles (ADR-0512) under every mode whose coverage reaches the blender exactly: with two sources each mode
   of §1 but `Plus`, with one the `Absorbing` class (`PipelineKey::for_tiles`).
 - The draws of a run are alike in how their edges reach the blender (`EdgeBlend`), so the passes a draw takes to keep its
@@ -172,6 +180,9 @@ another mode than `SrcOver` that it meets (ADR-0510). Its edges decide what pass
   and through its clip's slot, onto a target that is only a view.
 - Bad, because a fill by an image shader or a program under `Multiply` keeps the copy: a program's module is validated once
   for every pipeline of it, and the second source needs a module of its own.
+- Good, because a layer masked by a gradient (`ShaderMask`), whose mask lies on whole pixels, shares its target and its pass
+  on a device with one source too: a page of 24 such cards is 2 passes, and was 50.
+- Bad, because a device with one source builds 36 pipelines a format more for it, those of three modes.
 - Bad, because a gradient under `Plus`, whose edge always has a coverage of its own, still takes passes of its own.
 - Bad, because a device with one source builds 35 pipelines a format more, those of `Screen`.
 - Bad, because a segment with a rectangle, a shape or a gradient under another mode than `SrcOver` has no early depth pass

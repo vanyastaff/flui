@@ -39,6 +39,18 @@ pub(crate) struct Homography {
     to_input: DMat3,
 }
 
+/// The part of the input an output shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ShownPart {
+    /// The largest magnification at its corners: the greatest singular value of the map's Jacobian there,
+    /// which over a convex region peaks at a corner, where the camera depth is least.
+    pub(crate) largest_scale: f64,
+    /// The corner of that magnification, in the input.
+    pub(crate) nearest: DVec2,
+    /// The box over it, in the input.
+    pub(crate) bounds: Rect<f64>,
+}
+
 impl Homography {
     /// The map `to_output` states, or `None` when it is not finite or folds
     /// the plane onto a line (a card seen edge on), which shows nothing.
@@ -82,16 +94,37 @@ impl Homography {
         bounds(&self.preimage(output))
     }
 
-    /// The largest magnification at the corners of what `output` shows: the
-    /// greatest singular value of the map's Jacobian there, which over a convex
-    /// region peaks at a corner, where the camera depth is least. Zero when
-    /// `output` shows nothing.
-    pub(crate) fn largest_scale(self, output: Rect<f64>) -> f64 {
-        self.preimage(output)
-            .iter()
-            .map(|point| self.scale_at(point.truncate() / point.z))
-            .filter(|scale| scale.is_finite())
-            .fold(0.0, f64::max)
+    /// What `output` shows of `held`, a box and the map from its space to the input, or of all of the
+    /// plane without one. `None` where that is nothing.
+    pub(crate) fn shown_part(
+        self,
+        output: Rect<f64>,
+        held: Option<(DMat3, Rect<f64>)>,
+    ) -> Option<ShownPart> {
+        let mut shown = self.preimage(output);
+        if let Some((placed, held)) = held {
+            // The depth of a point is above zero here, so a side of the box is a half space.
+            let to_box = placed.inverse();
+            let sides = [
+                DVec3::new(1.0, 0.0, -held.left()),
+                DVec3::new(-1.0, 0.0, held.right()),
+                DVec3::new(0.0, 1.0, -held.top()),
+                DVec3::new(0.0, -1.0, held.bottom()),
+            ];
+            for side in sides {
+                shown = clip(&shown, |point| side.dot(to_box * point));
+            }
+        }
+        let corners = shown.iter().map(|point| point.truncate() / point.z);
+        let (largest_scale, nearest) = corners
+            .map(|point| (self.scale_at(point), point))
+            .filter(|(scale, _)| scale.is_finite())
+            .max_by(|(one, _), (other, _)| one.total_cmp(other))?;
+        (largest_scale > 0.0).then(|| ShownPart {
+            largest_scale,
+            nearest,
+            bounds: bounds(&shown),
+        })
     }
 
     /// How far the shown point moves for one pixel of the output at `point`, along the direction it
@@ -264,13 +297,10 @@ mod tests {
         let far_corner = map
             .map_to_output(DVec2::new(100.0, -50.0))
             .expect("in front");
-        let near = map.largest_scale(Rect::from_ltrb(
-            near_corner.x,
-            -1.0,
-            near_corner.x + 1.0,
-            1.0,
-        ));
-        let far = map.largest_scale(Rect::from_ltrb(far_corner.x - 1.0, -1.0, far_corner.x, 1.0));
+        let at = Rect::from_ltrb(near_corner.x, -1.0, near_corner.x + 1.0, 1.0);
+        let near = map.shown_part(at, None).expect("shown").largest_scale;
+        let at = Rect::from_ltrb(far_corner.x - 1.0, -1.0, far_corner.x, 1.0);
+        let far = map.shown_part(at, None).expect("shown").largest_scale;
         assert!(near > 1.0 && near > far, "near {near}, far {far}");
     }
 
