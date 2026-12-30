@@ -3,4 +3,5 @@
 - `cargo run -p red-checks` breaks the code as a test's `Red-check:` diff says and fails when the
   test does not notice. The tests of every crate but `flui-app`, `flui-cupertino`, `flui-engine`,
   `flui-material` and `flui-native` name their breaks this way, and a test there that names one in
-  words alone is refused.
+  words alone is refused. `--since <commit>` tries the breaks a branch wrote, and
+  `tools/preflight.sh` runs that.

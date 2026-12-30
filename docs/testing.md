@@ -733,7 +733,10 @@ cargo run -p red-checks                      # each break; fails when a test doe
 cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
 cargo run -p red-checks -- --list            # name them and run none
 cargo run -p red-checks -- --part 2/3        # the second third of them
+cargo run -p red-checks -- --since main      # those the branch wrote or changed since it left main
 ```
+
+`tools/preflight.sh` runs the last one: a diff nobody has tried is a claim like the words were.
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
@@ -777,6 +780,10 @@ tools/preflight.sh --since <the head the review read>   # a fix: names and expec
   test reached; the author answers each as a missing test, which the change then adds through the
   public API, as an equivalent mutant (one no input tells apart, like `<` against `<=` at a
   boundary both branches agree on), or as a line built only for another target.
+- **Breaks the tests name.** Each `Red-check:` diff the change wrote or edited is
+  [applied](#a-break-a-test-names), and the section lists those a test does not notice or that do
+  not build. `--no-breaks` counts them and tries none, for a change whose breaks were all run
+  already; its author says so.
 - **Review record.** Three lines the author fills in once the review ends, the read of each fix
   included: the readers (the lenses and judge of `review-before-merge`, another reader, or the
   author alone), the rounds, and the output tokens the reads cost as the workflow prints them, or

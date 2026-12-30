@@ -270,25 +270,33 @@ fn a_page_outlives_the_widget_that_shows_it() {
 #[test]
 fn the_widget_mounted_last_has_the_page() {
     let is_open = Rc::new(Cell::new(false));
-    let open = Rc::clone(&is_open);
+    let opened = Rc::new(ChangeNotifier::new());
+    let (open, opens) = (Rc::clone(&is_open), Rc::clone(&opened));
+    // The sheet is built apart: nothing but its own turn builds the first widget again.
     let mut scene = Scene::open(ScriptedEngine::new(), move |[page, _]| {
-        let mut widgets = vec![Expanded::new(shown(page)).boxed()];
-        if open.get() {
-            let sheet = WebView::new(page).placeholder(Text::new("Opening"));
-            widgets.push(Expanded::new(sheet).boxed());
-        }
-        Row::new(widgets).boxed()
+        let (open, of_sheet) = (Rc::clone(&open), page.clone());
+        let sheet = AnimatedBuilder::new(Rc::clone(&opens) as Rc<dyn Listenable>, move || {
+            if open.get() {
+                let sheet = WebView::new(&of_sheet).placeholder(Text::new("Opening"));
+                SizedBox::new(100.0, 20.0).child(sheet)
+            } else {
+                SizedBox::shrink()
+            }
+        });
+        Row::new((Expanded::new(shown(page)), sheet)).boxed()
     });
     assert_eq!((scene.texts("Loading"), scene.views()[0].width), (0, 200.0));
 
     is_open.set(true);
-    scene.rebuild();
+    opened.notify_listeners();
+    scene.settle();
     assert_eq!(scene.views().len(), 1);
     assert_eq!((scene.texts("Loading"), scene.texts("Opening")), (1, 0));
     assert_eq!(scene.engine.pages().len(), 1);
 
     is_open.set(false);
-    scene.rebuild();
+    opened.notify_listeners();
+    scene.settle();
     assert_eq!((scene.texts("Loading"), scene.views()[0].width), (0, 200.0));
 }
 
@@ -502,11 +510,11 @@ impl Plugin for Pages {
     }
 }
 
-/// Red-check: tell no widget that who shows the page has changed.
+/// Red-check: the facts it is shared with stay those of the first window's state.
 /// ```diff
 /// src/web_page.rs
-/// -                    let _ = built_for.set_if_changed(ctx, place);
-/// +                    let _ = (built_for, ctx, place);
+/// -            Ok(held) => Self::held(ctx, held.clone()),
+/// +            Ok(_) => self.clone(),
 /// ```
 #[test]
 fn a_page_of_one_windows_state_is_shown_in_another_and_outlives_that_state() {
