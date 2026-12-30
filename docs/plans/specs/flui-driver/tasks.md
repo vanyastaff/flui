@@ -10,7 +10,7 @@
   [ADR-0241](../../../adr/ADR-0241-driver-trace-format.md),
   [ADR-0242](../../../adr/ADR-0242-typed-inspect-and-tracing-conventions.md),
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
-  (the Rust front end and the `headless` feature are replaced; the plan is
+  (a test is written through `Tester`; the plan is
   [testing-platform](../testing-platform/tasks.md))
 - **Base:** `main` @ `0afed8f`.
 - **Names:** the methods, tiers and tools here are spelled as
@@ -30,7 +30,7 @@
 | FD6 | Synthetic input, input journal, recording taps | done | #2291, #2294, #2295, #2298, #2301, #2305, #2307, #2311, #2313 |
 | FD7 | Agent server in `flui-app` | done | `crates/flui-app/src/app/agent/served/`, `served/tests.rs` |
 | FD8 | Presented-frame capture | done | `a_conversation_sends_the_pixels_its_answer_announces` (`crates/flui-runtime/tests/contracts/agent_screenshot.rs`), `the_apps_capture_is_the_rows_behind_its_answer` (`crates/flui-driver/tests/pixels.rs`), `a_payload_reaches_the_client_as_the_frame_it_is` (the browser relay) |
-| FD9 | `flui-driver` core | done | #2902; `crates/flui-driver/tests/main.rs`, `failure_matrix.rs`; the `Driver`/`Window`/`expect` surface was replaced by `Device` under `flui_testing::Tester`, moved to testing-platform TP18 |
+| FD9 | `flui-driver` core | done | #2902; `crates/flui-driver/tests/main.rs`, `failure_matrix.rs`; the `Driver`/`Window`/`expect` surface gave way to `flui_testing::Tester` over `Driver`, `expect` and the element handles removed |
 | FD10 | Pixels and trace | done | #2948; `crates/flui-driver/tests/pixels.rs`, `trace.rs` |
 | FD11 | Windows lane | done | `crates/flui-driver/tests/windows_lane.rs`; device runs: `docs/gaps.md` |
 | FD12 | Chrome lane | done | `crates/flui-driver/tests/chrome_lane.rs`; device runs: `docs/gaps.md` |

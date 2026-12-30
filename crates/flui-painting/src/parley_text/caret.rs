@@ -426,7 +426,7 @@ impl ParagraphLayout {
         let lines = self.placed_lines();
         let first = lines.partition_point(|line| line.text_start <= range.start);
         let line = lines.get(first.checked_sub(1)?)?;
-        (range.end <= line.text_end)
+        (!range.is_empty() && range.end <= line.text_end)
             .then(|| line.edge(&range, side))
             .flatten()
     }
@@ -450,7 +450,11 @@ impl ParagraphLayout {
     /// each after the other; `None` where they turn, and for a paragraph without any.
     pub(crate) fn paragraph_reading(&self, index: usize) -> Option<TextDirection> {
         let lines = self.placed_lines();
-        let wraps = |pair: &[PlacedLine]| pair[0].text_end == pair[1].text_start;
+        // U+2028 ends a line and no paragraph, for the shaper and for UAX #9 alike.
+        let wraps = |pair: &[PlacedLine]| {
+            let between = pair[0].text_end..pair[1].text_start;
+            matches!(&self.shaping.text[between], "" | "\u{2028}")
+        };
         let above = lines.get(..=index)?;
         let start = index
             - above

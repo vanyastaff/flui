@@ -24010,6 +24010,10 @@ fn family_space_3d() {
                 space_3d::harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest,
             ),
             (
+                "space_3d_has_the_highest_baseline_of_its_planes",
+                space_3d::harness_space_3d_has_the_highest_baseline_of_its_planes,
+            ),
+            (
                 "space_3d_states_the_box_of_each_plane",
                 space_3d::harness_space_3d_states_the_box_of_each_plane,
             ),

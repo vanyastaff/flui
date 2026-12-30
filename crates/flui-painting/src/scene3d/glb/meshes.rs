@@ -15,6 +15,8 @@ use super::{
     materials::FileMaterial,
     targets::{Rest, TargetAllowance, read_targets, read_weights, target_names},
 };
+#[cfg(feature = "draco")]
+use super::{draco, requires};
 
 /// The `mode` of a primitive of triangles, which is what one without a `mode` is.
 const TRIANGLES: usize = 4;
@@ -88,6 +90,15 @@ impl Allowance {
         Ok(())
     }
 
+    /// What one more primitive may have.
+    #[cfg(feature = "draco")]
+    fn room(&self) -> draco::Room {
+        draco::Room {
+            vertices: self.vertices.min(MAX_MESH_VERTICES),
+            indices: self.indices.min(MAX_MESH_INDICES),
+        }
+    }
+
     fn take_vertices(&mut self, count: usize) -> Result<(), GlbError> {
         if count == 0 || count > MAX_MESH_VERTICES {
             return Err(GlbError::InvalidAccessor);
@@ -110,10 +121,10 @@ impl Allowance {
     }
 }
 
-/// The meshes `root` lists, in its order. A primitive of points or lines is left out.
+/// The meshes `root` lists, in its order. One of points, lines, strips or fans is left out.
 pub(super) fn read_meshes(
     root: &JsonObject,
-    buffers: &Buffers<'_>,
+    buffers: &mut Buffers<'_>,
     materials: &[FileMaterial],
 ) -> Result<Vec<Parts>, GlbError> {
     let meshes = root.get("meshes").and_then(JsonValue::as_arr);
@@ -124,6 +135,8 @@ pub(super) fn read_meshes(
         joint_rows: MAX_JOINT_ROWS,
         targets: TargetAllowance::new(),
     };
+    #[cfg(feature = "draco")]
+    let is_required = requires(root, draco::EXTENSION);
     let mut read = Vec::new();
     for mesh in meshes.ok_or(GlbError::EmptyScene)? {
         let mesh = mesh.as_obj().ok_or(GlbError::MalformedChunk)?;
@@ -135,6 +148,12 @@ pub(super) fn read_meshes(
             if mode.is_some_and(|mode| mode != TRIANGLES) {
                 continue;
             }
+            #[cfg(feature = "draco")]
+            let held = buffers.held();
+            #[cfg(feature = "draco")]
+            let unpacked = draco::unpack(primitive, buffers, &allowance.room(), is_required)?;
+            #[cfg(feature = "draco")]
+            let primitive = unpacked.as_ref().unwrap_or(primitive);
             let material = whole_number(primitive, "material")?;
             let material = material.and_then(|at| materials.get(at).cloned());
             let FileMaterial {
@@ -149,6 +168,8 @@ pub(super) fn read_meshes(
                 along_second: material.second_maps.maps.contains(MaterialMap::Normal),
             };
             let triangles = read_triangles(primitive, names, &uvs, buffers, &mut allowance)?;
+            #[cfg(feature = "draco")]
+            buffers.keep(held);
             parts.push((triangles, material));
         }
         read.push(Parts::try_new(mesh, parts)?);
@@ -168,7 +189,7 @@ fn read_triangles(
     primitive: &JsonObject,
     names: &[JsonValue],
     uvs: &Uvs<'_>,
-    buffers: &Buffers<'_>,
+    buffers: &mut Buffers<'_>,
     allowance: &mut Allowance,
 ) -> Result<Mesh3d, GlbError> {
     allowance.take_primitive()?;

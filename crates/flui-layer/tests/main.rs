@@ -15,6 +15,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod annotations;
 #[path = "camera_damage.rs"]
 mod camera_damage;
+#[path = "clip_shapes.rs"]
+mod clip_shapes;
 #[path = "clipped_ink.rs"]
 mod clipped_ink;
 #[path = "composite.rs"]
@@ -872,6 +874,12 @@ fn scene_bounds_follow_the_scene() {
 #[test]
 fn shared_chain_reads_damage_as_each_entry_read_alone() {
     scene_damage::shared_chain_reads_damage_as_each_entry_read_alone();
+}
+
+/// A placed boundary lands through the chain of its own parent (ADR-0304 §4).
+#[test]
+fn a_row_is_damaged_where_its_own_list_showed_it() {
+    scene_damage::a_row_is_damaged_where_its_own_list_showed_it();
 }
 
 /// A scene version resolves followers and leaders as the tree it flattens to
