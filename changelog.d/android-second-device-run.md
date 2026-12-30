@@ -13,3 +13,4 @@
   takes a press is clickable to services that read no list of actions.
 - **`flui-cli`**: an Android application's dialogs and its window before the first frame follow the
   device's dark mode.
+- **`flui-native`**: the crate builds on Windows, Android, macOS and iOS without the `http` feature.

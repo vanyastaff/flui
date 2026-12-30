@@ -82,6 +82,8 @@ rustc-hash = { workspace = true }
 
 # Windows platform
 [target.'cfg(target_os = "windows")'.dependencies]
+# The names of the kept answers' files, and whether each is whole (`http::blocking`).
+sha2 = { workspace = true }
 # Decodes the bodies WinHTTP hands as they were sent (`http`).
 flate2 = { workspace = true }
 windows = { workspace = true, features = [
@@ -308,6 +310,8 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 # (`fonts::apple`, ADR-0271 §3). Both are in the tree already, through
 # AppKit's and UIKit's bindings.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+# The names of the kept answers' files, and whether each is whole (`http::blocking`).
+sha2 = { workspace = true }
 # The HTTP capability's system stack (`http::apple`, ADR-0280).
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -344,6 +348,8 @@ objc2-core-text = { version = "0.3.2", default-features = false, features = [
 
 # Android platform
 [target.'cfg(target_os = "android")'.dependencies]
+# The names of the kept answers' files, and whether each is whole (`http::blocking`).
+sha2 = { workspace = true }
 # Decodes the bodies `HttpURLConnection` hands as they were sent (`http`).
 flate2 = { workspace = true }
 ui-events = { workspace = true }
@@ -367,13 +373,13 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 # instead, so neither is there.
 dirs = { workspace = true }
 tempfile = { workspace = true }
-# The names of the kept answers' files, and whether each is whole (`http::blocking`).
-sha2 = { workspace = true, optional = true }
 
 # The `http` feature's client on the native hosts without a system HTTP stack
 # (`http::UreqClient`). rustls is named here for its provider, aws-lc-rs,
 # which ureq is handed, and to recognise a failed handshake.
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")))'.dependencies]
+# The names of the kept answers' files, and whether each is whole (`http::blocking`).
+sha2 = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true, features = ["std", "aws_lc_rs"] }
 # Decodes the bodies `ureq` hands as they were sent.
