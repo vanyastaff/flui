@@ -355,6 +355,9 @@ pub struct PipelineOwner {
     /// The collections a paint pass works in, kept between passes.
     paint_scratch: Option<Box<paint::PaintScratch>>,
 
+    /// Names each paint of a content this owner makes.
+    paint_serials: paint::PaintSerials,
+
     /// Nodes of a scene the owner dropped its records of while keeping the
     /// lineage (a new pixel ratio, a staged patch never applied, a pass with
     /// no root to walk): the next patch that publishes a frame, or the pass

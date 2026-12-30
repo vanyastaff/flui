@@ -34,6 +34,8 @@
 //! `PhaseKeys` and `PhaseLeg` what one that lights parts of a line names (ADR-0606).
 //! `painting::PainterLanguage` is what a render object that lends a painter its text says the
 //! language with (ADR-0574 §2).
+//! `widgets::scene` is what a scene with rules of its own is made of, and `images` loads and decodes
+//! the pictures a package keeps by itself, as `flui-map` does both (ADR-0613 §2, §8).
 //! `custom_recognizer` proves the extension surface with a recognizer written
 //! against the SDK alone, and `behavioural_widget` a gesture widget whose
 //! gesture and alternatives perform one intent, checked by
@@ -316,6 +318,21 @@ mod measured {
     use flui_sdk::widgets::{
         AnimatedIcon as _, AnimatedIconData as _, IconCommand as _, IconPath as _,
     };
+    // What a scene with rules of its own is made of, and the pictures a package keeps itself
+    // (ADR-0613 §2, §8).
+    #[cfg(feature = "images")]
+    use flui_sdk::images::{
+        DecodedImage as _, Http as _, HttpCapability as _, HttpError as _, HttpUrl as _,
+        ImageCache as _, ImageCacheConfig as _, ImageLoad as _, ImageLoadError as _,
+        ImageLoadErrorKind as _, ImageRequest as _, ImageSource as _, Keep as _, LoadPriority as _,
+        LoadServices as _, SharedPriority as _,
+    };
+    use flui_sdk::widgets::MatrixTransition as _;
+    use flui_sdk::widgets::scene::{
+        DoubleTap as _, SceneController as _, SceneGestures as _, SceneInput as _,
+        SceneReading as _, SceneRoute as _, SceneRules as _, SceneStep as _, SceneStretch as _,
+        Taken as _,
+    };
     use flui_sdk::widgets::{
         CollapsingHeader as _, CollapsingHeaderState as _, HeaderExtents as _,
         HeaderExtentsError as _, HeaderOrder as _,
@@ -590,6 +607,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub mod drag {",
         "pub mod haptics {",
         "pub mod hooks {",
+        "pub mod images {",
         "pub mod input_capabilities {",
         "pub mod interaction {",
         "pub mod objects {",
@@ -603,6 +621,15 @@ fn the_public_surface_is_the_measured_list() {
         "pub mod text_store {",
         "pub mod view {",
         "pub use flui_animation::*;",
+        "pub use flui_assets::ImageCache;",
+        "pub use flui_assets::ImageCacheConfig;",
+        "pub use flui_assets::ImageLoad;",
+        "pub use flui_assets::ImageLoadError;",
+        "pub use flui_assets::ImageLoadErrorKind;",
+        "pub use flui_assets::ImageSource;",
+        "pub use flui_assets::LoadPriority;",
+        "pub use flui_assets::LoadServices;",
+        "pub use flui_assets::SharedPriority;",
         "pub use flui_foundation as foundation;",
         "pub use flui_foundation::geometry;",
         "pub use flui_interaction::drag::AllowedActions;",
@@ -739,6 +766,8 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::PaintValue;",
         "pub use flui_painting::RecordField;",
         "pub use flui_painting::TextSizing;",
+        "pub use flui_painting::paint::DecodedImage;",
+        "pub use flui_painting::paint::ImageRequest;",
         "pub use flui_painting::{paint, scene3d, styling, typography};",
         "pub use flui_platform::AdmissionError;",
         "pub use flui_platform::Availability;",
@@ -828,6 +857,11 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::haptics::PatternPlayback;",
         "pub use flui_platform::haptics::Sharpness;",
         "pub use flui_platform::haptics::UnitRangeError;",
+        "pub use flui_platform::http::Http;",
+        "pub use flui_platform::http::HttpCapability;",
+        "pub use flui_platform::http::HttpError;",
+        "pub use flui_platform::http::HttpUrl;",
+        "pub use flui_platform::http::Keep;",
         "pub use flui_platform::input::capabilities::InputCapabilities;",
         "pub use flui_platform::input::capabilities::PointerKindSet;",
         "pub use flui_platform::input::pointer::ButtonChange;",

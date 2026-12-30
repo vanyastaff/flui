@@ -7,6 +7,7 @@
 //! [`SceneRules`], and where the scene is looked at from lives in its [`SceneController`]. The
 //! module of [`InteractiveViewer`](crate::InteractiveViewer) says how each input behaves.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ mod input;
 mod leaf;
 mod mounted;
 mod readings;
+mod reveal;
 mod rules;
 mod run;
 mod semantics;
@@ -33,14 +35,15 @@ mod state;
 mod stretch;
 mod zoom;
 
-pub(crate) use controller::SceneController;
+pub use controller::{SceneController, SceneRoute};
 pub use input::{PanAxis, PanIntent, WheelScaleGate, ZoomIntent};
-pub(crate) use rules::{DoubleTap, SceneReading, SceneRules, SceneStep, Taken};
+pub use rules::{DoubleTap, SceneReading, SceneRules, SceneStep, Taken};
 #[cfg(test)]
 pub(crate) use state::zoom_keys;
-pub(crate) use stretch::SceneStretch;
+pub use stretch::SceneStretch;
 
 use mounted::MountedScene;
+use reveal::SceneReveal;
 use run::SceneRun;
 use state::SceneGesturesState;
 
@@ -52,7 +55,7 @@ const PAGE_FRACTION: f64 = 0.8;
 
 /// Which inputs move the scene, and how far a wheel does.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SceneInput {
+pub struct SceneInput {
     pub(crate) pan_enabled: bool,
     pub(crate) scale_enabled: bool,
     pub(crate) rotation_enabled: bool,
@@ -63,7 +66,65 @@ pub(crate) struct SceneInput {
     pub(crate) scale_factor: f64,
 }
 
+impl Default for SceneInput {
+    /// A pan, a pinch, a wheel and a double tap move the scene; two fingers do not turn it.
+    fn default() -> Self {
+        Self {
+            pan_enabled: true,
+            scale_enabled: true,
+            rotation_enabled: false,
+            double_tap_zoom: true,
+            wheel_scale_gate: WheelScaleGate::default(),
+            pan_axis: PanAxis::Free,
+            scale_factor: 200.0,
+        }
+    }
+}
+
 impl SceneInput {
+    /// Whether a pan moves the scene.
+    #[must_use]
+    pub const fn pan_enabled(mut self, enabled: bool) -> Self {
+        self.pan_enabled = enabled;
+        self
+    }
+
+    /// Which axes a pan goes along.
+    #[must_use]
+    pub const fn pan_axis(mut self, axis: PanAxis) -> Self {
+        self.pan_axis = axis;
+        self
+    }
+
+    /// Whether a pinch and a wheel scale the scene.
+    #[must_use]
+    pub const fn scale_enabled(mut self, enabled: bool) -> Self {
+        self.scale_enabled = enabled;
+        self
+    }
+
+    /// Whether two fingers turn the scene.
+    #[must_use]
+    pub const fn rotation_enabled(mut self, enabled: bool) -> Self {
+        self.rotation_enabled = enabled;
+        self
+    }
+
+    /// Whether a double tap comes nearer. It holds a tap on the scene until the time for a second
+    /// one has passed.
+    #[must_use]
+    pub const fn double_tap_zoom(mut self, enabled: bool) -> Self {
+        self.double_tap_zoom = enabled;
+        self
+    }
+
+    /// Which wheel scales the scene; the others pan it.
+    #[must_use]
+    pub const fn wheel_scale_gate(mut self, gate: WheelScaleGate) -> Self {
+        self.wheel_scale_gate = gate;
+        self
+    }
+
     /// Whether a run that started under `other` would go the same way under this one.
     fn moves_as(&self, other: &Self) -> bool {
         self.pan_enabled == other.pan_enabled
@@ -118,7 +179,7 @@ pub(crate) type OnSceneEvent<P> = Rc<dyn Fn(&mut EventContext<'_>, SceneEvent<P>
 
 /// Lets a scene be panned, zoomed and turned; see the module.
 #[derive(Clone)]
-pub(crate) struct SceneGestures<R: SceneRules> {
+pub struct SceneGestures<R: SceneRules> {
     /// Names the gestures' clock and focus node in the inspector.
     pub(crate) name: &'static str,
     pub(crate) controller: SceneController<R::Place>,
@@ -128,6 +189,52 @@ pub(crate) struct SceneGestures<R: SceneRules> {
     pub(crate) on_event: Option<OnSceneEvent<R::Place>>,
     /// What is shown. It follows [`SceneController::animation`], since a gesture builds nothing.
     pub(crate) scene: BoxedView,
+    /// What lies over it, whose presses are its own.
+    pub(crate) over: Option<BoxedView>,
+}
+
+impl<R: SceneRules> SceneGestures<R> {
+    /// Moves the place `controller` holds within `rules`, over `scene`, which is what is looked
+    /// at. `scene` follows [`SceneController::animation`]: a gesture builds nothing.
+    ///
+    /// `alternatives` are the ways to come nearer with one finger, a key and a control
+    /// (ADR-0216). `name` names the clock and the focus node in the inspector.
+    #[must_use]
+    pub fn new(
+        name: &'static str,
+        controller: SceneController<R::Place>,
+        rules: R,
+        alternatives: GestureAlternatives,
+        scene: impl IntoView,
+    ) -> Self {
+        Self {
+            name,
+            controller,
+            rules,
+            input: SceneInput::default(),
+            alternatives,
+            over: None,
+            on_event: None,
+            scene: scene.into_view().boxed(),
+        }
+    }
+
+    /// Which inputs move the scene.
+    #[must_use]
+    pub const fn input(mut self, input: SceneInput) -> Self {
+        self.input = input;
+        self
+    }
+
+    /// Lays `over` over the scene: what stands on it and is pressed for itself, as the markers of
+    /// a map. A tap there is told at once, where one on the scene waits for the second of a
+    /// double tap. A pan, a pinch and a wheel over it move the scene, and it follows
+    /// [`SceneController::animation`] as the scene does. Where it takes no press, the scene does.
+    #[must_use]
+    pub fn over(mut self, over: impl IntoView) -> Self {
+        self.over = Some(over.into_view().boxed());
+        self
+    }
 }
 
 impl<R: SceneRules> std::fmt::Debug for SceneGestures<R> {
@@ -172,10 +279,13 @@ impl<R: SceneRules> StatefulView for SceneGestures<R> {
             },
         ));
         SceneGesturesState {
+            reveal: Rc::new(SceneReveal {
+                core: Rc::clone(&core),
+                parent: RefCell::new(None),
+            }),
             core,
             keys,
             _key_cancel: key_cancel,
-            post_frame: None,
             writer: ctx.writer_source(),
             controller,
             clock: None,

@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use flui::cupertino::CupertinoActivityIndicator;
 use flui::foundation::CreationSite;
+use flui::platform::capability::ProviderContext;
+use flui::platform::http::HttpCapability;
+use flui::platform::{Unsupported, UnsupportedReason};
 use flui::prelude::*;
 
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
@@ -224,13 +227,20 @@ fn shows_on_purpose(slug: &str) -> &'static [(AuditRule, &'static str)] {
     }
 }
 
+/// A window with no way to the network: a page of what a server holds shows its place alone.
+fn offline(spec: WindowSpec) -> TestWindow {
+    TestWindow::new(spec).capability::<HttpCapability>(|_: &ProviderContext<'_>| {
+        Err(Unsupported::new(UnsupportedReason::Unavailable))
+    })
+}
+
 /// Open the page `slug` in the window the pages are checked in.
 fn at(slug: &str) -> Tester {
     let mut t = Tester::mount_in(
         Gallery::at(GalleryRoute::Page {
             slug: slug.to_owned(),
         }),
-        TestWindow::new(WHOLE_PAGE),
+        offline(WHOLE_PAGE),
     );
     for &(rule, reason) in shows_on_purpose(slug) {
         t.expect_finding(rule, reason);
@@ -372,7 +382,7 @@ fn no_page_breaks_a_layout_rule_at_twice_the_text() {
                 Gallery::at(GalleryRoute::Page {
                     slug: page.slug.to_owned(),
                 }),
-                TestWindow::new(WindowSpec::new(width, 16_000)),
+                offline(WindowSpec::new(width, 16_000)),
             );
             let report = match t.try_audit_text_scale(&[1.0, 2.0]) {
                 Ok(report) => report,

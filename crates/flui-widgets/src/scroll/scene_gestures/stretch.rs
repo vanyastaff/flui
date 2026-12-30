@@ -27,13 +27,13 @@ pub(super) struct Travel {
 
 /// What is shown over a place that is inside its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(crate) struct SceneStretch {
+pub struct SceneStretch {
     /// The scene's displacement past its boundary, viewport pixels.
-    pub(crate) pan: Offset<f64>,
+    pub pan: Offset<f64>,
     /// The logarithm of the scale shown past a bound.
-    pub(crate) log_scale: f64,
+    pub log_scale: f64,
     /// The point of the view the scale is about.
-    pub(crate) focal: Offset<f64>,
+    pub focal: Offset<f64>,
 }
 
 impl SceneStretch {

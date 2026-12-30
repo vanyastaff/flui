@@ -21,9 +21,16 @@ name = "gallery_it"
 path = "tests/main.rs"
 
 [dependencies]
-# `images` decodes the `Image::memory` stories' bytes; `web-page` and `video` have the engines of the pages
-# of `WebView` and `VideoView`.
-flui = { path = "../..", features = ["material", "cupertino", "images", "video", "web-page"] }
+# `images` decodes the `Image::memory` stories' bytes; `map` draws the page of `MapView`; `web-page`
+# and `video` have the engines of the pages of `WebView` and `VideoView`.
+flui = { path = "../..", features = [
+    "material",
+    "cupertino",
+    "images",
+    "map",
+    "video",
+    "web-page",
+] }
 
 # The page of `NativeView` brings a field of the browser's.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -60,6 +67,7 @@ flui = { path = "../..", features = [
     "material",
     "cupertino",
     "images",
+    "map",
     "testing",
     "video",
     "web-page",

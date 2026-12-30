@@ -183,6 +183,7 @@ mod configured_objects;
 mod one_body_layout;
 mod presented_child;
 mod several_children;
+mod taken_over;
 #[path = "tracked_values.rs"]
 mod tracked_values;
 mod transform_extents;

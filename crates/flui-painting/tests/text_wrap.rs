@@ -313,10 +313,23 @@ pub(crate) fn a_dragged_balanced_text_is_what_a_fresh_one_is() {
     let parted = ("large words", large_words("A ", "Large words", " it"));
     for (name, text) in texts().into_iter().chain([parted]) {
         let len = text.to_plain_text().len();
-        for align in [TextAlign::Left, TextAlign::Center, TextAlign::Justify] {
+        let (free, cut) = (
+            (None, TextOverflow::Visible),
+            (Some(2), TextOverflow::Ellipsis),
+        );
+        for (align, (max_lines, overflow)) in [
+            (TextAlign::Left, free),
+            (TextAlign::Center, free),
+            (TextAlign::Justify, free),
+            (TextAlign::Left, cut),
+            (TextAlign::Left, (Some(2), TextOverflow::Visible)),
+        ] {
             let of = || {
                 let painter = painter(text.clone()).with_wrap(TextWrap::Balance);
-                painter.with_text_align(align)
+                painter
+                    .with_text_align(align)
+                    .with_max_lines(max_lines)
+                    .with_overflow(overflow)
             };
             let (mut ctx, mut fresh_ctx) = (TextContext::new(&fonts), keeping_nothing(&fonts));
             let mut moved = of();
