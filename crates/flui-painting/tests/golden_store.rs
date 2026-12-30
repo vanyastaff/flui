@@ -257,6 +257,56 @@ pub(crate) fn another_adapter_cannot_verify_and_blesses_nothing() {
     }
 }
 
+/// Red-check: answer `CannotVerify` for every other adapter again, and the frame that lost half
+/// its light passes as one nobody could judge.
+pub(crate) fn another_adapter_is_held_to_look_alike_where_the_record_says_how() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    blessed(&store_in(dir.path(), 0), "cards", &pixels());
+    let record = dir.path().join("goldens.toml");
+    let text = std::fs::read_to_string(&record).expect("the scratch record is read");
+    std::fs::write(
+        &record,
+        format!("{text}\n[likeness]\nbeyond = 4\ndrift = 4.0\n"),
+    )
+    .expect("the scratch record is written");
+    let store = GoldenStore::open(dir.path()).expect("the scratch record opens");
+    let card = AdapterIdentity::new("a card", "its driver", "dx12");
+    let held = |name, rgba: &[u8]| store.compare(&card, &frame(name, rgba)).expect("compares");
+
+    let near = held("cards", &moved(3));
+    assert!(
+        matches!(&near, GoldenOutcome::Alike { likeness } if likeness.beyond() <= 4),
+        "{near:?}"
+    );
+    let faded: Vec<u8> = pixels().iter().map(|value| value / 2).collect();
+    let GoldenOutcome::Differs(mismatch) = held("cards", &faded) else {
+        panic!("a frame of half the light is not like its reference");
+    };
+    assert!(mismatch.to_string().contains("is not like"), "{mismatch}");
+    let written = mismatch
+        .write_images(&dir.path().join("failures"))
+        .expect("the images are written");
+    assert_eq!(written.len(), 3, "{written:?}");
+    let unknown = held("no_such_card", &pixels());
+    assert!(
+        matches!(unknown, GoldenOutcome::CannotVerify { .. }),
+        "{unknown:?}"
+    );
+    // On the named adapter the room of the others changes nothing.
+    let named = store
+        .compare(&canonical(), &frame("cards", &moved(1)))
+        .expect("compares");
+    assert!(matches!(named, GoldenOutcome::Differs(_)), "{named:?}");
+    // Nor does another adapter bless.
+    let blessing = store
+        .bless(&card, &frame("cards", &moved(3)))
+        .expect("answers");
+    assert!(
+        matches!(blessing, GoldenOutcome::CannotVerify { .. }),
+        "{blessing:?}"
+    );
+}
+
 pub(crate) fn a_bless_rewrites_only_a_changed_reference() {
     let dir = tempfile::tempdir().expect("scratch directory");
     let store = store_in(dir.path(), 1);

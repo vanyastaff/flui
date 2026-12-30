@@ -11,3 +11,9 @@ rasterizer_threads = 1
 
 [tolerance]
 max_channel_diff = 0
+
+# How far a frame drawn on any other adapter may stand from its image and still be
+# like it (ADR-0598).
+[likeness]
+beyond = 4
+drift = 4.0

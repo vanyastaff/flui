@@ -37,6 +37,9 @@ const RASTERIZER_THREADS: &str = "LP_NUM_THREADS";
 pub enum Held {
     /// The frame is within the tolerance of its reference.
     Matches,
+    /// Drawn on another adapter than the named one, the frame is as like its reference as the
+    /// record asks: the report says how like. A run that requires goldens fails instead.
+    Alike(String),
     /// The frame was written as its reference.
     Blessed(PathBuf),
     /// A bless found the reference equal to the frame and left it.
@@ -155,6 +158,16 @@ impl GoldenRun {
         self.run.log(told(&outcome), &store.reference_path(name));
         match outcome {
             GoldenOutcome::Matches { .. } => Ok(Held::Matches),
+            GoldenOutcome::Alike { likeness } => {
+                let report = format!("{name}: like its reference of another adapter: {likeness}");
+                if self.run.require {
+                    return Err(HoldFailure(format!(
+                        "{report}\nThe run requires goldens ({REQUIRE} is set), and only the \
+                         named adapter verifies one."
+                    )));
+                }
+                Ok(Held::Alike(report))
+            }
             GoldenOutcome::Unchanged => Ok(Held::Unchanged),
             GoldenOutcome::Blessed { path } => Ok(Held::Blessed(path)),
             GoldenOutcome::Differs(mismatch) => {
@@ -195,7 +208,7 @@ fn told(outcome: &GoldenOutcome) -> HoldOutcome {
         GoldenOutcome::Unchanged => HoldOutcome::Unchanged,
         GoldenOutcome::Blessed { .. } => HoldOutcome::Blessed,
         GoldenOutcome::Differs(_) => HoldOutcome::Differs,
-        GoldenOutcome::CannotVerify { .. } => HoldOutcome::Unverified,
+        GoldenOutcome::Alike { .. } | GoldenOutcome::CannotVerify { .. } => HoldOutcome::Unverified,
     }
 }
 

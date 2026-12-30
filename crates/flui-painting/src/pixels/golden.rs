@@ -11,12 +11,17 @@
 //!
 //! [tolerance]
 //! max_channel_diff = 0
+//!
+//! [likeness]
+//! beyond = 4
+//! drift = 4.0
 //! ```
 //!
-//! A frame drawn on any other adapter is [`GoldenOutcome::CannotVerify`],
-//! never a match: a software rasteriser's name carries its compiler's version
+//! A frame drawn on any other adapter is never a match: a software rasteriser's name carries its compiler's version
 //! and vector width, and its driver info the driver's version, so a moved
-//! rasteriser is told apart from a moved frame. [`GoldenStore::bless`]
+//! rasteriser is told apart from a moved frame. Under a `[likeness]` table it is
+//! [`GoldenOutcome::Alike`] or differs, by [`Likeness`] (ADR-0598), and without one
+//! [`GoldenOutcome::CannotVerify`]. [`GoldenStore::bless`]
 //! refuses such a frame too, so the adapter changes only when somebody takes its
 //! `goldens.toml` away or edits it, and blesses every image. The first bless writes
 //! that file ([`GoldenStore::open_or_begin`]).
@@ -28,6 +33,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::Deserialize;
 
 use super::diff::{PixelDiff, try_compare_rgba8};
+use super::likeness::{Likeness, Room};
 
 /// The file beside the images that names their adapter and tolerance.
 const RECORD_FILE: &str = "goldens.toml";
@@ -124,6 +130,7 @@ impl std::fmt::Display for AdapterIdentity {
 struct Record {
     adapter: AdapterIdentity,
     tolerance: Tolerance,
+    likeness: Option<Room>,
 }
 
 #[derive(Deserialize)]
@@ -273,8 +280,15 @@ pub enum GoldenOutcome {
     /// The frame is missing a reference, differs in size, or differs by more
     /// than the tolerance.
     Differs(Box<Mismatch>),
+    /// The frame was drawn on an adapter other than the one the record names, and stands no
+    /// further from the reference than the record's `[likeness]` leaves it: no defect shows in it,
+    /// and it is no proof that the frame is right on the named adapter.
+    Alike {
+        /// How far it stands from the reference.
+        likeness: Likeness,
+    },
     /// The frame was drawn on an adapter other than the one the record
-    /// names, so its pixels prove nothing either way.
+    /// names, which says nothing of others, or has no reference to be like.
     CannotVerify {
         /// The adapter the record names.
         named: AdapterIdentity,
@@ -287,8 +301,13 @@ pub enum GoldenOutcome {
 #[derive(Debug)]
 enum Difference {
     Missing,
-    Size { width: u32, height: u32 },
+    Size {
+        width: u32,
+        height: u32,
+    },
     Pixels(PixelDiff),
+    /// On an adapter other than the named one.
+    Unlike(PixelDiff, Likeness, Room),
 }
 
 /// A frame that differs from its reference, with both images kept so the
@@ -316,7 +335,7 @@ impl Mismatch {
     #[must_use]
     pub fn diff(&self) -> Option<&PixelDiff> {
         match &self.difference {
-            Difference::Pixels(diff) => Some(diff),
+            Difference::Pixels(diff) | Difference::Unlike(diff, ..) => Some(diff),
             Difference::Missing | Difference::Size { .. } => None,
         }
     }
@@ -347,7 +366,7 @@ impl Mismatch {
             )?;
             written.push(path);
         }
-        if let Difference::Pixels(diff) = &self.difference {
+        if let Some(diff) = self.diff() {
             let path = dir.join(format!("{}.diff.png", self.name));
             write_png(&path, diff.diff_rgba8(), diff.width(), diff.height())?;
             written.push(path);
@@ -376,6 +395,12 @@ impl std::fmt::Display for Mismatch {
                 self.tolerance,
                 diff.max_channel_diff()
             ),
+            Difference::Unlike(_, likeness, room) => write!(
+                f,
+                "{} is not like {reference}, drawn on another adapter: {likeness}, where the \
+                 record leaves {} and {:.1}",
+                self.name, room.beyond, room.drift
+            ),
         }
     }
 }
@@ -386,6 +411,7 @@ pub struct GoldenStore {
     dir: PathBuf,
     adapter: AdapterIdentity,
     max_channel_diff: u8,
+    likeness: Option<Room>,
 }
 
 impl GoldenStore {
@@ -415,6 +441,7 @@ impl GoldenStore {
             dir,
             adapter: record.adapter,
             max_channel_diff: record.tolerance.max_channel_diff,
+            likeness: record.likeness,
         })
     }
 
@@ -481,7 +508,8 @@ impl GoldenStore {
         self.dir.join(format!("{name}.png"))
     }
 
-    /// Holds `frame`, drawn on `run`, against its reference.
+    /// Holds `frame`, drawn on `run`, against its reference: pixel by pixel on the named
+    /// adapter, and by [`Likeness`] on another one where the record says how alike.
     ///
     /// # Errors
     /// [`GoldenError::Reference`] when the reference exists and cannot be read
@@ -491,9 +519,13 @@ impl GoldenStore {
         run: &AdapterIdentity,
         frame: &GoldenFrame<'_>,
     ) -> Result<GoldenOutcome, GoldenError> {
-        if *run != self.adapter {
+        let room = if *run == self.adapter {
+            None
+        } else if self.likeness.is_some() {
+            self.likeness
+        } else {
             return Ok(self.cannot_verify(run));
-        }
+        };
         let (reference, expected) = self.read_reference(frame.name)?;
         let mismatch = |expected, difference| {
             GoldenOutcome::Differs(Box::new(Mismatch {
@@ -508,7 +540,12 @@ impl GoldenStore {
             }))
         };
         let Some(expected) = expected else {
-            return Ok(mismatch(None, Difference::Missing));
+            // Only the named adapter can draw it.
+            return Ok(if room.is_some() {
+                self.cannot_verify(run)
+            } else {
+                mismatch(None, Difference::Missing)
+            });
         };
         if expected.dimensions() != (frame.width, frame.height) {
             let (width, height) = expected.dimensions();
@@ -523,9 +560,23 @@ impl GoldenStore {
             expected.as_raw(),
             frame.width,
             frame.height,
-            self.max_channel_diff,
+            room.map_or(self.max_channel_diff, |room| room.beyond),
         )
         .expect("BUG: GoldenFrame::try_new and the dimension check above fix both lengths");
+        if let Some(room) = room {
+            #[expect(
+                clippy::expect_used,
+                reason = "the comparison above took the same buffers"
+            )]
+            let likeness =
+                Likeness::try_of(frame.rgba, expected.as_raw(), frame.width, frame.height)
+                    .expect("BUG: the comparison above took the same buffers");
+            return Ok(if likeness.is_within(room) {
+                GoldenOutcome::Alike { likeness }
+            } else {
+                mismatch(Some(expected), Difference::Unlike(diff, likeness, room))
+            });
+        }
         if diff.mismatched_pixels() == 0 {
             return Ok(GoldenOutcome::Matches {
                 max_channel_diff: diff.max_channel_diff(),

@@ -1,8 +1,8 @@
 //! Pixel comparison and the golden store (feature `pixels`, ADR-0400 §6).
 //!
-//! [`compare_rgba8`] is the one pixel metric: the largest per-channel
+//! [`compare_rgba8`] is the metric of one adapter: the largest per-channel
 //! difference between two RGBA8 frames, the count of pixels beyond a
-//! tolerance, and a diff image. [`GoldenStore`] keeps a crate's reference
+//! tolerance, and a diff image. [`Likeness`] is the metric between two of them. [`GoldenStore`] keeps a crate's reference
 //! frames as lossless PNGs in one directory, beside the `goldens.toml` that
 //! names the adapter they were drawn on and the tolerance measured for it.
 //! The store reads no environment: [`GoldenRun`] is the one place a run's
@@ -11,10 +11,12 @@
 
 mod diff;
 mod golden;
+mod likeness;
 mod run;
 
 pub use diff::{PixelDiff, SizeMismatch, compare_rgba8, try_compare_rgba8};
 pub use golden::{
     AdapterIdentity, GoldenError, GoldenFrame, GoldenOutcome, GoldenStore, Mismatch, write_png,
 };
+pub use likeness::{Likeness, Room};
 pub use run::{GoldenRun, Held, HoldFailure};

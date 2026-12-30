@@ -67,6 +67,7 @@ pub(crate) fn hold_rgba(renderer: &HeadlessRenderer, name: &str, size: (u32, u32
     let adapter = run.adapter(&info.name, &info.driver_info, info.backend.to_str());
     match run.hold(&store, &adapter, &frame) {
         Ok(Held::Blessed(path)) => eprintln!("{name}: blessed {}", path.display()),
+        Ok(Held::Alike(report)) => eprintln!("{report}"),
         Ok(Held::Skipped(report)) => eprintln!("skipping: {report}"),
         Ok(_) => {}
         Err(failure) => panic!("{failure}"),

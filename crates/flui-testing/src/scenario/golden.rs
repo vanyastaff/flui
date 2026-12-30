@@ -29,6 +29,7 @@ where
         // A frame the run did not verify, or wrote, is said where the test's output is read.
         match &held {
             Held::Skipped(report) => eprintln!("golden not verified: {report}"),
+            Held::Alike(report) => eprintln!("{report}"),
             Held::Blessed(path) => eprintln!("{name}: blessed {}", path.display()),
             _ => {}
         }
