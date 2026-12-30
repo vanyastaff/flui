@@ -370,6 +370,8 @@ mod foreign_image;
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
+#[path = "glass_lens.rs"]
+mod glass_lens;
 #[path = "golden_store.rs"]
 mod golden_store;
 #[path = "host_faces_oracle.rs"]
@@ -422,6 +424,8 @@ mod scene3d_contract;
 mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_draco.rs"]
+mod scene3d_glb_draco;
 #[path = "scene3d_glb_layout.rs"]
 mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
@@ -432,6 +436,10 @@ mod scene3d_glb_maps;
 mod scene3d_glb_packed;
 #[path = "scene3d_glb_quantized.rs"]
 mod scene3d_glb_quantized;
+#[path = "scene3d_gltf_files.rs"]
+mod scene3d_gltf_files;
+#[path = "scene3d_mesh_tree.rs"]
+mod scene3d_mesh_tree;
 #[path = "scene3d_morph_targets.rs"]
 mod scene3d_morph_targets;
 #[path = "scene3d_poses.rs"]
@@ -506,6 +514,8 @@ mod shape_cache;
 mod shapes_contract;
 #[path = "shared_text.rs"]
 mod shared_text;
+#[path = "side_steps.rs"]
+mod side_steps;
 #[path = "skip_ink.rs"]
 mod skip_ink;
 #[path = "soft_hyphen.rs"]
@@ -666,6 +676,10 @@ fn text_overflow_contract() {
             (
                 "the_ellipsis_is_painted_as_the_root_is",
                 to::the_ellipsis_is_painted_as_the_root_is,
+            ),
+            (
+                "what_is_drawn_behind_hanging_space_is_measured",
+                to::what_is_drawn_behind_hanging_space_is_measured,
             ),
             (
                 "a_box_keeps_the_lines_it_is_high_for",
@@ -858,6 +872,10 @@ fn text_rewrap_contract() {
             (
                 "a_text_taken_to_another_box_is_what_a_fresh_one_is",
                 tr::a_text_taken_to_another_box_is_what_a_fresh_one_is,
+            ),
+            (
+                "an_ellipsis_that_hides_nothing_changes_nothing",
+                tr::an_ellipsis_that_hides_nothing_changes_nothing,
             ),
             (
                 "a_paragraph_nobody_reads_is_laid_out_by_addition",

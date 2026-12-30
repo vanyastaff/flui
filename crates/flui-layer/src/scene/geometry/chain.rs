@@ -261,66 +261,6 @@ impl Chain {
     }
 }
 
-/// A [`Chain`] into one node's content space with the steps outside it, for
-/// a reader that lands a node or its entries on their own. A walk of a whole
-/// scene shares the steps instead ([`super::super::cull`]).
-#[derive(Debug, Clone)]
-pub(crate) struct Folded {
-    key: NodeKey,
-    chain: Chain,
-    steps: Steps,
-}
-
-impl Folded {
-    /// `key`'s, from the root: its node chain ([`Geometry::node_links`])
-    /// folded; `None` when the node is not attached.
-    pub(crate) fn of(geometry: Geometry<'_>, key: NodeKey) -> Option<Self> {
-        let mut links = Links::new();
-        geometry.node_links(key, &mut links, 0).ok()?;
-        let mut steps = Steps::default();
-        let chain = Chain::SURFACE.extend(&links, &mut steps);
-        Some(Self { key, chain, steps })
-    }
-
-    /// Where the subtree of `child`, slotted in the space this chain leads
-    /// into, lands on the surface, from its stored bounds: what
-    /// [`Geometry::subtree_reach`] answers, without building the child's own
-    /// chain.
-    fn placed_reach(&self, geometry: Geometry<'_>, child: NodeKey) -> Reach {
-        let record = geometry.record(child);
-        self.chain
-            .placed(record.placement())
-            .lands(geometry, &self.steps, record.scope())
-    }
-
-    /// The chain the entries under `entry`'s parent land through: this one
-    /// with the effects above `entry` inside it, or `None` when no effect
-    /// above it changes this chain. [`Self::content_reach`] of it lands
-    /// bounds in that space. `scratch` is a buffer the caller keeps between
-    /// calls.
-    fn entry_chain<'v>(
-        &self,
-        geometry: Geometry<'v>,
-        entry: EntryIndex,
-        scratch: &mut Links<'v>,
-    ) -> Option<Self> {
-        scratch.clear();
-        geometry.content_links(self.key, entry, scratch, 0);
-        if scratch.steps().is_empty() {
-            return None;
-        }
-        let mut inner = self.clone();
-        inner.chain = inner.chain.extend(scratch, &mut inner.steps);
-        Some(inner)
-    }
-
-    /// Where `draws`, in this node's content space with no effect above it, lands on the
-    /// surface.
-    fn content_reach(&self, geometry: Geometry<'_>, draws: Scope) -> Reach {
-        self.chain.lands(geometry, &self.steps, draws)
-    }
-}
-
 /// Lands the entries of one node's content under one version, for a pass
 /// that lands many of them. A chunk lands through the node's chain, folded
 /// the first time one asks, and the effects above it, folded inside that
@@ -334,11 +274,12 @@ pub(crate) struct ContentLanding<'v> {
     fold: bool,
     /// The node's chain, read the first time a chunk asks.
     chain: NodeChain,
-    /// The effect the last chunk sat under and the chain into its inside;
-    /// `None` inside when the effects above add no link to the node's chain.
-    /// The effects above a chunk are its parent's, whatever the chunk.
-    under: Option<(EntryIndex, Option<Folded>)>,
-    scratch: Links<'v>,
+    /// The effect the last chunk sat under and the chain into its inside. The effects above a
+    /// chunk are its parent's, whatever the chunk.
+    under: Option<(EntryIndex, Chain)>,
+    /// The steps outside the node's chain, `own` of them, then those of the chain under that effect.
+    steps: Steps,
+    own: usize,
     /// Chains to the surface read so far: the node's, and that of each child
     /// read through its own.
     chains: u64,
@@ -354,13 +295,14 @@ impl<'v> Geometry<'v> {
             fold,
             chain: NodeChain::Unread,
             under: None,
-            scratch: Links::new(),
+            steps: Steps::default(),
+            own: 0,
             chains: 0,
         }
     }
 }
 
-impl ContentLanding<'_> {
+impl<'v> ContentLanding<'v> {
     /// The node whose entries it lands.
     pub(crate) fn node(&self) -> NodeKey {
         self.key
@@ -380,66 +322,89 @@ impl ContentLanding<'_> {
             Some(Entry::Chunk { chunk, parent }) if self.fold => (chunk, *parent),
             _ => return geometry.entry_reach(key, entry),
         };
-        self.space(entry, parent).map_or(Reach::Nothing, |space| {
-            space.content_reach(geometry, chunk.scope())
-        })
+        self.space(entry, parent)
+            .map_or(Reach::Nothing, |(chain, steps)| {
+                chain.lands(geometry, steps, chunk.scope())
+            })
     }
 
     /// Where the subtree of `child`, a boundary a slot of the node's content
-    /// names, lands on the surface: what [`Geometry::subtree_reach`] answers
-    /// for it.
-    pub(crate) fn child_reach(&mut self, child: NodeKey) -> Reach {
-        let geometry = self.geometry;
-        let content = geometry.record(self.key).content();
+    /// names, lands on the surface as each of `versions` places it, from its stored bounds: what
+    /// [`Geometry::subtree_reach`] answers for it, without building the child's own chain. All of
+    /// them have the node's content and the chain into it as this landing's version does.
+    pub(crate) fn child_reaches<const N: usize>(
+        &mut self,
+        versions: [Geometry<'_>; N],
+        child: NodeKey,
+    ) -> [Reach; N] {
+        let content = self.geometry.record(self.key).content();
         let Some(slot) = content.slot_entry(child).filter(|_| self.fold) else {
-            self.chains += 1;
-            return geometry.subtree_reach(child);
+            return versions.map(|version| {
+                self.chains += 1;
+                version.subtree_reach(child)
+            });
         };
-        self.space(slot, content.entries()[slot.get()].parent())
-            .map_or(Reach::Nothing, |space| space.placed_reach(geometry, child))
+        let space = self.space(slot, content.entries()[slot.get()].parent());
+        versions.map(|version| {
+            space.map_or(Reach::Nothing, |(chain, steps)| {
+                let record = version.record(child);
+                chain
+                    .placed(record.placement())
+                    .lands(version, steps, record.scope())
+            })
+        })
+    }
+
+    /// Lands the node's entries under `geometry`, another version, from here on. Its chain is read
+    /// again there unless `chain_kept` says both versions have one.
+    pub(crate) fn turn_to(&mut self, geometry: Geometry<'v>, chain_kept: bool) {
+        self.geometry = geometry;
+        self.under = None;
+        if !chain_kept {
+            self.chain = NodeChain::Unread;
+        }
     }
 
     /// The chain into the space that holds `entry`, which sits under
-    /// `parent`; `None` when the node is not attached.
-    fn space(&mut self, entry: EntryIndex, parent: Option<EntryIndex>) -> Option<&Folded> {
+    /// `parent`, and the steps outside it; `None` when the node is not attached.
+    fn space(&mut self, entry: EntryIndex, parent: Option<EntryIndex>) -> Option<(&Chain, &Steps)> {
         let geometry = self.geometry;
         if matches!(self.chain, NodeChain::Unread) {
             self.chains += 1;
-            self.chain =
-                Folded::of(geometry, self.key).map_or(NodeChain::Unattached, NodeChain::Read);
+            self.steps.truncate(0);
+            let mut links = Links::new();
+            self.chain = match geometry.node_links(self.key, &mut links, 0) {
+                Ok(()) => NodeChain::Read(Chain::SURFACE.extend(&links, &mut self.steps)),
+                Err(_) => NodeChain::Unattached,
+            };
+            self.own = self.steps.len();
         }
         let NodeChain::Read(chain) = &self.chain else {
             return None;
         };
         let Some(parent) = parent else {
-            return Some(chain);
+            return Some((chain, &self.steps));
         };
         if self
             .under
             .as_ref()
             .is_none_or(|(under, _)| *under != parent)
         {
-            self.under = Some((
-                parent,
-                chain.entry_chain(geometry, entry, &mut self.scratch),
-            ));
+            let mut links = Links::new();
+            geometry.content_links(self.key, entry, &mut links, 0);
+            self.steps.truncate(self.own);
+            self.under = Some((parent, chain.extend(&links, &mut self.steps)));
         }
-        match &self.under {
-            Some((_, Some(inner))) => Some(inner),
-            _ => Some(chain),
-        }
+        let (_, inner) = self.under.as_ref()?;
+        Some((inner, &self.steps))
     }
 }
 
 /// A landing's chain into its node.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a landing lives on the stack for one content; boxing its chain would allocate once per damaged content"
-)]
 enum NodeChain {
     /// No chunk asked yet.
     Unread,
     /// The node is not attached: nothing it holds is drawn.
     Unattached,
-    Read(Folded),
+    Read(Chain),
 }

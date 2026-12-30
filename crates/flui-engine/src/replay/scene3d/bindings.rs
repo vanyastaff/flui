@@ -21,11 +21,12 @@ const MAX_IDLE_FRAMES: u64 = 60;
 /// end drops every group that frame did not bind.
 const MAX_CACHED_GROUPS: usize = 256;
 
-/// What a material binds; instances that bind the same views, sampler and image
+/// What a material binds; instances that bind the same views, samplers and image
 /// range share one bind group, and their batches one material index.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct MaterialBinding {
-    pub(super) sampling: MaterialSampling,
+    /// How the base colour is read, and each of the maps after it, in the order of `materials::MAPS`.
+    pub(super) samplings: [MaterialSampling; 5],
     pub(super) base: wgpu::TextureView,
     pub(super) range: crate::resources::image_range::ImageRangeBinding,
     pub(super) metallic_roughness: wgpu::TextureView,
@@ -286,7 +287,7 @@ impl BindGroupCache {
         group
     }
 
-    /// The group of what `material` binds and the material sampler,
+    /// The group of what `material` binds,
     /// marked used in `frame`.
     pub(super) fn material(
         &mut self,
@@ -300,7 +301,10 @@ impl BindGroupCache {
             return cached.group.clone();
         }
         let [range_map, range_params] = material.range.entries();
-        let sampler = layouts.samplers.material(device, material.sampling);
+        let [base, metallic_roughness, normal, emissive, occlusion] =
+            (material.samplings).map(|sampling| {
+                wgpu::BindingResource::Sampler(layouts.samplers.material(device, sampling))
+            });
         let group = self.create(
             device,
             &wgpu::BindGroupDescriptor {
@@ -309,7 +313,7 @@ impl BindGroupCache {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::Sampler(sampler),
+                        resource: base,
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -332,6 +336,22 @@ impl BindGroupCache {
                     wgpu::BindGroupEntry {
                         binding: 7,
                         resource: wgpu::BindingResource::TextureView(&material.occlusion),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: metallic_roughness,
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: normal,
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: emissive,
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: occlusion,
                     },
                 ],
             },

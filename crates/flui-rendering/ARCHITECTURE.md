@@ -382,20 +382,23 @@ under a registered reveal ancestor. Explicit bounds and authored occlusion keep
 their exclusion behavior; viewport paint clipping alone does not make a reveal
 target hidden in the native accessibility tree. Content past a viewport is off
 screen all the same, as Flutter marks it `isHidden`: a formed node publishes
-`clips_children`, AccessKit's form of that flag, when each of its children lies
-under a paint clip inside its rect and has an area, and everything below each
-child, merged content included, lies inside the rect of the node above it.
+`clips_children`, AccessKit's form of that flag, when each of its children has
+an area, what the paint clips leave of them lies inside its rect, everything
+shown below each child, merged content included, lies inside the rect of the
+node above it, one child at least is shown, and a child is past the clip or the clip itself inside the rect.
 AccessKit's filter then leaves a child wholly outside the node out of
 navigation, except the first one past each edge, which a reader moves to in
-order to reveal it; containment makes whatever it leaves out lie outside the
-clip, however the filter flattens the tree, and the agent's `visible` check
-narrows by every such ancestor. A subtree whose containment changed is assembled
-together with the nodes above it. The clip a node lies under is
+order to reveal it; nothing it leaves out is shown, however the filter flattens
+the tree, and the agent's `visible` check narrows by every such ancestor. The
+clip may reach past the rect, as that of a list below a header or inside padding
+does, and stand below the node, as that of a scroll view does. A subtree whose
+containment changed, or of which the clips began to leave something or nothing,
+is assembled together with the nodes above it. The clip a node lies under is
 paint's own clip, less the room a pinned header takes: `describe_approximate_paint_clip`
 reports none where paint clips nothing, as a viewport whose content fits it does,
 and a viewport narrows it by a pinned header's room, as Flutter's viewport does,
-so a row wholly behind a translucent pinned header counts as past the edge. A list that fills only part of its viewport
-keeps the flag off ([gaps](../../docs/gaps.md#a-list-that-fills-part-of-its-viewport-publishes-its-whole-cache-to-a-screen-reader)); the root never publishes it. Assembly retains both clipped
+so a row wholly behind a translucent pinned header counts as past the edge. An empty child
+keeps the flag off ([gaps](../../docs/gaps.md#an-empty-cell-keeps-the-rows-past-a-tables-edge-within-a-screen-readers-reach)); the root never publishes it. Assembly retains both clipped
 publication geometry and unclipped reveal geometry, both in the node's own space, paired with
 the ancestor's published scroll position. Callback snapshots leave the owner
 borrow before invocation or retirement; delivery belongs to `SemanticsOwner`.
@@ -1083,7 +1086,7 @@ quadrants.
 
 ### A repainted boundary keeps the chunks that owe no paint or draw the same
 
-**Rule (ADR-0304 §2):** a repaint reruns every `paint` in the boundary, but a
+**Rule (ADR-0304 §2):** a repaint reruns the `paint` of what the rule after this one does not take over, but a
 chunk keeps the `Arc<Chunk>`, and so the `ContentVersion`, that the boundary
 published before at the same owner and ordinal when the paint that sealed it
 is clean, or when the run it sealed draws as that chunk does
@@ -1159,6 +1162,36 @@ costs one pass over it.
 (`tests/boundary_contents.rs`) pin the rule; flui-engine's
 `a_repainted_boundary_replays_the_chunks_that_did_not_change` pins the replay
 and its pixels on lavapipe.
+
+### A repaint takes over what its clean children left, and calls none of them
+
+**Rule (ADR-0304 §2):** a child painted beside siblings leaves one run of each list of its boundary's
+content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the content copies it
+(`ContentBuilder::splice` and the composer's `take_over`) and calls no render object of the subtree when
+
+- the child owes no paint work (`owes_paint_work`), which a mark or a layout anywhere below it in the
+  boundary sets on the way up;
+- it stands at the same `Spot`: every field of its `PaintSite` a recording can depend on. `Spot` takes a site
+  apart by name, so a field added to the site does not compile until someone decides whether it counts;
+- the stretch is settled. What changes below a child with no mark that reaches it, a queued boundary or a
+  composited-layer update, forgets the reach kept over it and unsettles its stretch in the same call
+  (`ReachCache`);
+- the stretch is of the content published before. It names the paint that left it (`PaintSerial`, never the
+  same for two) and the child whose stretch holds it, and both have to be the ones the walk came through;
+- each boundary slotted in it has a committed record that owes nothing.
+
+**Places are relative.** A stretch says where it begins in the one around it, so taking a group over or moving
+it in the content writes one stretch and leaves the ones inside it true.
+
+**What keeps none.** The only child of its parent: the parent's stretch holds it. A child painted twice in one
+content, a child left out by a clip, and anything after a pass that unwound, which clears them all.
+
+**A missing mark is visible** here too, for the whole subtree.
+
+**Tests:** `tests/taken_over.rs`;
+`random_edits::a_retained_scene_is_a_fresh_one_after_random_edits` compares every frame with a fresh owner's;
+`hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is` moves an anchor.
+`flui-layer`'s `tests/splice.rs` holds the copy to a recording of the same entries.
 
 ### A transform patch may reuse a recorded origin only because layout forces a repaint
 

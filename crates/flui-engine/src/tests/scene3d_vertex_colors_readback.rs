@@ -104,7 +104,7 @@ fn a_bent_mesh_keeps_its_colours() {
     let ends = [Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)].map(VertexColor3d::from);
     // The quad, turned over by its joint: what was at the left is at the right.
     let over = SkinPose3d::new([Matrix4::rotation_z(std::f64::consts::PI)]);
-    let mesh = wall(ends).with_joints(vec![VertexJoints::whole(0); 4]);
+    let mesh = wall(ends).with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
     let material = PbrMaterial::from_color(Color::WHITE, 0.8);
     let light = EnvironmentLight3d::new([0.6; 3], [0.6; 3], 1.0);
     let scene = unlit(front_orthographic()).with_environment(light);

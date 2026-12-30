@@ -1,12 +1,15 @@
-//! What lies under the quads a run mixes itself ([`DrawRun::ReadingImage`]), copied before the pass
-//! that draws them opens: no pass reads its own attachment.
+//! What lies under the quads a run mixes itself ([`ReadingImage`]), copied before the pass that draws them
+//! opens: no pass reads its own attachment.
 //!
-//! The runs of a segment take turns with one texture. The quads of a run do not meet, so one copy
-//! serves them all, however many layers, filters and shadows they show (ADR-0429 §4).
+//! The runs of a segment take turns with one texture. The quads of a run do not meet, nor those of the runs that
+//! share a copy ([`RecordedRun::shares_copy`]), so one copy serves them all, however many layers, filters and
+//! shadows they show (ADR-0429 §4).
+//!
+//! [`ReadingImage`]: crate::record::command_ir::DrawRun::ReadingImage
 
 use std::ops::Range;
 
-use super::{DrawRun, DrawSegment};
+use super::DrawSegment;
 use crate::{
     device::{RenderTarget, domain::PreparedCost},
     error::{Error, Result},
@@ -19,27 +22,38 @@ use crate::{
     resources::texture_pool::PooledTexture,
 };
 
-/// Whether `run` reads what is under it.
-pub(super) const fn reads_beneath(run: &RecordedRun) -> bool {
-    matches!(run.kind, DrawRun::ReadingImage(_))
+/// The quads that read the copy taken for the first of `runs`.
+pub(super) fn quads_of_one_copy(runs: &[RecordedRun]) -> Range<usize> {
+    let first = runs[0].kind.range();
+    let sharing = runs[1..].iter().take_while(|run| run.shares_copy);
+    sharing.fold(first, |quads, run| {
+        let next = run.kind.range();
+        debug_assert_eq!(
+            quads.end, next.start,
+            "BUG: quads that share a copy lie next to each other"
+        );
+        quads.start..next.end
+    })
 }
 
-/// The quads of each run of `segment` that reads what is under it.
-fn reading_runs(segment: &DrawSegment) -> impl Iterator<Item = Range<usize>> {
-    let runs = segment.runs.iter().filter(|run| reads_beneath(run));
-    runs.map(|run| run.kind.range())
+/// The quads of each copy `segment` takes.
+fn quads_by_copy(segment: &DrawSegment) -> impl Iterator<Item = Range<usize>> {
+    let runs = &segment.runs;
+    (0..runs.len())
+        .filter(|&at| runs[at].takes_a_copy())
+        .map(|at| quads_of_one_copy(&runs[at..]))
 }
 
 impl GpuReplay {
-    /// A texture for what is under the quads of any run of `segment` that reads it, as wide and as high
-    /// as the largest of them asks; `None` where no run does.
+    /// A texture for what is under the quads of any copy `segment` takes, as wide and as high
+    /// as the largest of them asks; `None` where it takes none.
     pub(super) fn make_room_beneath(
         &self,
         segment: &DrawSegment,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<Option<PooledTexture>> {
         let (mut width, mut height) = (0, 0);
-        for quads in reading_runs(segment) {
+        for quads in quads_by_copy(segment) {
             let around = self.box_around(&segment.external_images[quads], ctx.viewport_size);
             if let Some(texels) = self.texels_of(around, ctx.viewport_size) {
                 (width, height) = (width.max(texels.width()), height.max(texels.height()));
@@ -57,7 +71,7 @@ impl GpuReplay {
     /// Tells the instances of the quads that read what is under them, which the batch holds by now, where
     /// [`Self::copy_beneath`] puts it.
     pub(super) fn point_into_copies(&mut self, segment: &DrawSegment, size: (u32, u32)) {
-        for quads in reading_runs(segment) {
+        for quads in quads_by_copy(segment) {
             let around = self.box_around(&segment.external_images[quads.clone()], size);
             for instance in &mut self.texture_batch.instances[quads] {
                 *instance = instance.with_copy_from([around.left, around.top]);
@@ -65,7 +79,7 @@ impl GpuReplay {
         }
     }
 
-    /// Copies what `target` holds under `quads`, those of one run, into `copy`, from its first texel on.
+    /// Copies what `target` holds under `quads`, those of one copy, into `copy`, from its first texel on.
     pub(super) fn copy_beneath(
         &self,
         quads: &[ExternalImage],

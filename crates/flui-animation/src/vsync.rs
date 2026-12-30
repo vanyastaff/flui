@@ -719,19 +719,32 @@ impl Vsync {
     /// presentation drives.
     #[must_use]
     pub fn runs_in_real_time(&self) -> bool {
+        self.real_time().unwrap_or(false)
+    }
+
+    /// Whether a run started here now gets the ticks its driver gives: nothing up the chain is
+    /// muted or closed. A run on a clock that stands still waits where it is.
+    #[must_use]
+    pub fn is_advancing(&self) -> bool {
+        self.real_time().is_some()
+    }
+
+    /// Whether the motion clock runs at its own rate; `None` where no tick comes, muted or closed
+    /// here or up the chain.
+    fn real_time(&self) -> Option<bool> {
         let mut registry = Rc::clone(&self.inner);
         let mut real_time = None;
         loop {
             let parent = {
                 let inner = registry.borrow();
                 if inner.closed || inner.muted {
-                    return false;
+                    return None;
                 }
                 real_time = real_time.or(inner.real_time);
                 inner.parent.as_ref().and_then(|seat| seat.owner.upgrade())
             };
             let Some(parent) = parent else {
-                return real_time.unwrap_or(false);
+                return Some(real_time.unwrap_or(false));
             };
             registry = parent;
         }

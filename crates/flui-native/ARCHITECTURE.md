@@ -1170,7 +1170,8 @@ trait depends on `flui-platform` instead.
   `zwp_relative_pointer_v1`, AppKit's deltas, the web's `movementX/Y`).
 - **The application's handler is passed to `run` (ADR-0254 §4).**
   `AppHandler` (in `platform.rs`) has one method per obligation:
-  `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `session_end`,
+  `ready(OwnerPlatform)`, `quit_requested`, `quit_asked`, `reopen`, `opened`,
+  `refused_links`, `session_end`,
   `host_notice`, `exit_policy`, `wake_deadline` and `turn_deadline`, each
   borrowing the owner capability. Every loop keeps one `owner::app_delivery::AppDelivery`
   (`!Send + !Sync`), which its sources report to on the owner thread from construction on: `run` binds the handler on the

@@ -15,6 +15,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod annotations;
 #[path = "camera_damage.rs"]
 mod camera_damage;
+#[path = "clip_shapes.rs"]
+mod clip_shapes;
 #[path = "clipped_ink.rs"]
 mod clipped_ink;
 #[path = "composite.rs"]
@@ -53,6 +55,8 @@ mod scene_effect_update;
 mod scene_links;
 #[path = "scene_reclaim.rs"]
 mod scene_reclaim;
+#[path = "splice.rs"]
+mod splice;
 #[path = "texture_registry.rs"]
 mod texture_registry;
 #[path = "track.rs"]
@@ -516,6 +520,10 @@ fn scene_patch_damage() {
                 d::an_unattached_leader_never_shadows_the_attached_one,
             ),
             (
+                "a_layer_that_clips_nothing_keeps_the_damage_outside_it",
+                d::a_layer_that_clips_nothing_keeps_the_damage_outside_it,
+            ),
+            (
                 "a_follower_whose_leader_leaves_damages_both_places",
                 d::a_follower_whose_leader_leaves_damages_both_places,
             ),
@@ -848,6 +856,14 @@ fn scene_bounds_follow_the_scene() {
                 b::a_long_list_keeps_its_bound_as_its_rows_change,
             ),
             (
+                "a_run_across_the_end_of_an_effect_keeps_both_sides",
+                b::a_run_across_the_end_of_an_effect_keeps_both_sides,
+            ),
+            (
+                "long_lists_past_those_kept_keep_their_own_bounds",
+                b::long_lists_past_those_kept_keep_their_own_bounds,
+            ),
+            (
                 "a_patch_over_a_list_reads_only_what_it_has_to",
                 b::a_patch_over_a_list_reads_only_what_it_has_to,
             ),
@@ -872,6 +888,12 @@ fn scene_bounds_follow_the_scene() {
 #[test]
 fn shared_chain_reads_damage_as_each_entry_read_alone() {
     scene_damage::shared_chain_reads_damage_as_each_entry_read_alone();
+}
+
+/// A placed boundary lands through the chain of its own parent (ADR-0304 §4).
+#[test]
+fn a_row_is_damaged_where_its_own_list_showed_it() {
+    scene_damage::a_row_is_damaged_where_its_own_list_showed_it();
 }
 
 /// A scene version resolves followers and leaders as the tree it flattens to

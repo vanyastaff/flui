@@ -14,7 +14,7 @@
 //! driver composes it from the agent's methods and its lane (ADR-0238 §5).
 //!
 //! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`), pixel baselines,
-//! recording and traces, the other audits, and the review of changed references.
+//! recording and traces, and the other audits.
 
 use std::fmt;
 use std::time::Duration;
@@ -107,7 +107,7 @@ vocabulary! {
         Input => "input",
         /// The widget, render and layer trees.
         Inspect => "inspect",
-        /// Captures beyond the presented frame, and baselines.
+        /// Captures beyond the presented frame, and the references a run of the tests would change.
         Pixels => "pixels",
         /// Events, recordings and traces.
         Record => "record",
@@ -194,6 +194,7 @@ pub const GROUPS: &[(&str, GroupKind)] = &[
     ("overlay", GroupKind::Instrument),
     ("perf", GroupKind::Instrument),
     ("recording", GroupKind::Instrument),
+    ("references", GroupKind::Subject),
     ("session", GroupKind::Subject),
     ("wait", GroupKind::Examination),
     ("window", GroupKind::Subject),
@@ -820,6 +821,25 @@ macro_rules! __method_table {
             /// End a recording, once its `end` row was sent.
             RecordingStop = "recording.stop", Agent(window), ReadOnly, touches recording, Record,
                 $crate::record::RecordStopParams => $crate::record::RecordSummary;
+            /// Take changes of the project's references, each as it was drawn when the test ran:
+            /// its bytes become the file. One whose file changed since, or that another run replaced, is
+            /// refused and its file left as it was; each change is answered for itself. Take only what was
+            /// asked for and looked at (`references.show`). Never under CI.
+            ReferencesAccept = "references.accept", Driver, Destructive, leaves nothing needs references, Pixels,
+                $crate::references::ReferencesParams => $crate::references::ReferencesOutcome;
+            /// What the project's tests would change in its references, the files they hold a result to: each
+            /// with its numbers and the test that left it. Needs no running app. A person takes or refuses them
+            /// with `flui test --review`, and a model only with tools that were allowed for it.
+            ReferencesList = "references.list", Driver, ReadOnly, leaves nothing, Pixels,
+                $crate::references::ListReferencesParams => $crate::references::ReferenceChanges;
+            /// Refuse changes of the project's references: the files stay as they are, and the changes wait
+            /// no more. Each is answered for itself. Never under CI.
+            ReferencesRefuse = "references.refuse", Driver, Destructive, leaves nothing needs references, Pixels,
+                $crate::references::ReferencesParams => $crate::references::ReferencesOutcome;
+            /// One change of a reference: of a picture the part that differs, before, after and
+            /// marked, in one image; of a text the lines that differ.
+            ReferencesShow = "references.show", Driver, ReadOnly, leaves nothing, Pixels,
+                $crate::references::ShowReferenceParams => $crate::references::ReferenceReading;
             /// Connect to an app already running with the agent.
             SessionAttach = "session.attach", Driver, Acts, leaves nothing needs attach, Control,
                 $crate::session::AttachParams => $crate::session::Attached;
@@ -948,6 +968,9 @@ macro_rules! needs {
     };
     (files) => {
         Some(Authority::Files)
+    };
+    (references) => {
+        Some(Authority::References)
     };
 }
 

@@ -20,6 +20,7 @@ use serde_json::json;
 #[test]
 fn every_row_states_what_it_leaves() {
     let input = Leaves::Plays(Hold::Input);
+    let references = (Leaves::Nothing, Some(Authority::References));
     let stated: BTreeMap<&str, (Leaves, Option<Authority>)> = [
         ("app.launch", (Leaves::Nothing, Some(Authority::Launch))),
         ("clock.set", (Leaves::Touches(Hold::Clock), None)),
@@ -66,6 +67,8 @@ fn every_row_states_what_it_leaves() {
         ("perf.stop", (Leaves::Touches(Hold::Span), None)),
         ("recording.start", (Leaves::Makes(Hold::Recording), None)),
         ("recording.stop", (Leaves::Touches(Hold::Recording), None)),
+        ("references.accept", references),
+        ("references.refuse", references),
         ("session.attach", (Leaves::Nothing, Some(Authority::Attach))),
     ]
     .into_iter()

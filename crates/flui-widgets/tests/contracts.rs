@@ -255,6 +255,22 @@ fn reorderable_list_focus_and_commands() {
                 crate::reorderable::a_dropped_row_lands_from_where_it_was_let_go,
             ),
             (
+                "reorderable::a_dragged_row_keeps_its_place_as_rows_leave",
+                crate::reorderable::a_dragged_row_keeps_its_place_as_rows_leave,
+            ),
+            (
+                "reorderable::a_row_left_alone_keeps_its_state_and_its_drag",
+                crate::reorderable::a_row_left_alone_keeps_its_state_and_its_drag,
+            ),
+            (
+                "reorderable::a_drag_goes_back_to_the_row_that_made_room",
+                crate::reorderable::a_drag_goes_back_to_the_row_that_made_room,
+            ),
+            (
+                "reorderable::a_drag_over_a_longer_row_keeps_one_place",
+                crate::reorderable::a_drag_over_a_longer_row_keeps_one_place,
+            ),
+            (
                 "reorderable::a_cancelled_drag_returns_the_row_to_its_place",
                 crate::reorderable::a_cancelled_drag_returns_the_row_to_its_place,
             ),
@@ -522,6 +538,40 @@ fn text_field_clicks() {
     );
 }
 
+/// The arrows along a line in a field with text of two directions.
+#[test]
+fn text_field_directions() {
+    run_cases(
+        "text_field_directions",
+        &[
+            (
+                "editable_text_directions::an_arrow_moves_the_caret_to_its_side_of_the_screen",
+                crate::editable_text_directions::an_arrow_moves_the_caret_to_its_side_of_the_screen as fn(),
+            ),
+            (
+                "editable_text_directions::an_arrow_leaves_a_selection_at_its_painted_side",
+                crate::editable_text_directions::an_arrow_leaves_a_selection_at_its_painted_side,
+            ),
+            (
+                "editable_text_directions::a_paragraph_reads_its_own_way_in_an_application_of_the_other",
+                crate::editable_text_directions::a_paragraph_reads_its_own_way_in_an_application_of_the_other,
+            ),
+            (
+                "editable_text_directions::an_arrow_and_a_selection_over_turning_text",
+                crate::editable_text_directions::an_arrow_and_a_selection_over_turning_text,
+            ),
+            (
+                "editable_text_directions::an_edit_leaves_the_caret_beside_the_text_before_it",
+                crate::editable_text_directions::an_edit_leaves_the_caret_beside_the_text_before_it,
+            ),
+            (
+                "editable_text_directions::a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it",
+                crate::editable_text_directions::a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it,
+            ),
+        ],
+    );
+}
+
 /// The keys of a text field on macOS and iOS.
 #[test]
 fn apple_text_keys() {
@@ -614,6 +664,7 @@ fn text_editing() {
             ("editable_text::moving_focus_off_a_composing_field_commits_it_in_either_mount_order", crate::editable_text::moving_focus_off_a_composing_field_commits_it_in_either_mount_order),
             ("editable_text::a_press_reentered_by_its_commit_is_not_a_second_contact", crate::editable_text::a_press_reentered_by_its_commit_is_not_a_second_contact),
             ("editable_text::an_obscured_field_never_hands_its_real_text_to_the_render_object", crate::editable_text::an_obscured_field_never_hands_its_real_text_to_the_render_object),
+            ("editable_text::no_debug_output_of_a_field_holds_what_was_typed", crate::editable_text::no_debug_output_of_a_field_holds_what_was_typed),
             ("editable_text::the_editor_steps_the_graphemes_the_painter_snaps_to", crate::editable_text::the_editor_steps_the_graphemes_the_painter_snaps_to),
             ("editable_text::focus_gain_attaches_an_ime_client_and_routes_preedit_to_the_controller", crate::editable_text::focus_gain_attaches_an_ime_client_and_routes_preedit_to_the_controller),
             ("editable_text::text_store::store_offsets_match_controller_bytes_across_surrogates_and_graphemes", crate::editable_text::text_store::store_offsets_match_controller_bytes_across_surrogates_and_graphemes),
@@ -773,6 +824,33 @@ fn pointer_and_gesture_recognition() {
             ("interactive_viewer::a_place_written_during_a_gesture_ends_what_it_pulled", crate::interactive_viewer::a_place_written_during_a_gesture_ends_what_it_pulled),
             ("interactive_viewer::a_place_written_past_the_bounds_stands_when_the_finger_lets_go", crate::interactive_viewer::a_place_written_past_the_bounds_stands_when_the_finger_lets_go),
             ("interactive_viewer::a_pan_builds_nothing", crate::interactive_viewer::a_pan_builds_nothing),
+            ("interactive_viewer::a_viewer_pans_to_what_takes_the_focus", crate::interactive_viewer::a_viewer_pans_to_what_takes_the_focus),
+            ("scene_gestures::a_scene_goes_where_it_is_sent_and_says_so_ahead", crate::scene_gestures::a_scene_goes_where_it_is_sent_and_says_so_ahead),
+            ("scene_gestures::a_scene_nobody_shows_is_there_at_once", crate::scene_gestures::a_scene_nobody_shows_is_there_at_once),
+            ("scene_gestures::a_place_written_on_the_way_ends_it", crate::scene_gestures::a_place_written_on_the_way_ends_it),
+            ("scene_gestures::a_fling_knows_where_it_ends", crate::scene_gestures::a_fling_knows_where_it_ends),
+            ("scene_gestures::controls_over_a_scene_take_none_of_it", crate::scene_gestures::controls_over_a_scene_take_none_of_it),
+            ("scene_gestures::a_matrix_transition_follows_its_animation", crate::scene_gestures::a_matrix_transition_follows_its_animation),
+            ("scene_gestures::a_scene_that_is_taken_off_its_view_is_inside_its_bounds", crate::scene_gestures::a_scene_that_is_taken_off_its_view_is_inside_its_bounds),
+            ("scene_gestures::a_cancelled_gesture_ends_a_route_where_it_is", crate::scene_gestures::a_cancelled_gesture_ends_a_route_where_it_is),
+            ("scene_gestures::a_route_that_can_not_be_fitted_goes_on", crate::scene_gestures::a_route_that_can_not_be_fitted_goes_on),
+            ("scene_gestures::a_fling_ends_for_the_scrollables_around_it", crate::scene_gestures::a_fling_ends_for_the_scrollables_around_it),
+            ("scene_gestures::a_rest_is_told_past_a_listener_that_panics", crate::scene_gestures::a_rest_is_told_past_a_listener_that_panics),
+            ("scene_gestures::the_newest_way_is_the_one_that_is_gone", crate::scene_gestures::the_newest_way_is_the_one_that_is_gone),
+            ("scene_gestures::a_way_of_no_time_ends_in_a_rest", crate::scene_gestures::a_way_of_no_time_ends_in_a_rest),
+            ("scene_gestures::a_listener_holds_a_fling_to_bounds_of_its_own", crate::scene_gestures::a_listener_holds_a_fling_to_bounds_of_its_own),
+            ("scene_gestures::a_scene_keeps_its_state_under_what_lies_over_it", crate::scene_gestures::a_scene_keeps_its_state_under_what_lies_over_it),
+            ("scene_gestures::a_route_outlives_the_size_of_its_view", crate::scene_gestures::a_route_outlives_the_size_of_its_view),
+            ("scene_gestures::a_view_whose_clock_stands_still_takes_the_scene_nowhere", crate::scene_gestures::a_view_whose_clock_stands_still_takes_the_scene_nowhere),
+            ("scene_gestures::a_listener_that_panics_leaves_the_scene_going", crate::scene_gestures::a_listener_that_panics_leaves_the_scene_going),
+            ("scene_gestures::a_listener_sends_the_scene_elsewhere", crate::scene_gestures::a_listener_sends_the_scene_elsewhere),
+            ("scene_gestures::a_scene_that_changes_hands_tells_of_no_rest", crate::scene_gestures::a_scene_that_changes_hands_tells_of_no_rest),
+            ("scene_gestures::two_views_of_a_scene_move_it_one_at_a_time", crate::scene_gestures::two_views_of_a_scene_move_it_one_at_a_time),
+            ("scene_gestures::a_route_that_can_not_be_fitted_at_its_end_is_over", crate::scene_gestures::a_route_that_can_not_be_fitted_at_its_end_is_over),
+            ("scene_gestures::a_fling_that_can_not_begin_ends_for_the_scrollables_around_it", crate::scene_gestures::a_fling_that_can_not_begin_ends_for_the_scrollables_around_it),
+            ("scene_gestures::a_way_begun_at_the_end_of_another_keeps_its_clock", crate::scene_gestures::a_way_begun_at_the_end_of_another_keeps_its_clock),
+            ("scene_gestures::the_end_of_a_fling_is_answered_with_a_newer_way", crate::scene_gestures::the_end_of_a_fling_is_answered_with_a_newer_way),
+            ("scene_gestures::a_scene_made_where_another_is_shown_goes_on_from_there", crate::scene_gestures::a_scene_made_where_another_is_shown_goes_on_from_there),
             ("interactive_viewer::viewer_contact_gives_it_the_keys", crate::interactive_viewer::viewer_contact_gives_it_the_keys),
             ("interactive_viewer::viewer_preserves_surrounding_semantics_label_when_panned_away", crate::interactive_viewer::viewer_preserves_surrounding_semantics_label_when_panned_away),
             ("interactive_viewer::viewer_key_sequence_ends_when_focus_moves_before_the_release", crate::interactive_viewer::viewer_key_sequence_ends_when_focus_moves_before_the_release),
@@ -1098,6 +1176,10 @@ fn selection_area_controller() {
             ("selection_area_controller::the_listener_hears_what_changed_the_selection", crate::selection_area_controller::the_listener_hears_what_changed_the_selection),
             ("selection_area_controller::a_panicking_listener_still_lets_the_controller_notify", crate::selection_area_controller::a_panicking_listener_still_lets_the_controller_notify),
             ("selection_area_controller::a_controller_refuses_a_change_during_a_build", crate::selection_area_controller::a_controller_refuses_a_change_during_a_build),
+            ("selection_area_controller::a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in", crate::selection_area_controller::a_hidden_text_is_highlighted_in_the_frame_it_is_shown_in),
+            ("selection_area_controller::a_drag_goes_on_from_a_selection_its_first_text_held_no_end_of", crate::selection_area_controller::a_drag_goes_on_from_a_selection_its_first_text_held_no_end_of),
+            ("selection_area_controller::texts_that_change_places_take_their_part_of_the_selection", crate::selection_area_controller::texts_that_change_places_take_their_part_of_the_selection),
+            ("selection_area_controller::an_end_inside_a_new_character_stands_before_it", crate::selection_area_controller::an_end_inside_a_new_character_stands_before_it),
         ],
     );
 }
@@ -1279,6 +1361,7 @@ fn selection_area_handles() {
         &[
             ("selection_area_handles::a_long_press_selects_a_word_and_shows_a_handle_under_each_end", crate::selection_area_handles::a_long_press_selects_a_word_and_shows_a_handle_under_each_end as fn()),
             ("selection_area_handles::a_text_that_leaves_its_area_publishes_no_end", crate::selection_area_handles::a_text_that_leaves_its_area_publishes_no_end),
+            ("selection_area_handles::a_handle_goes_to_the_text_the_selection_ends_in_after_new_words", crate::selection_area_handles::a_handle_goes_to_the_text_the_selection_ends_in_after_new_words),
             ("selection_area_handles::dragging_a_handle_moves_its_end", crate::selection_area_handles::dragging_a_handle_moves_its_end),
             ("selection_area_handles::a_tap_esc_or_the_mouse_hides_the_handles", crate::selection_area_handles::a_tap_esc_or_the_mouse_hides_the_handles),
             ("selection_area_handles::handles_come_from_the_area_then_the_default_and_need_an_overlay", crate::selection_area_handles::handles_come_from_the_area_then_the_default_and_need_an_overlay),
@@ -1342,6 +1425,7 @@ fn selection_area_input() {
             ("selection_area_keys::the_end_a_key_moved_to_its_side_moves_next", crate::selection_area_keys::the_end_a_key_moved_to_its_side_moves_next),
             ("selection_area_keys::an_end_at_a_wrap_stays_on_its_line", crate::selection_area_keys::an_end_at_a_wrap_stays_on_its_line),
             ("selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places", crate::selection_area_keys::an_arrow_keeps_its_way_when_the_ends_change_places),
+            ("selection_area_keys::an_arrow_follows_the_words_of_a_paragraph", crate::selection_area_keys::an_arrow_follows_the_words_of_a_paragraph),
         ],
     );
 }

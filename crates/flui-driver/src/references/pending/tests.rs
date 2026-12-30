@@ -1,124 +1,10 @@
 //! The store as the holds of a test leave it, by the writer itself
 //! (`flui_foundation::testing::references`), and what taking and refusing make of it.
 
-use flui_foundation::testing::references::{Candidate, HoldOutcome, PENDING, ReferenceRun};
+use flui_foundation::testing::references::HoldOutcome;
 
 use super::*;
-
-/// A workspace `app` and cargo's directory `target`, side by side.
-pub(in crate::commands::test) struct Scene {
-    directory: tempfile::TempDir,
-}
-
-/// What a test holds: the bytes it read, and those it draws.
-#[derive(Clone, Copy)]
-pub(in crate::commands::test) struct Drawn<'a> {
-    pub(in crate::commands::test) before: Option<&'a str>,
-    pub(in crate::commands::test) now: &'a str,
-    pub(in crate::commands::test) summary: &'a str,
-}
-
-impl Drawn<'_> {
-    pub(in crate::commands::test) const MOVED: Self = Self {
-        before: Some("old"),
-        now: "new",
-        summary: "it moved 8 down",
-    };
-}
-
-impl Scene {
-    pub(in crate::commands::test) fn new() -> Self {
-        let directory = tempfile::tempdir().expect("a scratch directory");
-        std::fs::create_dir_all(directory.path().join("app")).expect("a workspace");
-        Self { directory }
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        let directory = std::fs::canonicalize(self.directory.path()).expect("it is there");
-        name.split('/')
-            .fold(directory, |path, part| path.join(part))
-    }
-
-    /// The file `name` of the workspace.
-    pub(in crate::commands::test) fn file(&self, name: &str) -> PathBuf {
-        self.path(&format!("app/{name}"))
-    }
-
-    pub(in crate::commands::test) fn write(&self, name: &str, text: &str) -> PathBuf {
-        let file = self.file(name);
-        std::fs::create_dir_all(file.parent().expect("a directory")).expect("its directory");
-        std::fs::write(&file, text).expect("a file");
-        file
-    }
-
-    pub(in crate::commands::test) fn pending(&self) -> Pending {
-        Pending::try_of(&self.path("target"), &self.path("app")).expect("the workspace")
-    }
-
-    /// A run whose changes wait in `target`.
-    fn run(&self) -> ReferenceRun {
-        ReferenceRun::from_vars(|name| match name {
-            PENDING => Some(store(&self.path("target")).into()),
-            _ => None,
-        })
-    }
-
-    /// Has the test `test` hold `drawn` against `reference`, which differs.
-    pub(in crate::commands::test) fn differs(
-        &self,
-        test: &str,
-        reference: &Path,
-        drawn: Drawn<'_>,
-    ) {
-        self.differs_beside(test, reference, drawn, &[]);
-    }
-
-    fn differs_beside(
-        &self,
-        test: &str,
-        reference: &Path,
-        drawn: Drawn<'_>,
-        depends_on: &[(&Path, &[u8])],
-    ) {
-        as_test(test, || {
-            let said = self.run().differs(&Candidate {
-                kind: "layout",
-                reference,
-                before: drawn.before.map(str::as_bytes),
-                bytes: drawn.now.as_bytes(),
-                difference: Some(b"a picture"),
-                summary: drawn.summary,
-                depends_on,
-            });
-            let said = said.expect("the run has a store");
-            assert!(said.starts_with("It waits"), "{said}");
-        });
-    }
-
-    pub(in crate::commands::test) fn waiting(&self) -> Vec<Change> {
-        let changes = self.pending().changes().expect("the store reads");
-        assert!(changes.unreadable.is_empty(), "{changes:?}");
-        changes.waiting
-    }
-
-    /// The one change that waits.
-    pub(in crate::commands::test) fn only(&self) -> Change {
-        let mut waiting = self.waiting();
-        assert_eq!(waiting.len(), 1, "{waiting:?}");
-        waiting.remove(0)
-    }
-}
-
-fn as_test(name: &str, hold: impl FnOnce() + Send) {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name(name.to_owned())
-            .spawn_scoped(scope, hold)
-            .expect("a thread")
-            .join()
-            .expect("it holds");
-    });
-}
+use crate::testing::references::{Drawn, Scene, as_test};
 
 fn text(file: &Path) -> String {
     std::fs::read_to_string(file).unwrap_or_else(|error| panic!("{}: {error}", file.display()))
@@ -454,7 +340,7 @@ fn a_record_no_hold_writes_is_not_read() {
     let slot = scene.only().held[0].slot.clone();
     let record = text(&slot.join("change"));
     let shown = reference.display().to_string();
-    let id = scene.only().id();
+    let id = scene.only().id().to_string();
     let relative = record.replace(&shown, "ref.jsonl");
     let back = record.replace(
         &shown,

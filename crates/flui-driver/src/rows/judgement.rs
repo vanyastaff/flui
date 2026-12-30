@@ -4,6 +4,7 @@ use flui_protocol::audit::AuditReport;
 use flui_protocol::check::CheckReport;
 use flui_protocol::explore::ExploreReport;
 use flui_protocol::perf::PerfVerdict;
+use flui_protocol::references::ReferencesOutcome;
 use flui_protocol::reload::{ReloadReport, Reloaded};
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{WaitEnd, WaitOutcome};
@@ -66,6 +67,24 @@ fn judge(method: &str, answer: &Value) -> serde_json::Result<Option<String>> {
                 )),
                 _ => Some(format!("the audit could not check {rules} of its rules")),
             }
+        }
+        "references.accept" | "references.refuse" => {
+            let failed = read::<ReferencesOutcome>(answer)?.failed;
+            failed.first().map(|first| {
+                let what = if method == "references.accept" {
+                    "taken"
+                } else {
+                    "refused"
+                };
+                let more = match failed.len() - 1 {
+                    0 => String::new(),
+                    more => format!(", and {more} more with it"),
+                };
+                format!(
+                    "the change {} was not {what}: {}{more}",
+                    first.id, first.error.message
+                )
+            })
         }
         "app.reload" => match read::<ReloadReport>(answer)?.outcome {
             Reloaded::Failed(_) => Some("the build failed".into()),

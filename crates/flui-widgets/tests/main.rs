@@ -43,6 +43,7 @@ mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;
 mod refresh_indicator;
+mod reorder_model;
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
@@ -129,6 +130,7 @@ mod directionality_dependency;
 mod dismissible;
 #[path = "drag_and_drop.rs"]
 mod drag_and_drop;
+mod drag_model;
 #[path = "editable_text.rs"]
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
@@ -139,6 +141,8 @@ mod editable_text_clicks;
 mod editable_text_clipboard;
 #[path = "editable_text_composing.rs"]
 mod editable_text_composing;
+#[path = "editable_text_directions.rs"]
+mod editable_text_directions;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -324,6 +328,8 @@ mod run_depth;
 mod run_popups;
 #[path = "scene3d_view.rs"]
 mod scene3d_view;
+#[path = "scene_gestures.rs"]
+mod scene_gestures;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
 #[path = "scroll.rs"]
@@ -368,6 +374,8 @@ mod selection_area_nested;
 )]
 #[path = "selection_menu.rs"]
 mod selection_menu;
+#[path = "selection_model.rs"]
+mod selection_model;
 #[path = "selection_toolbar_placement.rs"]
 mod selection_toolbar_placement;
 #[expect(

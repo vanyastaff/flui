@@ -27,7 +27,7 @@ use flui_painting::typography::{LineMetrics, TextAffinity, TextPosition};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers};
 use flui_rendering::pipeline::PipelineOwner;
-use flui_semantics::{DocumentPosition, DocumentSelection};
+use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 
@@ -84,7 +84,7 @@ pub(super) struct CaretMemory {
     /// The horizontal place, in render-root coordinates, that consecutive
     /// line steps keep to across shorter lines.
     column: Option<f64>,
-    /// The way Left and Right go, by the text the selection began in. A key that keeps all that
+    /// The way Left and Right go, by the paragraph the selection began in. A key that keeps all that
     /// was selected can leave that text at the end that moves.
     sides: Option<TextDirection>,
 }
@@ -559,6 +559,12 @@ impl SelectionModel {
         }
     }
 
+    /// Whether the drag in progress started in `text`.
+    pub(super) fn drag_began_in(&self, text: &SemanticsAnchor) -> bool {
+        let drag = self.pointer.drag.borrow();
+        drag.as_ref().is_some_and(|drag| drag.start.text() == text)
+    }
+
     /// A text the drag in progress started on left: the drag goes on from
     /// `kept`'s anchor, the end that stays put, by character; without a
     /// selection left, it ends. `held` says whether a position's text is
@@ -664,7 +670,9 @@ impl SelectionModel {
         if !modifiers.contains(Modifiers::SHIFT) {
             return KeyEventResult::Ignored;
         }
-        let Some(selection) = self.selection.borrow().clone() else {
+        // An end that new words left inside a character goes from where it is shown.
+        let selection = self.selection.borrow().clone();
+        let Some(selection) = selection.and_then(|it| self.registry.snap(&it)) else {
             return KeyEventResult::Ignored;
         };
         let ordered = self.ordered();
@@ -750,16 +758,18 @@ impl SelectionModel {
         KeyEventResult::Handled
     }
 
-    /// Which way Left and Right go: as in the text the selection began in, or the one around it
-    /// that it is nested in, and as the area while that is not laid out. The end that moves
-    /// crosses texts of either direction, and would turn back at the first of the other one.
+    /// Which way Left and Right go: as the paragraph the selection began in reads, or that of the
+    /// text around it when it is nested in one, and as the area while that is not laid out. The
+    /// end that moves crosses texts of either direction, and would turn back at the first of the
+    /// other one. A field extends its selection by the same rule.
     fn sides_direction(&self, ordered: &ReadingOrder, anchor: &DocumentPosition) -> TextDirection {
         ordered
             .rank_of(anchor)
             .and_then(|rank| {
-                let (outer, _) = ordered.outermost(rank, anchor.byte());
+                let (outer, byte) = ordered.outermost(rank, anchor.byte());
                 self.with_paragraph(&ordered[outer].entry, |paragraph, _, _| {
-                    paragraph.painter().text_direction()
+                    let at = TextPosition::downstream(byte);
+                    Some(paragraph.painter().reading_direction(at))
                 })
             })
             .unwrap_or_else(|| self.direction.get())

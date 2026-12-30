@@ -837,11 +837,7 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
         Box::new(SliverCrossAxisParentData::new(
             SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
         )),
-        Box::new(TableCellParentData::new(
-            0,
-            0,
-            TableCellVerticalAlignment::Middle,
-        )),
+        Box::new(TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Middle)),
     ];
     let defaults: Vec<Box<dyn ParentData>> = vec![
         Box::new(BoxParentData::default()),
@@ -1164,7 +1160,7 @@ fn a_3d_command_says_what_its_scene_holds() {
         }),
         ("pixelated", &|mesh| mesh.material.pixelated ^= true),
         ("second coordinates", &|mesh| {
-            mesh.material.second_uvs = [MaterialMap::Normal].into_iter().collect();
+            mesh.material.second_maps = [MaterialMap::Normal].into();
         }),
         ("light", &|mesh| mesh.material.unlit ^= true),
         ("sides", &|mesh| mesh.material.double_sided ^= true),

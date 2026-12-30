@@ -454,7 +454,7 @@ impl GpuReplay {
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
         self.clips.begin_submit();
-        self.external_images.drop_unleased();
+        self.external_images.begin_submit();
         let max_rows = device.limits().max_texture_dimension_2d;
         let total_stop_rows = count_gradient_stop_rows(items, max_rows);
         self.gradient_stops.reserve_frame_rows(

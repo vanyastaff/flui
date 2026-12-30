@@ -70,7 +70,7 @@ pub use find::Find;
 pub use flui_foundation::geometry::DevicePixelRatio;
 /// The storage a [`WindowSpec`] mounts its application over (ADR-0264 §4: the double lives with
 /// its contract, and this kit re-exports it because its API hands it out).
-pub use flui_platform::testing::MemoryStorage;
+pub use flui_platform::testing::{MemoryStorage, ScriptedActivity, ScriptedAnswer};
 /// A command by its label, with arguments where it takes some: what [`Tester::command`] is asked for.
 pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
 /// A rule of the screen's audit: what [`Tester::audit`] runs and [`Tester::expect_finding`] names.

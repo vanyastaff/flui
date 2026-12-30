@@ -1,0 +1,650 @@
+//! The tiles of a map as one picture, and the matrix that lays it under a view.
+//!
+//! The picture is in the points of the level that is shown, counted from a tile near the middle,
+//! so its numbers stay small however near the map is looked at. A pan and a zoom change the matrix
+//! alone; the list of what is drawn is made again when other tiles are shown.
+
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::rc::{Rc, Weak};
+
+use rustc_hash::FxHashSet;
+
+use flui_sdk::animation::{Animation, AnimationStatus, StatusObserver};
+use flui_sdk::foundation::{
+    ChangeNotifier, Listenable, ListenerCallback, ListenerObserver, Subscription,
+};
+use flui_sdk::geometry::{Matrix4, Offset, Rect, Size};
+use flui_sdk::painting::paint::{FilterQuality, Paint};
+use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::{Canvas, CustomPaintContext, CustomPainter};
+use flui_sdk::widgets::scene::SceneController;
+
+use crate::camera::MapCamera;
+use crate::geo::World;
+use crate::grid::{self, Span, Tile, cells_of, spans_of, tiles_a_side};
+use crate::loader::{Loader, Services};
+use crate::picture::{Drawn, compose};
+use crate::rules::{MapRules, Place};
+use crate::source::TileSource;
+
+/// The most a map keeps, in bytes of pixels, beside what it shows.
+const KEEPS: usize = if cfg!(any(
+    target_os = "android",
+    target_os = "ios",
+    target_arch = "wasm32"
+)) {
+    48 << 20
+} else {
+    192 << 20
+};
+/// It keeps this many times what it shows, within [`KEEPS`].
+const SHOWN_TIMES: usize = 3;
+
+/// The numbers of a list are counted from a tile whose column and row are whole multiples of this.
+const BLOCK: f64 = 64.0;
+
+/// How far an opaque tile reaches over the two that are drawn after it, in points of its level.
+/// What two tiles make of one edge differs by a rounding, and a pixel whose middle is between the
+/// two would show what lies under the map.
+const REACH: f64 = 1.0 / 64.0;
+
+/// Which part of the world a view shows, and on what a display.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Look {
+    pub(crate) rules: MapRules,
+    /// Pixels a point.
+    pub(crate) ratio: f64,
+}
+
+/// Where the numbers of a list are counted from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Base {
+    level: u8,
+    column: f64,
+    row: f64,
+}
+
+impl Base {
+    /// The one for a view that `camera` is in the middle of.
+    fn of(camera: MapCamera, level: u8) -> Self {
+        let tiles = tiles_a_side(level);
+        let World { x, y } = camera.world_centre();
+        let block = |at: f64| (at * tiles / BLOCK).floor() * BLOCK;
+        Self {
+            level,
+            column: block(x),
+            row: block(y),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Lists {
+    /// What the list is made for: the rows seen where the scene rests, those seen now, and those
+    /// wanted above and around.
+    spans: [Vec<Span>; 4],
+    /// The same for the place the scene is at now.
+    next_spans: [Vec<Span>; 4],
+    /// The state of the tiles in which the list had all it can have.
+    settled_at: Option<u64>,
+    cells: Vec<grid::Cell>,
+    around: Vec<grid::Cell>,
+    wishes: Wishes,
+    /// What is drawn, with where it is counted from.
+    drawn: Vec<Drawn>,
+    base: Option<Base>,
+    next: Vec<Drawn>,
+}
+
+/// The tiles that are wanted, each once, the most wanted first.
+#[derive(Default)]
+struct Wishes {
+    tiles: Vec<Tile>,
+    known: FxHashSet<Tile>,
+}
+
+impl Wishes {
+    /// Wants nothing; the room is used again.
+    fn clear(&mut self) {
+        self.tiles.clear();
+        self.known.clear();
+    }
+
+    fn add(&mut self, cells: &[grid::Cell]) {
+        // A world that is seen twice has two cells of one tile.
+        let known = &mut self.known;
+        (self.tiles).extend(
+            cells
+                .iter()
+                .map(|cell| cell.tile())
+                .filter(|&it| known.insert(it)),
+        );
+    }
+}
+
+/// The tiles one view shows.
+pub(crate) struct Sheet {
+    scene: SceneController<Place>,
+    loader: Rc<Loader>,
+    look: Cell<Look>,
+    lists: RefCell<Lists>,
+    /// Another list is drawn.
+    changed: Rc<ChangeNotifier>,
+    /// The list drawn is not the one painted last.
+    unpainted: Cell<bool>,
+    /// Hears whether a tile is coming in, for whom the list has to be made at each frame.
+    comes_in: Box<dyn Fn(bool)>,
+}
+
+impl fmt::Debug for Sheet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sheet")
+            .field("look", &self.look)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Sheet {
+    pub(crate) fn new(
+        scene: SceneController<Place>,
+        source: TileSource,
+        look: Look,
+        services: &Services,
+        comes_in: impl Fn(bool) + 'static,
+    ) -> Rc<Self> {
+        Rc::new_cyclic(|own: &Weak<Self>| {
+            let own = own.clone();
+            let dense = source.is_dense_at(look.ratio);
+            Self {
+                scene,
+                loader: Loader::new(source, dense, services, move || {
+                    if let Some(own) = own.upgrade() {
+                        own.follow();
+                    }
+                }),
+                look: Cell::new(look),
+                lists: RefCell::default(),
+                changed: Rc::new(ChangeNotifier::new()),
+                unpainted: Cell::new(true),
+                comes_in: Box::new(comes_in),
+            }
+        })
+    }
+
+    /// Whether these are the tiles for `source` on a display of `ratio`.
+    pub(crate) fn serves(&self, source: &TileSource, ratio: f64) -> bool {
+        self.loader.source().has_the_tiles_of(source)
+            && self.loader.is_dense() == source.is_dense_at(ratio)
+    }
+
+    /// The view has another size or another display. It is called as the view is built, so nobody
+    /// is told: what is built is painted, where the list is another.
+    pub(crate) fn look(&self, look: Look) {
+        self.look.set(look);
+        let _ = self.list();
+    }
+
+    /// The camera, a tile or the time went on.
+    pub(crate) fn follow(&self) {
+        if self.list() {
+            self.changed.notify_listeners();
+        }
+    }
+
+    fn camera(&self, place: Place) -> MapCamera {
+        self.look.get().rules.camera(place)
+    }
+
+    /// Says which tiles are wanted, and lists what is shown. Whether that is another list.
+    fn list(&self) -> bool {
+        let look = self.look.get();
+        let view = look.rules.view;
+        let source = self.loader.source();
+        let now = self.loader.now();
+        let (camera, rest) = (
+            self.camera(self.scene.place()),
+            self.camera(self.scene.rests_at()),
+        );
+        let level = source.level_at(camera.zoom());
+        let base = Some(Base::of(camera, level));
+        let tile = camera.zoom().side() / tiles_a_side(level);
+        let wider = Size::new(
+            tile.mul_add(2.0, view.width),
+            tile.mul_add(2.0, view.height),
+        );
+
+        let mut lists = self.lists.take();
+        lists.next_spans.iter_mut().for_each(Vec::clear);
+        let [at_rest, seen, above, around] = &mut lists.next_spans;
+        if rest != camera {
+            spans_of(rest, view, source.level_at(rest.zoom()), at_rest);
+        }
+        spans_of(camera, view, level, seen);
+        if !self.scene.is_moving() && !seen.is_empty() {
+            if let Some(coarser) = source.level_above(level, 2) {
+                spans_of(camera, view, coarser, above);
+            }
+            spans_of(camera, wider, level, around);
+        }
+        if lists.settled_at == Some(self.loader.tiles.borrow().state())
+            && lists.base == base
+            && lists.next_spans == lists.spans
+        {
+            // The same tiles, and all of them are here: most steps of a pan.
+            self.lists.replace(lists);
+            return false;
+        }
+        std::mem::swap(&mut lists.spans, &mut lists.next_spans);
+
+        let [at_rest, seen, above, around] = &lists.spans;
+        lists.wishes.clear();
+        // First what is seen where it stops: the rest flies by.
+        cells_of(at_rest, rest, view, &mut lists.around);
+        lists.wishes.add(&lists.around);
+        cells_of(seen, camera, view, &mut lists.cells);
+        lists.wishes.add(&lists.cells);
+        let needed = lists.wishes.tiles.len();
+        // For what comes next: something to stand in, and the neighbours.
+        cells_of(above, camera, view, &mut lists.around);
+        lists.wishes.add(&lists.around);
+        cells_of(around, camera, wider, &mut lists.around);
+        lists.wishes.add(&lists.around);
+        // No more than there is room for beside what is seen.
+        lists
+            .wishes
+            .tiles
+            .truncate((KEEPS / self.bytes_a_tile()).max(needed));
+        self.loader.wish(lists.wishes.tiles.iter().copied());
+
+        // An order that a pan leaves as it is, with what a tile reaches over drawn after it.
+        lists
+            .cells
+            .sort_unstable_by_key(|cell| (cell.row, cell.column));
+        let coming = {
+            let mut tiles = self.loader.tiles.borrow_mut();
+            let see_through = source.is_see_through();
+            compose(
+                &lists.cells,
+                see_through,
+                |cell| tiles.seen(cell.tile(), now),
+                &mut lists.next,
+            );
+            let shown = || lists.next.iter().map(|drawn| drawn.cell.tile());
+            // What is wished for stays: a tile sent away for it to come in would be asked for
+            // again, and send another away, for as long as the map is looked at.
+            let stays = shown().chain(lists.wishes.tiles.iter().copied());
+            tiles.look(stays, self.budget(lists.cells.len()));
+            let coming = tiles.come_in(shown(), now);
+            let has_all = !coming
+                && (lists.wishes.tiles.iter()).all(|&tile| tiles.asks_at(tile, now).is_none());
+            lists.settled_at = has_all.then(|| tiles.state());
+            coming
+        };
+        let is_other = lists.base != base || lists.next != lists.drawn;
+        if is_other {
+            self.unpainted.set(true);
+            lists.base = base;
+            let Lists { drawn, next, .. } = &mut lists;
+            std::mem::swap(drawn, next);
+        }
+        self.lists.replace(lists);
+        (self.comes_in)(coming);
+        is_other
+    }
+
+    /// How many bytes of pixels are kept by a view of `shown` tiles.
+    fn budget(&self, shown: usize) -> usize {
+        (self.bytes_a_tile() * shown * SHOWN_TIMES).min(KEEPS)
+    }
+
+    /// How many bytes the picture of a tile takes at most.
+    fn bytes_a_tile(&self) -> usize {
+        let pixels = usize::from(self.loader.source().pixels(self.loader.is_dense()));
+        pixels * pixels * 4
+    }
+
+    fn matrix(&self) -> Matrix4 {
+        self.laid().0
+    }
+
+    /// By how much the sheet lies beside its place, to be on the pixels of the display. What stands
+    /// on the map moves by it too, or it would tremble over the streets as they are moved.
+    pub(crate) fn beside(&self) -> Offset<f64> {
+        self.laid().1
+    }
+
+    fn laid(&self) -> (Matrix4, Offset<f64>) {
+        let look = self.look.get();
+        let camera = self.camera(self.scene.place());
+        let source = self.loader.source();
+        let base = Base::of(camera, source.level_at(camera.zoom()));
+        let tiles = tiles_a_side(base.level);
+        let corner = World {
+            x: base.column / tiles,
+            y: base.row / tiles,
+        };
+        let at = camera.to_view_as_is(corner, look.rules.view);
+        let scale = camera.zoom().side() / (tiles * source.side());
+        // Tiles that are whole pixels wide and not turned lie on the pixels of the display, at rest
+        // and in a pan, so that their words stay sharp. Others lie on them nowhere, and would only
+        // jump.
+        let wide = source.side() * scale * look.ratio;
+        let on_pixels = camera.bearing() == 0.0 && (wide - wide.round()).abs() < 1e-6;
+        let beside = if on_pixels {
+            to_pixels(at, look.ratio) - at
+        } else {
+            Offset::ZERO
+        };
+        let at = at + beside;
+        let matrix = Matrix4::translation(at.dx, at.dy, 0.0)
+            * Matrix4::rotation_z(-camera.bearing().to_radians())
+            * Matrix4::scaling(scale, scale, 1.0);
+        (matrix, beside)
+    }
+
+    fn paint(&self, canvas: &mut Canvas) {
+        self.unpainted.set(false);
+        let lists = self.lists.borrow();
+        let Some(base) = lists.base else { return };
+        let source = self.loader.source();
+        let reach = if source.is_see_through() { 0.0 } else { REACH };
+        let tiles = self.loader.tiles.borrow();
+        for drawn in &lists.drawn {
+            let Some(image) = tiles.image(drawn.cell.tile()) else {
+                continue;
+            };
+            let part = drawn.part;
+            // The size of a unit of the part, in points of the level that is shown and in pixels.
+            let deeper = f64::from(drawn.cell.level + part.deeper) - f64::from(base.level);
+            let unit = source.side() * (-deeper).exp2();
+            let parts = f64::from(part.deeper).exp2();
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a column is under 2^40: a view shows a few copies of 2^30"
+            )]
+            let column = drawn.cell.column as f64;
+            let across =
+                |at: u32| (column * parts + f64::from(at)) * unit - base.column * source.side();
+            let down = |at: u32| {
+                (f64::from(drawn.cell.row) * parts + f64::from(at)) * unit
+                    - base.row * source.side()
+            };
+            let to = Rect::from_ltrb(
+                across(part.left),
+                down(part.top),
+                across(part.right) + reach,
+                down(part.bottom) + reach,
+            );
+            let (wide, high) = (
+                f64::from(image.width()) / parts,
+                f64::from(image.height()) / parts,
+            );
+            let from = Rect::from_ltrb(
+                f64::from(part.left) * wide,
+                f64::from(part.top) * high,
+                f64::from(part.right) * wide,
+                f64::from(part.bottom) * high,
+            );
+            let paint = Paint::fill(Color::WHITE)
+                .with_opacity(f64::from(drawn.alpha))
+                .with_anti_alias(false)
+                .with_filter_quality(FilterQuality::Low);
+            canvas.draw_image_region(image.clone(), from, to, Some(&paint));
+        }
+    }
+}
+
+/// The pixel of a display of `ratio` that `at` is nearest to.
+pub(crate) fn to_pixels(at: Offset<f64>, ratio: f64) -> Offset<f64> {
+    let near = |at: f64| (at * ratio).round() / ratio;
+    Offset::new(near(at.dx), near(at.dy))
+}
+
+/// The matrix of a [`Sheet`], which follows its scene.
+#[derive(Debug)]
+pub(crate) struct SheetMatrix(pub(crate) Rc<Sheet>);
+
+impl Listenable for SheetMatrix {
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        self.0.scene.animation().listen(listener)
+    }
+
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        self.0.scene.animation().listen_with_recovery(relay)
+    }
+}
+
+impl Animation<Matrix4> for SheetMatrix {
+    fn value(&self) -> Matrix4 {
+        self.0.matrix()
+    }
+
+    fn status(&self) -> AnimationStatus {
+        self.0.scene.animation().status()
+    }
+
+    fn listen_status_with_recovery(&self, observer: StatusObserver) -> Subscription {
+        self.0
+            .scene
+            .animation()
+            .listen_status_with_recovery(observer)
+    }
+
+    fn is_animating(&self) -> bool {
+        self.0.scene.is_moving()
+    }
+}
+
+/// Paints the list of a [`Sheet`].
+#[derive(Debug)]
+pub(crate) struct SheetPainter {
+    pub(crate) sheet: Rc<Sheet>,
+}
+
+impl CustomPainter for SheetPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        self.sheet.paint(ctx.canvas());
+    }
+
+    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
+        let old: &dyn Any = old;
+        old.downcast_ref::<Self>()
+            .is_none_or(|old| !Rc::ptr_eq(&old.sheet, &self.sheet) || self.sheet.unpainted.get())
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::clone(&self.sheet.changed) as Rc<dyn Listenable>)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::testing::heap::HeapCounts;
+    use flui_scheduler::{OwnerFrame, SchedulerBuilder};
+    use flui_sdk::painting::paint::Image;
+
+    use std::time::Duration;
+
+    use super::*;
+    use crate::camera::{Zoom, ZoomRange};
+    use crate::geo::GeoPoint;
+    use crate::source::Attribution;
+
+    fn look(view: Size<f64>) -> Look {
+        Look {
+            rules: MapRules {
+                zooms: ZoomRange {
+                    least: Zoom::new(0.0),
+                    greatest: Zoom::new(19.0),
+                },
+                view,
+            },
+            ratio: 1.0,
+        }
+    }
+
+    fn sheet(scene: SceneController<Place>, look: Look) -> (Rc<Sheet>, OwnerFrame) {
+        let scheduler = SchedulerBuilder::new().build();
+        let owner = OwnerFrame::try_new(&scheduler).expect("a fresh owner");
+        let source = TileSource::try_new(
+            "https://tiles.example/{z}/{x}/{y}.png",
+            Attribution::new("Example"),
+        )
+        .expect("the address of tiles");
+        let services = Services::without_http(owner.async_driver());
+        (Sheet::new(scene, source, look, &services, |_| {}), owner)
+    }
+
+    /// A list made while the view is built, of which nobody is told, is painted; the same list
+    /// is not painted twice.
+    ///
+    /// Red-check: a painter that asks who it paints for alone leaves a tile half come in.
+    ///
+    /// ```diff
+    /// src/sheet.rs
+    /// -            .is_none_or(|old| !Rc::ptr_eq(&old.sheet, &self.sheet) || self.sheet.unpainted.get())
+    /// +            .is_none_or(|old| !Rc::ptr_eq(&old.sheet, &self.sheet))
+    /// ```
+    #[test]
+    fn a_list_made_by_a_build_is_painted() {
+        let place = MapCamera::at(
+            GeoPoint::try_new(0.0, 0.0).expect("a place"),
+            Zoom::new(2.0),
+        );
+        let look = look(Size::new(512.0, 512.0));
+        let (sheet, _owner) = sheet(SceneController::new(Place::At(place)), look);
+        let painter = || SheetPainter {
+            sheet: Rc::clone(&sheet),
+        };
+        sheet.look(look);
+        sheet.paint(&mut Canvas::new());
+        assert!(!painter().should_repaint(&painter()));
+        let now = sheet.loader.now();
+        let tile = sheet.lists.borrow().wishes.tiles[0];
+        let picture = Image::from_rgba8(1, 1, vec![255; 4]);
+        (sheet.loader.tiles.borrow_mut()).keep(tile, picture, now, now);
+        sheet.look(look);
+        assert!(painter().should_repaint(&painter()));
+    }
+
+    /// A window that goes to a display with other pixels keeps the tiles, unless their address
+    /// gives others there.
+    ///
+    /// Red-check: every tile is one of a density.
+    ///
+    /// ```diff
+    /// src/source.rs
+    /// -        ratio > 1.0 || !(self.address.iter()).any(|piece| matches!(piece, Piece::Density))
+    /// +        ratio > 1.0
+    /// ```
+    #[test]
+    fn another_display_keeps_the_tiles_of_one_address() {
+        let place = MapCamera::at(
+            GeoPoint::try_new(0.0, 0.0).expect("a place"),
+            Zoom::new(2.0),
+        );
+        let (sheet, _owner) = sheet(
+            SceneController::new(Place::At(place)),
+            look(Size::new(512.0, 512.0)),
+        );
+        let source = |address| TileSource::try_new(address, Attribution::new("Example"));
+        let plain = source("https://tiles.example/{z}/{x}/{y}.png").expect("an address");
+        assert!(sheet.serves(&plain, 1.0) && sheet.serves(&plain, 2.0));
+        let dense = source("https://tiles.example/{z}/{x}/{y}{r}.png").expect("an address");
+        assert!(!dense.is_dense_at(1.0) && dense.is_dense_at(1.25));
+    }
+
+    /// Most steps of a pan show the tiles that the one before showed.
+    ///
+    /// Red-check: each step sorts and looks up all of them.
+    ///
+    /// ```diff
+    /// src/sheet.rs
+    /// -            && lists.next_spans == lists.spans
+    /// +            && lists.next_spans[0].len() > lists.spans[0].len()
+    /// ```
+    ///
+    /// Red-check: a tile that comes in stands still between two rows.
+    ///
+    /// ```diff
+    /// src/sheet.rs
+    /// -            let has_all = !coming
+    /// +            let has_all = true
+    /// ```
+    #[test]
+    fn a_step_over_the_same_tiles_lists_nothing() {
+        let at = |longitude| {
+            let place = GeoPoint::try_new(38.7, longitude).expect("a place");
+            Place::At(MapCamera::at(place, Zoom::new(5.0)))
+        };
+        let scene = SceneController::new(at(-9.1));
+        let (sheet, _owner) = sheet(scene.clone(), look(Size::new(512.0, 512.0)));
+        let step = |longitude| {
+            // Emptied by hand, and filled by whoever makes a list.
+            sheet.lists.borrow_mut().wishes.clear();
+            scene.set_place(at(longitude));
+            sheet.follow();
+            sheet.lists.borrow().wishes.tiles.clone()
+        };
+        let picture = Image::from_rgba8(1, 1, vec![255; 4]);
+        let wished = step(-9.0);
+        let now = sheet.loader.now();
+        assert!(!step(-8.9).is_empty(), "nothing is here");
+        for &tile in &wished {
+            (sheet.loader.tiles.borrow_mut()).keep(tile, picture.clone(), now, now);
+        }
+        assert_eq!(step(-8.8), wished, "all of it came");
+        assert_eq!(step(-8.7), []);
+        let late = now + Duration::from_secs(1);
+        (sheet.loader.tiles.borrow_mut()).keep(wished[0], picture, now, late);
+        assert_eq!(step(-8.8), wished, "one is there anew, and comes in");
+        assert_eq!(step(-8.7), wished, "frame by frame");
+        assert_ne!(step(9.0).first(), None, "others are seen");
+    }
+
+    /// A window over a whole 4K display, all of it with tiles that are here.
+    ///
+    /// Red-check: a list made anew is asked of the heap at each step.
+    ///
+    /// ```diff
+    /// src/sheet.rs
+    ///          let [at_rest, seen, above, around] = &lists.spans;
+    /// -        lists.wishes.clear();
+    /// +        lists.wishes = Wishes::default();
+    /// ```
+    #[test]
+    fn a_pan_over_what_is_here_asks_nothing_of_the_heap() {
+        const VIEW: Size<f64> = Size::new(3840.0, 2160.0);
+        const STEPS: u32 = 600;
+        let at = |step: u32| {
+            Place::At(MapCamera::at(
+                GeoPoint::try_new(38.7, -9.1 + f64::from(step) * 1e-4).expect("a place"),
+                Zoom::new(13.0),
+            ))
+        };
+        let scene = SceneController::new(at(0));
+        let (sheet, _owner) = sheet(scene.clone(), look(VIEW));
+        let pan = || {
+            for step in 0..STEPS {
+                scene.set_place(at(step));
+                sheet.follow();
+            }
+        };
+        let picture = Image::from_rgba8(1, 1, vec![255; 4]);
+        for step in 0..STEPS {
+            scene.set_place(at(step));
+            sheet.follow();
+            let now = sheet.loader.now();
+            let wishes = sheet.lists.borrow().wishes.tiles.clone();
+            for tile in wishes {
+                (sheet.loader.tiles.borrow_mut()).keep(tile, picture.clone(), now, now);
+            }
+        }
+        pan();
+        assert!(sheet.lists.borrow().drawn.len() >= 15 * 9);
+        let (asked, ()) = HeapCounts::during(pan);
+        assert_eq!((asked.allocations, asked.reallocations), (0, 0));
+    }
+}

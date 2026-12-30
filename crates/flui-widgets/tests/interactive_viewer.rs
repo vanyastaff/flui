@@ -36,16 +36,16 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice};
 use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
 use flui_testing::replay::{PointerScript, TrackpadScript};
-use flui_testing::scenario::HeldPointer;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, Wheel};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, View, ViewExt};
 use flui_widgets::{
-    ColoredBox, Directionality, InteractiveViewer, NestedScroll, PageController, PageView,
-    ScrollCause, ScrollController, ScrollEndReason, ScrollView, Semantics, SingleChildScrollView,
-    SizedBox, Transform, TransformationController, WheelScaleGate,
+    ColoredBox, Directionality, Focus, InteractiveViewer, NestedScroll, PageController, PageView,
+    Row, ScrollCause, ScrollController, ScrollEndReason, ScrollView, Semantics,
+    SingleChildScrollView, SizedBox, Text, Transform, TransformationController, WheelScaleGate,
 };
 
 use crate::common::{LaidOut, lay_out, tight, viewer_alternatives};
@@ -1415,6 +1415,36 @@ pub(crate) fn a_pan_builds_nothing() {
     assert_eq!(built[3..], [0, 0, 0]);
 }
 
+/// A key that moves the focus to what is out of sight in a viewer pans to it, by as little as
+/// shows it, and a second one back.
+///
+/// Red-check: a viewer that hands the reveal on and pans nothing leaves the focus where nobody
+/// sees it.
+///
+/// ```diff
+/// src/scroll/scene_gestures/reveal.rs
+/// -        if away != Vec2::ZERO && core.input.get().pan_enabled {
+/// +        if away == Vec2::ZERO && core.input.get().pan_enabled {
+/// ```
+pub(crate) fn a_viewer_pans_to_what_takes_the_focus() {
+    let controller = TransformationController::with_value(Matrix4::scaling(2.0, 2.0, 1.0));
+    let button = |name: &'static str| Focus::new(SizedBox::new(40.0, 20.0).child(Text::new(name)));
+    let row = Row::new((button("near"), SizedBox::width(PAGE - 80.0), button("far")));
+    let viewer = InteractiveViewer::new(viewer_alternatives(), row).controller(controller.clone());
+    let mut t = Tester::mount_in(scene(viewer), TestWindow::new(WindowSpec::new(300, 300)));
+    let left = |t: &mut Tester, name: &str| t.rect(&find::text(name)).x;
+    assert!(t.try_rect(&find::text("far")).is_err(), "out of sight");
+    for _ in 0..4 {
+        t.press_keys(&["Tab"]);
+        if translation_x(&controller) < 0.0 {
+            break;
+        }
+    }
+    assert_eq!(left(&mut t, "far"), PAGE - 80.0);
+    t.press_keys(&["Shift+Tab"]);
+    assert_eq!(left(&mut t, "near"), 0.0);
+}
+
 /// What the application writes while a gesture holds the scene past its bounds stands: the next
 /// move of the fingers starts from it, and brings nothing back of what they pulled before.
 ///
@@ -1502,9 +1532,10 @@ pub(crate) fn a_place_written_during_a_gesture_ends_what_it_pulled() {
 /// A run that comes back whatever was written does too.
 ///
 /// ```diff
-/// src/scroll/scene_gestures/run.rs
-/// -            if core.controller().place() != shown.get() {
-/// +            if false {
+/// src/scroll/scene_gestures/controller.rs
+///          self.hand_over(|| {
+/// -            self.retire();
+///              self.move_to(place);
 /// ```
 pub(crate) fn a_place_written_past_the_bounds_stands_when_the_finger_lets_go() {
     let written = Matrix4::scaling(1.5, 1.5, 1.0);

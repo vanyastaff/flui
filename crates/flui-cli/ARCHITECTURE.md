@@ -1086,13 +1086,13 @@ report do not account for it, the last 64 KiB of those lines are shown.
 
 ### `flui test --review` takes the bytes it showed
 
-What differs from a golden or a layout waits in `<target>/flui-pending`, which a run names to its tests
-(ADR-0610). `flui_foundation::testing::references` writes it, behind a feature the shipped binary does not
-turn on, so `commands/test/pending.rs` has the format's names again and reads it; its tests read
-what the writer itself leaves. That module compares, takes, refuses and drops. A record is a test's words:
-each file is sized before it is read, and a path is written to only where its canonical form is in the
-workspace. `commands/test/review.rs` shows and asks, over any reader and writer, so its tests need no
-terminal. `commands/test/goldens.rs` counts what waits at the end of a run, whether a test of it held a
+What differs from a reference waits in `<target>/flui-pending`, which a run names to its tests
+(ADR-0610). `flui_driver::references` reads that store, compares, takes, refuses and drops, and draws the
+page of `--page`; this crate has no reader of its own. `commands/test/review.rs` shows and asks, over any
+reader and writer, so its tests need no terminal. `flui drive references` and the host of `flui mcp` hand the
+rows of the protocol the store of the project in the working directory (`commands::test::pending_of`), and
+neither connects to anything for them. That nothing is taken under `CI` is the driver's rule, whoever
+asks. `commands/test/goldens.rs` counts what waits at the end of a run, whether a test of it held a
 reference or not, and drops no change for that no test of it did (ADR-0610 §4).
 
 ### Interactivity is decided once, up front

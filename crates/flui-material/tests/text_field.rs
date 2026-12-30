@@ -682,3 +682,20 @@ pub fn a_text_field_anchors_its_text() {
     );
     t.finish();
 }
+
+/// Neither material field prints what was typed.
+pub fn no_debug_output_of_a_field_holds_what_was_typed() {
+    use flui_material::TextFormField;
+
+    let controller = TextEditingController::with_text("hunter2");
+    let printed: [&dyn std::fmt::Debug; 3] = [
+        &TextField::new(controller.clone()).obscure_text(true),
+        &TextFormField::new(controller).obscure_text(true),
+        &TextFormField::with_initial_value("hunter2").obscure_text(true),
+    ];
+    for value in printed {
+        for text in [format!("{value:?}"), format!("{value:#?}")] {
+            assert!(!text.contains("hunter2"), "{text}");
+        }
+    }
+}

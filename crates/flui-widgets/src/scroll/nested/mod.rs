@@ -85,7 +85,7 @@ use crate::anchored_box::AnchoredBox;
 pub(crate) use chain::{
     Acceptance, ChainNode, Handoff, NestedScrollScope, Participant, ScrollSequence,
 };
-pub(crate) use plane::{PlaneSource, presentation_device_pixel_ratio};
+pub(crate) use plane::{Plane, PlaneSource, presentation_device_pixel_ratio};
 pub(crate) use sequence_deadline::WheelRest;
 pub use snap::{
     AnchorSnap, AnchorSnapError, InvalidViewportFraction, PageSnap, SnapPolicy, SnapTravel,

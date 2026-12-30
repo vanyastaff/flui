@@ -192,6 +192,11 @@ impl MeshPipelines {
                 texture(5, FILTERABLE),
                 texture(6, FILTERABLE),
                 texture(7, FILTERABLE),
+                // Each map's own: it may be read at the second coordinates, where another way to read holds.
+                sampler(8, wgpu::SamplerBindingType::Filtering),
+                sampler(9, wgpu::SamplerBindingType::Filtering),
+                sampler(10, wgpu::SamplerBindingType::Filtering),
+                sampler(11, wgpu::SamplerBindingType::Filtering),
             ],
         );
         let build = |samples: u32, cull: Option<wgpu::Face>, phase: Phase| {

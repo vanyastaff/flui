@@ -1,5 +1,5 @@
 //! The quads of a segment that show a whole texture made outside it: an application's, the blurred
-//! backdrop a pane of glass shows, or a layer, a filter or a path shadow drawn before.
+//! backdrop a pane of glass shows, or a layer, a filter, a path shadow or a 3D scene drawn before.
 
 use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
@@ -16,6 +16,7 @@ use crate::{
         ink::PixelBox,
         instancing::TextureInstance,
         lens::PaneLens,
+        spatial::SpatialOp,
         stage_geometry::ShadowTile,
         texel_read::TexelRead,
     },
@@ -69,7 +70,7 @@ pub(crate) struct ShownBackdrop {
     pub(crate) reads: Option<Rect<f64>>,
 }
 
-/// A layer, a filter or a path shadow whose quads a segment draws, by its number among those of its frame
+/// A layer, a filter, a path shadow or a 3D scene whose quads a segment draws, by its number among those of its frame
 /// ([`crate::record::content_place`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ShownContent(pub(crate) u32);
@@ -93,8 +94,8 @@ pub(crate) struct PlacedQuad {
     reads_beneath: bool,
     /// What becomes of the texels it shows.
     coloring: ImageColoring,
-    /// The one shape that cuts it, and the chain it is of.
-    clip: Option<(ClipSlot, ClipChain)>,
+    /// The one shape that cuts it, or none where only a mask can, and the chain it is of.
+    clip: Option<(Option<ClipSlot>, ClipChain)>,
 }
 
 pub(crate) type PlacedQuads = SmallVec<[PlacedQuad; 1]>;
@@ -144,7 +145,7 @@ impl SealedSegment {
                 blend: BlendMode::SrcOver,
                 reads_beneath: false,
                 coloring: ImageColoring::PLAIN,
-                clip: slot.map(|slot| (slot, chain)),
+                clip: slot.map(|slot| (Some(slot), chain)),
                 lens: op.lens.as_ref(),
                 scissor: op.scissor,
             };
@@ -243,6 +244,21 @@ impl PathShadowOp {
     }
 }
 
+impl SpatialOp {
+    /// The quad that shows the picture, cut to the pixels it is placed `on`; `None` where it takes a pass of its
+    /// own: between pixels the picture is resampled.
+    pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
+        let bounds =
+            (self.upright_bounds()).filter(|_| self.pixel_exact && self.draws_anything())?;
+        let on = Onto {
+            pixels: on.pixels.within(self.scissor),
+            ..on
+        };
+        let over = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
+        PlacedQuad::of(bounds, over, ImageColoring::PLAIN, on)
+    }
+}
+
 /// How the quad of a content is mixed with what is under it, and what cuts it.
 #[derive(Clone, Copy, Debug)]
 struct Mixed<'a> {
@@ -265,7 +281,8 @@ impl<'a> Mixed<'a> {
 
 impl PlacedQuad {
     /// The quad over `bounds` of a content mixed and cut as `over` says, cut to the pixels of `on`: none where it
-    /// writes no pixel. `None` where a mask cuts it, which takes a pass of its own.
+    /// writes no pixel. `None` where the clip has no finite bounds, which replay reports, and where a filter would
+    /// colour what a copy is mixed with.
     fn of(
         bounds: Rect<f64>,
         over: Mixed<'_>,
@@ -290,10 +307,8 @@ impl PlacedQuad {
             return Some(PlacedQuads::new());
         };
         let (form, slot) = chain.map_or((ClipForm::Scissor, None), |chain| chain.cut_over(output));
-        if form == ClipForm::Mask {
-            return None;
-        }
-        let is_cut_smoothly = form == ClipForm::Slot && chain.is_some_and(ClipChain::has_antialias);
+        let is_cut = matches!(form, ClipForm::Slot | ClipForm::Mask);
+        let is_cut_smoothly = is_cut && chain.is_some_and(ClipChain::has_antialias);
         let reads_beneath = !on.sources.draws_in_place(blend)
             || (is_cut_smoothly && !never_clamps && on.sources.needs_portable(blend));
         // A layer has a colour filter or a mode of its own, and the shader that mixes reads no filter.
@@ -305,12 +320,12 @@ impl PlacedQuad {
             blend,
             reads_beneath,
             coloring,
-            clip: slot.zip(chain.cloned()),
+            clip: (chain.filter(|_| is_cut)).map(|chain| (slot, chain.clone())),
         }]))
     }
 }
 
-/// A quad over a texture of the frame graph, read texel by texel.
+/// A quad over a texture made in the frame, read texel by texel.
 struct Quad<'a> {
     texture: ExternalSource,
     output: Rect<f64>,
@@ -318,7 +333,8 @@ struct Quad<'a> {
     reads_beneath: bool,
     /// What becomes of the texels it shows.
     coloring: ImageColoring,
-    clip: Option<(ClipSlot, &'a ClipChain)>,
+    /// As [`PlacedQuad::clip`].
+    clip: Option<(Option<ClipSlot>, &'a ClipChain)>,
     lens: Option<&'a PaneLens>,
     scissor: ScissorRect,
 }
@@ -376,14 +392,15 @@ impl DrawSegment {
             single_coverage_steps: 0,
             ink: Some(PixelBox::EMPTY),
             form: ClipForm::Scissor,
+            shares_copy: false,
         }
     }
 
     /// Adds `quad` to the ones `run` draws, and answers whether it did: not where the table of clips
     /// has no room for the shape that cuts it.
     fn push_quad(&mut self, quad: Quad<'_>, run: &mut RecordedRun) -> bool {
-        let Some(clip) = (quad.clip).map_or(Some(0), |(slot, _)| self.clip_table.intern(slot))
-        else {
+        let slot = quad.clip.and_then(|(slot, _)| slot);
+        let Some(clip) = slot.map_or(Some(0), |slot| self.clip_table.intern(slot)) else {
             return false;
         };
         let read = if quad.reads_beneath {
@@ -413,11 +430,12 @@ impl DrawSegment {
         run.kind = run.kind.with_range(quads);
         run.reach_further(Some(PixelBox::of(quad.output)));
         // Replay reads the clip of each quad. The run tells that one of them is cut smoothly, by
-        // the first such.
-        if let Some((_, chain)) = quad.clip
+        // the first such. One that a mask cuts is a run of its own.
+        if let Some((slot, chain)) = quad.clip
             && !run.is_cut_smoothly()
         {
-            (run.form, run.clip) = (ClipForm::Slot, chain.clone());
+            let form = slot.map_or(ClipForm::Mask, |_| ClipForm::Slot);
+            (run.form, run.clip) = (form, chain.clone());
         }
         true
     }

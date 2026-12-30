@@ -1,13 +1,16 @@
 //! The content widths of the columns a group of tables shares (ADR-0538 §3).
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-use flui_foundation::RenderId;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::{RenderId, Subscription};
+use flui_rendering::layout::{Cx, End, Gathers, Render, Source};
 use flui_rendering::pipeline::LocalRenderInvalidationHandle;
+use flui_rendering::{RenderResult, RenderUpdateImpact};
 use smallvec::SmallVec;
 
-use super::tracks::{INLINE_TRACKS, IntrinsicQuery};
+use super::tracks::INLINE_TRACKS;
 
 /// The largest extent of a cell that counts as a width: past it, neighbouring floating point
 /// numbers are more than a pixel apart. The sum of any columns within it is finite.
@@ -19,11 +22,11 @@ pub(super) fn shared_extent(extent: f64) -> f64 {
     if extent <= WIDEST_CELL { extent } else { 0.0 }
 }
 
-/// The widest intrinsic widths of one column's cells.
+/// The widest content of one column's cells, at both ends.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct ContentWidth {
-    min: f64,
-    max: f64,
+    least: f64,
+    most: f64,
 }
 
 /// The content widths of the columns of one table or of a group, by column.
@@ -31,27 +34,27 @@ struct ContentWidth {
 pub(super) struct ContentWidths(SmallVec<[ContentWidth; INLINE_TRACKS]>);
 
 impl ContentWidths {
-    /// The widest answer to `kind` of the cells of `column`, zero for one never measured.
-    fn get(&self, column: usize, kind: IntrinsicQuery) -> f64 {
+    /// The widest of the cells of `column` at `end`, zero for a column never measured.
+    fn get(&self, column: usize, end: End) -> f64 {
         let width = self.0.get(column).copied().unwrap_or_default();
-        match kind {
-            IntrinsicQuery::Min => width.min,
-            IntrinsicQuery::Max => width.max,
+        match end {
+            End::Least => width.least,
+            End::Most => width.most,
         }
     }
 
-    /// Widens `column` to `extent` for `kind`, and answers whether it grew.
-    pub(super) fn widen(&mut self, column: usize, kind: IntrinsicQuery, extent: f64) -> bool {
-        if extent <= self.get(column, kind) {
+    /// Widens `column` to `extent` at `end`, and answers whether it grew.
+    pub(super) fn widen(&mut self, column: usize, end: End, extent: f64) -> bool {
+        if extent <= self.get(column, end) {
             return false;
         }
         if self.0.len() <= column {
             self.0.resize(column + 1, ContentWidth::default());
         }
         let width = &mut self.0[column];
-        match kind {
-            IntrinsicQuery::Min => width.min = extent,
-            IntrinsicQuery::Max => width.max = extent,
+        match end {
+            End::Least => width.least = extent,
+            End::Most => width.most = extent,
         }
         true
     }
@@ -59,92 +62,111 @@ impl ContentWidths {
 
 /// The content widths of the columns that several [`RenderTable`](super::RenderTable)s lay out by,
 /// so that tables of one row each stay one table: every table that is given the same width and
-/// resolves the same track sizes gets the same columns.
+/// resolves the same track sizes gets the same columns. A clone is the same record.
 ///
 /// While it is open, each table that is laid out widens it by its own cells, and marks the others
 /// for layout when a column grew. Once it is [closed](Self::close), a table asks none of its cells
-/// for an intrinsic width.
+/// for the width of its content.
 ///
 /// The tables of one record are in one render tree.
-pub struct ColumnContent {
+#[derive(Clone)]
+pub struct ColumnContent(Rc<Record>);
+
+struct Record {
     widths: RefCell<ContentWidths>,
     open: Cell<bool>,
-    /// The attached tables that lay out by this record.
-    tables: RefCell<Vec<LocalRenderInvalidationHandle>>,
+    /// The mounted tables that lay out by it, and what a wider column marks in each.
+    tables: RefCell<Vec<(LocalRenderInvalidationHandle, RenderUpdateImpact)>>,
 }
 
 impl ColumnContent {
     /// An open record of columns no cell was measured for.
     #[must_use]
     pub fn new() -> Self {
-        Self {
+        Self(Rc::new(Record {
             widths: RefCell::default(),
             open: Cell::new(true),
             tables: RefCell::default(),
-        }
+        }))
     }
 
     /// No later cell widens a column.
     pub fn close(&self) {
-        self.open.set(false);
+        self.0.open.set(false);
     }
 
     /// Whether the cells of a table laid out now widen the columns.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.open.get()
+        self.0.open.get()
     }
 
-    /// The widest answer to `kind` of the cells measured for `column`.
-    pub(super) fn width(&self, column: usize, kind: IntrinsicQuery) -> f64 {
-        self.widths.borrow().get(column, kind)
+    /// The widest of the cells measured for `column` at `end`.
+    pub(super) fn width(&self, column: usize, end: End) -> f64 {
+        self.0.widths.borrow().get(column, end)
     }
 
-    /// Widens the columns to `measured`, and marks each table but `by` for layout if one grew.
-    pub(super) fn widen(&self, measured: &ContentWidths, by: Option<RenderId>) {
-        if !self.is_open() {
+    /// Has the record widened to what a table `measured` in the layout of `cx`, once that has ended.
+    pub(super) fn widen_after<T: Render>(
+        &self,
+        cx: &mut Cx<'_, T>,
+        measured: ContentWidths,
+    ) -> RenderResult<()> {
+        if self.is_open() && measured != ContentWidths::default() {
+            cx.contribute(&self.0, measured)?;
+        }
+        Ok(())
+    }
+}
+
+impl Gathers<ContentWidths> for Record {
+    fn gather(&self, measured: ContentWidths, by: RenderId) {
+        if !self.open.get() {
             return;
         }
         let mut widths = self.widths.borrow_mut();
         let mut grew = false;
         for (column, width) in measured.0.iter().enumerate() {
-            for (kind, extent) in [
-                (IntrinsicQuery::Min, width.min),
-                (IntrinsicQuery::Max, width.max),
-            ] {
-                grew |= widths.widen(column, kind, extent);
+            for (end, extent) in [(End::Least, width.least), (End::Most, width.most)] {
+                grew |= widths.widen(column, end, extent);
             }
         }
         drop(widths);
         if !grew {
             return;
         }
-        // Marking wakes the host, whose code may detach a table.
-        let others: SmallVec<[LocalRenderInvalidationHandle; 8]> = self
-            .tables
-            .borrow()
-            .iter()
-            .filter(|table| Some(table.id()) != by)
-            .cloned()
-            .collect();
-        for table in others {
+        // Marking wakes the host, whose code may unmount a table.
+        let tables = self.tables.borrow();
+        let others = tables.iter().filter(|(table, _)| table.id() != by);
+        let others: SmallVec<[_; 8]> = others.cloned().collect();
+        drop(tables);
+        for (table, impact) in others {
             // This runs in the layout of the table that grew, which a panic of the host's wake would
             // fail for no defect of its own. The mark is kept before the wake, so the next pass of the
             // pipeline lays the table out, in this frame or in the one after it.
             let mut wake = FirstPanic::new();
             // Refused by a table that left since: it has no columns to lay out.
-            let _ = wake.contain(|| table.mark_needs_layout());
+            let _ = wake.contain(|| table.request_update(impact));
         }
     }
+}
 
-    /// Adds an attached table to those told when a column grows.
-    pub(super) fn join(&self, table: LocalRenderInvalidationHandle) {
-        self.tables.borrow_mut().push(table);
+impl Source for ColumnContent {
+    fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 
-    /// Takes a table out of those told when a column grows.
-    pub(super) fn leave(&self, table: RenderId) {
-        self.tables.borrow_mut().retain(|each| each.id() != table);
+    fn mark_on_change(
+        &self,
+        node: &LocalRenderInvalidationHandle,
+        impact: RenderUpdateImpact,
+    ) -> Subscription {
+        self.0.tables.borrow_mut().push((node.clone(), impact));
+        Subscription::for_source(&self.0, node.id(), |record, table, _| {
+            let mut tables = record.tables.borrow_mut();
+            let at = tables.iter().position(|(each, _)| each.id() == table);
+            at.map(|at| tables.swap_remove(at))
+        })
     }
 }
 
@@ -157,9 +179,9 @@ impl Default for ColumnContent {
 impl std::fmt::Debug for ColumnContent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ColumnContent")
-            .field("widths", &self.widths)
-            .field("open", &self.open)
-            .field("tables", &self.tables.borrow().len())
+            .field("widths", &self.0.widths)
+            .field("open", &self.0.open)
+            .field("tables", &self.0.tables.borrow().len())
             .finish()
     }
 }

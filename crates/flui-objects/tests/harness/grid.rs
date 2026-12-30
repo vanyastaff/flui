@@ -11,12 +11,6 @@
 //! (`ParentDataSeed`), so these rows mount the tree, write each child's `GridParentData` through
 //! `PipelineOwner::update_parent_data` as the `GridCell` view does, and then lay it out.
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
-)]
-use std::collections::HashMap;
-
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{
@@ -74,7 +68,7 @@ fn mount(
     children: impl IntoIterator<Item = Child>,
     constraints: BoxConstraints,
 ) -> LayoutRun {
-    let mut tree = box_node(grid).label("grid");
+    let mut tree = box_node(Mounted::new(grid)).label("grid");
     let mut seeds = Vec::new();
     for child in children {
         tree = tree.child(child.node);
@@ -134,7 +128,9 @@ fn grid_size(run: &LayoutRun) -> Size {
 
 fn has_visual_overflow(run: &mut LayoutRun) -> bool {
     let id = run.id("grid");
-    edit_render_object::<RenderGrid, _>(run.owner_mut(), id, |grid| grid.has_visual_overflow())
+    run.node_snapshot(id)
+        .fact_as::<bool>("has_visual_overflow")
+        .expect("a grid that was laid out says whether a child leaves it")
 }
 
 /// A paragraph of `text` at the default style.
@@ -354,10 +350,6 @@ pub(super) fn harness_grid_shares_free_space_among_fraction_tracks() {
     }
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
-)]
 pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
     // Column 0 takes its widest child, 70; a child whose intrinsic width is unbounded counts as
     // none and does not stretch it. Each content row takes its tallest child.
@@ -471,9 +463,9 @@ pub(super) fn harness_grid_sizes_a_content_track_to_its_widest_child() {
     let mut columns = Vec::new();
     for max_width in [400.0, 100.0] {
         let grid = lay_out(grid(), rows(), up_to(max_width, 400.0));
-        let mut table = box_node(RenderTable::new(2).with_column_widths(HashMap::from([
-            (0, TrackSize::Intrinsic { flex: None }),
-            (1, TrackSize::Fixed(50.0)),
+        let mut table = box_node(Mounted::new(RenderTable::new([
+            TrackSize::Intrinsic { flex: None },
+            TrackSize::Fixed(50.0),
         ])))
         .label("table");
         for child in rows() {
@@ -975,10 +967,7 @@ pub(super) fn harness_grid_intrinsics_match_its_layout() {
         let size = run.box_geometry(id);
         assert_eq!(run.dry_layout(id, constraints), size, "{constraints:?}");
         for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
-            let actual = edit_render_object::<RenderGrid, _>(run.owner_mut(), id, |grid| {
-                grid.compute_distance_to_actual_baseline(kind)
-                    .expect("BUG: a laid-out grid answers its baseline")
-            });
+            let actual = run.baseline(id, kind);
             assert_eq!(
                 actual,
                 Some(placed(&run, "upper").0.dy + own_baseline(kind)),
@@ -1189,64 +1178,76 @@ pub(super) fn harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_er
     assert_eq!(grid_size(&run), Size::new(10.0, 10.0));
 }
 
-pub(super) fn harness_grid_setters_report_what_they_change() {
-    let mut grid = RenderGrid::new();
+pub(super) fn harness_grid_marks_what_a_change_of_its_configuration_needs() {
+    type Change = fn(RenderGrid) -> RenderGrid;
     let layout = RenderUpdateImpact::LAYOUT;
     let none = RenderUpdateImpact::NONE;
-    let fixed = || vec![TrackSize::Fixed(10.0)];
-    let content = TrackSize::Intrinsic { flex: None };
-    for (case, first, again) in [
+    let changes: [(&str, Change, RenderUpdateImpact); 14] = [
         (
             "columns",
-            grid.set_columns(fixed()),
-            grid.set_columns(fixed()),
+            |grid| grid.with_columns([TrackSize::Fixed(10.0)]),
+            layout,
         ),
-        ("rows", grid.set_rows(fixed()), grid.set_rows(fixed())),
+        (
+            "rows",
+            |grid| grid.with_rows([TrackSize::Fixed(10.0)]),
+            layout,
+        ),
         (
             "the implicit track",
-            grid.set_implicit_track(TrackSize::Flex(1.0)),
-            grid.set_implicit_track(TrackSize::Flex(1.0)),
+            |grid| grid.with_implicit_track(TrackSize::Flex(1.0)),
+            layout,
         ),
-        (
-            "the column gap",
-            grid.set_column_gap(4.0),
-            grid.set_column_gap(4.0),
-        ),
-        ("the row gap", grid.set_row_gap(4.0), grid.set_row_gap(4.0)),
+        ("the column gap", |grid| grid.with_column_gap(4.0), layout),
+        ("the row gap", |grid| grid.with_row_gap(4.0), layout),
         (
             "the alignment",
-            grid.set_alignment(AlignmentGeometry::Absolute(Alignment::CENTER)),
-            grid.set_alignment(AlignmentGeometry::Absolute(Alignment::CENTER)),
+            |grid| grid.with_alignment(AlignmentGeometry::Absolute(Alignment::CENTER)),
+            layout,
         ),
         (
             "the text direction",
-            grid.set_text_direction(TextDirection::Rtl),
-            grid.set_text_direction(TextDirection::Rtl),
+            |grid| grid.with_text_direction(TextDirection::Rtl),
+            layout,
         ),
-    ] {
-        assert_eq!((first, again), (layout, none), "{case}");
-    }
-    assert_eq!(
-        grid.set_implicit_track(content),
-        layout,
-        "back to content tracks"
-    );
-    assert_eq!(
+        // It cuts the picture, by a layer of its own, and what assistive technology is told.
         (
-            grid.set_clip_behavior(Clip::None),
-            grid.set_clip_behavior(Clip::None)
+            "the clip",
+            |grid| grid.with_clip_behavior(Clip::None),
+            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE | RenderUpdateImpact::SEMANTICS,
+        ),
+        // A gap that is negative or not finite is none.
+        (
+            "a column gap below 0",
+            |grid| grid.with_column_gap(-4.0),
+            none,
+        ),
+        ("a row gap below 0", |grid| grid.with_row_gap(-4.0), none),
+        ("no column gap", |grid| grid.with_column_gap(f64::NAN), none),
+        ("no row gap", |grid| grid.with_row_gap(f64::NAN), none),
+        (
+            "an endless column gap",
+            |grid| grid.with_column_gap(f64::INFINITY),
+            none,
         ),
         (
-            RenderUpdateImpact::PAINT | RenderUpdateImpact::SEMANTICS,
-            none
+            "an endless row gap",
+            |grid| grid.with_row_gap(f64::INFINITY),
+            none,
         ),
-        "the clip bounds paint and the children's semantics"
-    );
-    // A gap that is negative or not finite is zero: no change from a gap of zero.
-    let mut gapless = RenderGrid::new();
-    for gap in [-4.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(gapless.set_column_gap(gap), none, "a column gap of {gap}");
-        assert_eq!(gapless.set_row_gap(gap), none, "a row gap of {gap}");
+    ];
+    for (case, change, impact) in changes {
+        let mut shown = Mounted::new(RenderGrid::new());
+        assert_eq!(
+            shown.update(&mut change(RenderGrid::new())),
+            impact,
+            "{case}"
+        );
+        assert_eq!(
+            shown.update(&mut change(RenderGrid::new())),
+            none,
+            "{case} again"
+        );
     }
 }
 
@@ -1455,10 +1456,7 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
     assert_eq!(placed(&run, "low").0, Offset::new(1e308, f64::MAX));
     let id = run.id("grid");
     for kind in [TextBaseline::Alphabetic, TextBaseline::Ideographic] {
-        let actual = edit_render_object::<RenderGrid, _>(run.owner_mut(), id, |grid| {
-            grid.compute_distance_to_actual_baseline(kind)
-                .expect("BUG: a laid-out grid answers its baseline")
-        });
+        let actual = run.baseline(id, kind);
         assert_eq!(actual, Some(f64::MAX), "{kind:?}");
         assert_eq!(
             run.dry_baseline(id, up_to(400.0, 400.0), kind),
@@ -1593,7 +1591,7 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
         .with_column_gap(6.0)
         .with_row_gap(4.0);
 
-    let mut grid_tree = box_node(grid).label("grid");
+    let mut grid_tree = box_node(Mounted::new(grid)).label("grid");
     for i in 0..8_usize {
         grid_tree = grid_tree.child(
             box_node(RenderTestBox::new(
@@ -1686,7 +1684,7 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
     let flow_meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
     let flow_dry_layout = std::rc::Rc::clone(&flow_meter.dry_layout);
     let flow_dry_baseline = std::rc::Rc::clone(&flow_meter.dry_baseline);
-    let mut flow_grid = box_node(
+    let mut flow_grid = box_node(Mounted::new(
         RenderGrid::new()
             .with_columns(vec![
                 TrackSize::Intrinsic { flex: None },
@@ -1696,7 +1694,7 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
             ])
             .with_column_gap(4.0)
             .with_row_gap(4.0),
-    )
+    ))
     .label("flow_grid");
     for i in 0..8_usize {
         flow_grid = flow_grid.child(box_node(RenderTestBox::new(
@@ -1793,12 +1791,12 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
             }
         })
         .collect();
-    let mut spill_grid = box_node(
+    let mut spill_grid = box_node(Mounted::new(
         RenderGrid::new()
             .with_columns(spill_cols)
             .with_column_gap(2.0)
             .with_row_gap(3.0),
-    )
+    ))
     .label("spill_grid");
     for i in 0..20_usize {
         if i == 0 {
@@ -1819,11 +1817,7 @@ pub(super) fn harness_grid_perform_layout_and_dry_queries_allocate_nothing_withi
     let spill_id = spill_run.id("spill_grid");
     let live_spill_size = spill_run.box_geometry(spill_id);
     assert_eq!(spill_run.dry_layout(spill_id, spill_c), live_spill_size);
-    let live_spill_base =
-        edit_render_object::<RenderGrid, _>(spill_run.owner_mut(), spill_id, |g| {
-            g.compute_distance_to_actual_baseline(TextBaseline::Alphabetic)
-                .expect("actual baseline")
-        });
+    let live_spill_base = spill_run.baseline(spill_id, TextBaseline::Alphabetic);
     assert!(live_spill_base.is_some());
     assert_eq!(
         spill_run.dry_baseline(spill_id, spill_c, TextBaseline::Alphabetic),

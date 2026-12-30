@@ -984,8 +984,9 @@ pub(super) struct ScopeData {
   highlight in the frame it is shown in. An end that stands at a byte stays at that byte, in a text
   with widgets as in one without. An empty text between the ends has a part too, so the words it is
   given are highlighted as they are copied. Where a change can alter which texts lie between the
-  ends, as when a text joins the area, a chip moves, or the words of a text with chips change, the
-  parts are given anew after the frame, from the order of that frame.
+  ends, as when a text joins the area, a layout puts two texts in another order, a chip moves, or the
+  words of a text with chips or of one that has a part change, the parts are given anew after the
+  frame, from the order of that frame.
 - **`joined`** writes the parts of the presented texts in that order: a line break between two texts
   that have no host, a nested text's part at its placeholder with nothing before or after it, one
   space between two texts that one placeholder of a presented text presents, and no placeholder's

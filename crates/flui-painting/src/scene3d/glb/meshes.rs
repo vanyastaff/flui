@@ -2,10 +2,10 @@
 
 use super::super::{
     mesh::{MAX_MESH_INDICES, MAX_MESH_VERTICES, Mesh3d, Vertex3d, compute_normals_and_tangents},
+    mesh_joints::{MeshJoints, VertexJoints},
     morph::MorphWeights3d,
     scene::PbrMaterial,
     second_uvs::MaterialMap,
-    skin::VertexJoints,
 };
 use super::{
     GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES,
@@ -15,6 +15,8 @@ use super::{
     materials::FileMaterial,
     targets::{Rest, TargetAllowance, read_targets, read_weights, target_names},
 };
+#[cfg(feature = "draco")]
+use super::{draco, requires};
 
 /// The `mode` of a primitive of triangles, which is what one without a `mode` is.
 const TRIANGLES: usize = 4;
@@ -22,6 +24,10 @@ const TRIANGLES: usize = 4;
 /// The most indices the primitives of a file may have, together: six for each vertex it may have, as a closed
 /// surface has. Many primitives may name one list of them.
 const MAX_TOTAL_INDICES: usize = 6 * MAX_GLB_TOTAL_VERTICES;
+
+/// The most rows of four joints the primitives of a file may name, together: eight joints for each vertex it may
+/// have. A small file may name one long accessor for many sets.
+const MAX_JOINT_ROWS: usize = 2 * MAX_GLB_TOTAL_VERTICES;
 
 /// A mesh of a file.
 pub(super) struct Parts {
@@ -71,6 +77,8 @@ struct Allowance {
     primitives: usize,
     vertices: usize,
     indices: usize,
+    /// Rows of four joints.
+    joint_rows: usize,
     /// What its morph targets take.
     targets: TargetAllowance,
 }
@@ -82,12 +90,27 @@ impl Allowance {
         Ok(())
     }
 
+    /// What one more primitive may have.
+    #[cfg(feature = "draco")]
+    fn room(&self) -> draco::Room {
+        draco::Room {
+            vertices: self.vertices.min(MAX_MESH_VERTICES),
+            indices: self.indices.min(MAX_MESH_INDICES),
+        }
+    }
+
     fn take_vertices(&mut self, count: usize) -> Result<(), GlbError> {
         if count == 0 || count > MAX_MESH_VERTICES {
             return Err(GlbError::InvalidAccessor);
         }
         let left = self.vertices.checked_sub(count);
         self.vertices = left.ok_or(GlbError::InvalidAccessor)?;
+        Ok(())
+    }
+
+    fn take_joint_rows(&mut self, count: usize) -> Result<(), GlbError> {
+        let left = self.joint_rows.checked_sub(count);
+        self.joint_rows = left.ok_or(GlbError::InvalidAccessor)?;
         Ok(())
     }
 
@@ -98,10 +121,10 @@ impl Allowance {
     }
 }
 
-/// The meshes `root` lists, in its order. A primitive of points or lines is left out.
+/// The meshes `root` lists, in its order. One of points, lines, strips or fans is left out.
 pub(super) fn read_meshes(
     root: &JsonObject,
-    buffers: &Buffers<'_>,
+    buffers: &mut Buffers<'_>,
     materials: &[FileMaterial],
 ) -> Result<Vec<Parts>, GlbError> {
     let meshes = root.get("meshes").and_then(JsonValue::as_arr);
@@ -109,8 +132,11 @@ pub(super) fn read_meshes(
         primitives: MAX_GLB_PRIMITIVES,
         vertices: MAX_GLB_TOTAL_VERTICES,
         indices: MAX_TOTAL_INDICES,
+        joint_rows: MAX_JOINT_ROWS,
         targets: TargetAllowance::new(),
     };
+    #[cfg(feature = "draco")]
+    let is_required = requires(root, draco::EXTENSION);
     let mut read = Vec::new();
     for mesh in meshes.ok_or(GlbError::EmptyScene)? {
         let mesh = mesh.as_obj().ok_or(GlbError::MalformedChunk)?;
@@ -122,6 +148,12 @@ pub(super) fn read_meshes(
             if mode.is_some_and(|mode| mode != TRIANGLES) {
                 continue;
             }
+            #[cfg(feature = "draco")]
+            let held = buffers.held();
+            #[cfg(feature = "draco")]
+            let unpacked = draco::unpack(primitive, buffers, &allowance.room(), is_required)?;
+            #[cfg(feature = "draco")]
+            let primitive = unpacked.as_ref().unwrap_or(primitive);
             let material = whole_number(primitive, "material")?;
             let material = material.and_then(|at| materials.get(at).cloned());
             let FileMaterial {
@@ -133,9 +165,11 @@ pub(super) fn read_meshes(
             let uvs = Uvs {
                 first: &coordinates,
                 second: second.as_ref(),
-                along_second: material.second_uvs.contains(MaterialMap::Normal),
+                along_second: material.second_maps.maps.contains(MaterialMap::Normal),
             };
             let triangles = read_triangles(primitive, names, &uvs, buffers, &mut allowance)?;
+            #[cfg(feature = "draco")]
+            buffers.keep(held);
             parts.push((triangles, material));
         }
         read.push(Parts::try_new(mesh, parts)?);
@@ -155,7 +189,7 @@ fn read_triangles(
     primitive: &JsonObject,
     names: &[JsonValue],
     uvs: &Uvs<'_>,
-    buffers: &Buffers<'_>,
+    buffers: &mut Buffers<'_>,
     allowance: &mut Allowance,
 ) -> Result<Mesh3d, GlbError> {
     allowance.take_primitive()?;
@@ -176,11 +210,7 @@ fn read_triangles(
     };
     let first_uvs = uvs_at(uvs.first)?;
     let colors = named("COLOR_0")?.map(|at| buffers.colors(at)).transpose()?;
-    let joints = named("JOINTS_0")?
-        .map(|at| buffers.joints(at))
-        .transpose()?;
-    let weights = named("WEIGHTS_0")?.map(|at| buffers.shares(at));
-    let weights = weights.transpose()?;
+    let followed = read_joints(attributes, buffers, allowance)?;
     let count = positions.len();
     // The place of a map on a primitive without its coordinates is the corner of the picture, at the first pair too.
     let second_uvs = uvs.second.map(uvs_at).transpose()?;
@@ -190,8 +220,7 @@ fn read_triangles(
         tangents.as_ref().map(Vec::len),
         first_uvs.as_ref().map(Vec::len),
         second_uvs.as_ref().map(Vec::len),
-        joints.as_ref().map(Vec::len),
-        weights.as_ref().map(Vec::len),
+        followed.as_ref().map(MeshJoints::vertex_count),
         colors.as_ref().map(Vec::len),
     ];
     if lengths.into_iter().flatten().any(|length| length != count) {
@@ -258,13 +287,47 @@ fn read_triangles(
         None => mesh,
     };
     let mesh = mesh.map_err(|_| GlbError::InvalidAccessor)?;
-    let (joints, weights) = match (joints, weights) {
-        (Some(joints), Some(weights)) => (joints, weights),
-        (None, None) => return Ok(mesh),
-        _ => return Err(GlbError::InvalidAccessor),
+    match followed {
+        Some(joints) => mesh.with_joints(joints),
+        None => Ok(mesh),
+    }
+    .map_err(|_| GlbError::InvalidAccessor)
+}
+
+/// The joints the vertices of a primitive follow: four from each pair of `JOINTS_n` and `WEIGHTS_n` it has.
+fn read_joints(
+    attributes: &JsonObject,
+    buffers: &Buffers<'_>,
+    allowance: &mut Allowance,
+) -> Result<Option<MeshJoints>, GlbError> {
+    let mut sets = Vec::new();
+    loop {
+        let named = |of: &str| whole_number(attributes, &format!("{of}_{}", sets.len()));
+        let (joints, weights) = match (named("JOINTS")?, named("WEIGHTS")?) {
+            (Some(joints), Some(weights)) => (joints, weights),
+            (None, None) => break,
+            _ => return Err(GlbError::InvalidAccessor),
+        };
+        allowance.take_joint_rows(buffers.count(joints)?)?;
+        let set = (buffers.joints(joints)?, buffers.shares(weights)?);
+        if set.0.len() != set.1.len() {
+            return Err(GlbError::InvalidAccessor);
+        }
+        sets.push(set);
+    }
+    let Some((first, _)) = sets.first() else {
+        return Ok(None);
     };
-    let joints = joints.into_iter().zip(weights);
-    let joints = joints.map(|(joints, weights)| VertexJoints { joints, weights });
-    let mesh = mesh.with_joints(joints.collect());
-    mesh.map_err(|_| GlbError::InvalidAccessor)
+    let count = first.len();
+    if sets.iter().any(|(joints, _)| joints.len() != count) {
+        return Err(GlbError::InvalidAccessor);
+    }
+    let of_vertex = |at: usize| {
+        let rows = sets.iter().map(move |(joints, weights)| VertexJoints {
+            joints: joints[at],
+            weights: weights[at],
+        });
+        rows.flatten()
+    };
+    Ok(Some((0..count).map(of_vertex).collect()))
 }

@@ -169,6 +169,34 @@ fn a_wait_is_asked_for_in_its_turn() {
     client.write(cancelled(wait));
 }
 
+/// What the wait is for may happen once, in the call after it, and a wait counts nothing from before the
+/// app took it in: over two connections the call could get there first. So it is not made while the app
+/// has not said that the wait is queued, and is made once the wait came to its end without that.
+///
+/// Red-check: the calls after it go on as soon as the wait is sent.
+/// ```diff
+/// src/mcp/waits.rs
+///          let events = events.clone();
+/// +        let _ = events.send(Event::Queued(ticket));
+/// ```
+#[test]
+fn a_call_after_a_wait_is_made_once_the_app_queued_the_wait() {
+    let (waits, wait_is) = Held::app();
+    let (acts, act) = Held::app();
+    waits.queue_nothing();
+    let mut client = Client::start(Grant::default(), vec![waits, acts]);
+    let waited = client.send("tools/call", &wait());
+    wait_is.is_asked("wait.until");
+    let tapped_by = client.send("tools/call", &tap());
+    act.is_asked_nothing(&mut client);
+
+    wait_is.answer(satisfied());
+    answered(&client, waited);
+    act.is_asked("element.tap");
+    act.answer(tapped());
+    answered(&client, tapped_by);
+}
+
 /// An app has room for so many conversations. A wait past those the server takes is made once one of
 /// them ends, answered or cancelled, and holds up nothing meanwhile either.
 #[test]

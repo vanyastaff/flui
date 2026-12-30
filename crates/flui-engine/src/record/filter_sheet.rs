@@ -72,16 +72,18 @@ pub(crate) struct OpenSheet {
 impl OpenSheet {
     /// The first of its sheet, `op`, which is `content`.
     pub(crate) fn begin(op: &mut FilterOp, content: ShownContent) -> Self {
+        let input = op.take_held_input();
+        let texels = input.texels();
         op.shared = Some(SharedPasses {
             sheet: content,
             members: 1,
-            input: op.own_input(),
+            input,
         });
         Self {
             sheet: content,
             first: None,
             inputs: SmallVec::new(),
-            texels: texels_of(op.fb_dim),
+            texels,
         }
     }
 
@@ -101,14 +103,15 @@ impl OpenSheet {
             let content = holder.shown_as?;
             Some((holder.take_input_of(op, limit, room)?, content))
         });
-        let (texels, input) = if let Some((grown, holder)) = taken {
-            (grown, SheetInput::Of(holder))
-        } else {
-            (texels_of(op.fb_dim), op.own_input())
-        };
+        let texels = taken.map_or_else(|| op.held_texels(), |(grown, _)| grown);
         if texels > room {
+            // It keeps what it holds for the sheet it begins.
             return false;
         }
+        let input = match taken {
+            Some((_, holder)) => SheetInput::Of(holder),
+            None => op.take_held_input(),
+        };
         op.shared = Some(SharedPasses {
             sheet: self.sheet,
             members: 0,
@@ -141,6 +144,72 @@ impl OpenSheet {
     }
 }
 
+/// Has the filters of `items`, whose passes the sheets of several lists drew until the lists were joined, share
+/// them anew, all in one sheet as long as its inputs hold no more texels than `attachment`.
+pub(crate) fn share_passes(items: &mut [DrawItem], attachment: (u32, u32)) {
+    let mut open: Option<OpenSheet> = None;
+    for at in 0..items.len() {
+        let (before, rest) = items.split_at_mut(at);
+        let Some(DrawItem::Filter(op)) = rest.first_mut() else {
+            continue;
+        };
+        let (Some(content), Some(shared)) = (op.shown_as, &op.shared) else {
+            continue;
+        };
+        if let SheetInput::Of(holder) = shared.input {
+            follow(op, holder, before);
+            continue;
+        }
+        if !(open.as_mut()).is_some_and(|open| open.join(op, before, attachment)) {
+            open = Some(OpenSheet::begin(op, content));
+        }
+        if let Some(open) = &mut open {
+            open.placed(at, &rest[0]);
+        }
+    }
+}
+
+/// Has `op`, whose picture the input of the earlier filter `holder` holds, go with it to the sheet and the input
+/// that one is of now.
+fn follow(op: &mut FilterOp, holder: ShownContent, before: &mut [DrawItem]) {
+    // The holder stands close before, the first of the sheet far.
+    let shared = shared_of(before.iter_mut().rev(), holder);
+    let sheet = shared.sheet;
+    let input = match shared.input {
+        SheetInput::Holds { .. } => holder,
+        SheetInput::Of(taken_by) => taken_by,
+    };
+    shared_of(before.iter_mut(), sheet).members += 1;
+    op.shared = Some(SharedPasses {
+        sheet,
+        members: 0,
+        input: SheetInput::Of(input),
+    });
+}
+
+/// How the filter that makes `content` is drawn.
+fn shared_of<'a>(
+    mut items: impl Iterator<Item = &'a mut DrawItem>,
+    content: ShownContent,
+) -> &'a mut SharedPasses {
+    items
+        .find_map(|item| match item {
+            DrawItem::Filter(op) if op.shown_as == Some(content) => op.shared.as_mut(),
+            _ => None,
+        })
+        .expect("BUG: a sheet and an input begin at an earlier filter")
+}
+
+impl SheetInput {
+    /// The texels it adds to a sheet.
+    fn texels(&self) -> f64 {
+        match self {
+            Self::Holds { frame, .. } => texels_of(frame.dim),
+            Self::Of(_) => 0.0,
+        }
+    }
+}
+
 fn texels_of((width, height): (u32, u32)) -> f64 {
     f64::from(width) * f64::from(height)
 }
@@ -166,6 +235,37 @@ impl FilterOp {
         FilterFrame {
             origin: self.fb_origin,
             dim: self.fb_dim,
+        }
+    }
+
+    /// The frame of the input it draws into and the pictures there: those of a sheet it is of already, or its
+    /// own. `None` where others may not be drawn beside them.
+    fn held_input(&self) -> Option<(FilterFrame, SmallVec<[InputPart; 1]>)> {
+        let (frame, parts) = match &self.shared {
+            Some(SharedPasses {
+                input: SheetInput::Holds { frame, parts },
+                ..
+            }) => (*frame, parts.clone()),
+            _ => (self.input_frame(), self.part().into_iter().collect()),
+        };
+        (!parts.is_empty()).then_some((frame, parts))
+    }
+
+    /// The input it draws into, with the pictures of others that are there already.
+    fn take_held_input(&mut self) -> SheetInput {
+        match self.shared.take() {
+            Some(SharedPasses {
+                input: input @ SheetInput::Holds { .. },
+                ..
+            }) => input,
+            _ => self.own_input(),
+        }
+    }
+
+    fn held_texels(&self) -> f64 {
+        match &self.shared {
+            Some(shared) => shared.input.texels(),
+            None => texels_of(self.fb_dim),
         }
     }
 
@@ -196,7 +296,7 @@ impl FilterOp {
     /// where neither draws on a pixel the other reads, they are cheaper together, one texture little longer than
     /// `limit` or itself holds them, it adds no more than `room`, and one segment has room for both.
     fn take_input_of(&mut self, other: &Self, limit: (u32, u32), room: f64) -> Option<f64> {
-        let part = other.part()?;
+        let (more, others) = other.held_input()?;
         let Some(SharedPasses {
             input: SheetInput::Holds { frame, parts },
             ..
@@ -204,21 +304,23 @@ impl FilterOp {
         else {
             panic!("BUG: an input that others may join is held");
         };
-        let both = frame.around(other.input_frame());
+        let both = frame.around(more);
         let grown = texels_of(both.dim) - texels_of(frame.dim);
         if parts.is_empty()
-            || parts.len() == MOST_PARTS
+            || parts.len() + others.len() > MOST_PARTS
             || grown > room
-            || !are_cheaper_together(frame.bounds(), other.input_frame().bounds())
+            || !are_cheaper_together(frame.bounds(), more.bounds())
             || both.dim.0 > longest_beside(limit.0).max(frame.dim.0)
             || both.dim.1 > longest_beside(limit.1).max(frame.dim.1)
-            || parts.iter().any(|one| one.is_drawn_on_by(part))
+            || others
+                .iter()
+                .any(|other| parts.iter().any(|one| one.is_drawn_on_by(*other)))
             || !self.input.append(&other.input)
         {
             return None;
         }
         *frame = both;
-        parts.push(part);
+        parts.extend(others);
         Some(grown)
     }
 }

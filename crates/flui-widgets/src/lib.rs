@@ -303,6 +303,18 @@ pub use router::{
 // `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
 pub use router::__derive;
+/// The gestures of something that is looked at through a view, apart from what that is (ADR-0613).
+///
+/// [`SceneGestures`](scene::SceneGestures) knows fingers, wheels, keys, inertia and the bounds'
+/// rubber band. [`SceneRules`](scene::SceneRules) say what a place of the scene is and where a
+/// step leads, and [`SceneController`](scene::SceneController) holds the place. For a widget that
+/// is to be panned and zoomed, take [`InteractiveViewer`]: this is for whoever draws the scene.
+pub mod scene {
+    pub use crate::scroll::scene_gestures::{
+        DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute,
+        SceneRules, SceneStep, SceneStretch, Taken,
+    };
+}
 /// The arguments of an operation (ADR-0526): what an open field of an [`Intent`] takes, the
 /// [`ArgumentValues`](arguments::ArgumentValues) a call gives and the types `#[derive(Intent)]` writes its
 /// methods with. A namespace of its own, for whoever writes an intent or an argument by hand.
@@ -389,8 +401,8 @@ pub use text::{
 };
 pub use transitions::{
     AlignTransition, AnimatedBuilder, AnimatedBuilderState, DecoratedBoxTransition, FadeTransition,
-    PositionedTransition, RotationTransition, ScaleTransition, SizeTransition, SlideTransition,
-    SliverFadeTransition,
+    MatrixTransition, PositionedTransition, RotationTransition, ScaleTransition, SizeTransition,
+    SlideTransition, SliverFadeTransition,
 };
 pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilderState};
 // The interactive-state vocabulary a widget's visual properties can vary

@@ -71,6 +71,7 @@ var clamped_sampler: sampler;
 var environment_map: texture_cube<f32>;
 
 @group(1) @binding(0)
+// Of the base colour.
 var mat_sampler: sampler;
 @group(1) @binding(1)
 var base_color_tex: texture_2d<f32>;
@@ -86,6 +87,15 @@ var emissive_tex: texture_2d<f32>;
 // r = how much of its surroundings the point sees.
 @group(1) @binding(7)
 var occlusion_tex: texture_2d<f32>;
+// Each map's own sampler, as it may be read at the second coordinates in another way.
+@group(1) @binding(8)
+var mr_sampler: sampler;
+@group(1) @binding(9)
+var normal_sampler: sampler;
+@group(1) @binding(10)
+var emissive_sampler: sampler;
+@group(1) @binding(11)
+var occlusion_sampler: sampler;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -380,10 +390,10 @@ fn uvOf(in: VertexOut, bit: u32) -> vec2<f32> {
 // The texture samples come first, before any branch on a per-fragment
 // value, so their implicit derivatives are taken in uniform control flow.
 fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> vec4<f32> {
-    let mr_sample = textureSample(mr_tex, mat_sampler, uvOf(in, 4u));
-    let nrm_sample = textureSample(normal_tex, mat_sampler, uvOf(in, 8u));
-    let glow_sample = textureSample(emissive_tex, mat_sampler, uvOf(in, 16u));
-    let open_sample = textureSample(occlusion_tex, mat_sampler, uvOf(in, 32u));
+    let mr_sample = textureSample(mr_tex, mr_sampler, uvOf(in, 4u));
+    let nrm_sample = textureSample(normal_tex, normal_sampler, uvOf(in, 8u));
+    let glow_sample = textureSample(emissive_tex, emissive_sampler, uvOf(in, 16u));
+    let open_sample = textureSample(occlusion_tex, occlusion_sampler, uvOf(in, 32u));
 
     let raw_tex = image_sample(premul_base, in.uv, mat_sampler, scene_u.headroom.x);
     let straight_tex = raw_tex.rgb / max(raw_tex.a, 1e-5);
@@ -455,7 +465,8 @@ fn shadePremultiplied(in: VertexOut, is_front: bool, premul_base: vec4<f32>) -> 
         if (i >= scene_u.counts.y) {
             break;
         }
-        let light = scene_u.punctual[i];
+        // A reference: Adreno's compiler fails on some copies of a whole struct out of an indexed array.
+        let light = &scene_u.punctual[i];
         let to_light = light.position.xyz - in.world_pos;
         let distance_sq = max(dot(to_light, to_light), 1e-8);
         let l_dir = to_light * inverseSqrt(distance_sq);

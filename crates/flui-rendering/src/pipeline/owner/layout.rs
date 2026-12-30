@@ -1,6 +1,7 @@
 //! Layout phase implementation: the body of `FramePass<Layout>::run_layout`.
 
 use flui_foundation::geometry::Size;
+use flui_foundation::work_track::WorkKind;
 use flui_foundation::{RenderId, SlotSet};
 
 use crate::{constraints::BoxConstraints, pipeline::scheduler::PhaseKind};
@@ -42,6 +43,11 @@ impl PipelineOwner {
         // the pass already failed, that failure is the first one: a wake that
         // panics after it is discarded (ADR-0281 §2).
         let has_work = self.scheduler.has_layout_work();
+        // Written before the wake: a subscriber's code is no layout.
+        let track = has_work.then(|| self.work_track.upgrade()).flatten();
+        let pass = track
+            .as_deref()
+            .map(|track| track.open_pass(WorkKind::Layout, "layout pass"));
         let mut paint_queued = false;
         #[expect(
             clippy::disallowed_methods,
@@ -50,6 +56,7 @@ impl PipelineOwner {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.run_layout_batches(&mut paint_queued)
         }));
+        drop(pass);
         if has_work {
             self.layout_buffers.end_pass();
         }

@@ -577,19 +577,22 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
     }),
     ("RenderTable", || {
-        box_node(RenderTable::new(2))
-            .child(leaf())
-            .child(leaf())
-            .child(leaf())
-            .child(leaf())
+        box_node(Mounted::new(RenderTable::new(vec![
+            TrackSize::Flex(1.0);
+            2
+        ])))
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
     }),
     ("RenderGrid", || {
         // Two content columns of 50: the grid fits the larger window and overflows the smaller.
-        box_node(
+        box_node(Mounted::new(
             RenderGrid::new()
                 .with_columns(vec![TrackSize::Intrinsic { flex: None }; 2])
                 .with_column_gap(4.0),
-        )
+        ))
         .child(leaf())
         .child(leaf())
         .child(leaf())

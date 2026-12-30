@@ -164,7 +164,7 @@ pub use sliver::{
     FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,
     RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
-pub use sliver::{Placement, PlacementSlot};
+pub use sliver::{PlacedBand, Placement, PlacementSlot};
 pub use sliver::{
     RenderSliverWheel, WheelConfig, WheelDiameterRatio, WheelGeometry, WheelItemExtent,
     WheelMagnification, WheelOffAxisFraction, WheelOpacity, WheelParameterError, WheelPerspective,

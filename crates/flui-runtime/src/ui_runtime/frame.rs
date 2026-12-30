@@ -802,6 +802,7 @@ impl UiRuntime {
 
         // Phase 4: apply the patch and publish the version.
         presentation.enter_segment_phase(SegmentPhase::Scene);
+        presentation.tell_time_line(FrameFact::SceneBegan);
         let produced = scene.apply(target);
         let outcome = match produced {
             crate::presentation_scene::Produced::Applied { version, released } => {
@@ -829,6 +830,7 @@ impl UiRuntime {
                 FramePaintOutcome::Errored { retry }
             }
         };
+        presentation.tell_time_line(FrameFact::SceneEnded);
         phases.lap(FramePhase::Paint);
         Ok(outcome)
     }

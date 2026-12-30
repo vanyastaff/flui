@@ -2,8 +2,9 @@
 //! (ADR-0603).
 //!
 //! A [`WorkTrack`] is a ring of [`WorkEvent`]s: one for each build of a view, each layout and each
-//! paint of a render object, and one for a whole run of the owners. Whoever measures makes one and gives a
-//! `Weak` of it to what writes; the writers write while a strong handle lives.
+//! paint of a render object, one around each pass over the tree, and one for a whole run of the
+//! owners. Whoever measures makes one and gives a `Weak` of it to what writes; the writers write
+//! while a strong handle lives.
 //!
 //! The track is cut into segments, a segment being one run of the owners in a frame. A segment's
 //! events are closed as [`WorkEntry`]s, which never change once closed and go whole when the ring
@@ -31,13 +32,17 @@ pub const ENTRY_EVENTS: usize = 8192;
 pub enum WorkKind {
     /// The build of a view.
     Build = 0,
-    /// The layout of a render object, its children's included.
+    /// The layout of a render object, its children's included; and the pass around all of them.
     Layout = 1,
     /// The paint of a render object's own content: its children paint after it, as events of
-    /// their own.
+    /// their own. And the pass around all of them.
     Paint = 2,
-    /// A phase of the frame.
+    /// The whole of a window's run for a frame, over all the others.
     Phase = 3,
+    /// The assembly of what an accessibility reader is told of the tree.
+    Semantics = 4,
+    /// What was painted made the scene that is shown: its patch applied, and the version published.
+    Scene = 5,
 }
 
 /// The index of a [`Subject`] in its track's table, the same for the life of the track.
@@ -293,6 +298,13 @@ impl WorkTrack {
             depth,
             began: Instant::now(),
         }
+    }
+
+    /// Opens the event of a pass over the tree, which holds those of the nodes it visits: `name` is
+    /// what a reader is shown.
+    #[must_use = "the event is written when the guard drops"]
+    pub fn open_pass(&self, kind: WorkKind, name: &'static str) -> OpenWork<'_> {
+        self.open(kind, self.subject(SubjectKey::Phase(name), name, None))
     }
 
     /// Writes an event for work a caller timed itself: it began at `began` and took `spent`.

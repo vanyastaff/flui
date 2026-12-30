@@ -2,14 +2,15 @@
 //! and what the run says of them.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use console::style;
+use flui_driver::references;
 use serde::Serialize;
 use serde_json::json;
 
-use super::pending::{self, Pending};
-use super::programs::Project;
+use super::programs::{Program, Project};
 use super::review::counted;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::runner::CargoCommand;
@@ -45,6 +46,50 @@ pub(super) struct Goldens {
     store: PathBuf,
 }
 
+/// The log of one test's process, beside that of its run: what the test could not verify is told of the test.
+#[derive(Debug)]
+pub(super) struct TestLog {
+    of_the_run: PathBuf,
+    its_own: tempfile::NamedTempFile,
+}
+
+impl TestLog {
+    /// Has `command`, a process of `program`, write in a log of its own; `None` where the run keeps none, or no
+    /// file can be made: the process writes in that of the run then, and is told of with the others.
+    pub(super) fn of(program: &Program, command: &mut std::process::Command) -> Option<Self> {
+        let of_the_run = PathBuf::from(program.variable(LOG)?);
+        let its_own = tempfile::Builder::new()
+            .prefix("goldens-")
+            .tempfile_in(of_the_run.parent()?)
+            .ok()?;
+        command.env(LOG, its_own.path());
+        Some(Self {
+            of_the_run,
+            its_own,
+        })
+    }
+
+    /// Adds what the process wrote to the log of the run, in one write, and gives it back.
+    pub(super) fn end(self) -> String {
+        let said = std::fs::read(self.its_own.path()).unwrap_or_default();
+        if !said.is_empty() {
+            let added = (std::fs::OpenOptions::new().append(true))
+                .open(&self.of_the_run)
+                .and_then(|mut log| log.write_all(&said));
+            if let Err(error) = added {
+                ui::debug(format!("the goldens of a test are not counted: {error}"));
+            }
+        }
+        String::from_utf8_lossy(&said).into_owned()
+    }
+}
+
+/// The references that `log`, that of a test's process, says the test could not verify, from `directory`
+/// where they are in it.
+pub(super) fn unverified(log: &str, directory: &Path) -> Vec<PathBuf> {
+    Told::of(log, directory).unverified
+}
+
 /// What the goldens of a run came to.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct Told {
@@ -73,7 +118,7 @@ impl Goldens {
         Ok(Self {
             policy,
             log,
-            store: pending::store(directory),
+            store: references::store(directory),
         })
     }
 
@@ -84,7 +129,7 @@ impl Goldens {
             .filter(|(variable, _)| std::env::var_os(variable).is_none())
             .fold(cargo, |cargo, (variable, value)| cargo.env(variable, value))
             .env(LOG, self.log.path())
-            .env(pending::VARIABLE, &self.store);
+            .env(references::VARIABLE, &self.store);
         match self.policy {
             GoldenPolicy::Verified => cargo,
             GoldenPolicy::Required => cargo.env(POLICY, "required"),
@@ -107,7 +152,7 @@ impl Goldens {
             told.say();
         } else if passed && self.policy != GoldenPolicy::Verified {
             let _ = ui::warning(
-                "No test held a golden or a layout. `t.settle().golden(&goldens!(), \"name\")` holds a \
+                "No test holds a result to a reference. `t.settle().golden(&goldens!(), \"name\")` holds a \
                  golden, with the feature `golden` of flui, and \
                  `t.settle().expect_layout(\"tests/layouts/name.jsonl\")` a layout",
             );
@@ -129,8 +174,8 @@ impl Goldens {
         if !self.store.exists() {
             return 0;
         }
-        let waiting =
-            Pending::try_of(project.target_directory(), project.root()).and_then(|pending| {
+        let waiting = references::Pending::try_of(project.target_directory(), project.root())
+            .and_then(|pending| {
                 pending.clear()?;
                 Ok(pending.changes()?.waiting.len())
             });

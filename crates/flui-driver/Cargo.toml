@@ -22,8 +22,10 @@ default = []
 # virtual clock, its agent served without a socket (ADR-0238 §8).
 headless = ["dep:flui-platform", "dep:flui-testing", "dep:flui-view", "dep:web-time"]
 # Test support: a scripted OS lane and its activity guard, and a scripted agent served over a
-# local socket, for tests of the driver itself and of front ends built on it (ADR-0243).
-testing = []
+# local socket, for tests of the driver itself and of front ends built on it (ADR-0243). And what holds a
+# capture to a file of the project (`pixels::Baselines`, `Window::expect_baseline`), which writes in the
+# store of `flui-foundation` as every hold of a test does (ADR-0610).
+testing = ["flui-foundation/testing"]
 # The Wayland lane on Linux: libei through the RemoteDesktop portal, for a nested or headless
 # compositor of its own (ADR-0238 §5); off by default, since no Wayland session runs OS input
 # without one.
@@ -34,7 +36,10 @@ wayland = ["dep:reis"]
 chrome = ["dep:base64", "flui-protocol/page", "dep:icu_segmenter", "dep:tempfile"]
 # The MCP server of `flui mcp`: the protocol's methods as tools, a screenshot in base64
 # (ADR-0421 §10).
-mcp = ["dep:base64"]
+mcp = ["dep:base64", "references"]
+# What the runs of a project's tests would change in the files they hold: read, shown, taken and
+# refused, with no app (ADR-0610).
+references = ["dep:base64", "dep:tempfile"]
 
 [dependencies]
 # The wire: the method table, its parameters and outputs, the envelope and the launch contract.

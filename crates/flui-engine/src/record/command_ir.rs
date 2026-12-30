@@ -741,12 +741,20 @@ pub(crate) struct RecordedRun {
     /// then on, of a chain whose shapes hold a draw whole, what the others make
     /// ([`DrawSegment::name_what_cuts`]).
     pub(crate) form: crate::record::clip_chain::ClipForm,
+    /// Whether its quads read the copy taken for the reading run before it: that lies next to it, and none of
+    /// the quads of both is on another.
+    pub(crate) shares_copy: bool,
 }
 
 impl RecordedRun {
     /// Whether the clip may leave a part of a pixel its draws cover.
     pub(crate) fn is_cut_smoothly(&self) -> bool {
         self.form != crate::record::clip_chain::ClipForm::Scissor && self.clip.has_antialias()
+    }
+
+    /// Whether what is under its quads is copied before it is drawn.
+    pub(crate) const fn takes_a_copy(&self) -> bool {
+        matches!(self.kind, DrawRun::ReadingImage(_)) && !self.shares_copy
     }
 
     /// Takes `ink` into what the run may change, as draws are added to it:
@@ -1456,6 +1464,7 @@ impl DrawSegment {
                         as u16,
                     ink,
                     form: clip.form(),
+                    shares_copy: false,
                 },
             );
         }
@@ -1794,9 +1803,8 @@ impl DrawItem {
             Self::OpacityLayer(layer) => !layer.shown_as.is_empty(),
             Self::Filter(op) => op.shown_as.is_some(),
             Self::PathShadow(op) => op.shown_as.is_some(),
-            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) | Self::Spatial(_) => {
-                false
-            }
+            Self::Spatial(op) => op.shown_as.is_some(),
+            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) => false,
         }
     }
 }
