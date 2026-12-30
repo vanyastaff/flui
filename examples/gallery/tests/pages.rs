@@ -322,9 +322,7 @@ impl StandsAtTwice {
 
 const CUT_ON_PURPOSE: &str = "the story shows what `max_lines` leaves out";
 const NOTHING_SCROLLS_IT: &str =
-    "a table wider than its window has nothing to scroll it sideways (docs/gaps.md)";
-const ROWS_KEEP_THEIR_HEIGHT: &str =
-    "a data table's rows keep their height whatever their text (docs/gaps.md)";
+    "a lazy table wider than its window has nothing to scroll it sideways (docs/gaps.md)";
 
 /// The one text of the page that `max_lines` cuts.
 const CUT_TEXT: &str = "the text \"A paragraph long enough to wrap onto a s…\" made at ";
@@ -348,15 +346,8 @@ const STANDING: &[StandsAtTwice] = &[
         ("data-table", 390),
         AuditRule::ContentOverflow,
         "a RenderTable of 358 × ",
-        8,
+        7,
         NOTHING_SCROLLS_IT,
-    ),
-    StandsAtTwice::new(
-        ("data-table", 390),
-        AuditRule::ContentOverflow,
-        "made at examples/gallery/src/pages/material/data_table.rs",
-        6,
-        ROWS_KEEP_THEIR_HEIGHT,
     ),
     StandsAtTwice::new(
         ("data-table", 390),

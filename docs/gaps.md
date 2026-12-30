@@ -862,15 +862,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A tap the application installs itself (`InputTaps::install`) while a window is emulated is not refused, and its recording does not name the emulation. A client's recording is refused (ADR-0605 §2).
 - The entry closes when `EndChecks`, `Explore` and `flui check` take text scales, each with a test of the two traps, and an audit names the texts that kept their size.
 
-### A data table's rows and a toolbar's overflow button do not grow with the text
+### A lazy data table's rows do not grow with the text
 
-> **Environments:** all · **Who it hurts:** People who read at larger text, in applications with a `DataTable`, `ToolbarItems` or `ToolbarPages` in a narrow window · **Parity:** none (found by the audit at twice the text)
+> **Environments:** all · **Who it hurts:** People who read at larger text, in applications with a `SliverDataTable` in a narrow window · **Parity:** none (found by the audit at twice the text)
 
-- A data row of a `DataTable` or a `SliverDataTable` is 48 px high unless the application gives another `data_row_max_height`, so a cell whose text wraps at a larger scale is painted past its row.
-- A `DataTable` wider than its window has nothing to scroll it sideways: at twice the text on a phone its last column stands past the edge.
-- The buttons `ToolbarItems` and `ToolbarPages` put beside what did not fit are as wide as their glyph and its padding, 37 and 33 px at twice the text, under the 44 px a target needs. A larger text is only what makes the toolbar need them.
-- `no_page_breaks_a_layout_rule_at_twice_the_text` (`examples/gallery/tests/pages.rs`) lists each of these with its reason and fails once one is gone.
-- The entry closes when that list has only the `text` page, whose story cuts its lines on purpose.
+- A data row of a `SliverDataTable` is 48 px high and its heading 56 unless the application gives another height, so a text that does not fit its column at a larger scale ends in an ellipsis where a `DataTable` wraps it and grows. ADR-0538 states the 48 px rows; to change it is a decision.
+- A `SliverDataTable` wider than its window has nothing to scroll it sideways: at twice the text on a phone its last column stands past the edge. A sliver scrolled across by a second position is ADR-0560 §1 and §5, which this waits for.
+- `no_page_breaks_a_layout_rule_at_twice_the_text` (`examples/gallery/tests/pages.rs`) lists the table and its last column with the reason and fails once they are gone.
+- The entry closes when that list has only the `text` page, whose story cuts its lines on purpose, and a row of a `SliverDataTable` grows with its text.
 
 ### The trail of an act misses what runs without an event context
 

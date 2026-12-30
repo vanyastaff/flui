@@ -17,7 +17,7 @@ use std::rc::Rc;
 use flui_material::{
     DataCell, DataColumn, DataRow, DataTable, DataTableThemeData, Theme, ThemeData,
 };
-use flui_objects::{RenderAlign, RenderPadding, RenderParagraph};
+use flui_objects::{RenderAlign, RenderPadding, RenderParagraph, RenderTable};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::{Checked, Role};
 use flui_rendering::layout::Mounted;
@@ -338,8 +338,6 @@ pub fn the_checkboxes_are_named_in_the_ambient_language() {
 }
 
 pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking() {
-    use flui_objects::RenderTable;
-
     let table = DataTable::new(
         vec![text_column("Name")],
         vec![DataRow::new(vec![text_cell("Ada")])],
@@ -672,13 +670,18 @@ pub fn a_row_is_as_tall_as_its_wrapped_text() {
 /// +            .scroll_direction(Axis::Vertical)
 /// ```
 pub fn a_table_wider_than_its_window_scrolls_to_its_last_column() {
+    let sides = |t: &mut Tester| {
+        let table = t.frame().only::<RenderTable>().expect("one table");
+        let table = table.rect().expect("laid out");
+        (table.left(), table.right())
+    };
     let long = "a text of so many words that they do not stand in one line of this window";
     let table = DataTable::new(
         vec![text_column("Name"), text_column("Town")],
         vec![DataRow::new(vec![text_cell(long), text_cell("London")])],
     );
     let mut t = mount(ThemeData::light(), table);
-    assert_eq!(cell(&mut t, "London").right(), 400.0, "the text wraps");
+    assert_eq!(sides(&mut t), (0.0, 400.0), "the text wraps");
     t.finish();
 
     let columns = ["Name", "Town", "Total"]
@@ -688,12 +691,12 @@ pub fn a_table_wider_than_its_window_scrolls_to_its_last_column() {
         ThemeData::light(),
         DataTable::new(columns.to_vec(), vec![row]),
     );
-    assert_eq!(cell(&mut t, "12").left(), 400.0, "past the window");
+    assert_eq!(sides(&mut t), (0.0, 600.0), "past the window");
     let finger = HeldPointer::touch();
     let at = |x: f64| LogicalPoint { x, y: 80.0 };
     finger.press(&mut t, at(350.0));
     finger.sweep(&mut t, &[at(250.0), at(150.0), at(50.0)]);
     finger.release(&mut t);
-    assert_eq!(cell(&mut t, "12").right(), 400.0, "the last column shows");
+    assert_eq!(sides(&mut t), (-200.0, 400.0), "the last column shows");
     t.finish();
 }
