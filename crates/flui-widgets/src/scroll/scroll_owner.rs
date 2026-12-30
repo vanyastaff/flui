@@ -1812,7 +1812,7 @@ impl ScrollOwner {
             failure,
         );
         // The controller samples the simulation as it starts it.
-        let animated = failure.contain(|| self.fling.animate_with(simulation));
+        let animated = failure.contain(|| self.fling.animate_with_at_once(simulation));
         let future = match animated {
             Some(Ok(future)) => future,
             Some(Err(_)) => {

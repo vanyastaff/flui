@@ -486,7 +486,6 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
         let lifted = controller.pixels();
         finger.release(&mut t);
         t.pump();
-        t.pump();
         let coast = controller.pixels() - lifted;
         if attempt == 1 {
             assert_eq!(
@@ -929,6 +928,40 @@ pub(crate) fn scrollable_fling_advances_offset_past_release() {
          release={pixels_at_release:.1}, now={:.1}",
         controller.pixels()
     );
+    t.finish();
+}
+
+/// A page the finger throws goes on in the first frame after the finger lifts: no frame of the
+/// fling shows the page where the one before it did.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -        let animated = failure.contain(|| self.fling.animate_with_at_once(simulation));
+/// +        let animated = failure.contain(|| self.fling.animate_with(simulation));
+/// ```
+pub(crate) fn a_fling_goes_on_in_the_first_frame_after_the_finger_lifts() {
+    let controller = ScrollController::new();
+    let mut t = show(300.0, 300.0, long_list(&controller));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    let mut shown = vec![controller.pixels()];
+    for to in even(150.0, 250.0, 150.0, 4) {
+        finger.sweep(&mut t, &[to]);
+        shown.push(controller.pixels());
+    }
+    let lifted = shown.len();
+    finger.release(&mut t);
+    shown.push(controller.pixels());
+    for _ in 0..4 {
+        t.pump();
+        shown.push(controller.pixels());
+    }
+    let steps: Vec<f64> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let flung = &steps[lifted - 1..];
+    assert!(flung.iter().all(|step| *step > 0.0), "{steps:?}");
+    // It slows down from the start and never catches up a frame that was lost.
+    assert!(flung.is_sorted_by(|one, next| one >= next), "{steps:?}");
     t.finish();
 }
 

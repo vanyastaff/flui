@@ -1219,7 +1219,12 @@ fn a_step_that_fails_costs_no_settle_owed_before_it() {
     t.perform(&phase(ScrollPhase::Began, 12.0));
     is_broken.set(true);
     t.perform(&phase(ScrollPhase::Ended, 5.0));
-    assert_eq!(scroll.pixels(), 12.0, "premise: the packet is refused");
+    // The latch ended in this frame, which is the first of the settle.
+    let settling = scroll.pixels();
+    assert!(
+        settling > 0.0 && settling < 12.0,
+        "premise: the packet is refused, {settling}"
+    );
     t.pump_for(Duration::from_secs(1));
     assert_eq!(scroll.pixels(), 0.0, "the latch ended with the packet");
     t.finish();

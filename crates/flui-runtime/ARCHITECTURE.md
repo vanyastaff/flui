@@ -2113,7 +2113,7 @@ frame's span carries the interval of the window it is produced for
 `flui_interaction::haptic_frame_deadline` multiplies that interval by the
 preset's factor, and a period that is unknown or whose product overflows uses the 60 Hz
 fallback with a diagnostic (`unknown_refresh_period_uses_the_60_hz_fallback`). The frame tick
-carries that interval for one reader, a run that answers an input (`animate_to_at_once`), whose
+carries that interval for one reader, a run that answers an input (`animate_to_at_once`, `animate_with_at_once`), whose
 first step it is; no media-query field carries it.
 
 ### A presentation owns the cadence its tracks are sampled and hit on

@@ -1082,7 +1082,32 @@ impl AnimationController {
     ) -> Result<AnimationRunFuture, AnimationError> {
         self.reported(
             "AnimationController::animate_with",
-            self.drive_simulation(Box::new(simulation), AnimationDirection::Forward),
+            self.drive_simulation(
+                Box::new(simulation),
+                AnimationDirection::Forward,
+                RunStart::Fresh,
+            ),
+        )
+    }
+
+    /// Like [`animate_with`](Self::animate_with), for a run that goes on from what the user did: its
+    /// first frame already moves, as that of
+    /// [`animate_to_at_once`](Self::animate_to_at_once) does.
+    ///
+    /// # Errors
+    ///
+    /// As [`animate_with`](Self::animate_with).
+    pub fn animate_with_at_once<S: Simulation + 'static>(
+        &self,
+        simulation: S,
+    ) -> Result<AnimationRunFuture, AnimationError> {
+        self.reported(
+            "AnimationController::animate_with_at_once",
+            self.drive_simulation(
+                Box::new(simulation),
+                AnimationDirection::Forward,
+                RunStart::AtOnce,
+            ),
         )
     }
 
@@ -1101,7 +1126,11 @@ impl AnimationController {
     ) -> Result<AnimationRunFuture, AnimationError> {
         self.reported(
             "AnimationController::animate_back_with",
-            self.drive_simulation(Box::new(simulation), AnimationDirection::Reverse),
+            self.drive_simulation(
+                Box::new(simulation),
+                AnimationDirection::Reverse,
+                RunStart::Fresh,
+            ),
         )
     }
 
@@ -1109,6 +1138,7 @@ impl AnimationController {
         &self,
         simulation: Box<dyn Simulation>,
         direction: AnimationDirection,
+        start: RunStart,
     ) -> Result<AnimationRunFuture, AnimationError> {
         // `Simulation::x` is arbitrary caller code, evaluated BEFORE taking
         // a borrow: running it under `inner`'s guard (as a `borrow, evaluate,
@@ -1146,6 +1176,7 @@ impl AnimationController {
             &mut retired,
         );
 
+        inner.run_start = start;
         let status = inner.status;
         self.deliver_transition(
             status,

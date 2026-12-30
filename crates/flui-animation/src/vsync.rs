@@ -107,7 +107,7 @@ impl VsyncRegistration {
                     let probe = registered.controller.walk_probe();
                     if probe.live_running
                         && probe.generation != registered.last_gen
-                        && matches!(probe.start, RunStart::Fresh)
+                        && matches!(probe.start, RunStart::Fresh | RunStart::AtOnce)
                     {
                         let now = tick.time(probe.behavior);
                         registered.last_gen = probe.generation;

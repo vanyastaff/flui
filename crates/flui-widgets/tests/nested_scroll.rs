@@ -825,11 +825,19 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
     // list's.
     let controller = ScrollController::new();
     let (mut t, outer, inner) = mount(Transform::scale(2.0, 2.0), &controller);
-    t.perform(&seq::fling(
-        Device::Touch,
-        at(150.0, 280.0),
-        at(150.0, 160.0),
-    ));
+    let finger = HeldPointer::touch();
+    finger.press(
+        &mut t,
+        flui_protocol::geometry::LogicalPoint::new(150.0, 280.0),
+    );
+    let points: Vec<_> = (1..=4)
+        .map(|step| {
+            flui_protocol::geometry::LogicalPoint::new(150.0, 280.0 - 30.0 * f64::from(step))
+        })
+        .collect();
+    finger.sweep(&mut t, &points);
+    let dragged = controller.pixels();
+    finger.release(&mut t);
     let (above, below) = (pre(&outer), pre(&inner));
     assert!(!below.is_empty(), "the drag reached the list");
     assert_eq!(above.len(), below.len(), "one step each per dispatch");
@@ -849,11 +857,7 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
         );
     }
     let moved: f64 = below.iter().map(|step| step.available.y).sum();
-    assert_eq!(
-        controller.pixels(),
-        moved,
-        "the list moved by its own steps"
-    );
+    assert_eq!(dragged, moved, "the list moved by its own steps");
     let (above, below) = (released(&outer), released(&inner));
     assert!(below.dy > 0.0, "the release flings the list on");
     assert_eq!(above.dy, below.dy * 2.0, "a velocity crosses the plane too");
