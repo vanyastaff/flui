@@ -21,9 +21,10 @@ use crate::device::pipeline_descriptor::{PipelineDescriptor, Stage};
 use crate::device::pipeline_device::PipelineDevice;
 use crate::device::pipeline_table::GroupLayout;
 use crate::device::samples::{DepthUse, PassDepth, Samples};
+use crate::record::clip_chain::ClipForm;
 use crate::shaders::{
     ShaderText,
-    keys::{BlendSources, CoverageShaderSources, PipelineKey, SourceFactor},
+    keys::{BlendSources, CoverageShaderSources, PipelineKey, SourceFactor, UNCLIPPED},
 };
 
 /// Validates that `device` supports the two-attachment coverage isolation
@@ -112,6 +113,9 @@ pub(crate) enum BlendKey {
     /// sources ([`weighted_blend_state`]): the fragment stage reads the draw's mode and gives the
     /// source and the weight of the destination.
     Weighted(SourceFactor),
+    /// `SrcOver` of draws nothing cuts but their scissor, whose shader has no clip
+    /// ([`UNCLIPPED`]).
+    UnclippedOver,
 }
 
 impl BlendKey {
@@ -121,6 +125,15 @@ impl BlendKey {
         match (sources, SourceFactor::of(mode)) {
             (BlendSources::Two, Some(factor)) => Self::Weighted(factor),
             (BlendSources::One, _) | (_, None) => Self::Fixed(mode),
+        }
+    }
+
+    /// [`Self::of_mode`] of a draw under a clip of this form.
+    pub(crate) fn of_draw(mode: BlendMode, form: ClipForm, sources: BlendSources) -> Self {
+        if mode == BlendMode::SrcOver && matches!(form, ClipForm::Unclipped | ClipForm::Scissor) {
+            Self::UnclippedOver
+        } else {
+            Self::of_mode(mode, sources)
         }
     }
 
@@ -278,6 +291,8 @@ pub(crate) struct BlendAssembly {
     pub(crate) blend_state: Option<wgpu::BlendState>,
     /// The fragment entry point of `shader`.
     pub(crate) entry_point: &'static str,
+    /// The constants of the fragment stage.
+    pub(crate) constants: &'static [(&'static str, f64)],
 }
 
 impl BlendAssembly {
@@ -292,6 +307,7 @@ impl BlendAssembly {
                 shader: sources.folded,
                 blend_state: None,
                 entry_point: "fs_main",
+                constants: &[],
             },
             BlendKey::Fixed(mode) => Self {
                 shader: sources.folded,
@@ -299,11 +315,17 @@ impl BlendAssembly {
                     "BUG: a mode no blend state of one source expresses is mixed with a copy",
                 )),
                 entry_point: folded_entry_point(mode, format),
+                constants: &[],
+            },
+            BlendKey::UnclippedOver => Self {
+                constants: UNCLIPPED,
+                ..Self::of(BlendKey::Fixed(BlendMode::SrcOver), sources, format)
             },
             BlendKey::Weighted(factor) => Self {
                 shader: sources.weighted,
                 blend_state: Some(weighted_blend_state(factor)),
                 entry_point: "fs_main",
+                constants: &[],
             },
         }
     }
@@ -560,6 +582,10 @@ impl PipelineVariants {
             )
         } else {
             let assembly = BlendAssembly::of(blend, &self.geometry.sources(), self.format);
+            debug_assert!(
+                assembly.constants.is_empty(),
+                "BUG: a shape has no constants to its shader"
+            );
             let target = wgpu::ColorTargetState {
                 format: self.format,
                 blend: assembly.blend_state,

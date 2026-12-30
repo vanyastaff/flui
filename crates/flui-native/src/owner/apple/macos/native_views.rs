@@ -27,7 +27,7 @@ use std::rc::Rc;
 use flui_foundation::geometry::{Bounds, Point, Size};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSResponder, NSTitlePosition, NSView,
     NSWindowOrderingMode,
@@ -214,16 +214,19 @@ unsafe extern "C-unwind" fn stands_under(
     b: NonNull<NSView>,
     _: *mut c_void,
 ) -> NSComparisonResult {
-    let over = |view: NonNull<NSView>| {
-        // SAFETY: AppKit lends the function two live views.
-        let view = unsafe { view.as_ref() };
-        (view.downcast_ref::<FluiNativeViews>()).map_or(0, |cut| cut.ivars().over.get())
-    };
-    match over(a).cmp(&over(b)) {
-        Ordering::Less => NSComparisonResult::Ascending,
-        Ordering::Equal => NSComparisonResult::Same,
-        Ordering::Greater => NSComparisonResult::Descending,
-    }
+    let same = AfterPanic::Answer(|()| NSComparisonResult::Same);
+    os_entry("sortSubviewsUsingFunction: stands_under", (), same, || {
+        let over = |view: NonNull<NSView>| {
+            // SAFETY: AppKit lends the function two live views.
+            let view = unsafe { view.as_ref() };
+            (view.downcast_ref::<FluiNativeViews>()).map_or(0, |cut| cut.ivars().over.get())
+        };
+        match over(a).cmp(&over(b)) {
+            Ordering::Less => NSComparisonResult::Ascending,
+            Ordering::Equal => NSComparisonResult::Same,
+            Ordering::Greater => NSComparisonResult::Descending,
+        }
+    })
 }
 
 /// What a window holds of one native view. Public where it is defined, as the window names it as its
@@ -250,11 +253,7 @@ impl std::fmt::Debug for ViewBox {
 
 impl ViewBox {
     /// A box in `holder`, hidden, for a view of `points`, whose backing is of `color`.
-    pub(crate) fn hidden_in(
-        holder: &FluiNativeViews,
-        points: Size<f64>,
-        color: Option<&NSColor>,
-    ) -> Self {
+    pub(crate) fn hidden_in(holder: &FluiNativeViews, points: Size<f64>, color: &NSColor) -> Self {
         let main = holder.mtm();
         let origin = Point::ZERO;
         let area = rect(Bounds {
@@ -281,7 +280,7 @@ impl ViewBox {
         backing.setBoxType(NSBoxType::Custom);
         backing.setTitlePosition(NSTitlePosition::NoTitle);
         backing.setBorderWidth(0.0);
-        backing.setFillColor(&color.map_or_else(NSColor::windowBackgroundColor, Message::retain));
+        backing.setFillColor(color);
         cut.addSubview(&guards[0]);
         cut.addSubview(&backing);
         cut.addSubview(&container);
@@ -294,6 +293,11 @@ impl ViewBox {
             guards,
             steps: Rc::default(),
         }
+    }
+
+    /// Has `color` show where the view shows nothing.
+    pub(crate) fn back_with(&self, color: &NSColor) {
+        self.backing.setFillColor(color);
     }
 
     /// The container, for the source of the view.

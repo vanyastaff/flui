@@ -371,7 +371,8 @@ impl<C: Routable> Outlet<C> {
 - **Popups inside an Outlet.** A popup a page of a run opens (`PageHandle::push_popup`) is held by
   the outer Router's navigator, above the shell, so its barrier covers the window as Flutter's
   `showDialog` covers it by default (`useRootNavigator = true`, `material/dialog.dart:1628`). It
-  belongs to the entry that opened it: a Back pops it before that entry, and every Router edit
+  belongs to the entry on top as it opens: a Back pops it before that entry, a dismissal of that entry
+  takes it, and every Router edit
   pops the popups above the outer navigator's top page, and above that of each `Outlet` over the
   innermost one, before it moves an entry
   (`dismiss_popups`), whichever level made the edit. A page under a popup is not current
@@ -889,7 +890,9 @@ pub enum PopOutcome { Popped, Refused }
   A shell a `go` takes off with several entries takes all their pages with it, and their scopes
   hear it from the top entry down, each shell between them after the last page inside it, as the
   pages of a stack with no nest do
-  (`a_go_that_takes_a_whole_run_off_tells_the_scopes_of_its_pages`). Pages a `go` replaces are
+  (`a_go_that_takes_a_whole_run_off_tells_the_scopes_of_its_pages`). A slot of `Branches` is told as
+  that shell is, whether the branched run leaves with it or stays
+  (`a_go_that_takes_a_slot_off_tells_its_pages_and_its_shell`). Pages a `go` replaces are
   removed, not popped, and hear nothing; nor do those of a parked branch, which is dropped (§4).
   A route hook that panics cuts the flush, not what it owes: the next one tells the scopes and
   completes a popup's result.

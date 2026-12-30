@@ -66,6 +66,12 @@ impl Ray3d {
             self.origin[2] + t * self.direction[2],
         ]
     }
+
+    /// Whether it meets the box `(low, high)`.
+    pub(super) fn meets(&self, (low, high): ([f32; 3], [f32; 3])) -> bool {
+        let inverse = self.direction.map(|along| 1.0 / along);
+        ray_aabb(self.origin, inverse, low, high, f64::INFINITY).is_some()
+    }
 }
 
 /// Ray hit in a [`Mesh3d`](super::mesh::Mesh3d)'s local object space.
@@ -206,19 +212,25 @@ impl MeshBvh {
         ray: Ray3d,
         cull_backfaces: bool,
     ) -> Option<MeshHit> {
-        self.intersect_signed(vertices, indices, ray, cull_backfaces, 1.0)
+        self.intersect_where(
+            vertices,
+            indices,
+            ray,
+            Sides::unmirrored(cull_backfaces),
+            |_| true,
+        )
     }
 
-    /// Intersects `ray` with `winding_sign` (`1.0` for positive-determinant model
-    /// transforms, `-1.0` for mirrored transforms that reverse triangle winding).
+    /// Where `ray` first meets a triangle on one of `sides`, past every point whose UV `is_there`
+    /// refuses.
     #[must_use]
-    pub(crate) fn intersect_signed(
+    pub(crate) fn intersect_where(
         &self,
         vertices: &[Vertex3d],
         indices: &[u32],
         ray: Ray3d,
-        cull_backfaces: bool,
-        winding_sign: f64,
+        sides: Sides,
+        is_there: impl Fn([f32; 2]) -> bool,
     ) -> Option<MeshHit> {
         if self.nodes.is_empty() {
             return None;
@@ -250,40 +262,13 @@ impl MeshBvh {
             if node.tri_count > 0 {
                 let start = node.left_or_first as usize;
                 let end = start + node.tri_count as usize;
-                for &tri_idx in &self.tri_order[start..end] {
-                    let base = (tri_idx as usize) * 3;
-                    let v0 = vertices[indices[base] as usize];
-                    let v1 = vertices[indices[base + 1] as usize];
-                    let v2 = vertices[indices[base + 2] as usize];
-                    if let Some((hit_t, bary_u, bary_v)) = moller_trumbore_signed(
-                        ray,
-                        v0.position,
-                        v1.position,
-                        v2.position,
-                        cull_backfaces,
-                        winding_sign,
-                    ) && hit_t < closest_t
-                    {
-                        closest_t = hit_t;
-                        let bary_w = 1.0 - bary_u - bary_v;
-                        let uv = [
-                            bary_w * v0.uv[0] + bary_u * v1.uv[0] + bary_v * v2.uv[0],
-                            bary_w * v0.uv[1] + bary_u * v1.uv[1] + bary_v * v2.uv[1],
-                        ];
-                        let nx =
-                            bary_w * v0.normal[0] + bary_u * v1.normal[0] + bary_v * v2.normal[0];
-                        let ny =
-                            bary_w * v0.normal[1] + bary_u * v1.normal[1] + bary_v * v2.normal[1];
-                        let nz =
-                            bary_w * v0.normal[2] + bary_u * v1.normal[2] + bary_v * v2.normal[2];
-                        let nlen = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-8);
-                        best_hit = Some(MeshHit {
-                            distance: hit_t,
-                            triangle_index: tri_idx,
-                            barycentric: [bary_u, bary_v],
-                            uv,
-                            normal: [nx / nlen, ny / nlen, nz / nlen],
-                        });
+                for &triangle in &self.tri_order[start..end] {
+                    let hit = meet(
+                        vertices, indices, triangle, ray, sides, closest_t, &is_there,
+                    );
+                    if let Some(hit) = hit {
+                        closest_t = hit.distance;
+                        best_hit = Some(hit);
                     }
                 }
             } else {
@@ -331,6 +316,52 @@ impl MeshBvh {
         }
         best_hit
     }
+}
+
+/// Where `ray` first meets a triangle of a mesh that no tree describes, as
+/// [`MeshBvh::intersect_where`] does of one that is.
+pub(super) fn intersect_each(
+    vertices: &[Vertex3d],
+    indices: &[u32],
+    ray: Ray3d,
+    sides: Sides,
+    is_there: impl Fn([f32; 2]) -> bool,
+) -> Option<MeshHit> {
+    (0..indices.len() as u32 / 3).fold(None, |nearest: Option<MeshHit>, triangle| {
+        let before = nearest.map_or(f64::INFINITY, |hit| hit.distance);
+        meet(vertices, indices, triangle, ray, sides, before, &is_there).or(nearest)
+    })
+}
+
+/// Where `ray` meets the triangle `triangle`, nearer than `before` and where `is_there` says so.
+fn meet(
+    vertices: &[Vertex3d],
+    indices: &[u32],
+    triangle: u32,
+    ray: Ray3d,
+    sides: Sides,
+    before: f64,
+    is_there: &impl Fn([f32; 2]) -> bool,
+) -> Option<MeshHit> {
+    let first = triangle as usize * 3;
+    let corners = [0, 1, 2].map(|corner| vertices[indices[first + corner] as usize]);
+    let [a, b, c] = corners.map(|vertex| vertex.position);
+    let (distance, along_b, along_c) = moller_trumbore(ray, a, b, c, sides)?;
+    let mix = |of: [f32; 3]| (1.0 - along_b - along_c) * of[0] + along_b * of[1] + along_c * of[2];
+    let uv = [0, 1].map(|axis| mix(corners.map(|vertex| vertex.uv[axis])));
+    if distance >= before || !is_there(uv) {
+        return None;
+    }
+    let normal = [0, 1, 2].map(|axis| mix(corners.map(|vertex| vertex.normal[axis])));
+    let length = normal.iter().map(|part| part * part).sum::<f32>();
+    let length = length.sqrt().max(1e-8);
+    Some(MeshHit {
+        distance,
+        triangle_index: triangle,
+        barycentric: [along_b, along_c],
+        uv,
+        normal: normal.map(|part| part / length),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -546,24 +577,35 @@ fn ray_aabb(
     Some(tmin)
 }
 
+/// The triangles a ray may meet, by the side they turn to it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Sides {
+    /// Either side.
+    Both,
+    /// The front alone: the side its corners go around counter-clockwise.
+    Front,
+    /// The side its corners go around clockwise, which is the front under a transform that mirrors.
+    MirroredFront,
+}
+
+impl Sides {
+    /// The front alone where `cull_backfaces`, and either side otherwise.
+    pub(crate) const fn unmirrored(cull_backfaces: bool) -> Self {
+        if cull_backfaces {
+            Self::Front
+        } else {
+            Self::Both
+        }
+    }
+}
+
 /// Watertight-tolerant `f64` Moller-Trumbore ray-triangle intersection.
 pub(crate) fn moller_trumbore(
     ray: Ray3d,
     v0: [f32; 3],
     v1: [f32; 3],
     v2: [f32; 3],
-    cull_backfaces: bool,
-) -> Option<(f64, f32, f32)> {
-    moller_trumbore_signed(ray, v0, v1, v2, cull_backfaces, 1.0)
-}
-
-pub(crate) fn moller_trumbore_signed(
-    ray: Ray3d,
-    v0: [f32; 3],
-    v1: [f32; 3],
-    v2: [f32; 3],
-    cull_backfaces: bool,
-    winding_sign: f64,
+    sides: Sides,
 ) -> Option<(f64, f32, f32)> {
     let p0 = [f64::from(v0[0]), f64::from(v0[1]), f64::from(v0[2])];
     let e1 = [
@@ -578,11 +620,12 @@ pub(crate) fn moller_trumbore_signed(
     ];
     let pvec = cross3(ray.direction, e2);
     let det = dot3(e1, pvec);
-    if cull_backfaces {
-        if det * winding_sign <= 1e-10 {
-            return None;
-        }
-    } else if det.abs() <= 1e-10 {
+    let towards = match sides {
+        Sides::Both => det.abs(),
+        Sides::Front => det,
+        Sides::MirroredFront => -det,
+    };
+    if towards <= 1e-10 {
         return None;
     }
     let inv_det = 1.0 / det;

@@ -537,6 +537,14 @@ shader_texts! {
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_lens.wgsl")
     ];
+    /// A layer, a filter or a shadow mixed with a copy of what is under it (`DrawRun::ReadingImage`).
+    TEXTURE_READING = assembly![
+        CLIP_CARRIED,
+        CLIP_TABLE,
+        BLEND_MATH,
+        texture_shader!(@image sampled, unfiltered),
+        wgsl_source!("texture_reading.wgsl")
+    ];
     /// Letters on whole device pixels (`GlyphInstance`).
     GLYPH_INSTANCED = assembly![
         CLIP_CARRIED,
@@ -773,9 +781,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     SCENE3D_WBOIT_RESOLVE = wgsl_source!("scene3d/wboit_resolve.wgsl");
 }
 
-/// The module of blend formulas and mode numbers the composed shaders import,
-/// read by the test that holds its numbers to [`blend_mode_number`].
-#[cfg(test)]
+/// The module of blend formulas and mode numbers, which the composed shaders import.
 const BLEND_MATH: ShaderText = wgsl_source!("blend_math.wgsl");
 
 /// `glyph_coverage` of the glyph shaders under a compute entry point that
@@ -830,15 +836,18 @@ const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText =
     assembly![FRAGMENT_FOLDED, FRAGMENT_ISOLATED];
 
-/// The `clamp_plus` override of `ADVANCED_BLEND` and the portable coverage
+/// The `clamp_plus` override of `ADVANCED_BLEND`, `TEXTURE_READING` and the portable coverage
 /// composite for a pipeline that writes `format`: `Plus` clamps its sum to
 /// `1.0` on a unit-range target and keeps a sum above it on a float target
 /// (`Rgba16Float` extended-range output), where alpha alone stays clamped.
-pub(crate) fn clamp_plus_constant(format: wgpu::TextureFormat) -> [(&'static str, f64); 1] {
-    [(
-        "clamp_plus",
-        if is_extended_range(format) { 0.0 } else { 1.0 },
-    )]
+pub(crate) const fn clamp_plus_constant(
+    format: wgpu::TextureFormat,
+) -> &'static [(&'static str, f64)] {
+    if is_extended_range(format) {
+        &[("clamp_plus", 0.0)]
+    } else {
+        &[("clamp_plus", 1.0)]
+    }
 }
 
 /// Whether a target of `format` holds values above 1.0, and its blender takes them.
@@ -1130,6 +1139,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// No shader copies a whole struct that holds a matrix out of an array indexed at run time: the compiler
+    /// of Adreno drivers crashes on it (Galaxy S21, Android 15), and the application with it as soon
+    /// as the warm-up reaches the pipeline. Read each member where it is used.
+    ///
+    /// Red-check: write `let stage = u.stages[i];` in `effects/color_chain.wgsl` and read its members.
+    #[test]
+    fn no_shader_copies_a_matrix_out_of_an_indexed_array() {
+        use wgpu::naga::{Expression, Function, Handle, Module, TypeInner};
+
+        fn holds_a_matrix(module: &Module, ty: Handle<wgpu::naga::Type>) -> bool {
+            match &module.types[ty].inner {
+                TypeInner::Matrix { .. } => true,
+                TypeInner::Array { base, .. } => holds_a_matrix(module, *base),
+                TypeInner::Struct { members, .. } => {
+                    (members.iter()).any(|member| holds_a_matrix(module, member.ty))
+                }
+                _ => false,
+            }
+        }
+
+        // The type `pointer` leads to within a global, and whether the way there has an index.
+        fn pointee(
+            module: &Module,
+            function: &Function,
+            pointer: Handle<Expression>,
+        ) -> Option<(Handle<wgpu::naga::Type>, bool)> {
+            match function.expressions[pointer] {
+                Expression::GlobalVariable(global) => {
+                    Some((module.global_variables[global].ty, false))
+                }
+                Expression::Access { base, .. } => {
+                    let (ty, _) = pointee(module, function, base)?;
+                    match module.types[ty].inner {
+                        TypeInner::Array { base, .. } => Some((base, true)),
+                        _ => None,
+                    }
+                }
+                Expression::AccessIndex { base, index } => {
+                    let (ty, is_indexed) = pointee(module, function, base)?;
+                    match &module.types[ty].inner {
+                        TypeInner::Array { base, .. } => Some((*base, is_indexed)),
+                        TypeInner::Struct { members, .. } => {
+                            Some((members[index as usize].ty, is_indexed))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+
+        let mut indexed_loads = 0;
+        for (name, text) in compiled_texts() {
+            let module = wgpu::naga::front::wgsl::parse_str(&text)
+                .unwrap_or_else(|error| panic!("{name} does not parse: {error}"));
+            let entries = module.entry_points.iter().map(|entry| &entry.function);
+            let functions = module.functions.iter().map(|(_, function)| function);
+            for function in functions.chain(entries) {
+                for (_, expression) in function.expressions.iter() {
+                    let Expression::Load { pointer } = *expression else {
+                        continue;
+                    };
+                    let Some((ty, true)) = pointee(&module, function, pointer) else {
+                        continue;
+                    };
+                    indexed_loads += 1;
+                    let is_whole = matches!(module.types[ty].inner, TypeInner::Struct { .. });
+                    assert!(
+                        !(is_whole && holds_a_matrix(&module, ty)),
+                        "{name} copies a `{}` out of an indexed array in `{}`",
+                        module.types[ty].name.as_deref().unwrap_or("struct"),
+                        function.name.as_deref().unwrap_or("an entry point"),
+                    );
+                }
+            }
+        }
+        assert!(indexed_loads > 0, "some shader reads an indexed array");
     }
 
     /// GLES 3.0 and WebGL2 compile what naga writes of a text as GLSL ES 3.00, which lacks some

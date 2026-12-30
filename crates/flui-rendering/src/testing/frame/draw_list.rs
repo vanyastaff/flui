@@ -3,8 +3,8 @@
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Rect};
 use flui_layer::{
-    BoundaryContent, Entry, EntryAddress, EntryIndex, Layer, MeshTrack, SceneNodeId, SceneVersion,
-    TrackTime,
+    BoundaryContent, DecorationMotionLayer, Entry, EntryAddress, EntryIndex, Layer, MeshTrack,
+    SceneNodeId, SceneVersion, TrackTime,
 };
 use flui_painting::styling::{Color, MeshGradient};
 use flui_painting::{DrawCommandBuf, DrawOp};
@@ -223,6 +223,8 @@ struct Place<'a> {
     clip: Option<Rect>,
     /// The motion of the mesh gradients in it.
     mesh: Option<&'a MeshTrack>,
+    /// What draws in place of the commands in it.
+    decoration: Option<&'a DecorationMotionLayer>,
 }
 
 impl<'a> Place<'a> {
@@ -260,6 +262,10 @@ impl<'a> Place<'a> {
             }
             Layer::MeshMotion(layer) => {
                 place.mesh = Some(layer.track());
+                None
+            }
+            Layer::DecorationMotion(layer) => {
+                place.decoration = Some(layer);
                 None
             }
             _ => None,
@@ -357,6 +363,7 @@ fn walk(
         tint: None,
         clip: None,
         mesh: None,
+        decoration: None,
     };
     let mut commands = Vec::new();
     let mut stack: Vec<Open<'_>> = open(version, node, root).into_iter().collect();
@@ -402,18 +409,20 @@ fn walk(
                 if let Some(under) = under
                     && selects(chunk.owner())
                 {
-                    commands.extend(chunk.commands().iter().map(|command| {
+                    let at = at.unwrap_or(TrackTime::REST);
+                    let decoration = under.decoration.map(|layer| layer.picture_at(at));
+                    let drawn = decoration.as_ref().unwrap_or(chunk.commands());
+                    commands.extend(drawn.iter().map(|command| {
                         let mut command = command.to_buf();
                         command.transform = under.space * command.transform;
                         let is_mesh = matches!(command.op, DrawOp::MeshGradient { .. });
                         let track = under.mesh.filter(|_| is_mesh);
-                        let rest = TrackTime::REST;
                         ShownCommand {
                             command,
                             opacity: under.opacity,
                             tint: under.tint,
                             clip: under.clip,
-                            mesh: track.map(|track| track.mesh_at(at.unwrap_or(rest))),
+                            mesh: track.map(|track| track.mesh_at(at)),
                         }
                     }));
                 }

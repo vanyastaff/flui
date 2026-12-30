@@ -42,10 +42,10 @@
 | FD18 | Inspector app and `flui inspect` | done | `tools/flui-inspector/tests/inspecting.rs`, `tools/flui-inspector/tests/playing.rs`, `crates/flui-cli/tests/cli_inspect.rs` |
 | FD19 | Gallery suite, deletions, docs | not started | `tools/desktop-mcp` still exists; the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
-| FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `audit.alternatives` in the driver and the `a11y-audit` scenario are missing |
+| FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `Explore::audits` in `crates/flui-driver/src/explore/defects.rs`; `audit.alternatives` in the driver and the rule `no_alternative` are missing |
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
-| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); `layout.expect`, the rules for an uneven gap and a label off centre, and `audit.text_scale` are missing |
-| FD24 | Layout snapshot and annotated capture | not started | no `layout.snapshot` |
+| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; near-miss edges, waivers and `audit.text_scale` are missing |
+| FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `Settled::expect_layout`, `window.layout_shifts` |
 | FD25 | Parity coverage and `cargo xtask parity` | not started | no `parity` gate or `--parity` report |
 | FD26 | Self-contained: baseline review, reports, devices, `--repeat`, `--offline` | not started | no `report.write` or `baseline.accept` |
 | FD27 | `Inspect` core | done | #1773; `crates/flui-foundation/tests/inspect.rs` |
@@ -192,8 +192,8 @@ graph LR
 
 - **Changes:**
   - a test asserts every interactive node of the scenario apps carries an identifier; the
-    scenario suite runs every gesture through each input path on each target, and includes the
-    `a11y-audit` scenario and a seeded exploration run per target;
+    scenario suite runs every gesture through each input path on each target, and
+    a seeded exploration that audits its screens runs per target;
   - deleted: `tools/desktop-mcp`; the old gallery, probes, `tools/device-checks` and
     `cargo xtask device` went with #1827;
   - docs: `docs/testing.md` (a driver section replaces the live-test sections), `docs/crates.md`,
@@ -229,9 +229,10 @@ graph LR
   - `flui-semantics::audit` rules (unnamed, focus order with text direction, target size by
     `GestureSettings::min_target`, no alternative from the arena's recognizer registry);
   - `audit.screen` in the agent;
+  - built: every screen of an exploration is audited (`Explore::audits`), which is the scenario over a whole
+    application: `flui drive explore` and `app.explore` tell its defects;
   - `audit.alternatives` composed in the driver (gesture vs alternative, compared by snapshot
-    delta);
-  - the `a11y-audit` scenario.
+    delta).
 
   `flui-testing`'s `assert_gesture_alternatives` and its minimum-target checks are rebuilt on the
   same functions.
@@ -239,7 +240,7 @@ graph LR
   - one rule table covers an unnamed button, a reversed focus pair in LTR and in RTL, an undersized
     target, and a gesture-only control with and without its alternative;
   - the existing `flui-testing` alternatives tests pass unchanged on the new implementation;
-  - the scenario runs over `interaction_gallery` headless and on W.
+  - an exploration of an application names a defect that is steps away from its start.
 
 ### FD23. Layout facts, assertions and lint
 
@@ -253,11 +254,10 @@ graph LR
     ellipsis and line overflow, and painted colour as data;
   - the background colour beneath text comes from the scene's paints, and a text whose background
     they do not determine is not checked (ADR-0400 §5);
-  - `flui-rendering::audit` holds the geometry rules: off centre, near-miss alignment, uneven gap,
+  - `flui-rendering::audit` holds the geometry rules: near-miss alignment,
     content with no room, cut text, outside window or safe area, WCAG contrast;
-  - `layout.expect` (the CLI and MCP method; the Rust handle `expect(..)` is
-    replaced by `Tester` reads, ADR-0400),
-    per-app thresholds and waivers for `audit.screen`;
+  - built: the rule `off_centre` (ADR-0238 §10), `Tester::expect_centred` and `Tester::expect_even_gaps`;
+  - per-app thresholds and waivers for `audit.screen`;
   - `audit.screen`, and `checked` and `not_checked` in `Report` with the verdict clause;
   - finding outcomes (`error`, `warning`, `needs_review`, `suppressed`);
   - the per-platform target-size profiles with the ATF exemptions;
@@ -275,19 +275,15 @@ graph LR
   - on W, `audit.screen` over `interaction_gallery` and Notes gives no unwaived finding, or files
     the real ones it finds as defects.
 
-### FD24. Layout snapshot and annotated capture
+### FD24. A layout kept and compared
 
 - **Changes:**
-  - `layout.snapshot` (JSON per window: identified and role-and-name nodes with rect, ink bounds,
-    baseline, font, colours, truncation);
-  - `layout.expect_snapshot`, with geometric and ΔE tolerances, a numeric per-node diff, and
-    baselines `<name>/<backend>-<os>.layout.json` under the explicit-update rule;
-  - `layout.annotated_screenshot`, drawing boxes, centre lines, baselines, gaps and findings over a capture.
+  - built (ADR-0589): `LayoutPin` and `LayoutPin::shifts_to` in `flui-protocol`; `Settled::expect_layout`;
+    `window.layout_shifts`, for a model that edited.
 - **Done when:**
-  - a 1 px glyph shift within tolerance passes, and a 6 px move fails with the diff naming the
-    node and the delta;
-  - an annotated capture of a planted off-centre label shows the finding's numbers at the label,
-    checked by a readback sample at the overlay's centre line.
+  - a model that edits a padding and reloads reads one line with its size and the elements it moved,
+    also where the app was started anew between the two looks;
+  - a call in the middle of a transition does not take the moving frame for the layout to compare with.
 
 ### FD25. Parity coverage
 

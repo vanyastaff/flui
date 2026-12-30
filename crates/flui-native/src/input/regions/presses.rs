@@ -16,10 +16,19 @@ use std::time::{Duration, Instant};
 use flui_foundation::geometry::{DevicePoint, DeviceSize};
 use flui_platform::input::regions::{ChromeHit, DeviceInputRegion, ResizeEdge, chrome_hit};
 
-/// The longest wait between the two presses of a double-click on the bar.
-/// Neither X11 nor Wayland reads a system setting for it; 500 ms is the
-/// default of Windows and GNOME alike.
-pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(500);
+/// The longest wait between the two presses of a double-click on a title bar
+/// where the desktop names none: the default of GNOME and Plasma alike.
+pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+
+/// What makes the second press on a title bar a double-click.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DoubleClick {
+    /// The window's scale, at which [`DOUBLE_CLICK_SLOP`] is measured.
+    pub(crate) scale: f64,
+    /// The longest wait between the two presses: the desktop's, or
+    /// [`DOUBLE_CLICK_INTERVAL`] where it names none.
+    pub(crate) within: Duration,
+}
 
 /// How far, in logical pixels, the second press of a double-click may land from
 /// the first, and a press on the bar may travel before it moves the window.
@@ -144,7 +153,8 @@ impl ChromePresses {
     /// What a press of `button` at `point` (window device pixels, from the content's
     /// top-left corner) at `at` does, against `regions` and the window's resize
     /// `band`, the band above any region; a second press within [`DOUBLE_CLICK_SLOP`]
-    /// of the first at the window's `scale` makes a double-click.
+    /// of the first and as soon after it as `double_click` says
+    /// makes a double-click.
     pub(crate) fn press(
         &mut self,
         regions: &[DeviceInputRegion],
@@ -152,11 +162,11 @@ impl ChromePresses {
         button: PressButton,
         band: Option<ResizeBand>,
         at: Instant,
-        scale: f64,
+        double_click: DoubleClick,
     ) -> ChromePress {
         let last_move = self.last_move.take();
         self.armed = None;
-        let slop = double_click_slop(scale);
+        let slop = double_click_slop(double_click.scale);
         if let Some(edge) = band.and_then(|band| band.edge(point)) {
             return match button {
                 PressButton::Primary => ChromePress::Resize(edge),
@@ -166,7 +176,7 @@ impl ChromePresses {
         match (chrome_hit(regions, point), button) {
             (ChromeHit::Move, PressButton::Primary) => {
                 let second = last_move.is_some_and(|(then, there)| {
-                    at.saturating_duration_since(then) <= DOUBLE_CLICK_INTERVAL
+                    at.saturating_duration_since(then) <= double_click.within
                         && within(point, there, slop)
                 });
                 if second {
@@ -255,7 +265,16 @@ mod tests {
     use flui_foundation::geometry::{DevicePoint, DeviceRect, DeviceSize};
     use flui_platform::input::regions::{DeviceInputRegion, InputRegionKind, ResizeEdge};
 
-    use super::{ChromePress, ChromePresses, PressButton, ResizeBand, device_point};
+    use super::{
+        ChromePress, ChromePresses, DOUBLE_CLICK_INTERVAL, DoubleClick, PressButton, ResizeBand,
+        device_point,
+    };
+
+    /// A window at the scale 1 on a desktop that names no interval.
+    const PLAIN: DoubleClick = DoubleClick {
+        scale: 1.0,
+        within: DOUBLE_CLICK_INTERVAL,
+    };
 
     fn region(kind: InputRegionKind, x: i32, y: i32, width: i32, height: i32) -> DeviceInputRegion {
         DeviceInputRegion::new(
@@ -355,7 +374,7 @@ mod tests {
                 button,
                 band,
                 Instant::now(),
-                1.0,
+                PLAIN,
             );
             assert_eq!(got, expected, "case {index}: ({x}, {y}) {button:?}");
         }
@@ -381,7 +400,7 @@ mod tests {
                 PressButton::Primary,
                 band(),
                 start,
-                1.0,
+                PLAIN,
             );
             assert_eq!(first, ChromePress::Move, "case {index}");
             let second = presses.press(
@@ -390,7 +409,7 @@ mod tests {
                 PressButton::Primary,
                 band(),
                 at,
-                1.0,
+                PLAIN,
             );
             assert_eq!(second, expected, "case {index}");
         }
@@ -399,7 +418,7 @@ mod tests {
         let mut presses = ChromePresses::default();
         let point = DevicePoint::new(100, 16);
         let press = |presses: &mut ChromePresses, at| {
-            presses.press(&bar(), point, PressButton::Primary, band(), at, 1.0)
+            presses.press(&bar(), point, PressButton::Primary, band(), at, PLAIN)
         };
         assert_eq!(press(&mut presses, start), ChromePress::Move);
         assert_eq!(press(&mut presses, soon), ChromePress::ToggleMaximize);
@@ -407,6 +426,36 @@ mod tests {
             press(&mut presses, soon + Duration::from_millis(100)),
             ChromePress::Move
         );
+    }
+
+    #[test]
+    fn a_double_click_on_the_bar_takes_as_long_as_the_desktop_says() {
+        let start = Instant::now();
+        // (the desktop's interval, the wait, expected), in milliseconds
+        for (within, wait, expected) in [
+            (400, 400, ChromePress::ToggleMaximize),
+            (400, 401, ChromePress::Move),
+            (900, 700, ChromePress::ToggleMaximize),
+            (200, 300, ChromePress::Move),
+        ] {
+            let mut presses = ChromePresses::default();
+            let mut press = |at| {
+                presses.press(
+                    &bar(),
+                    DevicePoint::new(100, 16),
+                    PressButton::Primary,
+                    band(),
+                    at,
+                    DoubleClick {
+                        scale: 1.0,
+                        within: Duration::from_millis(within),
+                    },
+                )
+            };
+            assert_eq!(press(start), ChromePress::Move);
+            let second = press(start + Duration::from_millis(wait));
+            assert_eq!(second, expected, "{wait} ms of {within}");
+        }
     }
 
     #[test]
@@ -419,7 +468,7 @@ mod tests {
                 PressButton::Primary,
                 band(),
                 start,
-                1.0,
+                PLAIN,
             )
         };
         let mut presses = ChromePresses::default();
@@ -449,7 +498,7 @@ mod tests {
             PressButton::Primary,
             band(),
             start,
-            1.0,
+            PLAIN,
         );
         assert_eq!(content, ChromePress::App);
         assert!(!presses.moved(DevicePoint::new(140, 200), 1.0));

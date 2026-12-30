@@ -10,6 +10,7 @@ use flui_platform::capability::{
     Capability, CapabilityProvider, CapabilityRegistrar, ProviderContext,
 };
 use flui_platform::launch::LauncherCapability;
+use flui_platform::sound::SoundCapability;
 use flui_platform::text::spelling::SpellingCapability;
 use flui_platform::{Unsupported, UnsupportedReason};
 
@@ -79,6 +80,7 @@ pub(crate) struct Providers {
     pub(crate) notifications: Provision<NotificationCapability>,
     pub(crate) status_icons: Provision<StatusIconCapability>,
     pub(crate) spelling: Provision<SpellingCapability>,
+    pub(crate) sounds: Provision<SoundCapability>,
 }
 
 impl Providers {
@@ -101,6 +103,7 @@ impl Providers {
             notifications,
             status_icons,
             spelling,
+            sounds,
         } = self;
         launcher.register(registrar);
         file_dialogs.register(registrar);
@@ -117,5 +120,6 @@ impl Providers {
         notifications.register(registrar);
         status_icons.register(registrar);
         spelling.register(registrar);
+        sounds.register(registrar);
     }
 }

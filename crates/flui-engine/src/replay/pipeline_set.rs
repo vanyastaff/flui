@@ -15,7 +15,7 @@
 
 use std::cell::OnceCell;
 
-use flui_painting::paint::BlendMode;
+use crate::pipelines::variants::BlendKey;
 
 use crate::{
     device::{
@@ -88,6 +88,8 @@ pub(crate) struct PipelineSet {
     external_yuv: PerPass<OnceCell<wgpu::RenderPipeline>>,
     /// A pane of glass over its bent backdrop (ADR-0576).
     lens: PerPass<OnceCell<wgpu::RenderPipeline>>,
+    /// Of the quads mixed with a copy of what is under them.
+    reading: PerPass<OnceCell<wgpu::RenderPipeline>>,
     path_shadow: OnceCell<PathShadowPipeline>,
     /// A partial frame's clear of its damage, blending off (ADR-0469 §2).
     background_clear: OnceCell<BackgroundClearPipeline>,
@@ -169,6 +171,7 @@ impl PipelineSet {
             portable_coverage: OnceCell::new(),
             external_yuv: Default::default(),
             lens: Default::default(),
+            reading: Default::default(),
             path_shadow: OnceCell::new(),
             background_clear: OnceCell::new(),
             clip_mask: ClipMaskPipeline::default(),
@@ -316,6 +319,18 @@ impl PipelineSet {
         })
     }
 
+    /// The pipeline of a quad mixed with a copy of what is under it, for a pass at `samples` and
+    /// `depth_use`.
+    pub(crate) fn reading(
+        &self,
+        device: &wgpu::Device,
+        samples: Samples,
+        depth_use: DepthUse,
+    ) -> &wgpu::RenderPipeline {
+        self.reading[samples.index()][depth_use.index()]
+            .get_or_init(|| (self.textures).reading(self.frame_device(device), samples, depth_use))
+    }
+
     /// The 3D pipelines, or `None` where the device's limits or the format
     /// rule them out.
     pub(crate) fn ensure_scene3d(&mut self, device: &wgpu::Device) -> Option<&Scene3dPipelines> {
@@ -381,12 +396,12 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
         kind: GradientKind,
-        mode: BlendMode,
+        blend: BlendKey,
         samples: Samples,
         depth: PassDepth,
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
-        self.gradients.find(gpu, kind, mode, samples, depth)
+        self.gradients.find(gpu, kind, blend, samples, depth)
     }
 
     /// The gradient pipeline of `kind` that isolates source and coverage,

@@ -1,4 +1,4 @@
-//! Process-isolated allocator witness for warm committed transform queries, hit tests
+//! Process-isolated allocator witness for warm committed transform queries, reading places, hit tests
 //! and repaints.
 
 use std::hint::black_box;
@@ -110,11 +110,11 @@ fn warm_hit_tests_reuse_their_result_storage() {
         .insert_child_render_object(root, Box::new(Mounted::new(RenderPadding::all(1.0))))
         .expect("padding attaches");
     let transform = owner
-        .insert_child_render_object(
+        .insert_child_render_object::<BoxProtocol>(
             padding,
-            Box::new(
+            Box::new(Mounted::new(
                 RenderTransform::scale(2.0, 2.0).with_alignment(flui_painting::Alignment::TOP_LEFT),
-            ),
+            )),
         )
         .expect("transform attaches");
     let row = owner
@@ -840,4 +840,29 @@ fn a_warm_repaint_of_many_children_out_of_order_allocates_as_one_of_few_does() {
         HeapCounts::now().allocations - before
     });
     assert_eq!(many, few);
+}
+
+/// Where a node stands in the reading order is one block, whatever its depth, and one more for the
+/// way to a node deeper than 32.
+#[test]
+fn a_reading_place_grows_nothing() {
+    for (depth, blocks) in [(1, 1), (12, 1), (32, 1), (100, 2)] {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let mut leaf =
+            owner.set_root_render_object(Box::new(Mounted::new(RenderPadding::all(1.0))));
+        for _ in 0..depth {
+            leaf = owner
+                .insert_child_render_object(leaf, Box::new(Mounted::new(RenderPadding::all(1.0))))
+                .expect("padding attaches");
+        }
+        let (spent, place) = HeapCounts::during(|| owner.reading_place(leaf));
+        let mut place = place.expect("it hangs from the root");
+        assert_eq!(
+            (spent.allocations, spent.reallocations),
+            (blocks, 0),
+            "at depth {depth}"
+        );
+        let (spent, ()) = HeapCounts::during(|| place.enter_content_before(0, 0));
+        assert_eq!(spent.allocations, 0, "into the content at depth {depth}");
+    }
 }

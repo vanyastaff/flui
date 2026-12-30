@@ -113,6 +113,8 @@ mod program_image_readback;
 #[cfg(feature = "testing")]
 mod projective_layer_readback;
 #[cfg(feature = "testing")]
+mod random_scenes;
+#[cfg(feature = "testing")]
 mod resident_path_readback;
 #[cfg(feature = "testing")]
 mod rsuperellipse_readback;
@@ -120,6 +122,8 @@ mod rsuperellipse_readback;
 mod run_order_readback;
 #[cfg(feature = "testing")]
 mod sample_pass_readback;
+#[cfg(feature = "testing")]
+mod scene3d_bent_readback;
 #[cfg(feature = "testing")]
 mod scene3d_composite_readback;
 #[cfg(feature = "testing")]

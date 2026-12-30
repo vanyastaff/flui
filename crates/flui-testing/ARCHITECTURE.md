@@ -319,7 +319,8 @@ Its frame driver is `HeadlessHost`, which pumps a
   `flui_rendering::testing::seam::{configuration, layout, paint, semantics}`, the last only
   while the window's semantics are on, and the scene from the
   sink's `SceneVersion`), all through one writer, `flui_foundation::testing::seam::Record`, and, at
-  a window mounted with a renderer (`TestWindow::drawn_by`), a fingerprint of each row of the image
+  a window mounted with a renderer (`TestWindow::drawn_by`), what a renderer opened for it records to draw
+  the scene and a fingerprint of each row of the image
   it keeps. A
   record says what the frame is, never how it was reached: no id, address or dirty flag,
   a node named by its line, an identity the process minted by the order it

@@ -85,9 +85,9 @@ impl FramePainter {
             }
             let matrix = glam::DMat4::from_cols_array(&self.current_transform_matrix().m);
             let affine = ValidatedAffine::try_new(matrix)?;
-            if affine.is_empty() {
+            let Some(inverse) = affine.inverted() else {
                 return Ok(());
-            }
+            };
             if let Shader::Fragment(frag) = shader {
                 // A program mask draws over the mask's bounds, not the whole
                 // working viewport, so `uv` is normalised over `bounds`
@@ -98,7 +98,6 @@ impl FramePainter {
                 self.draw_fragment_mask(bounds, frag, &paint);
                 return self.recording_result();
             }
-            let inverse = ValidatedAffine::try_new(matrix.inverse())?;
             let viewport = self.filter_desired_output().map_err(|error| match error {
                 RecordError::Geometry(error) => crate::Error::InvalidGeometry(error),
                 _ => crate::Error::InvalidGeometry(GeometryError::Unrepresentable {

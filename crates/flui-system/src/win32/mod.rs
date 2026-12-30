@@ -227,6 +227,7 @@ pub(crate) fn providers() -> Providers {
             )
         }),
         spelling: Provision::provided(crate::spelling::windows::provide),
+        sounds: Provision::provided(crate::sounds::provide),
         status_icons: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(StatusIcons::new(
                 status_icons::WindowsStatusArea::new(

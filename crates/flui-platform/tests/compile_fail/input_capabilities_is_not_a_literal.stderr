@@ -26,7 +26,7 @@ error: cannot construct `InputCapabilities` with struct literal syntax due to pr
 19 |         present: PointerKindSet::PEN,
    |         ---------------------------- private field
    |
-   = note: ...and other private field `first_click` that was not provided
+   = note: ...and other private fields `first_click` and `native_views` that were not provided
 help: consider using the `Default` trait
    |
  8 -     let forged = InputCapabilities {

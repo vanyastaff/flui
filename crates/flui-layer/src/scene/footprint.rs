@@ -13,7 +13,7 @@ use super::changes::{Changes, ReplacedEffects, replaced_beside_links};
 use super::content::{BoundaryContent, EffectScope, Entry, EntryIndex};
 use super::geometry::{ContentLanding, Geometry, Reach, Scope, ToSurface, map_out_spread};
 use super::holders::Feature;
-use super::id::NodeKey;
+use super::id::{NodeKey, SceneVersionId};
 use super::table::TableCost;
 use super::unmoved::{Unmoved, UnmovedScratch};
 use super::version::{Address, NodeRecord, VersionInner};
@@ -86,6 +86,11 @@ pub(crate) struct DamageScratch {
 }
 
 impl DamageScratch {
+    /// The last patch is applied as the version `id`.
+    pub(super) fn applied(&mut self, id: SceneVersionId) {
+        self.bounds.applied(id);
+    }
+
     /// The followers the last patch moved, showed or hid, before and after it.
     pub(super) fn moved_followers(&self) -> &[(Address, Address)] {
         &self.moved
@@ -288,6 +293,7 @@ pub(super) fn moves(layer: &Layer, from: TrackTime, to: TrackTime) -> bool {
         Layer::Opacity(opacity) => opacity.composite_at(from) != opacity.composite_at(to),
         Layer::ColorFilter(filter) => filter.color_filter_at(from) != filter.color_filter_at(to),
         Layer::MeshMotion(mesh) => mesh.track().moves_between(from, to),
+        Layer::DecorationMotion(decorated) => decorated.track().moves_between(from, to),
         Layer::ImageFilter(filter) => filter.filter_at(from) != filter.filter_at(to),
         Layer::BackdropFilter(filter) => filter.moves_between(from, to),
         _ => moving_clip(layer).is_some_and(|track| track.shape_at(from) != track.shape_at(to)),

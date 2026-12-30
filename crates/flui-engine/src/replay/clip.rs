@@ -280,7 +280,7 @@ impl MaskFootprint {
         origin: AttachmentOrigin,
     ) -> Option<Self> {
         let mut footprint = None;
-        segment.visit_scissors(run, &mut |scissor| {
+        segment.visit_scissors(run, &mut |_, scissor| {
             footprint = Self::union(footprint, Self::from_scissor(scissor, attachment, origin));
         });
         footprint

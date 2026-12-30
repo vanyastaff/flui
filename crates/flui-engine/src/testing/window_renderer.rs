@@ -36,7 +36,7 @@ use crate::{
 /// use flui_engine::testing::WindowRenderers;
 /// use flui_layer::testing::{Present, RasterizeError};
 ///
-/// # async fn windows() -> flui_engine::error::Result<()> {
+/// # async fn windows() -> flui_engine::Result<()> {
 /// let windows = WindowRenderers::try_new().await?;
 /// // What `flui_testing`'s `TestWindow::drawn_by` takes.
 /// let open = move |size: (u32, u32)| -> Result<Box<dyn Present>, RasterizeError> {
@@ -139,23 +139,35 @@ impl WindowRenderer {
         })
     }
 
-    /// Draws `frame`, and once more for glyphs that had no room on their page.
-    fn draw_frame(&mut self, frame: WindowFrame<'_>) -> Result<RasterCounters> {
+    /// Draws `frame`, and once more for glyphs that had no room on their page. The text is of the
+    /// draw that made the image, printed where `prints` asks.
+    fn draw_frame(
+        &mut self,
+        frame: WindowFrame<'_>,
+        prints: bool,
+    ) -> Result<(RasterCounters, Option<String>)> {
         if !frame.textures.is_empty() {
             RasterBackend::apply_textures(&mut self.context, self.slot, frame.textures.clone())?;
         }
         let scene = Scene::from_version(frame.version.clone());
-        let mut counters = self.draw(&scene, frame.damage)?;
+        let (mut counters, mut printed) = self.draw(&scene, frame.damage, prints)?;
         // The other thing a slot may owe, entries left out for a panic, is of no slot here: a
         // frame that left one out is refused, and its slot is let go.
         if self.context.owes_redraw(self.slot) == Some(RedrawOwed::Glyphs) {
-            counters += self.draw(&scene, DamageRegion::Unchanged)?;
+            let again = self.draw(&scene, DamageRegion::Unchanged, prints)?;
+            counters += again.0;
+            printed = again.1;
         }
-        Ok(counters)
+        Ok((counters, printed))
     }
 
-    /// One draw of `scene` into the image kept, and what it cost.
-    fn draw(&mut self, scene: &Scene, damage: DamageRegion) -> Result<RasterCounters> {
+    /// One draw of `scene` into the image kept: what it cost, and what it recorded.
+    fn draw(
+        &mut self,
+        scene: &Scene,
+        damage: DamageRegion,
+        prints: bool,
+    ) -> Result<(RasterCounters, Option<String>)> {
         let stamp = FrameStamp::new(
             PresentationAddress {
                 ui_runtime_id: UiRuntimeId::new(1),
@@ -165,15 +177,42 @@ impl WindowRenderer {
             SurfaceGeneration::ZERO,
         );
         self.epoch = self.epoch.next();
+        self.context.print_next_draw(prints);
         let drawn = self
             .context
             .render(self.slot, stamp, scene, damage, TrackTime::REST);
         let counters = self.context.take_last_counters(self.slot);
+        let printed = self.context.take_printed();
         match drawn? {
             PresentOutcome::NotShown => Err(Error::DeviceLost),
-            outcome if outcome.delivers_counters() => Ok(counters.unwrap_or_default()),
-            _ => Ok(RasterCounters::default()),
+            outcome if outcome.delivers_counters() => Ok((counters.unwrap_or_default(), printed)),
+            _ => Ok((RasterCounters::default(), printed)),
         }
+    }
+
+    /// [`Self::draw_frame`], its frame refused where the engine drew it around a panic.
+    fn drawn_or_refused(
+        &mut self,
+        frame: WindowFrame<'_>,
+        prints: bool,
+    ) -> std::result::Result<(RasterCounters, Option<String>), RasterizeError> {
+        if self.context.take_left_out_panic(self.slot).is_some() {
+            // Of a frame that unwound out of this call: a subscriber told of it panicked too.
+            self.start_over();
+        }
+        let drawn = self.draw_frame(frame, prints);
+        // Asked whatever the draw answered.
+        let panic = self.context.take_left_out_panic(self.slot);
+        let refused: RasterizeError = match (drawn, panic) {
+            (Ok(drawn), None) => return Ok(drawn),
+            (Ok(_), Some(panic)) => went_on_without(&panic).into(),
+            (Err(error), None) => error.into(),
+            (Err(error), Some(panic)) => {
+                format!("{}, then: {error}", went_on_without(&panic)).into()
+            }
+        };
+        self.start_over();
+        Err(refused)
     }
 
     /// Lets go of what a refused frame left, the lists its panics keep out of later frames
@@ -215,23 +254,21 @@ impl Present for WindowRenderer {
         &mut self,
         frame: WindowFrame<'_>,
     ) -> std::result::Result<RasterCounters, RasterizeError> {
-        if self.context.take_left_out_panic(self.slot).is_some() {
-            // Of a frame that unwound out of this call: a subscriber told of it panicked too.
-            self.start_over();
-        }
-        let drawn = self.draw_frame(frame);
-        // Asked whatever the draw answered.
-        let panic = self.context.take_left_out_panic(self.slot);
-        let refused: RasterizeError = match (drawn, panic) {
-            (Ok(counters), None) => return Ok(counters),
-            (Ok(_), Some(panic)) => went_on_without(&panic).into(),
-            (Err(error), None) => error.into(),
-            (Err(error), Some(panic)) => {
-                format!("{}, then: {error}", went_on_without(&panic)).into()
-            }
-        };
-        self.start_over();
-        Err(refused)
+        let (counters, _) = self.drawn_or_refused(frame, false)?;
+        Ok(counters)
+    }
+
+    /// The Command IR (`record::command_ir::printed`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::present`].
+    fn present_recorded(
+        &mut self,
+        frame: WindowFrame<'_>,
+    ) -> std::result::Result<String, RasterizeError> {
+        let (_, printed) = self.drawn_or_refused(frame, true)?;
+        Ok(printed.unwrap_or_default())
     }
 
     fn kept(&self) -> std::result::Result<RasterImage, RasterizeError> {

@@ -82,7 +82,7 @@ use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::{FocusNodeId, RenderId};
 use flui_protocol::{
     audit::AuditFinding, audit::AuditRule, tree::ElementId, tree::ElementRef, tree::Node,
-    wire::ActionName, wire::Role,
+    tree::WindowId, wire::ActionName, wire::Role,
 };
 use rustc_hash::FxHashMap;
 
@@ -379,6 +379,33 @@ impl SemanticsOwner {
                 ));
             }
             findings
+        })
+    }
+
+    /// The controls that are pressed (buttons, tabs, menu items, links, whatever `invoke`, `toggle`,
+    /// `select`, `expand` or `collapse` operates), in tree order: each as an agent names it, and the render object that is
+    /// it. A field a person writes in, a slider, a control that is off (it publishes no such action) and a
+    /// link that is a part of a text are none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::audit_unnamed`].
+    pub fn pressed_controls(
+        &self,
+        window: WindowId,
+    ) -> Result<Vec<(ElementRef, RenderId)>, WireReadError> {
+        let filter = AgentFilter::of(self);
+        self.audit(|state, _| {
+            agent_nodes(state, filter)
+                .filter_map(|node| {
+                    let id = element_id(&node)?;
+                    let wire = wire_node(&node, id, false);
+                    let is_pressed =
+                        is_target(&node, &wire) && !wire.actions.contains(&ActionName::SetValue);
+                    let source = self.tree().get(self.node_of(id)?)?.source_render_id()?;
+                    is_pressed.then_some((ElementRef::new(window, id), source))
+                })
+                .collect()
         })
     }
 

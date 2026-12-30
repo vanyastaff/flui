@@ -154,12 +154,14 @@ impl GpuReplay {
                     image: [texture.width(), texture.height()],
                     levels: texture.mip_level_count(),
                     straight: false,
+                    cutoff: None,
                 },
             );
         }
         for inst in drawn {
             scenes.ensure_mesh(device, &inst.mesh);
         }
+        complete &= scenes.bent.bend(drawn, device, queue);
         let fallbacks = scenes.ensure_fallbacks(device, queue).clone();
         let mut shadows = std::mem::take(&mut scenes.shadows);
         shadows.plan(scene, drawn);

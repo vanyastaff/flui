@@ -6,7 +6,7 @@ use std::rc::Rc;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
 use flui_painting::styling::Color;
-use flui_painting::typography::{Hyphens, TextAlign, TextOverflow, TextWrap};
+use flui_painting::typography::{Hyphens, TextAlign, TextIndent, TextOverflow, TextWrap};
 use flui_painting::{PaintValue, TextSizing};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -57,6 +57,7 @@ pub struct RichText {
     pub(super) wrap: TextWrap,
     pub(super) overflow: TextOverflow,
     pub(super) hyphens: Hyphens,
+    pub(super) indent: TextIndent,
     /// The sizing its spans are laid out at; `None` inherits the
     /// presentation's, which only [`Text`](crate::Text) asks for.
     pub(super) text_sizing: Option<TextSizing>,
@@ -82,6 +83,7 @@ impl RichText {
             wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             text_sizing: Some(TextSizing::fixed()),
             font_weight_adjustment: 0,
             live_color: None,
@@ -136,6 +138,13 @@ impl RichText {
         self
     }
 
+    /// Which lines stand in from the side they start at, and how far. Unset, none does.
+    #[must_use]
+    pub fn indent(mut self, indent: TextIndent) -> Self {
+        self.indent = indent;
+        self
+    }
+
     /// Size each span by `sizing`, as Flutter's `RichText` takes a
     /// `textScaler` (`basic.dart:6611`). Unset, each span keeps its authored
     /// size; [`Text`](crate::Text) passes the ambient
@@ -170,6 +179,7 @@ impl RichText {
             | paragraph.set_wrap(self.wrap)
             | paragraph.set_overflow(self.overflow)
             | paragraph.set_hyphens(self.hyphens)
+            | paragraph.set_indent(self.indent)
             | paragraph.set_text_sizing(self.text_sizing.clone())
             | paragraph.set_font_weight_adjustment(self.font_weight_adjustment)
             | paragraph.set_live_color(self.live_color.as_deref().cloned())

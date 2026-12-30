@@ -26,7 +26,7 @@ use flui_interaction::drag::{DragItem, DragTrigger};
 use flui_painting::styling::Color;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::PointerButton;
-use flui_platform::{EventTime, KeyboardPlacement, SoftKeyboard, WindowInsets};
+use flui_platform::{EventTime, KeyboardPlacement, SoftKeyboard, TargetPlatform, WindowInsets};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::PointerButton as WireButton;
 use flui_protocol::locator::Locator;
@@ -40,13 +40,14 @@ use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
+use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle};
 use flui_widgets::{
     Actions, Alternative, AlternativeKind, CallbackAction, ColoredBox, CommandAppearance,
     ContextMenuArea, Directionality, DragCommands, Draggable, GestureAlternatives,
     GestureAlternativesError, GestureCommand, Intent, MenuEntry, MenuSpec, Padding, PageRoute,
-    Positioned, SizedBox, Stack,
+    Positioned, SingleActivator, SizedBox, Stack, WidgetsApp,
 };
 
 use crate::common::paragraphs::paragraph_with;
@@ -1409,4 +1410,50 @@ fn entries_of_two_submenus_may_share_a_name() {
         let refused = ContextMenuArea::try_new(command("Open"), [entry]);
         assert_eq!(refused.map(drop), Err(error));
     }
+}
+
+/// A row tells assistive technology every key of its command in the grammar of
+/// `aria-keyshortcuts`, one on every platform, though it draws the first as its platform writes it.
+#[test]
+fn a_row_names_its_keys_as_aria_writes_them() {
+    let shown = |platform| {
+        let save = SingleActivator::character("s").shift();
+        let area = ContextMenuArea::try_new(
+            GestureCommand::new("Archive", Archive)
+                .command_key(save)
+                .key(SingleActivator::named(NamedKey::F2)),
+            [GestureCommand::new("Pin", Pin).into()],
+        )
+        .expect("two commands");
+        let row = area.child(SizedBox::new(100.0, 40.0));
+        let page = PlatformConvention::new(platform, WidgetsApp::new(row));
+        let mut laid = lay_out(page, tight(400.0, 300.0));
+        laid.enable_semantics();
+        laid.pump();
+        let tree = laid.a11y_tree().expect("semantics enabled");
+        let opener = tree
+            .nodes()
+            .find(|node| node.supports_action(Action::ShowContextMenu))
+            .expect("the row offers its menu");
+        laid.invoke_semantics_action(ActionRequest {
+            action: Action::ShowContextMenu,
+            target_tree: TreeId::ROOT,
+            target_node: opener.id(),
+            data: None,
+        })
+        .expect("the row takes ShowContextMenu");
+        laid.pump();
+        laid.pump();
+        let tree = laid.a11y_tree().expect("semantics enabled");
+        ["Archive", "Pin"].map(|label| {
+            let item = tree
+                .nodes()
+                .find(|node| node.raw().label() == Some(label))
+                .expect("the menu has the item");
+            item.raw().keyboard_shortcut().map(str::to_owned)
+        })
+    };
+    let named = |keys: &str| [Some(keys.to_owned()), None];
+    assert_eq!(shown(TargetPlatform::MacOS), named("Shift+Meta+S F2"));
+    assert_eq!(shown(TargetPlatform::Linux), named("Control+Shift+S F2"));
 }

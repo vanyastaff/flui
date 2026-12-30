@@ -7,21 +7,25 @@ use std::rc::Rc;
 use flui_foundation::geometry::Axis;
 use flui_foundation::{IdMint, PopupId};
 use flui_interaction::focus::{FocusNode, FocusTraversalPolicy, ReadingOrderPolicy};
-use flui_objects::{TrackSize, VerticalDirection};
+use flui_objects::{MainAxisSize, TrackSize, VerticalDirection};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
+use flui_painting::styling::Color;
 use flui_painting::typography::{TextOverflow, TextWrap};
-use flui_protocol::audit::AuditRule::{self, ContentOverflow, TargetSize, TextCut, Unreachable};
+use flui_protocol::audit::AuditRule::{
+    self, ContentOverflow, OffCentre, TargetSize, TextCut, Unreachable,
+};
 use flui_protocol::client::{Connection as _, EndChecks};
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_view::Child;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Align, ClipRect, Column, CustomScrollView, Expanded, FocusTraversalGroup, Grid, ListView,
-    Offstage, Opacity, OverflowBar, OverflowBox, PinnedHeaderSliver, Positioned, RawButton,
-    RotatedBox, Row, ScrollController, ScrollView as _, SelectionArea, SingleChildScrollView,
-    SizedBox, SliverClipRect, SliverConstrainedCrossAxis, SliverMainAxisGroup, SliverToBoxAdapter,
-    Stack, StickyRows, Table, TableRow, Text, UnconstrainedBox, Wrap,
+    Align, Center, ClipRect, ColoredBox, Column, CustomScrollView, Expanded, FocusTraversalGroup,
+    Grid, ListView, Offstage, Opacity, OverflowBar, OverflowBox, Padding, PinnedHeaderSliver,
+    Positioned, RawButton, RotatedBox, Row, ScrollController, ScrollView as _, SelectionArea,
+    SingleChildScrollView, SizedBox, SliverClipRect, SliverConstrainedCrossAxis,
+    SliverMainAxisGroup, SliverToBoxAdapter, Stack, StickyRows, Table, TableRow, Text, Transform,
+    UnconstrainedBox, Wrap,
 };
 
 use crate::popups::Page;
@@ -754,4 +758,181 @@ fn a_step_of_tab_back_in_the_reading_order_is_found() {
             _ => panic!("{name}: expected {expected:?}, found {found:#?}"),
         }
     }
+}
+
+/// A label a fixed height leaves a little above or below the middle of its control is found, with how far
+/// and by whose doing. One in the middle to the eye, by its lines or by its letters, one far off on
+/// purpose, one off to a side, one in no box of its own, one turned and one that no press reaches are not.
+#[test]
+fn a_label_off_the_middle_of_its_control_is_found() {
+    let save = || Text::new("Save");
+    let kept = |top: f64, bottom: f64| Padding::only(0.0, top, 0.0, bottom).child(save());
+    let pressed = |face: BoxedView| {
+        let face = ColoredBox::new(Color::rgb(0, 0, 80)).child(face);
+        let button = RawButton::new(face).on_pressed(|_| {});
+        Center::new().child(button).boxed()
+    };
+    let bare = |label: Padding| RawButton::new(label).on_pressed(|_| {});
+    let cases: [(&str, BoxedView, &[&str]); 19] = [
+        (
+            "at the top of a height it is not centred in",
+            pressed(SizedBox::new(80.0, 24.0).child(save()).boxed()),
+            &[
+                "3.6 px above the middle of the 80 × 24 px box",
+                "7.2 px from its bottom",
+                "3.6 px up by RenderParagraph",
+                "screen_audit.rs:",
+            ],
+        ),
+        (
+            "centred in that height",
+            pressed(
+                SizedBox::new(80.0, 24.0)
+                    .child(Center::new().child(save()))
+                    .boxed(),
+            ),
+            &[],
+        ),
+        (
+            "with more room above it",
+            pressed(kept(9.0, 4.0).boxed()),
+            &[
+                "2.5 px below the middle",
+                "2.5 px down by RenderPadding (padding=top 9 bottom 4)",
+            ],
+        ),
+        (
+            "its lines lower and its letters not",
+            pressed(kept(2.2, 0.0).boxed()),
+            &[],
+        ),
+        (
+            "its lines higher and its letters too",
+            pressed(kept(0.0, 2.2).boxed()),
+            &["above"],
+        ),
+        (
+            "at the top of a tall tile",
+            pressed(SizedBox::new(80.0, 48.0).child(save()).boxed()),
+            &[],
+        ),
+        (
+            "beside room for an icon",
+            pressed(Padding::only(24.0, 0.0, 16.0, 0.0).child(save()).boxed()),
+            &[],
+        ),
+        (
+            "as far off as a slip goes",
+            pressed(kept(7.6, 0.0).boxed()),
+            &["3.8 px below the middle"],
+        ),
+        ("a little further", pressed(kept(8.6, 0.0).boxed()), &[]),
+        (
+            "in a box drawn by what holds the control",
+            Center::new()
+                .child(ColoredBox::new(Color::rgb(0, 0, 80)).child(bare(kept(9.0, 4.0))))
+                .boxed(),
+            &["2.5 px below the middle"],
+        ),
+        (
+            "on a card that holds more than the control",
+            Center::new()
+                .child(
+                    ColoredBox::new(Color::rgb(0, 0, 80)).child(
+                        Row::new((bare(kept(9.0, 4.0)), Text::new("Saved")))
+                            .main_axis_size(MainAxisSize::Min),
+                    ),
+                )
+                .boxed(),
+            &[],
+        ),
+        (
+            "alone on a page that keeps more room above",
+            ColoredBox::new(Color::rgb(0, 0, 80))
+                .child(
+                    Padding::only(0.0, 9.0, 0.0, 4.0)
+                        .child(Center::new().child(bare(kept(0.0, 0.0)))),
+                )
+                .boxed(),
+            &[],
+        ),
+        (
+            "beside a second text",
+            pressed(
+                Padding::only(0.0, 9.0, 0.0, 4.0)
+                    .child(Row::new((save(), Text::new("all"))).main_axis_size(MainAxisSize::Min))
+                    .boxed(),
+            ),
+            &[],
+        ),
+        (
+            "turned to its side",
+            RotatedBox::new(1)
+                .child(pressed(
+                    Padding::only(9.0, 0.0, 4.0, 0.0).child(save()).boxed(),
+                ))
+                .boxed(),
+            &[],
+        ),
+        (
+            "mirrored from top to bottom",
+            Transform::scale(1.0, -1.0)
+                .child(pressed(kept(9.0, 4.0).boxed()))
+                .boxed(),
+            &[],
+        ),
+        (
+            "shown at half its size",
+            Transform::scale(0.5, 0.5)
+                .child(pressed(kept(7.0, 4.0).boxed()))
+                .boxed(),
+            &["0.75 px below the middle"],
+        ),
+        (
+            "shown larger, as near the middle as before",
+            Transform::scale(2.0, 2.0)
+                .child(pressed(kept(5.6, 4.0).boxed()))
+                .boxed(),
+            &[],
+        ),
+        (
+            "of a control that is off",
+            Center::new()
+                .child(RawButton::new(
+                    ColoredBox::new(Color::rgb(0, 0, 80)).child(kept(9.0, 4.0)),
+                ))
+                .boxed(),
+            &[],
+        ),
+        (
+            "of no control",
+            Center::new()
+                .child(ColoredBox::new(Color::rgb(0, 0, 80)).child(kept(9.0, 4.0)))
+                .boxed(),
+            &[],
+        ),
+    ];
+    for (name, screen, said) in cases {
+        let found = findings(name, screen, &[OffCentre]);
+        assert_eq!(
+            found.len(),
+            usize::from(!said.is_empty()),
+            "{name}: {found:?}"
+        );
+        for part in said {
+            assert!(found[0].1.contains(part), "{name}: {part}: {found:?}");
+        }
+    }
+}
+
+/// The ring of a focused control is no box of its label: a screen read well before the Tab key is read well
+/// after it.
+#[test]
+fn a_label_is_not_judged_by_the_focus_ring_around_it() {
+    let label = Padding::only(0.0, 0.0, 0.0, 6.0).child(Text::new("Terms"));
+    let link = RawButton::new(label).on_pressed(|_| {});
+    let mut t = Tester::mount(Center::new().child(link));
+    t.press_keys(&["Tab"]);
+    t.audit(&[OffCentre]);
+    t.finish();
 }

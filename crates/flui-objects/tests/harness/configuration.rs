@@ -289,9 +289,9 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderAnimatedTransform", || {
-        box_node(RenderAnimatedTransform::new(TransformMotion::Scale {
-            scale: held(1.5),
-        }))
+        box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
+            Rc::new(held(1.5)),
+        )))
         .child(leaf())
     }),
     ("RenderAnimatedAlign", || {
@@ -355,7 +355,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderTransform", || {
-        box_node(RenderTransform::new(Matrix4::translation(5.0, 5.0, 0.0))).child(leaf())
+        box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+            5.0, 5.0, 0.0,
+        ))))
+        .child(leaf())
     }),
     ("RenderFittedBox", || {
         box_node(Mounted::new(RenderFittedBox::new(
@@ -554,6 +557,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         })))
         .child(leaf())
         .child(leaf())
+    }),
+    ("RenderSpace3d", || {
+        let places = [BackFace::Mirrored, BackFace::Hidden]
+            .map(|back| Placement3d::new(Matrix4::rotation_y(0.4), back));
+        box_node(RenderSpace3d::new(places.to_vec()).with_perspective(Some(600.0)))
+            .child(leaf())
+            .child(leaf())
     }),
     ("RenderTable", || {
         box_node(RenderTable::new(2))

@@ -6,6 +6,7 @@ use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
 use super::{DrawItem, GroupClip, SealedSegment, ShownContent, StageId};
+use crate::record::blur_sheet::SharedBlur;
 use crate::record::resample::{Homography, ResampleFilter};
 
 /// Direction of the sRGB gamma transfer function.
@@ -543,6 +544,8 @@ pub(crate) struct FilterOp {
     /// Its number where a segment draws its quad (`record::content_place`), so that its own turn draws
     /// what it makes alone.
     pub(crate) shown_as: Option<ShownContent>,
+    /// How its passes are drawn with those of others (`record::blur_sheet`).
+    pub(crate) shared: Option<SharedBlur>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,

@@ -183,6 +183,7 @@ mod text_field;
 
 #[path = "text_form_field.rs"]
 mod text_form_field;
+mod text_limits;
 #[path = "theme.rs"]
 mod theme;
 
@@ -849,6 +850,22 @@ fn text_input_contracts() {
             selection_toolbar::the_toolbar_s_more_button_opens_a_column_whose_commands_run,
         ),
         (
+            "selection_toolbar::a press on a toolbar button is shown",
+            selection_toolbar::a_press_on_a_toolbar_button_is_shown,
+        ),
+        (
+            "selection_toolbar::the open toolbar grows away from the text in a box that stands still",
+            selection_toolbar::the_open_toolbar_grows_away_from_the_text_in_a_box_that_stands_still,
+        ),
+        (
+            "selection_toolbar::the open toolbar does not grow under reduced motion",
+            selection_toolbar::the_open_toolbar_does_not_grow_under_reduced_motion,
+        ),
+        (
+            "selection_toolbar::an open toolbar given other commands shows its row",
+            selection_toolbar::an_open_toolbar_given_other_commands_shows_its_row,
+        ),
+        (
             "text_field::tapping the decorated area focuses the field and reaches the decorator",
             text_field::tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator,
         ),
@@ -1040,6 +1057,10 @@ fn navigation_and_layout_contracts() {
         (
             "tabs::a selection change keeps every tab in place",
             tabs::a_selection_change_keeps_every_tab_in_place,
+        ),
+        (
+            "app_bar::a title stands clear of the edge and its neighbours",
+            app_bar::a_title_stands_clear_of_the_edge_and_its_neighbours,
         ),
         (
             "app_bar::actions without a title stay at the end edge",
@@ -1267,6 +1288,14 @@ fn surface_contracts() {
         (
             "material::a material without a color paints the theme surface",
             material::a_material_without_a_color_paints_the_theme_surface,
+        ),
+        (
+            "material::an elevated surface casts its shadow in the color it is given",
+            material::an_elevated_surface_casts_its_shadow_in_the_color_it_is_given,
+        ),
+        (
+            "material::a shadow follows the theme",
+            material::a_shadow_follows_the_theme,
         ),
         (
             "card::card theme slot reaches the mounted materials color and elevation",

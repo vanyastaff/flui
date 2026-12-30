@@ -467,7 +467,8 @@ enum Commands {
         #[arg(long)]
         goldens: bool,
 
-        /// Take the frame of each golden that differs, or has no picture yet, as its picture
+        /// Take the frame of each golden that differs, or has no picture yet, as its picture, and the
+        /// layout of each screen held to a file as that file
         #[arg(long, conflicts_with_all = ["goldens", "watch"])]
         bless: bool,
 
@@ -596,8 +597,9 @@ enum Commands {
     /// Builds the app, starts it and explores it by itself: taps, typing,
     /// scrolling. Prints a score from 0 to 100 and under it the failures with
     /// the steps that reach them, the steps whose frames ran late with the view
-    /// that took the time, and the defects of each screen. Exits 1 when it
-    /// found a failure.
+    /// that took the time, the defects of each screen, and the ways there and
+    /// back that leave memory behind each time. Exits 1 when it found a
+    /// failure.
     Check {
         /// Check this example of the package in place of its binary
         #[arg(long, value_name = "NAME", conflicts_with = "package")]
@@ -611,16 +613,17 @@ enum Commands {
         /// Take at most this many steps
         #[arg(long, value_name = "N", default_value_t = 200)]
         steps: u32,
-        /// Take no step once this time went by, such as `30s` or `2m`; a failure
-        /// found is then shortened for as long again at most
+        /// Take no step once this time went by, such as `30s` or `2m`; the ways
+        /// there and back are then repeated for as long again at most, and a failure
+        /// found is shortened for as long again
         #[arg(long = "for", value_name = "TIME", default_value = "45s", value_parser = commands::mcp::time)]
         lasting: std::time::Duration,
         /// Fail when the score, from 0 to 100, is under this
         #[arg(long, value_name = "SCORE", value_parser = clap::value_parser!(u8).range(0..=100))]
         min_score: Option<u8>,
         /// Compare with the report an earlier check kept in this file, and fail
-        /// for a failure or a kind of defect that one had not, in place of
-        /// every failure
+        /// for a failure, a kind of defect or a way that leaves memory behind that
+        /// one had not, in place of every failure
         #[arg(long, value_name = "FILE")]
         against: Option<PathBuf>,
         /// Keep the report in this file, for a later `--against`

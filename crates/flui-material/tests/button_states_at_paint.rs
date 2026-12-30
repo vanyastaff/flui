@@ -49,7 +49,7 @@ fn by_state(states: &WidgetStates) -> Color {
     }
 }
 
-/// A style whose background and elevation follow the states; its overlay
+/// A style whose background, elevation and shadow color follow the states; its overlay
 /// is the theme's, which the well paints through its painter.
 fn colour_style() -> ButtonStyle {
     ButtonStyle {
@@ -66,6 +66,9 @@ fn colour_style() -> ButtonStyle {
                     2.0
                 })
             },
+        )),
+        shadow_color: Some(WidgetStateProperty::resolve_with(
+            |states: &WidgetStates| Some(by_state(states)),
         )),
         ..ButtonStyle::default()
     }
@@ -95,12 +98,12 @@ fn surface(t: &mut Tester) -> (Color, f64) {
     (color, elevation)
 }
 
-/// Whether the last presented scene fills a rounded surface with `color` and casts a
+/// Whether the last presented scene fills a rounded surface with `color` and casts, in `color` too, a
 /// shadow at `elevation`.
 fn painted(t: &mut Tester, color: Color, elevation: f64) -> bool {
     let commands = t.frame().draw_list();
     commands.count(|op| matches!(op, DrawOp::RRect { paint, .. } if paint.color == color)) > 0
-        && commands.count(|op| matches!(op, DrawOp::Shadow { elevation: e, .. } if *e == elevation))
+        && commands.count(|op| matches!(op, DrawOp::Shadow { elevation: e, color: c, .. } if *e == elevation && *c == color))
             > 0
 }
 
@@ -433,6 +436,7 @@ pub fn a_style_or_theme_change_with_no_state_change_repaints() {
     let styled = |background: Color| ButtonStyle {
         background_color: Some(WidgetStateProperty::all(Some(background))),
         elevation: Some(WidgetStateProperty::all(Some(2.0))),
+        shadow_color: Some(WidgetStateProperty::all(Some(background))),
         ..ButtonStyle::default()
     };
     let (first, second) = (Color::rgb(10, 20, 30), Color::rgb(40, 50, 60));

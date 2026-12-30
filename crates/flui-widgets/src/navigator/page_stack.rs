@@ -12,6 +12,7 @@ use flui_foundation::panic::FirstPanic;
 use super::awaited_result::AwaitedResult;
 use super::maybe_pop::{PopAnswer, PopRequest};
 use super::navigator::NavigatorHandle;
+use super::pop_scope::PopEntryRegistry;
 use super::result::ResultType;
 use super::route::{AnyResult, RouteId};
 
@@ -45,10 +46,10 @@ pub(crate) trait PageStack {
     /// one. Runs no code of the application.
     fn claim_result(&self, route: RouteId) -> Option<Box<dyn AwaitedResult>>;
 
-    /// The pages inside `route`, innermost first, that leave with it: the ones
-    /// the `Outlet`s of a shell show for its last entry, or for every entry an
+    /// The scopes inside `route`, innermost first, that hear it leave: of the pages
+    /// the `Outlet`s of a shell show for its last entry, or of every entry an
     /// edit took off with it.
-    fn pages_inside(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)>;
+    fn scopes_inside(&self, route: RouteId) -> Vec<PopEntryRegistry>;
 
     /// Ask the top entry to leave with the value of `request`, honouring the
     /// scopes of its pages, while `route` stands for it. The error is what the

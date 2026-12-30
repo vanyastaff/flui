@@ -23,12 +23,13 @@ use crate::{
 
 use super::{
     alpha::AlphaMode,
-    bvh::{CardHit, SceneHit, moller_trumbore},
+    bvh::{CardHit, SceneHit, Sides, intersect_each, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
-    mesh::Mesh3d,
+    mesh::{Mesh3d, Vertex3d},
     radiance::RadianceSh9,
+    skin::SkinPose3d,
     surface::LayerSurface,
 };
 
@@ -499,6 +500,8 @@ pub struct MeshInstance3d {
     pub material: PbrMaterial,
     /// Local-to-world `4x4` model transform.
     pub transform: Matrix4,
+    /// Where the joints of the mesh stand, before `transform`. Of a mesh without joints it says nothing.
+    pub pose: Option<SkinPose3d>,
 }
 
 impl MeshInstance3d {
@@ -509,7 +512,15 @@ impl MeshInstance3d {
             mesh,
             material,
             transform,
+            pose: None,
         }
+    }
+
+    /// The instance with the joints of its mesh at `pose`.
+    #[must_use]
+    pub fn posed(mut self, pose: SkinPose3d) -> Self {
+        self.pose = Some(pose);
+        self
     }
 }
 
@@ -595,6 +606,21 @@ impl Scene3d {
     pub(crate) fn push_instance(&mut self, instance: MeshInstance3d) {
         self.instances.push(instance);
         self.content_hash = OnceLock::new();
+    }
+
+    /// This scene with its instances at `places`, one for each in their order: a transform, and the pose of
+    /// one that has joints.
+    pub(super) fn with_places(
+        &self,
+        places: impl Iterator<Item = (Matrix4, Option<SkinPose3d>)>,
+    ) -> Self {
+        let mut moved = self.clone();
+        for (instance, (transform, pose)) in moved.instances.iter_mut().zip(places) {
+            instance.transform = transform;
+            instance.pose = pose;
+        }
+        moved.changed();
+        moved
     }
 
     /// The scene's content changed: it takes a new identity, and its content hash is
@@ -730,7 +756,7 @@ impl Scene3d {
             .unwrap_or(0)
     }
 
-    /// Whether camera, lights, environment, and instance transforms/materials are finite
+    /// Whether camera, lights, environment, and instance transforms, poses and materials are finite
     /// and representable in `f32` GPU world coordinates.
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -740,6 +766,7 @@ impl Scene3d {
             && self.punctual_lights.iter().all(PunctualLight3d::is_finite)
             && self.instances.iter().all(|inst| {
                 inst.material.is_finite()
+                    && inst.has_finite_pose()
                     && inst
                         .transform
                         .m
@@ -759,9 +786,12 @@ impl Scene3d {
         })
     }
 
-    /// Casts a ray from logical `viewport_pt` inside `viewport` through every
-    /// [`MeshInstance3d`]'s SAH BVH, returning the nearest [`SceneHit`] and mapped
-    /// 2D surface coordinate (when the hit mesh displays a live 2D [`DisplayList`]).
+    /// Casts a ray from logical `viewport_pt` inside `viewport` through every [`MeshInstance3d`],
+    /// by the tree of its mesh or, where a pose bends it, by each of its triangles. Returns the nearest
+    /// [`SceneHit`] and mapped 2D surface coordinate (when the hit mesh displays a live 2D
+    /// [`DisplayList`]).
+    ///
+    /// It goes through the holes of a cut-out ([`AlphaMode::Cutout`]), as the eye does.
     #[must_use]
     pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<SceneHit> {
         self.hits(viewport_pt, viewport)
@@ -804,11 +834,23 @@ impl MeshInstance3d {
         let local_origin = inv_model.transform_point3(world_ray.origin);
         let local_tip = inv_model.transform_point3(world_ray.at(1.0));
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
-        let cull_backfaces = self.material.culls_backs();
-        let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
-        let local_hit = self
-            .mesh
-            .raycast_signed(local_ray, cull_backfaces, winding_sign)?;
+        let (winding_sign, sides) = match (det >= 0.0, self.material.culls_backs()) {
+            (true, true) => (1.0, Sides::Front),
+            (false, true) => (-1.0, Sides::MirroredFront),
+            (true, false) => (1.0, Sides::Both),
+            (false, false) => (-1.0, Sides::Both),
+        };
+        let is_there = |uv| self.material.is_there(uv);
+        let local_hit = match self.bent_vertices() {
+            Some(vertices) => {
+                if !local_ray.meets(self.bounds()) {
+                    return None;
+                }
+                let vertices: Vec<Vertex3d> = vertices.collect();
+                intersect_each(&vertices, self.mesh.indices(), local_ray, sides, is_there)?
+            }
+            None => self.mesh.raycast_where(local_ray, sides, is_there)?,
+        };
         let world_point = self
             .transform
             .transform_point3(local_ray.at(local_hit.distance));
@@ -952,6 +994,10 @@ impl ContentHasher {
 
     fn instance(&mut self, instance: &MeshInstance3d) {
         self.0.write_u64(instance.mesh.content_hash());
+        self.0.write_u8(u8::from(instance.pose.is_some()));
+        if let Some(pose) = &instance.pose {
+            self.0.write_u64(pose.content_hash());
+        }
         for &value in &instance.transform.m {
             self.f64(value);
         }
@@ -1355,10 +1401,10 @@ impl CardScene3d {
 
         for (idx, card) in self.cards.iter().enumerate() {
             let corners = card.world_corners();
-            let cull = !card.double_sided;
-            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], cull)
+            let sides = Sides::unmirrored(!card.double_sided);
+            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], sides)
                 .map(|(t, bu, bv)| (t, f64::from(bv), f64::from(bu + bv)));
-            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], cull)
+            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], sides)
                 .map(|(t, bu, bv)| (t, f64::from(bu + bv), f64::from(bu)));
             let hit = match (tri_a, tri_b) {
                 (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),

@@ -65,12 +65,12 @@ fn filtered_layer(filter: ColorFilter, draw: impl FnOnce(&mut Canvas)) -> Scene 
     })
 }
 
-/// An image draw of [`CONTENT`] through `filter`.
-fn filtered_image(filter: ColorFilter) -> Scene {
+/// An image draw of `content` through `filter`.
+fn filtered_image(content: Color, filter: ColorFilter) -> Scene {
     over_black_and_white(|builder| {
         let mut canvas = Canvas::new();
         canvas.draw_image_filtered(
-            Image::solid_color(SIDE, SIDE, CONTENT),
+            Image::solid_color(SIDE, SIDE, content),
             whole(),
             filter,
             None,
@@ -100,20 +100,16 @@ fn assert_near(actual: [f32; 4], expected: [f32; 4], what: &str) {
     }
 }
 
-/// The samples of a scene whose filtered pixel is `FILTER.blend(CONTENT, mode)`.
-fn assert_blended(samples: ([f32; 4], [f32; 4]), mode: BlendMode, path: &str) {
+/// The samples of a scene whose filtered pixel is `blended`.
+fn assert_blended(samples: ([f32; 4], [f32; 4]), blended: Color, path: &str) {
     let (over_black, over_white) = samples;
-    let [r, g, b, a] = premultiplied(FILTER.blend(CONTENT, mode), 1.0);
-    assert_near(
-        over_black,
-        [r, g, b, 1.0],
-        &format!("{path} {mode:?} over black"),
-    );
+    let [r, g, b, a] = premultiplied(blended, 1.0);
+    assert_near(over_black, [r, g, b, 1.0], &format!("{path} over black"));
     let rest = 1.0 - a;
     assert_near(
         over_white,
         [r + rest, g + rest, b + rest, 1.0],
-        &format!("{path} {mode:?} over white"),
+        &format!("{path} over white"),
     );
 }
 
@@ -123,20 +119,41 @@ fn a_mode_filter_matches_the_cpu_blend_for_every_mode() {
         return;
     };
     let mut checked = 0;
-    for mode in crate::shaders::ALL_BLEND_MODES {
-        let filter = ColorFilter::Mode {
-            color: FILTER,
-            blend_mode: mode,
-        };
-        let layer = filtered_layer(filter, |canvas| {
-            canvas.draw_rect(whole(), &Paint::fill(CONTENT));
-        });
-        assert_blended(black_and_white_samples(&renderer, &layer), mode, "layer");
-        let image = filtered_image(filter);
-        assert_blended(black_and_white_samples(&renderer, &image), mode, "image");
-        checked += 1;
+    // The rest are where a formula changes its branch or would divide by nothing: channels at
+    // either end, channels alike, and a half.
+    let ends = Color::rgb(255, 0, 128);
+    let other_ends = Color::rgb(0, 255, 128);
+    let flat = Color::rgb(90, 90, 90);
+    let two_alike = Color::rgb(200, 200, 30);
+    for (color, content) in [
+        (FILTER, CONTENT),
+        (ends, other_ends),
+        (ends, two_alike),
+        (Color::WHITE, ends),
+        (Color::BLACK, ends),
+        (flat, two_alike),
+        (two_alike, flat),
+        (two_alike, Color::WHITE),
+        (two_alike, Color::BLACK),
+    ] {
+        for mode in crate::shaders::ALL_BLEND_MODES {
+            let filter = ColorFilter::Mode {
+                color,
+                blend_mode: mode,
+            };
+            let blended = color.blend(content, mode);
+            let what = |path| format!("{path} {color:?} {mode:?} {content:?}");
+            let layer = filtered_layer(filter, |canvas| {
+                canvas.draw_rect(whole(), &Paint::fill(content));
+            });
+            let samples = black_and_white_samples(&renderer, &layer);
+            assert_blended(samples, blended, &what("layer"));
+            let samples = black_and_white_samples(&renderer, &filtered_image(content, filter));
+            assert_blended(samples, blended, &what("image"));
+            checked += 1;
+        }
     }
-    assert_eq!(checked, 29, "every blend mode is drawn");
+    assert_eq!(checked, 9 * 29, "every blend mode is drawn");
 }
 
 /// A filtered layer whose content is above 1.0 on an `Rgba16Float` target:

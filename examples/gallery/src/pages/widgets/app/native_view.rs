@@ -5,10 +5,13 @@ use flui::prelude::*;
 use crate::page::{Page, Story};
 use crate::pages::stage;
 
+#[cfg(windows)]
+mod edge;
+
 shows!(NativeView);
 
 /// Scrolls, takes the keyboard and has a colour of its own.
-#[cfg(any(target_arch = "wasm32", target_vendor = "apple"))]
+#[cfg(any(target_arch = "wasm32", target_vendor = "apple", windows))]
 const HTML: &str = "<!doctype html><title>A web page</title>\
     <meta name=viewport content='width=device-width'>\
     <body style='margin:12px;font:16px sans-serif;background:#0b7285;color:white'>\
@@ -26,18 +29,23 @@ fn web_page(mounting: NativeViewMounting) -> Result<apple::Shown, NativeViewErro
     apple::page(&mounting)
 }
 
+#[cfg(windows)]
+fn web_page(mounting: NativeViewMounting) -> Result<edge::Shown, NativeViewError> {
+    edge::page(mounting)
+}
+
 /// The gallery brings no view of another system.
-#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple")))]
+#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple", windows)))]
 fn web_page(_mounting: NativeViewMounting) -> Result<Nothing, NativeViewError> {
     Err(NativeViewError::Platform(
         "the gallery has no page for this system".to_owned(),
     ))
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple")))]
+#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple", windows)))]
 struct Nothing;
 
-#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple")))]
+#[cfg(not(any(target_arch = "wasm32", target_vendor = "apple", windows)))]
 impl flui::platform::native_view::MountedNativeView for Nothing {}
 
 #[cfg(target_vendor = "apple")]

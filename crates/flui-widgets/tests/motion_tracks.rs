@@ -14,14 +14,17 @@ use flui_foundation::{ChangeNotifier, Listenable, Subscription};
 use flui_layer::{ColorTrack, TrackTime, TransformTrack};
 use flui_objects::{
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClipRRect, RenderAnimatedOpacity,
-    RenderAnimatedTransform, RenderContainer, RenderCustomPaint, TranslationFraction,
+    RenderAnimatedTransform, RenderContainer, RenderCustomPaint, Scaling, Sliding,
+    TranslationFraction, Turning,
 };
 use flui_painting::DrawOp;
 use flui_painting::paint::{ImageFilter, Paint};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::RenderObject;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
@@ -63,7 +66,7 @@ fn slid(dx: f64, taps: &Rc<Cell<u32>>) -> Center {
 fn laid_out(t: &mut Tester) -> Rect {
     let geometry: RenderGeometry = t
         .frame()
-        .only::<RenderAnimatedTransform>()
+        .only::<Mounted<RenderAnimatedTransform<Sliding>>>()
         .expect("one slide in the frame");
     geometry.rect().expect("the slide is laid out")
 }
@@ -71,9 +74,13 @@ fn laid_out(t: &mut Tester) -> Rect {
 /// The track the slide's layer carries, in logical pixels, and the tick the window shows now.
 fn drawn(t: &mut Tester) -> (Option<TransformTrack>, Option<TrackTime>) {
     let mut frame = t.frame();
-    let tracks = frame.read_all::<RenderAnimatedTransform, Option<TransformTrack>>(|slide| {
-        slide.drawn_track().copied()
-    });
+    let tracks = frame
+        .read_all::<Mounted<RenderAnimatedTransform<Sliding>>, Option<TransformTrack>>(|slide| {
+            RenderObject::<BoxProtocol>::paint_effects(slide, Size::new(SIDE, SIDE))
+                .track
+                .as_deref()
+                .copied()
+        });
     let [(_, track)] = tracks.as_slice() else {
         panic!("one slide expected, found {}", tracks.len());
     };
@@ -256,9 +263,19 @@ fn tracks(t: &mut Tester) -> usize {
     let clips = frame.read_all::<Mounted<RenderAnimatedClipRRect>, bool>(|node| {
         node.configuration().drawn_track().is_some()
     });
+    let slides = frame.read_all::<Mounted<RenderAnimatedTransform<Sliding>>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
+    let turns = frame.read_all::<Mounted<RenderAnimatedTransform<Turning>>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
     frame
-        .read_all::<RenderAnimatedTransform, bool>(|node| node.drawn_track().is_some())
+        .read_all::<Mounted<RenderAnimatedTransform<Scaling>>, bool>(|node| {
+            node.configuration().drawn_track().is_some()
+        })
         .into_iter()
+        .chain(slides)
+        .chain(turns)
         .chain(fades)
         .chain(blurs)
         .chain(glass)
@@ -445,7 +462,8 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
 /// Semantics hold what the fade ends at from its start.
 ///
 /// Red-check: let the paint rule of `RenderAnimatedOpacity` go by the resting alpha alone, leave its
-/// `Track::settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
+/// `Track::has_settled_at` out, or let its `visits_child_for_semantics` go by the track that is
+/// drawn.
 /// ```diff
 /// /crates/flui-objects/src/proxy/animated_opacity.rs
 /// -        .skip_paint(|node| Painted::of(node.opacity.reading()) == Painted::Nothing)
@@ -453,9 +471,9 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
 /// ```
 /// ```diff
 /// /crates/flui-rendering/src/layout/tracked.rs
-/// -        self.is_settled(at).then(|| self.rest())
-/// +        let _ = at;
-/// +        None
+/// -        self.is_settled(at) && self.rest() == *value
+/// +        let _ = (value, at);
+/// +        false
 /// ```
 /// ```diff
 /// /crates/flui-objects/src/proxy/animated_opacity.rs
@@ -516,13 +534,13 @@ pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
 /// A blur that clears is drawn all the way there with no frame from the tree, and once the raster
 /// side reports the track at rest the layer states the clear picture alone.
 ///
-/// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, or read the filter at rest in
+/// Red-check: answer `false` from `BlurTrack`'s `Track::has_settled_at`, or read the filter at rest in
 /// `Frame::image_filters`.
 /// ```diff
 /// /crates/flui-rendering/src/layout/tracked.rs
-/// -        self.sigma().is_settled(at).then(|| self.sigma().rest())
-/// +        let _ = at;
-/// +        None
+/// -        self.sigma().has_settled_at(value, at)
+/// +        let _ = (value, at);
+/// +        false
 /// ```
 /// ```diff
 /// /crates/flui-testing/src/frame.rs
@@ -562,13 +580,13 @@ pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// raster side reports it clear, no backdrop is read, except by a pane of a group, which may read
 /// for the others.
 ///
-/// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, the backdrop out of
+/// Red-check: answer `false` from `BlurTrack`'s `Track::has_settled_at`, the backdrop out of
 /// `Layer::track_settles_at`, or the group out of what `AnimatedBackdropBlur` builds.
 /// ```diff
 /// /crates/flui-rendering/src/layout/tracked.rs
-/// -        self.sigma().is_settled(at).then(|| self.sigma().rest())
-/// +        let _ = at;
-/// +        None
+/// -        self.sigma().has_settled_at(value, at)
+/// +        let _ = (value, at);
+/// +        false
 /// ```
 /// ```diff
 /// /crates/flui-layer/src/layer.rs
@@ -623,13 +641,13 @@ pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// A row that opens into a card, its lower side and its corners, is drawn all the way with no frame
 /// from the tree, and once the raster side reports it at rest the layer states the shape alone.
 ///
-/// Red-check: answer `None` from `Track::settled` of the clip's motion, or leave the rounded clips out of
+/// Red-check: answer `false` from `Track::has_settled_at` of the clip's motion, or leave the rounded clips out of
 /// `Layer::track_settles_at`.
 /// ```diff
 /// /crates/flui-objects/src/proxy/inset_clip.rs
-/// -        (self.settles_at() <= at).then(|| {
-/// +        let _ = at;
-/// +        None::<()>.map(|()| {
+/// -        self.settles_at() <= at && *value == InsetClip { insets, radii }
+/// +        let _ = (value, at, insets, radii);
+/// +        false
 /// ```
 /// ```diff
 /// /crates/flui-layer/src/layer.rs

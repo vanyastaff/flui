@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
+- **Revised:** 2026-12-29: the widths depend on the ambient overflow, which is no longer part of the text style.
 - **Supersedes:** [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md) §1,
   the clause by which a pass that rebuilt nothing settles while a layout mark is pending (§3 item 3)
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §8 (rows are built between
@@ -214,7 +215,8 @@ measures nothing, and reads nothing of what the cells are laid out by.
   and other cells do not: `measured_by` names the version of the data they come from. A table that
   measures nothing builds none.
 - **The record belongs to what was measured.** With a content column, the state reads the columns,
-  the text scaler, the font weight adjustment, the default text style, the locale and the text
+  the text scaler, the font weight adjustment, the default text style, the ambient overflow of a
+  `DefaultTextLimits` (an ellipsis lowers the least width of a text), the locale and the text
   direction, and a change of any starts a new open record, which the rows of the band measure. What
   the cells carry themselves the table cannot see, so it takes it as a value:
   `measured_by(impl PartialEq + 'static)`. `SliverDataTable` passes its resolved text styles and

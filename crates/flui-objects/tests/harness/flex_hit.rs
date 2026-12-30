@@ -412,7 +412,7 @@ type Mover = (&'static str, fn() -> TreeNode);
 pub fn harness_flex_hit_reaches_a_child_moved_out_of_its_slot() {
     let movers: [Mover; 4] = [
         ("transform", || {
-            box_node(RenderTransform::translate(-40.0, 0.0))
+            box_node(Mounted::new(RenderTransform::translate(-40.0, 0.0)))
                 .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("target"))
         }),
         ("fractional translation", || {
@@ -509,7 +509,10 @@ pub fn harness_flex_hit_stops_searching_once_a_child_stops_declaring() {
     let flex = run.id("flex");
     let owner = run.owner_mut();
     let mover = owner
-        .insert_child_render_object(flex, Box::new(RenderTransform::translate(-30.0, 0.0)))
+        .insert_child_render_object::<flui_rendering::protocol::BoxProtocol>(
+            flex,
+            Box::new(Mounted::new(RenderTransform::translate(-30.0, 0.0))),
+        )
         .expect("the transform joins the row");
     let target = owner
         .insert_child_render_object(mover, Box::new(RenderColoredBox::green(10.0, 10.0)))
@@ -747,8 +750,10 @@ fn harness_list_body_hit_search_matches_the_linear_scan() {
         .label("list")
         .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("first"))
         .child(
-            box_node(RenderTransform::new(Matrix4::translation(0.0, -15.0, 0.0)))
-                .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("shifted")),
+            box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+                0.0, -15.0, 0.0,
+            ))))
+            .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("shifted")),
         ),
     )
     .with_constraints(BoxConstraints::new(0.0, 40.0, 0.0, f64::INFINITY))
@@ -909,8 +914,10 @@ fn harness_table_hit_search_matches_the_linear_scan() {
         .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("r0c0"))
         .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("r0c1"))
         .child(
-            box_node(RenderTransform::new(Matrix4::translation(0.0, -15.0, 0.0)))
-                .child(box_node(RenderColoredBox::green(40.0, 20.0)).label("shifted")),
+            box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+                0.0, -15.0, 0.0,
+            ))))
+            .child(box_node(RenderColoredBox::green(40.0, 20.0)).label("shifted")),
         )
         .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("r1c1")),
     )
@@ -1134,8 +1141,10 @@ fn harness_wrap_hit_search_matches_the_linear_scan() {
             .label("wrap")
             .child(box_node(RenderColoredBox::red(60.0, 20.0)).label("first"))
             .child(
-                box_node(RenderTransform::new(Matrix4::translation(0.0, -15.0, 0.0)))
-                    .child(box_node(RenderColoredBox::green(60.0, 20.0)).label("shifted")),
+                box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+                    0.0, -15.0, 0.0,
+                ))))
+                .child(box_node(RenderColoredBox::green(60.0, 20.0)).label("shifted")),
             ),
     )
     .with_size(Size::new(80.0, 60.0))
@@ -1360,8 +1369,10 @@ fn harness_grid_hit_search_matches_the_linear_scan() {
         .label("grid")
         .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("r0"))
         .child(
-            box_node(RenderTransform::new(Matrix4::translation(0.0, -15.0, 0.0)))
-                .child(box_node(RenderColoredBox::green(40.0, 20.0)).label("shifted")),
+            box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+                0.0, -15.0, 0.0,
+            ))))
+            .child(box_node(RenderColoredBox::green(40.0, 20.0)).label("shifted")),
         ),
     )
     .with_size(Size::new(40.0, 40.0))
@@ -1399,11 +1410,12 @@ fn harness_grid_hit_search_matches_the_linear_scan() {
 
 /// The boxes that can be hit outside their own size, or that test a child before their size: a
 /// parent holding one tests its children one by one.
-const HIT_OUTSIDE_THEIR_SIZE: [&str; 9] = [
+const HIT_OUTSIDE_THEIR_SIZE: [&str; 10] = [
     // A paint transform that hits follow.
     "RenderAnimatedTransform",
     "RenderContainer",
     "RenderFractionalTranslation",
+    "RenderSpace3d",
     "RenderTransform",
     // The leader's place, resolved by the last composite.
     "RenderFollowerLayer",

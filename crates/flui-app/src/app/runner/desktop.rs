@@ -343,6 +343,7 @@ pub(super) fn install_desktop_window(
                 code_reload,
                 deadlines,
                 reveal_window: Rc::downgrade(&window),
+                uncovered: super::uncovered_color::UncoveredColor::of(&host_window),
                 device_retry,
                 first_mount,
             },
@@ -470,6 +471,7 @@ pub(super) struct DesktopFrameDriver {
     /// place of the widget tree (ADR-0391).
     pub(super) scene_plugin: ScenePlugin,
     pub(super) reveal_window: std::rc::Weak<dyn PlatformWindow>,
+    pub(super) uncovered: super::uncovered_color::UncoveredColor,
     pub(super) device_retry: Option<crate::app::application_control::DeviceRetryWatch>,
     /// The first frame of a window opened through `Windows`, which answers
     /// its open; taken by the first frame whose pump ran or that the scene
@@ -769,6 +771,7 @@ impl DesktopFrameDriver {
         // each is contained and the first panic resumes once both ran.
         if let Some(owned) = plugin_frame {
             let mut caught = FirstPanic::new();
+            caught.contain(|| self.uncovered.follow(ui_runtime, presentation));
             // A plugin's scene is not presented through the window's swap
             // mode, so its present arms no refresh pacing.
             let _paced =
@@ -818,6 +821,8 @@ impl DesktopFrameDriver {
         // and the scene plugin's answer it; a wake whose frames are off,
         // whose gate skips or whose gate panics builds nothing.
         caught.contain(|| first_frame_ran(&mut self.first_mount));
+        // Before the window is first seen.
+        caught.contain(|| self.uncovered.follow(ui_runtime, presentation));
         caught.contain(|| {
             let window_seen = self
                 .reveal_window

@@ -1105,6 +1105,7 @@ fn selection_menu() {
             ("selection_menu::the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area", crate::selection_menu::the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area),
             ("selection_menu::the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare", crate::selection_menu::the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare),
             ("selection_menu::a_rebuilt_field_refreshes_its_shown_toolbar", crate::selection_menu::a_rebuilt_field_refreshes_its_shown_toolbar),
+            ("selection_menu::a_press_held_on_a_command_runs_no_other", crate::selection_menu::a_press_held_on_a_command_runs_no_other),
             ("selection_menu::a_toolbar_wider_than_the_window_moves_its_last_commands_behind_more", crate::selection_menu::a_toolbar_wider_than_the_window_moves_its_last_commands_behind_more),
             ("selection_menu::the_toolbar_reads_in_the_field_s_direction", crate::selection_menu::the_toolbar_reads_in_the_field_s_direction),
             ("selection_menu::a_field_rebuilt_without_its_menu_closes_the_popup", crate::selection_menu::a_field_rebuilt_without_its_menu_closes_the_popup),
@@ -1140,6 +1141,10 @@ fn toolbar_pages() {
                 crate::toolbar_pages::a_toolbar_s_page_buttons_step_between_its_pages as fn(),
             ),
             (
+                "toolbar_pages::a_page_button_s_look_is_given_its_states",
+                crate::toolbar_pages::a_page_button_s_look_is_given_its_states,
+            ),
+            (
                 "toolbar_pages::a_toolbar_starts_from_its_first_page_when_its_items_change",
                 crate::toolbar_pages::a_toolbar_starts_from_its_first_page_when_its_items_change,
             ),
@@ -1150,6 +1155,30 @@ fn toolbar_pages() {
             (
                 "toolbar_pages::a_right_to_left_toolbar_mirrors_its_page",
                 crate::toolbar_pages::a_right_to_left_toolbar_mirrors_its_page,
+            ),
+            (
+                "toolbar_pages::a_plain_page_button_centres_its_arrow_in_a_tall_toolbar",
+                crate::toolbar_pages::a_plain_page_button_centres_its_arrow_in_a_tall_toolbar,
+            ),
+            (
+                "toolbar_pages::a_fling_over_a_toolbar_turns_its_page",
+                crate::toolbar_pages::a_fling_over_a_toolbar_turns_its_page,
+            ),
+            (
+                "toolbar_pages::a_toolbar_with_a_transition_fades_between_its_pages",
+                crate::toolbar_pages::a_toolbar_with_a_transition_fades_between_its_pages,
+            ),
+            (
+                "toolbar_pages::steps_within_a_toolbar_s_fade_all_count",
+                crate::toolbar_pages::steps_within_a_toolbar_s_fade_all_count,
+            ),
+            (
+                "toolbar_pages::a_widened_toolbar_keeps_the_page_two_steps_return_to",
+                crate::toolbar_pages::a_widened_toolbar_keeps_the_page_two_steps_return_to,
+            ),
+            (
+                "toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once",
+                crate::toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once,
             ),
         ],
     );
@@ -1997,6 +2026,14 @@ fn transitions_follow_the_painted_transform() {
                 crate::transitions::swapping_the_decoration_keeps_the_render_object,
             ),
             (
+                "a_slide_that_stops_states_it",
+                crate::transitions::a_slide_that_stops_where_it_is_states_it,
+            ),
+            (
+                "a_reading_that_panics_leaves_the_transition",
+                crate::transitions::a_reading_that_panics_leaves_the_transition_where_it_was,
+            ),
+            (
                 "transition_unmounted_during_a_tick_marks_nothing",
                 crate::transitions::unmounted_transition_leaves_its_sibling_ticking,
             ),
@@ -2169,6 +2206,7 @@ fn nested_scroll_channel() {
             ("nested_scroll::a_participant_declining_programmatic_scrolls_hears_none_of_them", crate::nested_scroll::a_participant_declining_programmatic_scrolls_hears_none_of_them),
             ("nested_scroll::anchor_correction_bypasses_the_channel", crate::nested_scroll::anchor_correction_bypasses_the_channel),
             ("nested_scroll::participant_result_is_clamped", crate::nested_scroll::participant_result_is_clamped),
+            ("nested_scroll::the_rounding_of_an_offset_is_not_a_wrong_answer", crate::nested_scroll::the_rounding_of_an_offset_is_not_a_wrong_answer),
             ("nested_scroll::a_step_that_is_not_finite_reaches_no_participant", crate::nested_scroll::a_step_that_is_not_finite_reaches_no_participant),
             ("nested_scroll::a_participant_cannot_dispatch_input_into_its_own_chain", crate::nested_scroll::a_participant_cannot_dispatch_input_into_its_own_chain),
             ("nested_scroll::requests::a_jump_from_a_participant_lands_when_the_pass_returns", crate::nested_scroll::requests::a_jump_from_a_participant_lands_when_the_pass_returns),

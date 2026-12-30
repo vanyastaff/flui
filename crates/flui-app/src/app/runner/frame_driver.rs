@@ -296,7 +296,7 @@ impl FrameDriver {
 }
 
 enum DriverState {
-    Ready(FrameDriver),
+    Ready(Box<FrameDriver>),
     Leased,
     Retiring,
     Retired,
@@ -354,7 +354,7 @@ impl PreparedFrame {
             ))]
             deadlines,
             binding,
-            state: RefCell::new(DriverState::Ready(driver)),
+            state: RefCell::new(DriverState::Ready(Box::new(driver))),
             admission: Cell::new(FrameAdmission::Prepared),
         });
         let registration = FrameRegistration {
@@ -539,7 +539,7 @@ impl FrameDrivers {
 pub(super) struct FrameDriverLease {
     record: Rc<FrameRecord>,
     retirement: NativeRetirement,
-    driver: Option<FrameDriver>,
+    driver: Option<Box<FrameDriver>>,
 }
 
 impl FrameDriverLease {

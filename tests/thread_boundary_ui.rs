@@ -20,6 +20,9 @@ fn thread_boundary_ui() {
     cases.compile_fail(
         "crates/flui-objects/tests/compile_fail/clip_source_token_has_no_raw_value.rs",
     );
+    cases.compile_fail(
+        "crates/flui-objects/tests/compile_fail/a_pair_of_tracks_is_not_the_motion_of_a_scale.rs",
+    );
     cases.compile_fail("tests/ui/thread_boundary/*.rs");
 
     // The unstable input vocabulary is reachable exactly when the additive
@@ -68,8 +71,12 @@ fn thread_boundary_ui() {
     // A capability crate is reachable through `flui::services` exactly with
     // its facade feature (ADR-0154 §8).
     const SYSTEM: &str = "tests/ui/services/system_needs_system.rs";
+    // A workspace build has `web-page` on for the gallery, and with it a `flui::services`.
+    const BESIDE_ANOTHER: &str = "tests/ui/services/system_needs_system_beside_a_service.rs";
     if cfg!(feature = "system") {
         cases.pass(SYSTEM);
+    } else if cfg!(feature = "web-page") {
+        cases.compile_fail(BESIDE_ANOTHER);
     } else {
         cases.compile_fail(SYSTEM);
     }

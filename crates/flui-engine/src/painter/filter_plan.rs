@@ -2,8 +2,8 @@
 //!
 //! Recording knows what shows of a filter ([`FilterDemand`]) and what its layer drew
 //! ([`LayerReads`]). [`FilterPlan::of`] walks the chain back for what each pass is asked for,
-//! forward for where its input holds anything, and gives every run of passes between two maps one
-//! frame over both.
+//! forward for where its input holds anything, and gives one frame to every run of passes that no map
+//! ends, nor a blur whose input has a frame of its own.
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::TileMode;
@@ -274,16 +274,27 @@ impl<'a> Chain<'a> {
         Ok(stages)
     }
 
-    /// The frame each stage is drawn into: one for every run of stages with no map between them,
-    /// and none that carries the edges of its input on.
+    /// The frame each stage is drawn into: one for every run of stages with no map between them, and none
+    /// that carries the edges of its input on. A blur alone in its chain that reads transparency past its input
+    /// has that in a frame of its own, with no texel around it. In a longer chain the input is of the size of
+    /// what the later passes write, so they may write into its texture.
     fn frames(
         &self,
         stages: &Stages,
         read_inside: Rect<f64>,
     ) -> Result<SmallVec<[FilterFrame; 5]>, Unplanned> {
         let mut frames = SmallVec::with_capacity(stages.len());
+        let only_blur = matches!(
+            self.passes,
+            [ImageFilterPass::Blur {
+                tile_mode: TileMode::Decal,
+                ..
+            }]
+        );
         let ends = (self.passes.iter().zip(&self.smears).enumerate()).filter_map(
-            |(index, (pass, &smears))| (pass.moves_its_input() || smears).then_some(index),
+            |(index, (pass, &smears))| {
+                (pass.moves_its_input() || smears || only_blur).then_some(index)
+            },
         );
         for last in ends.chain([self.passes.len()]) {
             let frame = self.shared(frames.len(), last, stages, read_inside)?;
@@ -569,7 +580,7 @@ mod tests {
     };
 
     /// Passes write one frame up to a map and one past it, and so up to a blur that carries the edges of
-    /// its input on, where that has any.
+    /// its input on, where that has any, and to a decal blur alone in its chain.
     #[test]
     fn a_map_ends_the_frame_the_passes_before_it_share() {
         let blur = |tile_mode| ImageFilterPass::Blur {
@@ -584,7 +595,9 @@ mod tests {
         };
         let decal = || blur(TileMode::Decal);
         let rows = [
-            (vec![decal(), decal()], [0, 0, 0].as_slice()),
+            (vec![decal()], [0, 1].as_slice()),
+            (vec![decal(), decal()], &[0, 0, 0]),
+            (vec![decal(), blur(TileMode::Mirror)], &[0, 0, 0]),
             (vec![decal(), shift(), decal()], &[0, 0, 1, 1]),
             (vec![shift(), shift()], &[0, 1, 2]),
             (vec![blur(TileMode::Clamp), decal()], &[0, 1, 1]),

@@ -108,6 +108,7 @@ mod uikit {
             }),
             notifications: crate::apple::notifications::provision(links),
             spelling: Provision::provided(crate::spelling::ios::provide),
+            sounds: Provision::provided(crate::sounds::provide),
             status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
             secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
                 // The system tells one application's items from another's.

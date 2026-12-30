@@ -670,28 +670,9 @@ fn extract_key(event: &NSEvent, code: Code) -> Key {
     Key::character(typed)
 }
 
-/// Extract modifiers from NSEvent
-///
-/// # Safety
-///
-/// `ns_event` must be a valid, live `NSEvent*`.
+/// The modifiers `event` states.
 fn extract_modifiers(event: &NSEvent) -> Modifiers {
-    let flags = event.modifierFlags();
-
-    let mut modifiers = Modifiers::NONE;
-    if flags.contains(NSEventModifierFlags::Shift) {
-        modifiers |= Modifiers::SHIFT;
-    }
-    if flags.contains(NSEventModifierFlags::Control) {
-        modifiers |= Modifiers::CONTROL;
-    }
-    if flags.contains(NSEventModifierFlags::Option) {
-        modifiers |= Modifiers::ALT;
-    }
-    if flags.contains(NSEventModifierFlags::Command) {
-        modifiers |= Modifiers::META; // Command = Meta
-    }
-    modifiers
+    crate::input::apple::keys::modifiers_of_flags(event.modifierFlags().0)
 }
 
 #[cfg(test)]

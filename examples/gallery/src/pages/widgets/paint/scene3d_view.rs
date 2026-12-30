@@ -1,14 +1,16 @@
 use flui::geometry::{Matrix4, Size};
 use flui::painting::paint::Image;
 use flui::painting::scene3d::{
-    Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial,
-    PointLight3d, Scene3d,
+    Animation3d, Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d, Model3d,
+    PbrMaterial, PointLight3d, Scene3d,
 };
 use flui::prelude::*;
-use flui::widgets::{Center, ColoredBox, DragSlot, GestureDetector, Padding};
+use flui::widgets::{
+    AnimatedLerp, Center, ColoredBox, DragSlot, GestureDetector, MotionBuilder, Padding,
+};
 
 use crate::page::{Page, Story};
-use crate::pages::{stage, swatch};
+use crate::pages::{motion, stage, swatch};
 
 shows!(Scene3dView);
 
@@ -320,6 +322,56 @@ fn lamp_among_blocks() -> Scene3d {
     })
 }
 
+/// A model whose file moves it by an animation, each written for this page.
+struct Playing {
+    file: &'static [u8],
+    animation: &'static str,
+    eye: [f64; 3],
+    target: [f64; 3],
+}
+
+/// Its sails and its head turn, no more than cubes.
+const WINDMILL: Playing = Playing {
+    file: include_bytes!("../../../../assets/windmill.glb"),
+    animation: "Turn",
+    eye: [0.0, 0.6, 4.1],
+    target: [0.0; 3],
+};
+
+/// One mesh that bends at the eight joints of its skin.
+const DANCER: Playing = Playing {
+    file: include_bytes!("../../../../assets/tube-dancer.glb"),
+    animation: "Dance",
+    eye: [0.0, 1.5, 4.6],
+    target: [0.0, 1.1, 0.0],
+};
+
+impl Playing {
+    /// The model, which plays its animation once for each of `presses`.
+    fn played(&'static self, presses: u64) -> BoxedView {
+        let model = Model3d::from_glb_bytes(self.file).expect("BUG: a file of this page is valid");
+        let length = self.moves(&model).duration();
+        let played = AnimatedLerp::new(presses as f64, move |plays: &f64| {
+            let moves = self.moves(&model);
+            let scene = moves.scene_at(moves.duration().mul_f64(plays.fract()));
+            let camera = Camera3d::perspective(self.eye, self.target, std::f64::consts::FRAC_PI_4);
+            Scene3dView::new(scene.with_camera(camera))
+        });
+        stage::ground(
+            260.0,
+            played
+                .duration(length)
+                .curve(flui::animation::curves::LINEAR),
+        )
+        .boxed()
+    }
+
+    fn moves<'a>(&self, model: &'a Model3d) -> Animation3d<'a> {
+        let moves = model.animation(self.animation);
+        moves.expect("BUG: a file of this page has its animation")
+    }
+}
+
 pub(super) const PAGE: Page = Page {
     slug: "scene3d-view",
     title: "Scene3dView",
@@ -349,6 +401,14 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A lamp among blocks, which throw their shadows from it",
             build: || stage::ground(260.0, Scene3dView::new(lamp_among_blocks())),
+        },
+        Story {
+            name: "A windmill that plays the animation of its .glb file",
+            build: || motion::on_press(|presses| WINDMILL.played(presses)),
+        },
+        Story {
+            name: "A dancer whose skin bends at its joints",
+            build: || motion::on_press(|presses| DANCER.played(presses)),
         },
     ],
 };

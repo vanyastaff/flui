@@ -37,7 +37,7 @@ use crate::resources::{
         PROGRAM_HOST_UNIFORM_BYTES,
     },
 };
-use crate::shaders::keys::ShaderGeometryKind;
+use crate::shaders::keys::{ShaderGeometryKind, UNCLIPPED};
 
 /// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (240 bytes).
 #[repr(C)]
@@ -537,6 +537,9 @@ pub(crate) enum FillOutput {
     /// Its colour with the coverage folded into the alpha, blended onto the target by this mode,
     /// which a blend state expresses.
     Folded(BlendMode),
+    /// `Folded` under `SrcOver` where nothing but its scissor cuts it, by a shader with no clip
+    /// ([`UNCLIPPED`]).
+    UnclippedOver,
     /// Its colour and its coverage apart, for the composite that blends them onto a target
     /// (`replay::portable_coverage`).
     Isolated,
@@ -563,11 +566,22 @@ impl FillOutput {
         })
     }
 
+    /// What a fill of `mode` that nothing but its scissor cuts leaves, where it has a pipeline of its own:
+    /// a box under `SrcOver` does. A path or a mesh of a caller's does not: they are seldom large, and each
+    /// program would compile more.
+    pub(crate) fn unclipped(mode: BlendMode, geometry: ShaderGeometryKind) -> Option<Self> {
+        (mode == BlendMode::SrcOver && geometry == ShaderGeometryKind::Quad)
+            .then_some(Self::UnclippedOver)
+    }
+
     /// Everything a fill of `mode` over `geometry` may leave: the pixels a mesh covers are not
     /// told to be whole.
     pub(crate) fn all_of(mode: BlendMode, geometry: ShaderGeometryKind) -> SmallVec<[Self; 2]> {
-        let mut outputs = smallvec![Self::of(mode)];
-        if geometry == ShaderGeometryKind::Quad && outputs[0] == Self::Isolated {
+        let output = Self::of(mode);
+        // First in the warm-up: most boxes are cut by their scissor alone.
+        let mut outputs: SmallVec<_> = Self::unclipped(mode, geometry).into_iter().collect();
+        outputs.push(output);
+        if geometry == ShaderGeometryKind::Quad && output == Self::Isolated {
             outputs.push(Self::of_whole_pixels(mode));
         }
         outputs
@@ -577,7 +591,16 @@ impl FillOutput {
     fn entry_point(self, format: wgpu::TextureFormat) -> &'static str {
         match self {
             Self::Folded(mode) => folded_entry_point(mode, format),
+            Self::UnclippedOver => folded_entry_point(BlendMode::SrcOver, format),
             Self::Isolated => "fs_isolated",
+        }
+    }
+
+    /// The constants of the fragment stage that leaves it.
+    const fn constants(self) -> &'static [(&'static str, f64)] {
+        match self {
+            Self::UnclippedOver => UNCLIPPED,
+            Self::Folded(_) | Self::Isolated => &[],
         }
     }
 }
@@ -751,10 +774,10 @@ impl FragmentProgramPipelines {
                     geometry,
                     PassDepth::single_coverage(depth_use),
                 );
-                let constants = image_fill_constants(geometry);
+                let constants = [image_fill_constants(geometry), output.constants()].concat();
                 descriptor.fragment = descriptor
                     .fragment
-                    .map(|(stage, targets)| (stage.with_constants(constants), targets));
+                    .map(|(stage, targets)| (stage.with_constants(&constants), targets));
                 gpu.render_pipeline(layout, &descriptor)
             })
     }
@@ -805,7 +828,10 @@ impl FragmentProgramPipelines {
                         label: "FLUI Gradient Patches Pipeline",
                         vertex: Stage::new(&shader, "vs_patches"),
                         buffers: &[],
-                        fragment: Some((Stage::new(&shader, entry), &targets)),
+                        fragment: Some((
+                            Stage::new(&shader, entry).with_constants(output.constants()),
+                            &targets,
+                        )),
                         primitive: wgpu::PrimitiveState {
                             topology: wgpu::PrimitiveTopology::TriangleStrip,
                             ..wgpu::PrimitiveState::default()
@@ -964,6 +990,7 @@ fn fill_targets(
             ),
             write_mask: wgpu::ColorWrites::ALL,
         })],
+        FillOutput::UnclippedOver => fill_targets(format, FillOutput::Folded(BlendMode::SrcOver)),
         FillOutput::Isolated => isolation_targets(format).into_iter().collect(),
     }
 }
@@ -983,7 +1010,10 @@ fn fill_descriptor<'a>(
         label,
         vertex: Stage::new(shader, shader_geometry_entry_point(geometry)),
         buffers: shader_geometry_vertex_buffers(geometry),
-        fragment: Some((Stage::new(shader, output.entry_point(format)), targets)),
+        fragment: Some((
+            Stage::new(shader, output.entry_point(format)).with_constants(output.constants()),
+            targets,
+        )),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: depth.state(),
         multisample: wgpu::MultisampleState::default(),
@@ -1105,7 +1135,15 @@ fn validate_host_module(full_wgsl: &str, label: &str) -> Result<()> {
         .validate(&parsed)
         .map_err(|err| reject(err.to_string()))?;
 
-    if !parsed.overrides.is_empty() {
+    let is_the_hosts = |name: &Option<String>| {
+        name.as_deref()
+            .is_some_and(|name| UNCLIPPED.iter().any(|(known, _)| *known == name))
+    };
+    if !parsed
+        .overrides
+        .iter()
+        .all(|(_, found)| is_the_hosts(&found.name))
+    {
         return Err(reject(
             "pipeline-overridable constants are not permitted in FragmentProgram".to_owned(),
         ));
