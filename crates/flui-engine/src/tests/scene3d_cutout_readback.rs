@@ -175,6 +175,39 @@ fn cut_outs_that_meet_at_an_edge_leave_no_gap() {
     }
 }
 
+/// A cut-out whose alpha and cutoff are both 2^17 times lower covers the same samples. A power of two rounds
+/// nothing away.
+///
+/// Red-check: the way of a low alpha is shorter than one
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    return CutoutShare(shown, select(vec2<f32>(0.0), toward / change, change > 1e-6 * whole));
+/// +    return CutoutShare(shown, toward / max(change, 1e-6));
+/// ```
+#[test]
+fn an_edge_of_a_low_alpha_lies_where_that_of_a_whole_one_does() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    for slope in LEANS {
+        let [whole, low] = [1.0_f32, 0.5_f32.powi(17)].map(|scale| {
+            let mut material = cutout(leaning(slope, 1, false), 0.4 * scale, [GLOW; 3]);
+            material.base_color[3] = scale;
+            let scene = unlit(front_orthographic())
+                .with_msaa_samples(4)
+                .with_instance(wall(material));
+            render_160x100(&renderer, scene)
+        });
+        let shown: Vec<f32> = (5..95).flat_map(|y| shares(&whole, y)).collect();
+        assert!(
+            shown.iter().any(|share| (0.1..0.9).contains(share)),
+            "no pixel is parted"
+        );
+        let apart = whole.iter().zip(&low).filter(|(whole, low)| whole != low);
+        assert_eq!(apart.count(), 0, "channels apart, {slope:?}");
+    }
+}
+
 /// The edge of a cut-out and that of a solid mesh along the same line part the samples as two meshes do:
 /// each sample is asked for where the device has it.
 ///

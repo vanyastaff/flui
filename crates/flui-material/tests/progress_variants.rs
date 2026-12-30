@@ -92,11 +92,12 @@ fn drawn(t: &mut Tester) -> Vec<DrawCommandBuf> {
     shown.into_iter().map(|shown| shown.command).collect()
 }
 
-fn rects(ops: &[DrawCommandBuf], color: Color) -> Vec<(f64, f64)> {
+fn bars(ops: &[DrawCommandBuf], color: Color) -> Vec<(f64, f64)> {
     ops.iter()
         .filter_map(|command| match &command.op {
-            DrawOp::Rect { rect, paint } if paint.color == color => {
-                Some((rect.left(), rect.right()))
+            DrawOp::RRect { rrect, paint } if paint.color == color => {
+                let bar = command.payload(*rrect).rect;
+                Some((bar.left(), bar.right()))
             }
             _ => None,
         })
@@ -259,12 +260,12 @@ pub fn linear_gap_and_stop() {
         );
         let what = format!("{value} {direction:?}");
         same(
-            &rects(&drawn(&mut t), primary),
+            &bars(&drawn(&mut t), primary),
             active,
             &format!("{what} active"),
         );
         same(
-            &rects(&drawn(&mut t), track),
+            &bars(&drawn(&mut t), track),
             pieces,
             &format!("{what} track"),
         );
@@ -280,8 +281,8 @@ pub fn linear_gap_and_stop() {
     );
     t.platform().set_motion(MotionOverride::Reduce);
     t.pump();
-    assert_eq!(rects(&drawn(&mut t), primary), [(90.0, 150.0)]);
-    assert_eq!(rects(&drawn(&mut t), track), [(0.0, 86.0), (154.0, 240.0)]);
+    assert_eq!(bars(&drawn(&mut t), primary), [(90.0, 150.0)]);
+    assert_eq!(bars(&drawn(&mut t), track), [(0.0, 86.0), (154.0, 240.0)]);
     assert!(
         circles(&drawn(&mut t), primary).is_empty(),
         "unknown work has no end to mark"
@@ -383,11 +384,12 @@ pub fn circular_determinate_arcs() {
 pub fn determinate_values_stay_finite() {
     let (primary, _) = colors();
     let sweep_of = |ops: &[DrawCommandBuf]| arcs(ops, primary).iter().map(|arc| arc.1).sum::<f64>();
+    // A round cap reaches 2 dp past the last point of the 4 dp stroke.
     let wave_end = |ops: &[DrawCommandBuf]| {
         paths(ops, primary)
             .iter()
             .flatten()
-            .map(|p| p.x)
+            .map(|p| p.x + 2.0)
             .fold(0.0, f64::max)
     };
 
@@ -584,6 +586,56 @@ pub fn waves_rise_lie_flat_and_travel() {
     );
     assert_eq!(announced(&mut t), None);
     t.finish();
+}
+
+/// The bar of an indeterminate wave stays on the wave while it is too short for one: it grows
+/// and shrinks without a step to the middle of the track.
+///
+/// Red-check:
+/// ```diff
+/// src/progress_indicator/wavy.rs
+/// -                let top = wave(f64::midpoint(from, to)) - STROKE / 2.0;
+/// +                let top = (height - STROKE) / 2.0;
+/// ```
+pub fn a_short_bar_lies_on_its_wave() {
+    let (primary, _) = colors();
+    let mut t = mount(
+        LinearWavyProgressIndicator::new(),
+        WIDTH,
+        10.0,
+        TextDirection::Ltr,
+    );
+    let mut last: Option<f64> = None;
+    let (mut short, mut long) = (0, 0);
+    for _ in 0..500 {
+        t.pump_for(ms(4));
+        let ops = drawn(&mut t);
+        let bar = ops.iter().find_map(|command| match &command.op {
+            DrawOp::RRect { rrect, paint } if paint.color == primary => {
+                Some(command.payload(*rrect).rect.center().y)
+            }
+            _ => None,
+        });
+        // The one bar in sight: its middle, however it is drawn.
+        let waves = paths(&ops, primary);
+        let middle = match (bar, waves.as_slice()) {
+            (Some(y), []) => {
+                short += 1;
+                Some(y)
+            }
+            (None, [points]) if points[points.len() - 1].x - points[0].x < 3.0 => {
+                long += 1;
+                Some(f64::midpoint(points[0].y, points[points.len() - 1].y))
+            }
+            _ => None,
+        };
+        if let (Some(last), Some(middle)) = (last, middle) {
+            assert!((last - middle).abs() < 0.8, "from {last} to {middle}");
+        }
+        last = middle;
+    }
+    assert!(short > 0 && long > 0, "{short} short, {long} long");
+    t.finish_unchecked(RUNS);
 }
 
 /// Leaving the flat band eases the amplitude in over 500 ms.

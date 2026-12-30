@@ -16,15 +16,18 @@ use flui::painting::paint::Paint;
 use flui::painting::typography::{TextOverflow, TextSpan, TextStyle};
 use flui::painting::{CustomPaintContext, CustomPainter, TextConstraints, TextPainter};
 use flui::prelude::*;
-use flui::view::SignalError;
+use flui::view::{SignalError, ValueKey};
 use flui::widgets::{DragSlot, Focus, FocusRing};
 use flui_driver::protocol::timeline::WorkKind;
 use flui_driver::time_line::{Bar, Breakdown, Lane, Segment, Share};
 
 use super::Notice;
-use super::skin::{self, Toggle};
+use super::along::leap;
+use super::ledger_pane::{self, Ledger, Table};
+use super::skin::{self, Toggle, line};
 use super::timeline_pane::Inks;
 use crate::desk::Desk;
+use crate::ledger::Extent;
 use crate::look::Chosen;
 use crate::work::{
     AXIS, LANES, Mark, OWNERS_TOP, ROW, Sheet, Shown, Take, row_of, short, tick_us, told_tick,
@@ -75,6 +78,12 @@ pub(super) struct WorkPaneState {
     width: Rc<Cell<f64>>,
     /// Has the keys move the chart.
     focus: Rc<FocusNode>,
+    /// What stands under the chart.
+    table: Signal<Table>,
+    /// What a person left its rows at.
+    kept: ledger_pane::Kept,
+    /// The segments on the chart, as they were told last.
+    extent: LastExtent,
 }
 
 impl StatefulView for WorkPane {
@@ -88,6 +97,9 @@ impl StatefulView for WorkPane {
             spent: Rc::default(),
             width: Rc::new(Cell::new(1000.0)),
             focus: FocusNode::with_debug_label("Time line"),
+            table: ctx.signal(Table::Frame),
+            kept: ledger_pane::Kept::new(ctx),
+            extent: Rc::default(),
         }
     }
 }
@@ -99,13 +111,21 @@ impl ViewState<WorkPane> for WorkPaneState {
         let seen = sheet.as_ref().map(|sheet| self.seen(sheet, desk, ctx));
         let drawn = sheet.as_ref().filter(|sheet| sheet.span_us().is_some());
         let body: BoxedView = match drawn.zip(seen) {
-            Some((sheet, seen)) => Column::new((
-                Expanded::new(self.tracks(desk, sheet, seen, ctx)),
-                Divider::new().height(1.0),
-                self.details(sheet, seen),
-            ))
-            .cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .boxed(),
+            Some((sheet, seen)) => {
+                let table = self.table.get(ctx);
+                let mut parts = vec![
+                    Expanded::new(self.tracks(desk, sheet, seen, ctx)).boxed(),
+                    Divider::new().height(1.0).boxed(),
+                    self.tables(desk, sheet, seen, table, ctx).boxed(),
+                ];
+                parts.push(match table {
+                    Table::Frame => self.details(sheet, seen).boxed(),
+                    _ => Expanded::new(self.ledger(desk, sheet, seen, table)).boxed(),
+                });
+                Column::new(parts)
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .boxed()
+            }
             None => Notice::new(
                 "Record, and what the window's owners do appears here: every build, layout and \
                  paint, and the raster and the GPU's work of each frame.",
@@ -214,7 +234,7 @@ enum Move {
 
 /// The chart's signals, as its callbacks hold them.
 #[derive(Clone)]
-struct Hands {
+pub(super) struct Hands {
     desk: Desk,
     shown: Signal<Kept<Shown>>,
     pointed: Signal<Option<Mark>>,
@@ -300,6 +320,25 @@ impl Hands {
         let chosen = self.drawn(ctx, width)?.and_then(|(sheet, place, shown)| {
             Some((place.since, sheet.mark_at(&shown, at.dx, at.dy)?))
         });
+        self.chosen.set_if_changed(ctx, chosen).map(|_| ())
+    }
+
+    /// Shows the segment `mark` is of.
+    fn go_to(&self, ctx: &mut EventContext<'_>, mark: Mark) -> Result<(), SignalError> {
+        let width = self.width.get();
+        let Some((sheet, place, _)) = self.drawn(ctx, width)? else {
+            return Ok(());
+        };
+        if let Some(shown) = sheet.segment_shown(mark, width) {
+            self.shown.set(ctx, Some((place.since, shown)))?;
+        }
+        Ok(())
+    }
+
+    /// Chooses `mark`, and leaves the chart where it is.
+    pub(super) fn choose(&self, ctx: &mut EventContext<'_>, mark: Mark) -> Result<(), SignalError> {
+        let drawn = self.drawn(ctx, self.width.get())?;
+        let chosen = drawn.map(|(_, place, _)| (place.since, mark));
         self.chosen.set_if_changed(ctx, chosen).map(|_| ())
     }
 
@@ -506,6 +545,78 @@ impl WorkPaneState {
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }
 
+    /// Which table stands under the chart, and the way to the frame of the bar that is chosen.
+    fn tables(
+        &self,
+        desk: &Desk,
+        sheet: &Sheet,
+        seen: Seen,
+        table: Table,
+        ctx: &dyn BuildContext,
+    ) -> ColoredBox {
+        let colors = Theme::of(ctx).color_scheme;
+        let mut parts: Vec<BoxedView> = Vec::new();
+        for each in Table::ALL {
+            let (shown, kept) = (self.table, self.kept.clone());
+            parts.push(
+                Toggle::new(Text::new(each.name()))
+                    .identifier(format!("table-{}", each.name()))
+                    .selected(each == table)
+                    .on_selected(move |ctx, _| {
+                        kept.leave();
+                        shown.set_if_changed(ctx, each).map(|_| ())
+                    })
+                    .boxed(),
+            );
+        }
+        // The card of the frame tells it in full.
+        let told = seen.chosen.filter(|_| table != Table::Frame);
+        if let Some((mark, told)) = told.and_then(|mark| Some((mark, sheet.told_of(mark)?))) {
+            let said = format!("{}, {}, {}", told.what, told_time(told.spent_us), told.of);
+            let said = Align::new(Alignment::CENTER_RIGHT).child(line(said, colors.on_surface));
+            parts.push(Expanded::new(said).boxed());
+            let hands = self.hands(desk);
+            parts.push(
+                Padding::symmetric(8.0, 0.0)
+                    .child(leap(
+                        "Go to its frame",
+                        &colors,
+                        Some(move |ctx: &mut EventContext<'_>| hands.go_to(ctx, mark)),
+                    ))
+                    .boxed(),
+            );
+        }
+        ColoredBox::new(colors.surface_container).child(
+            Padding::symmetric(12.0, 4.0).child(
+                Row::new(parts)
+                    .spacing(4.0)
+                    .cross_axis_alignment(CrossAxisAlignment::Center),
+            ),
+        )
+    }
+
+    /// The `table` of what is on the chart.
+    fn ledger(&self, desk: &Desk, sheet: &Sheet, seen: Seen, table: Table) -> LayoutBuilder {
+        let (sheet, hands) = (sheet.clone(), self.hands(desk));
+        let (kept, last) = (self.kept.clone(), Rc::clone(&self.extent));
+        // As wide as the chart over it and the names of its rows, and laid out with it.
+        LayoutBuilder::new(move |_ctx, room| {
+            let width = room.max_width - NAMES - 1.0;
+            let Some(shown) = seen.place.shown(&sheet, seen.shown, width) else {
+                return SizedBox::shrink().boxed();
+            };
+            Ledger {
+                extent: extent_on(&sheet, shown, width, &last),
+                sheet: sheet.clone(),
+                table: ValueKey::new(table),
+                chosen: seen.chosen,
+                hands: hands.clone(),
+                kept: kept.clone(),
+            }
+            .boxed()
+        })
+    }
+
     /// What the chosen bar is, or the one under the pointer, and what the time of its frame went to.
     fn details(&self, sheet: &Sheet, seen: Seen) -> LayoutBuilder {
         let (sheet, spent) = (sheet.clone(), Rc::clone(&self.spent));
@@ -514,6 +625,26 @@ impl WorkPaneState {
             let width = room.max_width - NAMES - 1.0;
             details_of(&sheet, seen, width, &spent, ctx)
         })
+    }
+}
+
+/// The segments that were on the chart last: a pointer that moves over it has them told again.
+type LastExtent = Rc<RefCell<Option<(Sheet, Shown, f64, Extent)>>>;
+
+/// The segments of `sheet` on a chart `width` wide that shows `shown`.
+fn extent_on(sheet: &Sheet, shown: Shown, width: f64, last: &LastExtent) -> Extent {
+    let mut last = last.borrow_mut();
+    match &*last {
+        Some((of, was, wide, extent))
+            if (*was, *wide) == (shown, width) && Arc::ptr_eq(&of.segments, &sheet.segments) =>
+        {
+            extent.clone()
+        }
+        _ => {
+            let extent = Extent::of(sheet, &shown, width);
+            *last = Some((sheet.clone(), shown, width, extent.clone()));
+            extent
+        }
     }
 }
 
@@ -616,18 +747,6 @@ fn details_of(
     )
 }
 
-/// A line of `text` in the details.
-fn line(text: impl Into<String>, color: Color) -> Text {
-    Text::new(text.into())
-        .max_lines(1)
-        .overflow(TextOverflow::Ellipsis)
-        .style(
-            TextStyle::new()
-                .with_font_size(skin::NOTE)
-                .with_color(color),
-        )
-}
-
 /// A time at the end of its line.
 fn time(us: f64, color: Color) -> SizedBox {
     SizedBox::width(68.0)
@@ -635,7 +754,7 @@ fn time(us: f64, color: Color) -> SizedBox {
 }
 
 /// What the time of a frame went to, each kind of work as long as it took.
-fn split_of(spent: &Breakdown, colors: &ColorScheme) -> BoxedView {
+pub(super) fn split_of(spent: &Breakdown, colors: &ColorScheme) -> BoxedView {
     let inks = Inks::of(colors);
     let parts = [
         ("Build", spent.build_us, inks.build),

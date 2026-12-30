@@ -8,6 +8,7 @@
 //! line, on one axis for all three.
 
 mod breakdown;
+mod call_tree;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -19,7 +20,8 @@ use flui_protocol::timeline::{
 };
 use flui_protocol::tree::WindowId;
 
-pub use self::breakdown::{Breakdown, Share};
+pub use self::breakdown::{Breakdown, Longest, Placed, Share};
+pub use self::call_tree::{CallNode, CallTree};
 use crate::{Driver, Result};
 
 /// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events. The

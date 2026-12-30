@@ -15,7 +15,6 @@ use flui_sdk::animation::Animation;
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{Rect, Size};
-use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{
     Canvas, CubicBezier, CustomPaintContext, CustomPainter, LineFigure, LineTrack, LitLine,
@@ -27,7 +26,7 @@ use flui_sdk::widgets::{
     CustomPaint, Directionality, MotionScope, RepeatingMotion, RepeatingPhase,
 };
 
-use super::{Fraction, GAP, STOP, STROKE, paint_linear_track, progress_semantics};
+use super::{Fraction, GAP, STOP, STROKE, paint_bar, paint_linear_track, progress_semantics};
 use crate::theme::Theme;
 
 /// One indeterminate cycle.
@@ -313,10 +312,8 @@ impl BarPainter {
             let left = if self.rtl { 1.0 - to } else { from };
             let height = STROKE.min(size.height);
             let top = (size.height - height) / 2.0;
-            canvas.draw_rect(
-                Rect::from_ltwh(left * size.width, top, (to - from) * size.width, height),
-                &Paint::fill(self.bar),
-            );
+            let bar = Rect::from_ltwh(left * size.width, top, (to - from) * size.width, height);
+            paint_bar(canvas, bar, self.bar);
         }
     }
 }

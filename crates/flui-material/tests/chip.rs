@@ -17,7 +17,7 @@
 //! **Not covered here** (see `chip.rs`'s own unit tests instead, since
 //! neither needs a render tree): the M3 default token-table branch
 //! order/combined-state pins, `chip_states`'s pure-query shape, and
-//! `ChipBorderPainter`/`ChipCheckmarkPainter`'s own paint-invocation/
+//! `ChipCheckmarkPainter`'s own paint-invocation/
 //! geometry proofs (real `Canvas`/`DisplayList` recordings).
 
 use crate::common;

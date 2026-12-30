@@ -34,6 +34,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, WindowSubscription};
 
 use crate::anchored_box::AnchoredBox;
+use crate::interaction::focus_reveal::FocusRevealScope;
 use crate::interaction::{
     Action, ActionOutcome, Actions, ActivateIntent, ActivationPressIntent, Asker,
     ButtonActivateIntent, Focus, FocusRing, GestureDetector, Intent, LineShows, Menu, MenuItem,
@@ -47,8 +48,8 @@ use crate::surface_point::surface_point_in_root;
 use crate::{
     Align, BackdropFilter, Center, ClipRRect, ColoredBox, Column, ConstrainedBox, DecoratedBox,
     ExcludeSemantics, Expanded, IntrinsicWidth, NoFit, Padding, PlacementAlignment, PlacementSide,
-    PopupOrigin, PopupPlacement, Row, SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems,
-    ToolbarPlacementWatch,
+    PopupOrigin, PopupPlacement, Row, ScrollListener, SelectionMenu, SelectionPopup, Semantics,
+    SingleChildScrollView, Text, ToolbarItems, ToolbarPlacementWatch,
 };
 use flui_foundation::RenderId;
 use flui_semantics::{HasPopup, SemanticsRole, Toggled};
@@ -816,8 +817,11 @@ impl MenuPanel {
     /// Whether the pointer's way over the panel matters: only a submenu opens
     /// and closes by it.
     fn follows_pointer(&self) -> bool {
-        let has_submenu = |line: &PanelLine| matches!(line.of, RowOf::Submenu(_));
-        self.depth > 0 || self.lines.iter().any(has_submenu)
+        self.depth > 0 || self.has_submenu()
+    }
+
+    fn has_submenu(&self) -> bool {
+        (self.lines.iter()).any(|line| matches!(line.of, RowOf::Submenu(_)))
     }
 
     /// The label of `line`.
@@ -964,7 +968,17 @@ impl ViewState<MenuPanel> for MenuPanelState {
         let column = Column::new(rows.collect::<Vec<BoxedView>>())
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let content = Padding::new(style.padding).child(column);
+        let mut lines = SingleChildScrollView::new()
+            .part_of_menu()
+            .child(column)
+            .boxed();
+        if view.has_submenu() {
+            let (submenus, depth) = (Rc::clone(&view.submenus), view.depth);
+            lines = ScrollListener::new(lines)
+                .on_scroll(move |_ctx, scrolled| submenus.scrolled(depth, scrolled.change))
+                .boxed();
+        }
+        let content = Padding::new(style.padding).child(lines);
         let surface = match &style.backdrop {
             Some(_) if OnPopupSurface::of(ctx) => {
                 let mut surface = style.surface.clone();
@@ -1207,6 +1221,9 @@ impl ViewState<MenuRow> for MenuRowState {
     fn build(&self, view: &MenuRow, ctx: &dyn BuildContext) -> impl IntoView {
         let style = &view.style;
         let enabled = view.shows.is_enabled();
+        if let Some(opener) = view.shows.opener() {
+            drop(opener.scrolls.replace(FocusRevealScope::of(ctx)));
+        }
         let is_open = view.shows.opener().is_some_and(|opener| opener.is_open());
         let height = style.item_height.unwrap_or(if view.min_target.is_finite() {
             view.min_target.max(0.0)

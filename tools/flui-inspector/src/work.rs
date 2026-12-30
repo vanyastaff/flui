@@ -87,12 +87,29 @@ impl Sheet {
         }
     }
 
+    /// `segments` of the recording `take`, of which no subject was learned.
+    #[cfg(test)]
+    pub(crate) fn of_segments(take: Take, segments: Vec<Arc<Segment>>) -> Self {
+        Self {
+            take,
+            reach: reach_of(&segments),
+            segments: segments.into(),
+            subjects: Arc::default(),
+            dropped: 0,
+        }
+    }
+
     /// From the first work it holds to the last, in microseconds from the making of the app's
     /// time line.
     pub(crate) fn span_us(&self) -> Option<(f64, f64)> {
         let (began, _) = self.segments.iter().find_map(|segment| segment.span_us())?;
         let (_, ended) = *self.reach.last()?;
         Some((began, ended))
+    }
+
+    /// Whether what `other` names its subjects is what this one does.
+    pub(crate) fn has_same_subjects(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.subjects, &other.subjects)
     }
 
     /// The name of subject `number`.
@@ -202,7 +219,7 @@ pub(crate) struct Told {
 }
 
 /// Whether `segment` did more than turn: a piece of work was done in it.
-fn did_work(segment: &Segment) -> bool {
+pub(crate) fn did_work(segment: &Segment) -> bool {
     segment.bars.iter().any(|bar| bar.kind != WorkKind::Phase)
 }
 
@@ -519,7 +536,7 @@ impl Sheet {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use flui_driver::protocol::timeline::{
         FrameFact, FrameFactKind, TimedSpan, Timeline, TimelineJournal, WorkEntry,
     };
@@ -559,7 +576,7 @@ mod tests {
         Sheet::of(take(), &read)
     }
 
-    fn take() -> Take {
+    pub(crate) fn take() -> Take {
         Take {
             stage: Stage {
                 run: None,

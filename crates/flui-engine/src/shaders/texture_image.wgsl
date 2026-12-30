@@ -8,7 +8,7 @@
 //
 // The assembly supplies `read_level` and `read_cubic`, which read a level through
 // the sampler (`texture_sampled.wgsl`) or texel by texel (`texture_walked.wgsl`),
-// and `filterSampledImage`. Needs `image_sample.wgsl` beside it.
+// and `filterSampledImage`. Needs `include/nearest.wgsl` and `image_sample.wgsl` beside it.
 
 // An instance's read, as `TexelRead::bits` packs it.
 const READ_LEVEL_MASK: u32 = 15u;
@@ -55,7 +55,7 @@ fn read_at(in: VertexOutput, uv: vec2<f32>) -> vec2<f32> {
         return uv;
     }
     let size = vec2<f32>(textureDimensions(texture_view, 0));
-    return (floor(uv * size) + vec2<f32>(0.5)) / size;
+    return (nearestTexelAt(uv * size) + vec2<f32>(0.5)) / size;
 }
 
 fn read_point(in: VertexOutput, uv: vec2<f32>) -> vec4<f32> {

@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 
-use flui_layer::LayerTree;
+use flui_layer::{LayerTree, TrackTime};
 
 use crate::{
     device::readback::drain,
@@ -154,7 +154,7 @@ impl HeadlessRenderer {
     /// when the readback's copy does not finish in time; otherwise [`Error`]
     /// when the render pass fails.
     pub fn render_scene(&self, scene: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
-        self.render_content(scene, size)
+        self.render_content(scene, size, TrackTime::REST)
     }
 
     /// [`render_scene`](Self::render_scene) for a tree the caller keeps, made
@@ -166,6 +166,7 @@ impl HeadlessRenderer {
         self.render_content(
             &flui_layer::Scene::from_version(flui_layer::SceneVersion::from_tree(tree)),
             size,
+            TrackTime::REST,
         )
     }
 
@@ -346,7 +347,7 @@ impl HeadlessRenderer {
             {
                 *last_slot = Some(slot);
             }
-            context.render_slot(slot, scene)?;
+            context.render_slot(slot, scene, TrackTime::REST)?;
             let raw = context.read_slot_bytes(slot, 8)?;
             let mut out = Vec::with_capacity(raw.len() / 8);
             for px in raw.as_chunks::<8>().0 {
@@ -365,7 +366,12 @@ impl HeadlessRenderer {
         Ok(pixels)
     }
 
-    fn render_content(&self, content: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
+    fn render_content(
+        &self,
+        content: &flui_layer::Scene,
+        size: (u32, u32),
+        at: TrackTime,
+    ) -> Result<Vec<u8>> {
         let mut capture = self
             .capture
             .try_borrow_mut()
@@ -393,7 +399,7 @@ impl HeadlessRenderer {
             {
                 *last_slot = Some(slot);
             }
-            context.render_slot(slot, content)?;
+            context.render_slot(slot, content, at)?;
             context.read_slot(slot)
         })();
         // A capture is synchronous, so it returns once its work has retired,
@@ -427,8 +433,10 @@ impl flui_layer::testing::Rasterize for HeadlessRenderer {
         &self,
         tree: &LayerTree,
         size: (u32, u32),
+        at: TrackTime,
     ) -> std::result::Result<Vec<u8>, flui_layer::testing::RasterizeError> {
-        Ok(self.render_layer_tree(tree, size)?)
+        let version = flui_layer::SceneVersion::from_tree(tree);
+        Ok(self.render_content(&flui_layer::Scene::from_version(version), size, at)?)
     }
 }
 
