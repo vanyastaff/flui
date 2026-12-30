@@ -2,6 +2,7 @@ mod animated_backdrop_blur;
 mod animated_blur;
 mod animated_clip;
 mod animated_decorated_box;
+mod animated_matrix;
 mod animated_mesh_gradient;
 mod animated_opacity;
 mod animated_transform;
@@ -44,6 +45,7 @@ pub use animated_clip::{
     AnimatedClipShape, RenderAnimatedClip, RenderAnimatedClipRRect, RenderAnimatedClipRSuperellipse,
 };
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
+pub use animated_matrix::RenderAnimatedMatrix;
 pub use animated_mesh_gradient::RenderAnimatedMeshGradient;
 pub use animated_opacity::*;
 pub use animated_transform::{

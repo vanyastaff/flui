@@ -1,14 +1,14 @@
-//! The viewer's snap-back: how far a gesture shows the scene past its bounds,
+//! The snap-back of a scene: how far a gesture shows the scene past its bounds,
 //! with resistance, and the springs that bring it back.
 //!
 //! A gesture accumulates its *travel* past the bounds unresisted: viewport
 //! pixels for a pan, the natural logarithm of the factor for a scale. What
-//! the viewer shows is the *overlay*: the travel through a resistance curve
+//! is shown is the *stretch*: the travel through a resistance curve
 //! that never reaches its limit, so a contact can pull the scene at most one
 //! viewport past its edge and zoom it at most [`SCALE_LIMIT`] past a bound.
 
 use flui_animation::{SimulationError, SpeedLimit, SpringDescription, SpringSimulation, Tolerance};
-use flui_foundation::geometry::{Matrix4, Offset};
+use flui_foundation::geometry::Offset;
 
 /// How hard the rubber band pulls back: the iOS scroll view's coefficient.
 const RESISTANCE: f64 = 0.55;
@@ -25,19 +25,19 @@ pub(super) struct Travel {
     pub(super) log_scale: f64,
 }
 
-/// What the viewer shows over its in-bounds transform.
+/// What is shown over a place that is inside its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(super) struct Overlay {
+pub(crate) struct SceneStretch {
     /// The scene's displacement past its boundary, viewport pixels.
-    pub(super) pan: Offset<f64>,
+    pub(crate) pan: Offset<f64>,
     /// The logarithm of the scale shown past a bound.
-    pub(super) log_scale: f64,
-    /// The viewport point the scale overlay is about.
-    pub(super) focal: Offset<f64>,
+    pub(crate) log_scale: f64,
+    /// The point of the view the scale is about.
+    pub(crate) focal: Offset<f64>,
 }
 
-impl Overlay {
-    /// The overlay `travel` shows in a `width` × `height` viewport.
+impl SceneStretch {
+    /// The stretch `travel` shows in a `width` × `height` viewport.
     pub(super) fn of(travel: Travel, focal: Offset<f64>, width: f64, height: f64) -> Self {
         Self {
             pan: Offset::new(resist(travel.pan.dx, width), resist(travel.pan.dy, height)),
@@ -46,7 +46,7 @@ impl Overlay {
         }
     }
 
-    /// The travel that shows this overlay: a gesture that catches a
+    /// The travel that shows this stretch: a gesture that catches a
     /// snap-back continues from where the scene is.
     pub(super) fn travel(self, width: f64, height: f64) -> Travel {
         Travel {
@@ -59,31 +59,13 @@ impl Overlay {
         self.pan == Offset::ZERO && self.log_scale == 0.0
     }
 
-    /// This overlay `fraction` of the way from rest.
+    /// This stretch `fraction` of the way from rest.
     pub(super) fn scaled(self, fraction: f64) -> Self {
         Self {
             pan: self.pan * fraction,
             log_scale: self.log_scale * fraction,
             focal: self.focal,
         }
-    }
-
-    /// The viewport-space transform applied over the in-bounds one, or
-    /// `None` when it is not finite.
-    pub(super) fn matrix(self) -> Option<Matrix4> {
-        let factor = self.log_scale.exp();
-        let shift = self.pan + self.focal;
-        if !factor.is_finite() || factor <= 0.0 || !shift.is_finite() || !self.focal.is_finite() {
-            return None;
-        }
-        let matrix = Matrix4::translation(shift.dx, shift.dy, 0.0)
-            * Matrix4::scaling(factor, factor, 1.0)
-            * Matrix4::translation(-self.focal.dx, -self.focal.dy, 0.0);
-        matrix
-            .to_col_major_array()
-            .iter()
-            .all(|value| value.is_finite())
-            .then_some(matrix)
     }
 }
 
@@ -114,7 +96,7 @@ fn spring() -> Result<SpringDescription, SimulationError> {
     SpringDescription::with_damping_ratio(1.0, 400.0, 1.0)
 }
 
-/// The run that brings a released overlay back: its fraction, from one to
+/// The run that brings a released stretch back: its fraction, from one to
 /// rest.
 pub(super) fn release_run() -> Result<SpringSimulation, SimulationError> {
     SpringSimulation::try_new(
