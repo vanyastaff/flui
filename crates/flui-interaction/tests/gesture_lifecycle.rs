@@ -1029,6 +1029,25 @@ fn held_arena_swept_on_up_leaves_room_for_the_next_contact() {
     assert!(arena.is_empty());
 }
 
+fn a_contest_waits_for_every_member_that_holds_it() {
+    let arena = GestureArena::new();
+    let pointer = PointerId::new(std::num::NonZeroU64::MIN);
+    let members: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+    let entries = members.each_ref().map(|member| arena.add(pointer, member));
+    arena.close(pointer);
+    entries[0].hold();
+    entries[1].hold();
+    entries[0].sweep();
+    entries[0].resolve(GestureDisposition::Rejected);
+    entries[0].release();
+    assert!(arena.contains(pointer), "the second member still holds");
+    assert_eq!(members[1].get(), (0, 0));
+    entries[1].resolve(GestureDisposition::Rejected);
+    entries[1].release();
+    assert_eq!(members[2].get(), (1, 0), "the member that never held wins");
+    assert!(arena.is_empty());
+}
+
 fn standalone_arena_capacity_does_not_refuse_contacts() {
     for capacity in [0, 1] {
         let arena = GestureArena::with_capacity(capacity);
@@ -1733,6 +1752,10 @@ fn gesture_lifecycle_matrix() {
         (
             "held_arena_swept_on_up_leaves_room_for_the_next_contact",
             held_arena_swept_on_up_leaves_room_for_the_next_contact,
+        ),
+        (
+            "a_contest_waits_for_every_member_that_holds_it",
+            a_contest_waits_for_every_member_that_holds_it,
         ),
         (
             "mouse_drift_beyond_the_precise_slop_cancels_taps_and_presses",

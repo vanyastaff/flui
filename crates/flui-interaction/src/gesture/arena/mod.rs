@@ -744,16 +744,19 @@ impl GestureArenaEntry {
     }
 
     /// Hold this exact arena generation against a pointer-up sweep.
+    ///
+    /// The hold is this member's own: the sweep waits until every member that holds has let go.
     pub fn hold(&self) {
         if self.arena.shared.owner_closed.get() {
             return;
         }
         if let Some(slot) = self.slot.upgrade() {
-            GestureArena::hold_slot(&slot);
+            slot.data.borrow_mut().hold(&self.member);
         }
     }
 
-    /// Release a hold on this exact arena generation.
+    /// Let go of this member's hold on this exact arena generation. The sweep that came meanwhile
+    /// runs when no other member holds.
     pub fn release(&self) {
         self.arena.run_owned_recovery(|scope| {
             self.release_with_recovery(scope);
@@ -765,7 +768,8 @@ impl GestureArenaEntry {
             return;
         }
         if let Some(slot) = self.slot.upgrade() {
-            self.arena.release_slot_with_recovery(&slot, recovery);
+            self.arena
+                .release_slot_with_recovery(&slot, &self.member, recovery);
         }
     }
 
@@ -788,8 +792,8 @@ impl GestureArenaEntry {
             if entry.is_resolved {
                 return;
             }
-            entry.release();
-            entry.has_pending_sweep
+            entry.release(&self.member);
+            (entry.has_pending_sweep && !entry.is_held())
                 || matches!(
                     entry.follow_up(),
                     ArenaFollowUp::DeferDefault | ArenaFollowUp::ResolveInFavorOf(_)
@@ -2286,16 +2290,17 @@ impl GestureArena {
         self.resolve_entry(pointer, &slot, member.clone(), GestureDisposition::Rejected);
     }
 
-    fn hold_slot(slot: &Rc<ArenaSlot>) {
-        slot.data.borrow_mut().hold();
-    }
-
-    fn release_slot_with_recovery(&self, slot: &Rc<ArenaSlot>, recovery: &mut RecoveryScope<'_>) {
+    fn release_slot_with_recovery(
+        &self,
+        slot: &Rc<ArenaSlot>,
+        holder: &Weak<dyn GestureArenaMember>,
+        recovery: &mut RecoveryScope<'_>,
+    ) {
         let mut should_sweep = false;
         recovery.run_classified(FailureClass::Unknown, |_| {
             let mut entry = slot.data.borrow_mut();
-            entry.release();
-            should_sweep = std::mem::take(&mut entry.has_pending_sweep);
+            entry.release(holder);
+            should_sweep = !entry.is_held() && std::mem::take(&mut entry.has_pending_sweep);
         });
         if should_sweep {
             self.sweep_slot_with_recovery(slot, recovery);
@@ -2398,7 +2403,7 @@ impl GestureArena {
                 }
                 return;
             }
-            if entry.is_held || entry.has_blocked_fallback() {
+            if entry.is_held() || entry.has_blocked_fallback() {
                 // The pointer is up: its held generation leaves the active
                 // map, so the pointer's next Down opens a fresh arena instead
                 // of being refused by this closed one. Exact entry handles and
@@ -2539,7 +2544,7 @@ impl GestureArena {
                         batch.deadlines.withdraw_generation(slot.generation);
                         continue;
                     }
-                    if entry.is_held || entry.has_blocked_fallback() {
+                    if entry.is_held() || entry.has_blocked_fallback() {
                         entry.has_pending_sweep = true;
                         self.shared
                             .retained
@@ -2939,7 +2944,7 @@ impl GestureArena {
     /// Check if an arena is held.
     pub fn is_held(&self, pointer: PointerId) -> bool {
         self.inspection_slot(pointer)
-            .is_some_and(|slot| slot.data.borrow().is_held)
+            .is_some_and(|slot| slot.data.borrow().is_held())
     }
 
     /// Check if an arena is open (accepting new members).
@@ -2981,7 +2986,7 @@ impl GestureArena {
                 entry.prune_departed();
                 let orphans = entry.reject_orphans();
                 let follow_up = if entry.has_pending_sweep
-                    && !entry.is_held
+                    && !entry.is_held()
                     && !entry.is_resolved
                     && !entry.has_blocked_fallback()
                 {
@@ -3032,7 +3037,8 @@ impl GestureArena {
                 let verdict = {
                     let mut entry = slot.data.borrow_mut();
                     entry.prune_departed();
-                    if entry.has_pending_sweep && !entry.is_held && !entry.has_blocked_fallback() {
+                    if entry.has_pending_sweep && !entry.is_held() && !entry.has_blocked_fallback()
+                    {
                         entry.has_pending_sweep = false;
                         Verdict::Swept(entry.sweep())
                     } else {

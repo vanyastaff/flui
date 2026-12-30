@@ -183,6 +183,8 @@ mod geometry_observer;
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]
 mod gesture_detector_advanced;
+#[path = "gesture_model.rs"]
+mod gesture_model;
 #[path = "grid.rs"]
 mod grid;
 mod haptics;
