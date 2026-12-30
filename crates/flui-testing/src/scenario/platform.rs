@@ -17,18 +17,22 @@ use flui_interaction::ids::InputSurface;
 use flui_platform::menu::{MenuBarPicture, MenuEntryId};
 use flui_platform::native_view::NativeViewPlacement;
 use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
+use flui_platform::text::store::TextStoreStatus;
 use flui_platform::{
-    Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, PlatformWindow,
-    SoftKeyboard, SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
+    BackGestureEvent, Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput,
+    PlatformWindow, SoftKeyboard, SystemNotice, SystemPreferences, WindowExecutionState,
+    WindowInsets,
 };
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
+use flui_semantics::ActionOutcome;
 use flui_semantics::platform::AccessibilityActionListener;
 use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
 
-use super::headless::Headless;
+use super::headless::{Headless, Observed};
 use super::target::Target;
 use super::tester::Tester;
+use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, invoke_semantics_action};
 use crate::host::{HeadlessHost, ScriptedClipboard, ScriptedPrimarySelection};
 
 /// What the platform reports to a [`Headless`] tester's window, lent by [`Tester::platform`].
@@ -234,6 +238,15 @@ where
     pub fn system_back(&mut self) -> bool {
         self.query("platform.system_back", |host| {
             host.simulate_system_back(host.primary_window())
+        })
+    }
+
+    /// One report of a predictive Back under way, as the system sends each while the finger moves;
+    /// whether the window took it. The next frame shows the page where the report puts it.
+    #[track_caller]
+    pub fn back_gesture(&mut self, event: BackGestureEvent) -> bool {
+        self.query("platform.back_gesture", |host| {
+            host.simulate_back_gesture(host.primary_window(), event)
         })
     }
 
@@ -450,6 +463,16 @@ where
         })
     }
 
+    /// What the window last told the platform of the text field that takes input: whether its text is
+    /// secret, whether it holds one line, and what it asks of the keyboard and the input method;
+    /// `None` before any field took input.
+    #[track_caller]
+    pub fn text_field_status(&mut self) -> Option<TextStoreStatus> {
+        self.query("platform.text_field_status", |host| {
+            host.window().ime_field_statuses()?.pop()
+        })
+    }
+
     /// Deliver an external OS drag-and-drop `event` (`Entered`, `Moved`,
     /// `Dropped`, `Left`) to the window.
     #[track_caller]
@@ -483,5 +506,48 @@ where
         };
         self.tester.returned(&step, ());
         outcome
+    }
+}
+
+impl TestPlatform<'_, Observed> {
+    /// The accessibility tree the window last published to the platform's accessibility adapter,
+    /// every update of it folded in: what a screen reader is told, in AccessKit's own terms. A
+    /// [`Node`](super::Node) carries what an agent acts on; this is for the rest, such as a live
+    /// region, a placeholder or an invalid state. A frame publishes what it changed, so the tree is
+    /// that of the last frame. A window with no agent collects no semantics and has none to read.
+    #[track_caller]
+    pub fn accessibility_tree(&mut self) -> A11yTree {
+        self.query("platform.accessibility_tree", |host| {
+            host.published_a11y_tree(host.primary_window())
+                .expect("BUG: a window with an agent has published its semantics")
+        })
+    }
+
+    /// Hand the window one request of assistive technology for a node of its
+    /// [tree](Self::accessibility_tree), and what came of it. The handler has run when this
+    /// returns, and no frame has: a second request can reach the node before the application shows
+    /// what the first did. [`Tester::semantics_action`] finds its element, waits for it and shows
+    /// the frame after; this is for the actions and the refusals that verb has no word for.
+    ///
+    /// # Errors
+    ///
+    /// [`InvokeActionError`]: the request names no node, asks for an action FLUI has no counterpart
+    /// of, or the node does not take it now.
+    #[track_caller]
+    pub fn accessibility_action(
+        &mut self,
+        request: ActionRequest,
+    ) -> Result<ActionOutcome, InvokeActionError> {
+        self.query("platform.accessibility_action", |host| {
+            let presentation = host.primary_window().presentation_id();
+            let pipeline = host
+                .ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .expect("BUG: a mounted window has a pipeline");
+            host.enter(|ui_runtime| {
+                invoke_semantics_action(ui_runtime, presentation, &pipeline, request)
+            })
+        })
     }
 }
