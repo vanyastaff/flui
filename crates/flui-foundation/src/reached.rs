@@ -1,6 +1,6 @@
 //! Whether a program ever comes to a place in its code (ADR-0594).
 //!
-//! The marks here are for code that a match makes reachable from every
+//! A mark is for code that a match makes reachable from every
 //! program although few programs make the value it is for. The place that
 //! makes the value marks a [`Reached`], and the code behind the match asks
 //! for the mark. Where the whole program is optimised at once (`lto = "fat"`)

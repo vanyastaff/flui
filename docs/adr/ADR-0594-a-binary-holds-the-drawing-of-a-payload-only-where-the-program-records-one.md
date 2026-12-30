@@ -54,30 +54,45 @@ What keeps the code of a kind of payload out of a program that never records one
 Chosen option: 4, because it covers every kind at one seam, changes no API and moves no code,
 while 3 covers 3D alone and publishes a trait over GPU types to do it.
 
-### §1. A mark is set where a value is made and asked for where it is read
+### §1. Each kind of payload has a mark
 
 `flui_foundation::reached::Reached` is a flag with two operations: `mark` sets it, `expect_marked`
 panics when it is not set. It goes from false to true once and has no way back. Each is a private
-`static`, and there is one per kind of payload and one for the engine's recorded spatial
-operation. These statics are process-global state that ADR-0097 §2 permits: a mark says that the
-program came to a line of its code, which is a fact of the program and not of a UI runtime, and
-the one thing it decides is whether a reader panics.
+`static`, one per kind of payload. These statics are process-global state that ADR-0097 §2
+permits: a mark says that the program came to a line of its code, which is a fact of the program
+and not of a UI runtime, and the one thing it decides is whether a reader panics.
 
-### §2. A payload is marked in `into_stored` and asked for by every reader
+### §2. A type sets the mark and asks for it
 
-- `payload_kinds!` in `payload.rs` declares the kinds. It writes `into_stored`, the only maker of
-  an entry, which marks the kind, and `from_stored`, which asks for the mark.
-- A match over every kind (the fingerprint, the finite check, the comparison with the last entry,
-  the depth of live surfaces) goes over `StoredPayload::of_recorded_kind`, which asks for the
-  mark of the entry's kind first.
-- `SpatialOp::draws_anything`, which replay asks before it prepares or draws a scene, and the join
-  of scenes encoded on a worker ask for the engine's mark, which `emit_spatial_op`, the only maker
-  of `DrawItem::Spatial`, sets.
+```rust
+pub struct Recorded<T>(T); // the field is private to its module
 
-An entry comes to exist in `into_stored` or as the clone of one that did: a list appended to
+impl<T: MarkedKind> Recorded<T> {
+    pub(super) fn new(payload: T) -> Self; // marks the kind
+    pub(crate) fn read(&self) -> &T;       // panics where the kind is not marked
+}
+```
+
+Every variant of a list's payload entry holds a `Recorded`, so the payload is reached by `read`
+alone: a list's reader through `DrawCommand::payload`, and the fingerprint, the finite check, the
+comparison with the last entry and the depth of live surfaces in their matches over the kinds. A
+reader that asks for nothing does not compile. `payload_kinds!` in `payload.rs` declares the
+kinds and their marks.
+
+The engine keeps what it records of a scene in a `SpatialOp`, made from a list's
+`SpatialPlacement` alone. Replay asks `Payload::expect_recorded` for that kind before it prepares
+or draws one, and before it joins scenes encoded on a worker. A mark of the engine's own, set
+where the operation is made, is not enough: the optimiser would have to fold the first mark, drop
+the maker behind it and only then fold the second, and in the counter it did not.
+
+An entry comes to exist in `Recorded::new` or as the clone of one that did: a list appended to
 another, a retained or a cached list and an owned command copy entries, and no list is decoded
-from bytes. So an entry whose kind is not marked cannot be, and a reader that meets one panics
-with `BUG:` in every build.
+from bytes. One case is left. A scene plugin (ADR-0311) is an image with its own copy of the
+framework and its own marks, so the host's are not set by what the plugin records.
+`DisplayList::accept_from_other_images` marks every kind, and the plugin's loader calls it before
+the first scene, which also keeps the drawing of every kind in a host that loads plugins. An
+entry whose kind is not marked is a defect, and a reader that meets one panics with `BUG:` in
+every build.
 
 ### §3. The mark is relaxed
 
@@ -94,7 +109,7 @@ x86_64 and AArch64 the load is a plain load of a byte.
 | `lto = "fat"`, which the `flui create` templates write for release | the optimiser sees the whole program; a mark nobody sets is a constant, the reader ends in its panic, and the code behind it is not in the binary |
 | `lto = "thin"`, `lto = false`, a development build | nothing is left out, and the program does the same |
 | wasm32 in release | as the first row: the templates' profile applies to it |
-| Hot reload | one image holds the framework (ADR-0394), so the marks are one; a development build leaves nothing out. A list made by one image and read by another that holds its own marks would panic |
+| Hot reload | one image holds the framework (ADR-0394), so the marks are one, and a development build leaves nothing out. A scene plugin is the exception of §2 |
 
 ### §5. The pipelines' warm-up does not ask
 
@@ -118,8 +133,9 @@ warm-up's pipelines for scenes and their shaders' text stay in every binary.
 
 ### Confirmation
 
-- A kind of payload that is not declared in `payload_kinds!` does not compile: `Payload` is sealed
-  by a trait the macro alone implements, and `of_recorded_kind` matches every variant.
+- A payload is behind `Recorded::read`, so the compiler refuses a reader that does not ask, and a
+  kind that `payload_kinds!` does not declare has no entry to be kept in.
+- `the_host_reads_a_payload_the_plugin_recorded` holds the scene plugin.
 - `a_value_read_before_its_making_is_marked_is_refused_aloud` holds the panic, and
   `a_thread_that_is_handed_a_value_finds_its_making_marked` the hand-over.
 - The `size` job fails when a function that draws one of the four kinds is in the counter's

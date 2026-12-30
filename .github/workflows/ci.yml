@@ -264,7 +264,6 @@ jobs:
           minor=$(sed -n 's/^channel = "\([0-9]*\.[0-9]*\)\.[0-9]*"[[:space:]]*$/\1/p' rust-toolchain.toml)
           [ -n "$minor" ] || { echo "::error::rust-toolchain.toml names no x.y.z channel"; exit 1; }
           failed=0
-          unused_drawing perf-counter perf-counter || failed=1
           m=${minor//./\\.}
           # Each source has to state the minor in its own form.
           require() {  # require <file> <extended regex>
@@ -310,7 +309,6 @@ jobs:
             | jq -r '.packages[].targets[] | select(.kind == ["test"]) | .src_path')
           [ -n "$targets" ] || { echo "::error::cargo metadata listed no test target"; exit 1; }
           failed=0
-          unused_drawing perf-counter perf-counter || failed=1
           crates=0
           while read -r manifest; do
             grep -qE '^[[:space:]]*autotests[[:space:]]*=[[:space:]]*false' "$manifest" || continue
@@ -391,7 +389,6 @@ jobs:
           set -euo pipefail
           shopt -s dotglob
           failed=0
-          unused_drawing perf-counter perf-counter || failed=1
           for f in changelog.d/*; do
             name=$(basename "$f")
             [ "$name" = README.md ] && continue
@@ -446,7 +443,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           failed=0
-          unused_drawing perf-counter perf-counter || failed=1
           actionlint || failed=1
           tools/main-runs.test.sh || failed=1
           tools/pull-request-runs.test.sh || failed=1
@@ -1451,28 +1447,6 @@ jobs:
             awk '{ crate = match($0, /flui_[a-z_]+::/) ? substr($0, RSTART, RLENGTH - 2) : "dependencies"
                 bytes[crate] += $1 } END { for (crate in bytes) print bytes[crate], crate }' | sort -rn
           }
-          # unused_drawing <project> <binary>: fails when the counter, which
-          # draws none of them, holds the code of a kind of drawing few programs
-          # use. That it is left out rests on the optimiser (ADR-0594), so a
-          # compiler update can bring it back. Each name is the function that
-          # draws one kind, and has to be in the sources still, or its absence
-          # from the binary would say nothing.
-          unused_drawing() {
-            local artifact symbols name failed=0
-            artifact=$(CARGO_PROFILE_RELEASE_STRIP=none artifact_of "$@")
-            symbols=$(nm --defined-only --demangle "$artifact")
-            for name in prepare_scene3d_passes draw_mesh_gradient \
-                draw_shaded_vertices draw_atlas_painted; do
-              if ! grep -rqE "fn $name\b" crates/flui-engine/src; then
-                echo "::error::no function $name in flui-engine: name the one that draws its kind here"
-                failed=1
-              elif grep -qE "::$name\b" <<< "$symbols"; then
-                echo "::error::the counter holds $name, which nothing in it calls for (ADR-0594)"
-                failed=1
-              fi
-            done
-            return "$failed"
-          }
           create perf-counter
           # One assignment each, so a failed build stops the step (`set -e`).
           declare -A bytes
@@ -1487,7 +1461,22 @@ jobs:
           bytes[counter_element_bytes]=$(awk 'index($0, "flui_view::element::") { sum += $1 }
             END { print sum + 0 }' "$functions")
           failed=0
-          unused_drawing perf-counter perf-counter || failed=1
+          # The functions that draw what few programs draw: 3D scenes, mesh
+          # gradients, vertices and sprite atlases. The counter draws none of
+          # them, and the optimiser leaves them out of it (ADR-0594), which no
+          # compiler promises: an update that brings one back fails here. Each
+          # name has to be a function of the engine still, or its absence from
+          # the counter would say nothing.
+          for name in prepare_scene3d_passes draw_mesh_gradient \
+              draw_shaded_vertices draw_atlas_painted; do
+            if ! grep -rqE "fn $name\b" crates/flui-engine/src; then
+              echo "::error::flui-engine has no function $name: name here the one that draws its kind"
+              failed=1
+            elif grep -qE "::$name\b" "$functions"; then
+              echo "::error::the counter holds $name, which nothing it draws needs (ADR-0594)"
+              failed=1
+            fi
+          done
           {
             echo "### Release sizes"
             echo
