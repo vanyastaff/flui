@@ -31,6 +31,9 @@ name: Fuzz
 # limits, runs it again with the same flags, and its fix adds the input's case
 # to the owning crate's tests (docs/testing.md, "Fuzzing").
 #
+# The `models` job runs the models of the widgets over many more random cases
+# than a pull request does (docs/testing.md, "A deep run of the models").
+#
 # No pull request runs it (ADR-0376): a change to a target, its seeds or what it
 # is built from runs the workflow on its branch (`gh workflow run Fuzz --ref
 # <branch>`) at the head that merges, and the night's run sees every other
@@ -204,9 +207,47 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # The models of the widgets and of the composition ledger, whose random cases
+  # are drawn anew each night, 64 times as many as a pull request's run draws. They
+  # are not targets of the matrix above: under coverage counters and the sanitizer
+  # a case of a mounted Router takes most of a second, against some 5 ms here.
+  models:
+    name: models
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      # cargo test, not nextest, whose limit on one test is ten minutes. A filter
+      # that matches nothing passes, so the count of what ran is held here.
+      # A failure prints the shortest steps proptest found.
+      - name: The models, 64 times their cases
+        env:
+          FLUI_CASES_TIMES: 64
+        run: |
+          set -euo pipefail
+          models() {
+            local count=$1 package=$2 binary=$3; shift 3
+            cargo test --locked -p "$package" --test "$binary" -- --exact "$@" 2>&1 | tee "$RUNNER_TEMP/models.log"
+            grep -q "test result: ok. $count passed" "$RUNNER_TEMP/models.log" \
+              || { echo "::error::$binary did not run the $count models it is asked for"; exit 1; }
+          }
+          models 3 flui-widgets widgets_it \
+            editing_model::a_controller_does_what_the_model_of_editing_says \
+            router_model::a_router_does_what_the_model_of_its_stack_says \
+            branches_model::the_tabs_keep_what_the_model_of_their_stacks_keeps
+          models 1 flui-interaction interaction_it \
+            composition_ledger::the_ledger_follows_the_reference
+
   report:
     name: report
-    needs: [fuzz]
+    needs: [fuzz, models]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -225,9 +266,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
         with:
           title: Fuzzing failed on main
-          outcome: ${{ needs.fuzz.result }}
+          outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
           body: >-
-            A fuzz job failed on main. Its log says which it was: a target
+            A job of the Fuzz workflow failed on main. Its log says which it was: a model
+            of `models` that no longer holds (the log prints the shortest steps), a target
             that found an input (uploaded as `fuzz-findings-<target>`, and
             replayed as docs/testing.md "Fuzzing" shows), a build that broke,
             or a run out of time:

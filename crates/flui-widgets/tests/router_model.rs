@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::Listenable as _;
-use flui_foundation::testing::goals::{Goal, Goals};
+use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_testing::scenario::Tester;
 use flui_view::navigation::RoutePath;
 use flui_widgets::__test_access::NavigatorHandle;
@@ -1485,8 +1485,8 @@ fn a_router_does_what_the_model_of_its_stack_says() {
         vacant: goals.must("the guard, asked again, left nothing"),
     };
     let rules = option::weighted(0.3, vec((place(), verdict()), 1..4));
-    let cases = (vec(place(), 0..4), rules, steps());
-    proptest!(ProptestConfig::with_cases(1024), |((opens, closed, steps) in cases)| {
+    let navigated = (vec(place(), 0..4), rules, steps());
+    proptest!(ProptestConfig::with_cases(cases(1024)), |((opens, closed, steps) in navigated)| {
         let mut rules = Rules::default();
         for (page, verdict) in closed.unwrap_or_default() {
             rules.set(&page, Some(verdict));
