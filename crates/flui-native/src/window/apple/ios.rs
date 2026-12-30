@@ -1723,10 +1723,7 @@ pub struct IOSWindow {
     /// The device's screen it keeps lit.
     screen_on: ScreenOn<screen::LitScreen>,
     /// The input regions last projected, and the screen edges they reach.
-    input_regions: RefCell<(
-        crate::input::regions::ProjectedInputRegions,
-        crate::window::apple::geometry::screen_edges::DeferredEdges,
-    )>,
+    input_regions: RefCell<crate::window::apple::geometry::screen_edges::EdgeDeferral>,
     /// What the table's positions made for this window: its actuator, shared
     /// so its Core Haptics engine lives as long as the window, its system
     /// chrome, its text input and its bridge.
@@ -1924,7 +1921,7 @@ impl SceneWindow for IOSWindow {
             .sampling
             .set(SamplingAdmission::Constructing);
         // Copied out first: no borrow is held across the controller's `init`.
-        let edges = self.input_regions.borrow().1;
+        let edges = self.input_regions.borrow().edges();
         let controller = self.status_bar.attach_controller(marker, rect_edge(edges));
         controller.setView(Some(&native.root));
         let window = UIWindow::initWithWindowScene(marker.alloc(), scene);
@@ -2769,8 +2766,8 @@ impl PlatformWindow for IOSWindow {
     }
 
     /// UIKit defers system gestures per screen edge, not per rectangle: the window
-    /// projects the regions, and when the projection changed defers each edge an
-    /// exclusion region reaches (`preferredScreenEdgesDeferringSystemGestures`). A region
+    /// defers each edge an exclusion region reaches in its size
+    /// (`preferredScreenEdgesDeferringSystemGestures`). A region
     /// clear of every edge has no UIKit equivalent and defers nothing.
     ///
     /// Taken on the owner thread, as the window is neither `Send` nor `Sync`:
@@ -2794,31 +2791,15 @@ impl PlatformWindow for IOSWindow {
             .native_parts
             .replace(parts);
         let (size, scale) = {
-            let metrics = *self.metrics.borrow();
-            let size = Size::new(
-                metrics.scale.to_device(metrics.size.width).round() as i32,
-                metrics.scale.to_device(metrics.size.height).round() as i32,
-            );
-            (size, metrics.scale)
+            let metrics = self.metrics.borrow();
+            (metrics.size, metrics.scale)
         };
-        // Projected with the cell not borrowed while `tracing` reports a
-        // dropped region (`update_in`).
-        let changed = crate::input::regions::ProjectedInputRegions::update_in(
+        let changed = crate::window::apple::geometry::screen_edges::EdgeDeferral::update_in(
             &self.input_regions,
-            |state| &mut state.0,
             regions,
             scale,
-            None,
-        )
-        .then(|| {
-            let mut state = self.input_regions.borrow_mut();
-            let (projection, edges) = &mut *state;
-            *edges = crate::window::apple::geometry::screen_edges::DeferredEdges::of(
-                projection.sent(),
-                size,
-            );
-            *edges
-        });
+            size,
+        );
         if let Some(edges) = changed {
             self.status_bar.defer_edges(self.main, rect_edge(edges));
         }
