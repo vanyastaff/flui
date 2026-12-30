@@ -129,6 +129,10 @@ mod cases {
             "a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it",
             a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it,
         ),
+        (
+            "a_minimized_window_comes_back_in_the_mode_it_is_asked_for",
+            a_minimized_window_comes_back_in_the_mode_it_is_asked_for,
+        ),
         ("the_x11_window_conforms", the_x11_window_conforms),
         (
             "a_window_names_itself_to_a_portal_by_its_xid",
@@ -3003,18 +3007,44 @@ mod cases {
     fn a_window_of_a_fixed_size_covers_the_screen_and_returns_to_it() {
         use WindowCommand::{SetMode, SetResizable};
         for mode in [WindowMode::Maximized, WindowMode::Fullscreen] {
-            for commands in [
-                [SetResizable(false), SetMode(mode)],
-                [SetMode(mode), SetResizable(false)],
-            ] {
-                let case = format!("{commands:?}");
+            // Each step is what the window is asked in one turn, with the
+            // window manager's answers after it.
+            let ways: [(&[&[WindowCommand]], _); 4] = [
+                (&[&[SetResizable(false)], &[SetMode(mode)]], true),
+                (&[&[SetMode(mode)], &[SetResizable(false)]], true),
+                (
+                    &[
+                        &[SetMode(mode)],
+                        &[SetMode(WindowMode::Minimized)],
+                        &[SetResizable(false)],
+                        &[SetMode(mode)],
+                    ],
+                    true,
+                ),
+                (
+                    &[
+                        &[SetMode(mode)],
+                        &[SetMode(WindowMode::Normal), SetResizable(false)],
+                    ],
+                    false,
+                ),
+            ];
+            for (steps, covers) in ways {
+                let case = format!("{steps:?}");
                 let mut fixture = X11Fixture::open("fixed, over the screen");
-                for command in commands {
-                    fixture.window.admit_and_apply(command).expect("applied");
+                for step in steps {
+                    for command in *step {
+                        fixture
+                            .window
+                            .admit_and_apply(command.clone())
+                            .expect("applied");
+                    }
                     fixture.settle();
                 }
-                assert_eq!(fixture.window.state().mode, mode, "{case}");
-                assert_eq!(held_between(&fixture), None, "{case}");
+                if covers {
+                    assert_eq!(fixture.window.state().mode, mode, "{case}");
+                    assert_eq!(held_between(&fixture), None, "{case}");
+                }
                 fixture
                     .window
                     .admit_and_apply(SetMode(WindowMode::Normal))
@@ -3026,6 +3056,33 @@ mod cases {
                 let own = (400, 300);
                 assert_eq!(held_between(&fixture), Some((own, own)), "{case}");
             }
+        }
+    }
+
+    /// A minimized window comes back in the mode it is asked for, also under
+    /// a window manager that keeps it mapped while it is minimized (Mutter).
+    fn a_minimized_window_comes_back_in_the_mode_it_is_asked_for() {
+        for mode in [
+            WindowMode::Normal,
+            WindowMode::Maximized,
+            WindowMode::Fullscreen,
+        ] {
+            let mut fixture = X11Fixture::open("minimized and back");
+            let watcher = watch_root();
+            let active_window = atom(&watcher, "_NET_ACTIVE_WINDOW");
+            for asked in [WindowMode::Minimized, mode] {
+                fixture
+                    .window
+                    .admit_and_apply(WindowCommand::SetMode(asked))
+                    .expect("a managed window changes its mode");
+                fixture.settle();
+                assert_eq!(fixture.window.state().mode, asked, "then {mode:?}");
+            }
+            assert!(fixture.readback().focused, "{mode:?}: it has the keyboard");
+            // Openbox unmaps the windows it minimizes, and maps them back without
+            // the message Mutter needs.
+            let asked = asked_of_the_manager(&watcher, active_window).count();
+            assert_eq!(asked, 1, "{mode:?}: asked to come forward");
         }
     }
 

@@ -21,7 +21,7 @@ use super::super::hints::{
 };
 use super::super::mode::with_level;
 use super::super::placement::device_extent;
-use super::{StateAction, X11Window};
+use super::{FixedSize, StateAction, X11Window};
 
 impl X11Window {
     /// The content size of the window now, in device pixels.
@@ -35,9 +35,27 @@ impl X11Window {
             })
     }
 
-    /// The content size the window has in normal mode, in device pixels: what
-    /// it was last asked for or read at there, whatever mode it is in now.
-    pub(super) fn normal_content(&self) -> Size<i32> {
+    /// The user cannot resize the window from now on: it is held at the size
+    /// it was last asked for or read at in normal mode, or at the one it
+    /// returns to that mode with.
+    pub(super) fn fix_the_size(&self) {
+        let fixed = if self.settled_in_normal_mode() {
+            FixedSize::At(self.normal_content())
+        } else {
+            FixedSize::AsItReturns
+        };
+        self.record.borrow_mut().fixed = Some(fixed);
+    }
+
+    /// The window is in normal mode and on its way to no other.
+    fn settled_in_normal_mode(&self) -> bool {
+        self.record.borrow().mode == WindowMode::Normal
+            && self.cell.mode_in_flight(Instant::now()).is_none()
+    }
+
+    /// The content size of the window in normal mode, in device pixels: a
+    /// size asked for and not answered yet, else the one last read.
+    fn normal_content(&self) -> Size<i32> {
         let normal = self.record.borrow().normal.geometry();
         normal
             .and_then(|normal| {
@@ -50,32 +68,42 @@ impl X11Window {
             .unwrap_or_else(|| self.content_device())
     }
 
-    /// The window covers the screen, or was asked to and waits for it: no
-    /// size it is held at stands until it is back in normal mode. A minimized
-    /// window keeps what stood before, the mode it comes back in.
-    fn covers_the_screen(&self) -> bool {
-        let covering = |mode| matches!(mode, WindowMode::Maximized | WindowMode::Fullscreen);
+    /// Whether the limits leave a window of a fixed size free: while it
+    /// covers the screen or was asked to, until it is back in normal mode
+    /// where that says its size, and as they were while it is minimized or
+    /// asked to be, since it comes back in the mode it left.
+    fn lifts_its_limits(&self) -> bool {
+        let asked = self.cell.mode_in_flight(Instant::now());
+        let settled = self.settled_in_normal_mode();
         let record = self.record.borrow();
-        covering(record.mode)
-            || self
-                .cell
-                .mode_in_flight(Instant::now())
-                .is_some_and(covering)
-            || (record.mode == WindowMode::Minimized && record.limits_lifted)
+        let is = |mode| record.mode == mode || asked == Some(mode);
+        match record.fixed {
+            None => false,
+            Some(FixedSize::AsItReturns) => !settled,
+            Some(FixedSize::At(_)) => {
+                is(WindowMode::Maximized)
+                    || is(WindowMode::Fullscreen)
+                    || (is(WindowMode::Minimized) && record.limits_lifted)
+            }
+        }
     }
 
     /// Write the size hints again where the fixed size they hold is one the
     /// window's mode does not have, or the other way round.
     pub(super) fn hold_the_size_of_the_mode(&self) {
-        let stale = {
-            let record = self.record.borrow();
-            record.fixed.is_some() && record.limits_lifted != self.covers_the_screen()
-        };
-        if stale {
-            self.write_size_hints(None);
-            if let Err(error) = self.xcb().flush() {
-                tracing::debug!(%error, "cannot set an X11 window's size hints");
-            }
+        let fixed = self.record.borrow().fixed;
+        if fixed.is_none() {
+            return;
+        }
+        if fixed == Some(FixedSize::AsItReturns) && self.settled_in_normal_mode() {
+            self.fix_the_size();
+        }
+        if self.record.borrow().limits_lifted == self.lifts_its_limits() {
+            return;
+        }
+        self.write_size_hints(None);
+        if let Err(error) = self.xcb().flush() {
+            tracing::debug!(%error, "cannot set an X11 window's size hints");
         }
     }
 
@@ -83,7 +111,7 @@ impl X11Window {
     /// proportion the window keeps, and the place it opens at, `position`,
     /// in device pixels at the window's scale.
     pub(super) fn write_size_hints(&self, position: Option<(i16, i16)>) {
-        let lifted = self.record.borrow().fixed.is_some() && self.covers_the_screen();
+        let lifted = self.lifts_its_limits();
         let (constraints, fixed, increments, aspect) = {
             let record = self.record.borrow();
             (
@@ -97,7 +125,11 @@ impl X11Window {
         let limits = if lifted {
             SizeLimits::default()
         } else {
-            size_limits(constraints, fixed, scale)
+            let held = match fixed {
+                Some(FixedSize::At(size)) => Some(size),
+                Some(FixedSize::AsItReturns) | None => None,
+            };
+            size_limits(constraints, held, scale)
         };
         self.record.borrow_mut().limits_lifted = lifted;
         let steps = resize_steps(increments, aspect, limits.min, scale);

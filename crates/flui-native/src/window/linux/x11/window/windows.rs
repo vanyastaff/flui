@@ -28,7 +28,7 @@ use super::popups::Popups;
 use super::present_events::{Completed, PresentEvents, initialize_present};
 use super::screen::{LitScreen, initialize_screen_saver};
 use super::sync::{SyncCounters, initialize_sync};
-use super::{NativeWindow, Record, WindowAtoms, X11Window};
+use super::{FixedSize, NativeWindow, Record, WindowAtoms, X11Window};
 use crate::executor::NativeExecutor;
 use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
@@ -542,7 +542,8 @@ impl X11Windows {
             record: RefCell::new(Record {
                 title: options.title.clone(),
                 constraints,
-                fixed: (!options.resizable).then(|| Size::new(i32::from(width), i32::from(height))),
+                fixed: (!options.resizable)
+                    .then(|| FixedSize::At(Size::new(i32::from(width), i32::from(height)))),
                 limits_lifted: false,
                 // No title bar of the application's here yet: one asked for
                 // opens with the system's frame.

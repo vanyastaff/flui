@@ -426,15 +426,26 @@ fn fp1616(value: i32) -> f64 {
     f64::from(value) / 65536.0
 }
 
+/// The size a window the user cannot resize is held at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixedSize {
+    /// This content size, in device pixels.
+    At(Size<i32>),
+    /// The one the window has once it is back in normal mode: it was fixed in
+    /// another mode, or on its way between two, where only the window manager
+    /// knows that size.
+    AsItReturns,
+}
+
 /// What a window keeps of what it was asked, which the server does not hold
 /// in a form it reads back.
 #[derive(Debug)]
 struct Record {
     title: String,
     constraints: SizeConstraints,
-    /// The content size the window is held at, in device pixels, where the
+    /// The size the window is held at, where the
     /// user cannot resize it.
-    fixed: Option<Size<i32>>,
+    fixed: Option<FixedSize>,
     /// The limits in `WM_NORMAL_HINTS` leave the window free to cover the
     /// screen: a window manager keeps a window of a fixed size out of a mode
     /// that has another, and in one it was fixed in.
@@ -1281,7 +1292,7 @@ impl X11Window {
             WindowMode::Maximized => {
                 self.send_state(StateAction::Remove, states.fullscreen, 0);
                 if minimized {
-                    self.map();
+                    self.restore();
                 }
                 self.send_state(
                     StateAction::Add,
@@ -1291,7 +1302,7 @@ impl X11Window {
             }
             WindowMode::Fullscreen => {
                 if minimized {
-                    self.map();
+                    self.restore();
                 }
                 self.send_state(StateAction::Add, states.fullscreen, 0);
             }
@@ -1302,13 +1313,24 @@ impl X11Window {
                     states.maximized_horz,
                     states.maximized_vert,
                 );
-                // ICCCM: an iconic window returns to normal by being mapped.
+                // It comes back in the mode the lines above left it.
                 if minimized {
-                    self.map();
+                    self.restore();
                 }
             }
         }
         Ok(())
+    }
+
+    /// Bring the minimized window back: mapped, as ICCCM 4.1.4 has an iconic
+    /// window return, and activated where the window manager takes that. One
+    /// that composites keeps an iconic window mapped (Mutter), so the server
+    /// sends it no `MapRequest` to hear.
+    fn restore(&self) {
+        let brought_forward = self.map();
+        if !brought_forward && self.support().extended() {
+            self.activate();
+        }
     }
 
     /// Map the window, and minimize it after when that is what it was last asked
@@ -1447,7 +1469,8 @@ impl X11Window {
         // it reads.
         let fixed = self.record.borrow().fixed.is_some();
         if fixed {
-            self.record.borrow_mut().fixed = Some(Size::new(i32::from(width), i32::from(height)));
+            let size = Size::new(i32::from(width), i32::from(height));
+            self.record.borrow_mut().fixed = Some(FixedSize::At(size));
             self.write_size_hints(None);
         }
         self.xcb()
