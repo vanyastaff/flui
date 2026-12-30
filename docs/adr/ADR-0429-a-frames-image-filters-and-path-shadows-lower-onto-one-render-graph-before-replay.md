@@ -228,11 +228,12 @@ same in a shared one: its noise is that of the pixels of the page (ADR-0525 §4)
 
 **The layers inside them share as well.** A layer drawn into a layer is a target made before the one that shows it, and a
 quad of that one's segment. Where layers that share a target hold such layers, their lists are joined with the segments, and
-the layers in the joined list share by the same rule, then those inside them. So a page of cards that hold layers in layers
-costs a pass for each depth and one for the page, whatever the number of cards: 3 for 24 cards of two depths, in place of 49. What
-a target is drawn from stands in its own list, so it is made first at every depth. A layer keeps its inner ones to itself, and
-its target, where one reaches past its bounds or takes a pass of its own to composite, or where it holds a blur, a path shadow or a
-pane of glass. The targets of one depth hold together about as many pixels as the target that shows them. Rejected:
+the layers in the joined list share by the same rule, then those inside them. So 24 cards of a page that each hold a layer in a
+layer are 3 passes, in place of 49: one for each depth and one for the page. Layers of one card that lie on each other take
+a target each, as on a page. What a target is drawn from stands in its own list, so it is made first at every depth. A layer keeps
+its inner ones to itself, and its target, where one takes a pass of its own to composite, or where it
+holds a blur, a path shadow or a pane of glass. One segment shows all the targets of a joined list, so they are held together: they
+join only while they hold no more pixels than the target around them, or where a join adds none. Rejected:
 moving the inner layers out to the list of the page, where a target would have to be kept ahead of all that shows it by a rule
 of its own.
 

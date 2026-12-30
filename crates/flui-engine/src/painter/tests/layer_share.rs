@@ -11,7 +11,7 @@ use crate::{
         clip_table::MAX_SEGMENT_CLIPS,
         command_ir::{
             DrawItem, ExternalImage, ExternalSource, ImageFilterPass, ImageFilterSpec, LayerFilter,
-            SharedTarget,
+            PendingOpacityLayer, SharedTarget,
         },
         resample::ResampleFilter,
     },
@@ -1179,8 +1179,8 @@ fn a_page_of_layers_in_layers_takes_a_pass_for_each_depth() {
 /// Layers in layers at random, under clips, modes and fades, wider than the layer around them or not,
 /// look alike whether they share targets or not.
 ///
-/// Red-check: give what a target shows for others up when it draws in an earlier one, or let a layer
-/// that draws past its bounds go along with the one around it.
+/// Red-check: forget the numbers a target is shown by when it draws in an earlier one, or let a layer
+/// that draws past its bounds share a target.
 /// ```diff
 /// src/record/layer_share.rs
 /// -holder.shown_as.append(&mut drawn.shown_as);
@@ -1235,8 +1235,11 @@ fn layers_in_layers_look_as_in_targets_of_their_own() {
         painter.restore();
     }
 
-    let stages = [true, false].map(|two| Stage::with_two_blend_sources(two, SIZE));
-    for mut stage in stages.into_iter().flatten() {
+    // With one blend source a rounded clip is told in steps of 1/64 where a layer is composited apart, and
+    // two clips lie on each other here. The reading layers take such a mask on both.
+    let stages = [(true, 4), (false, 8)];
+    let stages = stages.map(|(two, most)| Some((Stage::with_two_blend_sources(two, SIZE)?, most)));
+    for (mut stage, most) in stages.into_iter().flatten() {
         let contents = Contents::new(&mut stage);
         let (mut own_passes, mut shared_passes) = (0, 0);
         for seed in 1..=40 {
@@ -1261,9 +1264,7 @@ fn layers_in_layers_look_as_in_targets_of_their_own() {
             };
             let (own, shared) = (frame(true), frame(false));
             let worst = farthest(&own.pixels, &shared.pixels);
-            // With one blend source a rounded clip is told in steps of 1/64 where a layer is composited
-            // apart, and two clips lie on each other here.
-            assert!(worst.0 <= 8, "seed {seed}: {worst:?} levels off, x, y");
+            assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
             own_passes += own.work.render_passes;
             shared_passes += shared.work.render_passes;
         }
@@ -1272,4 +1273,41 @@ fn layers_in_layers_look_as_in_targets_of_their_own() {
             "{shared_passes} passes where {own_passes} were"
         );
     }
+}
+
+/// Small layers piled in each card share targets as long as all of those hold no more pixels than the target
+/// around them, since one segment shows them all.
+///
+/// Red-check: let the targets inside grow like those of a page, which a segment holds a few of at a time.
+/// ```diff
+/// src/record/layer_share.rs
+/// -share_in(items, all, on, Some(on.pixels.area() - held));
+/// +let _ = held;
+/// +share_in(items, all, on, None);
+/// ```
+#[test]
+fn piles_in_cards_hold_no_more_than_the_target_around_them() {
+    let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+        for at in 0..24 {
+            fading_with(painter, card(at), |painter| {
+                for step in 0..5 {
+                    let from = card(at).top_left();
+                    let aside = 8.0 + 8.0 * f64::from(step);
+                    let area = Rect::from_xywh(from.x + aside, from.y + aside, 40.0, 40.0);
+                    fading(painter, area, 0.5);
+                }
+            });
+        }
+    });
+    painter.release_frame_graph_for_test();
+    let Some(DrawItem::OpacityLayer(page)) = items.first() else {
+        panic!("the cards are layers");
+    };
+    let area = |layer: &PendingOpacityLayer| layer.target().width() * layer.target().height();
+    let held = page.items.iter().map(|item| match item {
+        DrawItem::OpacityLayer(inner) => area(inner),
+        _ => panic!("the cards hold layers alone"),
+    });
+    assert!(page.items.len() < 120, "some of them share");
+    assert!(held.sum::<f64>() <= area(page));
 }

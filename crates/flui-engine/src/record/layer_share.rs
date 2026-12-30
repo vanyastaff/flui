@@ -5,7 +5,7 @@
 //! over one target, as one segment. Each layer shows its part of that target where it stands among the
 //! draws around it, with an opacity and a clip of its own: a page of cards that fade in comes to two
 //! passes, up to 256 of them, whatever is drawn between them. The layers inside layers share by the same rule
-//! once the ones around them do, so a page costs a pass for each depth, not for each card.
+//! once the ones around them do: a page of cards that hold a layer each costs a pass for each depth.
 
 use std::ops::Range;
 
@@ -106,7 +106,7 @@ impl Sharing<'_> {
                 layer.color_in_its_quad(on);
             }
         }
-        share_in(items, held.clone(), on);
+        share_in(items, held.clone(), on, None);
         for item in &mut items[held.clone()] {
             if let DrawItem::OpacityLayer(layer) = item {
                 self.share_inside(layer, on);
@@ -130,7 +130,14 @@ impl Sharing<'_> {
         };
         let items = &mut layer.items;
         let all = 0..items.len();
-        share_in(items, all, on);
+        // The segment shows them all, so each is held until it is drawn, whatever joins it.
+        let held: f64 = (items.iter())
+            .map(|item| match item {
+                DrawItem::OpacityLayer(inner) => pixels_of(inner.target()).area(),
+                _ => panic!("BUG: a layer that shares its target holds layers alone"),
+            })
+            .sum();
+        share_in(items, all, on, Some(on.pixels.area() - held));
         // From the last, so that what one shows for others goes along to the target it draws in itself.
         for at in (0..items.len()).rev() {
             let (before, after) = items.split_at_mut(at);
@@ -188,7 +195,8 @@ impl Sharing<'_> {
 ///
 /// A target is held until its last quad, whatever segments lie between. So those a layer may still join hold as
 /// many pixels together as the attachment at the most, or are one.
-fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto) {
+/// Of `spare` pixels, where there is a bound, each join takes those it adds: one that needs more is not made.
+fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto, mut spare: Option<f64>) {
     let is_layer = |item: &&DrawItem| matches!(item, DrawItem::OpacityLayer(_));
     if items[held.clone()].iter().filter(is_layer).count() < 2 {
         return;
@@ -213,7 +221,10 @@ fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto) {
         while let Some(with) = (0..near.len())
             .rev()
             .filter(|with| *with != grown)
-            .find(|with| join(items, near[grown.min(*with)], near[grown.max(*with)]))
+            .find(|with| {
+                let (earlier, later) = (grown.min(*with), grown.max(*with));
+                join(items, near[earlier], near[later], &mut spare)
+            })
         {
             near.remove(grown.max(with));
             grown = grown.min(with);
@@ -233,9 +244,10 @@ fn share_in(items: &mut [DrawItem], held: Range<usize>, on: Onto) {
 }
 
 /// Draws what the target of the layer at `earlier` and that of the one at `later` hold into the
-/// first, and answers whether it does: they share no pixel, are cheaper together, and one segment has room for
+/// first, and answers whether it does: they share no pixel, are cheaper together, add no more pixels than are
+/// `spare`, and one segment has room for
 /// both contents.
-fn join(items: &mut [DrawItem], earlier: usize, later: usize) -> bool {
+fn join(items: &mut [DrawItem], earlier: usize, later: usize, spare: &mut Option<f64>) -> bool {
     let (before, after) = items.split_at_mut(later);
     let (DrawItem::OpacityLayer(one), Some(DrawItem::OpacityLayer(two))) =
         (&mut before[earlier], after.first_mut())
@@ -252,16 +264,22 @@ fn join(items: &mut [DrawItem], earlier: usize, later: usize) -> bool {
     else {
         panic!("BUG: a target that others may draw in is held");
     };
+    let area = |bounds: Rect<f64>| pixels_of(bounds).area();
+    let added = area(bounds.union(more_bounds)) - area(*bounds) - area(*more_bounds);
     let are_apart = |one: &[PixelBox], two: &[PixelBox]| {
         !pixels_of(*bounds).meets(pixels_of(*more_bounds))
             || one.iter().all(|one| two.iter().all(|two| !one.meets(*two)))
     };
     if !(parts.len() + more_parts.len() <= MOST_PARTS
         && are_cheaper_together(*bounds, *more_bounds)
+        && spare.is_none_or(|spare| added <= spare.max(0.0))
         && are_apart(parts, more_parts)
         && one.final_segment.append(&two.final_segment))
     {
         return false;
+    }
+    if let Some(spare) = spare {
+        *spare -= added;
     }
     *bounds = bounds.union(more_bounds);
     parts.extend_from_slice(more_parts);
@@ -274,8 +292,8 @@ fn join(items: &mut [DrawItem], earlier: usize, later: usize) -> bool {
 /// which is one segment, by a quad the segment around it can draw, and that content stays in the
 /// layer's bounds. A target of its own cuts what a layer draws past them, which a shared one would
 /// show in a neighbour, save what lies outside `pixels`, which no target holds. A mask is of the whole
-/// target. The layers inside it, whose quads that segment draws, go along to the target it draws in, where each
-/// holds no more pixels than here.
+/// target. The layers inside it, whose quads that segment draws, go along to the target it draws in: recording has cut
+/// them to its bounds.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     let own = pixels_of(layer.bounds);
     let parts = match &layer.shared {
@@ -289,12 +307,8 @@ fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     let segment = &layer.final_segment;
     layer.placed_quads(on).is_some()
         && layer.filters.is_empty()
-        && layer.items.iter().all(|item| match item {
-            DrawItem::OpacityLayer(inner) => {
-                !inner.shown_as.is_empty() && stays_in_one(pixels_of(inner.target()))
-            }
-            _ => false,
-        })
+        && (layer.items.iter())
+            .all(|item| matches!(item, DrawItem::OpacityLayer(inner) if !inner.shown_as.is_empty()))
         && !segment.holds_a_mask()
         && segment
             .runs
