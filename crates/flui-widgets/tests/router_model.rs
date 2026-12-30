@@ -4,19 +4,19 @@
 //! handle, a page's handle and the system's Back, with frames between them or none, so that an
 //! edit meets a transition the one before it started. After each one the stack, what the call
 //! answered, the results of the pages that left, the handles of the runs and the saved stack are
-//! the model's. At rest the pages and popups mounted are the model's: a page kept is the one there was,
-//! built from its route of now, and a page that left is gone. `proptest` cuts a failing case down
-//! to the few steps it needs, and those are what to put in a test of `router` or `outlet`.
+//! the model's. At rest the pages and the popups mounted are the model's: a page kept is the one
+//! there was, built from its route of now, and a page that left is gone. `proptest` cuts a failing
+//! case down to the few steps it needs, and those are what to put in a test of `router` or
+//! `outlet`.
 //!
-//! The model holds a list of entries, each with an identity and the run it is in, and the page each
-//! popup is over, and nothing of
-//! navigators, shells or transitions.
+//! The model holds a list of entries, each with an identity and the run it is in, and the page
+//! each popup is over, and nothing of navigators or transitions.
 //!
 //! Guards, blockers and branches are not here, nor is a route or a popup whose own code navigates:
 //! `outlet`, `router_guard`, `router_nextgen` and `branches` hold those.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -172,7 +172,7 @@ enum Edit<R> {
 }
 
 fn find() -> impl Strategy<Value = Option<u8>> {
-    prop_oneof![2 => Just(None), 1 => (0..2_u8).prop_map(Some)]
+    prop_oneof![1 => Just(None), 2 => (0..2_u8).prop_map(Some)]
 }
 
 fn paper() -> impl Strategy<Value = Paper> {
@@ -195,10 +195,10 @@ fn edit<R: std::fmt::Debug + Clone + 'static>(
     route: impl Strategy<Value = R> + Clone + 'static,
 ) -> impl Strategy<Value = Edit<R>> {
     prop_oneof![
-        3 => route.clone().prop_map(Edit::Push),
+        2 => route.clone().prop_map(Edit::Push),
         2 => route.clone().prop_map(Edit::Ask),
         2 => route.clone().prop_map(Edit::Replace),
-        2 => route.prop_map(Edit::Go),
+        3 => route.prop_map(Edit::Go),
         2 => Just(Edit::Pop),
         1 => any::<u8>().prop_map(Edit::PopWith),
     ]
@@ -209,7 +209,7 @@ fn step() -> impl Strategy<Value = Step> {
         8 => edit(place().boxed()).prop_map(Step::Edit),
         4 => (any::<u8>(), edit(paper().boxed())).prop_map(|(run, edit)| Step::InRun(run, edit)),
         2 => any::<u8>().prop_map(Step::Popup),
-        2 => any::<u8>().prop_map(Step::Dismiss),
+        3 => any::<u8>().prop_map(Step::Dismiss),
         1 => Just(Step::Back),
         2 => Just(Step::Frame),
         4 => Just(Step::Rest),
@@ -243,8 +243,8 @@ struct Model {
     ids: Id,
     /// What the entry of each asked page returned, once it left.
     returned: BTreeMap<Id, Option<u8>>,
-    /// The page of the Router's own that each popup is over, bottom to top.
-    popups: Vec<Id>,
+    /// Each popup under the page of the Router's own that it is over, bottom to top.
+    popups: Vec<(Id, Id)>,
 }
 
 impl Model {
@@ -300,7 +300,7 @@ impl Model {
     /// run.
     fn uncover(&mut self) {
         let top = self.on_top();
-        self.popups.retain(|under| *under != top);
+        self.popups.retain(|(under, _)| *under != top);
     }
 
     /// Takes the entries at `range` off, the last with `value`.
@@ -310,7 +310,7 @@ impl Model {
             self.returned.insert(entry.id, value.filter(|_| above == 0));
         }
         let stays = |page: &Id| self.stack.iter().any(|entry| entry.own_page() == *page);
-        self.popups.retain(stays);
+        self.popups.retain(|(under, _)| stays(under));
     }
 
     /// The entries of `run`.
@@ -345,7 +345,11 @@ impl Model {
     /// What `value` is refused with, and else takes the popup on top off, or the top page unless it
     /// is the last.
     fn pop(&mut self, value: Option<u8>) -> Result<bool, RouterError> {
-        if self.popups.last() == Some(&self.on_top()) {
+        if self
+            .popups
+            .last()
+            .is_some_and(|(under, _)| *under == self.on_top())
+        {
             if value.is_some() {
                 return Err(mismatch());
             }
@@ -384,8 +388,13 @@ impl Model {
         }
         let kept = base + shared;
         if within.is_none() && 0 < kept && kept < self.stack.len() {
-            let (under, first) = (self.stack[kept - 1].own_page(), self.stack[kept].own_page());
-            self.popups.retain(|page| under == first || *page != under);
+            let under = self.stack[kept - 1].own_page();
+            if self.stack[kept..]
+                .iter()
+                .any(|entry| entry.own_page() != under)
+            {
+                self.popups.retain(|(page, _)| *page != under);
+            }
         }
         self.take(kept..self.stack.len(), None);
         for route in way.into_iter().skip(shared) {
@@ -457,8 +466,8 @@ struct Seen {
     mounted: RefCell<BTreeMap<usize, Mounted>>,
     count: Cell<usize>,
     router: RefCell<Option<RouterHandle<Place>>>,
-    /// How many popups are mounted.
-    popups: Rc<Cell<usize>>,
+    /// The popups mounted, in the order they were.
+    popups: Open,
 }
 
 #[derive(Clone, StatefulView)]
@@ -524,34 +533,37 @@ impl ViewState<Content> for ContentState {
     }
 }
 
-/// A popup that counts itself in `open` while it is mounted.
-fn popup(open: &Rc<Cell<usize>>) -> PopupRoute<()> {
+/// The popups that are mounted.
+type Open = Rc<RefCell<Vec<Id>>>;
+
+/// The popup `id`, which is in `open` while it is mounted.
+fn popup(open: &Open, id: Id) -> PopupRoute<()> {
     let open = Rc::clone(open);
-    PopupRoute::new(move |_ctx, _animation, _secondary| Counted(Rc::clone(&open)).boxed())
+    PopupRoute::new(move |_ctx, _animation, _secondary| Shown(Rc::clone(&open), id).boxed())
 }
 
 #[derive(Clone, StatefulView)]
 #[view(always_rebuild)]
-struct Counted(Rc<Cell<usize>>);
+struct Shown(Open, Id);
 
-impl StatefulView for Counted {
-    type State = CountedState;
+impl StatefulView for Shown {
+    type State = ShownState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> CountedState {
-        self.0.set(self.0.get() + 1);
-        CountedState(Rc::clone(&self.0))
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> ShownState {
+        self.0.borrow_mut().push(self.1);
+        ShownState(Rc::clone(&self.0), self.1)
     }
 }
 
-struct CountedState(Rc<Cell<usize>>);
+struct ShownState(Open, Id);
 
-impl ViewState<Counted> for CountedState {
-    fn build(&self, _view: &Counted, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<Shown> for ShownState {
+    fn build(&self, _view: &Shown, _ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::new(10.0, 10.0)
     }
 
     fn dispose(&mut self) {
-        self.0.set(self.0.get() - 1);
+        self.0.borrow_mut().retain(|id| *id != self.1);
     }
 }
 
@@ -632,7 +644,10 @@ impl App {
         new.sort_by_key(|number| mounted[number].place());
 
         let top = model.stack.len() - 1;
-        let covered = model.popups.last() == Some(&model.on_top());
+        let covered = model
+            .popups
+            .last()
+            .is_some_and(|(under, _)| *under == model.on_top());
         let mut shows = |id: Id, kind: Kind, route: &Place, at: usize| {
             let number = *self.known.entry(id).or_insert_with(|| {
                 // Of two that are alike in one place the lower one is the lower entry.
@@ -671,8 +686,13 @@ impl App {
         let left: Vec<_> = new.iter().map(|number| &mounted[number].route).collect();
         assert!(left.is_empty(), "{left:?} are still mounted");
         assert_eq!(
-            self.seen.popups.get(),
-            model.popups.len(),
+            self.seen
+                .popups
+                .borrow()
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            model.popups.iter().map(|(_, popup)| *popup).collect(),
             "the popups open"
         );
     }
@@ -835,9 +855,10 @@ fn follow(opens: &[Place], steps: &[Step], reached: &Reached) {
                 let Some(page) = chosen(*part, &pages) else {
                     continue;
                 };
-                let result = page.push_popup(popup(&app.seen.popups));
+                let id = model.id();
+                let result = page.push_popup(popup(&app.seen.popups, id));
                 assert!(result.is_ok(), "a page on the stack opens a popup");
-                model.popups.push(model.on_top());
+                model.popups.push((model.on_top(), id));
             }
             Step::Dismiss(part) => {
                 let entries = model.stack.iter().enumerate();
@@ -862,7 +883,7 @@ fn follow(opens: &[Place], steps: &[Step], reached: &Reached) {
                     let above = model.stack.get(range.end);
                     if above.is_none_or(|above| above.own_page() != own_page) {
                         let popups = model.popups.len();
-                        model.popups.retain(|under| *under != own_page);
+                        model.popups.retain(|(under, _)| *under != own_page);
                         reached.popup_left.reach_if(model.popups.len() < popups);
                     }
                     model.take(range, None);

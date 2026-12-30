@@ -371,7 +371,7 @@ impl<C: Routable> Outlet<C> {
 - **Popups inside an Outlet.** A popup a page of a run opens (`PageHandle::push_popup`) is held by
   the outer Router's navigator, above the shell, so its barrier covers the window as Flutter's
   `showDialog` covers it by default (`useRootNavigator = true`, `material/dialog.dart:1628`). It
-  belongs to the entry that opened it: a Back pops it before that entry, a dismissal of that entry
+  belongs to the entry on top as it opens: a Back pops it before that entry, a dismissal of that entry
   takes it, and every Router edit
   pops the popups above the outer navigator's top page, and above that of each `Outlet` over the
   innermost one, before it moves an entry

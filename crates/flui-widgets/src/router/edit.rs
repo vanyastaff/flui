@@ -750,11 +750,11 @@ impl<R: Routable> RouterShared<R> {
             .zip(target)
             .take_while(|(entry, to)| *entry.route == ***to || entry.route.__same_page(to))
             .count();
-        let page = |place: usize| entries.0.get(place).map(|entry| entry.page_at(0));
-        let Some(under) = kept.checked_sub(1).and_then(page) else {
+        let (kept, leaving) = entries.0.split_at(kept);
+        let Some(under) = kept.last().map(|entry| entry.page_at(0)) else {
             return;
         };
-        if page(kept).is_none_or(|leaves| leaves == under) {
+        if leaving.iter().all(|entry| entry.page_at(0) == under) {
             return;
         }
         let id = {

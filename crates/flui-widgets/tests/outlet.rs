@@ -2413,3 +2413,34 @@ fn a_go_leaves_no_popup_under_the_page_it_puts_in_place_of_another() {
     settle(&mut t);
     assert_eq!(seen.outer_pages(), 3, "a replacement keeps it");
 }
+
+/// A popup whose result wakes a panic as its page is dismissed, or as a `go` takes it from under
+/// one, leaves with the others there.
+#[test]
+fn a_popup_that_fails_as_its_page_leaves_keeps_none_of_the_others() {
+    for dismissed in [true, false] {
+        let run = dismissed.then(|| settings(SettingsRoute::Index));
+        let (mut t, seen, _) = open([AppRoute::Home].into_iter().chain(run).collect());
+        drop(seen.outer().push(popup()));
+        let mut upper = std::pin::pin!(seen.outer().push(popup()));
+        let waker = std::task::Waker::from(std::sync::Arc::new(Fails));
+        let mut poll = std::task::Context::from_waker(&waker);
+        assert!(upper.as_mut().poll(&mut poll).is_pending());
+        settle(&mut t);
+        let shell = dismissed.then(|| seen.top_shell().1);
+        assert_eq!(seen.router().push(AppRoute::Login), Ok(()));
+        settle(&mut t);
+        let edit = || match &shell {
+            Some(shell) => shell.dismiss().is_ok(),
+            None => seen.router().go("/other").is_ok(),
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0287: the test observes the panic a popup's result wakes in an edit"
+        )]
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(edit));
+        assert!(gone.is_err(), "the waker's panic reaches the caller");
+        settle(&mut t);
+        assert_eq!(seen.outer_pages(), 2, "home and the login page");
+    }
+}
