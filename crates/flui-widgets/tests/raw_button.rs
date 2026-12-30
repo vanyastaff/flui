@@ -1161,8 +1161,8 @@ impl flui_rendering::delegates::CustomPainter for StateReader {
 /// unsubscribed (nothing paints).
 /// ```diff
 /// /crates/flui-objects/src/painter_part.rs
-/// -            RenderSubscription::subscribe(|| self.painter.repaint(), node, PAINTER_MARKS, failure);
-/// +            RenderSubscription::subscribe(|| None, node, PAINTER_MARKS, failure);
+/// -                || self.painter.repaint(),
+/// +                || None,
 /// ```
 pub(crate) fn hover_repaints_without_rebuilding() {
     use std::time::Duration;
