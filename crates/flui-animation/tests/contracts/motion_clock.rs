@@ -1930,3 +1930,79 @@ fn a_run_that_answers_an_input_is_not_ahead_of_the_time_that_passed() {
         assert!((value - shown).abs() < 1e-9, "{passed} ms: {value}");
     }
 }
+
+/// Such a run is under way in its first frame wherever that frame finds it: on the registry it
+/// began on, on another it was moved to before, and in a subtree that went under another window.
+///
+/// Red-check:
+/// ```diff
+/// src/vsync.rs
+/// -        if elapsed.is_zero() && matches!(controller.walk_probe().start, RunStart::AtOnce) {
+/// +        if false && matches!(controller.walk_probe().start, RunStart::AtOnce) {
+/// ```
+#[test]
+fn a_run_that_answers_an_input_keeps_its_first_step_when_it_moves() {
+    let line = flui_animation::curves::LINEAR;
+    let window = || {
+        let mut clock = MotionClock::new();
+        clock.set_frame_interval(ms(16));
+        (VsyncDriver::new(), clock)
+    };
+    for goes_with_its_subtree in [false, true] {
+        let ((first, mut before), (second, mut after)) = (window(), window());
+        let subtree = flui_animation::Vsync::new();
+        let seat = first.vsync().attach_child(&subtree).expect("a seat");
+        let mut run = AnimationController::builder(ms(1)).build_on(Some(&subtree));
+        first.tick_all(&before.frame(ms(1000)));
+        let answers = run
+            .controller()
+            .animate_to_at_once(1.0, Some(ms(160)), line);
+        answers.expect("the run is admitted");
+        first.vsync().detach_child(&seat);
+        let _seat = if goes_with_its_subtree {
+            Some(second.vsync().attach_child(&subtree).expect("a seat"))
+        } else {
+            run.rebind(Some(second.vsync())).expect("a live registry");
+            None
+        };
+        second.tick_all(&after.frame(ms(5000)));
+        let value = run.controller().value();
+        assert!(
+            (value - 0.1).abs() < 1e-9,
+            "{goes_with_its_subtree}: {value}"
+        );
+    }
+}
+
+/// Time a paused clock is stepped by passes for such a run as well: an agent that steps a frame
+/// at a time sees the frame a user would.
+///
+/// Red-check:
+/// ```diff
+/// src/motion.rs
+/// -        let interval = passed.max(self.stepped.min(self.interval));
+/// +        let interval = passed;
+/// ```
+#[test]
+fn a_run_that_answers_an_input_moves_by_the_step_of_a_paused_clock() {
+    let driver = VsyncDriver::new();
+    let run = AnimationController::builder(ms(1)).build_on(Some(driver.vsync()));
+    let mut clock = MotionClock::new();
+    clock.set_frame_interval(ms(16));
+    clock.set_rate(PlaybackRate::PAUSED);
+    driver.tick_all(&clock.frame(ms(1000)));
+    let line = flui_animation::curves::LINEAR;
+    let answers = run
+        .controller()
+        .animate_to_at_once(1.0, Some(ms(160)), line);
+    answers.expect("the run is admitted");
+    for (frame, step) in [(1, 16), (2, 16), (3, 0)] {
+        clock.step(ms(step));
+        driver.tick_all(&clock.frame(ms(1000 + 100 * frame)));
+        let (value, stepped) = (
+            run.controller().value(),
+            f64::from(frame.min(2) as u32) / 10.0,
+        );
+        assert!((value - stepped).abs() < 1e-9, "frame {frame}: {value}");
+    }
+}

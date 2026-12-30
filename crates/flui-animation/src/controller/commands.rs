@@ -456,8 +456,9 @@ impl AnimationController {
     ///
     /// Any other run begins with the first frame that ticks it, which so shows the value it starts
     /// from. After an input that is a frame in which nothing answers. This one is taken to have
-    /// begun one [frame interval](crate::MotionClock::set_frame_interval) before, and ends as much
-    /// sooner; while the interval is not known it begins as any other.
+    /// begun one [frame interval](crate::MotionClock::set_frame_interval) before, or with the frame
+    /// before it if that was less, and ends as much sooner; while the interval is not known it begins
+    /// as any other.
     ///
     /// # Errors
     ///

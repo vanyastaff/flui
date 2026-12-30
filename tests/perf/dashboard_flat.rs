@@ -328,7 +328,7 @@ fn scroll(
     t.finish();
 }
 
-/// One notch of the wheel over the table. The notch scrolls over ten frames,
+/// One notch of the wheel over the table. The notch scrolls over nine frames,
 /// so the 100 pixels pass under the mouse across two edges of the 48-pixel
 /// rows: it leaves its row, enters and leaves the next, and enters a third.
 fn scroll_wheel(scenario: &str, rows: u32) {

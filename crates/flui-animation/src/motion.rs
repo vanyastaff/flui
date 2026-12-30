@@ -258,6 +258,8 @@ pub struct MotionClock {
     interval: Duration,
     /// The raw time between the last two frames.
     gap: Duration,
+    /// What was [stepped](Self::step) since the last frame.
+    stepped: Duration,
 }
 
 impl Default for MotionClock {
@@ -275,6 +277,7 @@ impl Default for MotionClock {
             normal: AnimationTime::ZERO,
             interval: Duration::ZERO,
             gap: Duration::ZERO,
+            stepped: Duration::ZERO,
         }
     }
 }
@@ -291,7 +294,7 @@ impl MotionClock {
     /// every earlier one, to this frame's animation time.
     ///
     /// A `raw` earlier than the last accepted one holds the timeline: the
-    /// tick repeats the current time and the clock is unchanged. Overflow
+    /// tick repeats the current time, no interval after the last. Overflow
     /// saturates at [`Duration::MAX`]. Never panics.
     pub fn frame(&mut self, raw: Duration) -> FrameTick {
         self.gap = raw.saturating_sub(self.last_raw);
@@ -308,10 +311,12 @@ impl MotionClock {
         self.tick()
     }
 
-    fn tick(&self) -> FrameTick {
+    fn tick(&mut self) -> FrameTick {
         // Two frames at one instant are no interval apart: a run is never ahead of the time that
         // passed since the frame before.
-        let interval = scale(self.interval.min(self.gap), self.rate);
+        let passed = scale(self.interval.min(self.gap), self.rate);
+        let interval = passed.max(self.stepped.min(self.interval));
+        self.stepped = Duration::ZERO;
         FrameTick {
             now: self.now,
             normal: self.normal,
@@ -414,6 +419,7 @@ impl MotionClock {
     /// Advance animation time by exactly `dt` at any rate, paused included,
     /// and return the new time. Saturates at [`Duration::MAX`].
     pub fn step(&mut self, dt: Duration) -> AnimationTime {
+        self.stepped = self.stepped.saturating_add(dt);
         self.epoch_time = self.epoch_time.saturating_add(dt);
         self.now = AnimationTime(self.now.0.saturating_add(dt));
         self.project_normal();

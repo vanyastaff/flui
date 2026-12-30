@@ -208,7 +208,7 @@ impl RegisteredController {
                         elapsed: last.elapsed.saturating_sub(elapsed),
                     }
                 }
-                (RunStart::AtOnce, _) => RunAnchor::Resume(tick.interval(probe.behavior)),
+                (RunStart::AtOnce, _) => RunAnchor::Ahead,
                 _ => RunAnchor::Fresh,
             };
         }
@@ -230,7 +230,7 @@ impl RegisteredController {
             };
             RegistryWalkStep::Settling(self.controller.clone(), probe.generation, reason)
         } else if probe.live_running || resumed {
-            let elapsed = self.anchor.elapsed(now);
+            let elapsed = self.anchor.elapsed(now, tick.interval(probe.behavior));
             self.last_tick = Some(RegistryTick {
                 frame,
                 now,
@@ -255,6 +255,8 @@ struct RegistryTick {
 enum RunAnchor {
     Fresh,
     Resume(Duration),
+    /// One frame interval under way in its first frame.
+    Ahead,
     Established {
         at: AnimationTime,
         elapsed: Duration,
@@ -262,7 +264,17 @@ enum RunAnchor {
 }
 
 impl RunAnchor {
-    fn elapsed(&mut self, now: AnimationTime) -> Duration {
+    /// Where a run that is already on its way stands before its first frame here: `elapsed`, unless
+    /// it answers an input and no frame has shown it yet.
+    fn resume(controller: &AnimationController, elapsed: Duration) -> Self {
+        if elapsed.is_zero() && matches!(controller.walk_probe().start, RunStart::AtOnce) {
+            Self::Ahead
+        } else {
+            Self::Resume(elapsed)
+        }
+    }
+
+    fn elapsed(&mut self, now: AnimationTime, interval: Duration) -> Duration {
         match *self {
             Self::Fresh => {
                 *self = Self::Established {
@@ -270,6 +282,10 @@ impl RunAnchor {
                     elapsed: Duration::ZERO,
                 };
                 Duration::ZERO
+            }
+            Self::Ahead => {
+                *self = Self::Resume(interval);
+                self.elapsed(now, interval)
             }
             Self::Resume(elapsed) => {
                 *self = Self::Established { at: now, elapsed };
@@ -475,7 +491,7 @@ impl Vsync {
         controller: &AnimationController,
         elapsed: Duration,
     ) -> Result<VsyncRegistration, VsyncRegistrationError> {
-        self.try_register_with_anchor(controller, RunAnchor::Resume(elapsed))
+        self.try_register_with_anchor(controller, RunAnchor::resume(controller, elapsed))
     }
 
     fn try_register_with_anchor(
@@ -1026,7 +1042,10 @@ impl Vsync {
                 for registered in inner.controllers.values_mut() {
                     // Published elapsed may precede a failed source's dispatched
                     // tick. Resume the actual sample, as an individual rebind does.
-                    registered.anchor = RunAnchor::Resume(registered.controller.last_elapsed());
+                    registered.anchor = RunAnchor::resume(
+                        &registered.controller,
+                        registered.controller.last_elapsed(),
+                    );
                     registered.last_gen = registered.controller.run_generation();
                     registered.last_tick = None;
                 }

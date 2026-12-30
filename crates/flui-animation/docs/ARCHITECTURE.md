@@ -303,7 +303,8 @@ and build phase, and closes the registry (`prepare_close`, returning a `VsyncRet
 - **A run that answers an input moves in its first frame.** A run anchored on its first frame shows
   there the value it starts from, so an input has one frame more to wait, and inputs that come every
   frame hold the value still. `animate_to_at_once` anchors one frame interval earlier, on the run's
-  own timeline (`FrameTick::interval`). The interval is the display's, not the time since the input:
+  own timeline (`FrameTick::interval`), and never earlier than the frame before. The interval is the
+  display's, not the time since the input:
   that differs from one input to the next by up to a frame, and the first step would with it.
 - **Order.** Child registries admitted at entry tick before the registry's own controllers;
   controllers tick in registration order, resolved through a `BTreeMap` keyed by slot with a

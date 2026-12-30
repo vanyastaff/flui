@@ -115,8 +115,9 @@ resume. No backend delivered a display change.
    clock's monotone hold, and no production code compares the tick with an absolute time. This can
    return with a consumer that starts from an absolute time (a fling from the pointer-up timestamp)
    and a defined clock domain. The interval has one reader among controllers: a run that answers an
-   input (`AnimationController::animate_to_at_once`, a notch of a wheel) is anchored one interval
-   before its first tick, so that its first frame moves. Outside them the period is read by pointer
+   input (`AnimationController::animate_to_at_once`, a notch of a wheel) is anchored one interval, or
+   the time since the frame before if that is less, before its first tick, so that its first frame
+   moves. Outside them the period is read by pointer
    resampling (the interpolation window of the frame-aligned policy follows the period) and the
    refresh interval of ADR-0212.
 9. **Version and capability checks are typed.** Each backend reads its OS version once at startup and

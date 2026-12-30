@@ -1,6 +1,6 @@
 ### Added
 
-- **`flui-animation`**: `AnimationController::animate_to_at_once` starts a run that answers an input: its first frame already moves, by the interval `MotionClock::set_frame_interval` states.
+- **`flui-animation`**: `AnimationController::animate_to_at_once` starts a run that answers an input: its first frame already moves, by the interval `MotionClock::set_frame_interval` states or the time since the frame before if that is less.
 
 ### Fixed
 

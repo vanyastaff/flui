@@ -49,7 +49,7 @@ impl PresentationState {
 
     /// This frame's animation tick for the UI runtime's raw frame time `raw`
     /// (measured from the UI runtime's start): monotonic and finite, so a stale
-    /// or repeated `raw` repeats the previous tick.
+    /// or repeated `raw` repeats the time of the previous tick, no interval after it.
     ///
     /// The clock's borrow ends inside this call, before the caller hands the
     /// tick to [`VsyncDriver::tick_all`], which runs controller and listener code.
