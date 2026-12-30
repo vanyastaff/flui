@@ -164,7 +164,8 @@ impl DrawList {
                 DrawOp::ParagraphShadow { color, .. }
                 | DrawOp::Shadow { color, .. }
                 | DrawOp::BoxShadow { color, .. }
-                | DrawOp::Color { color, .. } => vec![*color],
+                | DrawOp::Color { color, .. }
+                | DrawOp::LineMesh { color, .. } => vec![*color],
                 _ => Vec::new(),
             })
             .collect()

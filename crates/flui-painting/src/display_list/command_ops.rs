@@ -7,6 +7,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use super::BlurSigma;
 use super::box_shadow::BoxShadowSide;
 use super::command::{DrawCommand, DrawOp};
+use super::line_mesh::DrawnLines;
 use super::payload::{StoredPayload, resolve};
 
 /// How far a recorded command, or a whole display list, can change pixels.
@@ -268,6 +269,7 @@ impl DrawOp {
             | Self::Points { .. }
             | Self::Vertices { .. }
             | Self::MeshGradient { .. }
+            | Self::LineMesh { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
             | Self::Atlas { .. }
@@ -311,6 +313,7 @@ impl DrawOp {
             | Self::Points { .. }
             | Self::Vertices { .. }
             | Self::MeshGradient { .. }
+            | Self::LineMesh { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
             | Self::Atlas { .. } => false,
@@ -513,7 +516,8 @@ impl DrawOp {
             | DrawOp::NativeView { .. }
             | DrawOp::Spatial { .. }
             | DrawOp::Vertices { .. }
-            | DrawOp::MeshGradient { .. } => self.local_bounds(payloads).map(DamageExtent::Bounded),
+            | DrawOp::MeshGradient { .. }
+            | DrawOp::LineMesh { .. } => self.local_bounds(payloads).map(DamageExtent::Bounded),
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
                 if atlas.transforms.iter().any(is_projective) {
@@ -638,6 +642,10 @@ impl DrawOp {
                     rect.left() + unit.right() * rect.width(),
                     rect.top() + unit.bottom() * rect.height(),
                 ))
+            }
+            DrawOp::LineMesh { lines, .. } => {
+                let DrawnLines { mesh, width } = resolve(payloads, *lines);
+                Some(mesh.bounds().expand(width.local_reach()))
             }
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);

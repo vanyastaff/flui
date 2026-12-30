@@ -1682,9 +1682,14 @@ byte. A mouse, the keys of Linux and macOS and a controller move them over texts
 application rewords the texts, moves them, puts them in and takes them out. After each step the ends, the copy and what the
 listener was told are the model's, and at rest each text highlights its part of the copy.
 
+`crates/flui-widgets/tests/pages_model.rs` holds a `PageView` to one page. Turns, jumps, keys, drags and flings of its
+controller and its user follow one another before the last is over, while the application gives it another length, none at
+all, another controller and, while it has room, another number of pages. At rest the frame shows the model's page at its place, and the
+controller, the label and the listener name it.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, the drags and the reorderable list, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list and the pager, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
 controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by

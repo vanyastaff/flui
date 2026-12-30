@@ -70,6 +70,9 @@ pub struct Chunk {
     version: ContentVersion,
     commands: DisplayList,
     bounds: Bounds,
+    /// The physical pixels its commands reach past `bounds` once they are mapped to the surface
+    /// ([`DisplayList::physical_reach`]).
+    physical_reach: f64,
     textures: SmallVec<[TextureId; 1]>,
     native_views: Vec<DrawnNativeView>,
     reads_destination: bool,
@@ -102,6 +105,7 @@ impl Chunk {
             version,
             commands,
             bounds: Bounds::Finite(Rect::ZERO),
+            physical_reach: 0.0,
             textures: SmallVec::new(),
             native_views: Vec::new(),
             reads_destination: false,
@@ -133,6 +137,7 @@ impl Chunk {
     /// so a caller runs this with no borrow held.
     pub(crate) fn empty(&mut self) {
         self.bounds = Bounds::Finite(Rect::ZERO);
+        self.physical_reach = 0.0;
         self.reads_destination = false;
         self.textures.clear();
         self.native_views.clear();
@@ -156,6 +161,7 @@ impl Chunk {
                 _ => Bounds::Unbounded,
             },
         };
+        self.physical_reach = commands.physical_reach();
         self.textures.clear();
         self.native_views.clear();
         let mut visited_lists = rustc_hash::FxHashSet::default();
@@ -205,7 +211,8 @@ impl Chunk {
         &self.commands
     }
 
-    /// Every pixel replaying it can change, in the boundary's space.
+    /// Every pixel replaying it can change, in the boundary's space, but those that a width of the
+    /// screen takes past it ([`DisplayList::physical_reach`]).
     #[must_use]
     pub fn bounds(&self) -> Bounds {
         self.bounds
@@ -213,7 +220,10 @@ impl Chunk {
 
     /// What replaying it draws, in the boundary's space.
     pub(crate) fn scope(&self) -> Scope {
-        Scope::drawn(Reach::of(self.bounds))
+        Scope {
+            kernel: self.physical_reach,
+            ..Scope::drawn(Reach::of(self.bounds))
+        }
     }
 
     /// The native views it draws, in paint order. One inside a picture on a mesh is not among
@@ -1585,6 +1595,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::Shadow { .. }
         | DrawOp::BoxShadow { .. }
         | DrawOp::Border { .. }
+        | DrawOp::LineMesh { .. }
         | DrawOp::RestoreLayer
         | DrawOp::Save
         | DrawOp::Restore => false,
