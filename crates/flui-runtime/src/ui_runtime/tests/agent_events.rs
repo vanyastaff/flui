@@ -30,7 +30,7 @@ use flui_view::dev_agent::WindowLease;
 use super::agent_semantics::{act_params, answer, counter, find, frame, read};
 use super::pump_transaction::manual_clock_ui_runtime;
 use super::*;
-use crate::sink::{FrameSettlement, Settled};
+use crate::sink::{FrameSettlement, FrameSink, Settled};
 use crate::ui_runtime::agent_events::MAX_SUBSCRIPTIONS;
 use crate::ui_runtime::agent_lease::MAX_LEASE_SUBSCRIPTIONS;
 
@@ -1486,4 +1486,118 @@ fn an_announcement_reaches_a_subscriber_that_holds_no_window() {
     say(&ui_runtime, "Saved");
     frame(&ui_runtime, &mut sink);
     assert_eq!(said(&drain(&lease)), [(1, "Saved")]);
+}
+
+/// A sink that presents each frame, counts its raster as a backend does, and answers each
+/// frame's GPU time once the next one was handed over, as a GPU does.
+#[derive(Default)]
+struct CountingSink {
+    epochs: Vec<FrameEpoch>,
+    answered: usize,
+}
+
+impl FrameSink for CountingSink {
+    fn surface_size(&mut self) -> (u32, u32) {
+        (800, 600)
+    }
+
+    fn submit(&mut self, epoch: FrameEpoch, _: flui_layer::ScenePublication) -> SubmitVerdict {
+        self.epochs.push(epoch);
+        SubmitVerdict::Presented
+    }
+
+    fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
+        let mut counted = flui_foundation::RasterCounters::default();
+        counted.raster_cpu_us = 900;
+        counted.inbox_wait_us = 40;
+        counted.phases.record = flui_foundation::PhaseTime::Micros(500);
+        counted.phases.present = flui_foundation::PhaseTime::Micros(300);
+        counted.pipeline_builds = u32::try_from(self.epochs.len()).expect("a few frames");
+        counted.memory.pinned = 1_000;
+        counted.memory.cache = 200;
+        counted.memory.transient = 30;
+        counted.memory.retained = 4;
+        counted.memory.budget = 1 << 20;
+        Some(counted)
+    }
+
+    fn take_gpu_times(&mut self, into: &mut Vec<flui_foundation::GpuFrameTime>) {
+        let finished = self.epochs.len().saturating_sub(1);
+        for (place, &epoch) in self.epochs[..finished]
+            .iter()
+            .enumerate()
+            .skip(self.answered)
+        {
+            let took = Duration::from_micros(250 * (place as u64 + 1));
+            into.push(flui_foundation::GpuFrameTime::new(epoch, took));
+        }
+        self.answered = finished;
+    }
+}
+
+/// One frame of `ui_runtime` into `sink`.
+fn counted_frame(ui_runtime: &UiRuntime, window: &LeasedWindow, sink: &mut CountingSink) {
+    tap(ui_runtime, window);
+    let now = flui_scheduler::Instant::now();
+    let _presented = ui_runtime
+        .enter(|ui_runtime| ui_runtime.drive_frame(now, || {}, || ui_runtime.render_frame(sink)));
+}
+
+/// A frame says what its raster took where the backend counts it: the whole, the wait, the steps
+/// it ran and no other, the pipelines built for it and the engine's memory after it.
+#[test]
+fn a_frame_says_what_its_raster_took() {
+    let (ui_runtime, window, _sink) = shown();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let mut sink = CountingSink::default();
+    counted_frame(&ui_runtime, &window, &mut sink);
+    let raster = told(&stream).raster.expect("the backend counted it");
+    assert_eq!((raster.took_us, raster.waited_us), (900, 40));
+    assert_eq!(
+        raster.steps.named(),
+        [
+            ("plan", None),
+            ("record", Some(500)),
+            ("lower", None),
+            ("replay", None),
+            ("blit", None),
+            ("overlay", None),
+            ("submit", None),
+            ("present", Some(300)),
+        ]
+    );
+    assert_eq!(raster.pipelines_built, 1);
+    assert!(raster.built_pipelines());
+    assert_eq!(raster.gpu_memory_bytes, Some(1_234));
+
+    // A sink that counts nothing leaves the frame without one.
+    tap(&ui_runtime, &window);
+    frame(&ui_runtime, &mut ScriptedSink::always_presents());
+    assert_eq!(told(&stream).raster, None);
+}
+
+/// The GPU answers after a frame was told, and the window reads its answers once a frame's verdict
+/// is in, so a frame's time comes with the event of a later frame under its own number, each time
+/// once and in the frames' order.
+#[test]
+fn a_frames_gpu_time_is_told_with_a_later_frame() {
+    let (ui_runtime, window, _sink) = shown();
+    let stream =
+        subscribe(&ui_runtime, &window, &[EventName::WindowFrame]).expect("the window admits it");
+    let mut sink = CountingSink::default();
+    let mut frames = Vec::new();
+    for _ in 0..4 {
+        counted_frame(&ui_runtime, &window, &mut sink);
+        frames.push(told(&stream));
+    }
+    let timed = |event: &FrameEvent| event.gpu.map(|gpu| (gpu.frame, gpu.took_us));
+    assert_eq!(timed(&frames[0]), None, "the GPU has answered for no frame");
+    assert_eq!(
+        timed(&frames[1]),
+        None,
+        "its answer was read after the event"
+    );
+    assert_eq!(timed(&frames[2]), Some((frames[0].frame, 250)));
+    assert_eq!(timed(&frames[3]), Some((frames[1].frame, 500)));
 }

@@ -4,12 +4,13 @@
 //! its child's geometry as its own and finds hits where the child was laid out,
 //! so what it adds (a paint effect, a hit gate, semantics, a narrower cross
 //! axis) stays in its own file beside one copy of the
-//! childless rule. `RenderSliverConstrainedCrossAxis`,
-//! `RenderSliverClip`, `RenderDecoratedSliver` and `RenderSliverLayoutBuilder`
+//! childless rule. `RenderSliverConstrainedCrossAxis`
+//! and `RenderSliverLayoutBuilder`
 //! call both from their `perform_layout` and `hit_test`. A pass-through sliver written as its
 //! configuration takes them from `flui_rendering::layout::Through` instead (`RenderOpacity`,
 //! `RenderAnimatedOpacity`,
-//! `RenderIgnorePointer`).
+//! `RenderIgnorePointer`), or `Through<Kept>` where it reads that layout later (`RenderSliverClip`,
+//! `RenderDecoratedSliver`).
 
 use flui_foundation::Single;
 use flui_rendering::{

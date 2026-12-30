@@ -11,9 +11,9 @@
 //! (`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`,
 //! `RenderSliverGrid`, `RenderSliverCarousel`, `RenderSliverWheel`, `RenderSliverResizingHeader`). [`InlineParts`] is
 //! the answer of a text that places the children its spans embed on its lines
-//! (`RenderParagraph`, `RenderEditable`, ADR-0452 §5): shown whole or absent. The sliver clips
-//! keep a shown record of their own, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`):
-//! one child under one shape, read in a [`SliverFrame`].
+//! (`RenderParagraph`, `RenderEditable`, ADR-0452 §5): shown whole or absent. A sliver written as
+//! its configuration keeps no record either: its node keeps the layout (`Through<Kept>`), and the
+//! hook `clip_in_paint` answers from it (`sliver/sliver_clip.rs`).
 //!
 //! # The overflow clip
 //!
@@ -134,11 +134,11 @@
 use flui_foundation::ShortSort as _;
 use std::ops::Range;
 
-use flui_foundation::geometry::{Axis, Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
+use flui_foundation::geometry::{Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
 use flui_foundation::{Arity, Variable};
 use flui_painting::paint::Clip;
 use flui_rendering::constraints::{
-    AxisDirection, GrowthDirection, SliverConstraints, SliverGeometry, right_way_up,
+    AxisDirection, GrowthDirection, SliverConstraints, SliverFrame, SliverGeometry,
 };
 use flui_rendering::context::{PaintContext, SliverHitTestContext};
 use flui_rendering::parent_data::BoxParentData;
@@ -258,9 +258,9 @@ impl Default for OverflowClip {
     }
 }
 
-/// The impact of a change of what shows a child elsewhere, by a matrix that may be a plain move,
-/// which has no layer: the picture and what assistive technology is told.
-pub(crate) fn seen_elsewhere<T: PartialEq>(shown: &T, next: &T) -> RenderUpdateImpact {
+/// The impact of a change of how a child is seen that no layer carries (a matrix that may be a plain
+/// move, a clip of the paint): the picture and what assistive technology is told.
+pub(crate) fn seen_otherwise<T: PartialEq>(shown: &T, next: &T) -> RenderUpdateImpact {
     if shown == next {
         RenderUpdateImpact::NONE
     } else {
@@ -275,47 +275,6 @@ pub(crate) fn clip_to_box(size: Size, behavior: Clip, leaves: bool) -> Option<Pa
         rect: Rect::from_origin_size(Point::ZERO, size),
         behavior,
     })
-}
-
-/// What a sliver's hit test needs to read a hit position in the sliver's paint coordinates: the
-/// axis and growth directions its layout saw, and the paint extent of the geometry it committed.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SliverFrame {
-    axis_direction: AxisDirection,
-    growth_direction: GrowthDirection,
-    /// Logical pixels along the axis: the committed geometry's `paint_extent`.
-    paint_extent: f64,
-}
-
-impl SliverFrame {
-    /// The frame of a sliver laid out under `constraints` that committed `geometry`. A sliver
-    /// keeps it only with a geometry the walk accepts, which the walk then stores unchanged.
-    pub(crate) fn new(constraints: &SliverConstraints, geometry: &SliverGeometry) -> Self {
-        Self {
-            axis_direction: constraints.axis_direction,
-            growth_direction: constraints.growth_direction,
-            paint_extent: geometry.paint_extent,
-        }
-    }
-
-    /// The point in the sliver's paint coordinates that a hit `main` along the scroll axis and
-    /// `cross` across it lands on. It inverts the rule `child_paint_offset` places a child by:
-    /// where the axis and the growth direction do not point the same way up (`right_way_up`), the
-    /// main axis runs back from the far edge of the paint extent. The cross position is a paint
-    /// coordinate already.
-    pub(crate) fn paint_position(self, main: f64, cross: f64) -> Point {
-        let horizontal = self.axis_direction.axis() == Axis::Horizontal;
-        let along = if right_way_up(self.axis_direction, self.growth_direction) {
-            main
-        } else {
-            self.paint_extent - main
-        };
-        if horizontal {
-            Point::new(along, cross)
-        } else {
-            Point::new(cross, along)
-        }
-    }
 }
 
 /// What is drawn of a run of consecutive children: their slots and the clip they are drawn
@@ -578,11 +537,11 @@ impl SliverParts {
             pass.parts.clear();
         }
         self.parts = pass.parts;
-        self.frame = accepted.then_some(SliverFrame {
-            axis_direction: pass.axis_direction,
-            growth_direction: pass.growth_direction,
-            paint_extent: geometry.paint_extent,
-        });
+        self.frame = accepted.then_some(SliverFrame::new(
+            pass.axis_direction,
+            pass.growth_direction,
+            geometry.paint_extent,
+        ));
         Ok(geometry)
     }
 

@@ -101,6 +101,15 @@ pub(crate) trait AgentSide {
     /// its place. Only readers' wakers run, contained.
     fn frame_lost(&self, presentation: &PresentationState, number: u64);
 
+    /// The GPU answered how long the frame `presentation` handed over under `epoch` ran on it: the
+    /// time is kept for the event of the frame that follows. Runs no code the runtime does not own.
+    fn frame_timed_on_gpu(
+        &self,
+        presentation: &PresentationState,
+        epoch: flui_foundation::FrameEpoch,
+        took: web_time::Duration,
+    );
+
     /// A frame settled, or was found faulty, after its turn: the waits agents parked that hold
     /// without reading settledness see what it told.
     fn after_settlement(&self, ui_runtime: &UiRuntime);
@@ -265,6 +274,15 @@ impl AgentSide for AgentOwnerSide {
 
     fn frame_lost(&self, presentation: &PresentationState, number: u64) {
         presentation.emit_lost_frame(number);
+    }
+
+    fn frame_timed_on_gpu(
+        &self,
+        presentation: &PresentationState,
+        epoch: flui_foundation::FrameEpoch,
+        took: web_time::Duration,
+    ) {
+        presentation.note_gpu_time(epoch, took);
     }
 
     fn after_settlement(&self, ui_runtime: &UiRuntime) {

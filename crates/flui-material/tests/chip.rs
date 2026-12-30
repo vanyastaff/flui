@@ -58,7 +58,7 @@ fn themed(child: impl flui_sdk::view::IntoView) -> Constrain {
 /// the chip's well fills.
 fn container_size(t: &mut Tester) -> Size {
     t.frame()
-        .only::<RenderPhysicalModel>()
+        .only::<Mounted<RenderPhysicalModel>>()
         .expect("Chip/FilterChip must compose one Material surface")
         .size
         .expect("the surface is laid out")

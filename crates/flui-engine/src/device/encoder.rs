@@ -218,10 +218,11 @@ impl FrameEncoder {
     /// render pass and as a clip mask.
     pub(crate) fn begin_clip_mask_pass<'e>(
         &'e mut self,
+        label: &'static str,
         desc: &wgpu::RenderPassDescriptor<'_>,
     ) -> CountedPass<'e> {
         bump(&mut self.work.clip_masks);
-        self.begin_render_pass(desc)
+        self.begin_render_pass(label, desc)
     }
 
     /// Stamps every pass begun from here on with a pair of `stamps`.
@@ -242,25 +243,21 @@ impl FrameEncoder {
         self.stamps.as_mut()?.next(label)
     }
 
-    /// Begins a render pass whose pipelines, bind groups and draws are tallied.
-    /// The encoder sets the pass's `timestamp_writes`; a caller leaves them
-    /// `None`.
+    /// Begins a render pass named `label`, whose pipelines, bind groups and draws are tallied. The
+    /// encoder names and stamps the pass: a caller leaves the `label` and the `timestamp_writes` of
+    /// `desc` `None`.
     pub(crate) fn begin_render_pass<'e>(
-        &'e mut self,
-        desc: &wgpu::RenderPassDescriptor<'_>,
-    ) -> CountedPass<'e> {
-        self.begin_named_pass("", desc)
-    }
-
-    /// [`Self::begin_render_pass`] for a pass a reader of pass scopes sees
-    /// under `label` (ADR-0516 §2).
-    pub(crate) fn begin_named_pass<'e>(
         &'e mut self,
         label: &'static str,
         desc: &wgpu::RenderPassDescriptor<'_>,
     ) -> CountedPass<'e> {
+        debug_assert!(desc.label.is_none(), "BUG: the encoder names a pass");
         let stamp = self.reserve_pass(label);
-        self.begin_reserved_pass(stamp, desc)
+        let desc = wgpu::RenderPassDescriptor {
+            label: Some(label),
+            ..desc.clone()
+        };
+        self.begin_reserved_pass(stamp, &desc)
     }
 
     /// [`Self::begin_render_pass`] with the stamp [`Self::reserve_pass`] took
@@ -327,13 +324,14 @@ impl FrameEncoder {
     /// `Depth16Unorm` attachment for single-coverage strokes (ADR-0481 §3).
     pub(crate) fn begin_stroke_depth_pass<'e>(
         &'e mut self,
+        label: &'static str,
         desc: &wgpu::RenderPassDescriptor<'_>,
     ) -> CountedPass<'e> {
         debug_assert!(
             desc.depth_stencil_attachment.is_some(),
             "BUG: a stroke-depth pass must attach a Depth16Unorm depth_stencil_attachment"
         );
-        let mut pass = self.begin_render_pass(desc);
+        let mut pass = self.begin_render_pass(label, desc);
         pass.depth_use = DepthUse::Strokes;
         pass
     }
@@ -341,13 +339,14 @@ impl FrameEncoder {
     /// Begins a single-sample render pass with a depth its draws test against (ADR-0427 §3).
     pub(crate) fn begin_occluder_pass<'e>(
         &'e mut self,
+        label: &'static str,
         desc: &wgpu::RenderPassDescriptor<'_>,
     ) -> CountedPass<'e> {
         debug_assert!(
             desc.depth_stencil_attachment.is_some(),
             "BUG: a pass with occluders must attach their depth"
         );
-        let mut pass = self.begin_render_pass(desc);
+        let mut pass = self.begin_render_pass(label, desc);
         pass.depth_use = DepthUse::Occluders;
         pass
     }
@@ -360,6 +359,7 @@ impl FrameEncoder {
     /// `None` is for a caller that always draws.
     pub(crate) fn begin_multisample_pass<'e>(
         &'e mut self,
+        label: &'static str,
         desc: &wgpu::RenderPassDescriptor<'_>,
         empty_draw: Option<wgpu::RenderPipeline>,
         depth_use: DepthUse,
@@ -374,7 +374,7 @@ impl FrameEncoder {
             "BUG: a pass with occluders draws at one sample"
         );
         bump(&mut self.work.multisample_passes);
-        let mut pass = self.begin_render_pass(desc);
+        let mut pass = self.begin_render_pass(label, desc);
         pass.samples = Samples::Four;
         pass.depth_use = depth_use;
         pass.empty_draw = empty_draw;
@@ -735,19 +735,22 @@ mod tests {
         for (case, resolves, set, ends_with) in cases {
             let mut encoder = FrameEncoder::new(&device, None);
             {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: None,
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &samples,
-                        resolve_target: resolves.then_some(&resolve),
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
+                let mut pass = encoder.begin_render_pass(
+                    "Test Pass",
+                    &wgpu::RenderPassDescriptor {
+                        label: None,
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &samples,
+                            resolve_target: resolves.then_some(&resolve),
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    },
+                );
                 for rect in set {
                     pass.set_scissor(*rect);
                 }

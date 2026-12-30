@@ -17,6 +17,7 @@ use flui_material::{
 };
 use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::layout::Mounted;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::view::BoxedView;
@@ -63,7 +64,9 @@ pub fn stadium_shape_excludes_a_corner_a_sharp_rectangle_would_include() {
 /// The fill color the one mounted `Material` paints.
 fn painted_color(t: &mut Tester) -> Color {
     t.frame()
-        .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
+        .read::<Mounted<RenderPhysicalModel>, Color>(&find::root(), |surface| {
+            surface.configuration().color()
+        })
         .expect("one Material surface is mounted")
 }
 

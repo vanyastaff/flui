@@ -159,11 +159,8 @@ Two records in `crates/flui-objects/src/shown.rs` hold the answer: `OverflowClip
 seven overflow boxes, below, and `SliverParts` for the four lazy slivers (the carousel, the list,
 the fixed-extent list and the grid), whose `paint`, `hit_test`, `visits_child_for_semantics`,
 `describe_approximate_paint_clip` and (the carousel's) `describe_semantics_clip` read it. The
-sliver clip (W4) keeps a third, `ShownClip`, beside its render object in
-`crates/flui-objects/src/sliver/sliver_clip.rs`: one child under one shape, with the
-`SliverFrame` its hit is read in, which `SliverParts` would hold as a part with a rectangle
-only. It is emptied and written by `perform_layout` alone, the keeper guard names it, and the
-clip runs the shared row.
+sliver clip (W4) keeps no record: it is written as its configuration, whose node keeps the last layout
+(`Through<Kept>`, ADR-0521 §3), and its hook answers one shape for all of these. It runs the shared row.
 `RenderToolbarItems` still keeps a `clipped` flag that only `paint` reads, and its gap entry
 names the cure: one owner, written when layout commits.
 
@@ -358,7 +355,7 @@ names the cure: one owner, written when layout commits.
   after `shows` and expects nothing left of the first.
 - **What holds the contract.** A type that keeps a record has to run that row:
   `every_keeper_of_a_shown_record_runs_the_shared_row`, a test of `flui-objects`, reads the
-  crate's sources and fails for a type with an `OverflowClip`, `SliverParts` or `ShownClip`
+  crate's sources and fails for a type with an `OverflowClip`, `SliverParts` or `InlineParts`
   field that the row's call list does not name. Its matcher is tested on literal text. The
   failed exits of contract 1, the hit order of contract 2 and contract 6 each have a named row
   (R2).

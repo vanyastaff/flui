@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_startup_3000]
-allocated_bytes = 74442173
-allocations = 340432
+allocated_bytes = 73623725
+allocations = 343441
 builds_run = 69507
 damage_full = 1
 damage_rects = 0
@@ -18,7 +18,7 @@ layers_produced = 162
 layers_reused = 0
 layout_passes = 1
 layout_roots = 1
-live_bytes = 67640297
+live_bytes = 66821849
 nodes_laid_out = 57290
 nodes_measured = 56905
 nodes_painted = 387

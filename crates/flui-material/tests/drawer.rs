@@ -124,7 +124,9 @@ fn painted_x(t: &mut Tester, color: Color) -> f64 {
 /// of elevation 1.
 fn drawer_panels(t: &mut Tester) -> Vec<RenderGeometry> {
     t.frame()
-        .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation)
+        .read_all::<Mounted<RenderPhysicalModel>, f64>(|surface| {
+            surface.configuration().elevation()
+        })
         .into_iter()
         .filter(|(_, elevation)| *elevation == 1.0)
         .map(|(panel, _)| panel)
@@ -1054,7 +1056,9 @@ pub fn a_drawer_with_an_unusable_width_or_elevation_lays_out_finite() {
         ));
         let surfaces = t
             .frame()
-            .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation);
+            .read_all::<Mounted<RenderPhysicalModel>, f64>(|surface| {
+                surface.configuration().elevation()
+            });
         let [(panel, cast)] = surfaces.as_slice() else {
             panic!("the drawer mounts one Material surface: {surfaces:?}");
         };

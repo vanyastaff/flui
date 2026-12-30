@@ -9,7 +9,7 @@
 use std::{collections::VecDeque, fmt};
 
 use flui_foundation::{
-    PresentationAddress, SurfaceGeneration,
+    FrameTiming, PresentationAddress, SurfaceGeneration,
     geometry::DeviceSize,
     panic::{CaughtPanic, FirstPanic, discard_payload},
     sync::{CrossThreadMutex, CrossThreadMutexGuard},
@@ -35,6 +35,10 @@ pub(crate) const THREADED_DEPTH: usize = 2;
 /// How many GPU frame times a slot holds undrained: past it the oldest goes,
 /// so an owner that never reads them holds no more (ADR-0388).
 pub(crate) const UNDRAINED_GPU_TIMES: usize = 8;
+
+/// How many parts of its frames' time lines a slot holds undrained, two of a
+/// frame: past it the oldest goes.
+pub(crate) const UNDRAINED_TIMINGS: usize = 2 * UNDRAINED_GPU_TIMES;
 
 /// How many late error-scope corrections a slot holds undrained: past it the
 /// oldest goes, so an owner that never reads them holds no more (ADR-0460 §1).
@@ -146,6 +150,8 @@ pub(crate) struct InboxState {
     pub(crate) swap_mode: Option<flui_foundation::SwapMode>,
     /// The latest post-composition debug overlays asked for and not applied yet.
     pub(crate) debug_overlays: Option<flui_foundation::DebugOverlays>,
+    /// Whether to keep the frames' time lines, as last asked and not applied yet.
+    pub(crate) times_frames: Option<bool>,
     /// The slot's one surface-generation counter (ADR-0305 §6): a resize
     /// mints here, and so does the executor when the surface is lost.
     pub(crate) generation: SurfaceGeneration,
@@ -162,6 +168,9 @@ pub(crate) struct InboxState {
     /// GPU frame times not drained yet, oldest first, at most
     /// [`UNDRAINED_GPU_TIMES`].
     pub(crate) gpu_times: VecDeque<GpuFrameTime>,
+    /// Parts of the frames' time lines not drained yet, oldest first, at most
+    /// [`UNDRAINED_TIMINGS`].
+    pub(crate) timings: VecDeque<FrameTiming>,
     /// Late GPU fault corrections for already-drained frames, oldest first, at
     /// most [`UNDRAINED_LATE_FAULTS`] (ADR-0460 §1).
     pub(crate) late_faults: VecDeque<LateFrameFault>,
@@ -224,12 +233,14 @@ impl SlotInbox {
                 latency: None,
                 swap_mode: None,
                 debug_overlays: None,
+                times_frames: None,
                 generation,
                 in_flight: 0,
                 pending_releases: 0,
                 settlements: VecDeque::with_capacity(depth),
                 snapshots: SnapshotAnswers::new(),
                 gpu_times: VecDeque::with_capacity(UNDRAINED_GPU_TIMES),
+                timings: VecDeque::new(),
                 late_faults: VecDeque::with_capacity(UNDRAINED_LATE_FAULTS),
                 written: 0,
                 announced: 0,
@@ -331,6 +342,15 @@ impl InboxState {
             let _oldest = self.gpu_times.pop_front();
         }
         self.gpu_times.push_back(time);
+    }
+
+    /// Hold `timing` for the owner's drain, dropping the oldest held one once
+    /// [`UNDRAINED_TIMINGS`] are.
+    pub(crate) fn hold_timing(&mut self, timing: FrameTiming) {
+        if self.timings.len() >= UNDRAINED_TIMINGS {
+            let _oldest = self.timings.pop_front();
+        }
+        self.timings.push_back(timing);
     }
 
     /// Correct an undrained optimistic settlement of `epoch` in place, or hold

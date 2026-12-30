@@ -1911,7 +1911,7 @@ fn mounted_configuration(laid: &LaidOut) -> flui_semantics::SemanticsConfigurati
     laid.pipeline_owner().with(|owner| {
         owner
             .render_object::<flui_rendering::layout::Mounted<flui_objects::RenderSemanticsAnnotations>>(id)
-            .map(|render| render.configuration().configuration().clone())
+            .map(|render| render.configuration().configuration().into_owned())
             .expect("the wrapper is a RenderSemanticsAnnotations")
     })
 }

@@ -128,7 +128,6 @@ Landroid/view/Window;->getDecorView()Landroid/view/View;
 Landroid/view/Window;->getInsetsController()Landroid/view/WindowInsetsController;
 Landroid/view/Window;->setColorMode(I)V
 Landroid/view/Window;->setFlags(II)V
-Landroid/view/Window;->setNavigationBarContrastEnforced(Z)V
 Landroid/view/WindowInsets$Type;->displayCutout()I
 Landroid/view/WindowInsets$Type;->ime()I
 Landroid/view/WindowInsets$Type;->systemBars()I
