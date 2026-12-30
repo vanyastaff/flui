@@ -11,17 +11,20 @@
 //! node, then its children. A case whose layout FLUI keeps apart from Flutter's on purpose says
 //! why in `departs` (ADR-0027).
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Offset, Size};
 use flui_objects::{
     AspectRatioFactor, CrossAxisAlignment, MainAxisAlignment, MainAxisSize, RenderAlign,
     RenderAspectRatio, RenderBaseline, RenderConstrainedBox, RenderFlex, RenderIntrinsicHeight,
-    RenderIntrinsicWidth, RenderPadding, RenderStack, RenderWrap, StackFit, WrapAlignment,
-    WrapCrossAlignment,
+    RenderIntrinsicWidth, RenderPadding, RenderStack, RenderTable, RenderWrap, StackFit, TrackSize,
+    WrapAlignment, WrapCrossAlignment,
 };
 use flui_painting::Alignment;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
-use flui_rendering::parent_data::{FlexFit, FlexParentData, StackParentData};
+use flui_rendering::parent_data::{
+    FlexFit, FlexParentData, StackParentData, TableCellParentData, TableCellVerticalAlignment,
+};
 use flui_rendering::testing::{LayoutRun, RenderTester, TreeNode, box_node, inspect};
 use flui_rendering::traits::TextBaseline;
 use serde_json::{Map, Value};
@@ -155,6 +158,48 @@ fn wrap_cross_alignment(name: &str) -> WrapCrossAlignment {
     }
 }
 
+fn cell_alignment(name: &str) -> TableCellVerticalAlignment {
+    match name {
+        "top" => TableCellVerticalAlignment::Top,
+        "middle" => TableCellVerticalAlignment::Middle,
+        "bottom" => TableCellVerticalAlignment::Bottom,
+        "baseline" => TableCellVerticalAlignment::Baseline,
+        "fill" => TableCellVerticalAlignment::Fill,
+        "intrinsicHeight" => TableCellVerticalAlignment::IntrinsicHeight,
+        other => panic!("no alignment of a cell {other}"),
+    }
+}
+
+/// The width of a table's column: one entry named for its kind.
+fn track(width: &Value) -> TrackSize {
+    let both = |field: &str| {
+        let [a, b] = width[field].as_array().expect("two widths").as_slice() else {
+            panic!("{field} is of two widths in {width}");
+        };
+        (track(a), track(b))
+    };
+    let (kind, value) = width
+        .as_object()
+        .and_then(|width| width.iter().next())
+        .unwrap_or_else(|| panic!("a width names its kind: {width}"));
+    let given = value.as_f64();
+    match (kind.as_str(), given) {
+        ("fixed", Some(extent)) => TrackSize::Fixed(extent),
+        ("flex", Some(factor)) => TrackSize::Flex(factor),
+        ("fraction", Some(fraction)) => TrackSize::Fraction(fraction),
+        ("intrinsic", flex) => TrackSize::Intrinsic { flex },
+        ("max", None) => {
+            let (a, b) = both("max");
+            TrackSize::max(a, b)
+        }
+        ("min", None) => {
+            let (a, b) = both("min");
+            TrackSize::min(a, b)
+        }
+        _ => panic!("no column width {width}"),
+    }
+}
+
 /// The render box of `node` with its subtree, the render objects FLUI's widgets of those names
 /// build.
 fn tree(node: &Value) -> TreeNode {
@@ -262,6 +307,25 @@ fn tree(node: &Value) -> TreeNode {
                 tree(&slot["child"]).with_stack_parent_data(data)
             }))
         }
+        "Table" => {
+            let tracks = node["tracks"].as_array().expect("a table lists its tracks");
+            let table = RenderTable::new(tracks.len())
+                .with_column_widths(tracks.iter().map(track).enumerate().collect())
+                .with_default_vertical_alignment(cell_alignment(text(node, "alignment")))
+                .with_text_baseline(Some(TextBaseline::Alphabetic))
+                .with_text_direction(match text(node, "textDirection") {
+                    "ltr" => TextDirection::Ltr,
+                    "rtl" => TextDirection::Rtl,
+                    other => panic!("no text direction {other}"),
+                });
+            box_node(table).children(slots(node).iter().map(|slot| {
+                let mut data = TableCellParentData::zero();
+                if slot.get("alignment").is_some() {
+                    data = data.with_alignment(cell_alignment(text(slot, "alignment")));
+                }
+                tree(&slot["child"]).with_table_parent_data(data)
+            }))
+        }
         "Wrap" => {
             let wrap = RenderWrap::new()
                 .with_direction(match text(node, "direction") {
@@ -311,7 +375,7 @@ fn layout(run: &LayoutRun) -> Vec<[f64; 4]> {
 /// in its slot, a `Wrap` child is the node itself.
 fn child_nodes(node: &Value) -> Vec<&Value> {
     match text(node, "kind") {
-        "Flex" | "Stack" => slots(node).iter().map(|slot| &slot["child"]).collect(),
+        "Flex" | "Stack" | "Table" => slots(node).iter().map(|slot| &slot["child"]).collect(),
         "Wrap" => slots(node).iter().collect(),
         _ => node.get("child").into_iter().collect(),
     }

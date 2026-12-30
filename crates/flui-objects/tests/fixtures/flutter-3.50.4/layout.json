@@ -5945,6 +5945,1027 @@
      60.0
     ]
    ]
+  },
+  {
+   "name": "table_fixed_flex_and_fraction",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "fixed": 50
+     },
+     {
+      "flex": 1
+     },
+     {
+      "flex": 3
+     },
+     {
+      "fraction": 0.25
+     }
+    ],
+    "alignment": "top",
+    "textDirection": "ltr",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 40
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 10
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 10
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 10
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 25
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 10
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     300.0,
+     65.0
+    ],
+    [
+     0.0,
+     0.0,
+     50.0,
+     20.0
+    ],
+    [
+     50.0,
+     0.0,
+     43.75,
+     40.0
+    ],
+    [
+     93.75,
+     0.0,
+     131.25,
+     30.0
+    ],
+    [
+     225.0,
+     0.0,
+     75.0,
+     10.0
+    ],
+    [
+     0.0,
+     40.0,
+     50.0,
+     10.0
+    ],
+    [
+     50.0,
+     40.0,
+     43.75,
+     10.0
+    ],
+    [
+     93.75,
+     40.0,
+     131.25,
+     25.0
+    ],
+    [
+     225.0,
+     40.0,
+     75.0,
+     10.0
+    ]
+   ]
+  },
+  {
+   "name": "table_right_to_left",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "fixed": 50
+     },
+     {
+      "flex": 1
+     },
+     {
+      "fraction": 0.25
+     }
+    ],
+    "alignment": "top",
+    "textDirection": "rtl",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 40
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 30
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     300.0,
+     40.0
+    ],
+    [
+     250.0,
+     0.0,
+     50.0,
+     20.0
+    ],
+    [
+     75.0,
+     0.0,
+     175.0,
+     40.0
+    ],
+    [
+     0.0,
+     0.0,
+     75.0,
+     30.0
+    ]
+   ]
+  },
+  {
+   "name": "table_as_wide_as_its_content",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "intrinsic": null
+     },
+     {
+      "intrinsic": 1
+     }
+    ],
+    "alignment": "top",
+    "textDirection": "ltr",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 70,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 20
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     300.0,
+     40.0
+    ],
+    [
+     0.0,
+     0.0,
+     70.0,
+     20.0
+    ],
+    [
+     70.0,
+     0.0,
+     230.0,
+     20.0
+    ],
+    [
+     0.0,
+     20.0,
+     70.0,
+     20.0
+    ],
+    [
+     70.0,
+     20.0,
+     230.0,
+     20.0
+    ]
+   ]
+  },
+  {
+   "name": "table_shrinks_to_its_room",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 100,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "intrinsic": null
+     },
+     {
+      "flex": 1
+     },
+     {
+      "intrinsic": 2
+     }
+    ],
+    "alignment": "top",
+    "textDirection": "ltr",
+    "children": [
+     {
+      "child": {
+       "kind": "Wrap",
+       "direction": "horizontal",
+       "spacing": 0,
+       "runSpacing": 0,
+       "alignment": "start",
+       "runAlignment": "start",
+       "crossAxisAlignment": "start",
+       "children": [
+        {
+         "kind": "SizedBox",
+         "width": 40,
+         "height": 20
+        },
+        {
+         "kind": "SizedBox",
+         "width": 50,
+         "height": 20
+        }
+       ]
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 10
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 30,
+       "height": 20
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     100.0,
+     40.0
+    ],
+    [
+     0.0,
+     0.0,
+     70.0,
+     40.0
+    ],
+    [
+     0.0,
+     0.0,
+     40.0,
+     20.0
+    ],
+    [
+     0.0,
+     20.0,
+     50.0,
+     20.0
+    ],
+    [
+     70.0,
+     0.0,
+     0.0,
+     10.0
+    ],
+    [
+     70.0,
+     0.0,
+     30.0,
+     20.0
+    ]
+   ]
+  },
+  {
+   "name": "table_grows_to_its_least_width",
+   "constraints": {
+    "minWidth": 200,
+    "maxWidth": null,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "fixed": 20
+     },
+     {
+      "intrinsic": null
+     }
+    ],
+    "alignment": "top",
+    "textDirection": "ltr",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 60,
+       "height": 20
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     200.0,
+     20.0
+    ],
+    [
+     0.0,
+     0.0,
+     80.0,
+     20.0
+    ],
+    [
+     80.0,
+     0.0,
+     120.0,
+     20.0
+    ]
+   ]
+  },
+  {
+   "name": "table_larger_and_smaller_widths",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "max": [
+       {
+        "fixed": 100
+       },
+       {
+        "fraction": 0.5
+       }
+      ]
+     },
+     {
+      "min": [
+       {
+        "fixed": 100
+       },
+       {
+        "fraction": 0.25
+       }
+      ]
+     }
+    ],
+    "alignment": "top",
+    "textDirection": "ltr",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 20
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 20
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     225.0,
+     20.0
+    ],
+    [
+     0.0,
+     0.0,
+     150.0,
+     20.0
+    ],
+    [
+     150.0,
+     0.0,
+     75.0,
+     20.0
+    ]
+   ]
+  },
+  {
+   "name": "table_cell_alignments",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "fixed": 20
+     },
+     {
+      "fixed": 20
+     },
+     {
+      "fixed": 20
+     },
+     {
+      "fixed": 20
+     },
+     {
+      "fixed": 20
+     }
+    ],
+    "alignment": "middle",
+    "textDirection": "ltr",
+    "children": [
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 20,
+       "height": 50
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 20,
+       "height": 10
+      }
+     },
+     {
+      "alignment": "bottom",
+      "child": {
+       "kind": "SizedBox",
+       "width": 20,
+       "height": 10
+      }
+     },
+     {
+      "alignment": "fill",
+      "child": {
+       "kind": "SizedBox",
+       "width": 20,
+       "height": 90
+      }
+     },
+     {
+      "alignment": "intrinsicHeight",
+      "child": {
+       "kind": "SizedBox",
+       "width": 20,
+       "height": 30
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     100.0,
+     50.0
+    ],
+    [
+     0.0,
+     0.0,
+     20.0,
+     50.0
+    ],
+    [
+     20.0,
+     20.0,
+     20.0,
+     10.0
+    ],
+    [
+     40.0,
+     40.0,
+     20.0,
+     10.0
+    ],
+    [
+     60.0,
+     0.0,
+     20.0,
+     50.0
+    ],
+    [
+     80.0,
+     0.0,
+     20.0,
+     50.0
+    ]
+   ]
+  },
+  {
+   "name": "table_on_its_baselines",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "fixed": 60
+     },
+     {
+      "fixed": 60
+     }
+    ],
+    "alignment": "baseline",
+    "textDirection": "ltr",
+    "children": [
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 40,
+       "baseline": 8
+      }
+     },
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 30,
+       "baseline": 30
+      }
+     },
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 20,
+       "baseline": 10
+      }
+     },
+     {
+      "alignment": "bottom",
+      "child": {
+       "kind": "SizedBox",
+       "width": 10,
+       "height": 60
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     120.0,
+     122.0
+    ],
+    [
+     0.0,
+     22.0,
+     60.0,
+     40.0
+    ],
+    [
+     60.0,
+     0.0,
+     60.0,
+     30.0
+    ],
+    [
+     0.0,
+     62.0,
+     60.0,
+     20.0
+    ],
+    [
+     60.0,
+     62.0,
+     60.0,
+     60.0
+    ]
+   ]
+  },
+  {
+   "name": "table_on_its_baselines_with_a_lineless_cell",
+   "departs": "Flutter counts a cell without a baseline from the top of its row, then draws it below the line, past the end of the row. FLUI stands it on the line, as an inline box",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "Table",
+    "tracks": [
+     {
+      "fixed": 60
+     },
+     {
+      "fixed": 60
+     }
+    ],
+    "alignment": "baseline",
+    "textDirection": "ltr",
+    "children": [
+     {
+      "child": {
+       "kind": "Line",
+       "width": 40,
+       "height": 40,
+       "baseline": 32
+      }
+     },
+     {
+      "child": {
+       "kind": "SizedBox",
+       "width": 40,
+       "height": 30
+      }
+     }
+    ]
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     120.0,
+     40.0
+    ],
+    [
+     0.0,
+     0.0,
+     60.0,
+     40.0
+    ],
+    [
+     60.0,
+     32.0,
+     60.0,
+     30.0
+    ]
+   ]
+  },
+  {
+   "name": "intrinsic_height_over_table",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Table",
+     "tracks": [
+      {
+       "fixed": 60
+      },
+      {
+       "flex": 1
+      }
+     ],
+     "alignment": "top",
+     "textDirection": "ltr",
+     "children": [
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 40,
+        "height": 40
+       }
+      },
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 40,
+        "height": 30
+       }
+      },
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 40,
+        "height": 10
+       }
+      },
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 40,
+        "height": 20
+       }
+      }
+     ]
+    }
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     300.0,
+     60.0
+    ],
+    [
+     0.0,
+     0.0,
+     300.0,
+     60.0
+    ],
+    [
+     0.0,
+     0.0,
+     60.0,
+     40.0
+    ],
+    [
+     60.0,
+     0.0,
+     240.0,
+     30.0
+    ],
+    [
+     0.0,
+     40.0,
+     60.0,
+     10.0
+    ],
+    [
+     60.0,
+     40.0,
+     240.0,
+     20.0
+    ]
+   ]
+  },
+  {
+   "name": "intrinsic_height_over_table_on_its_baselines",
+   "departs": "Flutter answers the height of the tallest cell, wherever its line is, so a table on its baselines is shorter than it lays out",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Table",
+     "tracks": [
+      {
+       "fixed": 60
+      },
+      {
+       "fixed": 60
+      }
+     ],
+     "alignment": "baseline",
+     "textDirection": "ltr",
+     "children": [
+      {
+       "child": {
+        "kind": "Line",
+        "width": 40,
+        "height": 40,
+        "baseline": 8
+       }
+      },
+      {
+       "child": {
+        "kind": "Line",
+        "width": 40,
+        "height": 30,
+        "baseline": 30
+       }
+      }
+     ]
+    }
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     120.0,
+     40.0
+    ],
+    [
+     0.0,
+     0.0,
+     120.0,
+     40.0
+    ],
+    [
+     0.0,
+     22.0,
+     60.0,
+     40.0
+    ],
+    [
+     60.0,
+     0.0,
+     60.0,
+     30.0
+    ]
+   ]
+  },
+  {
+   "name": "intrinsic_height_over_table_that_stretches_a_cell",
+   "departs": "Flutter answers the height of the tallest cell, one that fills its row included, though the row is laid out without it",
+   "constraints": {
+    "minWidth": 0,
+    "maxWidth": 300,
+    "minHeight": 0,
+    "maxHeight": 300
+   },
+   "tree": {
+    "kind": "IntrinsicHeight",
+    "child": {
+     "kind": "Table",
+     "tracks": [
+      {
+       "fixed": 60
+      },
+      {
+       "fixed": 60
+      }
+     ],
+     "alignment": "fill",
+     "textDirection": "ltr",
+     "children": [
+      {
+       "alignment": "top",
+       "child": {
+        "kind": "SizedBox",
+        "width": 40,
+        "height": 40
+       }
+      },
+      {
+       "child": {
+        "kind": "SizedBox",
+        "width": 40,
+        "height": 90
+       }
+      }
+     ]
+    }
+   },
+   "layout": [
+    [
+     0.0,
+     0.0,
+     120.0,
+     90.0
+    ],
+    [
+     0.0,
+     0.0,
+     120.0,
+     90.0
+    ],
+    [
+     0.0,
+     0.0,
+     60.0,
+     40.0
+    ],
+    [
+     60.0,
+     0.0,
+     60.0,
+     40.0
+    ]
+   ]
   }
  ]
 }
