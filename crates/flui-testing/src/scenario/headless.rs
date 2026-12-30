@@ -273,7 +273,7 @@ impl<S> Headless<S> {
     /// The wait has no [`WaitEnd::Idle`] end: no agent answers for the window, so background
     /// work the test holds (the one cause only the test clears) waits out `limit` and is named
     /// as what did not settle.
-    fn settle_on_host(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
+    pub(crate) fn settle_on_host(&mut self, limit: Duration) -> Result<WaitOutcome, CallError> {
         self.raise_contained_panic();
         let host = self.host.as_mut().ok_or_else(ended)?;
         let before = host.sink().submits();
@@ -449,6 +449,24 @@ impl<S> Headless<S> {
                 ),
             },
         ))
+    }
+
+    /// The `recompute` check ([`Self::stale_at_the_end`]), where the tree is whole: its frames
+    /// run the application's code, and a panic in them is held in `first`.
+    fn hold_to_recomputation(
+        &mut self,
+        first: &mut FirstPanic,
+        checks: &EndChecks,
+        unpassed: &mut Vec<UnpassedCheck>,
+    ) {
+        if !checks.settle || first.is_held() || self.window_closed() {
+            return;
+        }
+        self.ending = true;
+        let stale = first.contain(|| self.stale_at_the_end());
+        self.ending = false;
+        first.contain(|| self.raise_contained_panic());
+        unpassed.extend(stale.flatten());
     }
 
     /// The end checks of ADR-0400 §7 from the unmount on, in order; the settle and the audit
@@ -646,6 +664,7 @@ impl Connection for Headless<Observed> {
             let stale = first.contain(|| self.stale_semantics());
             unpassed.extend(stale.flatten());
         }
+        self.hold_to_recomputation(&mut first, checks, &mut unpassed);
         let lease = self.attached.lease.take();
         let first = self.teardown(first, lease, checks, &mut unpassed);
         let agent = self.attached.agent.take();
@@ -712,6 +731,7 @@ impl Ends for Headless<Unobserved> {
         // the settle and the audit ran.
         self.ending = false;
         first.contain(|| self.raise_contained_panic());
+        self.hold_to_recomputation(&mut first, checks, &mut unpassed);
         let first = self.teardown(first, None, checks, &mut unpassed);
         self.conclude(first, None, unpassed)
     }

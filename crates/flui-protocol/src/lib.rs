@@ -132,6 +132,7 @@ pub mod session;
 pub mod snapshot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod timeline;
 pub mod trail;
 pub mod tree;
 pub mod verdict;

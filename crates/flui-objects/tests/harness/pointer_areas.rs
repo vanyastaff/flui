@@ -35,7 +35,7 @@ fn an_area_without_a_child_takes_all_the_room() {
 fn a_mouse_region_hides_what_lies_below_it_only_while_opaque() {
     for opaque in [true, false] {
         let run = RenderTester::mount(
-            box_node(RenderStack::new())
+            box_node(Mounted::new(RenderStack::new()))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("below"))
                 .child(
                     box_node(Mounted::new(RenderMouseRegion::new().with_opaque(opaque)))

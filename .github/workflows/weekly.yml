@@ -32,6 +32,8 @@ name: Weekly
 #                each (docs/testing.md, "Random widget trees").
 #   random-scenes: 20,000 random pages no run has seen, drawn in part and whole and
 #                compared by their pixels (docs/testing.md, "Random scenes").
+#   recomputed-suites: the widget suites with every test's tree held, at its end, to the frame a
+#                reassemble computes whole (docs/testing.md, "Finding the layer of a failure").
 # Runs Monday ~05:17 UTC (off the :00/:30 herd marks). Not a merge gate: a red run keeps the
 # "Weekly run is red" issue open until a green one. Benchmark numbers are not collected
 # here: shared runners are too noisy for a trend, and A/B comparisons happen
@@ -340,10 +342,31 @@ jobs:
           echo "$FLUI_RANDOM_SCENES"
           cargo test --locked -p flui-engine --features testing,vulkan --lib a_page_under_edits
 
+  recomputed-suites:
+    name: every widget test's end recomputed
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+
+      - name: The three widget suites, each test's tree held to its recomputation
+        env:
+          FLUI_TEST_RECOMPUTE: 1
+        run: >-
+          cargo test --locked --no-fail-fast
+          -p flui-widgets --test widgets_it
+          -p flui-material --test material_it
+          -p flui-cupertino --test cupertino_it
+
   report:
     name: report
     # The canary stays out: it fails on what a coming stable release changes.
-    needs: [latest-deps, release-lints, cli-live-build, red-checks, arena-proofs, random-trees, random-scenes]
+    needs: [latest-deps, release-lints, cli-live-build, red-checks, arena-proofs, random-trees, random-scenes, recomputed-suites]
     # A run someone cancelled says nothing; a job that hit its timeout is `cancelled` in a run that
     # is not, and is a failure.
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -369,6 +392,7 @@ jobs:
             The weekly run failed on main: the workspace against the newest compatible
             dependencies, clippy in the release profile, the build of a created project, a test
             that does not notice the break its comment names, the proofs of the frame arena, or a
-            random widget tree that differs from a fresh mount of it.
+            random widget tree that differs from a fresh mount of it, or a widget test whose tree
+            parts from its recomputation.
             The run names the job, and a cancelled one ran out of its time:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

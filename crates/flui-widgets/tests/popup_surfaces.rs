@@ -1631,6 +1631,9 @@ fn a_menu_names_the_press_that_opened_it() {
         named(&mut t, first, 4, on_the_button, by, false);
         settle(&mut t);
         assert_eq!(shown(&mut t).opened_by, Some(first), "{name}");
+        // A menu closes when its commands are built again, as `FLUI_TEST_RECOMPUTE` has them be.
+        t.press_keys(&["Escape"]);
+        settle(&mut t);
         t.finish();
     }
 

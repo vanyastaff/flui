@@ -1148,6 +1148,11 @@ fn a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follow
 /// returns the header as a drag does.
 #[test]
 fn a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends() {
+    if crate::common::is_not_for_recomputation(
+        "a header hidden by 50 and one hidden by 100 are drawn alike",
+    ) {
+        return;
+    }
     // A lift at speed.
     let (mut t, controller, finger) = hidden_over_a_list_at_its_start(None);
     finger.flick(&mut t, &[at(200.0), at(210.0), at(220.0), at(230.0)]);

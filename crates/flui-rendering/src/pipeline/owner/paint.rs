@@ -1039,7 +1039,7 @@ impl PipelineOwner {
         painted_slots.release(&mut composer.work.painted_slots);
         composer.end_fragment(start);
 
-        self.keep_child_order(composer, node_id, painted_children, children);
+        self.keep_child_order(composer, node_id, &mut painted_children, children);
 
         for _ in 0..effect_layers {
             composer.pop_layer();
@@ -1139,7 +1139,7 @@ impl PipelineOwner {
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         node_id: RenderId,
-        painted: PaintedChildren,
+        painted: &mut PaintedChildren,
         children: usize,
     ) {
         if children == 0 {
@@ -1149,7 +1149,7 @@ impl PipelineOwner {
         // to record a list or to drop the one an earlier pass kept, so
         // the queue the pass keeps between frames does not grow with
         // every parent.
-        if let Some(order) = painted.into_order(children) {
+        if let Some(order) = painted.take_order(children) {
             composer
                 .work
                 .child_paint_orders

@@ -1,10 +1,11 @@
 ### Changed
 
-- **`flui-objects`**: `has_visual_overflow()` on `RenderStack`, `RenderIndexedStack`,
-  `RenderWrap` and `RenderAnimatedSize` is `true` before the first layout, after a layout that returned an error or
+- **`flui-objects`**: `has_visual_overflow()` on
+  `RenderWrap` is `true` before the first layout, after a layout that returned an error or
   panicked, after a layout in which a descendant failed and handed the box a stand-in size, and
   after a layout whose size the pipeline refused: the box clips to its size until it lays out again
-  in a pass that succeeds. `RenderIndexedStack` answers for its displayed child only, so neither a
+  in a pass that succeeds. `RenderStack`, `RenderIndexedStack` and `RenderAnimatedSize` clip by the same
+  rule. `RenderIndexedStack` answers for its displayed child only, so neither a
   hidden child that overflows nor one whose layout fails makes it clip.
 - **`flui-objects`**: `RenderStack` and `RenderIndexedStack` clip a non-positioned child that an
   alignment beyond -1..=1 carries outside them, as they clip a positioned child placed past an

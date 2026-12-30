@@ -172,7 +172,7 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData + Default> LayoutContext<'ctx, 
     /// broken child cannot move the user's scroll offset.
     #[must_use]
     pub fn descendant_layout_degraded(&self) -> bool {
-        self.walk.descendant_layout_degraded()
+        self.walk.descendant_failures() > 0
     }
 
     /// Marks this node's layout pass as provisional (for example, a layout

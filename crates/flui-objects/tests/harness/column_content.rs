@@ -14,6 +14,7 @@ use flui_rendering::RenderResult;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::{BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext};
 use flui_rendering::error::RenderError;
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::testing::{
     BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, edit_render_object,
@@ -122,7 +123,7 @@ fn row(content: Option<&Rc<ColumnContent>>, first: &Rc<Knobs>, second: &Rc<Knobs
 
 /// `tables` in a stack of 400 by 100, labelled "a", "b" and "c".
 fn shown<const TABLES: usize>(tables: [TreeNode; TABLES]) -> FrameRun {
-    let mut stack = box_node(RenderStack::new());
+    let mut stack = box_node(Mounted::new(RenderStack::new()));
     for (table, label) in tables.into_iter().zip(["a", "b", "c"]) {
         stack = stack.child(table.label(label));
     }

@@ -161,6 +161,7 @@ pub(crate) use agent_held::{HeldAct, HeldActs};
 pub(crate) use agent_input::injected_pointers;
 pub(crate) use agent_input::{Abandoned as AbandonedInput, AgentInput};
 pub(crate) use agent_inspect::{PendingLayerRead, StagedLayerRead, deliver_each};
+pub(crate) use agent_perf::FrameFact;
 pub use agent_record::{NativeForms, NativeLines};
 pub(crate) use agent_serve::window_answers;
 pub(crate) use agent_side::AgentSide;

@@ -8,10 +8,10 @@ error[E0382]: use of moved value: `child`
 21 |         let second = child.layout(room)?;
    |                      ^^^^^ value used here after move
    |
-note: `flui_rendering::layout::Kid::<'p>::layout` takes ownership of the receiver `self`, which moves `child`
+note: `flui_rendering::layout::Kid::<'p, D>::layout` takes ownership of the receiver `self`, which moves `child`
   --> src/layout/box_layout.rs
    |
-   | impl<'p> Kid<'p> {
+   | impl<'p, D> Kid<'p, D> {
 ...
    |     pub fn layout(self, room: Room) -> RenderResult<Laid<'p>> {
    |                   ^^^^
