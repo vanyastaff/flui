@@ -266,7 +266,7 @@ fn panes_in_no_group_that_read_nothing_drawn_since_share_a_pass() {
 /// A pane in no group shows what lies under it when it is drawn, in a layer whose edge is past the
 /// window's and in one that composites nothing after a pane of its group stood in the page.
 ///
-/// Red-check: let `FramePainter::join_an_earlier_pane` go on in a layer that reaches past the target, or
+/// Red-check: let `FramePainter::join_an_earlier_pane` go on under an image filter, or
 /// take a group the application gave in any layer.
 #[test]
 fn a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer() {

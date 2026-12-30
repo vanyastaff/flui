@@ -1778,7 +1778,7 @@ pub(crate) struct BackdropOp {
     /// Grouped filters read the backdrop where the first of them in an item
     /// list and pass stands.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,
-    /// Whether the application gave `group`. Panes of it may stand before this one in a list its layer is
+    /// Whether the pane was recorded with a group. Others of it may stand before it in a list its layer is
     /// put into later, where a key the painter made is on no other pane.
     pub(crate) is_group_given: bool,
     /// The pass of a partial frame the filter was recorded in

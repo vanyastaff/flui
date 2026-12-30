@@ -196,12 +196,12 @@ impl FramePainter {
     /// the target: nothing drawn since touches a pixel it reads. The two are then a group, whose backdrop
     /// is copied once, and the open segment may go on past `op`.
     ///
-    /// Not in a layer that reaches past the target, as one under a blur does: what is drawn out there would
-    /// have to be compared too.
+    /// Not under an image filter: a layer it filters may reach past the target, and what is drawn out there
+    /// would have to be compared too.
     fn join_an_earlier_pane(&mut self, op: &mut BackdropOp, domain: Rect<f64>) {
         if op.group.is_some()
             || !matches!(self.draw_order.last(), Some(DrawItem::Backdrop(_)))
-            || !self.viewport_bounds().contains_rect(&domain)
+            || (self.compositor.layers().iter()).any(|layer| layer.image_filter.is_some())
             || !self.replay_resources.frame_graph().joins_composites()
         {
             return;
@@ -246,8 +246,8 @@ impl FramePainter {
         }
     }
 
-    /// The pixels `op` reads, or more: a layer it is in, which reaches no further than the target, may be
-    /// cut to fewer.
+    /// The pixels `op`, which is under no image filter, reads of the target, or more: a layer it is in may
+    /// be cut to fewer.
     fn read_by(&self, op: &BackdropOp) -> Option<PixelBox> {
         let target = Attachment {
             origin: AttachmentOrigin::ROOT,

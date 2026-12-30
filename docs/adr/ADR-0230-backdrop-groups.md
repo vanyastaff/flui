@@ -85,7 +85,10 @@ attachment, so the group changes no image and needs no key: a bar at the top of 
 copy point and one pass. What it reads is what its copy would hold (`Geometry::plan`), the reach of its kernel
 included, so cards of glass closer to each other than that reach still read one another, and a page of them is one
 pass only under a key. A pane looks back over 32 others at the most, and over nothing but panes: any other item
-between them, a layer or a segment sealed for another reason, ends the walk.
+between them, a layer or a segment sealed for another reason, ends the walk. Two more places keep a pane to a copy of
+its own. Under an image filter the layer may reach past the target, and what is drawn out there is not compared. In any
+open layer the group the application gave another pane is not taken: a layer that composites nothing puts its panes
+into the list around it, where that group may already have an older backdrop.
 
 Rejected: a pass held open from one segment to the next, since a segment uploads its instances by
 commands no pass may hold; and moving the draws of a later segment into an earlier one after
@@ -128,6 +131,7 @@ clips and in layers, against the same frames with a pass a pane, and
 `a_page_of_cards_is_its_panes_and_one_segment` when a segment goes on past a pane, and
 `panes_in_no_group_that_read_nothing_drawn_since_share_a_pass` when panes with no key are a group.
 `panes_apart_blur_in_the_passes_of_one` counts the passes of bars.
+`a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer` holds the two places where such a pane keeps its copy.
 `harness_backdrop_filter_carries_its_group_to_the_layer`
 pins the render object, and
 `backdrop_filters_in_one_group_share_a_stable_identity` pins the widgets,
