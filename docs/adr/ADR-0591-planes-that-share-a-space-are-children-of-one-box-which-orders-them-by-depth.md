@@ -82,8 +82,9 @@ Such a circle is cut by the plane of one of its own, the one that cuts the fewes
 is drawn first, then that plane whole, then what is nearer, each side in its own order by this same rule.
 The line of a cut is where the two depths are equal, which after the division is a straight line of the
 screen. No other plane is cut, and one box that only leans past another is not either. A circle of more
-than eight is not cut but broken, its farthest drawn first and whole, until eight are left: each cut may
-part all the others, and each part costs a drawing. Six that all cross take about 40 parts.
+than six is not cut but broken, its farthest drawn first and whole, until six are left: each cut may part
+all the others, and each part costs a drawing. Two that cross take three parts, three up to ten, and six up
+to about sixty; eight took over a hundred.
 
 The parts of one plane meet without a gap. Away from the plane that cuts, both sides of the line take
 whole pixels, each pixel in one of the two. Over it the edge of the nearer part is smooth, and through it
@@ -113,10 +114,11 @@ children before any pose.
 A node of the scene has one place (ADR-0304), and a plane is a node behind its repaint boundary. So a
 plane that shows in parts is not slotted for each. `CrossingLayer` holds the space, and in it each plane
 once, with its parts: the clips of each and its place among the parts of all. The raster side draws the
-parts by those places, and records the plane again for each. Damage, coordinates, followers, semantics and
-the audits read the plane whole, which is more than any part shows and needs no rule of its own. A changed
-part changes the layer of its plane, whose whole extent is then drawn again. A space in which nothing
-crosses holds no such layer.
+parts by those places, and records the plane again for each. Damage, coordinates, followers and semantics
+read the plane whole, which is more than any part shows and needs no rule of its own. A changed part changes
+the layer of its plane, whose whole extent is then drawn again. A space in which nothing is cut holds no such
+layer. What reads one plane against another reads whole ones in the order of their first parts, and may be
+wrong at a cut: the contrast audit, two native views, and grouped glass (`docs/gaps.md`).
 
 A second parent for a node was the other way. The chain from a node to the surface, on which damage, the
 cull and followers rest, would become a set of chains. Drawing each plane once, clipped to where it is the
@@ -124,9 +126,8 @@ nearest, takes one drawing for each and loses what shows through a translucent p
 
 ### Consequences
 
-- Good, because a hit, a coordinate, a semantics rect and the damage follow with no change to any of
-  their readers.
-- Good, because each pixel shows the planes in their depth, up to eight in one circle.
+- Good, because a coordinate, a semantics rect and the damage follow with no rule for this box.
+- Good, because each pixel shows the planes in their depth, up to six in one circle.
 - Bad, because a plane is recorded and drawn again for each of its parts: two that cross take three
   drawings. One picture composited in parts would take one (`docs/gaps.md`).
 - Bad, because a plane is a picture under a projective resample, as every tilted card is (ADR-0437).

@@ -1162,10 +1162,11 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Applications with heavy live planes of a `Space3d` that cut through each other · **Parity:** none yet
 
 - Several live widgets in one 3D space are the planes of a `Space3d`, which draws them from the farthest ([ADR-0591](adr/ADR-0591-planes-that-share-a-space-are-children-of-one-box-which-orders-them-by-depth.md)). A `Transform3d` inside another draws onto the plane of the outer one, by decision, as CSS's flat `transform-style` does.
-- Of planes that cross, or go round in a circle, some show in parts, before and after another (`CrossingLayer`), and the engine records and draws the whole plane for each part (`record_crossing` in `crates/flui-engine/src/layers/recorder.rs`): two that cross take three drawings, six about 40. What it takes: the picture of a plane kept until the last of its parts, and a composite for each.
-- A circle of more than eight planes is not cut: its farthest are drawn whole first, until eight are left.
+- Of planes that cross, or go round in a circle, some show in parts, before and after another (`CrossingLayer`), and the engine records and draws the whole plane for each part (`record_crossing` in `crates/flui-engine/src/layers/recorder.rs`): two that cross take three drawings, six up to about 60. What it takes: the picture of a plane kept until the last of its parts, and a composite for each.
+- A circle of more than six planes is not cut: its farthest are drawn whole first, until six are left.
+- Three readers meet a plane that is cut once and whole, in the order of the first parts. The contrast audit may judge a text without a ground of its own over the wrong plane. Of two native views on two planes that cross, one system view is over the other on both sides of the cut. A `BackdropFilter` with a group key on a cut plane under no camera reads for its second part what it captured for the first, without the plane between.
 - Content magnified past `MAX_SUPERSAMPLE` (2.0) by the projection softens ([ADR-0437](adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2).
-- The entry closes when a plane is drawn once however many parts it shows in.
+- The entry closes when a plane is drawn once however many parts it shows in, and the three readers follow the parts.
 
 ### Panic holders that hand a payload on without its location
 

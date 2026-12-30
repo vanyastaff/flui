@@ -20,7 +20,7 @@ const SHARED: f64 = 1e-6;
 
 /// The most planes in one circle that are cut. Each of them may cut all the others, and each part is
 /// drawn on its own, so more are drawn whole, the farthest first.
-const MOST_CUT: usize = 8;
+const MOST_CUT: usize = 6;
 
 /// How far from the middle of the box a part goes that no cut ends, in logical pixels.
 const FAR: f64 = 16_384.0;
@@ -49,6 +49,13 @@ impl Line {
 
     fn at(self, x: f64, y: f64) -> f64 {
         self.0[0] * x + self.0[1] * y + self.0[2]
+    }
+
+    /// Whether a place is on the side that is kept. Of a line and its reverse it is one that holds a place
+    /// on the line itself, so a hit there meets a plane that is cut along it.
+    fn holds(self, x: f64, y: f64) -> bool {
+        let by = self.at(x, y);
+        by > 0.0 || by == 0.0 && (self.0[0], self.0[1]) > (0.0, 0.0)
     }
 
     fn reversed(self) -> Self {
@@ -115,7 +122,7 @@ impl Cut {
     }
 
     fn holds(&self, x: f64, y: f64) -> bool {
-        let is_in = |sides: &Lines| sides.iter().all(|side| side.at(x, y) > 0.0);
+        let is_in = |sides: &Lines| sides.iter().all(|side| side.holds(x, y));
         self.shapes.iter().any(is_in) != (self.keep == Keep::Outside)
     }
 }
@@ -528,23 +535,46 @@ fn cut(mut circle: Vec<Piece>, order: &mut Vec<Part>) {
 
 /// Planes of which each covers the next round a circle, and which cover no others that are left. Asked
 /// where every plane left covers another.
+///
+/// It is the first strongly connected part that Tarjan's walk closes, which has no way out of it: a step
+/// for each plane and for each pair.
 fn lowest_circle(covers: &[SmallVec<[usize; 8]>], is_drawn: &[bool]) -> Vec<usize> {
-    let all_under = |index: usize| {
-        let mut under = Vec::new();
-        let mut open = vec![index];
-        while let Some(index) = open.pop() {
-            for &next in &covers[index] {
-                if !is_drawn[next] && !under.contains(&next) {
-                    under.push(next);
-                    open.push(next);
+    const UNSEEN: usize = usize::MAX;
+    // When each plane was met, and the earliest met that is reached from it.
+    let mut met = vec![UNSEEN; covers.len()];
+    let mut earliest = met.clone();
+    let mut entered = Vec::new();
+    // The way to where the walk stands, with how many of its covers each was asked.
+    let mut way = Vec::new();
+    way.extend(
+        is_drawn
+            .iter()
+            .position(|is_drawn| !is_drawn)
+            .map(|n| (n, 0)),
+    );
+    while let Some((plane, asked)) = way.last_mut() {
+        let plane = *plane;
+        if *asked == 0 {
+            met[plane] = entered.len();
+            earliest[plane] = entered.len();
+            entered.push(plane);
+        }
+        let next = covers[plane].get(*asked).copied();
+        *asked += 1;
+        match next {
+            Some(next) if is_drawn[next] => {}
+            Some(next) if met[next] == UNSEEN => way.push((next, 0)),
+            Some(next) => earliest[plane] = earliest[plane].min(met[next]),
+            None if earliest[plane] == met[plane] => return entered.split_off(met[plane]),
+            None => {
+                way.pop();
+                if let Some(&(from, _)) = way.last() {
+                    earliest[from] = earliest[from].min(earliest[plane]);
                 }
             }
         }
-        under
-    };
-    // The fewest are under one of the circle itself, or under one that covers it alone: the circle.
-    let left = (0..covers.len()).filter(|&index| !is_drawn[index]);
-    left.map(all_under).min_by_key(Vec::len).unwrap_or_default()
+    }
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -790,8 +820,8 @@ mod tests {
             let part = (state >> 12) as f64 / (1_u64 << 52) as f64;
             (part * 2.0 - 1.0) * range
         };
-        let mut most = 0;
-        for count in (2..7).cycle().take(300) {
+        let mut most = [0; MOST_CUT + 1];
+        for count in (2..=MOST_CUT).cycle().take(420) {
             let planes: Vec<_> = (0..count)
                 .map(|_| {
                     let turn = Matrix4::rotation_x(next(1.4)) * Matrix4::rotation_y(next(1.4));
@@ -799,9 +829,33 @@ mod tests {
                     (pose, 200.0 + next(90.0), 200.0 + next(90.0))
                 })
                 .collect();
-            most = most.max(assert_is_right_everywhere(&planes).len());
+            let parts = assert_is_right_everywhere(&planes).len();
+            most[count] = most[count].max(parts);
         }
-        assert!((12..80).contains(&most), "{most} parts of six planes");
+        assert!(most[2] <= 3 && most[MOST_CUT] <= 64, "{most:?}");
+    }
+
+    /// Three sheets through one upright line in the middle, the first lower than the others: above it, and on
+    /// the line, one of the others is still met.
+    #[test]
+    fn a_place_on_the_line_of_a_cut_is_held_by_one_part() {
+        let heights = [60.0, 160.0, 160.0];
+        let sheets: Vec<_> = (0..3_u8)
+            .zip(heights)
+            .map(|(n, height)| (Matrix4::rotation_y(f64::from(n) * TAU / 6.0), 200.0, height))
+            .collect();
+        let parts = parts(&sheets);
+        assert!(parts.len() > 3, "{parts:?}");
+        for y in [-70.0, 0.0, 70.0] {
+            for plane in 0..3 {
+                let own = parts.iter().filter(|part| part.plane == plane);
+                assert_eq!(
+                    own.filter(|part| part.holds(0.0, y)).count(),
+                    1,
+                    "{plane} at {y}"
+                );
+            }
+        }
     }
 
     /// Of more than are cut the farthest are drawn whole, and all are shown once.

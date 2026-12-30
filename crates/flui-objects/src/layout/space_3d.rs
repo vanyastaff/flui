@@ -60,7 +60,8 @@ impl Placement3d {
 /// The nearest plane is hit first. Which of two is nearer is asked where their boxes share the screen,
 /// so a wide one behind a narrow one is drawn before it, whichever has the nearer middle. Of two that
 /// cross, one is drawn in two parts, before the other and after it, and a hit takes the one that shows.
-/// What a child draws past its box is not asked about, and a cut goes through it. The line of its text is that of the highest child, before any pose.
+/// What a child draws past its box is not asked about, and a cut goes through it. The line of its text is
+/// that of the highest child, before any pose.
 #[derive(Debug)]
 pub struct RenderSpace3d {
     placements: Vec<Placement3d>,

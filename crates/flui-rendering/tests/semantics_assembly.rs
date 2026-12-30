@@ -2080,5 +2080,5 @@ fn the_rect_of_a_leaf_that_goes_on_past_the_camera_is_what_is_in_front_of_it() {
     assert!((rect.right() - corner.0).hypot(rect.bottom() - corner.1) < 1e-9);
 
     let behind = stood(Matrix4::translation(0.0, 0.0, 6.0));
-    assert_eq!(labels(&behind), [String::new(); 0]);
+    assert_eq!(labels(&behind), Vec::<String>::new());
 }
