@@ -537,7 +537,7 @@ fn a_repainted_boundary_replays_the_chunks_that_did_not_change() {
         box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(square(red))
                     .child(square([0.0, 1.0, 0.0, 1.0]).label("changing"))
                     .child(square(red))

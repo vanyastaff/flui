@@ -105,6 +105,9 @@ band the sticky step lays it out under the band's child constraints and stores i
 or out, the sticky step places it at its stuck offset and shows it last, so it is painted over the
 rows and hit before them, and its extent is the list's `max_scroll_obstruction_extent`. Every
 other pinned child outside the band follows the rules above.
+Where the walk already returns a correction, the sticky step leaves a header outside the band to the
+layout that follows it: a header that moved the anchor back by as much would cancel the correction, and
+the rows would stay where the walk put them before the header was measured.
 
 ### §3 A focusable list is one Tab stop, and its row holds the pin
 
@@ -154,6 +157,9 @@ The focus state lives in the row markers and a controller the list provides; it 
   at the sticky offset, and hit; `a_focused_sticky_header_is_painted_and_hit`
   (`crates/flui-widgets/tests/sticky_rows.rs`) holds the same for a header focused far above the
   band.
+- `harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place` (the same file): the
+  walk's correction and the header's are returned one a layout, so two that cancel leave no row
+  misplaced.
 - `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent`
   (`crates/flui-objects/tests/harness/varied_extent.rs`): a pinned item of
   `RenderSliverVariedExtentList` and of `RenderSliverList` outside the band is laid out and painted

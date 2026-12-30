@@ -194,9 +194,12 @@ question for an infinite width.
   them in; one it drops is hidden, and one the hook `only_drawn` names is painted and nothing else.
   `Kid::data` copies what the box is told of a child; the node keeps of them, with `Kept`, one bit:
   whether it holds each child it shows.
-- **The highest line of several children is read where it is asked for** (`Line::Highest`,
-  `LineOwner::HighestChild`), from the children the box shows. The box reads no line in its layout, so
+- **The line of several children is read where it is asked for**: the highest (`Line::Highest`,
+  `LineOwner::HighestChild`), the first (`Line::Child`) or the one in a slot (`Line::Of`), of the children
+  the box shows. The box reads none in its layout, so
   its children stay relayout boundaries for it and a move of a line reaches the reader above alone.
+- **Children that lie one after another are searched** (`Hooks::in_sequence`, ADR-0440): a hit test asks the
+  child under the position alone.
 - **A clip that never leaves is recorded in the picture** (`Hooks::clip_in_paint`). A layer's clip may
   change without a paint, so a measure out of view cannot rely on it and draws what is inside.
 - **A child that decides no size is not asked.** `Kid::overlay` lays it over the box: a question about the
@@ -1724,8 +1727,8 @@ The structural shape of individual components in this crate is designed for Rust
 `BoxDryBaselineContext` — expose `child_parent_data(i) -> Option<&dyn ParentData>` and
 `child_parent_data_as::<T>(i)`, backed by a per-node slice the query driver fills from each
 child's own parent data. `perform_layout` keeps
-its typed `BoxLayoutContext<Arity, PD>::child_parent_data`. Multi-child containers keep sizing
-math in one ctx-free routine that takes a measuring closure (`RenderFlex::compute_sizes`), called
+its typed `BoxLayoutContext<Arity, PD>::child_parent_data`. A multi-child container of the old form
+keeps its sizing math in one ctx-free routine that takes a measuring closure, called
 by both `perform_layout` (with `layout_child`) and `compute_dry_layout` (with
 `child_dry_layout`), so dry and committed sizes cannot drift apart.
 
@@ -1759,16 +1762,14 @@ for nothing).
 
 ### Containers record their reported baseline during layout
 
-**Rule.** `compute_distance_to_actual_baseline(&self, baseline)` takes no child channel. A
-container computes its own baseline while positioning children in `perform_layout` — using the
-layout context's `child_distance_to_actual_baseline` and the offsets it just assigned — and
-serves it from a field. `RenderFlex` records both baseline kinds (`reported_baselines`):
-horizontal reports the highest child baseline plus its cross offset, vertical the first child
-with a baseline plus its main offset. Nesting composes because an inner container's recorded
-value is what the outer one reads. Dry baseline shares the positioning math through
-`compute_child_offsets` rather than duplicating it.
+**Rule.** `compute_distance_to_actual_baseline(&self, baseline)` takes no child channel. A `BoxLayout` says
+whose line is its own by the hook `line` and records none. A container of the old form
+computes its own baseline while positioning children in `perform_layout`, from the
+layout context's `child_distance_to_actual_baseline` and the offsets it just assigned, and
+serves it from a field. Nesting composes because an inner container's recorded
+value is what the outer one reads. Dry baseline shares the positioning math of the layout.
 
-**Cost.** FLUI pays an eager read of each child's baseline per layout rather than computing
+**Cost.** Such a container pays an eager read of each child's baseline per layout rather than computing
 the baseline lazily on first query and memoizing it.
 
 **Alternatives.** A child-query channel on `actual_baseline_raw` would change a widely

@@ -138,7 +138,6 @@ BASELINES.hold("label_change_kept", &cost);
 | `ownership` | `DropLedger` | `drop_ledger.rs` |
 | `fixture` | `Constrain`, `SharedSignal` | `widgets/shared_signal.rs`, новое |
 | `golden` (фича) | `Goldens`, `Screenshot`, шов `Rasterize`, `goldens.toml` с названным адаптером, точное сравнение | новое; метрика, хранилище и кодек приходят из `flui-painting` (фичи `pixels` и `codec`), растеризацию даёт фича `testing` `flui-engine` через фасад, потому что кит в ярусе K стоит выше движка и не может его называть; шов объявлен в `flui_layer::testing` и реэкспортирован китом (ADR-0400 §6) |
-| `model` (фича) | `Model`, реэкспорт стратегий | новое |
 | `conformance` (фича, не в фасаде) | наборы для авторов бэкендов и хранилищ | `backend_conformance*`, `window_conformance.rs`, `window_handler.rs`, `text_store_kit*`, `text_store_host.rs`, `ownership.rs`, `gesture_alternatives.rs`, `a11y.rs` без `A11yQuery` |
 
 Удаляется: `widgets.rs` и `widgets/` (`LaidOut`, `Harness`, пробы), пять типов сценариев из
@@ -164,7 +163,7 @@ BASELINES.hold("label_change_kept", &cost);
 
 Фасад `flui::testing`: `Tester`, `TestWindow`, `WindowSpec`, `Find`, `find`, матчеры, `gesture`,
 `Frame`, `Settled`, `TestError`, `TestReport`, `scenarios!`, `audit`, `perf`, `heap`, `doubles`,
-`ownership`, `fixture`, `Recorder`, `rendering::RenderTester`, фичи `golden` и `model`. Фичи
+`ownership`, `fixture`, `Recorder`, `rendering::RenderTester`, фича `golden`. Фичи
 `device` нет: цель `device` крейта берёт `flui-driver` dev-зависимостью. `flui test` получает
 `--goldens`, `--bless`, `--seed`, `--report`, `--perf`, `--device`.
 

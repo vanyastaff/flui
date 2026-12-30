@@ -250,7 +250,7 @@ fn a_page_of_rows() -> tree::TreeNode {
             TextDirection::Ltr,
         ))
     };
-    box_node(RenderFlex::column())
+    box_node(Mounted::new(RenderFlex::column()))
         .label("page")
         .children((0..40).map(row))
 }
@@ -285,7 +285,10 @@ fn show_the_page(text: &TextContextHandle, scene: &mut SceneHost) -> (PipelineOw
     let (mut first, _) = mount(text, a_page_of_rows());
     let laid_out = SceneHost::new().run_frame(&mut first);
     laid_out.expect("the page lays out");
-    let (mut owner, labels) = mount(text, box_node(RenderFlex::column()).child(a_page_of_rows()));
+    let (mut owner, labels) = mount(
+        text,
+        box_node(Mounted::new(RenderFlex::column())).child(a_page_of_rows()),
+    );
     let laid_out = scene.run_frame(&mut owner);
     laid_out.expect("the page lays out");
     assert_eq!(idle(text), 0, "the page holds them all");
@@ -370,7 +373,7 @@ fn a_layout_that_panics_while_holding_the_text_context_releases_it() {
     let text = ui_runtime_text();
     let (mut owner, labels) = mount(
         &text,
-        box_node(RenderFlex::column())
+        box_node(Mounted::new(RenderFlex::column()))
             .child(box_node(PanicsWithTheTextContextLent).label("panics"))
             .child(
                 box_node(RenderParagraph::new(
@@ -985,7 +988,7 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
 
     for fail_wake in [false, true] {
         let text = ui_runtime_text();
-        let spec = box_node(RenderFlex::column())
+        let spec = box_node(Mounted::new(RenderFlex::column()))
             .child(
                 box_node(Mounted::new(RenderConstrainedBox::new(
                     BoxConstraints::tight(Size::new(180.0, 50.0)),
@@ -1513,7 +1516,7 @@ fn text_failure_retains_independent_pending_layout() {
     };
     let (mut owner, labels) = mount(
         &text,
-        box_node(RenderFlex::column())
+        box_node(Mounted::new(RenderFlex::column()))
             .child(
                 box_node(Mounted::new(RenderConstrainedBox::new(
                     BoxConstraints::tight(Size::new(100.0, 100.0)),
@@ -1698,7 +1701,7 @@ fn laid_out_paragraph_and_box(
 ) {
     let (mut owner, labels) = mount(
         text,
-        box_node(RenderFlex::column())
+        box_node(Mounted::new(RenderFlex::column()))
             .child(paragraph("measured"))
             .child(box_node(flui_objects::RenderColoredBox::red(10.0, 10.0)).label("box")),
     );
@@ -1822,7 +1825,7 @@ fn a_node_removed_after_measuring_is_skipped() {
     let text = ui_runtime_text();
     let (mut owner, labels) = mount(
         &text,
-        box_node(RenderFlex::column())
+        box_node(Mounted::new(RenderFlex::column()))
             .child(paragraph("removed"))
             .child(
                 box_node(RenderParagraph::new(
@@ -1955,7 +1958,7 @@ fn font_change_failure_case(
             .with_font_family("FLUI Probe Mono")
             .with_font_weight(FontWeight::W100)
             .with_font_size(20.0);
-        box_node(RenderFlex::column())
+        box_node(Mounted::new(RenderFlex::column()))
             .child(
                 box_node(RenderParagraph::new(
                     TextSpan::styled("AAAA", style.clone()),

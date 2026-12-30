@@ -60,7 +60,6 @@ impl Homography {
 
     /// The output point `point` of the input is shown at, `None` when it lies
     /// nearer the camera than [`W_MIN`] or behind it.
-    #[cfg(test)]
     pub(crate) fn map_to_output(self, point: DVec2) -> Option<DVec2> {
         let image = self.to_output * point.extend(1.0);
         (image.z >= W_MIN).then(|| image.truncate() / image.z)

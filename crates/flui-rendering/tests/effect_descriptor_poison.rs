@@ -116,7 +116,7 @@ fn mount(
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(PoisonedDescriptor {
                     armed,
@@ -212,7 +212,7 @@ pub(crate) fn a_panicking_descriptor_under_a_repaint_fills_its_box_once() {
 /// opacity, no picture, not painted, instead of the layers of the frame before it.
 pub(crate) fn a_frame_that_unwinds_reads_as_a_frame_that_painted_nothing() {
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(PoisonedDescriptor {
                     armed: Rc::new(Cell::new(false)),
@@ -270,7 +270,7 @@ pub(crate) fn a_clipper_that_panics_leaves_no_effect_to_the_next_node() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(
                     box_node(PoisonedDescriptor {
                         armed: Rc::new(Cell::new(false)),

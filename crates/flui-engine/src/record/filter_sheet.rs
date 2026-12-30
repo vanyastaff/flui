@@ -1,17 +1,18 @@
-//! The blurs that one segment shows draw their passes together (ADR-0429 §4).
+//! The filters that one segment shows draw their passes together (ADR-0429 §4).
 //!
-//! A blurred picture takes a pass for what it holds and several for its blur. The pictures a segment
-//! shows go through theirs side by side: pass by pass, each has a tile of the texture that pass writes.
-//! What they hold lies as it does on the screen, in one texture where the pictures lie apart. Each keeps a
-//! blur, a tile mode and a clip of its own.
+//! A blurred picture takes a pass for what it holds and several for its blur, and a layer under a camera
+//! one for what it holds and one that turns it. The pictures a segment shows go through theirs side by
+//! side: pass by pass, each has a tile of the texture that pass writes. What they hold lies as it does on
+//! the screen, in one texture where the pictures lie apart. Each keeps a filter and a clip of its own.
 
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use super::{
     blur_plan::{BlurPlan, MAX_PASSES},
     command_ir::{DrawItem, FilterFrame, FilterOp, ShownContent},
     ink::PixelBox,
     layer_share::{are_cheaper_together, pixels_of},
+    resample::ResamplePlan,
     sheet_layout::Tile,
 };
 use crate::pixel_space::AttachmentOrigin;
@@ -24,17 +25,17 @@ const MOST_PARTS: usize = 256;
 
 /// How a filter whose passes others share is drawn.
 #[derive(Clone, Debug)]
-pub(crate) struct SharedBlur {
+pub(crate) struct SharedPasses {
     /// The filter whose turn draws all of them: the first.
     pub(crate) sheet: ShownContent,
     /// How many of the items from that one on share its passes, on the first; one while it is alone.
     pub(crate) members: u32,
-    pub(crate) input: BlurInput,
+    pub(crate) input: SheetInput,
 }
 
-/// The texture that holds what a filter blurs.
+/// The texture that holds what a filter reads.
 #[derive(Clone, Debug)]
-pub(crate) enum BlurInput {
+pub(crate) enum SheetInput {
     /// One the filter draws into, over `frame`, with those that joined it.
     Holds {
         frame: FilterFrame,
@@ -45,10 +46,10 @@ pub(crate) enum BlurInput {
     Of(ShownContent),
 }
 
-/// The blurs whose passes the segment being placed shows. One of fewer passes than another is done in the
+/// The filters whose passes the segment being placed shows. One of fewer passes than another is done in the
 /// first of them.
 #[derive(Clone, Debug)]
-pub(crate) struct OpenBlurs {
+pub(crate) struct OpenSheet {
     sheet: ShownContent,
     /// The place of the first among the items.
     first: Option<usize>,
@@ -58,10 +59,10 @@ pub(crate) struct OpenBlurs {
     texels: f64,
 }
 
-impl OpenBlurs {
+impl OpenSheet {
     /// The first of its sheet, `op`, which is `content`.
     pub(crate) fn begin(op: &mut FilterOp, content: ShownContent) -> Self {
-        op.shared = Some(SharedBlur {
+        op.shared = Some(SharedPasses {
             sheet: content,
             members: 1,
             input: op.own_input(),
@@ -91,14 +92,14 @@ impl OpenBlurs {
             Some((holder.take_input_of(op, limit, room)?, content))
         });
         let (texels, input) = if let Some((grown, holder)) = taken {
-            (grown, BlurInput::Of(holder))
+            (grown, SheetInput::Of(holder))
         } else {
             (texels_of(op.fb_dim), op.own_input())
         };
         if texels > room {
             return false;
         }
-        op.shared = Some(SharedBlur {
+        op.shared = Some(SharedPasses {
             sheet: self.sheet,
             members: 0,
             input,
@@ -120,7 +121,7 @@ impl OpenBlurs {
             panic!("BUG: a filter stands where it was placed");
         };
         let shared = op.shared.as_ref();
-        if !shared.is_some_and(|shared| matches!(shared.input, BlurInput::Holds { .. })) {
+        if !shared.is_some_and(|shared| matches!(shared.input, SheetInput::Holds { .. })) {
             return;
         }
         if self.inputs.len() == MOST_INPUTS {
@@ -135,18 +136,20 @@ fn texels_of((width, height): (u32, u32)) -> f64 {
 }
 
 impl FilterOp {
-    /// Whether a blur is all it does.
-    pub(crate) fn only_blurs(&self) -> bool {
-        self.blur_plan(u32::MAX).is_some()
+    /// Whether its passes may be drawn with those of others: one filter with a plan of its own is all it does.
+    pub(crate) fn takes_a_sheet(&self) -> bool {
+        self.tile_plan(u32::MAX).is_some()
     }
 
-    /// The passes of its blur, where that is all it does and its frame is one, in textures of at most
-    /// `limit` texels a side.
-    pub(crate) fn blur_plan(&self, limit: u32) -> Option<BlurPlan> {
+    /// The passes of its one filter over its one frame, in textures of at most `limit` texels a side.
+    pub(crate) fn tile_plan(&self, limit: u32) -> Option<TilePlan> {
         let [pass] = self.passes.as_slice() else {
             return None;
         };
-        BlurPlan::of(pass, self.steps().ok()?.first()?, limit)
+        let steps = self.steps().ok()?;
+        let step = steps.first()?;
+        (BlurPlan::of(pass, step, limit).map(TilePlan::Blur))
+            .or_else(|| ResamplePlan::of(pass, step).map(TilePlan::Resample))
     }
 
     fn input_frame(&self) -> FilterFrame {
@@ -157,18 +160,19 @@ impl FilterOp {
     }
 
     /// The input it draws into, as others may join it.
-    fn own_input(&self) -> BlurInput {
+    fn own_input(&self) -> SheetInput {
         let frame = self.input_frame();
-        BlurInput::Holds {
+        SheetInput::Holds {
             frame,
             parts: self.part().into_iter().collect(),
         }
     }
 
-    /// The pixels it blurs, and all that what it draws covers, where that may be drawn beside others: in one
+    /// The pixels it reads, and all that what it draws covers, where that may be drawn beside others: in one
     /// segment that no mask cuts.
     fn part(&self) -> Option<InputPart> {
-        let own = pixels_of(self.input_frame().bounds());
+        let guard = self.tile_plan(u32::MAX)?.guard();
+        let own = pixels_of(self.input_frame().bounds().inflate(guard, guard));
         if !self.items.is_empty() || self.input.holds_a_mask() {
             return None;
         }
@@ -178,13 +182,13 @@ impl FilterOp {
         Some(InputPart { own, ink })
     }
 
-    /// Draws what `other` blurs into this input too, and answers how many texels that adds to it. It does
-    /// where neither draws on a pixel the other blurs, they are cheaper together, one texture no larger than
+    /// Draws what `other` reads into this input too, and answers how many texels that adds to it. It does
+    /// where neither draws on a pixel the other reads, they are cheaper together, one texture no larger than
     /// `limit` or itself holds them, it adds no more than `room`, and one segment has room for both.
     fn take_input_of(&mut self, other: &Self, limit: (u32, u32), room: f64) -> Option<f64> {
         let part = other.part()?;
-        let Some(SharedBlur {
-            input: BlurInput::Holds { frame, parts },
+        let Some(SharedPasses {
+            input: SheetInput::Holds { frame, parts },
             ..
         }) = &mut self.shared
         else {
@@ -212,14 +216,14 @@ impl FilterOp {
 /// A picture of an input.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InputPart {
-    /// The pixels its filter blurs. What it draws past them is seen by none.
+    /// The pixels its filter reads. What it draws past them is seen by none.
     own: PixelBox,
     /// Those and all it draws on.
     ink: PixelBox,
 }
 
 impl InputPart {
-    /// Whether one of the two draws on a pixel the other blurs.
+    /// Whether one of the two draws on a pixel the other reads.
     fn is_drawn_on_by(self, other: Self) -> bool {
         self.own.meets(other.ink) || self.ink.meets(other.own)
     }
@@ -243,9 +247,9 @@ impl FilterFrame {
     }
 }
 
-/// Where one pass of a blur writes.
+/// Where one pass of a filter writes.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct BlurPlace {
+pub(crate) struct PassPlace {
     extent: (u32, u32),
     /// Its texture, counted from the first of its pass.
     pub(crate) sheet: u32,
@@ -253,7 +257,7 @@ pub(crate) struct BlurPlace {
     pub(crate) at: [u32; 2],
 }
 
-impl BlurPlace {
+impl PassPlace {
     pub(crate) fn new(extent: (u32, u32)) -> Self {
         Self {
             extent,
@@ -263,7 +267,7 @@ impl BlurPlace {
     }
 }
 
-impl Tile for BlurPlace {
+impl Tile for PassPlace {
     fn extent(&self) -> (u32, u32) {
         self.extent
     }
@@ -273,16 +277,48 @@ impl Tile for BlurPlace {
     }
 }
 
-/// One blur of a sheet.
+/// The passes of a filter that may share them.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the tiles of a frame lie in a list that keeps its room, where a box would be an allocation a frame"
+)]
 #[derive(Clone, Debug)]
-pub(crate) struct BlurTile {
-    pub(crate) plan: BlurPlan,
+pub(crate) enum TilePlan {
+    Blur(BlurPlan),
+    /// One pass.
+    Resample(ResamplePlan),
+}
+
+impl TilePlan {
+    /// The place of each pass before it is laid out.
+    pub(crate) fn places(&self) -> SmallVec<[PassPlace; MAX_PASSES]> {
+        match self {
+            Self::Blur(plan) => (plan.passes().iter())
+                .map(|pass| PassPlace::new(pass.target.size()))
+                .collect(),
+            Self::Resample(plan) => smallvec![PassPlace::new(plan.size)],
+        }
+    }
+
+    /// How many texels past the frame its filter reads the reads reach: a blur holds its own to the frame.
+    fn guard(&self) -> f64 {
+        match self {
+            Self::Blur(_) => 0.0,
+            Self::Resample(plan) => plan.guard(),
+        }
+    }
+}
+
+/// One filter of a sheet.
+#[derive(Clone, Debug)]
+pub(crate) struct FilterTile {
+    pub(crate) plan: TilePlan,
     /// Its input, counted from the first of the sheet's.
     pub(crate) input: u32,
     /// Where its frame begins there.
     pub(crate) input_at: [u32; 2],
     /// Where each of its passes writes.
-    pub(crate) places: SmallVec<[BlurPlace; MAX_PASSES]>,
+    pub(crate) places: SmallVec<[PassPlace; MAX_PASSES]>,
 }
 
 /// Whether the passes of a filter are drawn with others.
@@ -299,7 +335,7 @@ pub(crate) enum SharesPasses {
 impl FilterOp {
     pub(crate) fn shares_passes(&self) -> SharesPasses {
         match &self.shared {
-            None | Some(SharedBlur { members: 1, .. }) => SharesPasses::No,
+            None | Some(SharedPasses { members: 1, .. }) => SharesPasses::No,
             Some(shared) if Some(shared.sheet) == self.shown_as => SharesPasses::First,
             Some(_) => SharesPasses::DrawnBefore,
         }
@@ -307,7 +343,7 @@ impl FilterOp {
 }
 
 /// The filters of the sheet that begins at the first of `items`, `members` of them, in their order.
-pub(crate) fn blurs_of(
+pub(crate) fn filters_of(
     items: &mut [DrawItem],
     sheet: ShownContent,
     members: u32,

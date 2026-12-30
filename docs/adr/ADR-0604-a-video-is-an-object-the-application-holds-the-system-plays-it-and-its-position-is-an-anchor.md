@@ -173,12 +173,12 @@ owner. Nowhere says that no view has the picture; whether the engine rests is to
 
 | | macOS, iOS | Windows | browser |
 |---|---|---|---|
-| player | `AVQueuePlayer`, with `AVPlayerLooper` for a round | Media Foundation's `IMFMediaEngine`, on a graphics device of the crate's own that decodes, or on the processor where no adapter does | `<video playsinline>` |
+| player | `AVQueuePlayer` | Media Foundation's `IMFMediaEngine`, on a graphics device of the crate's own that decodes, or on the processor where no adapter does | `<video playsinline>` |
 | picture | `AVPlayerLayer` in a view | the engine's own swap chain (`EnableWindowlessSwapchainMode`), its handle the content of the container's DirectComposition visual | the element |
-| reports | key-value observation and notifications, on the main queue | `EventNotify` on a thread of its own, posted to the owner | events of the element |
-| why it stopped | `rateDidChangeNotification` with its reason, the session's interruption | the events of the engine | a rejected `play()`, `pause` that was not asked for |
+| reports | key-value observation and notifications, posted to the owner from the thread they come on | `EventNotify` on a thread of its own, posted to the owner | events of the element |
+| why it stopped | on iOS `rateDidChangeNotification` with its reason and the session's interruption; on macOS a stop nobody asked for is one of the user's | the events of the engine | a rejected `play()`, `pause` that was not asked for |
 | seek | with tolerances | `SetCurrentTimeEx`, near or exact | `fastSeek` where there is one, else `currentTime` |
-| round | the looper | `SetLoop` | `loop` |
+| round | the film lined up behind itself in the queue, anew each time it goes round | `SetLoop` | `loop` |
 | HLS | yes | yes; run on Windows 11 | where `canPlayType` says so |
 | turned off | external playback | | the element's own controls, picture in picture, remote playback |
 | none there | no | Windows N has no `mfplat.dll` or answers `E_NOTIMPL`: the functions are taken at run time, and the answer is `NotOnThisDevice` | no |
@@ -194,6 +194,9 @@ others tell:
 - It counts from the first picture, which in a film whose pictures refer to later ones is not at zero. The place an engine reached is the one that is told, here as after a seek.
 - Most failures come with one code, `SRC_NOT_SUPPORTED`; the extended one tells a file that is missing from a film no decoder takes. A server that does not answer is told after 16 seconds: how long an engine waits is its own, and the video is `Held(Opening)` until then.
 
+**Apple's round** has no `AVPlayerLooper`: that one raises an exception for a film without a length and says of another by a status of its own when it is ready, while the queue it fills is the player's to fill. A film is lined up behind itself once its length is known, so a live stream never is, and
+the player goes from one to the next as it goes through a list. Whether a gap is heard there no run has shown yet.
+
 ### §6. The picture
 
 `VideoView` draws a native view (ADR-0577) by a render object of its own, `RenderVideo`. Its own size is that of the picture; before that is told it is what the parent gives, or 16 by 9 of the width. `fit` and
@@ -208,7 +211,7 @@ FLUI's with the label the application gives, and the element itself is kept from
 ### §7. The sound
 
 `VideoRules::heard`: `Heard::Alone` stops what other applications play, `Heard::Mixed` plays beside it, and a video that is muted is `Mixed` for as long as it is. On iOS the category of the audio session decides that, not the volume, and it is the whole
-application's: `flui-video` holds one counted request over its videos, set before the first one starts and given back after the last. The contract says when, the crate how, and an interruption the session tells is a cause of §2.
+application's: `flui-video` holds one counted request over its videos, set before the first one starts and given back after the last, when what it stopped is told to go on. An application that chose a category itself keeps it, since its own sound may be playing in it. The contract says when, the crate how, and an interruption the session tells is a cause of §2.
 
 **The display** stays lit while a video that is not muted plays and is seen. `VideoView` asks for it as `KeepScreenOn` does; `AVPlayer`'s own switch for it is off, so that one place decides. A browser does it
 by itself for a video that is heard.
@@ -233,7 +236,7 @@ into a DirectComposition tree are written in `flui-webview` and here: the crate 
 - `flui-platform`, `tests/video.rs`, over a scripted engine: every cause of a stop against every wish and every hold; a start and a stop of the system's; a report from before an order; `play()` at the end
   and while it needs a press; the fifth video that rests beside one that plays unseen; a window hidden and shown with ten; an engine lost with a seek on its way; the anchor in a stall, a slow seek, a round and after a sleep.
 - `flui-widgets`, `tests/video.rs`, over a headless clock: a bar under a playing video builds nothing, and its frames are counted against its pixels, none where it is not seen, also in a hidden window; what is seen in a back tab, past the edge of a list, in a hidden window.
-- One table of conformance over real players, `flui_platform::testing::video_conformance`, with a film of two seconds of its own, its picture read from the screen: the nightly Windows lane, and every player to come. The browser's was there before and has tests of its own in Chrome, where a press lets a held video go, also one that a double tap delays. Safari is a run by hand.
+- One table of conformance over real players, `flui_platform::testing::video_conformance`, with a film of two seconds of its own, its picture read from the screen: the nightly Windows and macOS lanes. The browser's was there before and has tests of its own in Chrome, where a press lets a held video go, also one that a double tap delays. Safari is a run by hand.
 - `flui-widgets`, headless: a page in full screen that comes and goes, each frame has the picture in one place and none has it nowhere, and the placeholder until the picture, also after `load`. The same on Windows and in Chrome by reading the screen.
 - On a PC: frames of ours while a video plays and nothing else moves: none. The binary of an application with `video` does not name `mfplat.dll` among its imports.
 - `perf/size.toml`: the facade without `video` has no new package.

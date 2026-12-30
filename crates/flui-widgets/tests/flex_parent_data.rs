@@ -8,6 +8,7 @@
 use crate::common::boxes_under_fixture;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{CrossAxisAlignment, RenderFlex, VerticalDirection};
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::IntoView;
@@ -44,7 +45,11 @@ pub(crate) fn vertical_direction_updates_mounted_flex_children() {
             )
         };
         let mut t = Tester::mount(content(VerticalDirection::Down));
-        let flex = t.frame().only::<RenderFlex>().expect("one flex").render;
+        let flex = t
+            .frame()
+            .only::<Mounted<RenderFlex>>()
+            .expect("one flex")
+            .render;
         let children: Vec<_> = boxes_under_fixture(&mut t)
             .into_iter()
             .map(|child| child.render)
@@ -52,7 +57,10 @@ pub(crate) fn vertical_direction_updates_mounted_flex_children() {
         for direction in [VerticalDirection::Up, VerticalDirection::Down] {
             t.replace_root(content(direction));
             assert_eq!(
-                t.frame().only::<RenderFlex>().expect("one flex").render,
+                t.frame()
+                    .only::<Mounted<RenderFlex>>()
+                    .expect("one flex")
+                    .render,
                 flex,
                 "a change of direction keeps the flex"
             );

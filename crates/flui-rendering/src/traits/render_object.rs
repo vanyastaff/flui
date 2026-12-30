@@ -161,8 +161,11 @@ impl HitTestOutcome {
 pub enum LineOwner {
     /// The box itself, by [`RenderObject::actual_baseline_raw`].
     Itself,
-    /// The first child, unless the box has a child and names a line of its own over it.
+    /// The first shown child, in their order, that has a line, unless the box has a child and names a
+    /// line of its own over it.
     FirstChild,
+    /// The child in this slot, whatever the others have.
+    Child(usize),
     /// Whichever shown child has the line nearest to the top of the box.
     HighestChild,
 }

@@ -7,7 +7,8 @@
   hooks in §6), 2026-12-29 (the memory is named by an attribute, §1; §5 and §7 say what a settled
   memory and an edit of the tree by a listener do), 2026-12-30 (`hit_over_child`, `hit_under_child` and
   `semantics_regions` in §6, and what a source or a comparison that panics leaves; `prepare` and
-  `Many<P, D, Kept>` in §3, and a highest line read from the children where it is asked for, §6)
+  `Many<P, D, Kept>` in §3; the first and the highest line read from the children where they are asked for,
+  `in_sequence` and `holds_children`, §6)
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -365,7 +366,7 @@ forwards it: its method is `#[doc(hidden)]`.
 
 | Hook | Holds, of today's methods |
 |---|---|
-| `line` | `compute_distance_to_actual_baseline`, `line_owner`: a function of the kind of line that answers `None`, `Child`, which is the first one of several, `At(f64)` or `Highest`, of the children the box shows, which the live walk reads where it is asked and no layout does; by default the child's for `One` and `Through`, none for `Many`, and none without a child. A box of the kind `()` has no line, and does not compile with the hook |
+| `line` | `compute_distance_to_actual_baseline`, `line_owner`: a function of the kind of line that answers `None`, `Child`, which is that of the first of several that has one, `Of(slot)`, that of one of them, `At(f64)` or `Highest`, of the children the box shows, which the live walk reads where it is asked and no layout does; by default the child's for `One` and `Through`, none for `Many`, and none without a child. A box of the kind `()` has no line, and does not compile with the hook |
 | `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
@@ -390,6 +391,8 @@ forwards it: its method is `#[doc(hidden)]`.
 | `only_drawn` | `visits_child_for_semantics` and the part of `hit_test` that passes a child over: a child in a slot is a part of the picture alone, painted, neither hit nor presented |
 | `inspect` | `inspect_layout`, given `Shown`: what the hooks compute from the last layout |
 | `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area`, `bounds_no_hits` or `asks_child_outside_size` |
+| `in_sequence` | the `hit_test` that calls `hit_test_children_in_sequence` (ADR-0440 §4): the axis along which the layout placed the children one after another, none over the next, or `None` |
+| `holds_children` | `content_fit` that answers `HoldsChildren`: a child past an edge of the box had no room |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: the anchor (`SubtreeAnchor`) that names the node while it is mounted, and an update of the configuration that brings another moves the name |
 | `reassemble` | `reassemble`: what a development reload clears in the memory |
@@ -510,6 +513,7 @@ The families, each with its sliver twins and its users outside the catalog, move
   | `FittedBox`, and `Align` with a factor | reports its child's size, for the fitted or scaled one |
   | `FirstThatFits` | reports 500 and takes 20 |
   | `Flex` and `Table` with a row on a baseline | reports 30 and takes 35 |
+  | `Flex` with a loose child that takes less than its share | reports the height at the whole share |
   | `Table` with a `Fill` cell | counts the cell's content in the row, whose layout leaves it out |
   | `ConstrainedBox`, `Container` | asks its child across at the offered width, not at its own maximum |
   | `LimitedBox`, and `ConstrainedBox` with a highest | the same along both axes: its child's height at the offered width and its width at the offered height, not at the limits it lays it out in |

@@ -39,7 +39,7 @@ fn mounted(node: TreeNode) -> FrameRun {
         .label("filtered")
         .child(box_node(RenderColoredBox::red(40.0, 30.0)).label("child"));
     RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(box_node(Mounted::new(RenderRepaintBoundary)).child(filtered)),
     )
     .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
