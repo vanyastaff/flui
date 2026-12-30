@@ -307,6 +307,10 @@
   `with_rows_around` and `with_row_index` beside those it had. A `ColumnContent` is cloned to be shared, in
   place of an `Rc` around it. A layout of up to five columns and one row allocates nothing for the lines of
   the table; one of more rows allocates one block for them.
+  A cell of `IntrinsicHeight` is asked for its height and laid out once, where it was laid out twice: one that
+  answers no question about its size, as one that builds in layout, no longer makes its row taller. A child
+  count that is not a whole number of rows is no longer warned of by the render object; `Table::new` still
+  squares its rows up and says so.
 - **`flui-objects`**: `RenderGrid` is a configuration, mounted as `Mounted::new(RenderGrid::new())` and
   changed by `Mounted::update`. It holds its tracks as `Rc<[TrackSize]>`, so a rebuild of the widget `Grid`
   copies none. It reads no line of a child in its layout. Its `has_visual_overflow` is the field of that name
@@ -316,8 +320,6 @@
 - **`flui-rendering`**: the hook `in_runs` reads `Shown` and answers an `Option`, for a box that learns from
   its children whether they lie in runs. `TableCellParentData` holds the alignment of a cell alone: its
   offset and its column and row, which nothing read, are gone, and `new` takes nothing.
-- **`flui-rendering`**: `BoxHitTestContext::try_hit_test_children_in_sequence`, the search of a part of the
-  children, is gone: a box whose children lie in runs names them by `in_runs`.
 
 ### Fixed
 

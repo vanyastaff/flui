@@ -181,6 +181,8 @@ mod harness_snapshot;
 mod any_constraints;
 #[path = "harness/blend_group.rs"]
 mod blend_group;
+#[path = "harness/cells.rs"]
+mod cells;
 #[path = "harness/child_sized_header.rs"]
 mod child_sized_header;
 #[path = "harness/column_content.rs"]
@@ -18397,6 +18399,7 @@ macro_rules! family_files {
 /// (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     blend_group,
+    cells,
     child_sized_header,
     column_content,
     configuration,
@@ -22165,7 +22168,7 @@ fn family_grid() {
                 grid::harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error,
             ),
             (
-                "grid_setters_report_what_they_change",
+                "grid_marks_what_a_change_of_its_configuration_needs",
                 grid::harness_grid_marks_what_a_change_of_its_configuration_needs,
             ),
             (
@@ -22861,6 +22864,14 @@ fn family_wrap_flow_table() {
             (
                 "table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it",
                 harness_table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it,
+            ),
+            (
+                "a_cell_that_failed_is_hit_where_it_lies",
+                cells::harness_a_cell_that_failed_is_hit_where_it_lies,
+            ),
+            (
+                "a_table_asked_for_its_width_asks_for_no_height",
+                cells::harness_a_table_asked_for_its_width_asks_for_no_height,
             ),
         ],
     );

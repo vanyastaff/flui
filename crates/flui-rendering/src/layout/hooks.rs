@@ -449,6 +449,9 @@ impl<T: Render> Hooks<T> {
     /// cells of a table's first row share. A question about the line runs the body and reads what it
     /// leaves. In place of [`line`](Self::line): a type with both does not compile. Of a type without
     /// `#[keeps(..)]` the hook is never called, and the box has no line.
+    ///
+    /// A question places no child laid by [`Kid::overlay`](super::Kid::overlay), so the line does not follow
+    /// from what the body learns there.
     #[must_use]
     pub const fn kept_line(mut self, hook: KeptLine<T>) -> Self {
         self.kept_line = Some(hook);

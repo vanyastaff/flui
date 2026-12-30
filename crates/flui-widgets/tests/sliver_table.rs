@@ -420,7 +420,10 @@ fn borders(header: bool, rows: usize) -> (Vec<[f64; 8]>, Vec<f64>) {
     );
     t.pump();
     let outer = t.frame().read_all::<Mounted<RenderTable>, _>(|table| {
-        let border = table.border().expect("each row has a border");
+        let border = table
+            .configuration()
+            .border()
+            .expect("each row has a border");
         [
             border.top.width,
             border.bottom.width,
@@ -500,7 +503,11 @@ fn a_border_of_two_colors_is_round_at_the_ends_of_the_table() {
         let mut t = Tester::mount(CustomScrollView::new((table.border(border),)));
         t.pump();
         let radii = t.frame().read_all::<Mounted<RenderTable>, _>(|table| {
-            let radius = table.border().expect("each row has a border").border_radius;
+            let radius = table
+                .configuration()
+                .border()
+                .expect("each row has a border")
+                .border_radius;
             (radius.top_left.x, radius.bottom_right.x)
         });
         let radii: Vec<_> = radii.into_iter().map(|(_, radii)| radii).collect();

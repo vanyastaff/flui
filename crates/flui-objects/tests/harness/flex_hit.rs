@@ -59,7 +59,7 @@ impl RenderBox for UndeclaredLeaf {
 }
 
 /// The work one mouse hit test at `(x, y)` does: the nodes it enters and the rects it reads.
-fn probes_at(owner: &PipelineOwner, x: f64, y: f64) -> PipelineProbes {
+pub(super) fn probes_at(owner: &PipelineOwner, x: f64, y: f64) -> PipelineProbes {
     let before = owner.probes();
     let mut result = HitTestResult::new();
     owner.hit_test(Offset::new(x, y), PointerKind::Mouse, &mut result);

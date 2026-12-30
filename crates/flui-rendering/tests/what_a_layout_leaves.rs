@@ -3,7 +3,7 @@
 //! several boxes share (`Cx::contribute`). A question leaves none of them, and neither does a layout
 //! that fails (ADR-0521 §4, §5).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
@@ -21,13 +21,17 @@ use flui_rendering::testing::{
 use flui_rendering::traits::TextBaseline;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
-/// The widths given to it, and the boxes that gave them.
+/// The widths given to it, with the boxes that gave them, until it panics.
 #[derive(Debug, Default)]
-struct Record(RefCell<Vec<(f64, RenderId)>>);
+struct Record {
+    given: RefCell<Vec<(f64, RenderId)>>,
+    panics: Cell<bool>,
+}
 
 impl Gathers<f64> for Record {
     fn gather(&self, width: f64, by: RenderId) {
-        self.0.borrow_mut().push((width, by));
+        assert!(!self.panics.get(), "deliberate test failure in a record");
+        self.given.borrow_mut().push((width, by));
     }
 }
 
@@ -183,7 +187,7 @@ fn a_value_is_shown_with_the_places_of_its_layout() {
 fn a_layout_that_fails_leaves_what_was_shown() {
     let (mut run, record) = shelf(Ending::Well);
     run.relayout();
-    let given = record.0.borrow().len();
+    let given = record.given.borrow().len();
     change::<Wide>(&mut run, "first", |_| Wide { width: 40.0 });
     change::<Shelf>(&mut run, "shelf", |shelf| Shelf {
         ends: Ending::Failing,
@@ -193,7 +197,7 @@ fn a_layout_that_fails_leaves_what_was_shown() {
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(kept(&run), Some(30.0));
     assert_eq!(
-        record.0.borrow().len(),
+        record.given.borrow().len(),
         given,
         "and its record hears of none"
     );
@@ -207,7 +211,7 @@ fn a_question_leaves_nothing() {
     assert_eq!(run.dry_layout(id, room), Size::new(90.0, 20.0));
     assert_eq!(run.max_intrinsic_width(id, f64::INFINITY), 90.0);
     assert_eq!(kept(&run), None);
-    assert_eq!(*record.0.borrow(), []);
+    assert_eq!(*record.given.borrow(), []);
 }
 
 #[test]
@@ -245,10 +249,10 @@ fn a_shared_record_is_given_what_each_layout_measured() {
     let (mut run, record) = shelf(Ending::Well);
     let id = run.id("shelf");
     run.relayout();
-    assert_eq!(*record.0.borrow(), [(30.0, id)]);
+    assert_eq!(*record.given.borrow(), [(30.0, id)]);
     change::<Wide>(&mut run, "third", |_| Wide { width: 50.0 });
     run.relayout();
-    assert_eq!(*record.0.borrow(), [(30.0, id), (50.0, id)]);
+    assert_eq!(*record.given.borrow(), [(30.0, id), (50.0, id)]);
 }
 
 #[test]
@@ -256,5 +260,18 @@ fn a_layout_gives_to_one_record_once() {
     let (mut run, record) = shelf(Ending::GivingTwice);
     let _ = run.owner_mut().layout_pass().run_layout();
     assert_eq!(kept(&run), None, "the layout failed");
-    assert_eq!(*record.0.borrow(), []);
+    assert_eq!(*record.given.borrow(), []);
+}
+
+/// The panic of a record fails the layout that gives to it: the value and the places stay together.
+#[test]
+fn a_record_that_panics_fails_the_layout() {
+    let (mut run, record) = shelf(Ending::Well);
+    run.relayout();
+    record.panics.set(true);
+    change::<Wide>(&mut run, "first", |_| Wide { width: 40.0 });
+    let _ = run.owner_mut().layout_pass().run_layout();
+    let id = run.id("shelf");
+    assert_eq!((kept(&run), run.box_geometry(id).width), (Some(30.0), 90.0));
+    assert_eq!(record.given.borrow().len(), 1);
 }

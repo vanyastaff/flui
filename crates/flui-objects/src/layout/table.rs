@@ -259,7 +259,7 @@ impl RenderTable {
         starts: &[f64],
         top: f64,
         least: f64,
-    ) -> RenderResult<(f64, Option<f64>)> {
+    ) -> RenderResult<LaidRow> {
         let mut across = CrossExtent::default();
         across.take(least, None);
         let mut row: SmallVec<[Cell<'p>; INLINE_CELLS]> = SmallVec::with_capacity(widths.len());
@@ -296,10 +296,12 @@ impl RenderTable {
         }
         let height = across.extent();
         let line = across.baseline();
+        let mut holds_cells = true;
         for ((cell, &width), &left) in row.into_iter().zip(widths).zip(starts) {
             let (cell, below) = match cell {
                 Cell::Fills(cell) => {
-                    cell.overlay(Room::tight(Size::new(width, height)), |_| {
+                    cell.overlay(Room::tight(Size::new(width, height)), |taken| {
+                        holds_cells &= taken.width <= width && taken.height <= height;
                         Offset::new(left, top)
                     })?;
                     continue;
@@ -311,9 +313,15 @@ impl RenderTable {
                 Cell::OnLine(cell, own) => (cell, line.unwrap_or(0.0) - own),
             };
             let below = if below.is_finite() { below } else { 0.0 };
+            let taken = cell.size();
+            holds_cells &= taken.width <= width && taken.height <= height;
             cell.place(Offset::new(left, top + below));
         }
-        Ok((height, line))
+        Ok(LaidRow {
+            height,
+            text: line,
+            holds_cells,
+        })
     }
 }
 
@@ -335,6 +343,13 @@ fn measured<'p>(cell: Laid<'p>, share: f64, across: &mut CrossExtent) -> Cell<'p
     Cell::Below(cell, share)
 }
 
+/// A row that is laid out.
+struct LaidRow {
+    height: f64,
+    text: Option<f64>,
+    holds_cells: bool,
+}
+
 /// Where the lines between the rows and the columns of a laid out table are, and the line of text of
 /// its first row.
 #[derive(Debug)]
@@ -345,6 +360,9 @@ pub struct TableLines {
     columns: SmallVec<[f64; 4]>,
     width: f64,
     text: Option<f64>,
+    /// Whether each cell stands inside its row and its column. One whose layout failed keeps the size it had,
+    /// which may be past them.
+    holds_cells: bool,
 }
 
 fn paint(shown: &Shown<'_, RenderTable>, ctx: &mut PaintContext<'_, flui_foundation::Variable>) {
@@ -396,7 +414,8 @@ impl Render for RenderTable {
         .paint(paint)
         .kept_line(|lines, _| lines.text)
         .in_runs(|shown| {
-            Some(Runs {
+            let lines = shown.kept().filter(|lines| lines.holds_cells);
+            lines.map(|_| Runs {
                 along: Axis::Horizontal,
                 children_from_far: shown.node.text_direction.is_rtl(),
                 runs_from_far: false,
@@ -414,7 +433,7 @@ impl BoxLayout for RenderTable {
         cx: &mut Cx<'_, Self>,
     ) -> RenderResult<Size> {
         let rows = cells.len().checked_div(self.columns.len()).unwrap_or(0);
-        if rows == 0 {
+        if cells.len() == 0 || self.columns.is_empty() {
             return Ok(room.clamp(Size::ZERO));
         }
         let (widths, measured) = self.widths_in(room, &cells, rows)?;
@@ -423,6 +442,9 @@ impl BoxLayout for RenderTable {
             content.widen_after(cx, measured)?;
         }
         let (starts, width) = self.starts_of(&widths);
+        if room.asks(Axis::Horizontal).is_some() && room.asks(Axis::Vertical).is_none() {
+            return Ok(room.clamp(Size::new(width, 0.0)));
+        }
         let least = if shared.is_some() && rows == 1 {
             room.least(Axis::Vertical)
         } else {
@@ -440,16 +462,18 @@ impl BoxLayout for RenderTable {
             .into(),
             width,
             text: None,
+            holds_cells: true,
         };
         let mut top = 0.0;
         for row in 0..rows {
             lines.rows.push(top);
             let of_row = cells.by_ref().take(widths.len());
-            let (height, line) = self.lay_row_out(of_row, &widths, &starts, top, least)?;
+            let laid = self.lay_row_out(of_row, &widths, &starts, top, least)?;
             if row == 0 {
-                lines.text = line;
+                lines.text = laid.text;
             }
-            top += height;
+            lines.holds_cells &= laid.holds_cells;
+            top += laid.height;
         }
         lines.rows.push(top);
         cx.keep(lines);

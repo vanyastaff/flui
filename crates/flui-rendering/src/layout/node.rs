@@ -573,10 +573,11 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
                 // what it really takes is not known. One that is not shown decides nothing.
                 is_sound: placed.is_none_or(|placed| placed.is_sound),
             };
+            // First, since one that panics fails the layout.
+            self.contribute(outcome.contribution);
             self.end_layout(place, size);
             self.leave(outcome.draft);
             self.show(outcome.left);
-            self.contribute(outcome.contribution);
         }
         Ok(size)
     }
