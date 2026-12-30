@@ -198,19 +198,7 @@ fn the_keyboard_that_comes_up_leaves_the_caret_in_view() {
 /// A page stays where it is under a finger pressed on a field in it, though the field is
 /// cut by the edge of the page. The keyboard that comes up meanwhile is answered when it lifts.
 ///
-/// Red-check: a press brings its caret into view.
-/// ```diff
-/// src/text/editable_text/page_reveal.rs
-/// -        if !has_focus || self.is_held() || self.is_owed.get() {
-/// +        if !has_focus || self.is_owed.get() {
-/// ```
-/// ```diff
-/// src/text/editable_text/page_reveal.rs
-/// -        if !self.is_held()
-/// -            && node.has_primary_focus()
-/// +        if node.has_primary_focus()
-/// ```
-/// A press that rested is no press.
+/// Red-check: a press that rested is no press.
 /// ```diff
 /// src/text/editable_text/page_reveal.rs
 /// -        self.contact.get().is_some() || self.answers_a_press.get() || self.handles.are_held()
@@ -322,6 +310,7 @@ fn a_caret_at_the_side_of_a_page_does_not_turn_it() {
 #[test]
 fn a_collapsing_header_moves_no_page_against_the_user() {
     let header = FocusNode::with_debug_label("in the header");
+    let deep = FocusNode::with_debug_label("under the edge of the collapsed header");
     let body = FocusNode::with_debug_label("in the body");
     let list = ScrollController::new();
     let box_of_body = FocusNode::with_debug_label("the body");
@@ -336,6 +325,7 @@ fn a_collapsing_header_moves_no_page_against_the_user() {
             SizedBox::new(400.0, 8.0),
             field("Search", &header),
             SizedBox::new(400.0, 50.0),
+            field("Street", &deep),
         )),
         Focus::new(
             SingleChildScrollView::new()
@@ -365,10 +355,14 @@ fn a_collapsing_header_moves_no_page_against_the_user() {
         settle(t);
     };
 
-    let _ = header.request_focus();
+    let _ = deep.request_focus();
     settle(&mut t);
     wheel(&mut t, 300.0);
-    assert_eq!(box_of_body.rect().top(), 56.0, "the header stays collapsed");
+    assert_eq!(box_of_body.rect().top(), 56.0, "the user hid the field");
+
+    let _ = header.request_focus();
+    settle(&mut t);
+    assert_eq!(box_of_body.rect().top(), 56.0, "this one shows in it");
     t.press_keys(&["ArrowLeft"]);
     settle(&mut t);
     assert_eq!(box_of_body.rect().top(), 56.0, "its field shows whole");
