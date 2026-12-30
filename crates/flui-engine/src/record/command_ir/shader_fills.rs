@@ -15,6 +15,7 @@ use crate::{
         clip_chain::{ClipChain, ClipForm},
         clip_slot::ClipSlot,
         ink::{PixelBox, sdf_box_bounds},
+        path_tiles::DrawnLean,
     },
     resources::{generation::Generation, recency::EntryId},
     shaders::keys::ShaderGeometryKind,
@@ -114,6 +115,8 @@ pub(crate) struct PlacedPath {
     pub(crate) generation: Generation,
     /// The length of a tile unit in the space of the bounds.
     pub(crate) unit: f32,
+    /// How tile space leans against that space.
+    pub(crate) lean: DrawnLean,
     /// Where the origin of tile space lies, from the origin of the bounds.
     pub(crate) origin: [f32; 2],
 }

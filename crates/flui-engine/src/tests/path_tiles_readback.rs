@@ -377,11 +377,18 @@ fn a_turned_and_stretched_fill_stays_within_an_eighth_of_its_share() {
 
 /// A transform that leans the path's axes from a right angle, a shear or a
 /// turn under an uneven scale, gives a pixel a box wider than itself. Up to
-/// a lean of 30 degrees the fill is tiles and a pixel stays within an eighth
-/// of its share; past it the fill is drawn from triangles
-/// (`contours::MAX_LEAN`).
+/// a lean of 30 degrees a pixel stays within an eighth of its share; past it the
+/// tiles lean with the path, so it does under any lean
+/// (`contours::MAX_LEAN`, `contours::Lean`).
+///
+/// Red-check: cut the tiles of every path in its own space.
+/// ```diff
+/// src/record/path_tiles/contours.rs
+/// -            Self::leaned_by(Lean::of(dvec2(xx, xy), dvec2(yx, yy)), linear)
+/// +            Self::leaned_by(Lean::None, [xx, xy, yx, yy])
+/// ```
 #[test]
-fn a_leaned_fill_is_tiles_up_to_thirty_degrees() {
+fn a_leaned_fill_stays_within_an_eighth_of_its_share() {
     let Some(mut bench) = Bench::new("path tiles under a lean") else {
         return;
     };
@@ -397,26 +404,29 @@ fn a_leaned_fill_is_tiles_up_to_thirty_degrees() {
         .map(|(x, y): (f64, f64)| (x * 30.3, y * 30.3))
         .to_vec();
     let half = std::f64::consts::FRAC_1_SQRT_2;
-    // `[xx, xy, yx, yy]`: the images of the path's x and y, and whether the
-    // fill is tiles.
-    let leans: [(&str, [f64; 4], bool); 5] = [
-        ("sheared by 0.57", [1.0, 0.0, 0.57, 1.0], true),
+    // `[xx, xy, yx, yy]`: the images of the path's x and y.
+    let leans: [(&str, [f64; 4]); 8] = [
+        ("sheared by 0.57", [1.0, 0.0, 0.57, 1.0]),
         (
             "turned 45 degrees under a scale of 1.7 by 1",
             [1.7 * half, half, -1.7 * half, half],
-            true,
         ),
-        ("sheared up by 0.5", [1.0, 0.5, 0.0, 1.2], true),
-        ("sheared by 0.8", [1.0, 0.0, 0.8, 1.0], false),
+        ("sheared up by 0.5", [1.0, 0.5, 0.0, 1.2]),
+        ("sheared by 0.8", [1.0, 0.0, 0.8, 1.0]),
+        ("sheared back by 1.9", [0.9, 0.0, -1.9, 1.0]),
+        ("sheared up by 1.3 and mirrored", [-1.0, 1.3, 0.0, 1.0]),
+        (
+            "turned 30 degrees under a scale of 1 by 4",
+            [0.4 * 0.866, 0.8, -0.2, 1.6 * 0.866],
+        ),
         (
             "turned 45 degrees under a scale of 2 by 1",
             [2.0 * half, half, -2.0 * half, half],
-            false,
         ),
     ];
     for (shape, points) in [("a hexagon", &hexagon), ("a square", &turned_square)] {
         let path = polygon(points, PathFillType::NonZero);
-        for (lean, [xx, xy, yx, yy], is_tiles) in leans {
+        for (lean, [xx, xy, yx, yy]) in leans {
             let name = format!("{shape}, {lean}");
             let (work, pixels) = bench.frame(|painter| {
                 painter.save();
@@ -427,14 +437,7 @@ fn a_leaned_fill_is_tiles_up_to_thirty_degrees() {
                 painter.draw_path(&path, &Paint::fill(Color::WHITE));
                 painter.restore();
             });
-            assert_eq!(
-                work.multisample_passes,
-                u64::from(!is_tiles),
-                "{name}: the route"
-            );
-            if !is_tiles {
-                continue;
-            }
+            assert_eq!(work.multisample_passes, 0, "{name}: the route");
             let det = xx * yy - yx * xy;
             let inside = |x: f64, y: f64| {
                 let (dx, dy) = (x - 64.3, y - 63.6);
@@ -447,6 +450,42 @@ fn a_leaned_fill_is_tiles_up_to_thirty_degrees() {
             );
         }
     }
+}
+
+/// A fill whose grid would have too many cells at the scale it is drawn at is cut into wider
+/// tiles, and its edge holds the same share of each pixel: nine million cells here, and one in
+/// sixteen of them.
+///
+/// Red-check: cut at the scale of the draw alone.
+/// ```diff
+/// src/record/path_cache.rs
+/// -const MAX_COARSER: u32 = 4;
+/// +const MAX_COARSER: u32 = 0;
+/// ```
+#[test]
+fn a_fill_of_twelve_thousand_pixels_keeps_its_smooth_edge() {
+    let Some(mut bench) = Bench::new("path tiles of a large fill") else {
+        return;
+    };
+    let corner = |at: f64| {
+        let angle = at * std::f64::consts::TAU / 6.0 + 0.2;
+        (6000.0 * angle.cos(), 6000.0 * angle.sin())
+    };
+    let hexagon: Vec<(f64, f64)> = (0..6).map(|at| corner(f64::from(at))).collect();
+    let path = polygon(&hexagon, PathFillType::NonZero);
+    let ((x0, y0), (x1, y1)) = (hexagon[0], hexagon[1]);
+    let across = 64.3 - 0.5 * (x0 + x1);
+    let down = 63.6 - 0.5 * (y0 + y1);
+    let (work, pixels) = bench.frame(|painter| {
+        painter.save();
+        painter.translate(Offset::new(across, down));
+        painter.draw_path(&path, &Paint::fill(Color::WHITE));
+        painter.restore();
+    });
+    assert_eq!(work.multisample_passes, 0, "the route");
+    let inside = |x: f64, y: f64| winding(&hexagon, x - across, y - down) != 0;
+    let error = edge_error(&pixels, inside, 1.0 / 64.0 + EXACT);
+    assert!(error.edge_pixels > 100 && error.past == 0, "{error:?}");
 }
 
 /// In a pass at four samples a tile draws the pixels its sides split for
@@ -562,11 +601,12 @@ fn one_set_of_tiles_serves_a_fill_moved_turned_and_zoomed() {
 }
 
 /// On a device with one blend source a fill is drawn as tiles under the modes
-/// that leave a pixel the fill does not cover as it was, and from triangles at
+/// that leave a pixel the fill does not cover as it was, into the page or, where the
+/// mode reads what is under it, onto a texture of its own; and from triangles at
 /// four samples under the others (ADR-0512 §4, ADR-0527 §4).
 /// `every_blend_mode_covers_a_path_edge` reads back the pixels of each.
 #[test]
-fn a_fill_is_tiles_under_the_modes_its_coverage_folds_into() {
+fn a_fill_is_tiles_under_the_modes_that_keep_what_it_does_not_cover() {
     let Some(mut bench) = Bench::new("path tiles blend modes") else {
         return;
     };
@@ -581,6 +621,10 @@ fn a_fill_is_tiles_under_the_modes_its_coverage_folds_into() {
         (BlendMode::DstOut, true),
         (BlendMode::Xor, true),
         (BlendMode::Screen, true),
+        (BlendMode::Multiply, true),
+        (BlendMode::Overlay, true),
+        (BlendMode::Darken, true),
+        (BlendMode::Hue, true),
         (BlendMode::Plus, false),
         (BlendMode::Src, false),
         (BlendMode::SrcIn, false),

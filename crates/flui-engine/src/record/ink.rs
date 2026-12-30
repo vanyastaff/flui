@@ -731,7 +731,7 @@ impl DrawSegment {
             }
             ShaderFillGeometry::Tiles(placed) => {
                 // A pixel is coloured whose box meets the contour.
-                let grown = MAX_HALF_BOX * placed.unit;
+                let grown = MAX_HALF_BOX * placed.unit * placed.lean.reach();
                 let around = |by: f32| {
                     let local = [-by, -by, width + 2.0 * by, height + 2.0 * by];
                     transform_quad_aabb(local, fill.transform, fill.translate)

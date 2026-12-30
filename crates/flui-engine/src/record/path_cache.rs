@@ -46,7 +46,7 @@ use mesh_pages::{MeshPages, MeshPlacement};
 
 use crate::record::gpu_pages::PageUploads;
 use crate::record::path_tiles::{
-    MAX_HALF_BOX, PathTiler, TileScale, contours,
+    MAX_HALF_BOX, PathTiler, PathTiles, TileRefusal, TileScale, contours,
     pages::{PlacedTiles, TilePages, TilePlacement},
     stroke::{Stroke, StrokeOutliner},
 };
@@ -92,9 +92,16 @@ pub(crate) enum SolidPathHit<'a> {
 pub(crate) struct TileHit {
     pub(crate) slot: EntryId,
     pub(crate) generation: Generation,
+    /// The scale the tiles are cut at: that of the draw, or a coarser one where a grid of that
+    /// one would have too many cells.
+    pub(crate) scale: TileScale,
     /// The box the fill colours a pixel in, `[left, top, right, bottom]` in
     /// tile space, which starts at `anchor`.
     pub(crate) bounds: [f32; 4],
+    /// The box of the path's contour before tile space leans ([`PathTiles::contour`]).
+    ///
+    /// [`PathTiles::contour`]: crate::record::path_tiles::PathTiles::contour
+    pub(crate) contour: [f64; 4],
     /// Where the drawn path's first contour starts, in the path's own space:
     /// the origin of the tile space its instance places.
     pub(crate) anchor: [f64; 2],
@@ -102,11 +109,42 @@ pub(crate) struct TileHit {
 
 impl TileHit {
     /// The box of the path's contour, `[left, top, right, bottom]` in tile space.
-    pub(crate) fn contour(&self) -> [f64; 4] {
+    pub(crate) fn contour_in_tiles(&self) -> [f64; 4] {
         let grown = f64::from(MAX_HALF_BOX);
         let [left, top, right, bottom] = self.bounds.map(f64::from);
         [left + grown, top + grown, right - grown, bottom - grown]
     }
+}
+
+/// The most times the tiles of a path are doubled for its grid to fit: sixteen times as wide, a
+/// pixel's box is a sixteenth of a unit, and a path of 65,000 pixels a side still fits.
+const MAX_COARSER: u32 = 4;
+
+/// Cuts `path`, filled or stroked, into tiles at `scale`, or at the first coarser one whose grid
+/// has no more cells than it may, and answers which.
+fn cut_no_finer<'t>(
+    tiler: &'t mut PathTiler,
+    path: &Path,
+    stroke: Option<Stroke<'_>>,
+    mut scale: TileScale,
+    anchor: glam::DVec2,
+) -> (Result<&'t mut PathTiles, TileRefusal>, TileScale) {
+    let mut cut = |scale| {
+        match stroke {
+            Some(stroke) => tiler.stroke_tiles(path, stroke, scale, anchor),
+            None => tiler.tiles(path, scale, anchor),
+        }
+        .map(|_| ())
+    };
+    let mut done = cut(scale);
+    for _ in 0..MAX_COARSER {
+        if done != Err(TileRefusal::TooManyCells) {
+            break;
+        }
+        scale = scale.coarser();
+        done = cut(scale);
+    }
+    (done.map(|()| tiler.last()), scale)
 }
 
 /// Whether pages of `bytes` more may be made. What needs none has room in a
@@ -151,6 +189,9 @@ enum TileFill {
     Placed {
         placement: TilePlacement,
         bounds: [f32; 4],
+        contour: [f64; 4],
+        /// What it is cut at ([`TileHit::scale`]).
+        scale: TileScale,
         /// The entry's own triangles, for a frame that draws its fills from
         /// them (ADR-0515).
         mesh: TileMesh,
@@ -703,21 +744,21 @@ impl<S: BuildHasher> PathCache<S> {
             place
         } else {
             self.room_for(&key)?;
-            let cut = match key.params.stroke(key.dash) {
-                Some(stroke) => self.tiler.stroke_tiles(path, stroke, scale, anchor),
-                None => self.tiler.tiles(path, scale, anchor),
-            };
+            let stroke = key.params.stroke(key.dash);
+            let (cut, scale) = cut_no_finer(&mut self.tiler, path, stroke, scale, anchor);
             let fill = match cut {
                 Ok(tiles) => {
                     if !paint.anti_alias {
                         tiles.harden();
                     }
-                    let bounds = tiles.bounds;
+                    let (bounds, contour) = (tiles.bounds, tiles.contour);
                     self.tile_pages.place(tiles, &mut self.dropped).map_or(
                         TileFill::Refused,
                         |placement| TileFill::Placed {
                             placement,
                             bounds,
+                            contour,
+                            scale,
                             mesh: TileMesh::NotCut,
                         },
                     )
@@ -735,10 +776,20 @@ impl<S: BuildHasher> PathCache<S> {
         };
         let entry = self.touch(place);
         match (entry.tiles, entry.generation) {
-            (Some(TileFill::Placed { bounds, .. }), Some(generation)) => Some(TileHit {
+            (
+                Some(TileFill::Placed {
+                    bounds,
+                    contour,
+                    scale,
+                    ..
+                }),
+                Some(generation),
+            ) => Some(TileHit {
                 slot: place,
                 generation,
+                scale,
                 bounds,
+                contour,
                 anchor: anchor.to_array(),
             }),
             _ => None,
@@ -794,11 +845,10 @@ impl<S: BuildHasher> PathCache<S> {
         if entry.generation != Some(generation) {
             return Some(gone);
         }
-        let (Some(TileFill::Placed { mesh, .. }), CutFor::Tiles { scale, .. }) =
-            (&mut entry.tiles, entry.params.cut_for)
-        else {
+        let Some(TileFill::Placed { mesh, scale, .. }) = &mut entry.tiles else {
             return Some(gone);
         };
+        let scale = *scale;
         match mesh {
             TileMesh::Cut => {
                 return Some(CutMesh {
@@ -828,12 +878,13 @@ impl<S: BuildHasher> PathCache<S> {
                 strokes
                     .outline(path, stroke, scale, anchor)
                     .ok()
-                    .map(path_of)
+                    .and_then(|outline| path_of(outline).transform(&scale.lean_matrix()))
             } else {
                 let units = scale.units();
                 let from = anchor * units;
                 path.transform(
-                    &(Matrix4::translation(-from.x, -from.y, 0.0)
+                    &(scale.lean_matrix()
+                        * Matrix4::translation(-from.x, -from.y, 0.0)
                         * Matrix4::scaling(units, units, 1.0)),
                 )
             };

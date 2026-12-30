@@ -365,13 +365,15 @@ fn reads_what_is_drawn(pane: &BackdropOp, earlier: &[DrawItem]) -> bool {
             .any(|item| matches!(item, DrawItem::Backdrop(one) if pane.is_in_the_group_of(one)))
 }
 
-/// What [`for_each_draw`] meets: the draws of a segment, or a path shadow on its own.
+/// What [`for_each_draw`] meets: the draws of a segment, or a shape or a path shadow on its own.
 enum Drawn<'a> {
     Segment(&'a mut SealedSegment),
+    /// The one shape of a [`DrawItem::AdvancedShape`].
+    Apart(&'a SealedSegment),
     PathShadow(&'a PathShadowOp),
 }
 
-/// Calls `visit` with every segment and every path shadow in `items`, in order, those of nested
+/// Calls `visit` with every segment, shape apart and path shadow in `items`, in order, those of nested
 /// groups and surfaces included.
 fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
     for item in items {
@@ -392,14 +394,14 @@ fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
                     visit(Drawn::Segment(&mut surface.final_segment));
                 }
             }
-            // A shape on its own is one draw.
-            DrawItem::AdvancedShape(_) | DrawItem::Backdrop(_) => {}
+            DrawItem::AdvancedShape(op) => visit(Drawn::Apart(&op.segment)),
+            DrawItem::Backdrop(_) => {}
         }
     }
 }
 
 /// Calls `visit` with every segment in `items`, in order, those of nested
-/// groups and surfaces included.
+/// groups and surfaces included, and not a shape apart, which is one draw.
 fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSegment)) {
     for_each_draw(items, &mut |drawn| {
         if let Drawn::Segment(segment) = drawn {
@@ -410,7 +412,8 @@ fn for_each_segment(items: &mut [DrawItem], visit: &mut impl FnMut(&mut SealedSe
 
 /// Visits, by their place in the path cache, the tiles that `items` draw whatever draws the
 /// other paths of the frame: those without anti-aliasing, those a fill by an image or a program
-/// covers, and those a path shadow is cut from.
+/// covers, those of a shape mixed with a copy of what is under it, and those a path shadow is cut
+/// from.
 pub(crate) fn for_each_lasting_tiles(
     items: &mut [DrawItem],
     visit: &mut impl FnMut(EntryId, Generation),
@@ -421,6 +424,15 @@ pub(crate) fn for_each_lasting_tiles(
                 visit(path.slot, path.generation);
             }
             for path in segment.tiled_shader_fills() {
+                visit(path.slot, path.generation);
+            }
+        }
+        // Its foreground is a pass of its own, which its tiles draw at one sample.
+        Drawn::Apart(segment) => {
+            for path in segment
+                .smooth_tile_batches()
+                .chain(segment.hard_tile_batches())
+            {
                 visit(path.slot, path.generation);
             }
         }

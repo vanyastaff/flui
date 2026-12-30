@@ -43,6 +43,16 @@ fn waves() -> Shader {
     )
 }
 
+/// A gradient across a slant, from black to white.
+fn slanted() -> Shader {
+    Shader::linear_gradient(
+        Offset::new(20.0, 10.0),
+        Offset::new(110.0, 100.0),
+        [Color::BLACK, Color::WHITE],
+        TileMode::Clamp,
+    )
+}
+
 /// A program that shows its `uv`.
 fn uv_program() -> Shader {
     let source = "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
@@ -76,8 +86,9 @@ fn flat(color: Color) -> [(&'static str, Shader); 2] {
 }
 
 /// An image over a path is the image over a rectangle under the coverage of the path's solid
-/// tiles, for a fill and a stroke, at rest and under a turn with an uneven scale, and no pass
-/// draws at four samples for it.
+/// tiles, for a fill and a stroke, at rest, under a turn with an uneven scale and under one so
+/// uneven that the tiles lean with the path, and no pass draws at four samples for it. A gradient
+/// is too, which another shader takes back to the path's space.
 #[test]
 fn a_path_in_an_image_is_its_solid_self_in_the_image() {
     let Some(mut bench) = Bench::new("image tiles") else {
@@ -86,10 +97,11 @@ fn a_path_in_an_image_is_its_solid_self_in_the_image() {
     let star = star(64.0, 64.0);
     let mut rectangle = Path::new();
     rectangle.add_rect(Rect::from_ltrb(-400.0, -400.0, 500.0, 500.0));
-    let placed = |painter: &mut FramePainter, turned: bool, path: &Path, paint: &Paint| {
+    let placed = |painter: &mut FramePainter, uneven: f32, path: &Path, paint: &Paint| {
         painter.save();
-        if turned {
+        if uneven > 0.0 {
             painter.translate(Offset::new(70.8, 59.1));
+            painter.scale(1.0, uneven);
             painter.rotate(0.7);
             painter.scale(1.2, 0.8);
             painter.translate(Offset::new(-64.0, -64.0));
@@ -97,17 +109,20 @@ fn a_path_in_an_image_is_its_solid_self_in_the_image() {
         painter.draw_path(path, paint);
         painter.restore();
     };
-    for turned in [false, true] {
-        let ink = Paint::fill(Color::WHITE).with_shader(waves());
-        let (_, ink) = bench.frame(|painter| placed(painter, turned, &rectangle, &ink));
+    for (uneven, shader) in [0.0, 1.0, 0.3, 2.6]
+        .into_iter()
+        .flat_map(|uneven| [(uneven, waves()), (uneven, slanted())])
+    {
+        let ink = Paint::fill(Color::WHITE).with_shader(shader.clone());
+        let (_, ink) = bench.frame(|painter| placed(painter, uneven, &rectangle, &ink));
         for paint in [Paint::fill(Color::WHITE), stroke(7.0)] {
-            let what = format!("{:?}, turned: {turned}", paint.style);
-            let (_, share) = bench.frame(|painter| placed(painter, turned, &star, &paint));
-            let shaded = paint.clone().with_shader(waves());
-            let (work, drawn) = bench.frame(|painter| placed(painter, turned, &star, &shaded));
+            let what = format!("{:?} under {uneven} in {shader:?}", paint.style);
+            let (_, share) = bench.frame(|painter| placed(painter, uneven, &star, &paint));
+            let shaded = paint.clone().with_shader(shader.clone());
+            let (work, drawn) = bench.frame(|painter| placed(painter, uneven, &star, &shaded));
             assert_eq!(work.multisample_passes, 0, "{what}: {work:?}");
             let (worst, covered) = worst(&drawn, &ink, &share);
-            assert!(covered > 1500, "{what}: {covered} pixels");
+            assert!(covered > 500, "{what}: {covered} pixels");
             assert!(worst <= NEAR, "{what}: {worst} away");
         }
     }
@@ -361,7 +376,7 @@ fn a_frame_of_triangles_uploads_the_tiles_of_its_shaded_paths_alone() {
 /// `DrawSegment::visit_shader_fill_box`.
 /// ```diff
 /// src/record/ink.rs
-/// -                let grown = MAX_HALF_BOX * placed.unit;
+/// -                let grown = MAX_HALF_BOX * placed.unit * placed.lean.reach();
 /// +                let grown = 0.0 * placed.unit;
 /// ```
 #[test]

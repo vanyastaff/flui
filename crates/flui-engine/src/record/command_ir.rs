@@ -22,7 +22,7 @@ use crate::{
         PlacedGlyphInstance, RadialGradientInstance, RectInstance, ShadowInstance,
         SweepGradientInstance, TextureInstance,
     },
-    record::{lens::PaneLens, run_order::RunOrder, vertex::Vertex},
+    record::{lens::PaneLens, path_tiles::DrawnLean, run_order::RunOrder, vertex::Vertex},
     resources::{generation::Generation, texture_cache::TextureKey},
     shaders::keys::PipelineKey,
 };
@@ -301,16 +301,25 @@ const _: () = assert!(std::mem::size_of::<ResidentMeshDraw>() == 40);
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 impl ResidentMeshDraw {
-    /// What stands for the alpha of a draw in a gradient, whose stops hold its own.
-    const GRADIENT: f32 = -1.0;
+    /// What stands for the alpha of a draw in a gradient, whose stops hold its own, beside how
+    /// the space of its mesh leans ([`DrawnLean`]), which is at least -1 and at most 5. As
+    /// `GRADIENT_DRAW` of `path_fill_gradient.wgsl`.
+    const GRADIENT: f32 = -8.0;
 
     /// A draw in the gradient whose header stands at `header` of the segment's stops
     /// ([`GradientHeader`](crate::record::effects::gradient_header::GradientHeader)), the
-    /// origin of the mesh's space at `place` in the gradient's box.
-    pub(crate) const fn in_gradient(affine: [f32; 6], header: u32, place: [f32; 2]) -> Self {
+    /// origin of the mesh's space at `place` in the gradient's box, against which it leans by
+    /// `lean`.
+    pub(crate) const fn in_gradient(
+        affine: [f32; 6],
+        header: u32,
+        place: [f32; 2],
+        lean: DrawnLean,
+    ) -> Self {
+        let kind = Self::GRADIENT + lean.number();
         Self {
             affine,
-            color: [place[0], place[1], header as f32, Self::GRADIENT],
+            color: [place[0], place[1], header as f32, kind],
         }
     }
 

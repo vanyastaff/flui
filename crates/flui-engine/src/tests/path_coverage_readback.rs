@@ -478,8 +478,8 @@ fn thin_strokes_follow_the_stroke_rule() {
     // 0.25 px has lengths 0.25 and 0.75, so it draws at a local width of 1/3
     // with alpha 1/2: 1/2 across a horizontal stroke, 1/6 across a vertical one.
     for (width, across_horizontal, across_vertical) in [(0.5, 1.5, 0.5), (0.25, 0.5, 1.0 / 6.0)] {
-        let paint = Paint::stroke(Color::BLACK, width).with_blend_mode(BlendMode::Darken);
-        let change = stroke_change(&renderer, Color::WHITE, 0, |canvas| {
+        let paint = Paint::stroke(Color::WHITE, width).with_blend_mode(BlendMode::Plus);
+        let change = stroke_change(&renderer, Color::BLACK, 0, |canvas| {
             canvas.scale(1.0, 3.0);
             canvas.draw_path(&segment(Point::new(8.0, 10.0), 0.0, 48.0), &paint);
         });
@@ -488,7 +488,7 @@ fn thin_strokes_follow_the_stroke_rule() {
             (horizontal - across_horizontal).abs() <= 1.0 / 8.0,
             "{width} px under (1, 3), horizontal: {horizontal:.3}, not {across_horizontal}"
         );
-        let change = stroke_change(&renderer, Color::WHITE, 0, |canvas| {
+        let change = stroke_change(&renderer, Color::BLACK, 0, |canvas| {
             canvas.scale(1.0, 3.0);
             canvas.draw_path(&segment(Point::new(32.0, 2.0), 90.0, 18.0), &paint);
         });
@@ -502,17 +502,17 @@ fn thin_strokes_follow_the_stroke_rule() {
     // A line and each stroked shape that tessellates, thin under the (1, 3)
     // scale, each with its top at device row 30, where it runs horizontally:
     // 1/2 across it, where its true width would give 3/4.
-    let paint = Paint::stroke(Color::BLACK, 0.25).with_blend_mode(BlendMode::Darken);
+    let paint = Paint::stroke(Color::WHITE, 0.25).with_blend_mode(BlendMode::Plus);
     let radius = 200.0;
     let bounds = Rect::from_xywh(32.0 - radius, 10.0, 2.0 * radius, 2.0 * radius);
     let mut dashed = paint.clone();
     dashed.dash_pattern = Some(DashPattern::new(vec![1000.0, 1.0], 0.0));
     // A shader over the stroke takes the gradient branch of an oval and an
-    // arc; black at both stops keeps its change that of the solid stroke.
+    // arc; white at both stops keeps its change that of the solid stroke.
     let shaded = paint.clone().with_shader(Shader::linear_gradient(
         Offset::new(0.0, 0.0),
         Offset::new(64.0, 0.0),
-        [Color::BLACK, Color::BLACK],
+        [Color::WHITE, Color::WHITE],
         TileMode::Clamp,
     ));
     let shapes: [(&str, ShapeDraw<'_>); 8] = [
@@ -581,7 +581,7 @@ fn thin_strokes_follow_the_stroke_rule() {
         ),
     ];
     for (shape, draw) in shapes {
-        let change = stroke_change(&renderer, Color::WHITE, 0, |canvas| {
+        let change = stroke_change(&renderer, Color::BLACK, 0, |canvas| {
             canvas.scale(1.0, 3.0);
             draw(canvas);
         });
