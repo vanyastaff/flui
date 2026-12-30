@@ -392,6 +392,8 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "line_mesh.rs"]
+mod line_mesh;
 #[path = "logical_anchors.rs"]
 mod logical_anchors;
 #[path = "long_text.rs"]

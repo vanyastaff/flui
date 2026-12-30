@@ -2828,7 +2828,13 @@ correction moves the target with the content, except one at the start; a target 
 the end again once it grows, and what an ancestor took of the steps the run falls short of its target by. A
 correction is told from a move by a clamp by `ScrollPosition::corrected_by_layout`
 (`a_list_that_shrinks_under_an_animation_goes_on_from_its_end`,
-`an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset`). User code the rebuild calls that
+`an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset`). A turn to a page is such a run to the page's
+own offset, which an unpadded pager may be short of, and so is a settle
+(`a_pager_on_its_way_to_the_last_page_goes_on_to_it_as_more_come`). A leaf that rested on a target of its snap
+policy, an end included, and that new extents leave between two settles as a release from rest would; one that a jump
+put elsewhere stays (`ScrollOwner::settle_at_new_extents`,
+`a_pager_at_its_end_comes_to_rest_on_a_page_as_more_come`, `a_pager_put_between_pages_stays_there_as_more_come`).
+User code the rebuild calls that
 moves the offset takes the run over: the obsolete run stops where it is, and a run that code started goes on; a
 position notify from inside the rebuild starts no second one, and a physics that panics
 ends the run, its failure resuming after the owner's bookkeeping. `ClampingScrollPhysics` returns a release from past an edge to it on a

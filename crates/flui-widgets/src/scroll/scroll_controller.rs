@@ -151,9 +151,12 @@ pub(crate) struct ScrollableHooks {
 pub(super) enum PendingScrollCommand {
     /// Drive the fling controller through a curve/duration tween to
     /// `target_pixels` (already clamped to `[min_scroll_extent,
-    /// max_scroll_extent]` by [`ScrollController::animate_to`]).
+    /// max_scroll_extent]` by [`ScrollController::animate_toward`]).
     AnimateTo {
         target_pixels: f64,
+        /// The offset the run goes to once the content reaches so far: `target_pixels`, or an offset
+        /// past the end it is clamped to.
+        asked_pixels: f64,
         duration: Duration,
         curve: SharedCurve,
     },
@@ -311,6 +314,21 @@ impl ScrollController {
     /// where a wheel tick over a scrollbar of it goes.
     pub(crate) fn wheel_port(&self) -> Option<Rc<WheelPort>> {
         self.hooks().map(|hooks| Rc::clone(&hooks.wheel))
+    }
+
+    /// Takes `page` for the one a viewport squeezed to nothing opens on, and tells who follows the
+    /// position. Answers whether the viewport is squeezed so.
+    pub(super) fn take_page_while_collapsed(&self, page: f64) -> Result<bool, MutatedDuringBuild> {
+        let Some(before) = self.position.cached_page() else {
+            return Ok(false);
+        };
+        self.check_build()?;
+        let is_taken = self.position.set_cached_page_while_collapsed(page);
+        // Said once: a listener may ask for the same page again.
+        if is_taken && before.to_bits() != page.to_bits() {
+            self.writer.notify();
+        }
+        Ok(is_taken)
     }
 
     /// Refuse a mutation while the attached scrollable's UI runtime builds.
@@ -520,19 +538,35 @@ impl ScrollController {
         duration: Duration,
         curve: SharedCurve,
     ) -> Result<(), MutatedDuringBuild> {
+        let asked = if target_pixels.is_finite() {
+            target_pixels.clamp(self.min_scroll_extent(), self.max_scroll_extent())
+        } else {
+            target_pixels
+        };
+        self.animate_toward(asked, duration, curve)
+    }
+
+    /// [`animate_to`](Self::animate_to) for an offset the content has, or is short of: the run ends at
+    /// the end of the content, and at `asked_pixels` where the content grows to hold it meanwhile.
+    pub(super) fn animate_toward(
+        &self,
+        asked_pixels: f64,
+        duration: Duration,
+        curve: SharedCurve,
+    ) -> Result<(), MutatedDuringBuild> {
         self.check_build()?;
-        if !target_pixels.is_finite() {
+        if !asked_pixels.is_finite() {
             tracing::warn!(
-                target_pixels,
+                target_pixels = asked_pixels,
                 "a scroll animation to a target that is not finite was dropped"
             );
             return Ok(());
         }
         if duration.is_zero() {
-            self.jump(target_pixels);
+            self.jump(asked_pixels);
             return Ok(());
         }
-        let target = target_pixels.clamp(self.min_scroll_extent(), self.max_scroll_extent());
+        let target = asked_pixels.clamp(self.min_scroll_extent(), self.max_scroll_extent());
         if target == self.pixels() && !self.position.is_scrolling() {
             // Already resting there: jump (a no-op write, since the value doesn't
             // change) rather than queuing a command whose own servicing
@@ -545,6 +579,7 @@ impl ScrollController {
         let mut failure = FirstPanic::new();
         let (_, retired) = self.replace_pending_command(PendingScrollCommand::AnimateTo {
             target_pixels: target,
+            asked_pixels,
             duration,
             curve,
         });
@@ -742,6 +777,7 @@ impl ScrollController {
                 target_pixels,
                 duration,
                 curve,
+                ..
             } => {
                 if !target_pixels.is_finite() {
                     return None;

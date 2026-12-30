@@ -1240,7 +1240,7 @@ impl PipelineOwner {
         let mut reach = Reach::Nothing;
         for op in fill {
             if let FragmentOp::Run(mut list) = op {
-                reach.add(Reach::of_run(list.damage_extent()));
+                reach.add(Reach::of_run(list.extent_at_any_scale()));
                 composer.append_run(&visit, &mut list);
             }
         }
@@ -1423,7 +1423,8 @@ impl PipelineOwner {
         if let Some(record) = kept {
             let patch = patch?;
             let work = &mut *composer.work;
-            work.consumed_updates.extend(patch.consumed.iter().copied());
+            work.consumed_updates
+                .extend_from_slice(&work.patched[patch.consumed.clone()]);
             if patch.layers.is_empty() {
                 return None;
             }
@@ -1563,7 +1564,7 @@ fn replay_own(
 ) {
     match &mut op {
         FragmentOp::Run(list) => {
-            reach.add(Reach::of_run(list.damage_extent()));
+            reach.add(Reach::of_run(list.extent_at_any_scale()));
             composer.append_run(visit, list);
         }
         FragmentOp::Measured(_) => {

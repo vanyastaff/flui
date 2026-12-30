@@ -64,11 +64,11 @@ use web_time::Instant;
 
 use super::cursor;
 use super::keyboards::Keyboards;
-use super::repeat::RepeatSettings;
 use super::wire::{PointerWire, Routed, SeatAssembly, SeatEvent, SeatKey, SeatWire, WireTime};
 use crate::input::assembly::{NativeClock, NativeDevice, NativeSurface};
 use crate::input::availability::{self, WaylandInputGlobals};
 use crate::input::event_timestamp_ns;
+use crate::input::keys::repeat::RepeatSettings;
 use crate::input::linux::xkb::{EVDEV_OFFSET, Keyboard, KeymapSource, keymap_length};
 use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::linux::monotonic;

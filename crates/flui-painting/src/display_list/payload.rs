@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect};
 
-use super::{BlendMode, BorderBand, ColorFilter, FilterQuality, ImageRepeat};
+use super::{BlendMode, BorderBand, ColorFilter, DrawnLines, FilterQuality, ImageRepeat};
 use crate::paint::{Path, VertexMode};
 use crate::scene3d::{CardScene3d, Scene3d};
 use crate::styling::{Color, MeshGradient};
@@ -253,7 +253,7 @@ pub enum SpatialPlacement {
 /// A kind of payload a display list keeps beside its commands: [`Path`],
 /// [`RRect`], [`RSuperellipse`], [`NestedRRects`], [`ImageRegionPlacement`],
 /// [`ImageNineSlicePlacement`], [`TexturePlacement`], [`VertexMesh`],
-/// [`MeshGradient`], [`SpriteAtlas`], [`ColorFilter`], [`BorderBand`] and
+/// [`MeshGradient`], [`DrawnLines`], [`SpriteAtlas`], [`ColorFilter`], [`BorderBand`] and
 /// [`SpatialPlacement`].
 pub trait Payload: private::Sealed {}
 
@@ -267,6 +267,7 @@ impl Payload for ImageNineSlicePlacement {}
 impl Payload for TexturePlacement {}
 impl Payload for VertexMesh {}
 impl Payload for MeshGradient {}
+impl Payload for DrawnLines {}
 impl Payload for SpriteAtlas {}
 impl Payload for ColorFilter {}
 impl Payload for SpatialPlacement {}
@@ -275,9 +276,9 @@ pub(crate) use private::StoredPayload;
 
 mod private {
     use super::{
-        BorderBand, ColorFilter, ImageNineSlicePlacement, ImageRegionPlacement, MeshGradient,
-        NestedRRects, Path, RRect, RSuperellipse, SpatialPlacement, SpriteAtlas, TexturePlacement,
-        VertexMesh,
+        BorderBand, ColorFilter, DrawnLines, ImageNineSlicePlacement, ImageRegionPlacement,
+        MeshGradient, NestedRRects, Path, RRect, RSuperellipse, SpatialPlacement, SpriteAtlas,
+        TexturePlacement, VertexMesh,
     };
 
     /// One entry of a list's payload buffer.
@@ -293,6 +294,7 @@ mod private {
         Texture(TexturePlacement),
         Vertices(VertexMesh),
         MeshGradient(MeshGradient),
+        Lines(DrawnLines),
         Atlas(SpriteAtlas),
         ColorFilter(ColorFilter),
         Spatial(SpatialPlacement),
@@ -314,6 +316,7 @@ mod private {
                 (Self::Texture(mine), Self::Texture(theirs)) => mine == theirs,
                 (Self::ColorFilter(mine), Self::ColorFilter(theirs)) => mine == theirs,
                 (Self::MeshGradient(mine), Self::MeshGradient(theirs)) => mine == theirs,
+                (Self::Lines(mine), Self::Lines(theirs)) => mine == theirs,
                 (Self::Spatial(mine), Self::Spatial(theirs)) => mine == theirs,
                 _ => false,
             }
@@ -441,6 +444,18 @@ mod private {
         fn from_stored(stored: &StoredPayload) -> Option<&Self> {
             match stored {
                 StoredPayload::MeshGradient(mesh) => Some(mesh),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for DrawnLines {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::Lines(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::Lines(lines) => Some(lines),
                 _ => None,
             }
         }

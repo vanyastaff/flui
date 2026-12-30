@@ -201,6 +201,7 @@ fn strip(rise: f64, stated: Option<f64>) -> Strip {
         sunk: 0.0,
         anchored: false,
         flood: false,
+        ruled: false,
         clipped: false,
         fails: false,
         by_ratio: false,
@@ -335,6 +336,7 @@ impl Model {
             Kind::Strip { rise, stated } => box_node(strip(*rise, *stated)),
             Kind::Fill => box_node(Strip {
                 flood: true,
+                ruled: false,
                 clipped: true,
                 ..strip(0.0, None)
             }),

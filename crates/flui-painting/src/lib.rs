@@ -120,10 +120,11 @@ pub use box_fit::{BoxFit, BoxShape, FittedSizes};
 pub use canvas::{Canvas, Measured, MeasuringCanvas, Recorded, RecordingCanvas};
 pub use display_list::{
     BlurSigma, BorderBand, BoxShadowSide, CommandValues, DamageExtent, DisplayList, DrawCommand,
-    DrawCommandBuf, DrawCommands, DrawOp, EdgePlacement, FontBlob, FontFace, GlyphFill,
-    GridPlacement, ImageNineSlicePlacement, ImageRegionPlacement, Letters, NestedRRects, Payload,
-    PayloadId, PlacedGradient, RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun,
-    SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
+    DrawCommandBuf, DrawCommands, DrawOp, DrawnLines, EdgePlacement, FontBlob, FontFace, GlyphFill,
+    GridPlacement, ImageNineSlicePlacement, ImageRegionPlacement, Letters, LineMesh,
+    LineMeshBuilder, LineMeshError, LineWidth, NestedRRects, Payload, PayloadId, PlacedGradient,
+    RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement, SpriteAtlas,
+    TexturePlacement, VertexMesh, WeakLineMesh, WidthStops, WidthStopsError,
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;

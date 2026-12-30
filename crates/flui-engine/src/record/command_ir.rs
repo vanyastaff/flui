@@ -49,7 +49,7 @@ pub(crate) use filter::{
 };
 
 pub(crate) use shader_fills::{
-    FillPass, GradientPatches, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
+    FillPass, GradientPatches, LinePen, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
     ShaderFillPaint, TexturedMeshVertex,
 };
 pub(crate) use shared_target::SharedTarget;

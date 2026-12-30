@@ -219,6 +219,7 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
         | DrawOp::Points { .. }
         | DrawOp::Vertices { .. }
         | DrawOp::MeshGradient { .. }
+        | DrawOp::LineMesh { .. }
         | DrawOp::Color { .. }
         | DrawOp::Paint { .. }
         | DrawOp::Atlas { .. }
@@ -244,6 +245,7 @@ impl DrawOp {
             DrawOp::ClipRect { rect, .. } => rect_finite(rect),
             // A payload is checked apart, by `payload_finite`.
             DrawOp::Border { .. }
+            | DrawOp::LineMesh { .. }
             | DrawOp::ClipRRect { .. }
             | DrawOp::ClipRSuperellipse { .. }
             | DrawOp::ClipPath { .. } => true,
@@ -354,6 +356,7 @@ impl DrawOp {
             | DrawOp::Shadow { .. }
             | DrawOp::BoxShadow { .. }
             | DrawOp::Points { .. }
+            | DrawOp::LineMesh { .. }
             | DrawOp::Color { .. }
             | DrawOp::Paint { .. }
             | DrawOp::Spatial { .. }
@@ -448,6 +451,8 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
         StoredPayload::Atlas(atlas) => {
             atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
         }
+        // The points were checked when the mesh was made.
+        StoredPayload::Lines(lines) => lines.width.is_finite(),
         // Neither is built from a number that is not finite.
         StoredPayload::ColorFilter(_) | StoredPayload::MeshGradient(_) => true,
         StoredPayload::Spatial(spatial) => match spatial {
