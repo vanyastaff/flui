@@ -19,7 +19,7 @@ use flui_platform::text::store::{EnterAction, TextInputOptions};
 use flui_view::prelude::*;
 
 use super::SubmitCallback;
-use super::line_keys::{LineKeys, commands, enter_breaks_line, is_apple};
+use super::line_keys::{LineKeys, commands, enter_breaks_line, is_apple, move_by_unit};
 use crate::interaction::actions::{
     Action, ActionOutcome, ActivateIntent, ActivationPressIntent, DismissIntent,
 };
@@ -159,6 +159,14 @@ impl KeyRules {
         }
         // The platform the field followed at its last build.
         let platform = self.platform.get();
+        // Shift+Delete cuts there: `DefaultFocusTraversal` binds it, as the clipboard's letters.
+        if key == NamedKey::Delete
+            && !is_apple(platform)
+            && modifiers.contains(Modifiers::SHIFT)
+            && !has_any_command_modifier(modifiers)
+        {
+            return KeyEventResult::Ignored;
+        }
         let direction = self.direction.get();
         if let Some(result) = self
             .line_keys
@@ -189,6 +197,9 @@ impl KeyRules {
                 controller.delete(|text, caret| caret..next_lettered_word_end(text, caret));
             }
             NamedKey::Delete if by_word => controller.delete_word_forward(),
+            NamedKey::Delete if is_apple(platform) && commands(modifiers) == Modifiers::META => {
+                self.line_keys.delete_to_line_end(controller);
+            }
             NamedKey::Delete if !has_any_command_modifier(modifiers) => controller.delete_forward(),
             // Outside Apple, Alt+Left and Alt+Right are no field motion while
             // the line-boundary intent they are reserved for is absent: the
@@ -242,8 +253,7 @@ impl KeyRules {
 /// A word key in an obscured field, whose whole text is one word: a stop inside it would show
 /// where the words of a password begin and end.
 ///
-/// An arrow without Shift leaves a selection as the platform's own word arrow does: Apple goes on
-/// from it, the others stop at its edge.
+/// An arrow without Shift goes on from a selection to the end of the text on its side.
 fn obscured_word_key(
     controller: &TextEditingController,
     key: NamedKey,
@@ -257,14 +267,17 @@ fn obscured_word_key(
         NamedKey::ArrowLeft | NamedKey::ArrowRight => {
             let toward_start = (key == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
             let extend = modifiers.contains(Modifiers::SHIFT);
-            let stops_at_edge = !extend && !is_apple(platform) && controller.has_selection();
-            let to = match (toward_start, stops_at_edge) {
-                (true, true) => controller.selection().start,
-                (true, false) => 0,
-                (false, true) => controller.selection().end,
-                (false, false) => controller.text_len(),
+            let to = if toward_start {
+                0
+            } else {
+                controller.text_len()
             };
-            controller.move_caret_to(TextPosition::downstream(to), extend);
+            move_by_unit(
+                controller,
+                TextPosition::downstream(to),
+                extend,
+                is_apple(platform),
+            );
         }
         _ => return KeyEventResult::Ignored,
     }
@@ -290,7 +303,7 @@ fn move_by_lettered_word(controller: &TextEditingController, forward: bool, exte
     } else {
         previous_lettered_word_start(text.as_str(), from)
     };
-    controller.move_caret_to(TextPosition::downstream(to), extend);
+    move_by_unit(controller, TextPosition::downstream(to), extend, true);
 }
 
 /// Build the key-event handler closure for `controller`.

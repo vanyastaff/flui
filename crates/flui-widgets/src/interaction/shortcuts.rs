@@ -16,10 +16,9 @@
 //! between the focused widget and the `Shortcuts` — a button's activation —
 //! is found (ADR-0079).
 //!
-//! Of the standard text-editing shortcuts, [`DefaultFocusTraversal`] binds only
-//! copy, cut, paste and select-all; the Insert-key clipboard chords
-//! (Ctrl/Shift+Insert, Shift+Delete) and the caret-movement intents are not
-//! bound (`EditableText`'s own key handler moves the caret).
+//! Of the standard text-editing shortcuts, [`DefaultFocusTraversal`] binds the clipboard,
+//! select-all and history chords; the ones that move the caret or delete are not bound
+//! (`EditableText`'s own key handler answers them).
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -622,7 +621,8 @@ impl ViewState<Shortcuts> for ShortcutsState {
 /// | unmodified arrows | [`DirectionalFocusIntent`] | yes |
 /// | Menu, Shift+F10 (Control+Enter on macOS and iOS; Menu alone on Android) | [`ShowContextMenuIntent`] | no |
 ///
-/// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS) copy, cut and paste in
+/// Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS and iOS), and Ctrl+Insert, Shift+Delete and
+/// Shift+Insert outside those two, copy, cut and paste in
 /// the focused text field ([`CopySelectionTextIntent`], [`PasteTextIntent`]),
 /// and Ctrl+A (Cmd+A on Apple platforms) selects all its text
 /// ([`SelectAllTextIntent`]). Ctrl+Z undoes, Ctrl+Shift+Z and Ctrl+Y redo
@@ -696,14 +696,24 @@ enum ClipboardBinding {
 }
 
 /// The clipboard chords `platform` uses: Cmd on macOS and iOS, Control
-/// everywhere else.
-fn clipboard_activators(platform: TargetPlatform) -> [(SingleActivator, ClipboardBinding); 3] {
+/// everywhere else, and there the older Ctrl+Insert, Shift+Delete and Shift+Insert too.
+fn clipboard_activators(platform: TargetPlatform) -> Vec<(SingleActivator, ClipboardBinding)> {
     let chord = |key: &str| command_activator(platform, key);
-    [
+    let mut chords = vec![
         (chord("c"), ClipboardBinding::Copy),
         (chord("x"), ClipboardBinding::Cut),
         (chord("v"), ClipboardBinding::Paste),
-    ]
+    ];
+    if !matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS) {
+        let insert = SingleActivator::named(NamedKey::Insert);
+        chords.push((insert.clone().control(), ClipboardBinding::Copy));
+        chords.push((
+            SingleActivator::named(NamedKey::Delete).shift(),
+            ClipboardBinding::Cut,
+        ));
+        chords.push((insert.shift(), ClipboardBinding::Paste));
+    }
+    chords
 }
 
 /// The chords that go back one page on `platform`: Cmd+[ on macOS and iOS,
