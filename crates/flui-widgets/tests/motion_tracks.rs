@@ -14,14 +14,17 @@ use flui_foundation::{ChangeNotifier, Listenable, Subscription};
 use flui_layer::{ColorTrack, TrackTime, TransformTrack};
 use flui_objects::{
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClipRRect, RenderAnimatedOpacity,
-    RenderAnimatedTransform, RenderContainer, RenderCustomPaint, TranslationFraction,
+    RenderAnimatedTransform, RenderContainer, RenderCustomPaint, Scaling, Sliding,
+    TranslationFraction, Turning,
 };
 use flui_painting::DrawOp;
 use flui_painting::paint::{ImageFilter, Paint};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_rendering::RenderObject;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_rendering::layout::Mounted;
+use flui_rendering::protocol::BoxProtocol;
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
@@ -63,7 +66,7 @@ fn slid(dx: f64, taps: &Rc<Cell<u32>>) -> Center {
 fn laid_out(t: &mut Tester) -> Rect {
     let geometry: RenderGeometry = t
         .frame()
-        .only::<RenderAnimatedTransform>()
+        .only::<Mounted<RenderAnimatedTransform<Sliding>>>()
         .expect("one slide in the frame");
     geometry.rect().expect("the slide is laid out")
 }
@@ -71,9 +74,13 @@ fn laid_out(t: &mut Tester) -> Rect {
 /// The track the slide's layer carries, in logical pixels, and the tick the window shows now.
 fn drawn(t: &mut Tester) -> (Option<TransformTrack>, Option<TrackTime>) {
     let mut frame = t.frame();
-    let tracks = frame.read_all::<RenderAnimatedTransform, Option<TransformTrack>>(|slide| {
-        slide.drawn_track().copied()
-    });
+    let tracks = frame
+        .read_all::<Mounted<RenderAnimatedTransform<Sliding>>, Option<TransformTrack>>(|slide| {
+            RenderObject::<BoxProtocol>::paint_effects(slide, Size::new(SIDE, SIDE))
+                .track
+                .as_deref()
+                .copied()
+        });
     let [(_, track)] = tracks.as_slice() else {
         panic!("one slide expected, found {}", tracks.len());
     };
@@ -256,9 +263,19 @@ fn tracks(t: &mut Tester) -> usize {
     let clips = frame.read_all::<Mounted<RenderAnimatedClipRRect>, bool>(|node| {
         node.configuration().drawn_track().is_some()
     });
+    let slides = frame.read_all::<Mounted<RenderAnimatedTransform<Sliding>>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
+    let turns = frame.read_all::<Mounted<RenderAnimatedTransform<Turning>>, bool>(|node| {
+        node.configuration().drawn_track().is_some()
+    });
     frame
-        .read_all::<RenderAnimatedTransform, bool>(|node| node.drawn_track().is_some())
+        .read_all::<Mounted<RenderAnimatedTransform<Scaling>>, bool>(|node| {
+            node.configuration().drawn_track().is_some()
+        })
         .into_iter()
+        .chain(slides)
+        .chain(turns)
         .chain(fades)
         .chain(blurs)
         .chain(glass)
@@ -274,8 +291,28 @@ fn tracks(t: &mut Tester) -> usize {
 /// run turned back nor the time of arrival is lost between them, but for the one frame after
 /// which an idle animation starts.
 ///
-/// Red-check: leave the arrival term out of `CubicBezierTrack::try_continuing_from`, or the
-/// reversal, the velocity or the time left out of `Underway::turn`.
+/// Red-check: leave the arrival term out of `CubicBezierTrack::try_continuing_from`; hand the run
+/// that takes a track's place no reversal or no velocity of it; or leave the time left out of
+/// `Turn::length`.
+/// ```diff
+/// /crates/flui-layer/src/track/bezier.rs
+/// -        track.arrival = (to - from.value) * curve.ease(1.0).velocity;
+/// ```
+/// ```diff
+/// src/animated/tracked_motion.rs
+/// -            reversal: self.reversal,
+/// +            reversal: Reversal::from_start(value),
+/// ```
+/// ```diff
+/// src/animated/tracked_motion.rs
+/// -            velocity.as_mut()[component] = sample.velocity;
+/// +            let _ = &mut velocity;
+/// ```
+/// ```diff
+/// /crates/flui-animation/src/turn.rs
+/// -            Some(remaining) => Some(remaining),
+/// +            Some(_) => self.reversal.run_length(duration),
+/// ```
 pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
     // A tick of the raster side and a little: what it shows is the value of that moment.
     const REFRESH: Duration = Duration::from_micros(16_667);
@@ -425,7 +462,26 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
 /// Semantics hold what the fade ends at from its start.
 ///
 /// Red-check: let the paint rule of `RenderAnimatedOpacity` go by the resting alpha alone, leave its
-/// `Track::settled` out, or let its `visits_child_for_semantics` go by the track that is drawn.
+/// `Track::has_settled_at` out, or let its `visits_child_for_semantics` go by the track that is
+/// drawn.
+/// ```diff
+/// /crates/flui-objects/src/proxy/animated_opacity.rs
+/// -        .skip_paint(|node| Painted::of(node.opacity.reading()) == Painted::Nothing)
+/// +        .skip_paint(|node| *node.opacity.value() == 0.0)
+/// ```
+/// ```diff
+/// /crates/flui-rendering/src/layout/tracked.rs
+/// -        self.is_settled(at) && self.rest() == *value
+/// +        let _ = (value, at);
+/// +        false
+/// ```
+/// ```diff
+/// /crates/flui-objects/src/proxy/animated_opacity.rs
+/// -            shown.node.always_include_semantics || *shown.node.opacity.value() > 0.0
+/// +            shown.node.always_include_semantics
+/// +                || shown.node.opacity.reading().track.is_some()
+/// +                || *shown.node.opacity.value() > 0.0
+/// ```
 pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |opacity: f64| {
@@ -478,8 +534,22 @@ pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
 /// A blur that clears is drawn all the way there with no frame from the tree, and once the raster
 /// side reports the track at rest the layer states the clear picture alone.
 ///
-/// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, or read the filter at rest in
+/// Red-check: answer `false` from `BlurTrack`'s `Track::has_settled_at`, or read the filter at rest in
 /// `Frame::image_filters`.
+/// ```diff
+/// /crates/flui-rendering/src/layout/tracked.rs
+/// -        self.sigma().has_settled_at(value, at)
+/// +        let _ = (value, at);
+/// +        false
+/// ```
+/// ```diff
+/// /crates/flui-testing/src/frame.rs
+/// -            .map_or_default(|tree| flui_rendering::testing::inspect::image_filters_at(tree, at))
+/// +            .map_or_default(|tree| {
+/// +                let _ = at;
+/// +                flui_rendering::testing::inspect::image_filters_at(tree, TrackTime::REST)
+/// +            })
+/// ```
 pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |sigma: f64| {
@@ -510,8 +580,24 @@ pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// raster side reports it clear, no backdrop is read, except by a pane of a group, which may read
 /// for the others.
 ///
-/// Red-check: answer `None` from `BlurTrack`'s `Track::settled`, the backdrop out of
+/// Red-check: answer `false` from `BlurTrack`'s `Track::has_settled_at`, the backdrop out of
 /// `Layer::track_settles_at`, or the group out of what `AnimatedBackdropBlur` builds.
+/// ```diff
+/// /crates/flui-rendering/src/layout/tracked.rs
+/// -        self.sigma().has_settled_at(value, at)
+/// +        let _ = (value, at);
+/// +        false
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/layer.rs
+/// -            Layer::BackdropFilter(layer) => layer.settles_at(),
+/// +            Layer::BackdropFilter(_) => None,
+/// ```
+/// ```diff
+/// src/animated/animated_backdrop_blur.rs
+/// -group: view.grouped.then(|| BackdropGroup::maybe_of(ctx)).flatten(),
+/// +group: None,
+/// ```
 pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |sigma: f64, grouped: bool| {
@@ -555,8 +641,20 @@ pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// A row that opens into a card, its lower side and its corners, is drawn all the way with no frame
 /// from the tree, and once the raster side reports it at rest the layer states the shape alone.
 ///
-/// Red-check: answer `None` from `Track::settled` of a motion track, or the rounded clips out of
+/// Red-check: answer `false` from `Track::has_settled_at` of the clip's motion, or leave the rounded clips out of
 /// `Layer::track_settles_at`.
+/// ```diff
+/// /crates/flui-objects/src/proxy/inset_clip.rs
+/// -        self.settles_at() <= at && *value == InsetClip { insets, radii }
+/// +        let _ = (value, at, insets, radii);
+/// +        false
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/layer.rs
+/// -            Layer::ClipRRect(layer) if layer.is_clipping() => {
+/// -                layer.track().map(ClipTrack::settles_at)
+/// -            }
+/// ```
 pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |radius: f64, hidden: f64| {
@@ -604,6 +702,18 @@ pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
 ///
 /// Red-check: leave the track out of the `Container` the state builds, and the colour jumps; leave
 /// out the relay of `MovingColor`, and the curve that is not told stands still.
+/// ```diff
+/// src/animated/animated_container.rs
+/// -                container = container.color(value.value()).color_track(track.clone());
+/// +                let _ = track;
+/// +                container = container.color(value.value());
+/// ```
+/// ```diff
+/// src/animated/animated_container.rs
+/// -        let relay = relay_to(notifications, &motion.stream());
+/// +        let _ = notifications;
+/// +        let relay = relay_to(&Rc::new(ChangeNotifier::new()), &motion.stream());
+/// ```
 pub(crate) fn a_container_changes_its_colour_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |color: Option<Color>, told: bool| {
@@ -792,7 +902,7 @@ pub(crate) fn a_painters_colour_moves_with_no_frame_of_the_tree() {
     t.settle();
     let lamp = switch.borrow().clone().expect("a mounted lamp");
     let light = |color: Color| f64::from(color.to_premultiplied_oklab().l);
-    let left = (t.frame().only::<RenderCustomPaint>())
+    let left = (t.frame().only::<Mounted<RenderCustomPaint>>())
         .expect("one square")
         .to_window
         .expect("a placed square")

@@ -418,10 +418,12 @@ fn sample(
 ) -> Sample {
     let mut sample = Sample::over(previous);
     sample.take(
+        "text scale",
         ui.TextScaleFactor().map_err(native_error),
         |values, scale| values.with_text_scale(scale).map_err(refused),
     );
     sample.take(
+        "motion",
         ui.AnimationsEnabled().map_err(native_error),
         |values, enabled| {
             Ok(values.with_motion(if enabled {
@@ -432,10 +434,11 @@ fn sample(
         },
     );
     sample.take(
+        "high contrast",
         accessibility.HighContrast().map_err(native_error),
         |values, high| Ok(values.with_high_contrast(high)),
     );
-    sample.take(languages::sample(), |values, locales| {
+    sample.take("locales", languages::sample(), |values, locales| {
         Ok(values
             .with_regional(regional::sample(locales.first()))
             .with_locales(locales))
@@ -443,17 +446,19 @@ fn sample(
     // This window-independent reading detects changes. Exact presentation
     // metrics are queried separately at its actual DPI.
     sample.take(
+        "mouse gestures",
         mouse_gestures(96).map_err(|error| PlatformError::Preferences {
             message: error.to_string(),
         }),
         |values, gestures| Ok(values.with_gestures(gestures)),
     );
     sample.take(
+        "wheel",
         system_number(SPI_GETWHEELSCROLLLINES)
             .and_then(|lines| Ok((lines, system_number(SPI_GETWHEELSCROLLCHARS)?))),
         |values, (lines, characters)| Ok(values.with_wheel(wheel_preferences(lines, characters))),
     );
-    sample.take(clear_type(), |values, clear_type| {
+    sample.take("text smoothing", clear_type(), |values, clear_type| {
         Ok(values.with_text_smoothing(if clear_type {
             TextSmoothing::Subpixel { order: None }
         } else {
@@ -461,10 +466,12 @@ fn sample(
         }))
     });
     sample.take(
+        "accent colour",
         unless_missing(ui.GetColorValue(UIColorType::Accent)),
         |values, accent| Ok(values.with_accent_color(accent.map(accent_color))),
     );
     sample.take(
+        "scroll bars",
         unless_missing(ui.AutoHideScrollBars()),
         |values, auto_hide| {
             Ok(values.with_scroll_bars(

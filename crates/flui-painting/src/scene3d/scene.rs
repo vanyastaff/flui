@@ -22,12 +22,15 @@ use crate::{
 };
 
 use super::{
-    bvh::{CardHit, SceneHit, moller_trumbore},
+    alpha::AlphaMode,
+    bvh::{CardHit, SceneHit, Sides, moller_trumbore},
     camera::{Camera3d, Projection3d},
     environment_map::EnvironmentMap,
     light::PunctualLight3d,
     mesh::Mesh3d,
+    morph::MorphWeights3d,
     radiance::RadianceSh9,
+    skin::SkinPose3d,
     surface::LayerSurface,
 };
 
@@ -178,10 +181,8 @@ pub struct PbrMaterial {
     pub occlusion_texture: Option<Image>,
     /// How much of `occlusion_texture` is applied (`0.0..=1.0`, `1.0` by default).
     pub occlusion_strength: f32,
-    /// Whether this material is translucent: its instances composite over the
-    /// opaque geometry through weighted blended order-independent
-    /// transparency, so their order in the scene does not change the frame.
-    pub alpha_blend: bool,
+    /// What the alpha of the base colour means.
+    pub alpha_mode: AlphaMode,
     /// Whether back-facing triangles are rendered (`true`) or culled (`false`). Those of a
     /// translucent material ([`Self::is_translucent`]) are always rendered.
     pub double_sided: bool,
@@ -202,7 +203,7 @@ impl Default for PbrMaterial {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: 1.0,
-            alpha_blend: false,
+            alpha_mode: AlphaMode::Painted,
             double_sided: false,
         }
     }
@@ -308,10 +309,10 @@ impl PbrMaterial {
         self
     }
 
-    /// Enables or disables translucent alpha blending.
+    /// Says what the alpha of the base colour means.
     #[must_use]
-    pub const fn alpha_blend(mut self, enabled: bool) -> Self {
-        self.alpha_blend = enabled;
+    pub const fn alpha_mode(mut self, mode: AlphaMode) -> Self {
+        self.alpha_mode = mode;
         self
     }
 
@@ -322,11 +323,17 @@ impl PbrMaterial {
         self
     }
 
-    /// Whether an instance of the material is blended over the opaque geometry: by
-    /// [`Self::alpha_blend`], or because its base color is not opaque.
+    /// Whether the instances of the material composite over the opaque geometry through weighted
+    /// blended order-independent transparency, so that their order in the scene does not change the
+    /// frame: those of [`AlphaMode::Blend`], and of [`AlphaMode::Painted`] with a base colour that
+    /// is not opaque.
     #[must_use]
     pub const fn is_translucent(&self) -> bool {
-        self.alpha_blend || self.base_color[3] < 0.999
+        match self.alpha_mode {
+            AlphaMode::Blend => true,
+            AlphaMode::Painted => self.base_color[3] < 0.999,
+            AlphaMode::Opaque | AlphaMode::Cutout { .. } => false,
+        }
     }
 
     /// Whether the back of a triangle is neither drawn nor hit. A translucent one is drawn from
@@ -354,6 +361,7 @@ impl PbrMaterial {
             && self.emissive.iter().all(|v| v.is_finite())
             && self.normal_scale.is_finite()
             && self.occlusion_strength.is_finite()
+            && !matches!(self.alpha_mode, AlphaMode::Cutout { cutoff } if !cutoff.is_finite())
     }
 }
 
@@ -493,6 +501,11 @@ pub struct MeshInstance3d {
     pub material: PbrMaterial,
     /// Local-to-world `4x4` model transform.
     pub transform: Matrix4,
+    /// Where the joints of the mesh stand, before `transform`. Of a mesh without joints it says nothing.
+    pub pose: Option<SkinPose3d>,
+    /// How much of each morph target of the mesh is shown, before `pose`. Of a mesh without targets it says
+    /// nothing.
+    pub weights: Option<MorphWeights3d>,
 }
 
 impl MeshInstance3d {
@@ -503,8 +516,32 @@ impl MeshInstance3d {
             mesh,
             material,
             transform,
+            pose: None,
+            weights: None,
         }
     }
+
+    /// The instance with the joints of its mesh at `pose`.
+    #[must_use]
+    pub fn posed(mut self, pose: SkinPose3d) -> Self {
+        self.pose = Some(pose);
+        self
+    }
+
+    /// The instance showing as much of each morph target of its mesh as `weights` say.
+    #[must_use]
+    pub fn morphed(mut self, weights: MorphWeights3d) -> Self {
+        self.weights = Some(weights);
+        self
+    }
+}
+
+/// Where an instance stands and how its mesh is moved before that.
+#[derive(Clone, Debug)]
+pub(super) struct InstancePlace {
+    pub(super) transform: Matrix4,
+    pub(super) pose: Option<SkinPose3d>,
+    pub(super) weights: Option<MorphWeights3d>,
 }
 
 /// Complete `3D-in-2D` PBR scene, drawn with a depth buffer at one or four
@@ -589,6 +626,30 @@ impl Scene3d {
     pub(crate) fn push_instance(&mut self, instance: MeshInstance3d) {
         self.instances.push(instance);
         self.content_hash = OnceLock::new();
+    }
+
+    /// This scene with its instances at `places`, one for each in their order.
+    pub(super) fn with_places(&self, places: impl Iterator<Item = InstancePlace>) -> Self {
+        let mut moved = self.clone();
+        for (instance, place) in moved.instances.iter_mut().zip(places) {
+            instance.transform = place.transform;
+            instance.pose = place.pose;
+            instance.weights = place.weights;
+        }
+        moved.changed();
+        moved
+    }
+
+    /// The instance at `instance` shows as much of each morph target of its mesh as `weights` say, in place
+    /// of the weights it had: a face of a model speaks by what the application hears. An index past the
+    /// instances changes nothing but the scene's identity.
+    #[must_use]
+    pub fn with_morph_weights(mut self, instance: usize, weights: MorphWeights3d) -> Self {
+        if let Some(target) = self.instances.get_mut(instance) {
+            target.weights = Some(weights);
+        }
+        self.changed();
+        self
     }
 
     /// The scene's content changed: it takes a new identity, and its content hash is
@@ -724,8 +785,8 @@ impl Scene3d {
             .unwrap_or(0)
     }
 
-    /// Whether camera, lights, environment, and instance transforms/materials are finite
-    /// and representable in `f32` GPU world coordinates.
+    /// Whether camera, lights, environment, and instance transforms, poses, morph weights and materials are
+    /// finite and representable in `f32` GPU world coordinates.
     #[must_use]
     pub fn is_finite(&self) -> bool {
         self.camera.is_finite()
@@ -734,6 +795,7 @@ impl Scene3d {
             && self.punctual_lights.iter().all(PunctualLight3d::is_finite)
             && self.instances.iter().all(|inst| {
                 inst.material.is_finite()
+                    && inst.has_finite_vertices()
                     && inst
                         .transform
                         .m
@@ -753,9 +815,12 @@ impl Scene3d {
         })
     }
 
-    /// Casts a ray from logical `viewport_pt` inside `viewport` through every
-    /// [`MeshInstance3d`]'s SAH BVH, returning the nearest [`SceneHit`] and mapped
-    /// 2D surface coordinate (when the hit mesh displays a live 2D [`DisplayList`]).
+    /// Casts a ray from logical `viewport_pt` inside `viewport` through every [`MeshInstance3d`],
+    /// by the tree of its mesh, whose boxes go where a pose takes them. Returns the nearest
+    /// [`SceneHit`] and mapped 2D surface coordinate (when the hit mesh displays a live 2D
+    /// [`DisplayList`]).
+    ///
+    /// It goes through the holes of a cut-out ([`AlphaMode::Cutout`]), as the eye does.
     #[must_use]
     pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<SceneHit> {
         self.hits(viewport_pt, viewport)
@@ -798,11 +863,13 @@ impl MeshInstance3d {
         let local_origin = inv_model.transform_point3(world_ray.origin);
         let local_tip = inv_model.transform_point3(world_ray.at(1.0));
         let local_ray = super::bvh::Ray3d::from_segment(local_origin, local_tip)?;
-        let cull_backfaces = self.material.culls_backs();
-        let winding_sign = if det >= 0.0 { 1.0 } else { -1.0 };
-        let local_hit = self
-            .mesh
-            .raycast_signed(local_ray, cull_backfaces, winding_sign)?;
+        let sides = match (self.material.culls_backs(), self.is_mirrored_by_pose()) {
+            (false, _) => Sides::Both,
+            (true, false) => Sides::Front,
+            (true, true) => Sides::MirroredFront,
+        };
+        let is_there = |uv| self.material.is_there(uv);
+        let local_hit = self.meet(local_ray, sides, is_there)?;
         let world_point = self
             .transform
             .transform_point3(local_ray.at(local_hit.distance));
@@ -812,9 +879,9 @@ impl MeshInstance3d {
 
         let it = inv_model.transpose();
         let [nx, ny, nz] = local_hit.normal.map(f64::from);
-        let wnx = (it.m[0] * nx + it.m[4] * ny + it.m[8] * nz) * winding_sign;
-        let wny = (it.m[1] * nx + it.m[5] * ny + it.m[9] * nz) * winding_sign;
-        let wnz = (it.m[2] * nx + it.m[6] * ny + it.m[10] * nz) * winding_sign;
+        let wnx = it.m[0] * nx + it.m[4] * ny + it.m[8] * nz;
+        let wny = it.m[1] * nx + it.m[5] * ny + it.m[9] * nz;
+        let wnz = it.m[2] * nx + it.m[6] * ny + it.m[10] * nz;
         let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
 
         let u = f64::from(local_hit.uv[0].clamp(0.0, 1.0));
@@ -946,6 +1013,14 @@ impl ContentHasher {
 
     fn instance(&mut self, instance: &MeshInstance3d) {
         self.0.write_u64(instance.mesh.content_hash());
+        self.0.write_u8(u8::from(instance.pose.is_some()));
+        if let Some(pose) = &instance.pose {
+            self.0.write_u64(pose.content_hash());
+        }
+        self.0.write_u8(u8::from(instance.weights.is_some()));
+        if let Some(weights) = &instance.weights {
+            self.0.write_u64(weights.content_hash());
+        }
         for &value in &instance.transform.m {
             self.f64(value);
         }
@@ -963,7 +1038,7 @@ impl ContentHasher {
             emissive_texture,
             occlusion_texture,
             occlusion_strength,
-            alpha_blend,
+            alpha_mode,
             double_sided,
         } = &instance.material;
         self.f32s(base_color);
@@ -986,8 +1061,20 @@ impl ContentHasher {
         }
         self.f32(*normal_scale);
         self.f32(*occlusion_strength);
-        self.0.write_u8(u8::from(*alpha_blend));
+        self.alpha_mode(*alpha_mode);
         self.0.write_u8(u8::from(*double_sided));
+    }
+
+    fn alpha_mode(&mut self, mode: AlphaMode) {
+        self.0.write_u8(match mode {
+            AlphaMode::Painted => 0,
+            AlphaMode::Opaque => 1,
+            AlphaMode::Cutout { .. } => 2,
+            AlphaMode::Blend => 3,
+        });
+        if let AlphaMode::Cutout { cutoff } = mode {
+            self.f32(cutoff);
+        }
     }
 
     fn scene(&mut self, scene: &Scene3d) {
@@ -1337,10 +1424,10 @@ impl CardScene3d {
 
         for (idx, card) in self.cards.iter().enumerate() {
             let corners = card.world_corners();
-            let cull = !card.double_sided;
-            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], cull)
+            let sides = Sides::unmirrored(!card.double_sided);
+            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], sides)
                 .map(|(t, bu, bv)| (t, f64::from(bv), f64::from(bu + bv)));
-            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], cull)
+            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], sides)
                 .map(|(t, bu, bv)| (t, f64::from(bu + bv), f64::from(bu)));
             let hit = match (tri_a, tri_b) {
                 (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),

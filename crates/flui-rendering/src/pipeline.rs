@@ -23,6 +23,7 @@ pub(crate) use node_record::NodeRecord;
 pub use notifier::DeferredVisualUpdate;
 #[cfg(any(test, feature = "testing"))]
 pub use owner::SemanticsAssembly;
+pub(crate) use owner::popup_placement;
 pub use owner::{
     AppliedScene, AttachRenderSubtreesError, AttachRenderSubtreesFailure,
     DetachRenderSubtreesError, DetachedRenderSubtrees, FramePass, HitQuery, InsertedRenderObject,

@@ -165,6 +165,12 @@ One answer (`RenderParagraph::reading`) says whether the paragraph is read as no
 regions, and its configuration, its regions and its runs go by it. One that routes a link is read by
 regions also where it says nothing (`harness_paragraph_reads_a_routed_link_that_says_nothing`).
 
+**Several languages.** Where part of a text is in another language than the rest, a paragraph read as a
+label gives that label in parts too (`SemanticsRegions::label_parts`), and the assembly reads the parts
+where the paragraph has a node and the label where another node takes its words (ADR-0590 §2). One
+read by regions, for its links or its children, or because it is selectable, is cut at each change of
+language as well. `SpanRuns` holds the language of each run and `Cuts` says where it is cut.
+
 A selectable paragraph whose words every span silences publishes no runs, and its children are read
 (`harness_paragraph_reads_the_children_of_a_silenced_text`). The box clips the children where it
 clips the text, so `set_overflow` asks for semantics again when there are any
@@ -372,6 +378,7 @@ Public harness rows
 `harness_custom_paint_detach_finishes_both_subscriptions_after_failure`,
 `harness_custom_paint_owner_release_removes_external_subscriptions`,
 `harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_relay`,
+`harness_custom_paint_a_replaced_painter_leaves_their_listenable_first`,
 `harness_custom_paint_comparison_failure_keeps_the_old_presentation`,
 `harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced`,
 `harness_custom_paint_owner_release_preserves_first_retirement_failure`,
@@ -662,31 +669,20 @@ hold the marks, the change of source and the detach.
 colour and the elevation (ADR-0423 §3).
 A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
-The object's `PaintSubscriptions` (`paint_subscriptions.rs`) holds its self-dirty handle and,
-inline, one subscription per distinct source its live values read, compared by its `Rc` and held
-in the slot of the first value that reads it, so a button's fill and elevation, read from one
-source, are one subscription. Each subscription's relay, which holds a clone of the handle and
-marks `PAINT`, is its one allocation: an object whose values are fixed asks the heap for nothing.
-The relay is not gated (the rule is in `subscription.rs`): a `PaintSource`'s withdrawal is
-flui-foundation's own and always takes the entry, and the owner refuses the handle's marks once
-detach withdraws its attachment, so the next attach subscribes with relays of the new handle. A
-setter given the same field of the same source, or an equal fixed value, reports nothing; any
-other value repaints, and the subscriptions follow the sources: one no value reads any more is
-closed, one no slot subscribed is subscribed while the object is attached (a slot whose `listen`
-panicked included), and the others stay, but for a source whose first reader took another source,
-which is subscribed again in the slot of its next reader. A setter called
-while the object is detached stores its value and subscribes nothing until the next attach. A
-replaced source is dropped under containment, since its owner's captures may run in its
-destructor. The elevation is normalized by `RenderPhysicalClip::shadow_elevation` where it is
-read, so a live source holding a negative or non-finite value paints no shadow whoever wrote it;
-an owner that writes a live elevation calls the same function. The objects are not `Clone`.
+The three are one `Source` in one `Watched` field, `SurfacePaint` (`proxy/surface_paint.rs`). It
+listens once to each distinct source the values read, compared by its `Rc`, so a button's fill and
+elevation, read from one source, are one subscription, and a surface whose values are fixed asks
+the heap for nothing. Two are the same source when each value paints alike: an update that brings
+such a one keeps the subscriptions, any other repaints and subscribes the sources anew. The rule of
+relays that are not gated is in `subscription.rs`. The elevation is normalized by
+`RenderPhysicalClip::shadow_elevation` where it is read, so a live source holding a negative or
+non-finite value paints no shadow whoever wrote it; an owner that writes a live elevation calls the
+same function.
 `harness_physical_shape_live_values_repaint_without_layout`,
 `harness_physical_shape_values_of_one_source_subscribe_once`,
 `harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach, and
-a setter while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
-live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it, and
-`a_slot_whose_listen_panicked_is_subscribed_by_the_next_follow` (`paint_subscriptions.rs`) the
-slot a panicking `listen` left empty.
+an update while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
+live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
 
 ### A decorated box reads its fill and border at paint
 
@@ -802,39 +798,36 @@ crate's tests for a type that keeps a record without running the shared row.
 **Rule:** a transform states its motion with its matrix (ADR-0425 §2): `Moving`
 while a run or a gesture holds it, `AtRest` otherwise. `PaintTransform::needs_layer`
 (`crates/flui-rendering/src/traits/paint_effects.rs`) is the one owner of the fork between a layer
-and a plain move, which `RenderObject::own_move` reports to the paint walk: `RenderTransform` and
-the hook `transform` of `RenderContainer` (ADR-0521 §6) answer through it, and
-`RenderAnimatedTransform` keeps a layer for a translation at rest too. A child shown by a `present`
+and a plain move, which `RenderObject::own_move` reports to the paint walk: the hook `transform` of
+`RenderTransform` and `RenderContainer` (ADR-0521 §6) answers through it, and
+`RenderAnimatedTransform` keeps a layer for a translation at rest too (`Pose::keeps_layer`), since a drag that sets
+the value of its animation states no run. A child shown by a `present`
 hook is at rest and follows the same rule. A translation at rest is a child offset,
 with no layer, so a static `Transform.translate` costs nothing. A moving
 translation keeps a layer, because without one each frame repaints the moved
 subtree. Neither a collapsed matrix nor the identity is ever a layer.
-A setter
+An update
 of the matrix or of the motion compares the answer before and after: a layer on
 both sides is a composited-layer update, a crossing marks paint, and no layer on
 either side marks nothing. The engine reads the matrix alone until the grid
 change; the motion moves no pixel yet.
 
-**Track:** `RenderTransform::set_track` states a movement the raster side animates
-(ADR-0439 §2). A tracked transform owns a layer, `TransformLayer::tracked` over its matrix,
-stated `Moving`; a change of track on a layer that stays is a composited-layer update, and a
-track that brings or removes the layer marks paint. `hit_test_transform(size, at)` answers the track's
-matrix at the query's time over its own, and `apply_paint_transform` the one at rest.
-`harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits the node within half a pixel
+**Where a track is hit:** a node drawn by a track (ADR-0439 §2) is hit where its layer draws it at the
+query's time, and has the coordinates of the track at rest (`Pose`).
+`harness_a_tracked_transform_is_hit_where_its_track_puts_it` hits one within half a pixel
 of where `TransformLayer::sample` draws it at the start, mid-flight, at the settle time and at
 rest.
 
-**Choice:** `RenderAnimatedTransform` reads its source's value and
-`is_animating()` as one sample under one generation ticket, and reports every
-finite, invertible, non-identity matrix, pure translations included, through
-`paint_effects().transform` with that motion. A tick that stays in that class
-is a composited-layer update, and so is a change of the motion alone. At rest on
-the identity there is no layer; crossing identity, layered and degenerate (a
-scale of 0, or a matrix that overflows) marks paint. A reading that is not
-finite keeps the published matrix and takes the new motion. A disposed source
-calls no listener (ADR-0177), so the node keeps its last sample until `attach`
-reads the pair again. Paint, hit-testing and coordinate mapping read one cached
-sample, never the animation. Measured with the `slide_transition_tick` perf
+**Choice:** `RenderAnimatedTransform` holds its source's value and `is_animating()` as one reading, taken
+before the frame that shows it. A tick that stays on one side of the fork is a composited-layer update,
+and so is a change of the motion alone. What a change marks is told from the
+value over a box of one by one: where the size of the node decides otherwise, as for a slide of a node
+without a width or a product that overflows, the update finds no layer to patch and paints, at each such tick
+(`harness_an_animated_transform_that_loses_its_layer_is_repainted`). A reading that is not
+finite keeps the shown value and takes the new motion. A disposed source
+calls no listener (ADR-0177), so the node keeps its last reading until it is mounted again.
+Paint, hit-testing and coordinate mapping read that one
+reading, never the animation. Measured with the `slide_transition_tick` perf
 scenario (`crates/flui-widgets/tests/perf.rs`, a slide over a 30-row panel
 under a repaint boundary): one tick rebuilt 64 elements and painted 66 nodes
 through the previous rebuild-per-tick `SlideTransition`, and rebuilds 0 and
@@ -844,18 +837,18 @@ paints 3 here.
 `harness_animated_transform_states_its_motion` and
 `harness_a_moving_translation_owns_a_layer`.
 
-**Track:** `RenderAnimatedTransform::set_track` states the whole motion of the value as a
-`ValueTrack` in that value's units (ADR-0439 §2): fractions of the node's size for a slide, its
-`dx` mirrored under right-to-left, logical pixels for a translation, a factor or turns about the
-centre for the other two. The node keeps the stated track and draws a matrix of it at the size and
-pixel ratio of its last layout, at rest once no corner is half a device pixel from where it stops
-(`MotionTrack::try_scaled`). The drawn track takes the place of the sample, whose animation the
-widget holds at the track's rest: the node owns a layer stated `Moving` whatever the sample's class,
-so a scale that rests at nothing is drawn on its way there; `hit_test_transform(size, at)` answers
-the drawn track at the query's time, and `apply_paint_transform` the one at rest. `track_settled`
-drops the drawn copy once the track rests at the reported time on the sample itself (a track that
-rests away from it stays drawn, or dropping it would move the child) and keeps the stated one, so
-the widget stating the same track again changes nothing.
+**Track:** `RenderAnimatedTransform::with_track` states the whole motion of the value in that value's
+units (ADR-0439 §2): fractions of the node's size for a slide, its `dx` mirrored under right-to-left,
+logical pixels for a translation, a factor or turns about the centre for the other two. The kind of
+movement (`Sliding`, `Shifting`, `Scaling`, `Turning`) names the shape of its track, so a pair for a
+scale does not compile. The node works the track of its matrices out over its size once
+(`Fitted`), at rest once no corner is an eighth of a logical pixel from where it stops
+(`MotionTrack::try_scaled`). The track takes the place of the value, whose animation the
+widget holds at the track's rest: the node owns a layer stated `Moving` whatever the value is,
+so a scale that rests at nothing is drawn on its way there; a track that is not finite over the size
+leaves the value to draw. `Tracked` leaves the track out once what is drawn of it rests at the reported time on the
+value itself (one that rests away from it stays drawn, or dropping it would move the child), and the
+widget stating the same track again changes nothing.
 flui-widgets' `motion_tracks` contract pins the hit and the settle through `AnimatedSlide`.
 `RenderAnimatedOpacity::with_track` does the same for an alpha: the node owns an `OpacityLayer` that
 carries the `MotionTrack` until it settles, over a sample of nothing too, while semantics read the
@@ -870,17 +863,10 @@ paint of the boundary, and with no lens reads no backdrop at zero (`harness_anim
 `RenderAnimatedClip` does it for the sides and the corners it cuts its child to (`InsetClip`), by arcs or by a superellipse; both blurs
 and it keep the value, the track and its settling in a `Tracked` field (`harness_animated_clip_states_its_sample_and_its_track`).
 
-The sample cache stays on the UI owner (ADR-0175): `Rc` shares whole-value
-`Cell` records, without atomic buffers or reader/writer spin loops. A ticket
-precedes each user read; an outgoing reading or delivery cannot overwrite a
-newer record after reentry. Published and delivered records remain separate,
-so a failed invalidation retries even after the value returns to its last
-delivered value. Exhaustion preserves the last sample permanently. The
-private recovery cases `failed_mark_retries`,
-`newer_generation_wins_in_either_commit_order` and
-`restoring_a_delivered_value_while_a_newer_one_is_in_flight_still_marks` pin
-these obligations. A hit visit reads the sample once, in `hit_test_transform`:
-the walk maps both the position and the entries through that one matrix.
+A tick marks the node and reads nothing: the frame reads the animation once, before its layout, and a mark whose wake
+fails is not lost, also where the value returns to the one shown (`a_tick_whose_wake_failed_is_not_lost` in
+`flui-rendering`'s `tracked_values`). A hit visit reads the pose once, in `hit_test_transform`: the walk maps both the
+position and the entries through that one matrix.
 
 The facade's `a_slide_tick_moves_pixels_without_rebuilding` also drives a
 mounted `SlideTransition` through identity-to-layer and retained-layer ticks.
@@ -948,7 +934,7 @@ by its own offset from the anchor (`PaintContext::paint_anchor`), so placeholder
 cut windows out of one band without an offscreen group around them. The band
 starts one band-width before the anchor's leading edge and ends past its
 trailing edge, so a repeating phase has no seam. Given a `RepeatTrack`
-(`set_sweep`) it paints once: the band as it begins, over all of its way, behind a
+(`with_sweep`) it paints once: the band as it begins, over all of its way, behind a
 clip of the placeholder's shape, moved by the raster side
 (`PaintContext::draw_in_motion`, ADR-0439 §2). Without a band or without an
 anchor the skeleton paints its flat base colour. `RenderShimmerMask` uses the
@@ -1476,10 +1462,11 @@ items while it paints.
   place, one region and one semantics node:
   `harness_wheel_item_across_the_band_edge_reports_its_regions_once`.
 
-### A sliver clip is one answer, written when layout commits
+### A sliver clip is one answer, computed from the kept layout
 
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
-to its child and then builds its shape over the sliver's maximum paint rectangle
+to its child, keeps the layout (`Through<Kept>`, ADR-0521 §3) and answers its shape in one hook,
+`clip_in_paint`, over the sliver's maximum paint rectangle
 (`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
 extent from where the leading edge is now, less what the sliver keeps pinned past its end
 (`SliverGeometry::pinned_extent`), `scroll_offset + cache_extent + cache_origin` where
@@ -1489,21 +1476,19 @@ overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge
 is empty, not inverted; under `PreserveShape` the part that may slide under the overlap is the
 clip's length less its corners at the radii it is drawn with (`RRect::normalized`), where
 Flutter reads the radii as authored. A negative radius is a square corner. The shape `S` is a
-sealed trait of the sliver module, which builds, moves and contains the shape and gives its
+sealed trait of the sliver module, which builds and moves the shape and gives its
 paint clip, so `sliver` imports nothing of the box clips in `proxy`, which import `sliver`.
-The shape and the frame a hit is read in are one record, `ShownClip` beside the render object,
-emptied when a layout starts and written once the child's geometry is in hand, so paint, the
-hit test, the semantics visit and the reported clip read one answer. It is a shown record as
-those of `src/shown.rs` are: `every_keeper_of_a_shown_record_runs_the_shared_row`
-names it with them, and the clip runs the shared row under a pinned header
-(`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
-an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
-stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
+Paint, the hit test, the semantics visit and the reported clip are cut by that answer, so a change of
+the corners or of the overlap behaviour repaints and republishes and lays nothing out. The clip runs the
+row the keepers of a shown record (`src/shown.rs`) share, under a pinned header
+(`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). After a layout that returns
+an error the node keeps none and shows nothing; a child replaced by the walk's stand-in is clipped over
+the stand-in geometry, an empty shape in the pass that poisons it, and shown as the pipeline serves it
 once poisoned,
 over the served child's constraints (`SliverLayoutContext::served_child_constraints`), so after a
 scroll the shape still matches where the served child paints.
-A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
-the record without a shape: the child is not shown while the behaviour clips, and shown whole at
+Over a shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded)
+the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
 where Flutter reports the unmoved one, so semantics and input regions are cut where paint is.
 The hit test's containment is inclusive on every edge until ADR-0098 §3 is built. The object
@@ -1515,19 +1500,18 @@ pin it.
 
 ### A decorated sliver covers its maximum paint rectangle
 
-`RenderDecoratedSliver` passes layout through to its child and keeps one value from the pass:
-the rectangle its `BoxDecoration` covers, the sliver's maximum paint rectangle
-(`sliver/max_paint_rect.rs`), emptied when a layout starts and written once the child's geometry
-is in hand. The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
+`RenderDecoratedSliver` passes layout through to its child and keeps the layout (`Through<Kept>`):
+its `BoxDecoration` covers the sliver's maximum paint rectangle (`sliver/max_paint_rect.rs`) of it.
+The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
 rounded corners, a border and a gradient's ends lie at the sliver's real start and end in every
 axis direction, not at the visible slice (flutter/flutter#107498), and a child that pins part of
 itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
-that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
+that returns an error leaves none, and the sliver is not shown; a child the walk replaces with its stand-in reports
 zero geometry in the pass that fails, which is not painted, and the geometry it last committed
 once poisoned, which the rectangle covers over the served child's constraints
 (`SliverLayoutContext::served_child_constraints`), so after a scroll the decoration still covers
 where the served child paints. A rectangle
-that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
+that is not finite (a cross axis a parent hands on unbounded) is not painted, and the child is
 painted without the decoration. The geometry is the child's, so a child that is not visible
 paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the
 child's: unlike `RenderDecoratedBox`, the decoration takes no hit of its own, as in Flutter. A
@@ -1832,15 +1816,13 @@ out is a second, nested surface with its own set of regions, for which no use wa
 `harness_tap_region_marks_its_hit_entry_and_joins_the_hits_below` and
 `harness_tap_region_scope_marks_its_hit_entry` hold the marks.
 
-### A proxy box is a one-child `RenderBox`, not a base object
+### A proxy box is a configuration over one child, not a base object
 
 Flutter's `RenderProxyBox` is a base class that sizes itself to its child and forwards every
-query. FLUI has no such object to instantiate. A proxy is a type written as its configuration
-over `Children = Through` (`RenderOpacity`, `RenderClip`, ADR-0521), whose queries `Mounted`
-passes through, or one that implements `RenderBox` with `type Arity = Single`
-(`RenderAnimatedTransform`, `RenderPhysicalModel` and others of `src/proxy/`, whose
-leaves and sliver anchor are not proxies) and passes them through
-`flui_rendering::context::proxy_queries`. Nothing of Flutter's
+query. FLUI has no such object to instantiate. Every proxy of the catalogue is a type written as its
+configuration (ADR-0521): over `Children = Through` where it takes the size of its child
+(`RenderOpacity`, `RenderClip`), whose queries `Mounted` passes through, or over
+`One<BoxProtocol>` where it has a size of its own without one (`RenderCustomPaint`). Nothing of Flutter's
 behaviour is left out. What every box of the catalogue holds is a contract over its row of
 `tests/harness/configuration.rs`: `every_box_predicts_its_own_layout` (its intrinsics, dry
 layout and dry baseline agree with its layout), `every_frame_is_finite_and_the_next_one_is_idle`

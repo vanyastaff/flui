@@ -138,7 +138,9 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         }
         FragmentScope::Clip(clip) => clip_layer(clip, origin),
         FragmentScope::Tint(track) => Effect::from(ColorFilterLayer::tint(track)),
+        FragmentScope::Crossing(layer) => Effect::from(layer.translated(origin)),
         FragmentScope::MoveMesh(track) => Effect::from(MeshMotionLayer::new(track)),
+        FragmentScope::MoveDecoration(layer) => Effect::from(layer.translated(origin)),
         FragmentScope::Fade(track) => Effect::from(OpacityLayer::tracked(track, Offset::ZERO)),
         FragmentScope::Move(track) => Effect::from(TransformLayer::tracked(
             Matrix4::IDENTITY,
@@ -176,8 +178,9 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
         // `Layer::Follower` carries no resolved transform at all — its
         // anchors and offsets are inputs to the composite-time
         // `SceneVersion::follower_transform`. `target_offset` is
-        // recorded as-authored (not origin-shifted), like `size`.
-        FragmentScope::Follower(follower) => Effect::from(follower),
+        // recorded as-authored (not origin-shifted), like `size`; the
+        // layer is told where its subtree is painted from.
+        FragmentScope::Follower(follower) => Effect::from(follower.with_origin(origin)),
         FragmentScope::MeshSurface {
             id,
             bounds,

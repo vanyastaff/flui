@@ -737,6 +737,7 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         placeholder: _,
         keyboard_shortcut: _,
         language: _,
+        words_language: _,
         url: _,
         native_view: _,
         role_description: _,
@@ -825,8 +826,8 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
     if let Some(shortcut) = &data.attrs.rare().keyboard_shortcut {
         node.set_keyboard_shortcut(shortcut.as_str());
     }
-    if let Some(language) = &data.attrs.rare().language {
-        node.set_language(language.as_str());
+    if let Some(language) = data.attrs.rare().spoken_language() {
+        node.set_language(language);
     }
     if let Some(url) = &data.attrs.rare().url {
         node.set_url(url.as_str());

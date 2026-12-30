@@ -16,10 +16,13 @@
 //! second draws the first too (ADR-0509 §5). Letters on the device grid are a kind
 //! of their own.
 //!
+//! Where quads read what is under them, the draws are put in an order that takes few copies first ([`copy_levels`]).
+//!
 //! What cuts a draw is mostly in the draw itself, a scissor and the slot it
 //! names, so runs under different clips join as well ([`cut_alike`]).
 
 mod copies;
+mod copy_levels;
 
 use crate::{
     device::samples::SingleCoverage,
@@ -40,7 +43,7 @@ const BLOCK: usize = 16;
 const MAX_BLOCKS: usize = 64;
 
 /// How many kinds of run there are ([`kind_index`]).
-const KINDS: usize = 15;
+const KINDS: usize = 16;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +70,8 @@ struct Latest {
     since: usize,
     /// Whether its draws share their pass ([`joins`]).
     joins: bool,
+    /// How many copies are taken before it.
+    copies: usize,
     /// What its draws may change.
     ink: PixelBox,
 }
@@ -131,6 +136,7 @@ pub(crate) struct RunOrder {
     copies: copies::CopyOrder,
     /// The boxes of one run's draws.
     drawn: Vec<PixelBox>,
+    levels: copy_levels::CopyLevels,
     /// What the spans of one arena share.
     shares: Vec<SpanShare>,
     /// Leaves [`Self::name_what_cuts`] out.
@@ -166,8 +172,10 @@ impl RunOrder {
         if !repeats_a_kind(&segment.runs) {
             return;
         }
+        self.levels.order(segment);
         self.boxes.clear();
         let mut latest: [Option<Latest>; KINDS] = [None; KINDS];
+        let mut copies = 0;
         let mut kept = 0;
         let mut moved = false;
         for index in 0..segment.runs.len() {
@@ -178,10 +186,15 @@ impl RunOrder {
                 segment.holds_ink(&run.kind, ink),
                 "BUG: a run kept a box its draws have outgrown"
             );
+            copies += usize::from(matches!(run.kind, DrawRun::ReadingImage(_)));
             let joins = joins(segment, &run.kind);
             let last = latest[kind].as_mut().filter(|last| {
                 let first = &segment.runs[last.place];
-                last.joins && joins && follows(first, run) && cut_alike(first, run)
+                last.joins
+                    && joins
+                    && follows(first, run)
+                    && cut_alike(first, run)
+                    && (last.copies == copies || !are_smoothed(segment, [first, run]))
             });
             if let Some(last) = last {
                 let joined = last.ink.union(ink);
@@ -207,6 +220,7 @@ impl RunOrder {
                         place: kept,
                         since: self.boxes.len(),
                         joins,
+                        copies,
                         ink: joined,
                     };
                     segment.runs.swap(kept, index);
@@ -221,6 +235,7 @@ impl RunOrder {
                 place: kept,
                 since: self.boxes.len(),
                 joins,
+                copies,
                 ink,
             });
             segment.runs.swap(kept, index);
@@ -301,12 +316,14 @@ const fn kind_index(run: &DrawRun) -> usize {
         DrawRun::PathTiles(_) => 12,
         DrawRun::ShaderFill(_) => 13,
         DrawRun::PlacedGlyph(_) | DrawRun::GradientGlyph(_) => 14,
+        DrawRun::ReadingImage(_) => 15,
     }
 }
 
-/// Whether every draw of `run` composites source-over in the pass its
-/// neighbours share: another blend may take a pass
-/// of its own, and the run it joined would follow it there.
+/// Whether every draw of `run` stays in the pass its
+/// neighbours share: another blend than source-over may take a pass
+/// of its own, and the run it joined would follow it there. A quad over a texture made outside
+/// is recorded only where it takes none.
 fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
     match run {
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
@@ -335,6 +352,8 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         | DrawRun::Glyph(_)
         | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_) => true,
+        // Those one copy serves are in one run already (`CopyLevels`).
+        DrawRun::ReadingImage(_) => false,
     }
 }
 
@@ -358,6 +377,13 @@ fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
         [true, true] => last.clip == next.clip,
         _ => false,
     }
+}
+
+/// Whether four samples smooth the edges of a draw of `runs`. Shapes that share an edge leave no seam where
+/// one pass smooths both, and the image a copy is taken of holds none of its samples: those with no quad that
+/// reads recorded between them stay in one pass, and none moves over a copy.
+fn are_smoothed(segment: &DrawSegment, runs: [&RecordedRun; 2]) -> bool {
+    (runs.iter()).any(|run| segment.run_draws_tessellated_edges(&run.kind))
 }
 
 /// Whether a draw of `run` may name a slot.

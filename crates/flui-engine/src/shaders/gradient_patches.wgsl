@@ -110,11 +110,34 @@ fn sideNormal(along: vec2<f32>) -> vec2<f32> {
     return select(vec2<f32>(0.0), vec2<f32>(along.y, -along.x) / max(long, 1e-3), long > 1e-3);
 }
 
+// The linear light of a colour as the points encode it, still multiplied by its alpha.
+//
+// The light is a smooth function of the place whatever the space the colours are mixed in, also where a
+// channel leaves the range of sRGB, so a fragment may take it from between the vertices; the sRGB
+// encoding, which bends without bound beside zero, may not be mixed so.
+fn premultipliedLight(color: vec4<f32>, encoding: u32) -> vec4<f32> {
+    let a = clamp(color.a, 0.0, 1.0);
+    if (a <= 1e-6) {
+        return vec4<f32>(0.0);
+    }
+    let straight = color.rgb / a;
+    var light = straight;
+    let color_space = encoding & 3u;
+    if (color_space == 0u) {
+        let far = abs(straight);
+        let bent = pow((far + 0.055) / 1.055, vec3<f32>(2.4));
+        light = sign(straight) * select(bent, far / 12.92, far <= vec3<f32>(0.04045));
+    } else if (color_space == 2u) {
+        light = oklabToLinearSrgb(straight);
+    }
+    return vec4<f32>(light * a, a);
+}
+
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec2<f32>,
-    // As the points encode it, multiplied by its alpha.
-    @location(1) color: vec4<f32>,
+    // Linear light, multiplied by its alpha.
+    @location(1) light: vec4<f32>,
     // How many pixels inside each side of the grid: left, right, top, bottom.
     @location(2) inside: vec4<f32>,
 }
@@ -218,8 +241,10 @@ fn vs_patches(
                 abs(dot(next_u - at, select(left, right, on.y))),
                 abs(dot(next_v - at, select(top, bottom, on.w))),
             );
-            let past = on & sides;
-            shade += step * vec2<f32>(f32(past.y) - f32(past.x), f32(past.w) - f32(past.z))
+            // At a corner it goes along the diagonal, and so past each side by less than a pixel.
+            let past = vec4<f32>(on & sides)
+                * -vec4<f32>(dot(out, left), dot(out, right), dot(out, top), dot(out, bottom));
+            shade += step * vec2<f32>(past.y - past.x, past.w - past.z)
                 / max(long, vec2<f32>(1.0));
             at += out;
         }
@@ -256,7 +281,8 @@ fn vs_patches(
     let world_pos = at + patches.placed.xy;
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
-    return VertexOutput(vec4<f32>(clip_x, clip_y, 0.0, 1.0), world_pos, color, inside);
+    let light = premultipliedLight(color, patches.grid.w & 7u);
+    return VertexOutput(vec4<f32>(clip_x, clip_y, 0.0, 1.0), world_pos, light, inside);
 }
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
@@ -265,12 +291,12 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // down.
     let kept = clamp(in.inside + 0.5, vec4<f32>(0.0), vec4<f32>(1.0));
     let coverage = max(kept.x + kept.y - 1.0, 0.0) * max(kept.z + kept.w - 1.0, 0.0);
-    let mixed = GradientMix(in.color, patches.low.rgb, patches.high.rgb);
+    // The vertex stage finds the light, since a pixel is dear to an integrated GPU (ADR-0571 §2).
+    let encoded = linearToSrgb(in.light.rgb / max(in.light.a, 1e-6));
     // A colour and its alpha go by curves of their own, which may leave more colour than the alpha
     // is for.
-    let decoded = decodeGradientColor(mixed, patches.grid.w & 7u);
-    let bounded = clamp(decoded.rgb, patches.low.rgb, patches.high.rgb);
-    let straight = ditherGradientColor(vec4<f32>(bounded, decoded.a), in.clip_position.xy);
+    let bounded = clamp(encoded, patches.low.rgb, patches.high.rgb);
+    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.world_pos);
     let color = vec4<f32>(straight.rgb * straight.a, straight.a) * patches.placed.z;
     return ShadedFragment(color, coverage * clip_alpha);
 }

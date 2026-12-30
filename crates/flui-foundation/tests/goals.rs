@@ -1,7 +1,9 @@
 //! `testing::goals` fails a test whose cases all missed what they are for.
 
 use flui_foundation::panic::catch;
-use flui_foundation::testing::goals::Goals;
+use std::process::Command;
+
+use flui_foundation::testing::goals::{Goals, cases};
 
 /// The text of the panic `test` ends with.
 fn told(test: impl FnOnce()) -> String {
@@ -53,4 +55,40 @@ fn a_failed_case_is_told_in_place_of_its_goals() {
         panic!("the case failed");
     });
     assert_eq!(text, "the case failed");
+}
+
+/// The process's environment is not a test's to change while others read it, so
+/// each reading is made by this test's binary run again.
+#[test]
+fn a_deep_run_multiplies_the_cases_and_refuses_a_factor_it_cannot_read() {
+    const TOLD: &str = "FLUI_GOALS_TELL_CASES";
+    if std::env::var_os(TOLD).is_some() {
+        println!("cases: {}", cases(3));
+        return;
+    }
+    let told = |times: Option<&str>| {
+        let mut run = Command::new(std::env::current_exe().expect("this binary has a path"));
+        run.args(["--exact", "--nocapture"])
+            .arg("goals::a_deep_run_multiplies_the_cases_and_refuses_a_factor_it_cannot_read")
+            .env(TOLD, "1")
+            .env_remove("FLUI_CASES_TIMES");
+        if let Some(times) = times {
+            run.env("FLUI_CASES_TIMES", times);
+        }
+        let run = run.output().expect("the binary runs again");
+        let said = String::from_utf8_lossy(&run.stdout).into_owned();
+        (run.status.success(), said)
+    };
+    for (times, cases) in [
+        (None, "cases: 3\n"),
+        (Some("1"), "cases: 3\n"),
+        (Some("64"), "cases: 192\n"),
+        (Some("4294967295"), "cases: 4294967295\n"),
+    ] {
+        let (passed, said) = told(times);
+        assert!(passed && said.contains(cases), "{times:?} told {said:?}");
+    }
+    for refused in ["", "0", "-1", "deep", "4294967296"] {
+        assert!(!told(Some(refused)).0, "{refused:?} was taken");
+    }
 }

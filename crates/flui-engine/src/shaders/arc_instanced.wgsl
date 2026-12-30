@@ -26,20 +26,17 @@
 //   transform           = M_world * r     (col-major [a,b,c,d])
 //   transform_translate = M_world * center_local + t_world
 //
-// ## Radial AA (L2 screen-space gradient — radius-independent)
+// ## Radial AA
 //
-// Previous shader used `edge_softness = 0.02` (radius-RELATIVE — wrong).
-// New model: `d_r = length(unit_pos) - 1.0`,
-// `aa_r = length(vec2(dpdx(d_r), dpdy(d_r))) * 0.5`.
-// The L2 (Euclidean) gradient measures the screen-space derivative of the
-// unit-circle SDF, yielding ~1 device-px AA at ANY radius, rotation, or
-// anisotropic scale (L1/fwidth would overestimate diagonal edges by up to √2).
+// The edge is told by `length(unit_pos) - 1` over its slope in device pixels, a band one
+// device pixel wide at any radius, rotation or anisotropic scale. The slope is worked out from the
+// map of the disk, which is the same over the whole quad, and not taken of the
+// distance itself: that one bends, so its difference over a 2x2 block of pixels changes with
+// where the block begins, and a page drawn in part would show another edge than the whole one.
 //
-// ## Angular AA (L2 screen-space gradient — resolution-independent)
+// ## Angular AA
 //
-// Previous shader used `angle_softness = 0.05` rad (fixed ~3° — wrong at any
-// but one radius). New model uses an SDF of the two radial half-planes that
-// bound the sector:
+// The sector is bounded by two radial half-planes.
 //
 // The signed distance to each bounding half-plane is the 2D cross product of
 // the edge ray with the query point (positive on the swept/inside side):
@@ -68,22 +65,13 @@
 //
 // For negative sweep (counter-clockwise): flip sign of both d_start and d_end.
 //
-// The L2 gradient of the resulting angular_sdf gives screen-space ~1 device-px AA
-// at the sector edges at ANY radius or scale.
+// Each half-plane's distance is taken in device pixels the same way, before the two are joined.
 //
 // ## Outer-fringe quad expansion
 //
 // The quad is expanded ~1.5 device-px outward so the outer AA fringe rasterizes.
 // Margin is computed in LOCAL units = 1.5 / (radius * column_length).
 //
-// ## AA model improvement over previous arc shader
-//
-// - Radial: `edge_softness=0.02` (radius-relative) → L2 `length(dpdx, dpdy)` (radius-independent).
-// - Angular: `angle_softness=0.05` rad (fixed ~3°) → L2 gradient of `angular_sdf` (~1px device).
-// - No fixed `angle_softness` threshold remains.
-// - The `in_arc` boolean + angular smoothstep is replaced by a signed-distance
-//   approach that computes continuous partial-alpha at the sector edges.
-
 // ────────────────────────────────────────────────────────────────────────────
 
 struct VertexInput {
@@ -102,12 +90,12 @@ struct InstanceInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    // Unit-disk coordinate: `unit_pos = expanded_unit_quad * 2 - 1`, scaled by
-    // the fringe expansion. SDF evaluates `length(unit_pos) - 1.0`. Passed to
-    // the fragment so the L2 gradient (dpdx/dpdy) measures the screen-space derivative correctly.
-    @location(1) unit_pos: vec2<f32>,
-    @location(2) start_angle: f32,
-    @location(3) sweep_angle: f32,
+    // `stepsThrough` the map of the disk of radius 1.
+    @location(1) @interpolate(flat) steps: vec4<f32>,
+    // Where the arc begins and how far it sweeps.
+    @location(2) @interpolate(flat) angles: vec2<f32>,
+    // The centre, in device pixels from the first texel of the pass.
+    @location(3) @interpolate(flat) centre: vec2<f32>,
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) clip_id: u32,
     @location(6) clip_place: vec2<f32>,
@@ -170,12 +158,9 @@ fn vs_main(
 
     out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.color = instance.color;
-    // Pass the EXPANDED unit coord to the fragment. The SDF evaluates
-    // `length(unit_pos) - 1.0` relative to the true unit-circle edge
-    // even on the expanded fringe.
-    out.unit_pos    = exp_unit;
-    out.start_angle = instance.angles.x;
-    out.sweep_angle = instance.angles.y;
+    out.steps = stepsThrough(instance.transform * r_safe);
+    out.angles = instance.angles.xy;
+    out.centre = instance.transform_translate.xy - viewport.root_origin;
     out.world_pos   = device_pos;
     out.clip_place = placeInClip(instance.clip_id, device_pos);
     out.clip_id     = instance.clip_id;
@@ -187,31 +172,29 @@ fn vs_main(
 // Fragment Shader
 // =============================================================================
 
+// How much a distance that grows by one along `direction`, in unit coordinates, grows in a device pixel.
+fn slopeOf(direction: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> f32 {
+    return max(length(vec2<f32>(dot(direction, across), dot(direction, down))), 1e-6);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let unit_pos = in.unit_pos;
-    let start    = in.start_angle;
-    let sweep    = in.sweep_angle;
+    // In radii from the centre.
+    let place = placeInBox(in.steps, in.centre, in.position.xy);
+    let unit_pos = place.p;
+    let start = in.angles.x;
+    let sweep = in.angles.y;
 
-    // ── Radial SDF (L2-gradient, radius-independent) ──────────────────────
-    //
-    // Signed distance to the unit-circle edge:
-    //   d < 0 → inside the circle
-    //   d = 0 → on the edge
-    //   d > 0 → outside
-    // The L2 gradient of `d` gives ~1 device-px AA at ANY radius, rotation, or scale.
-    let d_radial = length(unit_pos) - 1.0;
-    // L2 gradient magnitude: ~1-device-px AA at any angle/scale (no L1 overestimate).
-    let aa_radial = max(length(vec2<f32>(dpdx(d_radial), dpdy(d_radial))) * 0.5, 1e-6);
-    let radial_alpha = 1.0 - smoothstep(-aa_radial, aa_radial, d_radial);
+    // How far the unit coordinate goes in a device pixel to the right and in one down.
+    let across = place.derivatives.dx;
+    let down = place.derivatives.dy;
 
-    // Every derivative in this shader is taken HERE, before the first
-    // `return` and before any branch on per-instance data: WebGPU's
-    // uniformity analysis (Tint) admits `dpdx`/`dpdy` only in uniform
-    // control flow, and the sweep angle is per instance, so an early return
-    // for a full circle ahead of the angular gradient made this module
-    // invalid in every browser (2026-09-21) while native naga accepted it.
-    // The full-circle shortcut is applied AFTER the gradient, as a select.
+    // Signed distance to the unit circle's edge, negative inside, over its slope a pixel.
+    let from_centre = length(unit_pos);
+    let outward = unit_pos / max(from_centre, 1e-6);
+    let d_radial = (from_centre - 1.0) / slopeOf(outward, across, down);
+    let radial_alpha = 1.0 - smoothstep(-0.5, 0.5, d_radial);
+
     let tau = 6.28318530718; // 2π
     let abs_sweep = abs(sweep);
 
@@ -241,34 +224,32 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // (equivalent to reflecting the problem into the positive-sweep case).
     let end_angle = start + sweep;
 
-    // For negative sweep, treat as a positive-sweep arc from end→start via branchless `select`
-    // so `dpdx`/`dpdy` below stay in uniform control flow.
+    // For negative sweep, treat as a positive-sweep arc from end→start.
     let a0 = select(start, end_angle, sweep < 0.0);
     let a1 = select(end_angle, start, sweep < 0.0);
 
     // Signed distances from each bounding half-plane.
     // d0 ≥ 0 → point is on the swept side of the a0 edge.
     // d1 ≥ 0 → point is on the swept side of the a1 edge.
-    let d_start_hp = cos(a0) * unit_pos.y - sin(a0) * unit_pos.x;
-    let d_end_hp   = sin(a1) * unit_pos.x - cos(a1) * unit_pos.y;
+    let from_start = vec2<f32>(-sin(a0), cos(a0));
+    let from_end = vec2<f32>(sin(a1), -cos(a1));
+    let d_start_hp = dot(from_start, unit_pos) / slopeOf(from_start, across, down);
+    let d_end_hp = dot(from_end, unit_pos) / slopeOf(from_end, across, down);
 
     // Effective positive sweep angle (already normalized to ≥ 0 by the swap above).
     let pos_sweep = abs_sweep;
 
     // ≤ 180°: the sector is the INTERSECTION of both half-planes; > 180°:
-    // the UNION (either half-plane suffices). A `select`, not a branch, so
-    // the gradient below stays in uniform control flow.
+    // the UNION (either half-plane suffices).
     let angular_sdf = select(
         max(d_start_hp, d_end_hp),
         min(d_start_hp, d_end_hp),
         pos_sweep <= 3.14159265358979,
     );
 
-    // Screen-space AA width for the angular edge: ~1 device-px via L2 gradient.
-    let aa_angular = max(length(vec2<f32>(dpdx(angular_sdf), dpdy(angular_sdf))) * 0.5, 1e-6);
     // Full circle (|sweep| ≥ 2π): no angular cut, pure circle.
     let angular_alpha = select(
-        smoothstep(-aa_angular, aa_angular, angular_sdf),
+        smoothstep(-0.5, 0.5, angular_sdf),
         1.0,
         abs_sweep >= tau,
     );
@@ -276,9 +257,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id, in.clip_place);
 
     // Discard pixels fully outside the circle (fringe expansion safety) or
-    // fully outside the angular sector. `discard` demotes the invocation to
-    // a helper and does not affect uniformity, so it may follow the
-    // derivatives.
+    // fully outside the angular sector.
     if radial_alpha < 0.001 {
         discard;
     }

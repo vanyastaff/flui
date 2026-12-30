@@ -289,6 +289,13 @@ pub(crate) enum AgentError {
         /// What the hit-test reached instead, as its outline line.
         covered_by: Option<String>,
     },
+    /// The last frame does not show the element: it is offstage, at no opacity, left out by a
+    /// list, or waits for its layout.
+    #[error("the last frame does not show element {element}")]
+    NotShown {
+        /// The element addressed.
+        element: ElementId,
+    },
     /// The presentation already holds as many acts as it admits; one ends before another is
     /// taken.
     #[error("the window already holds as many acts as it admits")]
@@ -361,7 +368,9 @@ impl AgentError {
             | Self::SnapshotBusy => ErrorCode::Busy,
             Self::InputPartial { failure, .. } | Self::AfterFocus(failure) => failure.code(),
             Self::InputFailed(answer) => answer.code,
-            Self::NotActionable { .. } | Self::UnderADialog { .. } => ErrorCode::NotActionable,
+            Self::NotActionable { .. } | Self::NotShown { .. } | Self::UnderADialog { .. } => {
+                ErrorCode::NotActionable
+            }
             Self::InputTimedOut | Self::FocusTaken | Self::SnapshotTimedOut => ErrorCode::Timeout,
             Self::RuntimeGone => ErrorCode::ShuttingDown,
             Self::DriverSeatTaken | Self::NotDriver { .. } => ErrorCode::NotDriver,
@@ -416,7 +425,9 @@ impl AgentError {
             | Self::DialogBusy
             | Self::SnapshotBusy
             | Self::SnapshotTimedOut => Retry::Soon,
-            Self::NoMatch | Self::NotActionable { .. } => Retry::WhenAppears,
+            Self::NoMatch | Self::NotActionable { .. } | Self::NotShown { .. } => {
+                Retry::WhenAppears
+            }
             Self::InputFailed(answer) => answer.retry,
             Self::AfterFocus(failure) => failure.retry(),
             _ => Retry::Never,
@@ -439,6 +450,7 @@ impl AgentError {
             | Self::CommandUnsupported { element }
             | Self::CommandAmbiguous { element }
             | Self::Disabled { element }
+            | Self::NotShown { element }
             | Self::HandlerPanicked { element }
             | Self::ResolvePanicked { element }
             | Self::HitTestPanicked { element } => Some(*element),
@@ -473,6 +485,10 @@ impl AgentError {
             }
             Self::NotActionable { failed, covered_by } => {
                 ErrorObject::not_actionable(message, failed, covered_by)
+            }
+            Self::NotShown { element } => {
+                ErrorObject::not_actionable(message, ActionabilityCheck::Visible, None)
+                    .handle(HandleKind::Element, element.to_string())
             }
             Self::Ambiguous { candidates, .. } => ErrorObject::ambiguous(message, candidates),
             Self::UnderADialog { dialog } => {

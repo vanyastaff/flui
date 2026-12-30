@@ -103,6 +103,8 @@ returned request or poll `try_result` to obtain the window result."
 //! | `material-icons` | off | the Material Icons face in the binary, for an application that draws the family `"Material Icons"` with [`widgets::Icon`] without the `material` catalog, which brings the face itself |
 //! | `cupertino-icons` | off | the Cupertino Icons face (family `"CupertinoIcons"`) in the binary, for an application that draws that family with [`widgets::Icon`]; the `cupertino` catalog draws no glyph of it and does not bring it, as Flutter takes the face from the `cupertino_icons` package |
 //! | `system` | off | `flui::services::system`: `flui-system`'s OS shell services (dialogs, launching, sharing, shortcuts and the rest its crate documentation lists) |
+//! | `web-page` | off | `flui::services::web_page`: `flui-webview`'s provider of the system's engine of web pages; off, a [`widgets::WebView`] shows its placeholder |
+//! | `video` | off | `flui::services::video`: `flui-video`'s provider of the system's player of videos; off, a [`widgets::VideoView`] shows its placeholder |
 //! | `http` | off | the built-in `HttpCapability` provider, each host's own HTTP stack (`ureq` over rustls on Linux and the BSDs); off, an `HttpCapability` request is refused as not registered and no HTTP client or TLS stack is linked |
 //! | `images` | off | `flui::assets` and the widgets' `Image::asset`, `Image::network`, `Image::memory` and `Image::file`, with the decoded-image cache each UI runtime keeps; a network image also needs `http`; off, no image decoder is linked |
 //! | `webgl2` | off | the WebGL2 fallback of a web build, for a browser that gives no WebGPU adapter; `flui create` names it in every application it generates, and off the wasm32 module carries no GL backend, about 2 MB smaller, and refuses a browser without WebGPU at start (ADR-0404); no other target builds anything for it |
@@ -112,6 +114,7 @@ returned request or poll `try_result` to obtain the window result."
 //! | `devtools` | off | `flui::devtools`: the frame profiler, timeline and inspector counters |
 //! | `driver` | off | the driver agent in an optimized build; every debug build serves its windows to a driver launched with an endpoint (ADR-0239) |
 //! | `release-max-level-info` | off | no `trace!` or `debug!` call site, FLUI's or the application's, in a build without debug assertions (ADR-0398); `flui build --release` and `flui run --release` turn it on, a plain `cargo build --release` does not, and `profiling` and agent builds keep every span |
+//! | `heap-count` | off | the application's global allocator: the system's, with a counter, so that its agent answers what it holds on the heap; `flui check` turns it on. A binary has one allocator, so an application with a `#[global_allocator]` of its own does not build with it |
 //! | `serde` | off | `serde` implementations for the framework's value types: geometry, paint and style, locale and brightness, gesture details, layout enums, curves and stored document revisions |
 //!
 //! A module whose feature is off is **absent**, not empty: `flui::cupertino`
@@ -185,7 +188,7 @@ fn main() -> Result<(), flui::LaunchError> {
 //! | `material` | `flui-material` | `material` | Material Design theming and widget catalog |
 //! | `cupertino` | `flui-cupertino` | `cupertino` | iOS-style theming and widget catalog |
 //! | `native` | `flui-app` (`flui-native` behind it) | `native` | one operating system's window extensions |
-//! | `services` | `flui-system` | `system` | OS services from capability crates; `services::system` |
+//! | `services` | `flui-system`, `flui-webview`, `flui-video` | `system`, `web-page`, `video` | OS services from capability crates; `services::system`, `services::web_page` and `services::video` |
 //! | `assets` | `flui-assets` | `images` | the decoded-image cache |
 //! | `devtools` | `flui-devtools` | `devtools` | profiler, timeline and inspector counters |
 //! | `testing` | `flui-testing`, `flui-rendering` | `testing` | headless application and render-object tests |
@@ -205,6 +208,11 @@ fn main() -> Result<(), flui::LaunchError> {
 )]
 // Every public facade item is documented; keep it that way.
 #![deny(missing_docs)]
+
+/// What `flui check` counts what the application holds with.
+#[cfg(feature = "heap-count")]
+#[global_allocator]
+static HEAP: flui_foundation::heap::Counted = flui_foundation::heap::Counted;
 
 pub mod app;
 mod book;
@@ -314,9 +322,22 @@ pub mod scheduler {
 /// lists, the launcher's provider among them, whose handle is
 /// [`platform::launch::Launcher`]. An application registers
 /// `services::system::SystemPlugin`.
-#[cfg(feature = "system")]
+///
+/// `web-page` (`flui-webview`): the system's engine of web pages behind
+/// [`widgets::WebPage`]. An application registers
+/// `services::web_page::WebPagePlugin`.
+///
+/// `video` (`flui-video`): the system's player of videos behind
+/// [`widgets::Video`]. An application registers
+/// `services::video::VideoPlugin`.
+#[cfg(any(feature = "system", feature = "video", feature = "web-page"))]
 pub mod services {
+    #[cfg(feature = "system")]
     pub use flui_system as system;
+    #[cfg(feature = "video")]
+    pub use flui_video as video;
+    #[cfg(feature = "web-page")]
+    pub use flui_webview as web_page;
 }
 /// What one operating system's windows offer beyond the window contract
 /// (ADR-0254 §8). Requires the `native` feature; Evolving, not Stable
@@ -401,7 +422,7 @@ pub mod platform {
         StorageFuture, StorageName, Stored, StoredVersion, StoredVersionBuilder, SubmitError,
         SurfaceColorSpace, SurfaceLayers, SurfaceTarget, SwapChainStatistics, SystemControls,
         SystemFailure, SystemNotice, SystemPreferences, SystemUiOverlayStyle, TargetPlatform,
-        TextWeightPreference, Unsupported, UnsupportedReason, Weekday, WheelParts,
+        TextWeightPreference, Told, Unsupported, UnsupportedReason, Weekday, WheelParts,
         WheelPreferences, WheelStep, WindowAt, WindowCapabilities, WindowCapability, WindowCommand,
         WindowDisplay, WindowExecutionState, WindowExtent, WindowFocus, WindowFrame,
         WindowGeometry, WindowIcon, WindowIconError, WindowId, WindowInsets, WindowInteraction,
@@ -414,7 +435,27 @@ pub mod platform {
     pub mod native_view {
         pub use flui_platform::native_view::{
             FocusSide, MountedNativeView, NativeContainer, NativeViewError, NativeViewEvent,
-            NativeViewEvents, NativeViewMounting, NativeViewSource, NotPlaced,
+            NativeViewEvents, NativeViewMessage, NativeViewMounting, NativeViewSource, NotPlaced,
+        };
+    }
+    /// A web page the application holds ([`WebPage`](crate::widgets::WebPage)): what it may do, and
+    /// what is told of it.
+    pub mod web_page {
+        pub use flui_platform::web_page::{
+            EngineEnd, EnginePage, GoingBy, GoingTo, HeldPage, Loading, MayGo, NavigationEnd,
+            NavigationId, PageChannel, PageEngine, PageFacts, PageMessage, PageShowing, PageState,
+            PageStep, PageTarget, Refusals, Shown, TextTooLong, WebPageCapability, WebPageEngine,
+            WebPageRules, WebPages,
+        };
+    }
+    /// A video the application holds ([`Video`](crate::widgets::Video)): what it is asked for, what
+    /// is told of it, and what a player of the system implements.
+    pub mod video {
+        pub use flui_platform::video::{
+            EngineClock, EngineVideo, Heard, HeldVideo, Hold, Length, OrderId, PicturePlace,
+            Playing, Position, SeekId, SeekTo, Sight, Speed, Stop, VideoCapability, VideoEnd,
+            VideoEngine, VideoEngineState, VideoFacts, VideoFailure, VideoFailureKind, VideoOrder,
+            VideoRules, VideoShowing, VideoSource, VideoState, Videos, Volume,
         };
     }
     /// Capabilities: what an application registers, and the contracts a provider and a host meet.

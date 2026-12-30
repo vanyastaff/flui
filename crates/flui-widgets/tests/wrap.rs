@@ -160,6 +160,13 @@ pub(crate) fn wrap_alignment_names_the_reading_edges() {
 ///
 /// Red-check: never hand the render object the ambient direction (every
 /// run starts at the left).
+/// ```diff
+/// src/wrap/wrap.rs
+/// -            .with_text_direction(text_direction)
+/// @@
+/// -        ) | render_object.set_text_direction(text_direction)
+/// +        )
+/// ```
 pub(crate) fn wrap_starts_its_runs_at_the_reading_edge() {
     use flui_foundation::TextDirection;
     use flui_widgets::Directionality;

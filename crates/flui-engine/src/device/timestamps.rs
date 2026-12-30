@@ -30,7 +30,7 @@ use std::sync::{
 use flui_foundation::FrameEpoch;
 
 use super::encoder::FrameEncoder;
-use flui_foundation::GpuFrameTime;
+use flui_foundation::{GpuFrameTime, GpuPassTime, GpuPassTimes};
 
 /// How many frames of one slot can be timed while the GPU has not answered
 /// the earliest: past it a frame goes untimed.
@@ -39,7 +39,7 @@ pub(crate) const RING: usize = 3;
 /// How many passes of one frame carry stamps. A frame with more has no time,
 /// since a pass without stamps may be the one that ends last, and the slot
 /// says so once.
-pub(crate) const PASS_PAIRS: usize = 128;
+pub(crate) const PASS_PAIRS: usize = 512;
 
 /// One entry's queries: a begin and an end for each pass.
 const ENTRY_QUERIES: u32 = 2 * PASS_PAIRS as u32;
@@ -193,8 +193,9 @@ struct Stamped {
     /// The frame's error window recorded a GPU fault, so the frame was never
     /// committed or shown and its stamps publish nothing once mapped.
     faulted: bool,
-    /// When the queue took the frame: the CPU side of a Tracy calibration.
-    #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
+    /// The last instant before the submission, for a frame whose passes are
+    /// read one by one: what [`GpuPassTimes`] publishes, and the CPU side of a
+    /// Tracy calibration.
     submitted_at: Option<web_time::Instant>,
 }
 
@@ -217,11 +218,7 @@ struct Entry {
     in_use: Use,
     drawn: Arc<Drawn>,
     last: LastStamps,
-    /// The label of each pass of the frame, empty for a pass nobody named.
-    #[cfg(any(
-        feature = "testing",
-        all(feature = "tracy", not(target_arch = "wasm32"))
-    ))]
+    /// The label of each pass of the last frame encoded while somebody read single passes.
     labels: Vec<&'static str>,
 }
 
@@ -239,11 +236,7 @@ impl Entry {
             in_use: Use::Free,
             drawn: Arc::default(),
             last: LastStamps::unwritten(),
-            #[cfg(any(
-                feature = "testing",
-                all(feature = "tracy", not(target_arch = "wasm32"))
-            ))]
-            labels: Vec::with_capacity(PASS_PAIRS),
+            labels: Vec::new(),
         }
     }
 
@@ -298,16 +291,13 @@ pub(crate) struct PassStamps {
     used: u32,
     overflowed: bool,
     drawn: Arc<Drawn>,
-    #[cfg(any(
-        feature = "testing",
-        all(feature = "tracy", not(target_arch = "wasm32"))
-    ))]
-    labels: Vec<&'static str>,
+    /// The label of each pass, kept while somebody reads single passes.
+    labels: Option<Vec<&'static str>>,
 }
 
 impl PassStamps {
-    /// The stamp of the next pass, named `label` for the reader of pass
-    /// scopes when it is not empty. `None` past [`PASS_PAIRS`], which leaves
+    /// The stamp of the next pass, named `label` for the reader of the passes'
+    /// times. `None` past [`PASS_PAIRS`], which leaves
     /// the whole frame without a time.
     pub(crate) fn next(&mut self, label: &'static str) -> Option<PassStamp> {
         let pair = usize::try_from(self.used).expect("BUG: a pass count fits in usize");
@@ -315,16 +305,9 @@ impl PassStamps {
             self.overflowed = true;
             return None;
         }
-        #[cfg(any(
-            feature = "testing",
-            all(feature = "tracy", not(target_arch = "wasm32"))
-        ))]
-        self.labels.push(label);
-        #[cfg(not(any(
-            feature = "testing",
-            all(feature = "tracy", not(target_arch = "wasm32"))
-        )))]
-        let _ = label;
+        if let Some(labels) = &mut self.labels {
+            labels.push(label);
+        }
         let begin = self.first + 2 * self.used;
         self.used += 1;
         Some(PassStamp {
@@ -361,23 +344,39 @@ impl PassStamp {
     }
 }
 
-/// One pass's GPU time read back from a frame (the `testing` kit's reader of
-/// pass scopes).
-#[cfg(feature = "testing")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct PassTime {
-    /// The pass's label.
-    pub label: &'static str,
-    /// How long the pass ran on the GPU.
-    pub gpu: std::time::Duration,
-}
-
-/// The pass times of the last frame read back under the current arm.
-#[cfg(feature = "testing")]
-struct PassTimes {
-    epoch: Option<FrameEpoch>,
-    times: Vec<PassTime>,
+/// When each of `passes`, their stamps in ticks of `period_ns` nanoseconds,
+/// ran within `stamped`'s frame: those whose pair is a time, in the order they
+/// began.
+fn pass_times(
+    stamped: Stamped,
+    submitted_at: web_time::Instant,
+    passes: impl Iterator<Item = (&'static str, u64, u64)>,
+    period_ns: f64,
+) -> GpuPassTimes {
+    // On the stack: the list that is handed over is the one allocation.
+    let mut kept = [("", 0_u64, 0_u64); PASS_PAIRS];
+    let mut count = 0_usize;
+    for (at, pass) in kept
+        .iter_mut()
+        .zip(passes.filter(|&(_, begin, end)| kept_pair(begin, end).is_some()))
+    {
+        *at = pass;
+        count += 1;
+    }
+    let kept = &mut kept[..count];
+    kept.sort_short_by_key(|&(_, begin, end)| (begin, end));
+    let first = kept.first().map_or(0, |&(_, begin, _)| begin);
+    let mut times = Vec::with_capacity(kept.len());
+    times.extend(kept.iter().filter_map(|&(label, begin, end)| {
+        let begin = duration_of(begin - first, period_ns)?;
+        Some(GpuPassTime::new(
+            label,
+            begin,
+            duration_of(end - first, period_ns)?,
+        ))
+    }));
+    let is_complete = !stamped.overflowed && times.len() == stamped.passes as usize;
+    GpuPassTimes::new(stamped.epoch, submitted_at, times, is_complete)
 }
 
 /// Where [`GpuTimestamps::end`] put the frame's resolve and copy, by command
@@ -411,16 +410,15 @@ pub(crate) struct GpuTimestamps {
     sequence: u64,
     /// Bumped by every arm and disarm of the pass scopes.
     generation: u64,
-    /// Whether a readback delivers the passes that have a name.
+    /// Whether a readback tells of single passes, to the reader or to Tracy.
     armed: bool,
-    /// Whether the `testing` kit armed the pass scopes.
-    #[cfg(feature = "testing")]
-    armed_by_kit: bool,
+    /// Whether somebody asked for the times of single passes.
+    armed_by_reader: bool,
     /// Whether the slot already said that a frame had more passes than
     /// [`PASS_PAIRS`].
     overflow_reported: bool,
-    #[cfg(feature = "testing")]
-    passes: PassTimes,
+    /// What was read for them and not taken yet, oldest first, at most [`RING`].
+    passes: Vec<GpuPassTimes>,
     #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
     zones: super::tracy::SlotZones,
     #[cfg(test)]
@@ -452,14 +450,9 @@ impl GpuTimestamps {
             sequence: 0,
             generation: 0,
             armed: false,
-            #[cfg(feature = "testing")]
-            armed_by_kit: false,
+            armed_by_reader: false,
             overflow_reported: false,
-            #[cfg(feature = "testing")]
-            passes: PassTimes {
-                epoch: None,
-                times: Vec::with_capacity(PASS_PAIRS),
-            },
+            passes: Vec::new(),
             #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
             zones: super::tracy::SlotZones::new(device, period_ns),
             #[cfg(test)]
@@ -467,43 +460,39 @@ impl GpuTimestamps {
         }))
     }
 
-    /// Arms or disarms the pass scopes from the next frame on: the
-    /// `testing` kit's reader. Arming and disarming each start a generation,
-    /// so a frame encoded under another arm delivers no pass scopes.
-    ///
-    /// Only the `testing` kit and the `tracy` feature read pass scopes, so in
-    /// a build with neither nothing arms them, and this function and the
-    /// readers of pass scopes are compiled out: built without the gate, the
-    /// default build's `clippy --all-targets -D warnings` refuses them as
-    /// dead code. Check the default build, `--features testing` and
-    /// `--features tracy` after a change here.
-    #[cfg(feature = "testing")]
+    /// Arms or disarms the times of single passes from the next frame on.
+    /// Arming and disarming each start a generation, so a frame encoded under
+    /// another arm delivers none. An unarmed frame writes the same stamps and
+    /// keeps no label.
     pub(crate) fn arm_pass_scopes(&mut self, armed: bool) {
-        self.armed_by_kit = armed;
+        if armed != self.armed_by_reader {
+            self.armed_by_reader = armed;
+            self.generation = self.generation.wrapping_add(1);
+        }
         self.rearm();
     }
 
-    /// Whether the next frame's named passes are read, starting a generation when
-    /// that changed since the last frame and dropping any pass times collected
-    /// under the previous arm.
+    /// Whether the last frame's passes are read one by one.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) const fn is_armed(&self) -> bool {
+        self.armed
+    }
+
+    /// Whether the next frame's passes are read one by one, starting a
+    /// generation when that changed since the last frame. What was read for a
+    /// reader that disarmed is dropped.
     fn rearm(&mut self) {
-        #[cfg(feature = "testing")]
-        let by_kit = self.armed_by_kit;
-        #[cfg(not(feature = "testing"))]
-        let by_kit = false;
         #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
         let by_viewer = super::tracy::SlotZones::viewer_connected();
         #[cfg(not(all(feature = "tracy", not(target_arch = "wasm32"))))]
         let by_viewer = false;
-        let armed = by_kit || by_viewer;
+        let armed = self.armed_by_reader || by_viewer;
         if armed != self.armed {
             self.armed = armed;
             self.generation = self.generation.wrapping_add(1);
-            #[cfg(feature = "testing")]
-            {
-                self.passes.epoch = None;
-                self.passes.times.clear();
-            }
+        }
+        if !self.armed_by_reader {
+            self.passes.clear();
         }
     }
 
@@ -534,7 +523,6 @@ impl GpuTimestamps {
             offered: false,
             sequence: 0,
             faulted: false,
-            #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
             submitted_at: None,
         });
         Some(index)
@@ -552,26 +540,18 @@ impl GpuTimestamps {
         let index = self.claim(epoch)?;
         let entry = &mut self.entries[index];
         entry.drawn.clear();
-        #[cfg(any(
-            feature = "testing",
-            all(feature = "tracy", not(target_arch = "wasm32"))
-        ))]
-        let labels = {
+        let labels = self.armed.then(|| {
             let mut labels = std::mem::take(&mut entry.labels);
             labels.clear();
             labels.reserve(PASS_PAIRS);
             labels
-        };
+        });
         encoder.stamp_passes(PassStamps {
             queries: self.queries.clone(),
             first: query_base(index),
             used: 0,
             overflowed: false,
             drawn: Arc::clone(&entry.drawn),
-            #[cfg(any(
-                feature = "testing",
-                all(feature = "tracy", not(target_arch = "wasm32"))
-            ))]
             labels,
         });
         Some(TimedFrame(index))
@@ -591,12 +571,8 @@ impl GpuTimestamps {
             entry.in_use = Use::Free;
             return None;
         };
-        #[cfg(any(
-            feature = "testing",
-            all(feature = "tracy", not(target_arch = "wasm32"))
-        ))]
-        {
-            entry.labels = stamps.labels;
+        if let Some(labels) = stamps.labels {
+            entry.labels = labels;
         }
         if stamps.used == 0 {
             entry.in_use = Use::Free;
@@ -645,6 +621,8 @@ impl GpuTimestamps {
             0,
             u64::from(count) * QUERY_BYTES,
         );
+        // The queue may start on the frame before the submission returns.
+        stamped.submitted_at = self.armed.then(web_time::Instant::now);
         entry.mapped.store(MAP_PENDING, Ordering::Release);
         let guard = MapCallbackGuard::new(Arc::clone(&entry.mapped), MAP_DROPPED);
         encoder.untallied().map_buffer_on_submit(
@@ -686,10 +664,6 @@ impl GpuTimestamps {
         let entry = &mut self.entries[timed.0];
         if let Use::Encoded(mut stamped) = entry.in_use {
             stamped.sequence = sequence;
-            #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
-            {
-                stamped.submitted_at = Some(web_time::Instant::now());
-            }
             entry.in_use = Use::Submitted(stamped);
             self.sequence = sequence.wrapping_add(1);
         }
@@ -819,7 +793,7 @@ impl GpuTimestamps {
     }
 
     /// Publishes what the resolved stamps of `stamped`'s frame hold: its GPU
-    /// time, and the times of its named passes when it was encoded under the
+    /// time, and the times of its passes when it was encoded under the
     /// current arm.
     fn publish_stamps(
         &mut self,
@@ -834,54 +808,38 @@ impl GpuTimestamps {
         {
             self.publish(GpuFrameTime::new(stamped.epoch, gpu));
         }
-        #[cfg(any(
-            feature = "testing",
-            all(feature = "tracy", not(target_arch = "wasm32"))
-        ))]
-        {
-            let scopes_current = self.armed && stamped.generation == self.generation;
-            let passes = if scopes_current { stamped.passes } else { 0 };
-            let named = self.entries[index]
-                .labels
-                .iter()
-                .take(passes as usize)
+        if !self.armed || stamped.generation != self.generation {
+            return;
+        }
+        let labels = self.entries[index].labels.iter();
+        let passes =
+            labels
+                .take(stamped.passes as usize)
                 .enumerate()
-                .filter(|(_, label)| !label.is_empty())
                 .filter_map(|(pair, &label)| {
                     let begin = written(resolved, previous, 2 * pair)?;
                     let end = written(resolved, previous, 2 * pair + 1)?;
                     Some((label, begin, end))
                 });
-            #[cfg(feature = "testing")]
-            if scopes_current {
-                self.passes.epoch = Some(stamped.epoch);
-                self.passes.times.clear();
-                let mut ordered = [("", 0_u64, 0_u64); PASS_PAIRS];
-                let mut count = 0_usize;
-                for (label, begin, end) in named.clone() {
-                    if let Some(ticks) = kept_pair(begin, end) {
-                        ordered[count] = (label, begin, ticks);
-                        count += 1;
-                    }
-                }
-                ordered[..count].sort_short_by_key(|&(_, begin, _)| begin);
-                for &(label, _, ticks) in &ordered[..count] {
-                    if let Some(gpu) = duration_of(ticks, self.period_ns) {
-                        self.passes.times.push(PassTime { label, gpu });
-                    }
-                }
+        if self.armed_by_reader
+            && let Some(submitted_at) = stamped.submitted_at
+        {
+            let times = pass_times(stamped, submitted_at, passes.clone(), self.period_ns);
+            if self.passes.len() == RING {
+                self.passes.remove(0);
             }
-            #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
-            if let Some((begin, end)) = frame {
-                self.zones.frame(
-                    super::tracy::FrameStamps {
-                        begin,
-                        end,
-                        submitted_at: stamped.submitted_at,
-                    },
-                    named,
-                );
-            }
+            self.passes.push(times);
+        }
+        #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
+        if let Some((begin, end)) = frame {
+            self.zones.frame(
+                super::tracy::FrameStamps {
+                    begin,
+                    end,
+                    submitted_at: stamped.submitted_at,
+                },
+                passes.filter(|(label, ..)| !label.is_empty()),
+            );
         }
     }
 
@@ -922,14 +880,18 @@ impl GpuTimestamps {
                 offered: true,
                 sequence: self.sequence,
                 faulted: false,
-                #[cfg(all(feature = "tracy", not(target_arch = "wasm32")))]
-                submitted_at: None,
+                submitted_at: Some(web_time::Instant::now()),
             };
             self.read(0, stamped, &resolved);
             assert_eq!(
                 self.take().map(|time| time.epoch),
                 Some(epoch),
                 "the step reads the frame back"
+            );
+            assert_eq!(
+                self.take_pass_times().is_some(),
+                armed,
+                "an armed step reads its passes"
             );
         };
         step();
@@ -944,21 +906,10 @@ impl GpuTimestamps {
         taken
     }
 
-    /// The pass times of the last frame read back under the current arm, and
-    /// its epoch; taken, so a second call answers none.
-    #[cfg(feature = "testing")]
-    pub(crate) fn take_pass_times(&mut self) -> (Option<FrameEpoch>, Vec<PassTime>) {
+    /// The oldest frame read back under the current arm and not taken yet: when each of its passes ran.
+    pub(crate) fn take_pass_times(&mut self) -> Option<GpuPassTimes> {
         self.rearm();
-        if !self.armed {
-            self.passes.epoch = None;
-            self.passes.times.clear();
-            return (None, Vec::new());
-        }
-        let epoch = self.passes.epoch.take();
-        // A copy, so that the ring keeps the room for the next frame.
-        let times = self.passes.times.clone();
-        self.passes.times.clear();
-        (epoch, times)
+        (!self.passes.is_empty()).then(|| self.passes.remove(0))
     }
 
     /// Where the last frame's resolve and copy went.

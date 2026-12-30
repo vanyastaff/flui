@@ -33,6 +33,8 @@ use events::{MacInputState, ReadIn};
 pub(crate) struct ViewInputs {
     state: RefCell<MacInputState>,
     chrome: RefCell<ChromeRegions>,
+    /// The mouse is over a native view, and left the page for it.
+    is_over_a_native_view: Cell<bool>,
     /// Set by the window while it holds the pointer locked: the mouse's
     /// motion is then raw motion, and no move is delivered.
     locked: Cell<bool>,
@@ -96,6 +98,32 @@ impl ViewInputs {
         }
     }
 
+    /// What `event`, if it is a move with no button held or one into the window or out of it,
+    /// crosses. A press that began on the page keeps its moves.
+    fn crosses_a_native_view(&self, view: &ContentView<'_>, event: &NSEvent) -> Option<Crossing> {
+        let kind = event.r#type();
+        if kind == NSEventType::MouseExited {
+            // Whatever is under it now shows its own cursor.
+            return self.left_the_native_view().then_some(Crossing::Over);
+        }
+        if kind != NSEventType::MouseMoved && kind != NSEventType::MouseEntered {
+            return None;
+        }
+        let at = event.locationInWindow();
+        let is_over = self.is_over_a_native_view(Point::new(at.x, view.height() - at.y));
+        let was_over = self.is_over_a_native_view.replace(is_over);
+        if kind == NSEventType::MouseEntered && is_over {
+            // The page has not had it yet.
+            return Some(Crossing::Over);
+        }
+        match (was_over, is_over) {
+            (false, false) => None,
+            (false, true) => Some(Crossing::In),
+            (true, true) => Some(Crossing::Over),
+            (true, false) => Some(Crossing::Out),
+        }
+    }
+
     /// What `event` does: a left press on a move area of a title bar the
     /// application draws moves the window, and reaches nobody. Any other
     /// event reaches the application.
@@ -137,12 +165,23 @@ impl ViewInput for ViewInputs {
             view_height: view.height(),
         };
         self.note_held(event, content.surface);
+        let crossed = self.crosses_a_native_view(view, event);
+        if crossed == Some(Crossing::Over) {
+            return;
+        }
+        if crossed == Some(Crossing::Out) {
+            view.show_cursor_again();
+        }
         // Converted before anything is dispatched, with the borrow
         // released: a callback may re-enter the view.
-        let inputs = self
-            .state
-            .borrow_mut()
-            .convert(event, content, self.locked.get());
+        let inputs = {
+            let mut state = self.state.borrow_mut();
+            if crossed == Some(Crossing::In) {
+                state.convert_as_left(event, content)
+            } else {
+                state.convert(event, content, self.locked.get())
+            }
+        };
         for input in inputs {
             view.dispatch_input(if first_click {
                 marked_first_click(input)
@@ -159,6 +198,10 @@ impl ViewInput for ViewInputs {
             view_height: popup.view_height,
         };
         self.note_held(event, page.surface);
+        // The mouse may have come to a native view before the popup hears that it left.
+        if event.r#type() != NSEventType::MouseExited && self.left_the_native_view() {
+            view.show_cursor_again();
+        }
         // No window holds the pointer locked while a menu is open.
         let inputs = self.state.borrow_mut().convert(event, page, false);
         for input in inputs {
@@ -244,9 +287,37 @@ impl ViewInput for ViewInputs {
         self.chrome.borrow_mut().scale = scale;
     }
 
+    fn is_over_a_native_view(&self, at: Point<f64>) -> bool {
+        if self.locked.get() {
+            return false;
+        }
+        let chrome = self.chrome.borrow();
+        title_bar::native_view_holds(chrome.projected.sent(), chrome.scale.get(), at.x, at.y)
+    }
+
+    fn is_in_a_native_view(&self) -> bool {
+        self.is_over_a_native_view.get() && !self.locked.get()
+    }
+
+    fn left_the_native_view(&self) -> bool {
+        self.is_over_a_native_view.replace(false)
+    }
+
     fn set_pointer_locked(&self, locked: bool) {
         self.locked.set(locked);
     }
+}
+
+/// What a move of the mouse has to do with the native views under the page. AppKit tells the page
+/// of every move over it, whoever the press there is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Crossing {
+    /// It came over one: to the page it left.
+    In,
+    /// It moves over one, or goes from it out of the window, which the page has nothing of.
+    Over,
+    /// It came back from one.
+    Out,
 }
 
 /// The surface of a popup beside the window's own, which is zero.

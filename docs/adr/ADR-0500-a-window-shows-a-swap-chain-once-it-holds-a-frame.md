@@ -95,7 +95,8 @@ pub trait SurfaceLayers: Send {
 `LayerSurface` owns a DirectComposition surface handle on Windows and has no value elsewhere, so the
 engine's code for layers is unreachable there by type. The Win32 host keeps the window's visual tree
 on a thread of its own: its COM interfaces are not `Send`, the slot that holds the layers is, and the
-thread sleeps but for the moment a layer is shown.
+thread sleeps but for the moment a layer is shown or a frame moves a native view, whose visuals are in the
+same tree ([ADR-0577](ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §4).
 
 §2. **A configure on layers is a new surface on a new layer.** `WindowSlot` holds the surface it
 presents through and, until the first present through it, the one the window shows. After that present

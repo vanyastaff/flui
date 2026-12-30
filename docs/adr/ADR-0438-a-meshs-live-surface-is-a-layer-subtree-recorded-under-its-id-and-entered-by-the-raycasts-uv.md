@@ -200,9 +200,10 @@ keyboard still reaches a child without a node: Tab goes through the widgets that
 one scrolled out of a view, and an application that hides a face takes its focus away with `ExcludeFocus`.
 
 The children share the scene's depth buffer, so the faces of a cube and cards that cross each other cover
-each other at each pixel where their surfaces are opaque. This is what an application writes where CSS has
-`transform-style: preserve-3d`: that puts nested boxes in one 3D space by sorting and splitting their
-planes. A pixel that a child covers in part, a soft corner or a translucent ground, takes the order of its
+each other at each pixel where their surfaces are opaque. Live widgets that only turn and pass each other
+are the planes of a `Space3d`, which keeps them widgets on planes and orders them whole
+([ADR-0591](ADR-0591-planes-that-share-a-space-are-children-of-one-box-which-orders-them-by-depth.md));
+CSS's `transform-style: preserve-3d`, which sorts and splits planes, lies between the two. A pixel that a child covers in part, a soft corner or a translucent ground, takes the order of its
 mesh as a whole, not of its own depth (Consequences).
 
 A binding whose size is not finite or has no area is left out of the scene shown, since the engine draws
@@ -239,7 +240,7 @@ Scene3dView::new(scene)
   where that is opaque and its mesh, taken as a whole, is farther
   ([ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md) §1):
   where two meshes cross or a small one stands over the far part of a large one, and before a translucent
-  mesh, the soft pixels may show the background. A translucent material (`PbrMaterial::alpha_blend`) writes
+  mesh, the soft pixels may show the background. A translucent material (`AlphaMode::Blend`) writes
   no depth, and mixes by weight.
 - Bad, because its levels cost a pass each in every frame that shows a surface, five for one
   of 32 texels a side or more.

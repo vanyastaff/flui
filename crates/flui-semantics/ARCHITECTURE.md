@@ -51,7 +51,8 @@ second release changes nothing, and a slot at its last generation closes.
 `a_slot_at_its_last_generation_closes_at_its_release` pin it. Region actions use the same
 rooted-node and delivered-offer validation as render boundaries.
 
-A host authors three lists of regions, each a key namespace of its own: before its children, after
+A host authors four lists of regions, each a key namespace of its own: what is read in place of its label
+(`SemanticsRegions::label_parts`, ADR-0590 §2), before its children, after
 them, and among them (`SemanticsRegions::among_children`), where each entry names the slot of the
 child it is read before
 ([ADR-0452](../../docs/adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)
@@ -215,6 +216,11 @@ A scrollable's metrics (position, axis, extents) are one group: either side decl
 conflicts with the other declaring any, and a forced merge keeps the receiver's group whole or
 takes the contributor's whole. A node's place in a set merges per field ([Where a node sits in a
 set, a tree and a table](#where-a-node-sits-in-a-set-a-tree-and-a-table)).
+
+The language is of words, so the first one stated does not win (ADR-0590 §1). A node keeps its
+author's language, which holds for all it takes, apart from that of its words, and the latter
+survives a merge only where the words of both sides are in it (`src/configuration/language.rs`).
+
 A standard action changes one group of a node's attributes, its subject (`ActionSubject` in
 `src/action_subject.rs`): `Click` changes `toggled`, else `selected` (each where the published role
 announces it), else a click-only

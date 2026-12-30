@@ -10,7 +10,7 @@
 // primitive's own SDF reports how much of the pixel its geometry covers;
 // `color.a` is how opaque the paint is. Handing the blender their product as
 // one number is exact only for a blend mode whose destination factor absorbs
-// `1 - coverage`: `coverage_must_not_fold` (`pipelines/variants.rs`) says which modes
+// `1 - coverage`: `coverage_must_not_fold` (`shaders/keys.rs`) says which modes
 // need the two apart.
 //
 // This file defines only the shared vocabulary — `ShadedFragment` and
@@ -69,8 +69,7 @@ fn gradientStopCount(word: u32) -> u32 {
 }
 
 /// The primitive's own edge coverage: the rounded box's, and full in the middle of one and in
-/// a mesh. `derivatives` are `p`'s screen derivatives, taken in uniform
-/// control flow (`ScreenDerivatives`) before the clip and this call.
+/// a mesh. `derivatives` are `p`'s steps on the screen.
 fn gradientEdgeCoverage(
     word: u32,
     p: vec2<f32>,

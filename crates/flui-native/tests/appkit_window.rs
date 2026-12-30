@@ -14,6 +14,7 @@ fn main() {
             cases::activation_peer();
             return;
         }
+        exceptions::are_told();
         let mut arguments = libtest_mimic::Arguments::from_args();
         // One thread: the cases run on the main thread.
         arguments.test_threads = Some(1);
@@ -45,6 +46,12 @@ mod drags_out;
 #[path = "appkit_window/drops.rs"]
 mod drops;
 #[cfg(target_os = "macos")]
+#[path = "appkit_window/exceptions.rs"]
+mod exceptions;
+#[cfg(target_os = "macos")]
+#[path = "appkit_window/native_views.rs"]
+mod native_views;
+#[cfg(target_os = "macos")]
 #[path = "appkit_window/popups.rs"]
 mod popups;
 
@@ -70,7 +77,7 @@ mod cases {
     };
 
     use super::placement::{self, Place};
-    use super::{application, drags_out, drops, popups};
+    use super::{application, drags_out, drops, native_views, popups};
 
     pub(super) const CASES: &[(&str, fn())] = &[
         (
@@ -193,6 +200,26 @@ mod cases {
         (
             "drops::a_drag_over_a_menu_is_its_windows",
             drops::a_drag_over_a_menu_is_its_windows,
+        ),
+        (
+            "native_views::a_view_stands_where_the_frame_has_it_and_takes_its_presses",
+            native_views::a_view_stands_where_the_frame_has_it_and_takes_its_presses,
+        ),
+        (
+            "native_views::the_keyboard_goes_to_a_view_and_comes_back",
+            native_views::the_keyboard_goes_to_a_view_and_comes_back,
+        ),
+        (
+            "native_views::tab_goes_through_the_fields_of_a_view",
+            native_views::tab_goes_through_the_fields_of_a_view,
+        ),
+        (
+            "native_views::a_view_is_shown_to_assistive_technologies_or_not",
+            native_views::a_view_is_shown_to_assistive_technologies_or_not,
+        ),
+        (
+            "native_views::a_view_shows_its_own_cursor",
+            native_views::a_view_shows_its_own_cursor,
         ),
         (
             "popups::a_menu_goes_past_the_edge_in_a_panel_that_is_never_key",
@@ -605,11 +632,11 @@ mod cases {
     impl AppKitFixture {
         /// The contract's material AppKit draws behind the window: an
         /// `NSVisualEffectView` with the window-background material as the
-        /// content view is `System`, another material has no name here, and
-        /// FLUI's view as the content view, no effect view, is `Opaque`.
+        /// lowest view of the content view is `System`, another material has
+        /// no name here, and no effect view is `Opaque`.
         fn material(&self) -> Option<WindowMaterial> {
-            let content = self.ns_window.contentView()?;
-            match content.downcast::<NSVisualEffectView>() {
+            let lowest = self.ns_window.contentView()?.subviews().firstObject()?;
+            match lowest.downcast::<NSVisualEffectView>() {
                 Ok(effect) => (effect.material() == NSVisualEffectMaterial::WindowBackground)
                     .then_some(WindowMaterial::System),
                 Err(_) => Some(WindowMaterial::Opaque),
@@ -727,8 +754,7 @@ mod cases {
         );
     }
 
-    /// A backdrop material makes an `NSVisualEffectView` the window's content
-    /// view and moves FLUI's view inside it; the view keeps its own layer, and
+    /// A backdrop material puts an `NSVisualEffectView` under FLUI's view; the view keeps its own layer, and
     /// the frames drawn into it are still reported shown where the window
     /// says it reports presentation.
     fn a_window_behind_a_backdrop_still_reports_its_frames() {
@@ -1738,8 +1764,7 @@ mod cases {
     fn the_pointer_entering_and_leaving_reaches_the_view() {
         use flui_platform::PlatformInput;
         use flui_platform::input::pointer::PointerEvent;
-        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
-        use objc2_foundation::NSPoint;
+        use objc2_app_kit::NSEventType;
         use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
         let fixture = open("the pointer enters and leaves");
@@ -1755,22 +1780,7 @@ mod cases {
             .expect("the handle names a view");
         let before = fixture.handler.calls().len();
         for kind in [NSEventType::MouseEntered, NSEventType::MouseExited] {
-            // SAFETY: an enter or exit event with no context and no user
-            // data, the event a tracking area sends.
-            let event = unsafe {
-                NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
-                    kind,
-                    NSPoint::new(10.0, 10.0),
-                    NSEventModifierFlags::empty(),
-                    0.0,
-                    fixture.ns_window.windowNumber(),
-                    None,
-                    0,
-                    0,
-                    std::ptr::null_mut(),
-                )
-            }
-            .expect("AppKit makes an enter or exit event");
+            let event = popups::crossing(kind, &fixture.ns_window);
             if kind == NSEventType::MouseEntered {
                 view.mouseEntered(&event);
             } else {

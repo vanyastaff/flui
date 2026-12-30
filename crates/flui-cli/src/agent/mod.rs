@@ -279,7 +279,7 @@ impl Session {
         self.file.as_deref()
     }
 
-    /// Names `address` as where the run serves `app.reload`, `app.process` and `app.explore`
+    /// Names `address` as where the run serves `app.reload`, `app.process`, `app.explore` and `app.check`
     /// ([`supervisor::RunEndpoint`]), rewriting the session file, so `flui mcp` finds it with the
     /// app, and keeps `processes`, which that endpoint reads, for the run to record the app's
     /// processes in. Called once the endpoint is bound: the file never names one nobody serves.

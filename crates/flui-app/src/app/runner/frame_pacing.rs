@@ -762,9 +762,21 @@ mod desktop_pacing_tests {
     /// reads the fallback's deadline from inside the event that reports its
     /// abandonment finds it abandoned, and the read returns.
     ///
-    /// Red-check: emit the event while the state is still borrowed or
-    /// locked — the read inside it waits on a lock its own thread holds, and
-    /// the row fails on its timeout.
+    /// Red-check: emit the event from inside the state's update, and the read inside it finds the
+    /// deadline still armed.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -            Found::Abandoned(now.saturating_duration_since(delivered_at))
+    /// +            tracing::trace!(target: "flui.pace", "abandoned");
+    /// +            Found::Abandoned(now.saturating_duration_since(delivered_at))
+    /// @@
+    /// -        tracing::trace!(
+    /// -            target: "flui.pace",
+    /// -            event = "fallback_abandoned",
+    /// -            unanswered_us = unanswered.as_micros() as u64,
+    /// -            "the deferred wake was never delivered; abandoning the deadline"
+    /// -        );
+    /// ```
     fn a_subscriber_reading_the_deadline_inside_its_abandonment_event_finds_it_gone() {
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
@@ -906,8 +918,13 @@ mod desktop_pacing_tests {
     /// of either kind arms for it, whatever the gate, while a frame that
     /// presented or presented nothing paces as before.
     ///
-    /// Red-check: answer `NotPresented` while held and the first reveal arms
-    /// its one-second fallback under a render still on the thread.
+    /// Red-check: answer `NotPresented` while held, and the first reveal arms its one-second fallback
+    /// under a render still on the thread.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -    } else if holding {
+    /// +    } else if false && holding {
+    /// ```
     fn a_held_frame_arms_no_fallback() {
         use super::{AfterPump, after_pump};
         for (presented, holding, open, expected) in [
@@ -941,10 +958,30 @@ mod desktop_pacing_tests {
     /// none runs at once, as do an inbox redraw and an armed raster attempt;
     /// and the due fallback runs the frame.
     ///
-    /// Red-check: count tree work past a pending fallback that holds work and
-    /// the leftover work is dirty on every wake; count input work and a held
-    /// press renders on every wake; mask due work and a timer waits; drop the
-    /// served owed frame and the wake its timed request brought is skipped.
+    /// Red-check: count tree work past a pending fallback that holds work, and the leftover work is
+    /// dirty on every wake.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -    let tree = pending.tree && !(fallback.pending && fallback.holds_work);
+    /// +    let tree = pending.tree;
+    /// ```
+    /// Red-check: count input work past a pending fallback, and a held press renders on every wake.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -    let input = pending.input && !fallback.pending;
+    /// +    let input = pending.input;
+    /// ```
+    /// Red-check: mask due work behind the fallback, and a timer waits.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -        || pending.due
+    /// +        || (pending.due && !fallback.pending)
+    /// ```
+    /// Red-check: drop the served owed frame, and the wake its timed request brought is skipped.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -        || pending.owed_frame
+    /// ```
     fn leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback() {
         use super::{PendingWork, frame_is_dirty};
         let tree = PendingWork {
@@ -1089,7 +1126,18 @@ mod background_pace_tests {
 
     use super::{BACKGROUND_TURN_PACE, BackgroundPace};
 
-    /// Red-check: admit every turn, or forget the one that came too soon.
+    /// Red-check: admit every turn.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -        let runs = self.next.get().is_none_or(|next| now >= next);
+    /// +        let runs = true;
+    /// ```
+    /// Red-check: forget the turn that came too soon.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -        self.owed.set(!runs);
+    /// +        self.owed.set(false);
+    /// ```
     #[test]
     fn a_turn_asked_for_too_soon_is_owed_at_the_pace() {
         let pace = BackgroundPace::default();
@@ -1111,8 +1159,13 @@ mod background_pace_tests {
         assert_eq!(pace.next_turn(None), None, "the turn it was owed as ran");
     }
 
-    /// Red-check: report the deadline as it is, and a turn that leaves one
-    /// unserved has the loop wake for a past instant again and again.
+    /// Red-check: report the deadline as it is, and a turn that leaves one unserved has the loop wake
+    /// for a past instant again and again.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    /// -        due.map(|due| next.map_or(due, |next| due.max(next)))
+    /// +        due
+    /// ```
     #[test]
     fn a_deadline_waits_for_the_pace_and_no_longer() {
         let pace = BackgroundPace::default();
@@ -1126,8 +1179,14 @@ mod background_pace_tests {
         assert_eq!(pace.next_turn(Some(later)), Some(later));
     }
 
-    /// Red-check: owe it at the instant of the last turn, and the loop spins
-    /// while the runtime's code runs it.
+    /// Red-check: owe it at the instant of the last turn, and the loop spins while the runtime's code
+    /// runs it.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    ///          if self.next.get().is_none_or(|next| now >= next) {
+    /// -            self.next.set(now.checked_add(BACKGROUND_TURN_PACE));
+    /// +            self.next.set(Some(now));
+    /// ```
     #[test]
     fn a_turn_nobody_could_take_is_owed_a_pace_later() {
         let pace = BackgroundPace::default();
@@ -1144,8 +1203,13 @@ mod background_pace_tests {
         assert_eq!(pace.next_turn(None), Some(after), "asked for twice");
     }
 
-    /// Red-check: keep the turn owed once every runtime runs frames, and the
-    /// loop wakes for it with nothing to serve.
+    /// Red-check: keep the turn owed once every runtime runs frames, and the loop wakes for it with
+    /// nothing to serve.
+    /// ```diff
+    /// src/app/runner/frame_pacing.rs
+    ///      pub(in crate::app) fn clear(&self) {
+    /// -        self.owed.set(false);
+    /// ```
     #[test]
     fn frames_that_come_back_leave_no_turn_owed() {
         let pace = BackgroundPace::default();

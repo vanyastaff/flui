@@ -33,8 +33,9 @@ beside this one.
 - **The language is the pinned toolchain's** (`rust-toolchain.toml`): what it made stable is read in
   its release notes, not recalled.
 - **No process-global state.** A `static` or `thread_local!` outside tests is immutable data, a
-  private ID counter, or granted by ADR-0097, for `OWNER_VALUES` by ADR-0419 §3, or for the seal
-  table of a sealed id domain by ADR-0565 §3. State belongs to a UI runtime.
+  private ID counter, or granted by ADR-0097, for `OWNER_VALUES` by ADR-0419 §3, for the count of
+  the global allocator (`flui_foundation::heap`) by ADR-0403 §6, or for the seal table of a sealed
+  id domain by ADR-0565 §3. State belongs to a UI runtime.
 - **Threads.** No new `unsafe impl Send` or `Sync` (ADR-0323 §3). A `Send` or `Sync` in the facade's
   API sits at one of the seven kinds of value ADR-0323 §2 lets cross.
 - **Public API.** A Stable crate names an upstream type only as ADR-0089 §2 allows. No snapshot

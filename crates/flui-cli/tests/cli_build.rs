@@ -445,6 +445,36 @@ fn a_platform_min_flui_cannot_honour_is_refused_before_building() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// A binary that names `required-features` is built with them on, where cargo refuses the target
+/// without them.
+#[test]
+fn a_build_turns_on_the_features_its_target_requires() {
+    let project = TempDir::new().expect("project dir");
+    let root = project.path();
+    std::fs::create_dir(root.join("src")).expect("the sources");
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n\
+         [features]\nmaps = []\nsync = []\n\
+         [[bin]]\nname = \"app\"\npath = \"src/main.rs\"\nrequired-features = [\"maps\", \"sync\"]\n",
+    )
+    .expect("the manifest");
+    std::fs::write(
+        root.join("src/main.rs"),
+        "#[cfg(all(feature = \"maps\", feature = \"sync\"))]\nfn main() {}\n",
+    )
+    .expect("the binary");
+    let output = flui()
+        .current_dir(root)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .args(["build", "desktop"])
+        .output()
+        .expect("run flui build desktop");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+}
+
 /// `flui build desktop --release` builds through the facade's release
 /// ceiling (ADR-0398 §2): the stand-in facade refuses to compile without it,
 /// so the build succeeds only when the desktop builder names it.

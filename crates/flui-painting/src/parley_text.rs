@@ -28,6 +28,7 @@
 mod caret;
 mod cut;
 mod glyph_fills;
+mod indent;
 mod inline_box;
 mod line_ends;
 mod once_bool;

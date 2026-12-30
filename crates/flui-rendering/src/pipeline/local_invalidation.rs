@@ -187,8 +187,24 @@ pub(crate) struct LocalDirtyInbox {
     /// Set while the owner paints. Paint must not change geometry, so a
     /// layout mark in that window is a bug in the render object that made it.
     painting: Cell<bool>,
+    /// Set while a wake a mark asked for runs. The frame it asks for drains every mark made until it
+    /// returns, so a mark the wake itself makes asks for none, and a source that changes at each
+    /// wake does not recurse.
+    waking: Cell<bool>,
     /// The first node that requested layout while `painting` was set.
     layout_during_paint: Cell<Option<RenderId>>,
+}
+
+/// Ends the wake of an inbox, whether it returned or unwound: the next mark after one that failed
+/// asks again.
+struct Waking<'a>(&'a Weak<LocalDirtyInbox>);
+
+impl Drop for Waking<'_> {
+    fn drop(&mut self) {
+        if let Some(inbox) = self.0.upgrade() {
+            inbox.waking.set(false);
+        }
+    }
 }
 
 impl LocalDirtyInbox {
@@ -199,6 +215,7 @@ impl LocalDirtyInbox {
             drafts: RefCell::new(Vec::new()),
             notifier,
             painting: Cell::new(false),
+            waking: Cell::new(false),
             layout_during_paint: Cell::new(None),
         })
     }
@@ -501,6 +518,10 @@ impl LocalRenderInvalidationHandle {
         // Retry a missing or failed wake even if this phase was already queued.
         // No queue borrow, notifier guard or strong inbox reference survives
         // the callback: releasing the owner there must revoke every peer.
+        if inbox.waking.replace(true) {
+            return Ok(());
+        }
+        let _awake = Waking(&self.inbox);
         let wake = inbox.notifier.visual_update();
         drop(inbox);
         wake.notify();
@@ -508,6 +529,9 @@ impl LocalRenderInvalidationHandle {
     }
 
     /// Commit every phase of an update together before invoking the frame wake.
+    ///
+    /// `Ok` says that the marks are kept until they are drained. Made while another mark wakes the host,
+    /// they ride the frame that one asks for; if that wake panics, the next mark of any node asks again.
     ///
     /// # Errors
     /// Returns [`SendError::OwnerGone`] after detach or owner release.

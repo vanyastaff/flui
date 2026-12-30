@@ -50,6 +50,8 @@ members = [
     "crates/flui-devtools",   # Profiler, timeline and inspector counters
     "crates/flui-hot-reload", # Hot reload: the dlopen reload hooks (ADR-0311)
     "crates/flui-system",     # Capability crate: launcher and file dialogs (ADR-0154)
+    "crates/flui-webview",    # Capability crate: the system's engine of web pages (ADR-0597)
+    "crates/flui-video",      # Capability crate: the system's player of videos (ADR-0604)
 
     # Examples and tools (tier-kind = "tool")
     "examples/desktop_scene",                # Hot-reloadable scene plugin, loaded by HotReloadDriver
@@ -241,11 +243,18 @@ windows-core = "0.62"
 # (`IIterable` from a `Vec`): the share sheet hands its files over in one. The
 # version `windows` 0.62 itself resolves, so no second copy.
 windows-collections = "0.3"
+# The matrices `DirectComposition` takes, which `windows` 0.62 names and does
+# not re-export. The version it resolves, so no second copy.
+windows-numerics = "0.3"
+# Edge's WebView2, over the same `windows` line.
+webview2-com = "0.39.1"
 
 # COLLECTIONS - Used by multiple crates
 smallvec = { version = "1.13", features = ["union", "const_generics", "const_new"] }
 # `HashTable`: a hash index whose keys live in the caller's own storage.
 hashbrown = { version = "0.17", default-features = false }
+# A string kept in place up to 23 bytes, behind a reference count past them.
+smol_str = "0.3.7"
 slab = "0.4.12"
 
 # SERIALIZATION - Core functionality
@@ -298,6 +307,9 @@ objc2-core-foundation = { version = "0.3.2", default-features = false }
 # accessibility API assistive technology reads (`AXUIElement`), of the same generation.
 objc2-core-graphics = { version = "0.3.2", default-features = false }
 objc2-application-services = { version = "0.3.2", default-features = false }
+# The pages of flui-webview, of the same generation. Its `WKWebView` and the delegates' methods are
+# there for macOS alone, so the crate declares what it calls of them.
+objc2-web-kit = { version = "0.3.2", default-features = false }
 dispatch2 = "0.3.1"
 block2 = "0.6.2"
 # ANDROID - the NativeActivity glue flui-native and flui-app share.
@@ -396,6 +408,8 @@ flui-native = { path = "crates/flui-native", version = "=0.1.0-dev" }
 flui-app = { path = "crates/flui-app", version = "=0.1.0-dev" }
 flui-hot-reload = { path = "crates/flui-hot-reload", version = "=0.1.0-dev" }
 flui-system = { path = "crates/flui-system", version = "=0.1.0-dev" }
+flui-webview = { path = "crates/flui-webview", version = "=0.1.0-dev" }
+flui-video = { path = "crates/flui-video", version = "=0.1.0-dev" }
 flui-material = { path = "crates/flui-material", version = "=0.1.0-dev" }
 flui-cupertino = { path = "crates/flui-cupertino", version = "=0.1.0-dev" }
 flui-devtools = { path = "crates/flui-devtools", version = "=0.1.0-dev" }
@@ -892,6 +906,8 @@ flui-cupertino = { workspace = true, optional = true }
 # Capability crates (ADR-0154 §8): the facade alone names them, each behind
 # the feature of its name under `flui::services`.
 flui-system = { workspace = true, optional = true }
+flui-webview = { workspace = true, optional = true }
+flui-video = { workspace = true, optional = true }
 
 # The product renderer a golden draws with, and the executor that waits for it
 # (feature `golden`). Not on wasm32: the browser's one thread cannot block on
@@ -944,7 +960,8 @@ testing = [
 ]
 # Goldens and screenshots of a held frame (`flui::testing::golden`, ADR-0400 §6):
 # the kit's `golden` feature drawn by flui-engine's headless renderer, which its
-# `testing` feature makes the kit's `Rasterize`.
+# `testing` feature makes the kit's `Rasterize`, and a test's window drawn by the engine
+# (`golden::window_renderer`, ADR-0406 §5).
 golden = [
     "testing",
     "flui-testing?/golden",
@@ -983,6 +1000,12 @@ ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
 # Off by default like every capability (ADR-0088 §6): `system` gives
 # `flui::services::system`, the providers of the launcher and the file dialogs.
 system = ["dep:flui-system"]
+# `web-page` gives `flui::services::web_page`, the provider of the system's engine
+# of web pages, without which a `WebView` shows its placeholder.
+web-page = ["dep:flui-webview"]
+# `video` gives `flui::services::video`, the provider of the system's player of
+# videos, without which a `VideoView` shows its placeholder.
+video = ["dep:flui-video"]
 # `HttpCapability`'s built-in provider: each host's own HTTP stack, `ureq`
 # over rustls on Linux and the BSDs, which have none (ADR-0280). Off, a widget
 # acquiring `HttpCapability` is refused as not registered and the application
@@ -1048,6 +1071,14 @@ driver = ["flui-app/driver"]
 # every span for its timeline. A filter that asks for more is told so at
 # start, through the platform's log (target `flui_log::ceiling`).
 release-max-level-info = ["flui-app/release-max-level-info"]
+
+# === Counting the heap ===
+# The application's global allocator is the system's, counted, so that its agent
+# answers what its code holds on the heap (`app.memory`, ADR-0403). `flui check`
+# turns it on to tell what an application keeps of each screen it opens and
+# closes. An application with a `#[global_allocator]` of its own does not build
+# with it.
+heap-count = []
 
 # === Core Features ===
 # Serialization of the value types, in every crate that owns some: geometry

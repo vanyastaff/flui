@@ -5,7 +5,7 @@
 
 ### Changed
 
-- **`flui-engine`**: a tick of a motion track (`AnimatedSlide`, `RenderTransform::set_track`) redraws
+- **`flui-engine`**: a tick of a motion track (`AnimatedSlide`, `RenderAnimatedTransform::with_track`) redraws
   where the moving layer was and where it is, not the whole window
   ([ADR-0530](/docs/adr/ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md)).
 - **`flui-engine`**: `RasterBackend::render` is no longer asked for a full repaint while a track

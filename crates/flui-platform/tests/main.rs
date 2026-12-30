@@ -148,5 +148,14 @@ mod popup_placement;
 mod popup_positioner;
 
 #[cfg(feature = "testing")]
+#[path = "sound.rs"]
+mod sound;
+#[cfg(feature = "testing")]
 #[path = "spelling.rs"]
 mod spelling;
+#[cfg(feature = "testing")]
+#[path = "video.rs"]
+mod video;
+#[cfg(feature = "testing")]
+#[path = "web_page.rs"]
+mod web_page;

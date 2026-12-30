@@ -16,15 +16,16 @@ impl ParagraphLayout {
     /// rightmost, white space a line ends with left out, and from the top of the first to the
     /// bottom of the last. `None` where they show nothing.
     pub(crate) fn box_of_text(&self) -> Option<Rect<f64>> {
-        let (left, right) = if self.counts_white_space() {
+        let stands_in = !self.shaping.indent().is_none();
+        let (left, right) = if stands_in || self.counts_white_space() {
             let whole = 0..self.shaping.text.len();
             self.shown_lines()
                 .filter_map(|line| self.sides_of(&line, &whole, true))
                 .reduce(around)?
         } else {
-            // Every line stands beside its box's middle or an edge of it, so no line leaves the
-            // sides of the widest.
-            let left = self.line_start(self.lines.widest);
+            // Without an indent every line stands beside its box's middle or an edge of it, so no
+            // line leaves the sides of the widest.
+            let left = self.line_start(0.0, self.lines.widest);
             (left, left + self.lines.widest)
         };
         (left < right).then(|| box_from(left, 0.0, right, self.lines.height))
@@ -85,11 +86,12 @@ impl ParagraphLayout {
             })
     }
 
-    /// Where a line that shows `width` starts in the paragraph's box: where Parley's alignment
-    /// puts a line as wide that ends hard, which no justified text stretches.
-    pub(super) fn line_start(&self, width: f32) -> f32 {
+    /// Where a line that stands `indent` in and shows `width` starts in the paragraph's box: where
+    /// Parley's alignment puts a line as wide that ends hard, which no justified text stretches.
+    pub(super) fn line_start(&self, indent: f32, width: f32) -> f32 {
         let rtl = self.shaping.is_rtl();
-        let free = self.alignment_width - width;
+        // Subtracted in the order Parley does, which rounds alike.
+        let free = self.alignment_width - indent - width;
         match self.alignment {
             _ if free <= 0.0 => {
                 if rtl {

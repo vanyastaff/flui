@@ -82,23 +82,25 @@ fn window(corner: Point, shown: bool) -> TreeNode {
                         box_node(Mounted::new(RenderOpacity::new(0.5))).child(
                             box_node(RenderStack::new()).child(at(
                                 corner,
-                                box_node(RenderTransform::new(Matrix4::scaling(0.5, 0.5, 1.0)))
+                                box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
+                                    0.5, 0.5, 1.0,
+                                ))))
+                                .child(
+                                    annotated(
+                                        RenderSemanticsAnnotations::from_configuration(labelled(
+                                            "holder",
+                                        ))
+                                        .with_container(true),
+                                    )
+                                    .label("holder")
                                     .child(
-                                        annotated(
-                                            RenderSemanticsAnnotations::from_configuration(
-                                                labelled("holder"),
-                                            )
-                                            .with_container(true),
-                                        )
-                                        .label("holder")
-                                        .child(
-                                            box_node(Mounted::new(
-                                                RenderPopup::new(popup_id()).shown(shown),
-                                            ))
-                                            .label("popup")
-                                            .child(page()),
-                                        ),
+                                        box_node(Mounted::new(
+                                            RenderPopup::new(popup_id()).shown(shown),
+                                        ))
+                                        .label("popup")
+                                        .child(page()),
                                     ),
+                                ),
                             )),
                         ),
                     ),

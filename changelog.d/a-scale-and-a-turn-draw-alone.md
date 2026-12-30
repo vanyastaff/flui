@@ -2,7 +2,8 @@
 
 - **`flui-layer`**: `TransformTrack::scale` and `TransformTrack::rotation` move a layer about a point,
   and `TransformTrack::matrix_at` answers the matrix of any track at a time.
-- **`flui-objects`**: `ValueTrack`, the motion of a `RenderAnimatedTransform`'s value in its own units.
+- **`flui-objects`**: `Movement::Track`, the shape of the motion of a `RenderAnimatedTransform`'s value in its own
+  units.
 - **`flui-animation`**: `SharedCurve::as_cubic`, `Cubic::control_points`,
   `MotionClock::runs_in_real_time` and `Vsync::runs_in_real_time`.
 

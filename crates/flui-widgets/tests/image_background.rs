@@ -35,8 +35,13 @@ fn settle(laid: &mut LaidOut) {
 /// the widget; a rebuild with equal bytes in a new buffer decodes nothing
 /// again and keeps the frame.
 ///
-/// Red-check: decode `Image::memory` in `build` (the frame shows at mount and
-/// no work is queued).
+/// Red-check: give `MemoryImage` no cache key, so that `build` decodes it (the frame shows at mount
+/// and no work is queued).
+/// ```diff
+/// src/image/local_image.rs
+/// -        Some(ImageCacheKey::memory(self.image.clone()))
+/// +        None
+/// ```
 fn memory_image_decodes_in_the_background_once_per_bytes() {
     let mut laid = lay_out(Image::memory(FIVE_BY_THREE), loose(100.0));
     assert!(
@@ -120,6 +125,14 @@ impl ImageProvider for CountedDecode {
 /// thread, and the image still shows.
 ///
 /// Red-check: skip the job when the capability is missing (nothing runs).
+/// ```diff
+/// src/image/resolve.rs
+/// +    if services.background().is_none() {
+/// +        return Box::pin(std::future::pending());
+/// +    }
+///      let provider = Rc::clone(provider);
+///      let request = request.clone();
+/// ```
 fn without_background_lanes_a_decode_job_runs_on_the_owner_thread() {
     use flui_platform::capability::ProviderContext;
     use flui_platform::{Unsupported, UnsupportedReason};
@@ -169,6 +182,11 @@ impl flui_platform::executor::Executor for Saturated {
 /// widget runs a fresh job on the owner thread.
 ///
 /// Red-check: answer the refusal as the load's failure (nothing runs).
+/// ```diff
+/// src/image/resolve.rs
+/// -                SpawnError::Saturated | SpawnError::Unavailable,
+/// +                SpawnError::Unavailable,
+/// ```
 fn a_saturated_lane_decodes_on_the_owner_thread() {
     use flui_platform::capability::ProviderContext;
     use flui_testing::scenario::{TestWindow, Tester, WindowSpec};

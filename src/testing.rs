@@ -107,13 +107,16 @@ pub mod rendering {
 /// draws in software (Mesa's lavapipe, Direct3D's WARP), or the only one there is.
 ///
 /// [`Settled::screenshot`](scenario::Settled::screenshot) draws the same frame for a page or
-/// a document with [`Goldens::renderer`](golden::Goldens::renderer). Not on wasm32, where the
-/// browser's one thread cannot wait for the adapter.
+/// a document with [`Goldens::renderer`](golden::Goldens::renderer), and
+/// [`window_renderer`](golden::window_renderer) draws every frame of a test's window. Not on
+/// wasm32, where the browser's one thread cannot wait for the adapter.
 #[cfg(all(feature = "golden", not(target_arch = "wasm32")))]
 pub mod golden {
     use std::path::PathBuf;
 
     use flui_engine::HeadlessRenderer;
+    use flui_engine::testing::WindowRenderers;
+    use flui_testing::frame::Present;
     pub use flui_testing::golden::{
         GoldenError, GoldenStore, Goldens, Held, HoldFailure, RasterAdapter, Rasterize,
         RasterizeError, Screenshot,
@@ -153,6 +156,42 @@ pub mod golden {
             Ok(renderer) => Goldens::new(store, failures, renderer),
             Err(error) => Goldens::without_renderer(store, failures, error),
         }
+    }
+
+    /// A renderer of a window, opened or refused.
+    type Opened = Result<Box<dyn Present>, RasterizeError>;
+
+    /// What [`TestWindow::drawn_by`](super::scenario::TestWindow::drawn_by) takes to draw a
+    /// test's window by the engine: each call opens a renderer that has kept nothing, on one
+    /// device, the machine's software adapter where it has one (ADR-0406 §5), and builds the
+    /// pipelines its frames draw with.
+    ///
+    /// The window then keeps an image between its frames, and
+    /// [`Tester::recompute`](super::scenario::Tester::recompute) holds it to the scene drawn
+    /// whole:
+    ///
+    /// ```no_run
+    /// use flui::prelude::*;
+    /// use flui::testing::golden;
+    /// use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
+    ///
+    /// let renderer = golden::window_renderer().expect("this machine draws");
+    /// let window = TestWindow::new(WindowSpec::new(160, 100)).drawn_by(renderer);
+    /// let mut t = Tester::mount_in(Center::new().child(Text::new("Hello")), window);
+    /// t.recompute();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When the machine has no usable GPU adapter, a software one included.
+    pub fn window_renderer() -> Result<impl Fn((u32, u32)) -> Opened + 'static, RasterizeError> {
+        let renderers = pollster::block_on(async {
+            match WindowRenderers::try_new_in_software().await {
+                Ok(renderers) => Ok(renderers),
+                Err(_) => WindowRenderers::try_new().await,
+            }
+        })?;
+        Ok(move |size: (u32, u32)| -> Opened { Ok(Box::new(renderers.open(size)?)) })
     }
 
     /// The renderer on the adapter of the machine that is `named`, else on its software one,

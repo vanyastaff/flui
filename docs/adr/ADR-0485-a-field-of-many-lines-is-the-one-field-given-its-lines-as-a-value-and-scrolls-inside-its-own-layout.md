@@ -79,6 +79,10 @@ The widget puts a `Scrollable` around a field of many lines for the finger, the 
 wheel. That scrollable is part of the control: it takes no focus and publishes no scroll node of its
 own. At its end the field leaves the wheel to the scrollable around it.
 
+A press or a drag of the mouse that selects a paragraph leaves the caret past its break. When only
+that is below the last line the field shows, the field of many lines does not scroll to it, so the
+text stays under the pointer.
+
 Focus that comes from the keyboard or from the program shows the caret. Focus from a press in the
 field moves no text: the finger is on a line, and that line stays under it.
 
@@ -108,6 +112,7 @@ Ctrl+Enter and Cmd+Enter are left to the shortcuts above the field. A line break
 | Home, End | scroll to the text's end; with Shift, select to it | the line's end; with Ctrl, the text's |
 | Cmd+arrow | the line's end, the text's end | |
 | Option+Up, Option+Down | the paragraph's end | |
+| Ctrl+Up, Ctrl+Down | | the paragraph's start, or the one on that side of it |
 
 A caret at a soft wrap has two places on screen, so the controller keeps the caret's affinity: End
 stays on the line it was pressed in.

@@ -7,9 +7,9 @@
 
 use crate::input::android::keys::{
     DeadChars, DeadKeyComposer, KEYCODE_MENU, MappedChar, character_meta_state, key_composition,
-    physical_key, unnamed_key,
+    modifiers_of_meta_state, physical_key, unnamed_key,
 };
-use flui_platform::input::keyboard::{Code, ImeComposition, Key, NamedKey};
+use flui_platform::input::keyboard::{Code, ImeComposition, Key, Modifiers, NamedKey};
 
 /// A key's position is what the kernel's scan code says: a French keyboard's
 /// layout makes the key at Q `KEYCODE_A`, which is what it types, not where it
@@ -207,4 +207,30 @@ fn a_hardware_dead_key_composes_with_the_next_key() {
         Key::Dead(Some('´')),
         "a dead key's release names its accent"
     );
+}
+
+/// Every flag a meta state has of its own for a modifier or a lock is read;
+/// what a side's flag adds is not a modifier FLUI names.
+#[test]
+fn a_meta_state_says_which_modifiers_are_held() {
+    for (name, meta_state, modifiers) in [
+        ("none", 0, Modifiers::NONE),
+        ("Shift, left", 0x41, Modifiers::SHIFT),
+        ("Ctrl, left", 0x3000, Modifiers::CONTROL),
+        ("Meta, right", 0x5_0000, Modifiers::META),
+        ("Sym", 0x4, Modifiers::SYMBOL),
+        ("Fn", 0x8, Modifiers::FN),
+        ("Caps Lock", 0x10_0000, Modifiers::CAPS_LOCK),
+        ("Num Lock", 0x20_0000, Modifiers::NUM_LOCK),
+        ("Scroll Lock", 0x40_0000, Modifiers::SCROLL_LOCK),
+        ("Alt, left", 0x12, Modifiers::ALT),
+        ("Alt, right, AltGr on some key maps", 0x22, Modifiers::ALT),
+        (
+            "Ctrl and Shift with Num Lock on",
+            0x20_1001,
+            Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::NUM_LOCK,
+        ),
+    ] {
+        assert_eq!(modifiers_of_meta_state(meta_state), modifiers, "{name}");
+    }
 }

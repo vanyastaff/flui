@@ -387,6 +387,10 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(
         flui::interaction::FocusNodeChangeCallback,
     ) -> flui_sdk::interaction::FocusNodeChangeCallback = |x| x;
+    let _: fn(
+        flui::interaction::FocusRequestOutcome,
+    ) -> flui_sdk::interaction::FocusRequestOutcome = |x| x;
+    let _: fn(flui::interaction::FocusScopeNode) -> flui_sdk::interaction::FocusScopeNode = |x| x;
     let _: fn(flui::interaction::GestureProfiles) -> flui_sdk::interaction::GestureProfiles = |x| x;
     let _: fn(flui::interaction::GestureSettings) -> flui_sdk::interaction::GestureSettings = |x| x;
     let _: fn(flui::interaction::GestureArena) -> flui_sdk::interaction::GestureArena = |x| x;
@@ -619,6 +623,8 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_interaction::events::PointerEventExt;",
         "pub use flui_interaction::focus::FocusNode;",
         "pub use flui_interaction::focus::FocusNodeChangeCallback;",
+        "pub use flui_interaction::focus::FocusRequestOutcome;",
+        "pub use flui_interaction::focus::FocusScopeNode;",
         "pub use flui_interaction::gesture::ArenaMembership;",
         "pub use flui_interaction::gesture::AxisLock;",
         "pub use flui_interaction::gesture::BeginContactError;",
@@ -764,6 +770,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::SrgbColor;",
         "pub use flui_platform::SubmitError;",
         "pub use flui_platform::SystemPreferences;",
+        "pub use flui_platform::SystemUiOverlayStyle;",
         "pub use flui_platform::TargetPlatform;",
         "pub use flui_platform::TextWeightPreference;",
         "pub use flui_platform::Unsupported;",

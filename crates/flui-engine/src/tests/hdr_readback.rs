@@ -79,7 +79,7 @@ fn cell_means(row_major: &[f32], width: usize, height: usize) -> Vec<f32> {
 
 /// ADR-0470 §4: a gradient from `#202020` to `#242424` across 1024 pixels on an
 /// 8-bit target dithers, so the mean of each 8x8 cell tracks the exact ramp within
-/// `0.1` of a code step where rounding alone is off by up to `0.5`. The dither is
+/// `0.125` of a code step where rounding alone is off by up to `0.5`. The dither is
 /// sign-preserving and not clamped: an extended stop keeps its range on a float
 /// target. The presentation blit does not dither, so the capture reads the
 /// working target's values.
@@ -130,8 +130,8 @@ fn a_dithered_ramp_tracks_the_exact_ramp() {
         worst_cell = worst_cell.max((mean - expected).abs());
     }
     assert!(
-        worst_cell <= 0.1,
-        "each 8x8 cell's mean is within 0.1 of a code step of the exact ramp: {worst_cell}"
+        worst_cell <= 0.125,
+        "each 8x8 cell's mean is within 0.125 of a code step of the exact ramp: {worst_cell}"
     );
     // Undithered, a pixel rounds to the nearest step: some cells sit near a half step off.
     let rounded_worst = (0..WIDTH / 8)

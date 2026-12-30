@@ -1,7 +1,7 @@
 ### Added
 
 - `flui-native`: deactivate the Windows UI Automation accessibility bridge on `WM_SETTINGCHANGE` when both `SPI_GETSCREENREADER` and `UiaClientsAreListening` report no active screen reader or UIA client.
-- `flui-native`: read the browser's computed root `font-size` (`<html>` divided by 16 px) into `SystemPreferences::text_scale` in `preferences/web.rs`.
+- `flui-native`: read the text scale a browser gives the page into `SystemPreferences::text_scale`: the font size chosen in the browser and the scale of the system.
 
 ### Fixed
 

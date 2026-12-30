@@ -155,7 +155,11 @@ impl RenderBox for FullOpacity {
 
 /// A leaf that paints with `paint`.
 fn leaf(paint: impl Fn(&mut CustomPaintContext<'_>) + 'static) -> TreeNode {
-    box_node(RenderCustomPaint::new(Some(draw(paint)), None, area_size()))
+    box_node(Mounted::new(RenderCustomPaint::new(
+        Some(draw(paint)),
+        None,
+        area_size(),
+    )))
 }
 
 /// A node that paints `behind`, then its `child`, then `over`.
@@ -164,11 +168,11 @@ fn around(
     child: TreeNode,
     over: impl Fn(&mut CustomPaintContext<'_>) + 'static,
 ) -> TreeNode {
-    box_node(RenderCustomPaint::new(
+    box_node(Mounted::new(RenderCustomPaint::new(
         Some(draw(behind)),
         Some(draw(over)),
         area_size(),
-    ))
+    )))
     .child(child)
 }
 
@@ -673,9 +677,12 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "12 px under a layer that scales by 2 is large text",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0))).child(leaf(
-                    |ctx| write(ctx, grey_against_white(3.5), 12.0, FontWeight::NORMAL),
-                )),
+                box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
+                    2.0, 2.0, 1.0,
+                ))))
+                .child(leaf(|ctx| {
+                    write(ctx, grey_against_white(3.5), 12.0, FontWeight::NORMAL);
+                })),
                 nothing,
             ),
             Expect::Meets(3.0),
@@ -684,7 +691,8 @@ fn a_text_is_judged_only_against_a_colour_the_scene_proves_is_behind_it() {
             "a text under a layer that rotates",
             around(
                 move |ctx| fill(ctx, white),
-                box_node(RenderTransform::new(Matrix4::rotation_z(0.3))).child(leaf(write_black)),
+                box_node(Mounted::new(RenderTransform::new(Matrix4::rotation_z(0.3))))
+                    .child(leaf(write_black)),
                 nothing,
             ),
             unresolved,
@@ -1424,11 +1432,11 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
             Expect::Meets(4.5),
         ),
         (
-            "a text under a leader is read where the scene draws it: shifted by the leader's offset",
+            "a text in a leader is drawn where the padding moves it, and read there",
             around(
                 |ctx| {
                     ctx.canvas().draw_rect(
-                        Rect::from_ltrb(200.0, 0.0, 300.0, 80.0),
+                        Rect::from_ltrb(100.0, 0.0, 200.0, 80.0),
                         &Paint::fill(Color::WHITE),
                     );
                 },
@@ -1454,7 +1462,7 @@ fn a_layer_changes_what_is_behind_a_text_only_as_it_clips_moves_or_blends() {
                 box_node(RenderFlex::row())
                     .child(
                         box_node(Mounted::new(RenderLeaderLayer::new(follow))).child(box_node(
-                            RenderCustomPaint::new(None, None, Size::new(40.0, 40.0)),
+                            Mounted::new(RenderCustomPaint::new(None, None, Size::new(40.0, 40.0))),
                         )),
                     )
                     .child(
@@ -2186,9 +2194,9 @@ fn a_paint_whose_extent_is_not_finite_touches_every_text_before_it() {
     // Each scale has a finite determinant, so the transform paints; three of them multiply past `f64`.
     let huge = Matrix4::scaling(1e103, 1e103, 1.0);
     let under_huge = |child: TreeNode| {
-        box_node(RenderTransform::new(huge)).child(
-            box_node(RenderTransform::new(huge))
-                .child(box_node(RenderTransform::new(huge)).child(child)),
+        box_node(Mounted::new(RenderTransform::new(huge))).child(
+            box_node(Mounted::new(RenderTransform::new(huge)))
+                .child(box_node(Mounted::new(RenderTransform::new(huge))).child(child)),
         )
     };
     let rows: Vec<(&'static str, TreeNode)> = vec![
@@ -2226,9 +2234,9 @@ fn a_paint_whose_extent_is_not_finite_touches_every_text_before_it() {
 #[test]
 fn a_text_under_two_turns_is_judged_on_the_fill_it_is_drawn_on() {
     let turned = |child| {
-        box_node(RenderTransform::new(Matrix4::rotation_y(
+        box_node(Mounted::new(RenderTransform::new(Matrix4::rotation_y(
             std::f64::consts::FRAC_PI_4,
-        )))
+        ))))
         .child(child)
     };
     let texts = judged(around(

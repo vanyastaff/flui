@@ -2691,11 +2691,11 @@ fn win32_readback(hwnd: HWND) -> Readback {
 }
 
 /// The contract's material the desktop window manager draws behind `hwnd`:
-/// `DWMSBT_NONE` is `Opaque` and `DWMSBT_MAINWINDOW` (Mica) is `System`;
+/// `DWMSBT_AUTO` is `Opaque` and `DWMSBT_MAINWINDOW` (Mica) is `System`;
 /// another backdrop, or a build without the attribute, has no name here.
 fn system_backdrop(hwnd: HWND) -> Option<flui_platform::WindowMaterial> {
     use windows::Win32::Graphics::Dwm::{
-        DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWM_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     };
     let mut backdrop = DWM_SYSTEMBACKDROP_TYPE::default();
     // SAFETY: a query of the live window; the out-parameter is a stack local
@@ -2709,7 +2709,7 @@ fn system_backdrop(hwnd: HWND) -> Option<flui_platform::WindowMaterial> {
         )
     };
     match (read.is_ok(), backdrop) {
-        (true, DWMSBT_NONE) => Some(flui_platform::WindowMaterial::Opaque),
+        (true, DWMSBT_AUTO) => Some(flui_platform::WindowMaterial::Opaque),
         (true, DWMSBT_MAINWINDOW) => Some(flui_platform::WindowMaterial::System),
         _ => None,
     }
@@ -2743,16 +2743,25 @@ fn listen_for_snapshots(window: &Opened) -> Arc<CrossThreadMutex<Vec<Heard>>> {
 }
 
 /// `heard` saw the metrics move from `before`, and every snapshot is what
-/// Win32 reported then.
-fn the_snapshots_carry_each_resize(heard: &[Heard], before: WindowMetrics) {
+/// Win32 reported then or, for a size drawn before the window takes it
+/// (ADR-0523 §1), reported later. A size the window did not take is taken back
+/// at once: the next snapshot is Win32's. `after` is what it reports past the
+/// last.
+fn the_snapshots_carry_each_resize(
+    heard: &[Heard],
+    before: WindowMetrics,
+    after: Option<WindowMetrics>,
+) {
     assert!(
         heard.iter().any(|heard| heard.published != Some(before)),
         "no resize was heard: {heard:?}"
     );
-    for heard in heard {
-        assert_eq!(
-            heard.published, heard.reported,
-            "a snapshot is what Win32 reported"
+    for (at, snapshot) in heard.iter().enumerate() {
+        let mut later = (heard[at..].iter().map(|heard| heard.reported)).chain([after]);
+        let taken_back = (heard.get(at + 1)).is_some_and(|next| next.published == next.reported);
+        assert!(
+            taken_back || later.any(|reported| reported == snapshot.published),
+            "a snapshot is of a size Win32 has or takes yet: number {at} of {heard:?}, then {after:?}"
         );
     }
 }
@@ -3926,7 +3935,13 @@ fn a_live_resize_publishes_inside_its_modal_loop() {
     let inside = steps.lock().clone();
     done.store(true, Ordering::SeqCst);
     sizer.join().expect("the sizing thread");
-    the_snapshots_carry_each_resize(&inside, before);
+    let after = win32_readback(hwnd).metrics;
+    the_snapshots_carry_each_resize(&inside, before, after);
+    assert_eq!(
+        window.state().metrics,
+        after,
+        "the window kept what it told last"
+    );
     let grown = window.state().metrics.expect("drawable");
     assert!(
         grown.physical().width > before.physical().width,

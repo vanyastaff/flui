@@ -13,6 +13,10 @@ use super::PipelineOwner;
 
 impl PipelineOwner {
     /// Sets the callback for when a visual update is needed.
+    ///
+    /// The callback asks the host for a frame and runs none itself. A mark made through a
+    /// [`LocalRenderInvalidationHandle`](crate::pipeline::LocalRenderInvalidationHandle) while the wake
+    /// of another such mark runs is drained by that frame, and asks for no other.
     pub fn set_on_need_visual_update<F>(&mut self, callback: F)
     where
         F: Fn() + Send + Sync + 'static,

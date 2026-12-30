@@ -404,14 +404,28 @@ mod png_chunks;
 mod recording;
 #[path = "rich_text_example.rs"]
 mod rich_text_example;
+#[path = "scene3d_animations.rs"]
+mod scene3d_animations;
+#[path = "scene3d_bent_rays.rs"]
+mod scene3d_bent_rays;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
+#[path = "scene3d_cutout_rays.rs"]
+mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_layout.rs"]
+mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
 mod scene3d_glb_maps;
+#[path = "scene3d_morph_targets.rs"]
+mod scene3d_morph_targets;
+#[path = "scene3d_poses.rs"]
+mod scene3d_poses;
+#[path = "scene3d_skins.rs"]
+mod scene3d_skins;
 
 #[test]
 fn scene3d_contract() {
@@ -826,6 +840,10 @@ fn text_rewrap_contract() {
                 tr::any_text_dragged_lays_out_what_a_fresh_one_does,
             ),
             (
+                "a_text_taken_to_another_box_is_what_a_fresh_one_is",
+                tr::a_text_taken_to_another_box_is_what_a_fresh_one_is,
+            ),
+            (
                 "a_paragraph_nobody_reads_is_laid_out_by_addition",
                 tr::a_paragraph_nobody_reads_is_laid_out_by_addition,
             ),
@@ -860,6 +878,18 @@ fn text_rewrap_contract() {
             (
                 "a_measure_collects_no_glyph",
                 tr::a_measure_collects_no_glyph,
+            ),
+            (
+                "an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley",
+                tr::an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley,
+            ),
+            (
+                "a_measure_of_a_gradient_copies_no_layout",
+                tr::a_measure_of_a_gradient_copies_no_layout,
+            ),
+            (
+                "a_measure_places_no_line_for_what_is_beside_its_glyphs",
+                tr::a_measure_places_no_line_for_what_is_beside_its_glyphs,
             ),
             (
                 "a_recolour_before_the_first_drawing_is_drawn",
@@ -1557,6 +1587,10 @@ fn recording_contract() {
                 recording::a_count_a_shadow_may_not_be_in_is_told_of,
             ),
             (
+                "a_count_of_what_is_beside_glyphs_is_told_of",
+                recording::a_count_of_what_is_beside_glyphs_is_told_of,
+            ),
+            (
                 "a_buffer_handed_to_a_measure_leaves_its_extent",
                 recording::a_buffer_handed_to_a_measure_leaves_its_extent,
             ),
@@ -2044,6 +2078,14 @@ fn decoration_contract() {
                 "a_decorations_gradient_paints_over_an_opaque_paint",
                 decoration_unit::a_decorations_gradient_paints_over_an_opaque_paint,
             ),
+            (
+                "a_fill_becomes_a_gradient_without_going_out",
+                decoration_unit::a_fill_becomes_a_gradient_without_going_out,
+            ),
+            (
+                "decorations_of_the_same_parts_blend_evenly",
+                decoration_unit::decorations_of_the_same_parts_blend_evenly,
+            ),
         ],
     );
 }
@@ -2373,6 +2415,10 @@ fn golden_store_contract() {
             (
                 "another_adapter_cannot_verify_and_blesses_nothing",
                 gs::another_adapter_cannot_verify_and_blesses_nothing,
+            ),
+            (
+                "another_adapter_is_held_to_look_alike_where_the_record_says_how",
+                gs::another_adapter_is_held_to_look_alike_where_the_record_says_how,
             ),
             (
                 "a_bless_rewrites_only_a_changed_reference",
@@ -3089,6 +3135,60 @@ fn text_wrap_contract() {
             (
                 "a_dragged_balanced_text_is_what_a_fresh_one_is",
                 tw::a_dragged_balanced_text_is_what_a_fresh_one_is,
+            ),
+        ],
+    );
+}
+#[path = "text_indent.rs"]
+mod text_indent;
+
+/// Lines that stand in from the side they start at (ADR-0584).
+#[test]
+fn text_indent_contract() {
+    use text_indent as ti;
+    run_cases(
+        "text_indent",
+        &[
+            (
+                "an_indent_moves_the_lines_it_names",
+                ti::an_indent_moves_the_lines_it_names,
+            ),
+            (
+                "an_indent_is_from_the_side_the_text_starts_at",
+                ti::an_indent_is_from_the_side_the_text_starts_at,
+            ),
+            (
+                "an_indented_text_fits_the_widths_it_says",
+                ti::an_indented_text_fits_the_widths_it_says,
+            ),
+            ("a_cut_line_stands_in", ti::a_cut_line_stands_in),
+            (
+                "the_caret_of_an_empty_text_stands_in",
+                ti::the_caret_of_an_empty_text_stands_in,
+            ),
+            (
+                "a_dragged_indented_paragraph_asks_nothing_of_parley",
+                ti::a_dragged_indented_paragraph_asks_nothing_of_parley,
+            ),
+            (
+                "an_indent_that_is_no_length_is_refused",
+                ti::an_indent_that_is_no_length_is_refused,
+            ),
+            (
+                "the_narrowest_box_has_room_for_what_stands_in",
+                ti::the_narrowest_box_has_room_for_what_stands_in,
+            ),
+            (
+                "an_empty_line_stands_in_past_a_narrow_box",
+                ti::an_empty_line_stands_in_past_a_narrow_box,
+            ),
+            (
+                "a_text_is_kept_apart_from_the_same_one_with_another_indent",
+                ti::a_text_is_kept_apart_from_the_same_one_with_another_indent,
+            ),
+            (
+                "balanced_and_hyphenated_lines_stand_in",
+                ti::balanced_and_hyphenated_lines_stand_in,
             ),
         ],
     );

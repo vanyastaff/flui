@@ -33,8 +33,13 @@ fn reported_faults(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<GpuFault>>> {
     faults
 }
 
-/// Red-check: drop the inline path's `take_gpu_fault` in `RasterSlot` and
-/// the runtime reports no fault.
+/// Red-check: take the inline path's GPU fault in `RasterSlot` and hand it to nobody, and the
+/// runtime reports no fault.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            .try_with(|host| host.take_last_fault(address))
+/// +            .try_with(|host| host.take_last_fault(address).filter(|_| false))
+/// ```
 #[test]
 fn an_inline_frame_the_gpu_refused_reports_its_fault_to_the_runtime() {
     let (mut ui_runtime, mut slot, slots) = window_shown();
@@ -49,8 +54,12 @@ fn an_inline_frame_the_gpu_refused_reports_its_fault_to_the_runtime() {
     assert_eq!(*faults.borrow(), [GpuFault::OutOfMemory], "reported once");
 }
 
-/// Red-check: settle without `.fault(settlement.fault)` in the host's
-/// settlement and the runtime reports no fault.
+/// Red-check: settle without the fault in the host's settlement and the runtime reports no fault.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                    .fault(settlement.fault),
+/// +                    .fault(None),
+/// ```
 #[test]
 fn a_threaded_frame_the_gpu_refused_reports_its_fault_to_the_runtime() {
     let mut ui_runtime = UiRuntime::for_test();

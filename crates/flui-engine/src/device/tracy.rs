@@ -24,7 +24,7 @@ use super::timestamps::{PASS_PAIRS, kept_pair};
 /// timed frame: GPU clocks reset in low-power states.
 const RECALIBRATE_AFTER: Duration = Duration::from_millis(100);
 
-/// The span of a frame's passes, with when the queue took the frame.
+/// The span of a frame's passes, with the last instant before the queue was handed the frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FrameStamps {
     pub(crate) begin: u64,
@@ -126,7 +126,7 @@ impl SlotZones {
     }
 
     /// The GPU's clock now, estimated from `frame`'s first stamp and the CPU
-    /// instant the queue took it: the error is the idle queue's
+    /// instant before its submission: the error is the idle queue's
     /// submit-to-start latency, and nothing waits on the GPU.
     fn gpu_now(&self, frame: FrameStamps) -> i64 {
         let since = frame

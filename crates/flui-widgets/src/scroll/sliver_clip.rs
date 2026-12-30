@@ -2,15 +2,11 @@
 //! rectangle over the extent it can paint in, kept clear of a pinned sliver's overlap.
 
 use flui_foundation::CreationSite;
-use flui_objects::{
-    ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
-    SliverClipGeometry,
-};
+use flui_objects::{ClipOverlapBehavior, RenderSliverClipRRect, RenderSliverClipRect};
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{BoxedView, IntoView, RenderView, ViewExt};
+use flui_view::{BoxedView, ConfiguredView, IntoView, RenderObjectContext, ViewExt};
 
 /// Clips a **sliver** child to a rectangle over everything it can paint, scrolled off or not.
 ///
@@ -99,34 +95,18 @@ impl SliverClipRRect {
     }
 }
 
-/// Writes the configuration both widgets share onto `render`.
-fn configure<S: SliverClipGeometry>(
-    render: &mut RenderSliverClip<S>,
-    clip_behavior: Clip,
-    overlap_behavior: ClipOverlapBehavior,
-) -> RenderUpdateImpact {
-    render.set_clip_behavior(clip_behavior) | render.set_overlap_behavior(overlap_behavior)
-}
-
-impl RenderView for SliverClipRect {
+impl ConfiguredView for SliverClipRect {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderSliverClipRect;
+    type Render = RenderSliverClipRect;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render = RenderSliverClipRect::new();
-        let _ = configure(&mut render, self.clip_behavior, self.overlap_behavior);
-        render
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        configure(render, self.clip_behavior, self.overlap_behavior)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderSliverClipRect>,
+    ) -> RenderSliverClipRect {
+        RenderSliverClipRect::new()
+            .with_clip_behavior(self.clip_behavior)
+            .with_overlap_behavior(self.overlap_behavior)
     }
 
     fn has_children(&self) -> bool {
@@ -138,27 +118,19 @@ impl RenderView for SliverClipRect {
     }
 }
 
-impl RenderView for SliverClipRRect {
+impl ConfiguredView for SliverClipRRect {
     type Protocol = SliverProtocol;
-    type RenderObject = RenderSliverClipRRect;
+    type Render = RenderSliverClipRRect;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
-        let mut render = RenderSliverClipRRect::new();
-        let _ = configure(&mut render, self.clip_behavior, self.overlap_behavior)
-            | render.set_border_radius(self.border_radius);
-        render
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render: &mut Self::RenderObject,
-    ) -> RenderUpdateImpact {
-        configure(render, self.clip_behavior, self.overlap_behavior)
-            | render.set_border_radius(self.border_radius)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderSliverClipRRect>,
+    ) -> RenderSliverClipRRect {
+        RenderSliverClipRRect::new()
+            .with_border_radius(self.border_radius)
+            .with_clip_behavior(self.clip_behavior)
+            .with_overlap_behavior(self.overlap_behavior)
     }
 
     fn has_children(&self) -> bool {

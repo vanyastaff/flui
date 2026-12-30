@@ -90,7 +90,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 |---------|--------------|
 | `flui create [NAME]` | Scaffold a project from a template. Prompts when `NAME` is omitted and a terminal is attached. |
 | `flui run` | Build and run with hot reload; hot-keys while running. |
-| `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with the view that took the time, the screen defects. See [Checking an app in one run](#checking-an-app-in-one-run). |
+| `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with the view that took the time, the screen defects, the ways there and back that leave memory behind. See [Checking an app in one run](#checking-an-app-in-one-run). |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. See [From the command line](#from-the-command-line). |
 | `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step. See [Looking into a running app](#looking-into-a-running-app). |
@@ -296,7 +296,7 @@ The agent's client launches `flui mcp` in the same project; an application `flui
 made registers it in `.mcp.json`:
 
 ```json
-{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp", "--caps", "control"] } } }
+{ "mcpServers": { "flui": { "command": "flui", "args": ["mcp", "--caps", "control,layout"] } } }
 ```
 
 `flui mcp` finds the session from the nearest `target/flui-agent.json`
@@ -312,12 +312,13 @@ lists the core ones, and `--caps` adds groups:
 | Group | Tools |
 |-------|-------|
 | core | `window_list`, `window_snapshot` (the accessibility tree), `window_screenshot` (an image), `window_log` (panics a view or a callback contained, dropped frames), `element_locate`, `element_tap`, `element_type_text`, `element_press_keys`, `element_scroll_into_view`, `element_perform_action`, `audit_screen` (what is wrong with the screen: content with no room, cut text, a control nobody can reach, name or read), `wait_until`, `session_close` (let the app go) |
-| `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_explore` (looks for what nobody tried), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
+| `control` | `app_launch` (builds and starts the app, where you allow it), `app_reload`, `app_process`, `app_memory` (what the app holds on its heap), `app_check` (a report with a score: failures, late frames, screen defects, memory that stays), `app_explore` (looks for what nobody tried, and audits each screen), `app_trail` (which of the application's code ran), `clock_set` (pause and step animations), `wait_settled`, `wait_frames`, `window_placement`, `window_environment` (the user's preferences and what the widgets make of them), `window_dialog`, `dialog_set_answerer` and `dialog_answer` (a dialog of the system, answered in its place), `app_build`, `app_config` and the overlays |
 | `input` | the other gestures (a drag, a swipe, a pinch, a long press), raw input, `element_actionability` and the input journal |
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot` |
 | `record` | `window_announcements` |
 | `perf` | `perf_start` and `perf_stop` |
+| `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line; `window_layout_shifts`: what an edit moved, against the screen from before the last reload |
 
 A tool that reaches past the app is listed only where you allow it: with `--caps control --allow files`
 `dialog_answer_path` answers an open file dialog with paths of the machine the app runs on, any of
@@ -549,7 +550,8 @@ flui drive explore -o tests/basket.rs                       # writes what it fin
 What it finds is shortened first: the app is started again and again, until no step can be left out.
 It prints the steps that are left, how often they fail, the taps that did nothing at all and the operations the app
 refused with all the values they were given, and exits 1
-where it found a failure or the app did not start. With `--json` that is one `drive.exploration` event.
+where it found a failure or the app did not start. Every screen on the way is audited too (`audit.screen`): each
+kind of defect is told once, with its element and the shortest way to it, and changes no exit code. With `--json` that is one `drive.exploration` event.
 Ctrl-C ends the search and tells what it found by then. `--example` and `--package` explore another binary
 of the workspace in the directory of its package, with its own identifier, assets and `[platforms]`, and what
 follows `--` is handed to the app.
@@ -559,8 +561,8 @@ no harm, or name what to leave alone with `--avoid`.
 
 An agent asks a `flui run --agent` of the same project for it: `app_explore` of `flui mcp`, or
 `flui drive app explore`. The run builds the sources as they are and explores processes of its own, one
-exploration at a time, for `seconds` (30) and up to a minute more to shorten what it found. The answer has
-the failure, the steps to it and the source of a Rust test. An exploration nobody waits for any more is
+exploration or check at a time, for `seconds` (30) and up to a minute more to shorten what it found. The answer has
+the failure, the steps to it and the source of a Rust test, and the defects of the screens it came by. An exploration nobody waits for any more is
 ended. A run that serves no run endpoint (`--no-hot-reload`, `--release`) has no `app_explore`, and one that
 starts the app on a device, in a simulator or in a page answers `not_supported`. The app the agent is
 connected to goes on as it was, one that keeps a single instance too: a process a driver starts runs beside it.
@@ -645,6 +647,8 @@ flui check                       # 200 steps or 45 seconds of steps, whichever e
 flui check --for 2m --seed 7     # longer, by other steps
 flui check --example gallery     # an example, with the features it requires
 flui check --min-score 80        # exits 1 under 80, for a script
+flui check --save base.json      # keeps the report
+flui check --against base.json   # what is new since, and exits 1 for that alone
 flui --json check                # the whole report as one `check.report` event
 ```
 
@@ -652,7 +656,7 @@ The report of an application with a panic behind one of its buttons, less the li
 often the steps failed:
 
 ```text
-acceptance_app_faults: 70 of 100, failing
+acceptance_app_faults: 75 of 100, failing
 108 steps, 4 screens, 482 frames in 41 s
 
   Failures  20/40  1 found
@@ -660,23 +664,26 @@ acceptance_app_faults: 70 of 100, failing
                    95 of 100 frames under 6.5 ms, the longest 15.3 ms
                    a step's window named no one refresh period: its frames are judged against 60 Hz
   Screen    20/30  2 defects
+  Memory    20/20  2 ways there and back, repeated: none left 4 KiB or more each time
 
 FAILURES
 callback_panic: injected fault: pressing Save note panics
   1. tap button "Save note"
 ```
 
-The score has three parts:
+The score has four parts:
 
 | Part | Points | What costs them |
 |------|--------|-----------------|
 | Failures | 40 | 20 for each failure of the exploration: a panic, a hang, a failure in the log, input left held. The steps that reach it are shortened, as `flui drive explore` shortens them. |
 | Speed | 30 | The time frames ran past their refresh period for each second measured. Under 5 ms a second all 30 stay and at 10 ms half are left, the two bounds Apple gives for its hitch time ratio; at 20 ms none are. A span keeps its 64 longest frames: where a step presented more and all of those ran late, the report says the late time is a floor. A span that names no one refresh period is judged against 60 Hz, and the report says so. |
 | Screen | 30 | 5 for each defect `audit.screen` finds on a screen the steps led to: a control with no name, too small a target, text cut or of low contrast, a control no key reaches. A defect is one rule in one wording, however many elements and screens show it. The rules an audit could not run are named. |
+| Memory | 20 | 10 for each way there and back that leaves memory behind each time it is gone. |
 
-A part that could not be judged (speed where no frame was measured, the screen where the app
-answered no audit) is left out, and the score is taken over the others. 90 and above is `good`,
-50 and above `needs work`, under 50 `critical`, and a run with a failure is `failing` whatever
+A part that could not be judged (speed where no frame was measured, the screen where the app answered
+no audit, memory where no way led back or the app does not count) is left out, and the score is taken
+over the others, to 100. 90 and above is `good`, 50 and above `needs work`, under 50 `critical`,
+and a run with a failure is `failing` whatever
 its score.
 
 Under the score each finding has the step that shows it and the place it points at:
@@ -688,17 +695,83 @@ Under the score each finding has the step that shows it and the place it points 
   is named with what lets it be skipped: `#[derive(ViewValue)]` on a field's type, `PartialEq` on
   an enum, `should_skip_rebuild` in a hand-written `View`. A view of a crate named `flui` or
   `flui_…` other than the package checked is taken for the framework's and not named.
+- **Memory that stays** names each way there and back that left more on the heap every time, by its
+  steps and the bytes a time: `about 22.1 KiB stay each time: tap button "Archive", then tap button
+  "Cancel"`.
 - **Screen defects** carry the rule, what `audit.screen` says of it, the step after which it
   first showed, how many of the audits showed it and the most elements one of them showed it on.
 - **Controls that did nothing** are the taps after which no code ran and the tree stayed as it was.
 
 The last line is the command that takes the same steps again. The same seed takes the same steps
-only while the application stays as it is. `--for` bounds the steps; a failure found is then
-shortened for as long again at most, each failure for itself.
+only while the application stays as it is. `--for` bounds the steps; the ways there and back are then
+repeated for as long again at most, and a failure found is shortened for as long again at most,
+each failure for itself.
+
+The ways repeated are those the steps found: from a screen to another and back to the first as it was,
+a dialog opened and closed among them. Each is gone 10 to 50 times, so what a cache fills with the first
+times is not taken for a leak. A way is said to leave memory behind where that goes on at the same pace,
+4 KiB a time and more. One that is not told in the time is counted under the score and costs nothing.
+What does not grow by about the same each time is not found: a list whose storage doubles now and then,
+or a screen that keeps what it holds until it is replaced by the next one.
+
+What counts is what the Rust code of the application and of FLUI holds. The heap the system counts holds
+the graphics driver's buffers too, which grow by megabytes as it warms up. So the check builds with the
+`heap-count` feature of `flui`, whose allocator is the system's with a counter: the first check after a
+`flui run` compiles the crate `flui` and the application again, and later ones do not. An application with a
+`#[global_allocator]` of its own does not build with it: each check shows that error, builds again as it is,
+and does not judge the memory. Nor does it for one that names `flui-app` and not `flui`.
+
+`--save FILE` keeps the report, and `--against FILE` holds a later check of the same application
+against it: before a change and after it, or on every run of a branch against the one of `main`.
+
+```text
+SINCE THE EARLIER CHECK, WHICH SCORED 95
+  frames ran 0.2 ms late a second, 0.0 ms then
+  new failure: callback_panic: injected fault: pressing Save note panics
+  defect not seen this time: target_size: this button's hit region is 62.92 × 16.8 logical px, …
+```
+
+Such a check exits 1 for a failure or a kind of defect the earlier one had not, or a way that leaves
+memory behind and did not then, and not for those it had; `--min-score` holds beside it. A failure
+is told as `flui drive explore` tells one from another.
+A kind of defect is a rule and its wording without the place, the size and the colours of the
+control, so a button that moved is not a new one. Where the wording names the control by its role
+alone, as `unnamed` does, one more button of the kind is no new kind: it is shown as "on more
+elements" when one screen holds more of them than before, and fails nothing. A text a rule quotes is
+part of the kind, so one the application takes from changing data reads as new.
+
+A change that leads the steps to a screen the earlier check never reached shows that screen's old
+defects as new, and what was "not seen this time" need not be mended. The rules a check never ran are
+named and not compared. The frame times are shown and fail nothing: they are the machine's as much as
+the application's. A check that ended early exits 1 and keeps no report, and `--save` does not take the file
+`--against` reads: keep a new one with a run of its own once what is new is accepted.
+A way is told as new only where the earlier check saw the same steps leave nothing behind. One it had not
+repeated, or not for long enough, is shown as one that may be as old and fails nothing.
 
 The times are those of the build `flui run` makes, a development build, and each build of a view is
 timed while the check runs, so a frame costs more here than in a release: a time is not to be
 quoted as the app's.
+
+### A check for an agent
+
+An agent asks a `flui run --agent` of the same project for a check: `app_check` of `flui mcp`, or
+`flui drive app check`. The run builds the sources as they are and checks processes of its own, as it does
+for `app_explore`, one of the two at a time; the app the agent is connected to goes on as it was. It takes
+`seconds` (30), `seed` and `avoid`. The ways there and back are repeated for as long again at most, and each
+failure found, 5 at most, is shortened for up to 20 seconds.
+
+The answer has the score and its four parts, the failures each with its steps and the source of a Rust
+test, and the first 8 entries of every other list, with how many are left out. Under `since` it says what is new
+since the last check of this run that was asked for with the same parameters, went on to its end and was not worse
+than the one it was held against itself. So a check before an edit and one after it show what the edit changed, and
+what it broke is new in every check until it is mended. Two checks need not reach the same screens, so a defect
+told as new may be an old one that the earlier check did not come to. `afresh` drops the earlier check and holds
+later ones against this one, for a change that is meant or a defect that is known. A check that ended early or
+stopped at its failures is no measure for the next, as `cut_short` or a note under `failures` says: an application with 3
+known failures has no `since` until one of them is mended. The run keeps these reports in memory alone.
+
+As for `app_explore`, a run that serves no run endpoint (`--no-hot-reload`, `--release`) has no `app_check`, and one
+that starts the app on a device, in a simulator or in a page answers `not_supported`.
 
 ## Frame times across runs
 
@@ -821,6 +894,8 @@ names, so a picture taken on one machine holds on another with the same drivers,
 
 The failure of the test names the frame, the picture and their difference as files. A machine
 without the named adapter verifies nothing and says so: the tests pass, or fail with `--goldens`.
+Where `goldens.toml` has a `[likeness]` table (`beyond = 6`, `drift = 4.0`), a picture drawn there still has to
+look like its reference, or its test fails.
 `--json` tells `test.goldens`.
 
 ### Lines no test runs
@@ -1294,7 +1369,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `device`, `devices.summary` | `devices` |
 | `emulator`, `emulators.summary`, `emulator.launch` | `emulators` |
 | `create.start`, `create.file`, `create.done` | `create` (also with `--dry-run`) |
-| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.explore.build.start`, `run.explore.build.done` (the build an agent's `app_explore` explores), `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `app_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
+| `run.start`, `run.build.start`, `run.build.done`, `run.dylib {exports}` (on Windows, the symbols the development dylib of an image session exports), `run.image {cargo}` (an image an image session built, `false` when its recorded compile built it without cargo), `run.app.start`, `run.app.log`, `run.app.exit`, `run.explore.build.start`, `run.explore.build.done` (the build an agent's `app_explore` or `app_check` uses), `run.watch {paths}`, `run.change`, `run.reload {outcome, elapsed_ms, reason}` (the report `app_reload` answers with: `{"applied": {"tier": …, "behind"?: {"named": […], "omitted": n}, "kept"?: [{"file", "body"}]}}`, `"unchanged"` or `{"failed": {"diagnostics": […], "omitted": n}}`), `run.app.stop`, `run.stop` | `run` |
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}`, `run.agent.taken {session}` | `run --agent` (`taken` where `flui mcp` asked for a run and another serves the project; `forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
@@ -1420,7 +1495,9 @@ page has no inline script or style, so it runs under
 `script-src 'self'; style-src 'self'`; it names `[web] base_href` as its
 `<base href>` (the site's root when absent: an absolute path of plain
 segments, starting and ending with `/`), asks for `viewport-fit=cover` so the
-app reads the safe area, and states `[web] description` and
+app reads the safe area and for `<meta name="text-scale" content="scale">` so its
+text follows the system's text size (a page of your own needs both tags for the
+same), and states `[web] description` and
 `[web] theme_color`. The project's web manifest and icons (`manifest.json`
 and `icons` in its web platform directory) are copied as they are; a manifest
 from `flui.toml` is written when the project has none.

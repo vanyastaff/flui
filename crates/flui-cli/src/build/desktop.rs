@@ -11,7 +11,7 @@ use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
 #[cfg(any(target_os = "macos", test))]
 use crate::build::staging::{Publication, StagedTool, tree_bytes};
 use crate::build::util::cargo;
-use crate::declarations::{Build, Declarations, Selection};
+use crate::declarations::{Build, Declarations};
 
 /// Builder for desktop platforms (Windows, macOS, Linux)
 #[derive(Debug, Default)]
@@ -84,14 +84,14 @@ impl DesktopBuilder {
         let package = selected.built_package();
         if is_linux_triple(&target) || target.contains("-windows-") {
             Declarations::collect(
-                Build::at(&ctx.workspace_root).selecting(Selection::of_built(Some(&package))),
+                Build::at(&ctx.workspace_root).of_built(Some(&package)),
                 &[&target],
             )?
             .require_one_instance(&target)?;
         }
 
         let mut args = vec!["build".to_string(), "--target".to_string(), target.clone()];
-        args.extend(selected.cargo_args());
+        args.extend(selected.build_args());
         args.extend(ctx.mode_args(selected.framework()));
 
         let rustflags = ctx.rustflags(&target)?;
@@ -198,8 +198,7 @@ impl DesktopBuilder {
         triple: &str,
     ) -> BuildResult<Declarations> {
         Declarations::collect(
-            Build::at(&ctx.workspace_root)
-                .selecting(Selection::of_built(artifacts.package.as_ref())),
+            Build::at(&ctx.workspace_root).of_built(artifacts.package.as_ref()),
             &[triple],
         )
     }
@@ -213,8 +212,7 @@ impl DesktopBuilder {
         triple: &str,
     ) -> BuildResult<Declarations> {
         Declarations::collect(
-            Build::at(&ctx.workspace_root)
-                .selecting(Selection::of_built(Some(&selected.built_package()))),
+            Build::at(&ctx.workspace_root).of_built(Some(&selected.built_package())),
             &[triple],
         )
     }

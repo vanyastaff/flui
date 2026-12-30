@@ -108,11 +108,12 @@ pub use external_surface::{
 pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
-    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, Effect, EffectReach,
-    FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip, LayerFilter, LeaderClip,
-    LeaderLayer, LeaderPart, LeaderParts, MeshMotionLayer, MeshSurfaceLayer, Motion, OffsetLayer,
-    OpacityLayer, OverPopupsLayer, PictureLayer, PopupLayer, RoundedShape, SemanticLabel,
-    ShaderMaskLayer, TransformLayer,
+    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer,
+    DecorationMotionLayer, Effect, EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer,
+    Layer, LayerClip, LayerFilter, LeaderClip, LeaderLayer, LeaderPart, LeaderParts,
+    MeshMotionLayer, MeshSurfaceLayer, Motion, OffsetLayer, OpacityLayer, OverPopupsLayer,
+    PictureLayer, PlanePart, PopupLayer, RoundedShape, SemanticLabel, ShaderMaskLayer,
+    TransformLayer,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
@@ -130,9 +131,9 @@ pub use texture_registry::{
     TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
 };
 pub use track::{
-    BlurTrack, ClipMotion, ClipTrack, ColorTrack, CubicBezier, CubicBezierTrack, LensMix,
-    LensTrack, MeshTrack, MotionTrack, RepeatTrack, Spring, SpringTrack, TrackCadence, TrackError,
-    TrackSample, TrackSettled, TrackTicks, TrackTime, TransformTrack, inset_shape,
+    BlurTrack, ClipMotion, ClipTrack, ColorTrack, CubicBezier, CubicBezierTrack, DecorationTrack,
+    LensMix, LensTrack, MeshTrack, MotionTrack, RepeatTrack, Spring, SpringTrack, TrackCadence,
+    TrackError, TrackSample, TrackSettled, TrackTicks, TrackTime, TransformTrack, inset_shape,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use tree::{

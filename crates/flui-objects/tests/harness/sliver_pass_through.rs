@@ -93,18 +93,18 @@ fn passing_proxies() -> [(&'static str, TreeNode, bool); 13] {
         ),
         (
             "RenderSliverClipRect",
-            sliver_node(RenderSliverClipRect::new()),
+            sliver_node(Mounted::new(RenderSliverClipRect::new())),
             false,
         ),
         (
             "RenderSliverClipRRect",
-            sliver_node(RenderSliverClipRRect::new()),
+            sliver_node(Mounted::new(RenderSliverClipRRect::new())),
             false,
         ),
         (
             "RenderDecoratedSliver",
-            sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(
-                Color::BLUE,
+            sliver_node(Mounted::new(RenderDecoratedSliver::new(
+                BoxDecoration::with_color(Color::BLUE),
             ))),
             false,
         ),
@@ -149,16 +149,16 @@ fn childless_proxies() -> [(&'static str, TreeNode); 12] {
         ("RenderSliverLayoutBuilder", sliver_node(layout_builder())),
         (
             "RenderSliverClipRect",
-            sliver_node(RenderSliverClipRect::new()),
+            sliver_node(Mounted::new(RenderSliverClipRect::new())),
         ),
         (
             "RenderSliverClipRRect",
-            sliver_node(RenderSliverClipRRect::new()),
+            sliver_node(Mounted::new(RenderSliverClipRRect::new())),
         ),
         (
             "RenderDecoratedSliver",
-            sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(
-                Color::BLUE,
+            sliver_node(Mounted::new(RenderDecoratedSliver::new(
+                BoxDecoration::with_color(Color::BLUE),
             ))),
         ),
     ]

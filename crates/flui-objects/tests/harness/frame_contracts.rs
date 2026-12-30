@@ -315,6 +315,10 @@ const PAINTED_OUT_OF_VIEW: &[(&str, &str)] = &[
         "a follower stands by it wherever it is",
     ),
     (
+        "RenderSpace3d",
+        "a paint keeps no box of what it draws under a matrix",
+    ),
+    (
         "RenderRotatedBox",
         "a paint keeps no box of what it draws under a matrix",
     ),
@@ -396,6 +400,7 @@ const DRAWN_TO_BE_MEASURED: &[(&str, &str)] = &[
         "RenderNativeView",
         "it draws one command, whose box is known",
     ),
+    ("RenderVideo", "it draws one command, whose box is known"),
     (
         "RenderSkeleton",
         "its band is laid over the anchor, which a paint alone reads",

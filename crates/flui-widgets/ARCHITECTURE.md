@@ -325,7 +325,7 @@ different kinds of gap, not one undifferentiated "not yet":
   `hitTestSelf` exactly like the background one does.
 - **`transformAlignment` is additive.** It needs an
   `alignment: Option<Alignment>` field folded into the pivot the way
-  [`RenderTransform::effective_transform`] already combines one with its own
+  `RenderTransform` already combines one with its own
   base matrix, in the `transform` hook, which gives picture, hits and coordinates one matrix and
   knows the size.
 - **`isAntiAlias` is additive and narrow.** In the stack it is a
@@ -539,6 +539,37 @@ text yet, and report a `None` between two places.
 **Test:** `an_anchor_in_two_texts_is_the_newer_ones`,
 `a_replaced_text_leaves_its_anchor_no_frame_without_a_place`,
 `a_callback_that_never_settles_is_reported_with_its_anchor`.
+
+### The limits of a text are a scope of their own, apart from its style
+
+**Choice:** `DefaultTextLimits` provides the line limit and the overflow of the `Text`s below, and
+`DefaultTextStyle` the style and the alignment. A scope of limits replaces the one above it whole:
+`new` takes both, and `merge` reads those above and changes one.
+
+**Why:** Flutter's `DefaultTextStyle` holds all four
+(`flutter/flutter@3.50.1 packages/flutter/lib/src/widgets/text.dart:63-73`), and each component that
+styles its texts inserts one, so a limit set for a toolbar or a table ends at the first card, row or
+button in it. A style that read the scope above for what it leaves unset would cost each
+`DefaultTextStyle` a second element, or each `Text` a dependency on every style above it. The text
+pays one more lookup instead, and a subtree that sets limits one element.
+**Test:** `a_text_takes_the_limits_around_it`, `merged_limits_change_what_they_name`,
+flui-material's `limits_reach_the_texts_of_components`.
+
+### A text says that it is cut after the frame, to a handle that counts
+
+**Choice:** `RenderParagraph::is_cut` answers from the committed layout with the judgement
+`content_fit` makes, and a `TextCutListener` hears a change of it inside layout. `TextCut` holds how
+many of the texts given it are cut and queues one write of a signal in the post-frame lane. A text's
+claim is dropped in `dispose` or when a rebuild takes the handle away, which takes the text out of the
+count. It asks the window that reads the answer for a frame, since the text may stand in another.
+
+**Why:** a callback with the layout, as Compose's `onTextLayout`, runs in the middle of the frame,
+where nothing may be written; and a flag each text wrote would hold what the last one said, so a cut
+text that replaces another would show the button gone for a frame. Reading the answer is reading a
+signal, so only what reads it is built again.
+**Test:** `what_is_built_from_a_cut_text_stands_while_it_is_cut`,
+`a_handle_answers_for_the_texts_that_hold_it_now`,
+`a_replaced_text_leaves_no_build_with_another_answer`, `a_text_in_another_window_reports_its_cut`.
 
 ### Controlled catalog inputs
 
@@ -765,7 +796,9 @@ the lifecycle fault boundary retires both owners and a fresh collapse completes.
 `AnimatedContainer` uses the same independent property ownership for alignment,
 insets, Oklab color and both sizes. The color is a `TrackedMotion`, stated as a motion track where the
 raster side can draw it, and staged in one `MotionUpdate` with the others, so a refused motion leaves all of them
-as they were. Its transform has separate normalized motion
+as they were. Its decoration is a `SentMotion`, staged in the same update: a
+`DecorationTrack`, or the tree's where the borders inset the child differently, since the child moves
+with them (`a_container_moves_its_child_with_the_border_that_insets_it`). Its transform has separate normalized motion
 and a concrete `TransformTween` using ADR-0149 decomposition. Changing color
 does not restart size or transform. Matrix replacement guarantees C⁰ continuity;
 numeric components retain C¹ motion. Absent endpoints snap. Non-finite initial
@@ -851,6 +884,9 @@ speed and arrives with the new run
 (`mesh_gradient_box::an_animated_mesh_gradient_states_its_motion_once`,
 `animated_lens::a_lens_states_its_motion_once`). Where the tree has to move the value, it goes from
 the one shown to the new one, as `AnimatedLerp` does.
+`AnimatedDecoratedBox` owns one too, over a `DecorationTrack`, which blends whole decorations by the same
+`BoxDecoration::lerp` the tree uses
+(`moving_decoration::an_animated_decorated_box_states_its_motion_once`).
 
 ### Implicit retarget captures the displayed sample before changing easing
 
@@ -1041,12 +1077,12 @@ put it on something the widget owns — reached through ADR-0086's lane payload.
   `on_long_press` through these handlers, so they run synchronously in the
   drain, like a raw `Semantics` handler.
 
-**A rebuild with a fresh closure costs no semantics update.** The
-configuration compares handlers with `Rc::ptr_eq`
-(`crates/flui-semantics/src/configuration.rs`). The per-node ticket handler is
+**A rebuild with a fresh closure costs no semantics update.** The routed
+actions compare their one handler by identity (`RoutedActions`,
+`crates/flui-objects/src/proxy/semantics.rs`). The per-node ticket handler is
 minted once, at mount, and reused by every update, which replaces only the
 lane's table under the same ticket; so a closure literal in `build` leaves the
-mounted configuration equal and `set_configuration` answers `NONE`, and the
+declared actions equal and the update marks nothing, and the
 action runs the rebuilt closure
 (`rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_the_new_one`).
 
@@ -1755,14 +1791,18 @@ technology are undone alike, and none of them records anything. A composition is
 it ends, so it is one step, and nothing is undone while one is active. A step keeps what stood at one
 place and what replaced it, found around the selections, so of two equal letters the typed one is
 taken back. The placeholders of the two are in the step with their ids and contents, so an undo puts
-back the one that was there, and a step that holds one joins no other. Letters typed up to the next
-word join into one step, as do characters deleted one after another. A thousand steps are kept, and
-about a mebibyte of their text. `set_text`, `set_value` and `clear` put another value in the field
-and begin another history.
+back the one that was there, and a step that put one in or deleted one joins no other. Letters typed
+up to the next word join into one step, which holds the selection the first was typed over, as do
+characters deleted one after another: each write says how much it put in place of how much, so a word
+put in place of a word joins neither, though one letter tells them apart, where the host tells what
+was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
+A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_value` and
+`clear` put another value in the field and begin another history.
 
 `DefaultFocusTraversal` binds `TextHistoryIntent` as it binds select all, and the field answers it as
 a user edit, which `on_changed` hears. The `undo_and_redo` family (`tests/editable_text_history.rs`)
-pins the steps, the bounds and the chords.
+pins the steps, the bounds and the chords, and `tests/editing_model.rs` holds the public calls in any order
+to a plain model of the controller.
 
 **Rejected:** a history of whole texts taken on a timer, which keeps a copy of the text for each
 pause and undoes whatever happened to fall in it; and recording in the key handler, which misses the
@@ -1772,7 +1812,8 @@ edits of an input method.
 
 On macOS and iOS a field takes the keys every text field of the system takes: Command with
 an arrow to the ends of the line and of the text, Option+Up and Option+Down by paragraph,
-Command+Backspace to the line's start, Up and Down to the ends of a field of one line,
+Command+Backspace and Command+Delete to the line's start and end, Up and Down to the ends of
+a field of one line,
 and Control with a letter (A, E, F, B, P, N, V, H, D, K, Y, T, O). Option with Left, Right,
 Backspace and Delete goes from word to word over the punctuation between them, to the start of
 one or the end of the next (`flui_painting::text_boundaries::previous_lettered_word_start`,
@@ -1792,8 +1833,9 @@ these keys first.
 ### Clipboard bindings come from `DefaultFocusTraversal`
 
 **Choice:** `DefaultFocusTraversal`, which `app_root` installs above every
-application root, binds the three chords (Cmd on macOS and iOS, Control
-elsewhere — a pure table resolved in each build from
+application root, binds the chords (Cmd with a letter on macOS and iOS, Control
+with a letter, Ctrl+Insert and Shift+Insert
+elsewhere: a pure table resolved in each build from
 `PlatformConvention::of`). The chord resolves at the
 primary focus like the traversal keys: an `EditableText` answers it on its own
 node, and with no text field focused nothing does, so the chord keeps
@@ -2137,16 +2179,17 @@ keyboard path's `next_word_start`/`previous_word_start`
 position" with a different one. A double-tap and a keyboard word-jump can
 therefore disagree at the exact boundary between two segments; they are not
 unified behind one primitive.
-`drag_anchor.set(None)` in the same callback stops the plain tap/drag
-handling this composition wraps from clobbering the word selection on
-the second contact's next move before it lifts — near-guaranteed on
-touch, where a finger is essentially never perfectly still between down
-and up.
+The same callback makes the contact go on by word: what the drag selected stays selected
+and grows word by word (`PressUnit`). A finger selects nothing more after it, since it is
+seldom still between down and up. The clicks after the second are counted in the field
+(`PressRun`), from the one this callback found and by the rule `TapAndDragGestureRecognizer`
+counts by, `GestureSettings::continues_taps`: a third selects a paragraph, or a line on
+Linux, and so on by platform (`PressUnit::of`).
 
-**Why not a text-specific detector.** A specialized gesture-detector subtype
-would also own triple-tap and drag-selection-handle gestures that do not exist;
-building one for a single callback would be premature machinery for what
-`GestureDetector`'s generic API already covers.
+**Why the field counts on.** A press places its caret at once, though an ancestor holds the
+arena, so it goes through `Listener`; `TapAndDragGestureRecognizer` tells of a press only
+when it has won. The double tap stays in the arena, where it takes the contact from the
+scrollable around the field.
 
 **Consequences, named rather than left to be discovered:**
 
@@ -2921,6 +2964,8 @@ registers the same on its key node
 (`a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewhere`,
 `viewer_key_sequence_ends_when_focus_moves_before_the_release`). A key that cannot move
 the scrollable returns `Ignored`, so it bubbles to the enclosing scrollable's own sequence.
+A list wheel is a control and so a Tab stop: its position node publishes the focus and has the ring
+(`tab_stops_at_each_wheel_and_the_arrows_turn_the_one_it_stops_at`).
 
 `PageView` is a `Scrollable` with a `PageSnap` policy over a `SliverFillViewport`, padded at its
 ends by a `SliverFractionalPadding` (below). With a
@@ -3233,9 +3278,9 @@ on a horizontal one, to the intent, so a key there moves the drag as it does onc
 focused the scrollable. At either end the intent is disabled and a key bubbles on. A swiped
 row builds its drag with the crate-private `AnchoredDrag::inside`, without a slider or
 alternatives, since the row's own alternatives perform its outcomes. The matrix row is
-`anchored_drag_with_anchor_controls` in `gesture_alternatives`. The child is translated by a `RenderAnimatedTransform` following a
-`TransformMotion::Translate` of the offset in logical pixels, so a move patches a transform
-layer and rebuilds nothing; the child sits in an opaque `Listener` and the scrollable defers
+`anchored_drag_with_anchor_controls` in `gesture_alternatives`. The child is translated by a
+`RenderAnimatedTransform<Shifting>` that follows the offset in logical pixels, so a move patches a transform layer and
+rebuilds nothing; the child sits in an opaque `Listener` and the scrollable defers
 hit-testing to it, so the drag is hit where the child is painted and the strip a drag
 uncovers reaches what lies under the drag. `offset_listenable` is the position's own
 listenable, which hears each move as the drag publishes it, before the frame that shows it.
@@ -3822,8 +3867,10 @@ A `PopScope<T>` hears the value the page leaves with, lent as `&T` (ADR-0443
 route's, and, for a shell that leaves with its run's last entry, those of the
 pages its `Outlet`s show, innermost first; a refusal of the shell's reaches both
 too. A `go` that takes a whole run off tells the scopes of every page of the run, from
-the top one down, then the shell's; in a branched run `Branches` shows, not of every slot
-([gap](../../docs/gaps.md#accepted-adr-sections-not-built-yet)). Each runs under
+the top one down, then the shell's. No page stands for a slot of `Branches`, so the Router
+tells the scopes in the slots an edit pops from a branched run that stays, as it syncs that run
+(`RunRecord::left_slots`); a slot another takes the place of hears nothing, as any page a `go`
+replaces. Each runs under
 one `FirstPanic`, so a scope that panics keeps neither the next one nor the
 result from its turn. A scope of another type than its page returns hears no
 value and is logged as it mounts; its veto holds. Pinned by `tests/pop_scope.rs`.
@@ -3905,7 +3952,7 @@ a covered barrier nor a leaving one pops another route. From its pop on, a dismi
 publishes no node (`TransitionHandle::is_active`, the edge Flutter's barrier reads as
 `isForwardOrCompleted`), where Flutter 3.50.1 keeps the node with its label and drops only its
 pointer actions; unlike Flutter's, it keeps absorbing pointers until the route is removed. Elsewhere Escape is the screen reader's way
-out and the barrier publishes nothing. The route keys sit around the route's scope, not inside it, so they answer with the focus on
+out and the barrier publishes nothing. A tap on a barrier that is not dismissible plays the system's alert (`SoundCapability`) until the route pops, unless an opaque page covers it. The route keys sit around the route's scope, not inside it, so they answer with the focus on
 the scope itself, as it is on a page with nothing focusable (an `ErrorView` in place of a page
 whose build failed). `SimpleRoute` is the instant, scope-less bootstrap route: it has no scope to
 disable or restore, so none of this applies to it, and an app that wants keyboard
@@ -3976,7 +4023,8 @@ location nobody took.
 
 A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
 `Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
-it in `dispose` or `Drop`. It is asked of every edit but `recheck` while its
+it in `dispose` or `Drop`. It is asked of every edit but `recheck`, and but one that would take
+a last page and takes nothing, while its
 page is current, popups aside,
 and in no hidden subtree, before the guard and before a page is built; an edit it
 blocks answers `RouterError::Blocked` and moves nothing. The predicates and
@@ -4311,7 +4359,7 @@ other navigator places itself in the host list of the page it is built under
 (`navigator/back_root.rs`, `BackStacks`), and both are decided again in
 `did_change_dependencies`. A Back, from the slot, from `BackIntent` or from
 `NavigationOp::Pop`, goes to the slot's root and descends from it: of the
-inner navigators of its top page that no hidden scope covers
+inner navigators of its top page whose pages their Router still holds and that no hidden scope covers
 (`interaction/hidden_scope.rs`, installed by `IndexedStack` over each child,
 by `Offstage` and by `Visibility` with `maintain_size`), the one whose subtree
 holds the focus goes first, then the rest by activation stamp, latest first.

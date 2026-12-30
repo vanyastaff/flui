@@ -224,14 +224,14 @@ impl InspectTree for RenderInspect<'_> {
         // result. It runs the object's code, so it comes after every fact the tree writes
         // itself: a panic in it costs only its own.
         match node {
-            RenderNode::Box(entry) if entry.state().geometry().is_some() => {
+            RenderNode::Box(entry) if let Some(size) = node.laid_out_size() => {
                 if let Some(object) = entry.try_render_object() {
-                    object.inspect_layout(out);
+                    object.inspect_layout(size, out);
                 }
             }
-            RenderNode::Sliver(entry) if entry.state().geometry().is_some() => {
+            RenderNode::Sliver(entry) if let Some(size) = node.laid_out_size() => {
                 if let Some(object) = entry.try_render_object() {
-                    object.inspect_layout(out);
+                    object.inspect_layout(size, out);
                 }
             }
             RenderNode::Box(_) | RenderNode::Sliver(_) => {}

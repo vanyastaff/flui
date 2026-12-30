@@ -23,7 +23,8 @@ fn undone(controller: &TextEditingController) -> Vec<String> {
 }
 
 /// A word typed is one step with the spaces after it; a caret moved in between, a paste and a
-/// line break begin another, and so does a deletion, whose characters go together either way.
+/// line break begin another, and so do a replacement and a deletion, whose characters go together
+/// either way.
 pub(crate) fn a_step_is_a_word_a_paste_or_a_run_of_deletions() {
     let controller = TextEditingController::new();
     typed(&controller, "two words");
@@ -51,6 +52,57 @@ pub(crate) fn a_step_is_a_word_a_paste_or_a_run_of_deletions() {
     controller.delete_forward();
     assert_eq!(controller.text(), "ab");
     assert_eq!(undone(&controller), ["abcd", "abxycd", "abcd", ""][1..]);
+
+    // However little of the text a replacement changes, it is a step of its own.
+    let controller = TextEditingController::with_text("ab");
+    controller.set_selection(0, 2);
+    controller.insert_str("a");
+    controller.backspace();
+    assert_eq!(undone(&controller), ["a", "ab"]);
+    let controller = TextEditingController::with_text("a");
+    controller.set_selection(0, 1);
+    controller.insert_str("ab");
+    typed(&controller, "c");
+    assert_eq!(undone(&controller), ["ab", "a"]);
+    // A character that was selected and deleted begins a run, as one deleted from a caret does.
+    let controller = TextEditingController::with_text("abc");
+    controller.set_selection(1, 2);
+    controller.backspace();
+    controller.backspace();
+    assert_eq!(undone(&controller), ["abc"]);
+}
+
+/// A letter typed over a selection begins the word that is typed on: one undo brings back what was
+/// selected, also where the letter is like a part of it. It joins no word typed before.
+///
+/// Red-check: leave the letter a step of its own.
+/// ```diff
+/// src/text/edit_history.rs
+/// -            grows: true,
+/// +            grows: false,
+/// ```
+pub(crate) fn a_word_typed_over_a_selection_is_one_step() {
+    for (selected, word) in [
+        ((0, 3), "two"),
+        ((3, 0), "ox"),
+        ((0, 3), "nap"),
+        ((0, 3), "even"),
+    ] {
+        let controller = TextEditingController::with_text("one more");
+        controller.set_selection(selected.0, selected.1);
+        typed(&controller, word);
+        assert_eq!(controller.text(), format!("{word} more"));
+        assert_eq!(undone(&controller), ["one more"], "{word}");
+        assert_eq!(controller.selection(), 0..3);
+        assert!(controller.redo());
+        assert_eq!(controller.text(), format!("{word} more"));
+    }
+
+    let controller = TextEditingController::new();
+    typed(&controller, "one");
+    controller.set_selection(2, 3);
+    typed(&controller, "ly two");
+    assert_eq!(undone(&controller), ["only ", "one", ""]);
 }
 
 /// Undo puts back the selection that was replaced and redo the caret after it; an edit after an

@@ -40,7 +40,10 @@ fn list(side: f64, child: TreeNode) -> TreeNode {
 }
 
 fn at(x: f64, y: f64, child: TreeNode) -> TreeNode {
-    box_node(RenderTransform::new(Matrix4::translation(x, y, 0.0))).child(child)
+    box_node(Mounted::new(RenderTransform::new(Matrix4::translation(
+        x, y, 0.0,
+    ))))
+    .child(child)
 }
 
 /// The axis a viewport scrolls turns with it: a quarter turn makes a list that scrolls down cut at
@@ -61,7 +64,8 @@ fn a_viewport_cuts_across_the_axis_it_scrolls_as_it_is_turned() {
         ("longer than its list", list(25.0, target()), (25.0, 25.0)),
         (
             "past the end of a turned list",
-            box_node(RenderTransform::new(turned)).child(list(50.0, at(30.0, 45.0, target()))),
+            box_node(Mounted::new(RenderTransform::new(turned)))
+                .child(list(50.0, at(30.0, 45.0, target()))),
             (40.0, 20.0),
         ),
         (
@@ -217,7 +221,8 @@ fn a_viewport_shows_a_target_beside_the_headers_pinned_before_it() {
         ),
         (
             "at half the scale",
-            box_node(RenderTransform::new(half)).child(scroll_view([pinned(60.0), row(target())])),
+            box_node(Mounted::new(RenderTransform::new(half)))
+                .child(scroll_view([pinned(60.0), row(target())])),
             20.0,
         ),
     ];

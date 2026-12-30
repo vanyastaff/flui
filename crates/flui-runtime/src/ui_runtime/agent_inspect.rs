@@ -489,7 +489,7 @@ pub(super) fn value_to_wire(value: &OwnedValue) -> InspectValue {
     }
 }
 
-fn rect_to_wire(rect: flui_foundation::geometry::Rect) -> LogicalRect {
+pub(super) fn rect_to_wire(rect: flui_foundation::geometry::Rect) -> LogicalRect {
     LogicalRect::new(
         rect.min.x,
         rect.min.y,
@@ -507,7 +507,7 @@ fn field_to_wire(field: &OwnedField) -> InspectField {
 }
 
 /// The name of `node`, a link or an id, on the wire.
-fn handle_of(node: impl std::fmt::Display) -> InspectHandle {
+pub(super) fn handle_of(node: impl std::fmt::Display) -> InspectHandle {
     node.to_string()
         .parse::<InspectHandle>()
         .expect("BUG: a tree writes its node's name as the protocol reads it")

@@ -193,3 +193,8 @@ fn a_queue_of_retired_values_asks_for_what_waits_and_gives_it_back() {
     // The first page, and the list of pages.
     assert!(kept < 260 * size, "an empty queue keeps {kept} bytes");
 }
+
+#[test]
+fn a_binary_with_another_allocator_says_nothing_of_what_it_holds() {
+    assert_eq!(flui_foundation::heap::held(), None);
+}

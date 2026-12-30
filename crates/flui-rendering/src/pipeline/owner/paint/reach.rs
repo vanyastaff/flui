@@ -213,7 +213,9 @@ impl ScopeReach {
             }
             FragmentScope::Opacity(_)
             | FragmentScope::Tint(_)
+            | FragmentScope::Crossing(_)
             | FragmentScope::MoveMesh(_)
+            | FragmentScope::MoveDecoration(_)
             | FragmentScope::Fade(_) => Self::Through,
             FragmentScope::Move(_) => Self::Transformed,
             FragmentScope::Clip(clip) => match clip {

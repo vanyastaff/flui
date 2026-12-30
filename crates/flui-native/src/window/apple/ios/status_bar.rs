@@ -4,7 +4,7 @@
 //!
 //! UIKit asks for `preferredStatusBarStyle` and the others (view-controller-based
 //! appearance, the Info.plist default). The root controller is a
-//! [`FluiViewController`] that answers from a shared atomic and from the window's
+//! [`FluiViewController`] that answers from shared atomics and from the window's
 //! [`SceneScreen`]; [`IOSSystemChrome`] stores a new style on the owner thread and
 //! asks UIKit to read it again.
 
@@ -27,6 +27,7 @@ use objc2_ui_kit::{
     UIWindowSceneGeometryPreferencesIOS,
 };
 
+use flui_painting::styling::OpaqueColor;
 use flui_platform::{PlatformSystemChrome, SystemBar, SystemUiOverlayStyle};
 
 use crate::owner::apple::ios::NativeOwner;
@@ -34,8 +35,9 @@ use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::version::gate::Since;
 use crate::version::gate::apple::AppleVersion;
 use crate::window::apple::scene_screen::{GeometryRequests, OrientationLock, SceneScreen};
+use crate::window::bar_icons::icons_over;
 
-/// No style delivered yet: UIKit's own default stands.
+/// Nothing said yet.
 const UNSET: u8 = 0;
 const LIGHT_ICONS: u8 = 1;
 const DARK_ICONS: u8 = 2;
@@ -52,9 +54,26 @@ fn status_bar_style(code: u8) -> UIStatusBarStyle {
         LIGHT_ICONS => UIStatusBarStyle::LightContent,
         // `DarkContent` arrived in iOS 13, below the floor.
         DARK_ICONS => UIStatusBarStyle::DarkContent,
-        // The unset state: what a plain `UIViewController` reports, so an
-        // unannotated window keeps the system's style.
+        // The unset state, before the first frame: what a plain `UIViewController` reports.
         _ => UIStatusBarStyle::Default,
+    }
+}
+
+/// The status bar's icons, as [`encode`] writes them.
+#[derive(Default)]
+struct BarIcons {
+    /// What the content asked for.
+    asked: AtomicU8,
+    /// What is seen on the window's own colour, which the bar has while the content asks for none.
+    ground: AtomicU8,
+}
+
+impl BarIcons {
+    fn shown(&self) -> u8 {
+        match self.asked.load(Ordering::Acquire) {
+            UNSET => self.ground.load(Ordering::Acquire),
+            asked => asked,
+        }
     }
 }
 
@@ -62,7 +81,7 @@ fn status_bar_style(code: u8) -> UIStatusBarStyle {
 /// screen edges whose system gestures the application's exclusion regions
 /// reach.
 pub struct FluiViewControllerIvars {
-    style: Arc<AtomicU8>,
+    icons: Arc<BarIcons>,
     /// What the window asks of the screen.
     screen: Rc<SceneScreen>,
     deferred_edges: Cell<UIRectEdge>,
@@ -108,7 +127,7 @@ define_class!(
                 "preferredStatusBarStyle",
                 (),
                 AfterPanic::Answer(|()| UIStatusBarStyle::Default),
-                || status_bar_style(self.ivars().style.load(Ordering::Acquire)),
+                || status_bar_style(self.ivars().icons.shown()),
             )
         }
 
@@ -188,7 +207,7 @@ define_class!(
 impl FluiViewController {
     fn new(
         mtm: MainThreadMarker,
-        style: Arc<AtomicU8>,
+        icons: Arc<BarIcons>,
         screen: Rc<SceneScreen>,
         deferred_edges: UIRectEdge,
         pointer_lock: Option<PreferredLock>,
@@ -196,7 +215,7 @@ impl FluiViewController {
         let this = mtm
             .alloc::<Self>()
             .set_ivars(ContainedIvars::new(FluiViewControllerIvars {
-                style,
+                icons,
                 screen,
                 deferred_edges: Cell::new(deferred_edges),
                 pointer_lock,
@@ -224,7 +243,7 @@ impl FluiViewController {
 /// A window's requested status-bar style, the screen edges it defers, and
 /// the controller reporting both.
 pub(super) struct StatusBar {
-    style: Arc<AtomicU8>,
+    icons: Arc<BarIcons>,
     /// What the window asks of the screen, which each controller attached
     /// answers from.
     screen: NativeOwner<Rc<SceneScreen>>,
@@ -240,7 +259,7 @@ impl StatusBar {
         pointer_lock: Option<PreferredLock>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            style: Arc::new(AtomicU8::new(UNSET)),
+            icons: Arc::new(BarIcons::default()),
             screen: NativeOwner::new(Rc::new(screen), mtm),
             controller: NativeOwner::new(RefCell::new(None), mtm),
             pointer_lock: NativeOwner::new(pointer_lock, mtm),
@@ -315,7 +334,7 @@ impl StatusBar {
     ) -> Retained<FluiViewController> {
         let controller = FluiViewController::new(
             mtm,
-            Arc::clone(&self.style),
+            Arc::clone(&self.icons),
             Rc::clone(self.screen.get(mtm)),
             deferred_edges,
             self.pointer_lock.get(mtm).clone(),
@@ -348,6 +367,15 @@ impl StatusBar {
         drop(retired);
     }
 
+    /// The window's frames clear to `ground`: the bar draws the icons seen on it until the content
+    /// asks for others.
+    pub(super) fn stand_on(&self, mtm: MainThreadMarker, ground: OpaqueColor) {
+        let icons = encode(icons_over(ground));
+        if self.icons.ground.swap(icons, Ordering::AcqRel) != icons {
+            self.refresh(mtm);
+        }
+    }
+
     fn refresh(&self, mtm: MainThreadMarker) {
         let controller = self.controller.get(mtm).borrow().clone();
         if let Some(controller) = controller {
@@ -378,11 +406,14 @@ impl crate::host::Chrome<crate::owner::apple::ios::ViewRef> for IOSSystemChrome 
 
 impl PlatformSystemChrome for IOSSystemChrome {
     /// UIKit draws no navigation bar, and colours the home indicator itself.
-    fn set_overlay_style(&self, bar: SystemBar, style: SystemUiOverlayStyle) {
+    fn set_overlay_style(&self, bar: SystemBar, style: Option<SystemUiOverlayStyle>) {
         if bar != SystemBar::Status {
             return;
         }
-        self.0.style.store(encode(style), Ordering::Release);
+        self.0
+            .icons
+            .asked
+            .store(style.map_or(UNSET, encode), Ordering::Release);
         if let Some(mtm) = MainThreadMarker::new() {
             self.0.refresh(mtm);
             return;

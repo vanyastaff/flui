@@ -8,7 +8,7 @@
 use std::num::NonZeroU64;
 
 use flui_foundation::MemoryHolderKind;
-use flui_painting::scene3d::{EnvironmentMap, Mesh3d, Vertex3d};
+use flui_painting::scene3d::{EnvironmentMap, Mesh3d};
 use rustc_hash::FxHashMap;
 use wgpu::util::DeviceExt;
 
@@ -18,9 +18,9 @@ use crate::resources::memory::{
 };
 
 use super::{
-    DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT, bindings::SceneSamplers,
-    kept_targets::KeptTargets, shadow_atlas::ShadowAtlases, shadows::ShadowPlan,
-    uniforms::GpuVertex3d,
+    DEPTH_FORMAT, WBOIT_ACCUM_FORMAT, WBOIT_WEIGHT_FORMAT, bent::DrawnMesh,
+    bindings::SceneSamplers, kept_targets::KeptTargets, shadow_atlas::ShadowAtlases,
+    shadows::ShadowPlan, uniforms::GpuVertex3d,
 };
 
 /// Maximum cached `Mesh3d` GPU vertex/index buffer pairs retained.
@@ -32,6 +32,9 @@ const MAX_ATTACHMENT_IDLE_FRAMES: u64 = 60;
 pub(super) struct CachedGpuMesh {
     pub(super) vertex_buffer: wgpu::Buffer,
     pub(super) index_buffer: wgpu::Buffer,
+    /// The triangles with their corners the other way around, for the instances that mirror the mesh. A pipeline
+    /// takes the front of a triangle by the way its corners go around, so these need none of their own.
+    pub(super) mirrored_index_buffer: Option<wgpu::Buffer>,
     pub(super) index_count: u32,
     pub(super) byte_size: usize,
     pub(super) last_used_frame: u64,
@@ -88,6 +91,7 @@ pub(crate) struct Scene3dResources {
     pub(super) instances: super::instances::SceneInstances,
     /// The buffer every scene of a frame writes its region into (ADR-0434).
     pub(super) frame_data: super::frame_data::FrameData,
+    pub(super) bent: super::bent::BentVertices,
     /// The bind groups scenes draw with, kept across frames (ADR-0434).
     pub(super) bind_groups: super::bindings::BindGroupCache,
     /// The worker that records prepared scenes beside the replay (ADR-0432).
@@ -128,6 +132,7 @@ impl Scene3dResources {
             held_live: Vec::new(),
             instances: super::instances::SceneInstances::default(),
             frame_data: super::frame_data::FrameData::default(),
+            bent: super::bent::BentVertices::default(),
             bind_groups: super::bindings::BindGroupCache::default(),
             encode_worker: crate::device::encode_worker::EncodeWorker::default(),
             parallel_encoding: true,
@@ -265,6 +270,7 @@ impl Scene3dResources {
         self.frame_overflow_meshes.clear();
         self.bind_groups.clear();
         self.frame_data.reclaim();
+        self.bent = super::bent::BentVertices::default();
         self.fallbacks = None;
         self.spare_recordings = Vec::new();
         self.instances = super::instances::SceneInstances::default();
@@ -373,24 +379,68 @@ impl Scene3dResources {
             .ensure(device, queue, map, self.current_frame)
     }
 
-    /// Whether the mesh of `id` is resident this frame.
-    pub(super) fn has_mesh(&self, id: &NonZeroU64) -> bool {
-        self.meshes.contains_key(id) || self.frame_overflow_meshes.contains_key(id)
+    /// The mesh of `id`, resident this frame.
+    fn mesh(&self, id: &NonZeroU64) -> Option<&CachedGpuMesh> {
+        (self.meshes.get(id)).or_else(|| self.frame_overflow_meshes.get(id))
     }
 
-    /// The buffers of a resident mesh, cloned for a recording.
-    pub(super) fn mesh_buffers(&self, id: &NonZeroU64) -> Option<super::recording::MeshBuffers> {
-        self.meshes
-            .get(id)
-            .or_else(|| self.frame_overflow_meshes.get(id))
-            .map(|mesh| super::recording::MeshBuffers {
-                vertex: mesh.vertex_buffer.clone(),
-                index: mesh.index_buffer.clone(),
-                index_count: mesh.index_count,
-            })
+    /// Whether what `drawn` draws is resident this frame.
+    pub(super) fn has_mesh(&self, drawn: DrawnMesh) -> bool {
+        self.mesh(&drawn.mesh).is_some() && self.bent.holds(drawn)
     }
 
-    pub(super) fn ensure_mesh(&mut self, device: &wgpu::Device, mesh: &Mesh3d) {
+    /// The buffers of what a resident `drawn` draws, cloned for a recording.
+    pub(super) fn mesh_buffers(&self, drawn: DrawnMesh) -> Option<super::recording::MeshBuffers> {
+        let mesh = self.mesh(&drawn.mesh)?;
+        let index = if drawn.is_mirrored {
+            mesh.mirrored_index_buffer.as_ref()?
+        } else {
+            &mesh.index_buffer
+        };
+        let (vertex, vertices) = match drawn.bent {
+            Some(instance) => self.bent.of(instance)?,
+            None => (mesh.vertex_buffer.clone(), 0..mesh.vertex_buffer.size()),
+        };
+        Some(super::recording::MeshBuffers {
+            vertex,
+            vertices,
+            index: index.clone(),
+            index_count: mesh.index_count,
+        })
+    }
+
+    /// Has the buffers of `mesh` for this frame, those of its mirrored triangles too where an instance
+    /// `is_mirrored`.
+    pub(super) fn ensure_mesh(&mut self, device: &wgpu::Device, mesh: &Mesh3d, is_mirrored: bool) {
+        self.ensure_buffers(device, mesh);
+        if !is_mirrored {
+            return;
+        }
+        let (held, is_cached) = match self.meshes.get_mut(&mesh.id()) {
+            Some(held) => (Some(held), true),
+            None => (self.frame_overflow_meshes.get_mut(&mesh.id()), false),
+        };
+        let held = held.expect("BUG: a mesh has buffers once they are asked for");
+        if held.mirrored_index_buffer.is_none() {
+            let mirrored: Vec<[u32; 3]> = (mesh.indices().as_chunks().0.iter())
+                .map(|&[a, b, c]| [a, c, b])
+                .collect();
+            let contents = bytemuck::cast_slice(&mirrored);
+            held.mirrored_index_buffer = Some(device.create_buffer_init(
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("FLUI Mesh3d Mirrored Index Buffer"),
+                    contents,
+                    usage: wgpu::BufferUsages::INDEX,
+                },
+            ));
+            held.byte_size = held.byte_size.saturating_add(contents.len());
+            if is_cached {
+                self.total_mesh_bytes = self.total_mesh_bytes.saturating_add(contents.len());
+            }
+        }
+    }
+
+    fn ensure_buffers(&mut self, device: &wgpu::Device, mesh: &Mesh3d) {
         let frame = self.current_frame;
         if let Some(existing) = self.meshes.get_mut(&mesh.id()) {
             existing.last_used_frame = frame;
@@ -420,23 +470,9 @@ impl Scene3dResources {
             }
         }
 
-        let gpu_verts = mesh
-            .vertices()
-            .iter()
-            .map(
-                |&Vertex3d {
-                     position,
-                     normal,
-                     tangent,
-                     uv,
-                 }| GpuVertex3d {
-                    position,
-                    normal,
-                    tangent,
-                    uv,
-                },
-            )
-            .collect::<Vec<_>>();
+        let gpu_verts: Vec<_> = (mesh.vertices().iter().copied())
+            .map(GpuVertex3d::from)
+            .collect();
         let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("FLUI Mesh3d Vertex Buffer"),
             contents: bytemuck::cast_slice(&gpu_verts),
@@ -450,6 +486,7 @@ impl Scene3dResources {
         let gpu_mesh = CachedGpuMesh {
             vertex_buffer,
             index_buffer,
+            mirrored_index_buffer: None,
             index_count: mesh.indices().len() as u32,
             byte_size,
             last_used_frame: frame,
@@ -540,6 +577,7 @@ impl MemoryHolder for Scene3dResources {
         // The draw that ends is the one material groups were marked in.
         self.bind_groups.end_frame(self.current_frame);
         self.frame_data.end_frame();
+        self.bent.end_frame();
         self.current_frame = now.count();
     }
 
@@ -778,5 +816,29 @@ mod tests {
             (false, 1, false),
             "only the new buffer's scene group is kept"
         );
+    }
+
+    /// The triangles of a mirrored mesh are made once, where an instance mirrors it, and count for the memory
+    /// of the mesh until it goes.
+    ///
+    /// Red-check: they are not counted
+    /// ```diff
+    /// src/replay/scene3d/resources.rs
+    /// -                self.total_mesh_bytes = self.total_mesh_bytes.saturating_add(contents.len());
+    /// ```
+    #[test]
+    fn the_triangles_of_a_mirrored_mesh_count_for_its_memory() {
+        let (device, _) = crate::tests::support::noop_device_and_queue();
+        let mut resources = Scene3dResources::new(&device);
+        let mesh = Mesh3d::cube(1.0);
+        resources.ensure_mesh(&device, &mesh, false);
+        let plain = resources.total_mesh_bytes;
+        for _ in 0..2 {
+            resources.ensure_mesh(&device, &mesh, true);
+            let mirrored = size_of_val(mesh.indices());
+            assert_eq!(resources.total_mesh_bytes, plain + mirrored);
+        }
+        let held = &resources.meshes[&mesh.id()];
+        assert_eq!(held.byte_size, resources.total_mesh_bytes);
     }
 }

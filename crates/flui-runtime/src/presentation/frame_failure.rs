@@ -96,6 +96,20 @@ impl PresentationState {
         self.recent_shown_frames.set(recent);
     }
 
+    /// The number the frame handed over under `epoch` was counted as, while its record is kept;
+    /// none for one that was not shown or that changed nothing.
+    pub(crate) fn shown_frame_number(&self, epoch: FrameEpoch) -> Option<u64> {
+        if epoch == FrameEpoch::ZERO {
+            return None;
+        }
+        let recent = self.recent_shown_frames.get();
+        recent
+            .entries
+            .iter()
+            .find(|entry| entry.serial != 0 && entry.epoch == epoch && !entry.faulted)?
+            .number
+    }
+
     /// Claim the settled shown record of `epoch` for a late GPU fault,
     /// returning `None` if `epoch` never settled as shown in the retained
     /// window or was already corrected.

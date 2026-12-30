@@ -26,12 +26,13 @@ use super::validity::{validate_items, validate_lines};
 use super::widths::Moved;
 use super::{ParagraphLayout, ParagraphSpec, ShapedSpan, ShapingBuffers, Unpainted};
 use crate::display_list::ShapedFamily;
+use crate::parley_text::indent::Indent;
 use crate::parley_text::inline_box;
 use crate::parley_text::shape_cache::{Held, Made, Shaping};
 use crate::parley_text::stable_widths::{StableWidths, break_lines};
 use crate::text_layout::{SPARE_SPAN_TEXT, TextContext, TextLayoutError};
 use crate::typography::{
-    FontStyle, Hyphens, SharedText, TextAlign, TextOverflow, TextStyle, TextWrap,
+    FontStyle, Hyphens, SharedText, TextAlign, TextIndent, TextOverflow, TextStyle, TextWrap,
 };
 
 /// What stands for the text an ellipsis leaves out, in every script.
@@ -289,7 +290,7 @@ impl TextContext {
         };
         let kept = if let Some(cutting) = &mut cutting {
             let max_lines = line_limit(paragraph.max_lines);
-            let text = Arc::clone(&shaped.text);
+            let text = shaped.text.clone();
             let text = Hyphenated {
                 text: &text,
                 hyphens: shaped.hyphens,
@@ -336,7 +337,7 @@ impl TextContext {
                     break_lines(layout, stable_widths, width, em, steps_back)
                 }
             };
-            let text = Arc::clone(&shaped.text);
+            let text = shaped.text.clone();
             let of = Hyphenated {
                 text: &text,
                 hyphens: shaped.hyphens,
@@ -368,13 +369,13 @@ impl TextContext {
         if let Some(alignment) = alignment
             && !cutting.as_ref().is_some_and(|cutting| cutting.is_hard())
         {
-            // The last line of a cut text runs on to its hard break.
+            // A cut line runs on to its hard break; one the box has whole is broken as the others are.
             let above = match &cutting {
-                Some(_) => kept.count.saturating_sub(1),
-                None => usize::MAX,
+                Some(cutting) if !cutting.lines.is_empty() => kept.count - cutting.lines.len(),
+                _ => usize::MAX,
             };
             let aligned = Some((alignment, alignment_width));
-            let text = Arc::clone(&shaped.text);
+            let text = shaped.text.clone();
             let of = Hyphenated {
                 text: &text,
                 hyphens: shaped.hyphens,
@@ -398,6 +399,8 @@ impl TextContext {
         });
         // Its lines may be others than the ones the box was found of.
         shaped.ink = OnceLock::new();
+        // A line edge shapes the clusters beside it anew, a mark away from its letter among them.
+        shaped.overhang = OnceLock::new();
         shaped.has_broken |= shaped.laid_out().len() > 1;
         let mut layout = ParagraphLayout {
             shaping,
@@ -459,6 +462,7 @@ impl TextContext {
             wrap: TextWrap::NoWrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            indent: TextIndent::None,
             ..*paragraph
         })?;
         let width = ellipsis.reach();
@@ -730,6 +734,8 @@ impl TextContext {
         inline_box::push(&mut builder, paragraph.inline_boxes, &text);
         // It clears what the layout held, and allocates only past its capacity.
         builder.build_into(into.layout_mut(), &breaks);
+        let indent = Indent::of(paragraph, shaped_size(None, paragraph));
+        into.stand_in(indent);
         // Reject overflow before the line breaker consumes derived advances.
         let widths = into.layout_mut().calculate_content_widths();
         if !widths.min.is_finite() || !widths.max.is_finite() {
@@ -741,11 +747,11 @@ impl TextContext {
             text: &text,
             hyphens,
         };
-        let narrowest = narrowest_with_hyphens(into.layout_mut(), of, of_text);
+        let narrowest = narrowest_with_hyphens(into.layout_mut(), of, indent, of_text);
         into.layout_mut().break_all_lines(paragraph.shaped_width());
         into.forget();
         (into.text, into.hyphens) = (text, hyphens);
-        into.content_widths = (narrowest, widths.max);
+        into.content_widths = indent.with_room((narrowest, widths.max));
         into.set_closer = sets_closer(paragraph);
         into.one_line_box = set_one_line_box(paragraph);
         Ok(())
@@ -781,7 +787,7 @@ pub(super) fn one_break_per_crlf(text: &str) -> Cow<'_, str> {
     clippy::cast_possible_truncation,
     reason = "a style's f64 size narrows to the f32 it is shaped at"
 )]
-fn shaped_size(style: Option<&TextStyle>, paragraph: &ParagraphSpec<'_>) -> f32 {
+pub(super) fn shaped_size(style: Option<&TextStyle>, paragraph: &ParagraphSpec<'_>) -> f32 {
     let set = |style: Option<&TextStyle>| style.and_then(TextStyle::font_size);
     set(style)
         .or_else(|| set(paragraph.default_style))

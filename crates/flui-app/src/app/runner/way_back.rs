@@ -160,9 +160,23 @@ mod tests {
     /// gone for good, in whichever order the two happen, and a panel that comes back in
     /// time leaves it hidden.
     ///
-    /// Red-check: drop `serve_way_back` from the owner's turn, or the wait from
-    /// `AppRuntime::turn_deadline`, and the window stays hidden; count from the first time
-    /// the way back was lost, and one that came back in between shows it too early.
+    /// Red-check: drop `serve_way_back` from the owner's turn, and the window stays hidden.
+    /// ```diff
+    /// src/app/runner/host.rs
+    /// -                commands.contain(super::way_back::serve_way_back);
+    /// ```
+    /// Red-check: drop the wait from `AppRuntime::turn_deadline`, and the window stays hidden.
+    /// ```diff
+    /// src/app/runtime.rs
+    /// -            .chain([clipboard, raster_turn, way_back, background, freeing])
+    /// +            .chain([clipboard, raster_turn, background, freeing])
+    /// ```
+    /// Red-check: count from the first time the way back was lost, and one that came back in between
+    /// shows it too early.
+    /// ```diff
+    /// src/app/runner/way_back.rs
+    /// -            self.since.set(None);
+    /// ```
     #[test]
     fn a_hidden_window_is_shown_once_nothing_else_reaches_the_application() {
         for icon_goes_first in [false, true] {

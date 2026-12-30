@@ -39,6 +39,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::SystemPreferences;
 
 use crate::PlatformError;
+use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::signal::OwnerSignal;
 use crate::owner::sources::SystemPreferenceSource;
 use crate::preferences::retries::Retries;
@@ -50,31 +51,37 @@ const FIRST_RETRY: Duration = Duration::from_millis(500);
 /// 16 s apart, then none until the next change notice.
 const READ_RETRIES: Retries = Retries::new(FIRST_RETRY, 6);
 
-/// One read of a system: what it reports, and whether it told everything it
-/// was asked.
+/// One read of a system: what it reports, and what it could not tell.
 #[derive(Clone, Debug)]
 pub(crate) struct Sample {
     values: SystemPreferences,
-    /// Every value was read. Otherwise the ones that were stand, and the read
-    /// is retried as a failed one is.
-    complete: bool,
+    /// Whether any value was read. A read that told none is a failed one.
+    answered: bool,
+    /// The values the system could not tell, each with its error. The others
+    /// stand, and the read is retried as a failed one is.
+    unread: Option<String>,
 }
 
 impl From<SystemPreferences> for Sample {
     fn from(values: SystemPreferences) -> Self {
         Self {
             values,
-            complete: true,
+            answered: true,
+            unread: None,
         }
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "android", test))]
 impl Sample {
     /// A read about to ask the system value by value, holding what the answer
     /// before it had.
     pub(crate) fn over(previous: Option<&SystemPreferences>) -> Self {
-        previous.cloned().unwrap_or_default().into()
+        Self {
+            values: previous.cloned().unwrap_or_default(),
+            answered: false,
+            unread: None,
+        }
     }
 
     /// The same read with whether the machine saves energy, which Windows tells and no getter
@@ -82,20 +89,47 @@ impl Sample {
     #[cfg(windows)]
     pub(crate) fn with_energy_saver(mut self, saves: Option<bool>) -> Self {
         self.values = self.values.with_energy_saver(saves);
+        self.answered |= saves.is_some();
         self
     }
 
-    /// Record one getter's answer through `apply`; a getter that failed, or
-    /// an answer the snapshot refuses, keeps the value already held and makes
-    /// the read incomplete.
+    /// Record the getter's answer for `value`, a name for the log, through
+    /// `apply`; a getter that failed, or an answer the snapshot refuses, keeps
+    /// the value already held and is told by [`Self::told`].
     pub(crate) fn take<T>(
         &mut self,
+        value: &'static str,
         read: Result<T, PlatformError>,
         apply: impl FnOnce(SystemPreferences, T) -> Result<SystemPreferences, PlatformError>,
     ) {
         match read.and_then(|answer| apply(self.values.clone(), answer)) {
-            Ok(values) => self.values = values,
-            Err(_) => self.complete = false,
+            Ok(values) => {
+                self.values = values;
+                self.answered = true;
+            }
+            Err(error) => {
+                let unread = self.unread.get_or_insert_default();
+                if !unread.is_empty() {
+                    unread.push_str("; ");
+                }
+                unread.push_str(value);
+                unread.push_str(": ");
+                unread.push_str(&error.to_string());
+            }
+        }
+    }
+}
+
+impl Sample {
+    /// The values, with what could not be read beside them.
+    ///
+    /// # Errors
+    /// [`PlatformError::Preferences`] when nothing could be read: the values
+    /// held from before are then no answer of this read.
+    pub(crate) fn told(self) -> Result<(SystemPreferences, Option<String>), PlatformError> {
+        match self.unread {
+            Some(message) if !self.answered => Err(PlatformError::Preferences { message }),
+            unread => Ok((self.values, unread)),
         }
     }
 }
@@ -330,9 +364,9 @@ impl<S: SystemReads> SystemPreferenceSource for NoticedPreferences<S> {
             Some(Ok(Observation {
                 values,
                 change,
-                incomplete,
+                unread,
             })) => {
-                if incomplete {
+                if unread.is_some() {
                     self.arm_retry();
                 }
                 match change {
@@ -351,6 +385,12 @@ impl<S: SystemReads> SystemPreferenceSource for NoticedPreferences<S> {
                     // wake is spent: this turn tries it again, and nothing
                     // more wakes for it until a notice.
                     Change::Unchanged | Change::OwedBefore => {}
+                }
+                // Last, the read being settled, and contained: a subscriber is not ours.
+                if let Some(unread) = unread {
+                    contain_owner_callback(|| {
+                        tracing::warn!(%unread, "system preferences left unread; they keep their values");
+                    });
                 }
                 Ok(values)
             }
@@ -396,8 +436,8 @@ impl<S: SystemReads> SystemPreferenceSource for NoticedPreferences<S> {
 struct Observation {
     values: SystemPreferences,
     change: Change,
-    /// The system was asked now and left a value unread, so a retry is owed.
-    incomplete: bool,
+    /// What the system could not tell in the read just made.
+    unread: Option<String>,
 }
 
 /// What a read found against the value last delivered.
@@ -483,18 +523,18 @@ impl ReadAdmission {
                 return Ok(Observation {
                     values: latest.clone(),
                     change: state.change_of(latest),
-                    incomplete: false,
+                    unread: None,
                 });
             }
             state.latest.clone()
         };
         let attempt = self.begin(now)?;
-        let Sample { values, complete } = sample(previous.as_ref())?;
-        let change = attempt.answered(&values, complete);
+        let (values, unread) = sample(previous.as_ref())?.told()?;
+        let change = attempt.answered(&values, unread.is_none());
         Ok(Observation {
             values,
             change,
-            incomplete: !complete,
+            unread,
         })
     }
 

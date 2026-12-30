@@ -222,7 +222,7 @@ fn fused_color_filter_chains_match_unfused_and_reduce_render_passes() {
     );
     let full = ten_stage_mixed_chain();
 
-    // Baseline: 1-stage filter layer (1 content + 1 filter + 1 composite).
+    // Baseline: a layer of one filter, which the quad that shows it applies: its content and the frame.
     let (_, one_stage_work) = render_chain_rgba8(
         &mut painter,
         &device,
@@ -258,10 +258,10 @@ fn fused_color_filter_chains_match_unfused_and_reduce_render_passes() {
             1,
         );
 
-        let expected_passes = one_stage_work.render_passes + (expected_filter_passes - 1);
+        let expected_passes = one_stage_work.render_passes + expected_filter_passes;
         assert_eq!(
             fused_work.render_passes, expected_passes,
-            "{len}-stage chain must emit {expected_filter_passes} fused filter pass(es) \
+            "the {len}-stage chain but for its last filter must emit {expected_filter_passes} fused filter pass(es) \
              (1-stage baseline={one_stage_work:?}, fused={fused_work:?})"
         );
         assert!(
@@ -327,7 +327,9 @@ fn fused_chain_handles_transparent_and_non_transparent_preserving_filters() {
         "non-transparent-preserving chain",
         &fused_px,
         &unfused_px,
-        1,
+        // The unfused reference rounds to eight bits between its stages, twice in linear light, whose
+        // steps the way back to sRGB widens: a card may round it a level further than another.
+        2,
     );
     // Verify the originally transparent bottom-right pixel became opaque enough
     // that we actually tested the non-transparent-preserving path.
@@ -626,8 +628,9 @@ fn production_nested_color_filter_layers_collapse_and_fuse_into_one_pass() {
         1,
     );
     assert_eq!(
-        nested_work.render_passes, one_work.render_passes,
-        "4 nested ColorFilterLayers must collapse and fuse into the same render-pass count as 1 \
+        nested_work.render_passes,
+        one_work.render_passes + 1,
+        "4 nested ColorFilterLayers must collapse, the first 3 into one pass and the last into the quad \
          (1-stage={one_work:?}, nested-4={nested_work:?})"
     );
 }
@@ -696,8 +699,9 @@ fn production_composed_color_matrix_image_filter_fuses_into_one_pass() {
         1,
     );
     assert_eq!(
-        compose_work.render_passes, one_work.render_passes,
-        "ImageFilter::Compose of 3 colour matrices must fuse into 1 filter pass \
+        compose_work.render_passes,
+        one_work.render_passes + 1,
+        "ImageFilter::Compose of 3 colour matrices must fuse the first 2 into 1 filter pass \
          (1-stage={one_work:?}, compose-3={compose_work:?})"
     );
 }

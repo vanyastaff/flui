@@ -876,10 +876,14 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         // then loses none of them.
         let results = std::mem::take(&mut *self.shared.results.borrow_mut());
         let _results = RouterRetiredValues(results.into_iter().map(|(_, result)| result).collect());
-        // The hook and the guard may hold a handle to this router, which would
-        // keep its shared state alive past the unmount; they are retired here,
-        // out of their cells, rather than with the shared state.
+        // The page and the transition builders, the hook and the guard may hold
+        // a handle to this router, which would keep its shared state alive past
+        // the unmount; they are retired here, out of their cells, rather than
+        // with the shared state.
+        let blank: PageBuilder<R> = Rc::new(|_, _| SizedBox::shrink().boxed());
         drop((
+            Terminal::new(self.shared.page.replace(blank)),
+            Terminal::new(self.shared.transitions.take()),
             Terminal::new(self.shared.on_unknown.take()),
             Terminal::new(self.shared.guard.take()),
         ));
@@ -967,7 +971,7 @@ pub(super) struct RouterShared<R: Routable> {
     /// The runs the stack and the parked entries hold, each with the `Outlet`
     /// registered for it.
     pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord>>,
-    /// The pages inside each shell an edit took every entry from, until an
+    /// What is inside each shell an edit took every entry from, until an
     /// edit after the shell has left: their scopes hear it with those of the
     /// shell. Weak, as an `Outlet` owns its navigator.
     pub(super) left_inside: RefCell<Vec<(RouteId, PagesInside)>>,

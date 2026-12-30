@@ -8,18 +8,12 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
 use flui_painting::styling::Color;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// A physical layer that clips its child to a [`BoxShape`] (optionally
 /// rounded via `border_radius` when the shape is
 /// [`BoxShape::Rectangle`]), casts a drop shadow at `elevation`, and fills
 /// the shape with `color`.
-///
-/// Backed by [`RenderPhysicalModel`]
-/// (`crates/flui-objects/src/proxy/physical_model.rs`) — the render object
-/// already implements clip + `Canvas::draw_shadow` + fill; this widget is a
-/// thin configuration wrapper over it. `create_render_object` /
-/// `update_render_object` push every field on every call.
 ///
 /// `clip_behavior` defaults to [`Clip::None`] — physical-model surfaces
 /// don't clip by default, matching [`RenderPhysicalModel`]'s own default.
@@ -76,8 +70,8 @@ impl PhysicalModel {
         self
     }
 
-    /// Sets the elevation. Must be non-negative — the underlying render
-    /// object debug-asserts this.
+    /// Sets the elevation. A negative one, or one that is not finite, casts no
+    /// shadow.
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = elevation;
@@ -119,33 +113,20 @@ impl PhysicalModel {
     }
 }
 
-impl RenderView for PhysicalModel {
+impl ConfiguredView for PhysicalModel {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderPhysicalModel;
+    type Render = RenderPhysicalModel;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderPhysicalModel>,
+    ) -> RenderPhysicalModel {
         RenderPhysicalModel::new(self.color)
             .with_outline(self.outline())
             .with_clip_behavior(self.clip_behavior)
             .with_elevation(self.elevation)
             .with_shadow_color(self.shadow_color)
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        impact |= render_object.set_outline(self.outline());
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_elevation(self.elevation);
-        impact |= render_object.set_color(self.color);
-        impact |= render_object.set_shadow_color(self.shadow_color);
-        impact
     }
 
     flui_view::single_child_view_children!();

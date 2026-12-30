@@ -121,11 +121,11 @@ pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
         Box::new(PlacedParent(vec![Offset::new(30.0, 30.0), Offset::ZERO])) as BoxedRenderObject,
     );
     let scaled = owner
-        .insert_child_render_object(
+        .insert_child_render_object::<BoxProtocol>(
             outer,
-            Box::new(
+            Box::new(Mounted::new(
                 RenderTransform::scale(2.0, 2.0).with_alignment(flui_painting::Alignment::TOP_LEFT),
-            ),
+            )),
         )
         .expect("transform insert");
     let scaled_leaf = owner
@@ -388,7 +388,7 @@ pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it
 pub(crate) fn transform_child_hits_through_inverse_matrix() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let transform_id =
-        owner.insert(Box::new(RenderTransform::scale(2.0, 2.0)) as BoxedRenderObject);
+        owner.insert(Box::new(Mounted::new(RenderTransform::scale(2.0, 2.0))) as BoxedRenderObject);
     let child_id = owner
         .insert_child_render_object(transform_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("child insert");
@@ -420,7 +420,8 @@ pub(crate) fn perspective_transform_unprojects_to_the_child_plane() {
         0.6, 0.0, -0.8, -0.08, 0.0, 1.0, 0.0, 0.0, 0.8, 0.0, 0.6, 0.06, 0.0, 0.0, 0.0, 1.0,
     ]);
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let parent = owner.insert(Box::new(RenderTransform::new(transform)) as BoxedRenderObject);
+    let parent =
+        owner.insert(Box::new(Mounted::new(RenderTransform::new(transform))) as BoxedRenderObject);
     let child = owner
         .insert_child_render_object(parent, Box::new(RenderColoredBox::red(1.5, 10.0)))
         .expect("child insert");
@@ -481,7 +482,8 @@ pub(crate) fn perspective_transform_refuses_hidden_and_degenerate_planes() {
         ),
     ] {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let parent = owner.insert(Box::new(RenderTransform::new(transform)) as BoxedRenderObject);
+        let parent = owner
+            .insert(Box::new(Mounted::new(RenderTransform::new(transform))) as BoxedRenderObject);
         let child = owner
             .insert_child_render_object(parent, Box::new(RenderColoredBox::red(10.0, 10.0)))
             .expect("child insert");
@@ -507,7 +509,8 @@ pub(crate) fn plane_unprojection_preserves_admitted_anisotropic_transforms() {
             "checked inversion admits z_scale={z_scale}"
         );
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let parent = owner.insert(Box::new(RenderTransform::new(transform)) as BoxedRenderObject);
+        let parent = owner
+            .insert(Box::new(Mounted::new(RenderTransform::new(transform))) as BoxedRenderObject);
         let child = owner
             .insert_child_render_object(parent, Box::new(RenderColoredBox::red(10.0, 10.0)))
             .expect("child insert");
@@ -1403,16 +1406,16 @@ pub(crate) fn a_panicking_hit_test_is_a_miss_and_the_first_panic_resumes_after_t
 
 pub(crate) fn nested_tiny_transforms_emit_the_correct_local_hit_point() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let ancestor = owner.insert(Box::new(
+    let ancestor = owner.insert(Box::new(Mounted::new(
         RenderTransform::scale(1e-4, 1e-4).with_alignment(flui_painting::Alignment::TOP_LEFT),
-    ) as BoxedRenderObject);
+    )) as BoxedRenderObject);
     let child = owner
-        .insert_child_render_object(
+        .insert_child_render_object::<BoxProtocol>(
             ancestor,
-            Box::new(
+            Box::new(Mounted::new(
                 RenderTransform::scale(1e-9, 1e-9)
                     .with_alignment(flui_painting::Alignment::TOP_LEFT),
-            ),
+            )),
         )
         .expect("nested transform inserted");
     let leaf = owner

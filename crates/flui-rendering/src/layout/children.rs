@@ -3,12 +3,14 @@
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use flui_foundation::{Arity, Single, Variable};
+use flui_foundation::{Arity, Leaf, Single, Variable};
 
 use super::box_layout::{Kid, Walk};
+use super::hit::Hit;
 use super::hooks::Line;
-use super::shown::{ChildPlace, ChildRecord};
+use super::shown::{ChildPlace, ChildRecord, SliverLaid};
 use crate::protocol::{BoxProtocol, Protocol};
+use flui_interaction::pointer::HitTestBehavior;
 
 mod sealed {
     pub trait Sealed {}
@@ -20,10 +22,10 @@ mod sealed {
     message = "`{Self}` is not a kind of children",
     note = "`Render::Children` is `flui_rendering::layout::Through`, for one child laid out in the \
             node's own constraints at its origin, or `One<BoxProtocol>`, for one the node's \
-            `BoxLayout` lays out, or `Many<BoxProtocol>`, for any number of them"
+            `BoxLayout` lays out, or `Many<BoxProtocol>`, for any number of them, or `()`, for none"
 )]
 pub trait Children: sealed::Sealed + 'static {
-    /// What the node keeps of where its layout placed the child.
+    /// What the node keeps of its last layout for its hooks.
     #[doc(hidden)]
     type Record: ChildRecord;
 
@@ -38,6 +40,14 @@ pub trait Children: sealed::Sealed + 'static {
     /// Where the line of a box is that says nothing of it.
     #[doc(hidden)]
     const LINE: Line;
+
+    /// What a position in the area of a node meets that says nothing of it.
+    #[doc(hidden)]
+    const HIT: Hit = Hit::CHILD;
+
+    /// Whether there may be a child.
+    #[doc(hidden)]
+    const MAY_HAVE_CHILD: bool = true;
 }
 
 /// The kinds of children a box may have.
@@ -59,15 +69,50 @@ pub trait InBox: Children {
     fn lend<'p>(walk: &'p (dyn Walk + 'p), count: usize) -> Self::Kids<'p>;
 }
 
+/// The kinds of children a sliver may have.
+#[diagnostic::on_unimplemented(message = "a sliver has no children of the kind `{Self}`")]
+pub trait InSliver: Children<Arity = Single> {
+    /// Whether the hooks read what the layout was given and gave.
+    #[doc(hidden)]
+    const KEEPS_LAYOUT: bool;
+}
+
 /// At most one child, laid out in the node's own constraints at its origin.
 ///
 /// The node has the size, the baselines and, in a sliver tree, the geometry of its child, and is
 /// hit where the child is. Without a child it takes the least size of its constraints, the largest
 /// with [`Hooks::fills_without_child`](super::Hooks::fills_without_child), or no
 /// extent as a sliver. A type of this kind writes no layout and serves both trees.
+///
+/// With [`Kept`] it serves a sliver tree alone, and the node keeps the constraints and the
+/// geometry of its last layout, which its hooks read ([`Shown::laid`](super::Shown::laid)): for a
+/// sliver that is cut to, or draws, a shape that follows from them. While no layout has ended
+/// since one began, such a node is neither painted, hit nor presented with its child.
+///
+/// ```
+/// use flui_foundation::geometry::{Point, Rect, Size};
+/// use flui_foundation::inspect::Inspect;
+/// use flui_painting::paint::Paint;
+/// use flui_rendering::layout::{Hooks, Kept, Render, RenderConfig, Through};
+///
+/// /// Draws a rule over what is seen of its sliver child.
+/// #[derive(RenderConfig, Inspect)]
+/// struct RenderRuled {}
+///
+/// impl Render for RenderRuled {
+///     type Children = Through<Kept>;
+///     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE.paint(|shown, ctx| {
+///         ctx.paint_child();
+///         if let Some(laid) = shown.laid() {
+///             let seen = Size::new(laid.constraints.cross_axis_extent, laid.geometry.paint_extent);
+///             let rule = Rect::from_origin_size(Point::ZERO, seen);
+///             ctx.canvas().draw_rect(rule, &Paint::default());
+///         }
+///     });
+/// }
+/// ```
 #[derive(Debug)]
-#[non_exhaustive]
-pub enum Through {}
+pub struct Through<K = Forgotten>(PhantomData<K>);
 
 impl sealed::Sealed for Through {}
 impl Children for Through {
@@ -86,6 +131,23 @@ impl InBox for Through {
         (count > 0).then(|| Kid::new(walk, 0))
     }
 }
+impl InSliver for Through {
+    const KEEPS_LAYOUT: bool = false;
+}
+
+impl sealed::Sealed for Through<Kept> {}
+impl Children for Through<Kept> {
+    type Record = Option<SliverLaid>;
+    type Arity = Single;
+    const KNOWS_PLACE: bool = true;
+    const LINE: Line = Line::Child;
+}
+impl InSliver for Through<Kept> {
+    const KEEPS_LAYOUT: bool = true;
+}
+
+// Only a type that says `Kept` carries what is kept.
+const _: () = assert!(size_of::<<Through as Children>::Record>() == 0);
 
 /// At most one child of the protocol `P`, which the node's layout lays out and places.
 ///
@@ -95,12 +157,13 @@ impl InBox for Through {
 #[derive(Debug)]
 pub struct One<P, K = Forgotten>(PhantomData<(P, K)>);
 
-/// The hooks of a box of [`One`] child do not ask where it lies.
+/// The hooks of a node of [`One`] child or [`Through`] it do not ask what its layout left.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Forgotten {}
 
-/// The hooks of a box of [`One`] child read where it lies.
+/// The hooks of a box of [`One`] child read where it lies, and those of a sliver [`Through`] its
+/// child what it was laid out in and to.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Kept {}
@@ -132,6 +195,47 @@ where
     fn lend<'p>(walk: &'p (dyn Walk + 'p), count: usize) -> Option<Kid<'p>> {
         (count > 0).then(|| Kid::new(walk, 0))
     }
+}
+
+/// No children: a box that is only what it draws, as large as its layout says.
+///
+/// It is hit in its whole size until its hit hooks say otherwise.
+///
+/// ```
+/// use flui_foundation::geometry::Size;
+/// use flui_foundation::inspect::Inspect;
+/// use flui_rendering::RenderResult;
+/// use flui_rendering::layout::{BoxLayout, Cx, Render, RenderConfig, Room};
+///
+/// /// As wide as it may be, and one pixel high.
+/// #[derive(RenderConfig, Inspect)]
+/// struct RenderRule {}
+///
+/// impl Render for RenderRule {
+///     type Children = ();
+/// }
+///
+/// impl BoxLayout for RenderRule {
+///     fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///         Ok(Size::new(room.fill(Size::ZERO).width, 1.0))
+///     }
+/// }
+/// ```
+impl Children for () {
+    type Record = ();
+    type Arity = Leaf;
+    const KNOWS_PLACE: bool = false;
+    const LINE: Line = Line::None;
+    const HIT: Hit = Hit::behind_child(HitTestBehavior::Opaque);
+    const MAY_HAVE_CHILD: bool = false;
+}
+impl sealed::Sealed for () {}
+impl InBox for () {
+    type Kids<'p> = ();
+    const PASSES_QUESTIONS_ON: bool = false;
+
+    #[expect(private_interfaces, reason = "as in the trait")]
+    fn lend<'p>(_: &'p (dyn Walk + 'p), _: usize) {}
 }
 
 /// Any number of children of the protocol `P`, which the node's layout lays out and places.

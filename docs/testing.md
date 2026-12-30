@@ -84,7 +84,7 @@ the same bug found by a whole-demo snapshot names a demo.
 | Log capture | The `tracing` events a frame emitted | `flui_log::testing::capture` (`flui_testing::log_capture` re-exports it for the crates whose edges go through the testing kit) | dev-dependency (`flui-log`'s `testing` feature, which `flui-testing` turns on) |
 | GPU readback | Real pixels off a local device (adapter required) | `flui-engine`'s readback suite | `flui-engine/testing` |
 | Presented frame | What a window shows after the engine presents to it, read back from an X server the test starts (Linux; needs `Xvfb` and an adapter) | `flui-engine`'s `window_present::`, on `flui_platform::testing::xvfb` | `flui-engine/testing` |
-| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the one adapter `goldens.toml` names ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `Settled::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
+| Golden | A frame of each render domain, or a frame a `Tester` holds, compared exactly with its reference on the adapter `goldens.toml` names, and on another held to look alike where that file says how ([Engine goldens](#engine-goldens)) | `flui_painting::pixels::{GoldenStore, GoldenRun}`; `flui-engine`'s `golden` target; `Settled::golden` (`flui::testing::golden`) | `flui-painting/pixels`, `flui-engine/testing`; the facade's `golden` |
 
 Two structural rules hold across the stack:
 
@@ -369,6 +369,7 @@ and returns, which nextest reports as a pass; `FLUI_REQUIRE_INPUT_DESKTOP=1` mak
 | `windows_foreground::an_activation_takes_the_foreground_only_when_it_is_handed_over`, `windows_foreground::a_window_asks_for_attention_from_behind_alone` | the foreground lock between two processes, the shell's flash notice, `SendInput` |
 | the contract rows in `NEED_THE_INPUT_DESKTOP` (`crates/flui-native/tests/contract.rs`) | a window brought to the foreground, then injected touch, pen, mouse or wheel input and the cursor |
 | `a_drag_into_a_window_of_this_process_drops_through_the_loop`, a row of `drag::windows::tests::ole_drag_and_drop_on_real_windows` | the window OLE's `DoDragDrop` loop finds under the pointer: off the input desktop on Windows Server 2025 the loop enters no window under the posted move's position; on its input desktop the drop went through, the system pointer untouched, and on Windows 11 build 26300 it goes through on either desktop |
+| `windows_native_views::win32_a_visual_sets_the_cursor` | the cursor, whose place the system tells to no other desktop (`GetCursorPos`) |
 
 They run with `FLUI_TEST_VISIBLE_DESKTOP=1`, and every night on the Windows runner, which has no
 user, under `FLUI_REQUIRE_INPUT_DESKTOP=1` (`nightly-platforms.yml`). A test that reads the cursor only to have a position is handed one
@@ -723,6 +724,8 @@ of the repository, for code of a crate under the test's. The lines without a sig
 with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
 places apart. A line `@@` starts another place of the same file, broken together with the first: two
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
+The diff of a test that only one system builds says which as it opens, ` ```diff windows ` (or `macos`,
+`linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
 The function under the comment is a test, or a case that a test of the package runs from its table.
 A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
 `tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
@@ -733,7 +736,10 @@ cargo run -p red-checks                      # each break; fails when a test doe
 cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
 cargo run -p red-checks -- --list            # name them and run none
 cargo run -p red-checks -- --part 2/3        # the second third of them
+cargo run -p red-checks -- --since main      # those the branch wrote or changed since it left main
 ```
+
+`tools/preflight.sh` runs the last one: a diff nobody has tried is a claim like the words were.
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
@@ -777,6 +783,10 @@ tools/preflight.sh --since <the head the review read>   # a fix: names and expec
   test reached; the author answers each as a missing test, which the change then adds through the
   public API, as an equivalent mutant (one no input tells apart, like `<` against `<=` at a
   boundary both branches agree on), or as a line built only for another target.
+- **Breaks the tests name.** Each `Red-check:` diff the change wrote or edited is
+  [applied](#a-break-a-test-names), and the section lists those a test does not notice or that do
+  not build. `--no-breaks` counts them and tries none, for a change whose breaks were all run
+  already; its author says so.
 - **Review record.** Three lines the author fills in once the review ends, the read of each fix
   included: the readers (the lenses and judge of `review-before-merge`, another reader, or the
   author alone), the rounds, and the output tokens the reads cost as the workflow prints them, or
@@ -967,6 +977,13 @@ of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
 `LaidOut::pump_report`, which counts a frame alike
 (`measure_unobserved_matches_pump_report`).
 
+A window with a renderer (`TestWindow::drawn_by`) adds a section: what the renderer did over the same
+frames, the counts `Present::present` returned. `FrameReport::counters` lists them after the frame's
+own, so a scenario hands both to its hold in one call, and a failed hold names the moved ones under
+`raster (RasterCounters)`. A window with no renderer lists no raster key, and no list holds a timing,
+a level of the engine's memory or a count of content refused or drawn by a fallback.
+`Tester::measure` reports no raster section: its cost would count the renderer's heap with the frame's.
+
 `crates/flui-widgets/tests/perf.rs` drives a fixed app — a label over a lazy
 10 000-row list — through a one-screen scroll (measured once as the first after
 mount on the binding, and once after earlier scrolls through the UI runtime,
@@ -1007,6 +1024,13 @@ creations, the passes drawn at four samples and the passes downgraded to one),
 so a path that opens a pass of its own, or a frame without one that draws at
 four samples, moves a count
 ([ADR-0454](adr/ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md)).
+
+Its module `window_frames` holds what the renderer of a window (`flui_engine::testing::WindowRenderers`)
+does for a scene of 1 000 chunks, by the raster keys of a frame's report
+(`flui_testing::raster_counters`): the first frame, which records every chunk; one chunk recoloured,
+which is all its frame records; a panel recoloured under five rows of cells, which are replayed from
+what the renderer kept; and a list scrolled by its window's height, which records the rows that came
+into view.
 
 `tests/perf.rs`, the facade's own target, holds a whole application: the
 acceptance application of `tests/fixtures/acceptance_app/`, mounted through a
@@ -1055,10 +1079,10 @@ empty file when it passes. No pull request and no push to `main` runs the job: i
 every night and on request (`gh workflow run Perf --ref <branch>`,
 [ADR-0572](adr/ADR-0572-the-perf-baselines-are-held-over-main-every-night-and-a-miss-names-its-commit.md)).
 A miss over main keeps the issue "Perf counts moved on main" open, with each scenario's
-differences and the first commit at which it misses. `tools/perf-culprit.sh` finds that commit: it
-runs the check at commits between the last run that passed and the one that missed, halving the
+differences, the largest first, and for the counts the first commit at which it misses.
+`tools/perf-culprit.sh` finds that commit: it runs the check at commits after the one that last
+wrote the scenario's file, or after the last run that passed where that is later, halving the
 range on what the `.check` files say, and the same search runs locally:
-
 ```bash
 PERF_CULPRIT_RUN='FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf' \
   tools/perf-culprit.sh <a commit that held> <one that misses> <scenario>...
@@ -1082,7 +1106,7 @@ under `valgrind --tool=callgrind`, collecting only inside that one window, and
 holds the count to the file's `instructions` line, which may rise 3% and pass
 ([ADR-0396](adr/ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md) §3).
 A missing valgrind fails the hold. The `perf-gates` job of `perf.yml` runs the perf
-targets that way, in release, on request only; it owns the `instructions` lines
+targets that way, in release, every night and on request; it owns the `instructions` lines
 and `perf-counts` owns the rest, at opt-level 0, and each run writes the
 other's lines back unchanged. Release and opt-level 0 do different work for the
 same frame, so no line is compared across the two. Instructions are blessed on
@@ -1203,7 +1227,9 @@ view-independent element code back into every view type fails there (ADR-0405). 
 change to the code it links, so a size fails only past 2% over its line, and
 warns past 2% under it so the line follows a fall; the job's summary lists
 each size beside its line, and a line is moved by hand from it, with the
-reason in the PR. A change that can move a size runs the `full` lane on its
+reason in the PR. The summary also lists the counter's machine code by crate beside what it was when
+the line was set (`[size.counter_code]`), so that a rise names the crate it came from; the two move
+together, and no crate has a limit of its own. A change that can move a size runs the `full` lane on its
 branch (`gh workflow run CI --ref <branch>`) before it merges: a manifest,
 `Cargo.lock`, the toolchain or the `flui create` templates. The checkout's `.cargo/` is not among them: the projects are
 generated outside the checkout, so it does not apply to their builds. Other
@@ -1533,10 +1559,21 @@ reproduces it: the same seed takes the same steps only while the application sta
 `flui drive explore` does the same to the application of a project from the command line, with no test written
 ([Finding what nobody tried](../crates/flui-cli/README.md#finding-what-nobody-tried)).
 
+`Explore::audits` holds every screen the search comes by to the rules of `audit.screen` and tells each kind of
+defect once in `Exploration::defects`, with its element and the shortest way there. A defect is no failure of the
+application: it ends no search and `assert_clean` does not see it.
+
 `Explore::see_each_step` shows a caller the app as each run opens it and after every step the run goes
 on from, with the step's number, its window and whether the app was waited for, for what it measures
 or audits there: `flui check` asks the app after each such step what it cost and what is wrong with
 the screen ([Checking an app in one run](../crates/flui-cli/README.md#checking-an-app-in-one-run)).
+
+`Explore::repeating_for` looks for memory that stays: after the search it goes each way that led back
+to the same screen again and again and reads the app's heap after each round (`app.memory`).
+`Exploration::repeated` says of each whether the heap came to rest or grew by about the same each time.
+The app has to count its heap, which it does with the `heap-count` feature of `flui`; where it does not,
+`Exploration::unread_heap` says why. An app in the test's own process shares its heap with the test, so
+this is for one in a process of its own.
 
 ### The order threads meet in
 
@@ -1570,6 +1607,45 @@ Beside the named races, `crates/flui-engine/tests/raster_model.rs` sends the exe
 checks what its owner reads against a model of the promise. The owner cannot see the thread's steps, so the
 model keeps every state the thread may be in, lets each of them step, and drops those a reading contradicts;
 a run fails when none is left. `proptest` cuts the commands down to the few that matter.
+
+`crates/flui-widgets/tests/editing_model.rs` does the same for the public calls of a text field's
+`TextEditingController`, which leaves out what only a mounted field's text store and keys write: any
+edits, moves, undos and redos in any order beside a plain model of what its documentation promises, compared
+after every step. The model holds a whole copy of the field on either side of each step, so it shares no
+shortcut with the controller. A failure prints the shortest list of steps `proptest` found, and what it
+found becomes a row of `editable_text_history`, not a kept seed. A new method of the controller is a `Step`
+of the model.
+
+`crates/flui-widgets/tests/router_model.rs` holds a mounted `Router` to a list of entries. Navigations
+through the Router's handle, a run's, a page's and the system's Back come with frames between them or none,
+so that an edit meets a transition the one before it started. The stack and what a call answered are
+compared after each, and at rest the pages and the popups that are mounted: a page kept is the one that was
+there. A guard refuses and redirects by rules that change between the steps, and `recheck` asks it again. Pages
+hold the stack by a blocker, and what each was told it blocked is compared after every step. A
+new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what stays is a rule of its
+`Model`.
+
+`crates/flui-widgets/tests/branches_model.rs` does it for the tabs of a `#[nest("/", branches)]` shown by
+`Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
+a page kept out of sight is the one that was mounted, with no other left beside it.
+
+### A deep run of the models
+
+A pull request draws a model's usual cases: 1 024 for the Router and the tabs, 4 096 for the text
+controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
+`models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
+failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
+`flui_foundation::testing::goals::cases`, which wraps the usual count in the property's configuration:
+
+```bash
+FLUI_CASES_TIMES=64 cargo test --locked -p flui-widgets --test widgets_it -- --exact \
+  router_model::a_router_does_what_the_model_of_its_stack_says
+```
+
+A model of a mounted tree is not a target of [Fuzzing](#fuzzing): under coverage counters and the sanitizer
+the Router's ran 1 to 2 cases a second (measured 2026-12-30), against some 180 as a plain property. A new
+model of a widget wraps its count in `cases` and joins the job's list, and the count of models beside it. The raster
+executor's model keeps its count: its cases start threads, and `raster_schedules.rs` explores their orders.
 
 ### Where random cases have to get
 
@@ -1611,6 +1687,22 @@ A pull request runs sixty trees, in about two seconds; `weekly.yml` runs 20,000 
 one of them finds is kept as a test of the crate that owns the line, without widgets where it can be, and
 not as a seed: the model grows, and the seed becomes another tree. A new widget, or a new way a widget
 builds its children, is a `Kind` of the model.
+
+### Random scenes
+
+`crates/flui-engine/src/tests/random_scenes.rs` edits a random page of shapes, clips, maps, filters and
+repaint boundaries, one edit a frame. A window that kept every frame before, with its retained image,
+its recordings and its atlases, must show the pixels of a window that never saw the page until then. A
+failure is cut down before it is printed: to the frames that matter, and in them to the items that do. A
+case is run again by its seed:
+
+```bash
+FLUI_RANDOM_SCENES=371..372 cargo nextest run -p flui-engine --features testing,vulkan --lib -E 'test(a_page_under_edits)'
+```
+
+A pull request runs forty pages, in about six seconds; `weekly.yml` runs 20,000 that no run has seen. A
+channel may be four levels apart, and two pixels further, where an edge goes right through the point a
+pixel is told by. A new draw or effect layer is a `Shape` or an `Under` of the model.
 
 ### Accessibility
 
@@ -1780,6 +1872,8 @@ none of FLUI's drawing:
 |------------------|------------|
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
+| Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test; `Tester::expect_centred` and `Tester::expect_even_gaps` fail with it |
+| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `FLUI_BLESS=1` writes the file |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -1794,8 +1888,29 @@ steps around the Command IR, and keeps recordings and an image between frames (A
 | Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; across two adapters, the adapter. The full lane runs the readbacks on GL as well as Vulkan |
 | A frame's raster counts (`FrameReport::raster`) moved and its other counts did not | the engine's work for a frame; its pipelines built and recordings evicted are the context's work since the previous report |
 
-The `Raster` and `Pixels` seams wait for the renderer under test
-([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+A capture holds `Pixels` at a window mounted with a renderer (`TestWindow::drawn_by`), a line a row
+of device pixels, so two images part at the topmost row that differs. Beside it stands `Raster`, what a
+renderer opened for the capture recorded to draw the scene whole: a line a draw with its place, colour
+and clip, so a wrong clip or colour is read there before it is looked for in a shader. The engine draws the window
+with `flui::testing::golden::window_renderer` (the facade's `golden` feature), on the machine's
+software adapter where it has one:
+
+```rust,ignore
+let window = TestWindow::new(spec).drawn_by(golden::window_renderer()?);
+let mut t = Tester::mount_in(view, window);
+t.recompute(); // the image kept against the scene drawn whole
+```
+
+Three things differ from an application's window. Every fill the tiles take is drawn by them,
+where a window otherwise keeps the route its last whole frame chose (ADR-0515), so the edges of its
+fills would depend on its history; a path drawn from triangles all the same (`Paint::shares_edges`)
+keeps the mesh of its first scale over a sixteenth of an octave, so `recompute` may part at its
+edges while it is scaled. A frame the engine drew around a panic is refused. Motion tracks are drawn
+at rest. Not covered: what only a surface has (acquiring, the copy, the present), the stripes of
+text on a display with subpixels, headroom, and the colour an opaque surface puts under a
+transparent scene.
+
+A crate below the facade opens the renderers with `flui_engine::testing::WindowRenderers`.
 
 **A failure on a device that the headless host does not show.** The device's input recording
 (ADR-0215) is replayed on the headless host, and the device's outline is the one its agent answers
@@ -1829,7 +1944,7 @@ Material in place of its `RawButton`.
 | Step | What it does | API |
 |------|--------------|-----|
 | 1. Mount | Mount the tree as `run_app` does | `scenario::Tester::mount` |
-| 2. Inspect structure | Read the render tree, check a known node is there | `Tester::frame` and `Frame::render_all::<RenderPhysicalModel>`, the agent's `inspect.render_tree` |
+| 2. Inspect structure | Read the render tree, check a known node is there | `Tester::frame` and `Frame::render_all::<Mounted<RenderPhysicalModel>>`, the agent's `inspect.render_tree` |
 | 3. Inspect semantics | Find the button by role and label | `Tester::read(&find::button("Increment"))` |
 | 4. Drive | Tap it through the window's input path, after the actionability checks | `Tester::tap` |
 | 5. Assert | The shown count advanced | `Tester::expect(&find::text("1"), exists())`, and the text each `RenderParagraph` lays out through `Frame::read` |
@@ -1928,7 +2043,7 @@ facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_hol
 An author runs them by `flui test` and sets no variable:
 
 ```sh
-flui test --bless     # takes the pictures that are missing or differ, and prints what it took
+flui test --bless     # takes the pictures and layouts that are missing or differ, and prints them
 flui test             # verifies them; on a machine without the named adapter it says which it did not verify
 flui test --goldens   # as above, and an unverified picture fails the run: CI
 ```
@@ -1937,7 +2052,7 @@ The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on.
 draws in software where the machine has one (lavapipe on Linux, WARP on Windows), because its
 frames do not depend on a graphics card, and a later run picks the adapter the record names among
 those the machine has. `flui test` fixes lavapipe's thread count and vector width, which are part
-of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame.
+of its name. The summary comes from the file `FLUI_GOLDENS_LOG` names, a line per held frame or layout.
 
 The screens of `examples/showcase` are goldens of its `showcase_it` suite (feature `golden`), so a
 change that moves one blesses its picture in the same pull request. `FLUI_SHOWCASE_SHOTS=<dir>`
@@ -1954,8 +2069,17 @@ ffmpeg -y -framerate 30 -i target/film/%04d.png -c:v libwebp_anim -q:v 92 -compr
 vector width), its driver info (the Mesa and LLVM versions), the backend and the rasteriser
 thread count, with the per-channel tolerance measured for it. The store and the metric are
 `flui_painting::pixels` (`GoldenStore`, `compare_rgba8`, feature `pixels`), and `GoldenRun`
-reads the run's variables below for every holder. A frame drawn on any other adapter is
+reads the run's variables below for every holder. A frame drawn on any other adapter is by default
 `CannotVerify`: the test skips and prints why, and fails when `FLUI_REQUIRE_GOLDENS` is set.
+
+A `goldens.toml` with a `[likeness]` table, as the engine's is, holds such a frame too, to look alike
+([ADR-0598](adr/ADR-0598-a-golden-drawn-on-another-adapter-is-held-to-look-alike-by-two-measures-an-edge-does-not-move.md)).
+`beyond` is the most a channel may lie outside the range the other image has in that pixel and the eight
+around it, and `drift` the most a channel may differ on average over any square of sixteen pixels. A few pixels of
+an edge that fall to its other side move neither by much; a lost line moves the first, and a shift, a
+fade or an edge that lost its smoothness the second. So a card's own defect fails the test on the machine that has the card,
+and the nightly run holds the engine's goldens on Metal and Direct3D 12. Such a frame still verifies
+nothing: under `FLUI_REQUIRE_GOLDENS` it is `CannotVerify` as before, and it is never blessed.
 
 ```sh
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's "Goldens on lavapipe" step does
@@ -2139,7 +2263,7 @@ nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the
 `deps` job's advisories step against main and keeps the "RustSec advisory on
-main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets every
+main" issue open while a finding stands. `fuzz.yml` runs the fuzz targets and [the models](#a-deep-run-of-the-models) every
 night ([Fuzzing](#fuzzing)).
 
 A change cannot be merged if any of these fail. If you encounter a flaky test, file a fix issue rather than retrying CI.

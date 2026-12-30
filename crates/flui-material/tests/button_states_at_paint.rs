@@ -49,7 +49,7 @@ fn by_state(states: &WidgetStates) -> Color {
     }
 }
 
-/// A style whose background and elevation follow the states; its overlay
+/// A style whose background, elevation and shadow color follow the states; its overlay
 /// is the theme's, which the well paints through its painter.
 fn colour_style() -> ButtonStyle {
     ButtonStyle {
@@ -66,6 +66,9 @@ fn colour_style() -> ButtonStyle {
                     2.0
                 })
             },
+        )),
+        shadow_color: Some(WidgetStateProperty::resolve_with(
+            |states: &WidgetStates| Some(by_state(states)),
         )),
         ..ButtonStyle::default()
     }
@@ -87,20 +90,24 @@ fn mount(style: ButtonStyle) -> Tester {
 fn surface(t: &mut Tester) -> (Color, f64) {
     let mut frame = t.frame();
     let color = frame
-        .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
+        .read::<Mounted<RenderPhysicalModel>, Color>(&find::root(), |surface| {
+            surface.configuration().color()
+        })
         .expect("the button composes one Material surface");
     let elevation = frame
-        .read::<RenderPhysicalModel, f64>(&find::root(), RenderPhysicalModel::elevation)
+        .read::<Mounted<RenderPhysicalModel>, f64>(&find::root(), |surface| {
+            surface.configuration().elevation()
+        })
         .expect("the button composes one Material surface");
     (color, elevation)
 }
 
-/// Whether the last presented scene fills a rounded surface with `color` and casts a
+/// Whether the last presented scene fills a rounded surface with `color` and casts, in `color` too, a
 /// shadow at `elevation`.
 fn painted(t: &mut Tester, color: Color, elevation: f64) -> bool {
     let commands = t.frame().draw_list();
     commands.count(|op| matches!(op, DrawOp::RRect { paint, .. } if paint.color == color)) > 0
-        && commands.count(|op| matches!(op, DrawOp::Shadow { elevation: e, .. } if *e == elevation))
+        && commands.count(|op| matches!(op, DrawOp::Shadow { elevation: e, color: c, .. } if *e == elevation && *c == color))
             > 0
 }
 
@@ -143,6 +150,11 @@ pub fn well_painter_builds() -> (usize, usize) {
 ///
 /// Red-check: rebuild the button from its controller's listener on every
 /// state change, and the press, the release and the leave each build.
+/// ```diff
+/// src/button_style_button.rs
+/// -        built.differs(build)
+/// +        true || built.differs(build)
+/// ```
 pub fn hovering_and_pressing_a_button_repaints_without_building() {
     let (attach, detach) = well_painter_builds();
     assert!(attach >= 1, "a well's first hover attaches its painter");
@@ -379,6 +391,23 @@ pub fn a_state_that_changes_the_padding_rebuilds_the_button() {
 /// Red-check: let the listener resolve uncontained, and the hover step
 /// raises the resolver's panic; let it skip the rebuild on a panic, and no
 /// build raises it.
+/// ```diff
+/// src/state_source.rs
+/// -        let Some((resolved, settled)) = failure.contain(|| self.resolve_current(controller)) else {
+/// -            if let Some(payload) = failure.into_payload() {
+/// -                discard_payload(payload);
+/// -            }
+/// -            rebuild();
+/// -            return Followed::Resolved;
+/// -        };
+/// +        let (resolved, settled) = self.resolve_current(controller);
+/// ```
+/// ```diff
+/// src/state_source.rs
+///                  discard_payload(payload);
+///              }
+/// -            rebuild();
+/// ```
 pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
     const REFUSAL: &str = "the background resolver refuses Hovered";
     let refusals = Rc::new(Cell::new(2_u32));
@@ -429,10 +458,17 @@ pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
 ///
 /// Red-check: store the record in the build's commit without notifying,
 /// and the presented scene keeps the old fill.
+/// ```diff
+/// src/state_source.rs
+///              let (resolved, settled) = self.resolve_current(controller);
+/// -            self.commit(resolved.painted, &mut failure);
+/// +            let _ = self.replace_record(resolved.painted);
+/// ```
 pub fn a_style_or_theme_change_with_no_state_change_repaints() {
     let styled = |background: Color| ButtonStyle {
         background_color: Some(WidgetStateProperty::all(Some(background))),
         elevation: Some(WidgetStateProperty::all(Some(2.0))),
+        shadow_color: Some(WidgetStateProperty::all(Some(background))),
         ..ButtonStyle::default()
     };
     let (first, second) = (Color::rgb(10, 20, 30), Color::rgb(40, 50, 60));
@@ -492,6 +528,14 @@ pub fn a_style_or_theme_change_with_no_state_change_repaints() {
 ///
 /// Red-check: cancel the recognizers outside `while_disposing`, and the
 /// removal with the pointer down resolves the style.
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+/// -            Some(states) => states.while_disposing(|| self.dispose_hosts(&mut failure)),
+/// +            Some(states) => {
+/// +                failure.contain(|| self.recognizers.dispose());
+/// +                states.while_disposing(|| self.dispose_hosts(&mut failure));
+/// +            }
+/// ```
 pub fn a_button_removed_while_pressed_resolves_nothing_as_it_goes() {
     struct Removal {
         name: &'static str,

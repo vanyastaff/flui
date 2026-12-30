@@ -10,7 +10,7 @@ use crate::{
         shader::Shader,
     },
     graph::PassTarget,
-    resources::uniform_pool::UniformPool,
+    resources::uniform_pool::{UniformPool, UniformSlice},
     shaders::ShaderText,
 };
 
@@ -134,6 +134,35 @@ pub(crate) struct SingleSourceFilterPass<'a> {
     pub(crate) target: &'a PassTarget,
 }
 
+/// The group of the canonical layout: the uniforms, the texture a pass reads, and how.
+pub(crate) fn single_source_bind_group(
+    device: &wgpu::Device,
+    label: &'static str,
+    layout: &GroupLayout,
+    uniforms: &UniformSlice,
+    source: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_binding_resource(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(source),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
 /// Allocate `pass.uniform_bytes` from `uniform_pool`, bind group 0, and encode a
 /// 3-vertex fullscreen replace render pass into `encoder`.
 pub(crate) fn encode_single_source_filter(
@@ -144,28 +173,18 @@ pub(crate) fn encode_single_source_filter(
 ) {
     let uniform_slice = uniform_pool.alloc(pass.uniform_bytes);
     encoder.count_bind_group_creations(1);
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(pass.label),
-        layout: pass.bind_group_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(pass.source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(pass.sampler),
-            },
-        ],
-    });
-    let mut render_pass = encoder.begin_named_pass(
+    let bind_group = single_source_bind_group(
+        device,
+        pass.label,
+        pass.bind_group_layout,
+        &uniform_slice,
+        pass.source,
+        pass.sampler,
+    );
+    let mut render_pass = encoder.begin_render_pass(
         pass.label,
         &wgpu::RenderPassDescriptor {
-            label: Some(pass.label),
+            label: None,
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &pass.target.view,
                 resolve_target: None,
@@ -194,15 +213,12 @@ mod tests {
 
         let nearest = &filters.color_matrix().sampler;
         assert_eq!(nearest, &filters.color_chain().sampler);
-        assert_eq!(nearest, &filters.mode().sampler);
-        assert_eq!(nearest, &filters.gamma().sampler);
         assert_eq!(nearest, &filters.morphology().sampler);
-        assert_eq!(nearest, &filters.resample().nearest_sampler);
         assert_eq!(nearest, &filters.advanced_blend().nearest_sampler);
 
         let linear = &filters.blur().sampler;
         assert_eq!(linear, &filters.lut().sampler);
-        assert_eq!(linear, &filters.resample().linear_sampler);
+        assert_eq!(linear, &filters.resample().sampler);
         assert_eq!(linear, &filters.advanced_blend().linear_sampler);
         assert_ne!(nearest, linear);
     }
@@ -218,10 +234,8 @@ mod tests {
             ("BLUR", shaders::BLUR),
             ("COLOR_CHAIN", shaders::COLOR_CHAIN),
             ("COLOR_MATRIX", shaders::COLOR_MATRIX),
-            ("GAMMA", shaders::GAMMA),
             ("LUT_1D", shaders::LUT_1D),
             ("LUT_3D", shaders::LUT_3D),
-            ("MODE", shaders::MODE),
             ("MORPHOLOGY", shaders::MORPHOLOGY),
             ("RESAMPLE", shaders::RESAMPLE),
         ];

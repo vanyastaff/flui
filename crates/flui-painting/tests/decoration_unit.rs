@@ -9,10 +9,11 @@ use flui_foundation::geometry::{EdgeInsets, Offset, Point, RRect, Radius, Rect, 
 use flui_painting::{BlurSigma, BorderBand, BoxShadowSide, BoxShape, EdgePlacement};
 use flui_painting::{Canvas, DrawOp, styling::DecorationPaintOptions};
 use flui_painting::{
-    paint::PaintStyle,
+    paint::{PaintStyle, TileMode},
     styling::{
         Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
-        Color, Gradient, LinearGradient, TableBorder,
+        Color, ColorRamp, Gradient, GradientAlpha, GradientColorSpace, LinearGradient,
+        RadialGradient, SweepGradient, TableBorder,
     },
 };
 
@@ -1961,6 +1962,13 @@ pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
     for (from, to) in [(hidden, around), (around, hidden)] {
         assert_eq!(BorderSide::lerp(from, to, 0.5).stroke_align, 1.0);
     }
+    // A width alike on both sides is that width at every share of the way.
+    for width in [1.3, 0.7, f64::INFINITY] {
+        for share in [0.1, 0.3, 0.7, 0.9] {
+            let (red, blue) = (side(Color::RED, width), side(Color::BLUE, width));
+            assert_eq!(BorderSide::lerp(red, blue, share).width, width);
+        }
+    }
     // A share past either end is that end, and one that is not a number is inside.
     for (from, to, middle) in [
         (f64::INFINITY, f64::INFINITY, 1.0),
@@ -1988,4 +1996,196 @@ pub(crate) fn a_side_below_zero_leaves_the_hole_in_its_box() {
         |left: f64| BorderBand::new(outer, EdgeInsets::new(4.0, 4.0, 4.0, left), colors).hole();
     assert_eq!(hole(-6.0), hole(0.0));
     assert_eq!(hole(0.0).expect("a hole").rect.left(), outer.rect.left());
+}
+
+/// A fill never goes out on its way to another: a colour takes on a gradient's colours, and a gradient
+/// evens out into one colour before another kind comes out of it.
+pub(crate) fn a_fill_becomes_a_gradient_without_going_out() {
+    let sheen = [Color::RED, Color::BLUE];
+    let linear = Gradient::Linear(LinearGradient::horizontal(sheen));
+    let sweep = Gradient::Sweep(SweepGradient::centered([Color::GREEN, Color::WHITE]));
+    let plain = BoxDecoration::with_color(Color::GREEN);
+    let of = |gradient: &Gradient| BoxDecoration::with_gradient(gradient.clone());
+    let stops = |shown: &BoxDecoration| -> Vec<Color> {
+        let gradient = shown.gradient.as_deref().expect("a gradient all the way");
+        gradient
+            .ramp()
+            .stops()
+            .iter()
+            .map(|stop| stop.color)
+            .collect()
+    };
+    let near = |a: Color, b: Color| {
+        let (a, b) = (a.to_rgba8(), b.to_rgba8());
+        std::iter::zip(a, b).all(|(a, b)| a.abs_diff(b) <= 2)
+    };
+
+    for t in [0.001, 0.25, 0.5, 0.75, 0.999] {
+        let there = stops(&BoxDecoration::lerp(&plain, &of(&linear), t));
+        let back = stops(&BoxDecoration::lerp(&of(&linear), &plain, 1.0 - t));
+        for (n, (there, back)) in std::iter::zip(there, back).enumerate() {
+            let wanted = Color::lerp(Color::GREEN, sheen[n], t);
+            assert!(
+                near(there, wanted) && near(back, wanted),
+                "{t}: {there:?}, {back:?}"
+            );
+        }
+        let between = BoxDecoration::lerp(&of(&linear), &of(&sweep), t);
+        assert!(
+            stops(&between).iter().all(|color| color.opacity() == 1.0),
+            "{t}"
+        );
+    }
+
+    let at = |t| BoxDecoration::lerp(&of(&linear), &of(&sweep), t);
+    let (before, after) = (at(0.4999), at(0.5));
+    assert!(matches!(
+        before.gradient.as_deref(),
+        Some(Gradient::Linear(_))
+    ));
+    assert!(matches!(
+        after.gradient.as_deref(),
+        Some(Gradient::Sweep(_))
+    ));
+    let one = stops(&after)[0];
+    assert!(
+        stops(&before)
+            .into_iter()
+            .chain(stops(&after))
+            .all(|color| near(color, one))
+    );
+
+    // One that leaves some of the box bare goes out before the other comes in.
+    let band = LinearGradient::horizontal(sheen).tile_mode(TileMode::Decal);
+    let band = of(&Gradient::Linear(band));
+    let half = BoxDecoration::lerp(&band, &of(&sweep), 0.5);
+    assert!(
+        stops(&half).iter().all(|color| color.opacity() == 0.0),
+        "{half:?}"
+    );
+
+    // A ring of colors around the middle covers the box as any other.
+    let ring = RadialGradient::centered(0.5, sheen).focal_radius(0.1);
+    let half = BoxDecoration::lerp(&of(&Gradient::Radial(ring)), &of(&sweep), 0.5);
+    assert!(stops(&half).iter().all(|color| color.opacity() == 1.0));
+
+    // With no colour on the other side there is nothing to come out of.
+    let alone = stops(&BoxDecoration::lerp(
+        &BoxDecoration::new(),
+        &of(&linear),
+        0.5,
+    ));
+    assert!((alone[0].opacity() - 0.5).abs() < 0.01, "{alone:?}");
+}
+
+/// Two decorations blend evenly unless one thing about them switches or comes out of nothing.
+pub(crate) fn decorations_of_the_same_parts_blend_evenly() {
+    let ramp = || ColorRamp::from([Color::RED, Color::BLUE]);
+    let linear = |ramp: ColorRamp| LinearGradient::horizontal(ramp);
+    let filled = |gradient| BoxDecoration::<f64>::with_gradient(gradient);
+    let radial = || RadialGradient::centered(0.5, ramp());
+    let side = BorderSide::new(Color::RED, 2.0, BorderStyle::Solid);
+    let dashless = BorderSide::new(Color::RED, 2.0, BorderStyle::None);
+    let edged = |border| BoxDecoration::new().set_border(Some(border));
+    let shaded = |shadows| BoxDecoration::new().set_box_shadow(Some(shadows));
+    let outer = BoxShadow::new(Color::BLACK, Offset::ZERO, 4.0, 1.0);
+    let inner = BoxShadow::inner(Color::BLACK, Offset::ZERO, 4.0, 1.0);
+    let color = BoxDecoration::with_color(Color::RED);
+    let ring = Border::all(side);
+    let open = Border { top: None, ..ring };
+    let flat = || filled(Gradient::Linear(linear(ramp())));
+
+    let unlike = [
+        (
+            "shape",
+            color.clone(),
+            color.clone().set_shape(BoxShape::Circle),
+        ),
+        ("color", color.clone(), BoxDecoration::new()),
+        ("gradient", color.clone(), flat()),
+        (
+            "kind",
+            flat(),
+            filled(Gradient::Sweep(SweepGradient::centered(ramp()))),
+        ),
+        (
+            "tiling",
+            flat(),
+            filled(Gradient::Linear(linear(ramp()).tile_mode(TileMode::Mirror))),
+        ),
+        (
+            "color space",
+            flat(),
+            filled(Gradient::Linear(linear(
+                ramp().in_color_space(GradientColorSpace::Srgb),
+            ))),
+        ),
+        (
+            "alpha",
+            flat(),
+            filled(Gradient::Linear(linear(
+                ramp().in_alpha(GradientAlpha::Straight),
+            ))),
+        ),
+        (
+            "focal point",
+            filled(Gradient::Radial(radial())),
+            filled(Gradient::Radial(
+                radial().focal(flui_painting::Alignment::TOP_LEFT),
+            )),
+        ),
+        (
+            "focal circle",
+            filled(Gradient::Radial(radial())),
+            filled(Gradient::Radial(radial().focal_radius(0.1))),
+        ),
+        ("border", edged(ring), BoxDecoration::new()),
+        ("side", edged(ring), edged(open)),
+        ("style", edged(ring), edged(Border::all(dashless))),
+        (
+            "place",
+            edged(ring),
+            edged(Border::all(side.with_stroke_align(1.0))),
+        ),
+        (
+            "width",
+            edged(ring),
+            edged(Border::all(BorderSide::new(
+                Color::RED,
+                0.0,
+                BorderStyle::Solid,
+            ))),
+        ),
+        ("shadows", shaded(vec![outer]), shaded(vec![outer, outer])),
+        (
+            "side of a shadow",
+            shaded(vec![outer, outer]),
+            shaded(vec![outer, inner]),
+        ),
+    ];
+    for (what, one, other) in &unlike {
+        assert!(!one.blends_evenly_with(other), "{what}");
+        assert!(!other.blends_evenly_with(one), "{what}, the other way");
+        assert!(
+            one.blends_evenly_with(one) && other.blends_evenly_with(other),
+            "{what}"
+        );
+    }
+
+    let thick = Border::all(BorderSide::new(Color::BLUE, 9.0, BorderStyle::Solid));
+    let turned = Gradient::Linear(LinearGradient::vertical([Color::GREEN; 3]));
+    let far = BoxShadow::new(Color::RED, Offset::new(9.0, 9.0), 0.0, 30.0);
+    let rounded = color
+        .clone()
+        .set_border_radius(Some(BorderRadius::circular(4.0)));
+    for (one, other) in [
+        (color.clone(), BoxDecoration::with_color(Color::BLUE)),
+        (color, rounded),
+        (edged(ring), edged(thick)),
+        (flat(), filled(turned)),
+        (shaded(vec![outer]), shaded(vec![far])),
+        (shaded(vec![]), BoxDecoration::new()),
+    ] {
+        assert!(one.blends_evenly_with(&other), "{one:?}, {other:?}");
+    }
 }

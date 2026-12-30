@@ -180,6 +180,19 @@ pub(crate) fn reset_restores_initial_values_and_clears_errors_and_interaction() 
 /// Red-check: read the field's value from `TextEditingController::text` —
 /// the value includes "おおさか"; or push every reported value back into the
 /// controller with `set_text` — the preedit is deleted.
+/// ```diff
+/// src/form/text_form_field_core.rs
+/// -            Rc::new(move || source.committed_text()),
+/// +            Rc::new(move || source.text()),
+/// ```
+/// ```diff
+/// src/form/text_form_field_core.rs
+/// -                if write == ValueWrite::Change && sink.committed_text() == *value {
+/// -                    return;
+/// -                }
+/// +                let _ = write;
+/// +                sink.set_text(value.clone());
+/// ```
 pub(crate) fn a_text_form_field_validates_and_saves_the_committed_text() {
     use std::cell::RefCell;
 
@@ -256,6 +269,11 @@ pub(crate) fn a_text_form_field_validates_and_saves_the_committed_text() {
 ///
 /// Red-check: build the field's controller from `TextEditingController::text`
 /// — the value and the validator include "おおさか".
+/// ```diff
+/// src/form/text_form_field_core.rs
+/// -                    TextEditingController::with_text(self.controller.committed_text());
+/// +                    TextEditingController::with_text(self.controller.text());
+/// ```
 pub(crate) fn dropping_a_composing_controller_keeps_the_preedit_out_of_the_value() {
     use std::cell::RefCell;
 
@@ -331,6 +349,11 @@ pub(crate) fn dropping_a_composing_controller_keeps_the_preedit_out_of_the_value
 ///
 /// Red-check: write the value with `set_text` alone — the equal buffer makes
 /// it a no-op, the composition stays, and the field still reports "abc".
+/// ```diff
+/// src/form/text_form_field_core.rs
+/// -                    sink.end_composition();
+/// +                    sink.set_text(value.clone());
+/// ```
 pub(crate) fn setting_the_shown_text_as_the_value_ends_a_reconversion() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming,
@@ -385,6 +408,11 @@ pub(crate) fn setting_the_shown_text_as_the_value_ends_a_reconversion() {
 ///
 /// Red-check: write the value with `set_text` alone — the equal buffer makes
 /// it a no-op and the field keeps reporting "ab".
+/// ```diff
+/// src/form/text_form_field_core.rs
+/// -                    sink.end_composition();
+/// +                    sink.set_text(value.clone());
+/// ```
 pub(crate) fn setting_the_shown_preedit_as_the_value_commits_it() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming,
@@ -434,6 +462,12 @@ pub(crate) fn setting_the_shown_preedit_as_the_value_commits_it() {
 ///
 /// Red-check: write the reset through the change path — the committed text
 /// equals the value, so nothing is written and "abX" stays composing.
+/// ```diff
+/// src/form/text_form_field_core.rs
+/// -                if write == ValueWrite::Change && sink.committed_text() == *value {
+/// +                let _ = write;
+/// +                if sink.committed_text() == *value {
+/// ```
 pub(crate) fn a_reset_mid_composition_removes_the_preedit() {
     use flui_platform::text::store::{
         Composition, LockGrant, LockOutcome, LockTiming,

@@ -3,7 +3,7 @@
 use super::{
     clip_frames::{Rendered, Stage},
     frame_graph::lowered_onto,
-    held_draws::farthest,
+    held_draws::{SIZE, farthest},
     *,
 };
 use crate::{
@@ -37,7 +37,11 @@ fn bubble(area: Rect<f64>) -> Path {
     path
 }
 
-fn blurred(painter: &mut FramePainter, sigma: f64, draw: impl FnOnce(&mut FramePainter)) {
+pub(super) fn blurred(
+    painter: &mut FramePainter,
+    sigma: f64,
+    draw: impl FnOnce(&mut FramePainter),
+) {
     painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
         sigma_x: sigma as f32,
         sigma_y: sigma as f32,
@@ -49,7 +53,11 @@ fn blurred(painter: &mut FramePainter, sigma: f64, draw: impl FnOnce(&mut FrameP
 }
 
 /// One frame by the route that composites each content on its own, or by the other.
-fn frame(stage: &mut Stage, apart: bool, draw: impl FnOnce(&mut FramePainter)) -> Rendered {
+pub(super) fn frame(
+    stage: &mut Stage,
+    apart: bool,
+    draw: impl FnOnce(&mut FramePainter),
+) -> Rendered {
     let drawn = stage.frame(|painter| {
         let graph = painter.replay_resources.frame_graph_mut();
         graph.keeps_composites_apart = apart;
@@ -257,8 +265,8 @@ fn shadows_of_many_texels_take_a_sheet_after_another() {
     );
 }
 
-/// A page of path shadows costs the three passes of one, and the page; each blurred card costs its content, a
-/// halving and two Gaussians, for the page's draw enlarges what they leave.
+/// A page of path shadows costs the three passes of one, and the page, and one of blurred cards the content, a
+/// halving and two Gaussians of one, for the page's draw enlarges what they leave.
 #[test]
 fn a_page_of_contents_costs_one_pass_of_the_page() {
     let mut stage = Stage::new(WINDOW);
@@ -282,7 +290,7 @@ fn a_page_of_contents_costs_one_pass_of_the_page() {
         });
         drawn.work.render_passes
     };
-    assert_eq!(blurs(24), 24 * 4 + 1);
+    assert_eq!(blurs(24), 4 + 1);
 }
 
 /// A blur holds the texels it leaves, a quarter of the pixels it shows, until its segment draws it: four
@@ -296,7 +304,9 @@ fn a_blur_is_held_as_the_texels_it_leaves() {
             blurred(painter, 6.0, |painter| label(painter, area));
         }
     });
-    assert_eq!(drawn.work.render_passes, 4 * 4 + 1);
+    // Two of them are blurred at once, what they hold being most of the window: an input each and three
+    // passes for both.
+    assert_eq!(drawn.work.render_passes, 2 * (2 + 3) + 1);
 }
 
 /// The last segment of a frame shows contents of each kind from one texture each: the shadows from
@@ -420,4 +430,41 @@ fn a_shadow_out_of_sight_builds_nothing() {
     };
     assert_eq!(builds_with(&mut stage, 2000.0), 0);
     assert!(builds_with(&mut stage, 20.0) > 0, "one that shows needs it");
+}
+
+/// A blurred path under every mode, on a device with one blend source and with two, looks as one
+/// composited by a pass of its own: what a blur leaves is coverage, which not every mode takes as the
+/// alpha of a colour.
+///
+/// Red-check: leave `coverage_must_not_fold` out of `PathShadowOp::placed_quads`.
+#[test]
+fn a_blurred_path_looks_alike_under_every_mode() {
+    for two in [false, true] {
+        let Some(mut stage) = Stage::with_two_blend_sources(two, SIZE) else {
+            continue;
+        };
+        for &mode in flui_painting::testing::EVERY_BLEND_MODE {
+            let mut frame = |apart: bool| {
+                let drawn = stage.frame(|painter| {
+                    painter
+                        .replay_resources
+                        .frame_graph_mut()
+                        .keeps_composites_apart = apart;
+                    let ground = Rect::from_xywh(0.0, 0.0, 44.0, 60.0);
+                    painter.draw_rect(ground, &Paint::fill(Color::rgb(90, 160, 220)));
+                    let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a finite sigma");
+                    let paint = Paint::fill(Color::rgba(200, 90, 40, 210))
+                        .with_mask_filter(blur)
+                        .with_blend_mode(mode);
+                    painter.draw_path(&bubble(Rect::from_xywh(20.0, 14.0, 44.0, 30.0)), &paint);
+                });
+                drawn.expect("the frame renders").pixels
+            };
+            let worst = farthest(&frame(true), &frame(false));
+            assert!(
+                worst.0 <= 1,
+                "{mode:?}, two sources {two}: {worst:?} levels off, x, y"
+            );
+        }
+    }
 }

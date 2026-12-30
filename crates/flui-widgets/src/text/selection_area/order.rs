@@ -100,6 +100,17 @@ type Path = SmallVec<[usize; 8]>;
 /// The bytes a placeholder's character takes in its text.
 pub(super) const CHARACTER: usize = PlaceholderSpan::TEXT.len();
 
+/// How far a step along the texts goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StepSize {
+    Character,
+    /// To the start of a word.
+    Word,
+    /// Over the punctuation between two words, to the end of the next one or the start of the
+    /// one before, as on macOS and iOS.
+    LetteredWord,
+}
+
 /// The texts of an area, in the order a reader takes them: each nested text follows
 /// its host, by its ordinal.
 pub(super) struct ReadingOrder {
@@ -215,7 +226,7 @@ impl ReadingOrder {
         &self,
         rank: usize,
         byte: usize,
-        by_word: bool,
+        size: StepSize,
     ) -> Option<DocumentPosition> {
         let text = self.shown_text(rank);
         if byte >= text.len() || !self[rank].presented {
@@ -232,10 +243,10 @@ impl ReadingOrder {
         if let Some(nested) = self.nested_at(rank, byte).next() {
             return Some(self[nested].at(0));
         }
-        let mut next = if by_word {
-            text_boundaries::next_word_start(text, byte)
-        } else {
-            text_boundaries::next_grapheme_boundary(text, byte)
+        let mut next = match size {
+            StepSize::Character => text_boundaries::next_grapheme_boundary(text, byte),
+            StepSize::Word => text_boundaries::next_word_start(text, byte),
+            StepSize::LetteredWord => text_boundaries::next_lettered_word_end(text, byte),
         };
         for &(placeholder, _) in &*self[rank].entry.placeholders.borrow() {
             // Each side of a placeholder is a stop of a word step.
@@ -254,7 +265,7 @@ impl ReadingOrder {
         &self,
         rank: usize,
         byte: usize,
-        by_word: bool,
+        size: StepSize,
     ) -> Option<DocumentPosition> {
         let end_of = |rank: usize| self[rank].at(self[rank].shown);
         if byte == 0 || !self[rank].presented {
@@ -277,10 +288,10 @@ impl ReadingOrder {
             return Some(end_of(nested));
         }
         let text = self.shown_text(rank);
-        let mut previous = if by_word {
-            text_boundaries::previous_word_start(text, byte)
-        } else {
-            text_boundaries::previous_grapheme_boundary(text, byte)
+        let mut previous = match size {
+            StepSize::Character => text_boundaries::previous_grapheme_boundary(text, byte),
+            StepSize::Word => text_boundaries::previous_word_start(text, byte),
+            StepSize::LetteredWord => text_boundaries::previous_lettered_word_start(text, byte),
         };
         for &(placeholder, _) in &*self[rank].entry.placeholders.borrow() {
             for side in [placeholder, placeholder + CHARACTER] {

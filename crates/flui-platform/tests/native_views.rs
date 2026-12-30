@@ -2,18 +2,18 @@
 //! down what it is told.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::geometry::{Matrix4, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdMint, NativeViewId};
 use flui_platform::native_view::{
     FocusSide, MountedNativeView, NativeContainer, NativeViewCommand, NativeViewError,
-    NativeViewEvent, NativeViewEvents, NativeViewHost, NativeViewLayer, NativeViewMount,
-    NativeViewPlacement, NativeViewPlaces, NativeViewSource, NativeViewTransforms, NativeViews,
-    NativeViewsOfFrame, NotPlaced,
+    NativeViewEvent, NativeViewEvents, NativeViewHost, NativeViewLayer, NativeViewMessage,
+    NativeViewMount, NativeViewPlacement, NativeViewPlaces, NativeViewSource, NativeViewTransforms,
+    NativeViews, NativeViewsOfFrame, NotPlaced,
 };
 use flui_platform::{AdmissionError, WindowCommand};
 
@@ -29,13 +29,21 @@ struct Host {
     refuses: Cell<bool>,
     wakes: Arc<AtomicUsize>,
     /// The container the system's keyboard is in.
-    keyboard_in: Cell<Option<u32>>,
+    keyboard_in: Rc<Cell<Option<u32>>>,
     hears: Cell<fn(&NativeViewEvent)>,
+    views: Weak<NativeViews<u32>>,
 }
 
 impl Host {
     fn note(&self, line: impl Into<String>) {
         self.log.borrow_mut().push(line.into());
+    }
+
+    /// The system tells of its focus as it moves, inside the host's own call too.
+    fn keyboard_moved(&self) {
+        let keyboard_in = self.keyboard_in.get();
+        let views = self.views.upgrade().expect("the window is there");
+        views.keyboard_moved(self, |held| Some(*held) == keyboard_in);
     }
 }
 
@@ -70,11 +78,22 @@ impl NativeViewHost for Host {
         self.note(format!("close {container}"));
     }
 
-    fn take_keyboard(&self, container: &u32) {
-        if self.keyboard_in.get() == Some(*container) {
+    fn take_keyboard(&self, container: &u32) -> bool {
+        let was_there = self.keyboard_in.get() == Some(*container);
+        if was_there {
             self.keyboard_in.set(None);
             self.note(format!("keyboard back from {container}"));
+            self.keyboard_moved();
         }
+        was_there
+    }
+
+    fn look_for_keyboard(&self) {
+        self.keyboard_moved();
+    }
+
+    fn show_to_readers(&self, container: &u32, does: bool) {
+        self.note(format!("{container} is read: {does}"));
     }
 
     fn scale(&self) -> f64 {
@@ -103,13 +122,14 @@ struct Window {
     host: Host,
     ids: IdMint<NativeViewId>,
     places: Arc<NativeViewPlaces>,
-    views: NativeViews<u32>,
+    views: Rc<NativeViews<u32>>,
 }
 
 impl Window {
     fn new() -> Self {
         let layer = NativeViewLayer::new(NativeViewTransforms::Affine);
         let places = Arc::new(NativeViewPlaces::new(layer));
+        let views = Rc::new(NativeViews::new(Arc::clone(&places)));
         Self {
             host: Host {
                 log: Log::default(),
@@ -117,11 +137,12 @@ impl Window {
                 opened: Cell::new(0),
                 refuses: Cell::new(false),
                 wakes: Arc::default(),
-                keyboard_in: Cell::new(None),
+                keyboard_in: Rc::default(),
                 hears: Cell::new(|_| {}),
+                views: Rc::downgrade(&views),
             },
             ids: IdMint::new(),
-            views: NativeViews::new(Arc::clone(&places)),
+            views,
             places,
         }
     }
@@ -150,9 +171,7 @@ impl Window {
 
     /// The host saw the system's focus move.
     fn moved(&self) {
-        let keyboard_in = self.host.keyboard_in.get();
-        self.views
-            .keyboard_moved(&self.host, |held| Some(*held) == keyboard_in);
+        self.host.keyboard_moved();
     }
 
     fn ask(&self, command: NativeViewCommand) {
@@ -195,8 +214,24 @@ impl MountedNativeView for Page {
         self.0.borrow_mut().push(line);
     }
 
+    fn moved(&mut self, origin: Point<f64>) {
+        let line = format!("moved to {},{}", origin.x, origin.y);
+        self.0.borrow_mut().push(line);
+    }
+
     fn focus(&mut self, from: FocusSide) {
         self.0.borrow_mut().push(format!("focus from {from:?}"));
+    }
+
+    fn unfocus(&mut self) {
+        self.0.borrow_mut().push("unfocus".to_owned());
+    }
+
+    fn message(&mut self, message: &NativeViewMessage) -> Option<isize> {
+        self.0
+            .borrow_mut()
+            .push(format!("message {}", message.number));
+        Some(message.lparam)
     }
 }
 
@@ -236,7 +271,10 @@ fn a_view_is_made_at_the_owners_turn_and_lives_until_no_frame_shows_it() {
     window.frame(&[at(id, 10.0, larger)], true);
     assert_eq!(window.told(), ["place 1 at 10"], "with the frame itself");
     window.turn();
-    assert_eq!(window.told(), ["resized 120x50 @2", "Placed"]);
+    assert_eq!(
+        window.told(),
+        ["resized 120x50 @2", "moved to 5,0", "Placed"]
+    );
 
     window.wakes();
     window.frame(&[at(id, 10.0, larger)], true);
@@ -247,14 +285,23 @@ fn a_view_is_made_at_the_owners_turn_and_lives_until_no_frame_shows_it() {
     );
     window.frame(&[at(id, 20.0, larger)], true);
     window.turn();
-    assert_eq!(window.told(), ["place 1 at 20"], "a move is no news to it");
+    assert_eq!(
+        window.told(),
+        ["place 1 at 20", "moved to 10,0"],
+        "in logical pixels, and no news to the window"
+    );
+    window.wakes();
+    window.views.window_moved(&window.host);
+    assert_eq!(window.wakes(), 1);
+    window.turn();
+    assert_eq!(window.told(), ["moved to 10,0"], "elsewhere on the screen");
 
     window.ask(NativeViewCommand::Unmount(id));
     window.turn();
     assert_eq!(window.told(), [""; 0], "the frame on the screen shows it");
     window.frame(&[], true);
     window.turn();
-    assert_eq!(window.told(), ["hide 1", "gone", "close 1"]);
+    assert_eq!(window.told(), ["hide 1", "hide 1", "gone", "close 1"]);
     assert_eq!(window.places.layer(), None);
 }
 
@@ -313,7 +360,7 @@ fn a_window_off_the_screen_keeps_no_view_for_its_last_frame() {
     assert_eq!(window.told(), [""; 0]);
     window.frame(&[], true);
     window.turn();
-    assert_eq!(window.told(), ["hide 1", "close 1"]);
+    assert_eq!(window.told(), ["hide 1", "hide 1", "close 1"]);
 }
 
 #[test]
@@ -334,7 +381,17 @@ fn the_window_hears_once_why_a_frame_shows_a_view_no_more() {
     window.turn();
     window.turn();
     let hidden = format!("{:?}", NativeViewEvent::NotPlaced(NotPlaced::NotInTheFrame));
-    assert_eq!(window.told(), ["place 1 at 0", "Placed", "hide 1", &hidden]);
+    assert_eq!(
+        window.told(),
+        [
+            "place 1 at 0",
+            "moved to 0,0",
+            "Placed",
+            "hide 1",
+            "hide 1",
+            &hidden
+        ]
+    );
 
     window
         .places
@@ -343,6 +400,29 @@ fn the_window_hears_once_why_a_frame_shows_a_view_no_more() {
     window.turn();
     let opaque = format!("{:?}", NativeViewEvent::NotPlaced(NotPlaced::OpaqueSurface));
     assert_eq!(window.told(), ["hide 1", &opaque]);
+}
+
+/// A host that presents a frame in one step with its views asks which frames need it.
+#[test]
+fn a_frame_moves_the_views_where_it_shows_them_elsewhere() {
+    let window = Window::new();
+    let id = window.fresh();
+    let is_moving = |placed: &[NativeViewPlacement], presented| {
+        window.places.announce(NativeViewsOfFrame::placed(placed));
+        let is_moving = window.places.is_moving();
+        window.views.frame_settled(&window.host, presented);
+        (is_moving, window.places.is_moving())
+    };
+    assert_eq!(is_moving(&[], true), (false, false));
+    assert_eq!(is_moving(&[at(id, 0.0, PAGE)], false), (true, false));
+    assert_eq!(
+        is_moving(&[at(id, 0.0, PAGE)], true),
+        (true, false),
+        "it was not seen"
+    );
+    assert_eq!(is_moving(&[at(id, 0.0, PAGE)], true), (false, false));
+    assert_eq!(is_moving(&[at(id, 4.0, PAGE)], true), (true, false));
+    assert_eq!(is_moving(&[], true), (true, false));
 }
 
 #[test]
@@ -426,6 +506,89 @@ fn the_host_tells_of_a_view_the_keyboard_came_to() {
     assert_eq!(window.told(), brought_back, "its going is old news then");
 }
 
+/// A frame without the view that has the keyboard hides it and calls nothing of its source. The
+/// keyboard comes back at the owner's turn, and `NotPlaced` tells the window.
+#[test]
+fn a_view_out_of_the_frame_gives_the_keyboard_back_at_the_next_turn() {
+    let window = Window::new();
+    let (page, _events) = window.source();
+    let id = window.fresh();
+    window.mount(id, &page);
+    window.turn();
+    window.host.keyboard_in.set(Some(1));
+    window.moved();
+    window.turn();
+    assert!(window.told().contains(&"Focused".into()));
+    window.turn();
+    assert_eq!(window.told(), [""; 0], "it waits for its first frame");
+
+    window.frame(&[at(id, 0.0, PAGE)], true);
+    window.turn();
+    window.told();
+    window.frame(&[], true);
+    assert_eq!(window.told(), ["hide 1"]);
+    assert_eq!(window.host.keyboard_in.get(), Some(1));
+    window.turn();
+    let back = ["keyboard back from 1", "hide 1", "NotPlaced(NotInTheFrame)"];
+    assert_eq!(window.told(), back);
+    window.turn();
+    assert_eq!(window.told(), [""; 0]);
+
+    // A source may take it by no way a host sees.
+    window.frame(&[at(id, 0.0, PAGE)], true);
+    window.turn();
+    window.host.keyboard_in.set(Some(1));
+    window.told();
+    window.frame(&[], true);
+    window.turn();
+    assert_eq!(window.told()[1..], back);
+
+    // The user took it from the view before that turn.
+    window.frame(&[at(id, 0.0, PAGE)], true);
+    window.turn();
+    window.host.keyboard_in.set(Some(1));
+    window.told();
+    window.frame(&[], true);
+    window.host.keyboard_in.set(None);
+    window.turn();
+    assert_eq!(
+        window.told(),
+        ["hide 1", "hide 1", "NotPlaced(NotInTheFrame)"]
+    );
+}
+
+#[test]
+fn a_view_is_shown_to_readers_or_not() {
+    let window = Window::new();
+    let (page, _events) = window.source();
+    let id = window.fresh();
+    window.mount(id, &page);
+    window.ask(NativeViewCommand::ShowToReaders(id, false));
+    window.ask(NativeViewCommand::ShowToReaders(window.fresh(), false));
+    window.turn();
+    window.ask(NativeViewCommand::ShowToReaders(id, true));
+    window.turn();
+    let mut told = window.told();
+    told.retain(|line| line.contains("read"));
+    assert_eq!(told, ["1 is read: false", "1 is read: true"]);
+}
+
+/// The window knows of a view once its source has made it, and the source may take the keyboard
+/// before that.
+#[test]
+fn a_view_that_takes_the_keyboard_as_it_is_made_is_told_of() {
+    let window = Window::new();
+    let keyboard_in = Rc::clone(&window.host.keyboard_in);
+    let page = NativeViewSource::new(move |mounting| {
+        keyboard_in.set(mounting.container.get::<u32>().copied());
+        Ok(Box::new(Page(Log::default())))
+    });
+    window.mount(window.fresh(), &page);
+    window.turn();
+    assert!(window.places.layer().is_some());
+    assert_eq!(window.told(), ["open 1", "Focused"]);
+}
+
 #[test]
 fn the_window_takes_the_keyboard_back_from_a_view() {
     let window = Window::new();
@@ -445,7 +608,7 @@ fn the_window_takes_the_keyboard_back_from_a_view() {
     window.turn();
     assert_eq!(
         window.told(),
-        ["keyboard back from 1"],
+        ["keyboard back from 1", "unfocus"],
         "its coming is old news once it was taken back"
     );
     comes();
@@ -518,6 +681,44 @@ impl Drop for Broken {
     fn drop(&mut self) {
         panic!("as it goes");
     }
+}
+
+/// Has nothing to say to a message.
+struct Silent;
+
+impl MountedNativeView for Silent {}
+
+#[test]
+fn a_message_of_the_systems_reaches_a_view_until_it_is_unmounted() {
+    let window = Window::new();
+    let (page, _events) = window.source();
+    let (id, silent) = (window.fresh(), window.fresh());
+    window.mount(id, &page);
+    window.mount(silent, &NativeViewSource::new(|_| Ok(Box::new(Silent))));
+    window.turn();
+    window.frame(&[at(id, 0.0, PAGE)], true);
+    window.turn();
+    window.told();
+    let message = NativeViewMessage::new(512, 0, 7, Some(Point::new(1.0, 2.0)));
+    let send = |view| {
+        let mut failure = FirstPanic::new();
+        let answer = (window.views).message(&window.host, view, &message, &mut failure);
+        (answer, failure.is_held())
+    };
+    assert_eq!(send(id), (Some(7), false));
+    assert_eq!(window.told(), ["message 512"]);
+    // One that has nothing to say leaves it to the system.
+    assert_eq!(send(silent), (None, false));
+
+    window.ask(NativeViewCommand::Unmount(id));
+    window.turn();
+    assert_eq!(
+        send(id),
+        (None, false),
+        "the frame on the screen shows it still"
+    );
+    assert_eq!(send(window.fresh()), (None, false));
+    assert_eq!(window.told(), [""; 0]);
 }
 
 #[test]
@@ -627,4 +828,45 @@ fn a_view_of_no_size_is_refused() {
             "{width} by {height}"
         );
     }
+}
+
+/// Runs `inside` in every message.
+struct Loops<F>(F);
+
+impl<F: FnMut() + 'static> MountedNativeView for Loops<F> {
+    fn message(&mut self, _message: &NativeViewMessage) -> Option<isize> {
+        self.0();
+        None
+    }
+}
+
+/// A view opens a menu of the system's inside its message, and the menu's loop brings the owner's
+/// turns.
+#[test]
+fn what_a_view_says_inside_its_message_is_heard_after_it() {
+    let window = Rc::new(Window::new());
+    let id = window.fresh();
+    let inside = Rc::downgrade(&window);
+    let source = NativeViewSource::new(move |mounting| {
+        let (inside, events) = (Weak::clone(&inside), mounting.events);
+        Ok(Box::new(Loops(move || {
+            events.ready();
+            events.failed(NativeViewError::Platform("the page crashed".into()));
+            inside.upgrade().expect("it is open").turn();
+        })))
+    });
+    window.mount(id, &source);
+    window.turn();
+    window.told();
+    window.wakes();
+
+    let mut failure = FirstPanic::new();
+    let message = NativeViewMessage::new(512, 0, 7, None);
+    (window.views).message(&window.host, id, &message, &mut failure);
+    assert_eq!(window.told(), [""; 0], "its own code is running");
+    // Two reports, and the turn that came too early.
+    assert_eq!(window.wakes(), 3);
+    window.turn();
+    let crashed = NativeViewEvent::Gone(NativeViewError::Platform("the page crashed".into()));
+    assert_eq!(window.told(), ["Ready", &format!("{crashed:?}"), "close 1"]);
 }

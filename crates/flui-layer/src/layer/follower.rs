@@ -50,6 +50,7 @@ pub struct FollowerLayer {
     leader_anchor: Alignment,
     follower_anchor: Alignment,
     size: Size<f64>,
+    origin: Offset<f64>,
     leader_clip: LeaderClip,
 }
 
@@ -67,6 +68,7 @@ impl FollowerLayer {
             leader_anchor: Alignment::TOP_LEFT,
             follower_anchor: Alignment::TOP_LEFT,
             size: Size::ZERO,
+            origin: Offset::ZERO,
             leader_clip: LeaderClip::Escape,
         }
     }
@@ -127,6 +129,17 @@ impl FollowerLayer {
         self
     }
 
+    /// Where the follower's own rectangle stands among what the layer holds: its top-left corner.
+    ///
+    /// What a render object paints inside carries its place in the boundary, and that place, not
+    /// the boundary's corner, is what goes to the leader.
+    #[inline]
+    #[must_use]
+    pub fn with_origin(mut self, origin: Offset<f64>) -> Self {
+        self.origin = origin;
+        self
+    }
+
     /// What this follower does while its leader's anchor is clipped out.
     #[inline]
     #[must_use]
@@ -184,6 +197,13 @@ impl FollowerLayer {
         self.size
     }
 
+    /// See [`Self::with_origin`].
+    #[inline]
+    #[must_use]
+    pub fn origin(&self) -> Offset<f64> {
+        self.origin
+    }
+
     /// See [`Self::with_leader_clip`].
     #[inline]
     #[must_use]
@@ -206,11 +226,12 @@ impl FollowerLayer {
         }
     }
 
-    /// Where this follower's origin sits in its leader's own coordinates.
+    /// Where the corner of the space this follower's content is painted in sits in its leader's
+    /// own coordinates.
     ///
     /// [`Self::anchor_point`], plus `target_offset`, minus `follower_anchor`
-    /// within this layer's own `size`; the last two mirrored too at an end in
-    /// right-to-left text. The resolver maps that space onto the follower's,
+    /// within this layer's own `size`, minus [`Self::origin`]; the offset and the anchor mirrored
+    /// too at an end in right-to-left text. The resolver maps that space onto the follower's,
     /// scale and rotation included.
     #[must_use]
     pub fn linked_offset(&self, leader: &LeaderLayer) -> Offset<f64> {
@@ -221,7 +242,7 @@ impl FollowerLayer {
             ),
             _ => (self.target_offset, self.follower_anchor),
         };
-        self.anchor_point(leader) + gap - own.along_size(self.size)
+        self.anchor_point(leader) + gap - own.along_size(self.size) - self.origin
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::{num::NonZeroU64, sync::Arc};
 
+use super::digest::Digest;
 use crate::{
     paint::{Image, TileMode},
     styling::{Color, ColorRamp},
@@ -494,7 +495,7 @@ impl std::fmt::Debug for FragmentProgram {
         f.debug_struct("FragmentProgram")
             .field("label", &self.inner.label)
             .field("uniform_bytes", &self.inner.uniform_bytes)
-            .field("source_bytes", &self.inner.wgsl_source.len())
+            .field("source", &Digest::of(self.inner.wgsl_source.as_bytes()))
             .finish()
     }
 }
@@ -735,7 +736,11 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "RECT_FLAG_SUPERELLIPSE"
             | "sdfToAlpha"
             | "ScreenDerivatives"
-            | "screenDerivatives"
+            | "middleInPass"
+            | "stepsThrough"
+            | "PlaceInBox"
+            | "placeInBox"
+            | "shapeVertex"
             | "normalPixel"
             | "edgeCoverage"
             | "sideCoverage"
@@ -762,6 +767,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "clipAlpha"
             | "clipAlphaFromTable"
             | "clipShapeCoverage"
+            | "may_be_clipped"
             | "isInMiddle"
             | "placeInShape"
             | "LineCut"

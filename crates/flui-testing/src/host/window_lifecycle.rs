@@ -464,6 +464,13 @@ impl HeadlessHost {
             .declare(declarations, &self.primary.window.host_bridge);
     }
 
+    /// Give the desktop around the host a bell, as a Linux window server has
+    /// one: a provider acquired from now on reads it
+    /// ([`ProviderContext::bell`](flui_platform::capability::ProviderContext::bell)).
+    pub fn install_bell(&self, bell: flui_platform::capability::Bell) {
+        self.primary.window.host_bridge.install_bell(Some(bell));
+    }
+
     /// Every link of the application one of its services opened (a pressed
     /// notification), in order. Each opens in the primary window at the next
     /// [`pump`](Self::pump).

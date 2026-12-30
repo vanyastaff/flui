@@ -12,6 +12,7 @@ use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::widgets::{Icon, SizedBox};
@@ -55,7 +56,8 @@ pub fn fab_theme_slot_reaches_the_mounted_materials_color_and_elevation() {
 
     let (color, elevation) = t
         .frame()
-        .read::<RenderPhysicalModel, (Color, f64)>(&find::root(), |material| {
+        .read::<Mounted<RenderPhysicalModel>, (Color, f64)>(&find::root(), |material| {
+            let material = material.configuration();
             (material.color(), material.elevation())
         })
         .expect("Material must mount");
@@ -111,6 +113,10 @@ pub fn mounted_geometry_in_a_scaffold_slot_is_exactly_56_by_56_at_the_end_float_
 /// none. Its child's label is the button's own.
 ///
 /// Red-check: drop the well's description (the label's node is no button).
+/// ```diff
+/// src/floating_action_button.rs
+/// -            .description(Description::container(SemanticsRole::Button))
+/// ```
 pub fn a_floating_action_button_is_a_button_node_enabled_or_disabled() {
     use flui_sdk::widgets::Text;
     use std::cell::Cell;

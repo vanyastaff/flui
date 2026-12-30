@@ -123,9 +123,13 @@ fn fly(
 /// Observable: one flight, the **same** `entry_id` as before the pop, and the tween's
 /// begin/end swapped (the shuttle now heads back to where it came from).
 ///
-/// Red-check: in `FlightManager::start`, replace the `existing.divert(…); return;`
-/// with an end-and-restart (`self.flights.borrow_mut().remove(&tag)` + `finish` + a fresh
-/// `start`). The entry id then changes and the begin/end are the fresh push tween.
+/// Red-check: end the airborne flight and start a fresh one instead of diverting it; the entry id
+/// changes and the begin and end are the fresh tween.
+/// ```diff
+/// src/navigator/hero_flight.rs
+/// -            if existing.inner.ended.get() {
+/// +            if true {
+/// ```
 pub(crate) fn a_push_flight_interrupted_by_a_pop_diverts_in_place() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
@@ -403,8 +407,13 @@ fn assert_rect_close(actual: Rect, expected: Rect, what: &str) {
 /// curve. `Interval::linear(0.9, 1.0)` reads 0.0 until 90% of the transition —
 /// so halfway through, the shuttle has not left its begin rect.
 ///
-/// Red-check: resolve the curve from `from_hero` for a push in `MeasurementPass::launch`
-/// — the source's default fastOutSlowIn applies and the shuttle is mid-flight.
+/// Red-check: resolve a push's curve from the source hero; its default fastOutSlowIn applies and the
+/// shuttle is mid-flight.
+/// ```diff
+/// src/navigator/hero_controller.rs
+/// -            FlightDirection::Push => (self.destination.primary_animation(), to_hero),
+/// +            FlightDirection::Push => (self.destination.primary_animation(), from_hero),
+/// ```
 pub(crate) fn a_push_eases_on_the_destination_hero_curve() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);

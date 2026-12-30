@@ -2,6 +2,7 @@
 //! 3D PBR, shadow maps, and projective 2D-in-3D cards.
 
 use bytemuck::{Pod, Zeroable};
+use flui_painting::scene3d::Vertex3d;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -13,9 +14,24 @@ pub(super) struct GpuVertex3d {
 }
 
 const _: () = assert!(std::mem::size_of::<GpuVertex3d>() == 48);
-const _: () = assert!(
-    std::mem::size_of::<GpuVertex3d>() == std::mem::size_of::<flui_painting::scene3d::Vertex3d>()
-);
+const _: () = assert!(std::mem::size_of::<GpuVertex3d>() == std::mem::size_of::<Vertex3d>());
+
+impl From<Vertex3d> for GpuVertex3d {
+    fn from(vertex: Vertex3d) -> Self {
+        let Vertex3d {
+            position,
+            normal,
+            tangent,
+            uv,
+        } = vertex;
+        Self {
+            position,
+            normal,
+            tangent,
+            uv,
+        }
+    }
+}
 
 /// A scene's camera, lights, their shadows and its environment (ADR-0435).
 /// Every member is a `vec4` or an array of them, so the
@@ -116,7 +132,9 @@ pub(super) struct MeshInstance {
     pub(super) model: [f32; 16],
     /// `w` how much of the occlusion map is applied.
     pub(super) normal_col0: [f32; 4],
+    /// `w` how the alpha of the base colour is read (`alpha_reading`).
     pub(super) normal_col1: [f32; 4],
+    /// `w` the cutoff of a cut-out.
     pub(super) normal_col2: [f32; 4],
     pub(super) base_color: [f32; 4],
     pub(super) pbr_params: [f32; 4],

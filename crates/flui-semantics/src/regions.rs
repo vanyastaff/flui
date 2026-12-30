@@ -64,6 +64,13 @@ pub struct SemanticsRegions {
     pub among_children: Vec<InterleavedRegion>,
     /// Content after the real children in accessibility traversal order.
     pub after_children: Vec<SemanticsRegion>,
+    /// What is read in place of the object's label where the object is a node of its own: the label
+    /// in parts, each with an attribute one node cannot have for a part of its words, as a
+    /// language (ADR-0590 §2).
+    ///
+    /// Where the label goes into another node, a button's name for one, it goes there whole and
+    /// these are not read. An object that has them describes a label and has no children.
+    pub label_parts: Vec<SemanticsRegion>,
 }
 
 impl SemanticsRegions {
@@ -73,6 +80,7 @@ impl SemanticsRegions {
             .iter()
             .chain(self.among_children.iter().map(|entry| &entry.region))
             .chain(&self.after_children)
+            .chain(&self.label_parts)
     }
 }
 

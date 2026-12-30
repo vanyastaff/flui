@@ -24,7 +24,7 @@ use super::holders::Holders;
 use super::id::{ContentVersion, Lineage, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
 use super::popups::{Changes, Popups};
-use super::table::{Table, TableCost};
+use super::table::{Spares, Table, TableCost};
 use super::version::{Address, EntryAddress, NodeRecord, SceneVersion, VersionInner};
 use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
 use crate::layer::Effect;
@@ -320,12 +320,12 @@ impl SceneOwner {
         let seq = mint
             .next()
             .expect("BUG: a fresh sequence issues the root version's id");
-        let mut cost = TableCost::default();
+        let mut spares = Spares::default();
         let mut nodes = Table::default();
         nodes.insert(
             root.table_key(),
             NodeRecord::new(root, Arc::new(BoundaryContent::default())),
-            &mut cost,
+            &mut spares,
         );
         SceneVersion::from_inner(VersionInner {
             id: SceneVersionId::new(lineage, seq),
@@ -783,6 +783,7 @@ impl SceneOwner {
         } = built;
         let id = SceneVersionId::new(self.lineage, seq);
         next.id = id;
+        self.scratch.damage.applied(id);
         // The retained image holds the old background under every pixel the
         // content leaves uncovered, so a new one owes the whole frame.
         let background = self.background.take();
@@ -823,8 +824,7 @@ impl SceneOwner {
                 free.push(slot);
             }
         }
-        self.cost.table.copies += cost.copies;
-        self.cost.table.created += cost.created;
+        self.cost.table.add(cost);
         self.cost.depth_updates += depth_updates;
         self.cost.slot_reads += slot_reads;
         self.cost.footprint.add(footprint);
@@ -837,7 +837,6 @@ impl SceneOwner {
         };
         self.surface = Some(surface);
         let folded = self.pending.push(id, self.patch_damage, replaced_contents);
-        next.return_spares(&mut self.scratch.spares);
         let next = self.scratch.spares.version(next);
         let replaced = std::mem::replace(&mut self.current, next);
         self.patched = Some(replaced.id());

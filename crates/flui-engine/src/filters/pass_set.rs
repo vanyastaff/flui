@@ -9,9 +9,8 @@ use crate::{
     device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
     filters::{
         advanced_blend::AdvancedBlendPipeline, blur::BlurPipeline, color_chain::ColorChainPipeline,
-        color_matrix::ColorMatrixPipeline, gamma::GammaPipeline, lut::LutPipeline,
-        mode::ModePipeline, morphology::MorphologyPipeline, pass::FilterSamplers,
-        resample::ResamplePipeline,
+        color_matrix::ColorMatrixPipeline, lut::LutPipeline, morphology::MorphologyPipeline,
+        pass::FilterSamplers, resample::ResamplePipeline,
     },
 };
 
@@ -28,8 +27,6 @@ pub(crate) struct PassSet {
     color_matrix: OnceCell<ColorMatrixPipeline>,
     morphology: OnceCell<MorphologyPipeline>,
     resample: OnceCell<ResamplePipeline>,
-    mode: OnceCell<ModePipeline>,
-    gamma: OnceCell<GammaPipeline>,
     blur: OnceCell<BlurPipeline>,
     lut: OnceCell<LutPipeline>,
 }
@@ -41,23 +38,19 @@ pub(crate) enum FilterKind {
     Blur,
     ColorChain,
     ColorMatrix,
-    Gamma,
     Lut,
-    Mode,
     Morphology,
     Resample,
 }
 
 impl FilterKind {
     /// Every filter, the likeliest to be drawn first.
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Blur,
         Self::ColorMatrix,
         Self::AdvancedBlend,
         Self::Resample,
         Self::ColorChain,
-        Self::Mode,
-        Self::Gamma,
         Self::Morphology,
         Self::Lut,
     ];
@@ -80,8 +73,6 @@ impl PassSet {
             color_matrix: OnceCell::new(),
             morphology: OnceCell::new(),
             resample: OnceCell::new(),
-            mode: OnceCell::new(),
-            gamma: OnceCell::new(),
             blur: OnceCell::new(),
             lut: OnceCell::new(),
         }
@@ -132,18 +123,6 @@ impl<'a> Filters<'a> {
             .get_or_init(|| ResamplePipeline::new(gpu, set.surface_format, &set.samplers))
     }
 
-    pub(crate) fn mode(self) -> &'a ModePipeline {
-        let Self { gpu, set } = self;
-        set.mode
-            .get_or_init(|| ModePipeline::new(gpu, set.surface_format, &set.samplers))
-    }
-
-    pub(crate) fn gamma(self) -> &'a GammaPipeline {
-        let Self { gpu, set } = self;
-        set.gamma
-            .get_or_init(|| GammaPipeline::new(gpu, set.surface_format, &set.samplers))
-    }
-
     pub(crate) fn blur(self) -> &'a BlurPipeline {
         let Self { gpu, set } = self;
         set.blur
@@ -163,9 +142,7 @@ impl<'a> Filters<'a> {
             FilterKind::Blur => _ = self.blur(),
             FilterKind::ColorChain => _ = self.color_chain(),
             FilterKind::ColorMatrix => _ = self.color_matrix(),
-            FilterKind::Gamma => _ = self.gamma(),
             FilterKind::Lut => _ = self.lut(),
-            FilterKind::Mode => _ = self.mode(),
             FilterKind::Morphology => _ = self.morphology(),
             FilterKind::Resample => _ = self.resample(),
         }
