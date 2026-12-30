@@ -1,7 +1,9 @@
 //! What a run of clicks and a Shift+click select in an `EditableText`, and how a drag goes on
 //! from there, on each platform.
 
+use std::cell::OnceCell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_platform::TargetPlatform;
@@ -9,7 +11,7 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::HeldPointer;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer};
 use flui_view::ViewExt;
-use flui_widgets::FieldLines;
+use flui_widgets::{FieldLines, TextEditingController};
 
 use crate::editable_text_lines::Scene;
 
@@ -324,8 +326,8 @@ pub(crate) fn a_third_click_on_the_last_line_shown_scrolls_nothing() {
     scene.t.finish();
 }
 
-/// A drag that selects paragraphs goes on over a text the application cut short since the last
-/// frame.
+/// The third click ends a composition, and an application that then puts a shorter text in place
+/// of what was typed has it selected: the point was found in the longer one.
 ///
 /// Red-check: take the point's place in the old text for one in the new.
 /// ```diff
@@ -333,19 +335,36 @@ pub(crate) fn a_third_click_on_the_last_line_shown_scrolls_nothing() {
 /// -let offset = text.floor_char_boundary(at.offset);
 /// +let offset = at.offset;
 /// ```
-pub(crate) fn a_drag_by_paragraph_goes_on_over_a_text_cut_short() {
-    let mut scene = Scene::on(
-        TargetPlatform::Windows,
+pub(crate) fn a_third_click_selects_in_a_text_its_commit_cut_short() {
+    let controller = Rc::new(OnceCell::<TextEditingController>::new());
+    let shortened = Rc::clone(&controller);
+    let mut scene = Scene::with(
         "one two\nthree",
-        FieldLines::many(..),
+        Some(TargetPlatform::Windows),
+        |field| {
+            field
+                .lines(FieldLines::many(..))
+                .on_changed(move |_ctx, text| {
+                    // The composition replaces a selected word, which is a change already.
+                    if text.ends_with('!') {
+                        let controller = shortened.get().expect("the field is mounted");
+                        controller.set_text("é");
+                    }
+                })
+        },
+        ViewExt::boxed,
     );
+    assert!(controller.set(scene.controller.clone()).is_ok());
     let mouse = HeldPointer::mouse();
-    press(&mut scene, &mouse, 5);
-    press_again(&mut scene, &mouse, 5);
-    press_again(&mut scene, &mouse, 5);
-    let to = scene.before(12);
-    scene.controller.set_text("é");
-    mouse.move_to(&mut scene.t, to);
+    press(&mut scene, &mouse, 12);
+    press_again(&mut scene, &mouse, 12);
+    let at = scene.before(12);
+    mouse.release(&mut scene.t);
+    scene.t.compose("three!", Some(6));
+    assert_eq!(scene.controller.text(), "one two\nthree!");
+    assert!(scene.controller.is_composing());
+    mouse.press(&mut scene.t, at);
+    assert_eq!(scene.controller.text(), "é");
     assert_eq!(scene.controller.selection(), 0..2);
     mouse.release(&mut scene.t);
     scene.t.finish();

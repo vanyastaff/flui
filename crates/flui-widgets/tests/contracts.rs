@@ -487,8 +487,8 @@ fn text_field_clicks() {
                 crate::editable_text_clicks::a_third_click_on_the_last_line_shown_scrolls_nothing,
             ),
             (
-                "editable_text_clicks::a_drag_by_paragraph_goes_on_over_a_text_cut_short",
-                crate::editable_text_clicks::a_drag_by_paragraph_goes_on_over_a_text_cut_short,
+                "editable_text_clicks::a_third_click_selects_in_a_text_its_commit_cut_short",
+                crate::editable_text_clicks::a_third_click_selects_in_a_text_its_commit_cut_short,
             ),
             (
                 "editable_text_clicks::a_finger_that_slides_ends_the_run",
