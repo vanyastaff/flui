@@ -33,7 +33,9 @@ flui::run_app(
 - Input: `TextField::new(controller)` with an `InputDecoration`; the
   `TextEditingController` is created in `create_state`.
 - Lists and surfaces: `ListTile`, `Card`, `Chip`, `Divider`, `NavigationBar`, tabs.
-- Dialogs: an `AlertDialog` in a `PopupRoute` pushed with `PageHandle::push_popup`.
+- Dialogs: `show_dialog(&page, |ctx| AlertDialog::new()..)`, the `PageHandle` resolved in `build`;
+  for a barrier of your own, a `PopupRoute` around `SafeArea::new(dialog)` pushed with
+  `PageHandle::push_popup`.
 
 ## Rules
 

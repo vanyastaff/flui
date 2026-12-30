@@ -278,7 +278,7 @@ impl RunOrder {
 }
 
 /// Gives the draws of the run at `next`, of `ink`, to the run at `last`.
-fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
+pub(in crate::record) fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
     let run = &runs[next];
     let (joining, steps) = (run.kind.clone(), run.single_coverage_steps);
     let slot = has_a_slot(run).then(|| run.clip.clone());
@@ -371,7 +371,7 @@ fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
 /// Whether one run can hold the draws of both: each is cut by its own scissor and slot, whatever
 /// their chains are, or both read the mask of one chain. The run then holds the chain of a draw
 /// with a slot, if it has one, which says that its draws are asked for theirs.
-fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
+pub(in crate::record) fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
     match [last, next].map(|run| run.form == ClipForm::Mask) {
         [false, false] => true,
         [true, true] => last.clip == next.clip,
