@@ -752,7 +752,7 @@ impl EditableTextStore {
     /// not take.
     ///
     /// The listeners and `on_changed` are owed, not called: they run in
-    /// [`Self::settle`], after the lock is released. `None` for a session that
+    /// [`Self::settle`], after the lock is released. `None` for a session that changed nothing or
     /// is dropped.
     fn write_back(
         &self,

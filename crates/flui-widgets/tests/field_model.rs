@@ -13,8 +13,9 @@
 //! (`CompositionLedger`), and the letters that join a step of the history are `editing_model`'s:
 //! neither is said again here.
 //!
-//! Left out: placeholders (`editing_value`), an obscured field, whether a composition hides the
-//! caret, and where the selection stands after an undo, which the model takes from the field.
+//! Left out: placeholders (`editing_value`), an obscured field, a composition over a break written
+//! under the same lock, whether a composition hides the caret, and where the selection stands after an
+//! undo, which the model takes from the field.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -252,6 +253,7 @@ impl TextStoreObserver for InputMethod {
     }
 
     fn selection_changed(&self) {
+        self.told.set(self.told.get() + 1);
         let now = self.read();
         let mut copy = self.copy.borrow_mut();
         (copy.selection, copy.composed) = (now.selection, now.composed);
@@ -362,7 +364,7 @@ impl<'a> Run<'a> {
             "an input method hears of its own edits"
         );
         let selected = before.selected();
-        let mut deleted = before.text.clone();
+        let mut deleted = before.text;
         deleted.drain(selected.clone());
         self.reached.deleted_before.reach_if(
             !selected.is_empty() && self.doc.text == deleted && self.doc.caret < selected.start,

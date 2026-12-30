@@ -1451,19 +1451,27 @@ fn a_chip_in_a_mounted_field_counts_as_one_character() {
 }
 
 /// A field of one line drops the break an input method writes beside a chip, alone or among other
-/// text, and keeps the chip; one of many lines keeps both.
+/// text, and keeps the chip; one of many lines keeps both. Two writes under one lock leave the chip
+/// between them and the one after them.
 #[test]
 fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
     type Write = (Range<usize>, &'static str);
-    let rows: [(&str, Write, &str, &str); 6] = [
-        ("a0b", (1..1, "\n"), "a0b", "a\n0b"),
-        ("a0b", (2..2, "\n"), "a0b", "a0\nb"),
-        ("a0b", (1..2, "\n*\r\n"), "a0b", "a\n0\nb"),
-        ("a0b", (1..2, "x\n*y"), "ax0yb", "ax\n0yb"),
-        ("01", (0..2, "*\n*"), "01", "0\n1"),
-        ("0", (0..1, "\n"), "", "\n"),
+    let rows: [(&str, &[Write], &str, &str); 8] = [
+        ("a0b", &[(1..1, "\n")], "a0b", "a\n0b"),
+        ("a0b", &[(2..2, "\n")], "a0b", "a0\nb"),
+        ("a0b", &[(1..2, "\n*\r\n")], "a0b", "a\n0\nb"),
+        ("a0b", &[(1..2, "x\n*y")], "ax0yb", "ax\n0yb"),
+        ("01", &[(0..2, "*\n*")], "01", "0\n1"),
+        ("0", &[(0..1, "\n")], "", "\n"),
+        (
+            "a0b1",
+            &[(1..1, "\r\n"), (5..5, "\n\r")],
+            "a0b1",
+            "a\n0b\n\n1",
+        ),
+        ("a0b1", &[(2..3, "\r\nc"), (0..1, "\r")], "0c1", "\n0\nc1"),
     ];
-    for (before, (range, text), one, many) in rows {
+    for (before, writes, one, many) in rows {
         for (lines, after) in [(FieldLines::ONE, one), (FieldLines::many(..), many)] {
             let mut field = Field::configured(controller(before), |field| field.lines(lines));
             let ids = |field: &Field| -> Vec<PlaceholderId> {
@@ -1471,9 +1479,14 @@ fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
                 value.placeholders().map(|chip| chip.id()).collect()
             };
             let had = ids(&field);
-            let (range, text) = (units(range.clone()), marked(text));
+            let writes: Vec<_> = writes
+                .iter()
+                .map(|(range, text)| (units(range.clone()), marked(text)))
+                .collect();
             field.edit(move |session| {
-                session.replace(range, &text).expect("in range");
+                for (range, text) in &writes {
+                    session.replace(*range, text).expect("in range");
+                }
             });
             field.harness.tick();
             let row = format!("{before:?} in {lines:?}");
