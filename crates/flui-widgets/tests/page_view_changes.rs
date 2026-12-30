@@ -393,6 +393,7 @@ fn two_pagers_that_follow_each_other_agree_without_room() {
     t.replace_root(both(WINDOW));
     t.settle();
     assert_eq!(pagers.each_ref().map(PageController::page), [Some(2.0); 2]);
+}
 
 /// Pages that are all in sight leave no turn to offer.
 ///
