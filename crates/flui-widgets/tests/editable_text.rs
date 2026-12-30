@@ -1721,7 +1721,7 @@ pub(crate) fn a_press_reentered_by_its_commit_is_not_a_second_contact() {
 /// selection stays collapsed at the down position.
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -select(drag.unit, anchor.0, end);
+/// -self.select(drag.unit, anchor.0, end);
 /// ```
 pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
     let controller = TextEditingController::with_text("hello world");
