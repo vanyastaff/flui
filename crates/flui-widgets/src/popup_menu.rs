@@ -23,7 +23,8 @@ use flui_interaction::focus::{FocusNode, KeyEventResult};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{CrossAxisAlignment, MainAxisSize, SubtreeAnchor};
 use flui_painting::AlignmentDirectional;
-use flui_painting::styling::{BorderRadius, BoxDecoration, Color};
+use flui_painting::paint::ImageFilter;
+use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
 use flui_painting::typography::TextStyle;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::PointerKind;
@@ -44,9 +45,10 @@ use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PageHandle, PopupRoute, RouteId};
 use crate::surface_point::surface_point_in_root;
 use crate::{
-    Align, Center, ColoredBox, Column, ConstrainedBox, DecoratedBox, ExcludeSemantics, Expanded,
-    IntrinsicWidth, NoFit, Padding, PlacementAlignment, PlacementSide, PopupOrigin, PopupPlacement,
-    Row, SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems, ToolbarPlacementWatch,
+    Align, BackdropFilter, Center, ClipRRect, ColoredBox, Column, ConstrainedBox, DecoratedBox,
+    ExcludeSemantics, Expanded, IntrinsicWidth, NoFit, Padding, PlacementAlignment, PlacementSide,
+    PopupOrigin, PopupPlacement, Row, SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems,
+    ToolbarPlacementWatch,
 };
 use flui_foundation::RenderId;
 use flui_semantics::{HasPopup, SemanticsRole, Toggled};
@@ -332,11 +334,13 @@ fn menu_placement() -> PopupPlacement {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuStyle {
     surface: BoxDecoration,
+    backdrop: Option<ImageFilter>,
     padding: EdgeInsets,
     width: Option<f64>,
     item_height: Option<f64>,
     item_padding: EdgeInsets,
     hover: Option<Color>,
+    hover_label: Option<Color>,
     item_radius: Option<BorderRadius>,
     label: TextStyle,
     key: TextStyle,
@@ -356,11 +360,13 @@ impl MenuStyle {
     pub fn new() -> Self {
         Self {
             surface: BoxDecoration::with_color(MENU_SURFACE),
+            backdrop: None,
             padding: EdgeInsets::symmetric(4.0, 0.0),
             width: None,
             item_height: None,
             item_padding: EdgeInsets::symmetric(8.0, 12.0),
             hover: None,
+            hover_label: None,
             item_radius: None,
             label: TextStyle::default().with_color(MENU_LABEL),
             key: TextStyle::default().with_color(MENU_KEY),
@@ -373,6 +379,14 @@ impl MenuStyle {
     #[must_use]
     pub fn surface(mut self, decoration: BoxDecoration) -> Self {
         self.surface = decoration;
+        self
+    }
+
+    /// Filters what lies behind the surface, within its corners, for a surface
+    /// whose colour lets it through: the frosted glass of a desktop menu.
+    #[must_use]
+    pub fn backdrop(mut self, filter: ImageFilter) -> Self {
+        self.backdrop = Some(filter);
         self
     }
 
@@ -392,10 +406,10 @@ impl MenuStyle {
         self
     }
 
-    /// Each item's height, in place of the touch target's minimum: rows
-    /// shorter than that are harder to hit by touch, and a label taller
-    /// than the row overflows it. A height that is not finite and positive
-    /// is ignored.
+    /// Each item's least height, in place of the touch target's: rows shorter
+    /// than that are harder to hit by touch. A row grows with a label that needs
+    /// more, at a larger text size or on two lines. A height that is not finite
+    /// and positive is ignored.
     #[must_use]
     pub fn item_height(mut self, height: f64) -> Self {
         self.item_height = (height.is_finite() && height > 0.0).then_some(height);
@@ -414,6 +428,14 @@ impl MenuStyle {
     #[must_use]
     pub fn hover(mut self, color: Color) -> Self {
         self.hover = Some(color);
+        self
+    }
+
+    /// The colour of an item's label, mark and key while the item has its
+    /// [`hover`](Self::hover) colour, in place of their own.
+    #[must_use]
+    pub fn hover_label(mut self, color: Color) -> Self {
+        self.hover_label = Some(color);
         self
     }
 
@@ -472,14 +494,17 @@ struct RowText {
 }
 
 impl MenuStyle {
-    /// The styles of an item that is `enabled` or not.
-    fn text(&self, enabled: bool) -> RowText {
-        let shown = |style: &TextStyle| {
-            if enabled {
-                style.clone()
-            } else {
-                style.clone().with_color(self.disabled)
-            }
+    /// The styles of an item that is `enabled` or not, and has the hover
+    /// colour when `lit`.
+    fn text(&self, enabled: bool, lit: bool) -> RowText {
+        let color = if enabled {
+            self.hover_label.filter(|_| lit)
+        } else {
+            Some(self.disabled)
+        };
+        let shown = |style: &TextStyle| match color {
+            Some(color) => style.clone().with_color(color),
+            None => style.clone(),
         };
         RowText {
             label: shown(&self.label),
@@ -936,8 +961,13 @@ impl ViewState<MenuPanel> for MenuPanelState {
         let column = Column::new(rows.collect::<Vec<BoxedView>>())
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let surface = DecoratedBox::new(style.surface.clone())
-            .child(Padding::new(style.padding).child(column));
+        let content = Padding::new(style.padding).child(column);
+        let surface = match &style.backdrop {
+            Some(filter) => frosted(&style.surface, filter.clone(), content),
+            None => DecoratedBox::new(style.surface.clone())
+                .child(content)
+                .boxed(),
+        };
         let sized = match style.width {
             Some(width) => ConstrainedBox::new(BoxConstraints::tight_for(Some(width), None))
                 .child(surface)
@@ -982,6 +1012,26 @@ impl ViewState<MenuPanel> for MenuPanelState {
             .child(panel);
         AnchoredBox::new(view.place.clone(), followed).boxed()
     }
+}
+
+/// `content` on `surface`, over the backdrop `filter` leaves within the surface's
+/// corners. The shadow is cast outside the filter, which would cut it off.
+fn frosted(surface: &BoxDecoration, filter: ImageFilter, content: impl IntoView) -> BoxedView {
+    let mut pane = surface.clone();
+    let shadow = pane.box_shadow.take();
+    let radius = pane.border_radius;
+    let glass = BackdropFilter::new(filter).child(DecoratedBox::new(pane).child(content));
+    DecoratedBox::new(
+        BoxDecoration::default()
+            .set_border_radius(radius)
+            .set_box_shadow(shadow),
+    )
+    .child(
+        ClipRRect::new()
+            .border_radius(radius.unwrap_or(BorderRadius::ZERO))
+            .child(glass),
+    )
+    .boxed()
 }
 
 /// The character `event` types with no modifier that makes a chord of it.
@@ -1150,29 +1200,24 @@ impl ViewState<MenuRow> for MenuRowState {
         let style = &view.style;
         let enabled = view.shows.is_enabled();
         let is_open = view.shows.opener().is_some_and(|opener| opener.is_open());
-        let height = if let Some(height) = style.item_height {
-            BoxConstraints::new(0.0, f64::INFINITY, height, height)
+        let height = style.item_height.unwrap_or(if view.min_target.is_finite() {
+            view.min_target.max(0.0)
         } else {
-            let side = if view.min_target.is_finite() {
-                view.min_target.max(0.0)
-            } else {
-                0.0
-            };
-            BoxConstraints::new(0.0, f64::INFINITY, side, f64::INFINITY)
-        };
+            0.0
+        });
+        let height = BoxConstraints::new(0.0, f64::INFINITY, height, f64::INFINITY);
+        let lit = style.hover.is_some() && (is_open || (self.hovered.get(ctx) && enabled));
         let label = Padding::new(style.item_padding)
-            .child(ExcludeSemantics::new().child(view.content(style.text(enabled))));
+            .child(ExcludeSemantics::new().child(view.content(style.text(enabled, lit))));
         let content = match style.hover {
-            Some(color) if (self.hovered.get(ctx) && enabled) || is_open => {
-                ConstrainedBox::new(height)
-                    .child(
-                        DecoratedBox::new(
-                            BoxDecoration::with_color(color).set_border_radius(style.item_radius),
-                        )
-                        .child(label),
+            Some(color) if lit => ConstrainedBox::new(height)
+                .child(
+                    DecoratedBox::new(
+                        BoxDecoration::with_color(color).set_border_radius(style.item_radius),
                     )
-                    .boxed()
-            }
+                    .child(label),
+                )
+                .boxed(),
             _ => ConstrainedBox::new(height).child(label).boxed(),
         };
         let focus = Actions::new(
@@ -1421,9 +1466,7 @@ impl SelectionMenu for PlainSelectionMenu {
     }
 
     fn popup(&self) -> Rc<dyn SelectionPopup> {
-        Rc::new(PlainPopup {
-            session: Rc::new(MenuSession::default()),
-        })
+        Rc::new(MenuPopup::new())
     }
 }
 
@@ -1475,24 +1518,66 @@ fn toolbar_button(
         .boxed()
 }
 
-/// The plain popup of one field or area: the menu it has open.
-struct PlainPopup {
+/// The [`SelectionPopup`] every look can use: the popup menu of this crate, for
+/// one mounted field or area. By itself it is the theme-free one of
+/// [`PlainSelectionMenu`]; a look that draws its own passes its style to
+/// [`styled_presenter`](Self::styled_presenter).
+#[derive(Default)]
+pub struct MenuPopup {
     session: Rc<MenuSession>,
 }
 
-impl SelectionPopup for PlainPopup {
-    fn presenter(&self, ctx: &dyn BuildContext, origin: &PopupOrigin) -> MenuPresenter {
+impl MenuPopup {
+    /// A popup with no menu open.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// [`presenter`](SelectionPopup::presenter) of a menu that looks like
+    /// `style`. It is called in each build of the field or area, so a look keeps
+    /// its style while the theme it was made from stands.
+    #[must_use]
+    pub fn styled_presenter(
+        &self,
+        ctx: &dyn BuildContext,
+        origin: &PopupOrigin,
+        style: Rc<MenuStyle>,
+    ) -> MenuPresenter {
+        self.present_as(ctx, origin, Some(style))
+    }
+
+    fn present_as(
+        &self,
+        ctx: &dyn BuildContext,
+        origin: &PopupOrigin,
+        style: Option<Rc<MenuStyle>>,
+    ) -> MenuPresenter {
         let presenter = Presenter {
             session: Rc::clone(&self.session),
             navigator: NavigatorHandle::maybe_of(ctx),
             anchor: origin.anchor().clone(),
             owner: origin.owner().cloned(),
             direction: Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr),
-            style: None,
+            style,
             offset: Offset::ZERO,
             name: "ContextMenuArea",
         };
         MenuPresenter::new(move |_ctx, request| presenter.present(request))
+    }
+}
+
+impl fmt::Debug for MenuPopup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MenuPopup")
+            .field("open", &self.session.is_open())
+            .finish()
+    }
+}
+
+impl SelectionPopup for MenuPopup {
+    fn presenter(&self, ctx: &dyn BuildContext, origin: &PopupOrigin) -> MenuPresenter {
+        self.present_as(ctx, origin, None)
     }
 
     fn close(&self) {

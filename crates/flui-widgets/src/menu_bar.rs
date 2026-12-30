@@ -330,7 +330,12 @@ impl MenuBarStyle {
             highlight: HIGHLIGHT,
             title: TextStyle::default().with_color(Color::BLACK),
             title_padding: EdgeInsets::symmetric(6.0, 10.0),
-            menu: Rc::new(MenuStyle::new().hover(HIGHLIGHT).item_height(32.0)),
+            menu: Rc::new(
+                MenuStyle::new()
+                    .hover(HIGHLIGHT)
+                    .item_height(32.0)
+                    .item_padding(EdgeInsets::symmetric(6.0, 12.0)),
+            ),
         }
     }
 

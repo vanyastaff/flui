@@ -268,7 +268,7 @@ pub use observe::{
     GeometryObserver, GeometryObserverState, ObservedGeometry, ObservedVisibility,
     VisibilityObserver, VisibilityObserverState, VisibilityThresholds, VisibilityThresholdsError,
 };
-pub use popup_menu::{MenuStyle, PlainSelectionMenu};
+pub use popup_menu::{MenuPopup, MenuStyle, PlainSelectionMenu};
 // The `Overlay::of`/`maybe_of` lookup contract (ADR-0076) and the types it
 // resolves. The mutation surface (`insert`/`rearrange`/…) stays private to
 // the crate — `Navigator` and `Draggable`'s feedback layer are its callers.
