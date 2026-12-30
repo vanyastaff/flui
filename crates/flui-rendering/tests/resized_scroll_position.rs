@@ -1,7 +1,9 @@
 //! How a position answers for an offset chosen before layout changed the viewport or the content, and the
 //! page a viewport squeezed to no length opens on.
 
-use flui_rendering::view::{DimensionChangePolicy, ScrollPosition, ViewportOffset};
+use flui_rendering::view::{
+    DimensionChangePolicy, OffsetWriteCause, ScrollPosition, ViewportOffset,
+};
 
 /// A position of a viewport 400 long, on page 3 of pages half as long.
 fn half_pages() -> ScrollPosition {
@@ -126,5 +128,39 @@ fn a_collapsed_viewport_keeps_its_page_over_one_that_is_not_finite() {
         assert_eq!(position.cached_page(), Some(3.0), "{page}");
         let _ = position.apply_viewport_dimension(400.0);
         assert_eq!(position.pixels(), 600.0, "{page}: back on page 3");
+    }
+}
+
+/// A lazy sliver corrects by estimates, and may correct past an end the extents did not move. The
+/// layout is asked for again at the end. Where a bounce or a drag already stood past it, a correction
+/// goes no further, and one that comes back is kept whole.
+#[test]
+fn a_correction_past_an_end_that_did_not_move_stops_there() {
+    // Where the position stands, what a layout corrects it by, where it rests.
+    let cases = [
+        (450.0, 40.0, 490.0),
+        (450.0, 80.0, 500.0),
+        (30.0, -80.0, 0.0),
+        (540.0, 20.0, 540.0),
+        (540.0, -20.0, 520.0),
+        (-40.0, -20.0, -40.0),
+    ];
+    for (stands, by, rests) in cases {
+        let (mut position, writer) = ScrollPosition::with_writer(stands);
+        let _ = position.apply_viewport_dimension(300.0);
+        // The first extents clamp; the position is put past the end after them.
+        let _ = position.apply_content_dimensions(0.0, 500.0);
+        writer.set_pixels(stands, OffsetWriteCause::Programmatic);
+        assert!(position.apply_content_dimensions(0.0, 500.0));
+        assert_eq!(position.pixels(), stands, "the user stands where they are");
+
+        position.correct_by(by);
+        assert_eq!(
+            position.apply_content_dimensions(0.0, 500.0),
+            rests == stands + by,
+            "{stands} corrected by {by} asks for a layout when it was cut"
+        );
+        assert_eq!(position.pixels(), rests, "{stands} corrected by {by}");
+        assert!(position.apply_content_dimensions(0.0, 500.0));
     }
 }

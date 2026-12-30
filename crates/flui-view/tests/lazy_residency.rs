@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use flui_foundation::ValueKey;
 use flui_foundation::ViewKey;
 use flui_rendering::lazy::MAX_BUILT_PER_SERVICE;
-use flui_view::element::{ElementKind, ItemBuilder};
+use flui_view::element::{ElementKind, ItemBuilder, LazyMultiBoxRender};
 use flui_view::testing::lazy_page::LazyPage;
 use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{
@@ -302,6 +302,46 @@ fn a_service_that_puts_an_eviction_off_asks_for_the_next_layout() {
     page.layout();
     page.service();
     assert_eq!(page.rows(0), [1, 3, 4]);
+}
+
+/// A row put in above moves the rows under it past the region of a layout that had not measured
+/// it, though the viewport still shows them. They stay while a service builds what the region
+/// lacks, and the first that builds nothing judges them.
+#[test]
+fn a_moved_row_is_judged_once_the_rows_above_it_are_built() {
+    const DATA: [usize; 5] = [10, 11, 12, 13, 14];
+    let leases = Leases::default();
+    let mut page = LazyPage::new(vec![keyed(LazyWindow::new(0..3), &DATA, &leases)]);
+    page.frame();
+    let kept = page.residents(0);
+
+    let with_two_above = [&[8, 9], &DATA[..]].concat();
+    page.show(vec![keyed(LazyWindow::new(0..2), &with_two_above, &leases)]);
+    page.layout();
+    assert!(page.service());
+    assert_eq!(page.rows(0), [0, 1, 2, 3, 4], "the reconcile took none out");
+
+    let show = |page: &mut LazyPage, window| {
+        let _impact = page.window(0, |render| render.update(&window));
+        page.mark_needs_layout(0);
+        page.layout();
+    };
+    show(&mut page, LazyWindow::new(4..7));
+    assert!(page.service());
+    assert_eq!(
+        page.rows(0),
+        [2, 3, 4, 5, 6],
+        "a service that built spares the moved rows alone"
+    );
+
+    show(&mut page, LazyWindow::new(3..7));
+    assert!(page.service(), "row 2 leaves");
+    assert_eq!(page.rows(0), [3, 4, 5, 6]);
+    assert_eq!(
+        page.residents(0)[..2],
+        [(3, kept[1].1), (4, kept[2].1)],
+        "the others moved with their elements"
+    );
 }
 
 /// A page may be laid out before the data moves and served after it, which is what a layout builder

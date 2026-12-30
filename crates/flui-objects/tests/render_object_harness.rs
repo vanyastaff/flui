@@ -22128,6 +22128,10 @@ fn family_varied_extent() {
                 "sliver_list_records_each_child_at_its_own_extent",
                 varied_extent::harness_sliver_list_records_each_child_at_its_own_extent,
             ),
+            (
+                "sliver_list_keeps_its_estimate_over_rows_it_has_measured",
+                varied_extent::harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured,
+            ),
         ],
     );
 }

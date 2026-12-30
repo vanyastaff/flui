@@ -94,6 +94,8 @@ mod block_semantics;
 mod branches;
 #[path = "branches_model.rs"]
 mod branches_model;
+#[path = "list_model.rs"]
+mod list_model;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]

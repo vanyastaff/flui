@@ -103,7 +103,9 @@ resident is reconciled like one in the band, so a stuck header shows its data as
 view built for the kept index is mounted in that service when it replaces the resident's. The
 region comes from the last layout, which may have run before or after the data moved, so a service
 that reconciled a list with a stuck header evicts nothing and leaves that to the one after the next
-layout. A build
+layout. A child the reconcile moved to another key stays longer, until a service that builds nothing:
+the region of a list comes from extents kept by key, and the rows put in above the child are measured
+only once they are built. A build
 outside the region is admitted for no key. Pinned in this crate by
 `the_kept_index_is_rebuilt_not_carried_over`,
 `the_kept_index_is_mounted_outside_the_band`,

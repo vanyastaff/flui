@@ -859,9 +859,8 @@ pub(super) fn walk_virtualizer_band(
     // one. Re-hinting the items above the anchor moves the anchor's offset,
     // so the delta goes through the same correction accumulator a remeasure
     // does: the anchored content stays pixel-stationary.
-    // An authored list re-hints only in a pass that asked something: the
-    // estimate then moves only when new answers arrive, and a pass over
-    // answers it already holds neither moves it nor rebuilds the index.
+    // Only a pass that learned an extent does it (`BandExtents::adapts_estimate`): a pass over
+    // extents it already holds neither moves the estimate nor rebuilds the index.
     if extents.adapts_estimate(asked_before_walk)
         && let Some(mean) = finite_mean_in(virtualizer, cache_first..cache_last)
     {

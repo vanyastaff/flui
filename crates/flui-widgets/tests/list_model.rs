@@ -186,6 +186,21 @@ struct Reached {
     relocated: Goal,
 }
 
+impl Reached {
+    fn at_least(times: u64, goals: &Goals) -> Self {
+        let goal = |what: &'static str| goals.must_times(times, what);
+        Self {
+            end: goal("a list rested at its end"),
+            middle: goal("a list rested between its ends"),
+            short: goal("a list was shorter than its viewport"),
+            emptied: goal("a list was emptied"),
+            moved: goal("a scroll toward the start moved a row that stays"),
+            kept: goal("a row in sight took another index"),
+            relocated: goal("a row in sight went far in the list"),
+        }
+    }
+}
+
 /// A row as the frame shows it.
 #[derive(Clone, Copy, Debug)]
 struct Shown {
@@ -208,7 +223,10 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn open(extents: &[u8], viewport: u8, finds: bool, reached: &'a Reached) -> Self {
-        let rows: Vec<Row> = (0..).zip(extents).map(|(name, &extent)| Row { name, extent }).collect();
+        let rows: Vec<Row> = (0..)
+            .zip(extents)
+            .map(|(name, &extent)| Row { name, extent })
+            .collect();
         let model = Given { rows, viewport };
         let given = SharedSignal::new(model.clone());
         let controller = ScrollController::new();
@@ -232,7 +250,11 @@ impl<'a> Run<'a> {
     }
 
     fn extent(&self) -> f64 {
-        self.model.rows.iter().map(|row| f64::from(row.extent)).sum()
+        self.model
+            .rows
+            .iter()
+            .map(|row| f64::from(row.extent))
+            .sum()
     }
 
     fn follow(&mut self, step: &Step) {
@@ -243,7 +265,9 @@ impl<'a> Run<'a> {
             Step::By(delta) => {
                 let from = self.controller.pixels();
                 by = Some((from, f64::from(*delta)));
-                self.controller.jump_to(from + f64::from(*delta)).expect("nothing builds");
+                self.controller
+                    .jump_to(from + f64::from(*delta))
+                    .expect("nothing builds");
             }
             Step::To(part) => {
                 let to = self.controller.max_scroll_extent() * f64::from(*part) / 255.0;
@@ -251,7 +275,10 @@ impl<'a> Run<'a> {
             }
             Step::Insert(at, extents) => {
                 let at = usize::from(*at) % (rows + 1);
-                let new: Vec<Row> = (self.next..).zip(extents).map(|(name, &extent)| Row { name, extent }).collect();
+                let new: Vec<Row> = (self.next..)
+                    .zip(extents)
+                    .map(|(name, &extent)| Row { name, extent })
+                    .collect();
                 self.next += u16::try_from(new.len()).expect("a step puts in few rows");
                 self.model.rows.splice(at..at, new);
             }
@@ -275,22 +302,40 @@ impl<'a> Run<'a> {
     /// The rows the frame shows, from the top.
     fn read(&mut self) -> Vec<Shown> {
         let viewport = f64::from(self.model.viewport);
-        let boxes = self.tester.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|row| row.configuration().decoration().color.expect("a row is colored").to_rgba8());
+        let boxes = self
+            .tester
+            .frame()
+            .read_all::<Mounted<RenderDecoratedBox>, _>(|row| {
+                row.configuration()
+                    .decoration()
+                    .color
+                    .expect("a row is colored")
+                    .to_rgba8()
+            });
         let mut shown: Vec<Shown> = boxes
             .into_iter()
             .filter_map(|(at, color)| {
-                let origin = at.to_window.expect("a shown row is laid out").transform_point(0.0, 0.0);
+                let origin = at
+                    .to_window
+                    .expect("a shown row is laid out")
+                    .transform_point(0.0, 0.0);
                 let height = at.size.expect("a shown row is laid out").height;
                 let [high, low, life] = [color[0], color[1], color[2]];
                 let name = u16::from_be_bytes([high, low]);
                 let index = self.model.rows.iter().position(|row| row.name == name);
-                let index = index.unwrap_or_else(|| panic!("row {name} is shown and is not in the list"));
+                let index =
+                    index.unwrap_or_else(|| panic!("row {name} is shown and is not in the list"));
                 assert!(
                     (height - f64::from(self.model.rows[index].extent)).abs() < NEAR,
                     "row {name} is {height} tall"
                 );
                 let top = origin.1;
-                (top + height > NEAR && top < viewport - NEAR).then_some(Shown { index, name, life, top })
+                (top + height > NEAR && top < viewport - NEAR).then_some(Shown {
+                    index,
+                    name,
+                    life,
+                    top,
+                })
             })
             .collect();
         shown.sort_by(|a, b| a.top.total_cmp(&b.top));
@@ -301,12 +346,24 @@ impl<'a> Run<'a> {
         self.tester.settle();
         let shown = self.read();
         let before = std::mem::replace(&mut self.shown, shown.clone());
-        let (pixels, end) = (self.controller.pixels(), self.controller.max_scroll_extent());
+        let (pixels, end) = (
+            self.controller.pixels(),
+            self.controller.max_scroll_extent(),
+        );
         let viewport = f64::from(self.model.viewport);
         let whole = self.extent();
-        let told = || format!("after {step:?} at {pixels} of {end} in {viewport}: {shown:?} of {:?}", self.model.rows);
+        let told = || {
+            format!(
+                "after {step:?} at {pixels} of {end} in {viewport}: {shown:?} of {:?}",
+                self.model.rows
+            )
+        };
 
-        assert!((-NEAR..=end + NEAR).contains(&pixels), "the offset is out of its range {}", told());
+        assert!(
+            (-NEAR..=end + NEAR).contains(&pixels),
+            "the offset is out of its range {}",
+            told()
+        );
         let Some((first, last)) = shown.first().zip(shown.last()) else {
             assert!(self.model.rows.is_empty(), "nothing is shown {}", told());
             self.reached.emptied.reach();
@@ -314,22 +371,49 @@ impl<'a> Run<'a> {
         };
         let bottom = |row: &Shown| row.top + f64::from(self.model.rows[row.index].extent);
         for pair in shown.windows(2) {
-            assert_eq!(pair[0].index + 1, pair[1].index, "a row is left out or out of order {}", told());
-            assert!((bottom(&pair[0]) - pair[1].top).abs() < NEAR, "a gap or an overlap {}", told());
+            assert_eq!(
+                pair[0].index + 1,
+                pair[1].index,
+                "a row is left out or out of order {}",
+                told()
+            );
+            assert!(
+                (bottom(&pair[0]) - pair[1].top).abs() < NEAR,
+                "a gap or an overlap {}",
+                told()
+            );
         }
         if whole <= viewport {
             self.reached.short.reach();
-            assert_eq!(shown.len(), self.model.rows.len(), "a row of a short list is not shown {}", told());
-            assert!(first.top.abs() < NEAR, "a short list does not start at the top {}", told());
+            assert_eq!(
+                shown.len(),
+                self.model.rows.len(),
+                "a row of a short list is not shown {}",
+                told()
+            );
+            assert!(
+                first.top.abs() < NEAR,
+                "a short list does not start at the top {}",
+                told()
+            );
         } else {
             assert!(first.top < NEAR, "a gap at the top {}", told());
-            assert!(bottom(last) > viewport - NEAR, "a gap at the bottom {}", told());
+            assert!(
+                bottom(last) > viewport - NEAR,
+                "a gap at the bottom {}",
+                told()
+            );
             if pixels < NEAR {
-                assert!(first.index == 0 && first.top.abs() < NEAR, "the start is not the first row {}", told());
+                assert!(
+                    first.index == 0 && first.top.abs() < NEAR,
+                    "the start is not the first row {}",
+                    told()
+                );
             } else if end - pixels < NEAR {
                 self.reached.end.reach();
                 assert!(
-                    last.index + 1 == self.model.rows.len() && (bottom(last) - viewport).abs() <= SNAP,
+                    last.index + 1 == self.model.rows.len()
+                        && (bottom(last) - viewport).abs() <= SNAP,
                     "the end is not the last row {}",
                     told()
                 );
@@ -340,14 +424,27 @@ impl<'a> Run<'a> {
         // A list stands at an index and an offset, not at a row (ADR-0051), so what is put in or
         // taken out above it brings other rows in sight, and a row that leaves the band by that
         // and comes back is another row.
-        let stands = before.first().is_none_or(|top| shown.first().is_some_and(|now| now.name == top.name && now.index == top.index));
+        let stands = before.first().is_none_or(|top| {
+            shown
+                .first()
+                .is_some_and(|now| now.name == top.name && now.index == top.index)
+        });
         for row in &shown {
-            let Some(was) = before.iter().find(|was| was.name == row.name) else { continue };
+            let Some(was) = before.iter().find(|was| was.name == row.name) else {
+                continue;
+            };
             self.reached.kept.reach_if(was.index != row.index);
-            self.reached.relocated.reach_if(was.index.abs_diff(row.index) > 3);
+            self.reached
+                .relocated
+                .reach_if(was.index.abs_diff(row.index) > 3);
             // Without `find_index_by_key` a row is matched among the indices built before.
             let sought = stands && (self.finds || before.iter().any(|was| was.index == row.index));
-            assert!(!sought || was.life == row.life, "row {} lost its state {}", row.name, told());
+            assert!(
+                !sought || was.life == row.life,
+                "row {} lost its state {}",
+                row.name,
+                told()
+            );
             if let Some((from, delta)) = by
                 && delta > -KEPT
                 && pixels > NEAR
@@ -355,7 +452,13 @@ impl<'a> Run<'a> {
                 && from + delta > NEAR
             {
                 self.reached.moved.reach_if(delta < 0.0);
-                assert!((was.top - delta - row.top).abs() <= SNAP, "row {} was at {} {}", row.name, was.top, told());
+                assert!(
+                    (was.top - delta - row.top).abs() <= SNAP,
+                    "row {} was at {} {}",
+                    row.name,
+                    was.top,
+                    told()
+                );
             }
         }
     }
@@ -364,15 +467,7 @@ impl<'a> Run<'a> {
 #[test]
 fn a_lazy_list_shows_what_the_model_of_its_rows_says() {
     let goals = Goals::new();
-    let reached = Reached {
-        end: goals.must("a list rested at its end"),
-        middle: goals.must("a list rested between its ends"),
-        short: goals.must("a list was shorter than its viewport"),
-        emptied: goals.must("a list was emptied"),
-        moved: goals.must("a scroll toward the start moved a row that stays"),
-        kept: goals.must("a row in sight took another index"),
-        relocated: goals.must("a row in sight went far in the list"),
-    };
+    let reached = Reached::at_least(1, &goals);
     proptest!(ProptestConfig::with_cases(cases(512)), |(
         extents in vec(extent(), 0..40),
         viewport in 60_u8..=250,
@@ -385,4 +480,65 @@ fn a_lazy_list_shows_what_the_model_of_its_rows_says() {
             run.follow(step);
         }
     });
+}
+
+/// Sequences the model once refused, the shortest of each kind: a list that rested past its end over
+/// blank space, one whose two estimates brought each other's rows in sight until the frame gave up, and
+/// rows in sight that were built anew when shorter ones came in above them.
+#[test]
+fn a_lazy_list_does_what_the_model_once_refused() {
+    use Step::{By, Extent, Insert, Move, Remove, To, Viewport};
+    let tall_and_short = [
+        89, 88, 89, 225, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 5, 9, 29, 196, 45, 75, 34, 197, 10,
+    ];
+    let cases: [(&str, &[u8], u8, bool, Vec<Step>); 4] = [
+        (
+            "past the end",
+            &[10, 10, 10, 10, 10, 68, 13, 10, 10],
+            60,
+            false,
+            vec![
+                Insert(35, vec![48, 10, 10, 10]),
+                By(50),
+                Remove(149, 4),
+                Move(108, 23),
+            ],
+        ),
+        (
+            "two estimates",
+            &tall_and_short,
+            220,
+            false,
+            vec![Move(207, 102), To(255)],
+        ),
+        (
+            "a row with a finder",
+            &[10, 10, 10],
+            60,
+            true,
+            vec![
+                Extent(0, 21),
+                Insert(143, vec![52, 26, 175, 196]),
+                Viewport(149),
+                Insert(9, vec![10, 10]),
+            ],
+        ),
+        (
+            "a row under four put in",
+            &[1, 10, 10, 150, 52, 16, 208, 10],
+            60,
+            true,
+            vec![Viewport(155), Insert(121, vec![1, 1, 10, 10])],
+        ),
+    ];
+    for (case, extents, viewport, finds, steps) in cases {
+        println!("{case}");
+        let goals = Goals::new();
+        let reached = Reached::at_least(0, &goals);
+        let mut run = Run::open(extents, viewport, finds, &reached);
+        run.at_rest(&By(0), None);
+        for step in &steps {
+            run.follow(step);
+        }
+    }
 }
