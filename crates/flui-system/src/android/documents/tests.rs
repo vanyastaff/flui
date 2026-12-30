@@ -773,7 +773,8 @@ fn a_save_is_the_persons_once_they_chose_its_place() {
 
     let (_saved, answer) = ctx.completions().pending();
     let request = SaveRequest::new().contents(&b"a"[..]);
-    let save = backend.save(&bench.window, request, answer).persons();
+    let saving = backend.save(&bench.window, request, answer);
+    let save = saving.persons();
     assert!(!save.get(), "the picker is on screen");
     bench.picker.will_answer(pdf());
     bench.activity.answer(0, ResultCode::Ok, true);

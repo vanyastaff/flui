@@ -21,12 +21,6 @@ pub(crate) use super::owner::TestOwner;
 pub(crate) use super::window::window;
 pub(crate) use flui_platform::testing::ScriptedActivity;
 
-/// A frame that lends nothing: the stand-ins read no pointer of it.
-fn empty_frame() -> JniFrame {
-    let nothing = NonNull::<c_void>::dangling();
-    JniFrame::new(nothing, nothing, nothing)
-}
-
 /// The Activity `owner` offers, as a registered provider reaches it.
 pub(crate) fn reach_activity(owner: &TestOwner) -> flui_platform::capability::Activity {
     use flui_platform::capability::{Activity, Capability, CapabilityRegistrar, ProviderContext};

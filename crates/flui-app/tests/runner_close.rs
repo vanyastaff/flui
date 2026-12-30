@@ -24,6 +24,7 @@ use flui_painting::FontCollection;
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
+use flui_testing::close_conformance::{CloseHost, ClosingApp, assert_keeps_the_close_rules};
 use flui_testing::drop_ledger::{DropLedger, DropSentinel};
 use flui_view::element::FutureBuilder;
 use flui_view::prelude::*;
@@ -2017,4 +2018,106 @@ fn a_given_up_device_renders_again_when_the_application_asks_alone() {
             a_given_up_device_renders_again_when_the_application_asks,
         )],
     );
+}
+
+/// Starts applications in `flui-app`'s runner on the headless platform.
+struct Runner;
+
+struct RunnerApp {
+    run: HeadlessRunHandle,
+    handle: AppHandle,
+    events: flui_native::testing::HeadlessHostEvents,
+    windows: Vec<flui_native::testing::HeadlessHostWindow>,
+}
+
+impl CloseHost for Runner {
+    fn start(
+        &self,
+        roots: Vec<BoxedView>,
+        handler: Option<CloseRequestHandler>,
+    ) -> Box<dyn ClosingApp> {
+        let config = AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed);
+        let config = match handler {
+            Some(handler) => config.close_request_handler(handler),
+            None => config,
+        };
+        let ready = Ready::default();
+        let kept = Rc::clone(&ready);
+        let application = Application::new()
+            .config(config)
+            .on_ready(move |handle, windows| {
+                kept.replace(Some((handle.clone(), windows)));
+            });
+        let platform = flui_native::testing::HeadlessPlatform::new();
+        let events = platform.host_events();
+        let mut roots = roots.into_iter();
+        let main = roots.next().expect("an application has a window");
+        let run = HeadlessRun::start_on(application, main, platform);
+        run.run_owner_turn();
+        let (handle, opens) = ready.take().expect("on_ready ran during start");
+        let opens = opens.expect("the desktop runner hands on_ready the capability");
+        let started = 1 + roots.len();
+        for root in roots {
+            let opened = opens
+                .open(NewWindow::new(), root)
+                .expect("the runner admits the open");
+            for _ in 0..4 {
+                run.run_owner_turn();
+            }
+            assert!(opened.state().is_open(), "{:?}", opened.state());
+            opened.detach();
+        }
+        let windows = run.open_windows();
+        assert_eq!(windows.len(), started, "every window opened");
+        Box::new(RunnerApp {
+            run,
+            handle,
+            events,
+            windows,
+        })
+    }
+}
+
+impl ClosingApp for RunnerApp {
+    fn turn(&mut self) {
+        let _raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.run.run_owner_turn();
+        }));
+    }
+
+    fn press_close(&mut self, window: usize) {
+        let _closed = self.windows[window].simulate_close();
+    }
+
+    fn is_closed(&self, window: usize) -> bool {
+        let id = |window| flui_platform::PlatformWindow::id(window);
+        self.run
+            .open_windows()
+            .iter()
+            .all(|open| id(open) != id(&self.windows[window]))
+    }
+
+    fn request_quit(&mut self) {
+        self.handle.request_quit().expect("the quit is accepted");
+    }
+
+    fn has_ended(&self) -> bool {
+        !self.run.is_running()
+    }
+
+    fn end_session(
+        &mut self,
+        phase: flui_platform::SessionEndPhase,
+    ) -> flui_platform::SessionEndAnswer {
+        self.run.end_session(phase)
+    }
+
+    fn session_end_releases(&self) -> usize {
+        self.events.session_end_releases()
+    }
+}
+
+#[test]
+fn the_runner_keeps_the_close_rules() {
+    assert_keeps_the_close_rules(&Runner);
 }
