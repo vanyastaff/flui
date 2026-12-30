@@ -21,8 +21,8 @@ use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    Align, Directionality, Focus, GestureDetector, Semantics, SizedBox, ToolbarPageStep,
-    ToolbarPages, WidgetState, WidgetStatesController, WidgetsApp,
+    Align, Directionality, Focus, GestureDetector, Semantics, SizedBox, ToolbarItems,
+    ToolbarPageStep, ToolbarPages, WidgetState, WidgetStatesController, WidgetsApp,
 };
 
 /// A button 40 wide, heard as `label`, that does nothing.
@@ -200,9 +200,9 @@ pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
 
 /// The plain arrow of a page button stands in the middle of a toolbar taller than it.
 ///
-/// Red-check: take the `Center` out of `plain_look`.
+/// Red-check: take the `Center` out of `plain_button_look`.
 /// ```diff
-/// src/text/selection_menu/toolbar_pages.rs
+/// src/text/selection_menu/mod.rs
 /// -    let glyph = Center::new()
 /// -        .width_factor(1.0)
 /// -        .height_factor(1.0)
@@ -561,4 +561,31 @@ pub(crate) fn under_reduced_motion_a_toolbar_turns_its_page_at_once() {
         "a toolbar alone, without the text whose keys do the same",
     );
     t.finish();
+}
+
+/// The plain buttons of a toolbar are as wide and as tall as a finger needs, though their glyph is
+/// narrower.
+///
+/// Red-check: let a button be as small as its glyph and the room around it.
+/// ```diff
+/// src/text/selection_menu/mod.rs
+/// -const MIN_TARGET: f64 = 44.0;
+/// +const MIN_TARGET: f64 = 0.0;
+/// ```
+pub(crate) fn a_plain_button_is_as_large_as_a_finger_needs() {
+    let mut pages = mount(ToolbarPages::new(items(5)));
+    let mut row = Tester::mount_in(
+        WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(ToolbarItems::new(items(5)))),
+        TestWindow::new(WindowSpec::new(100, 200)),
+    );
+    for (t, label) in [(&mut pages, "More"), (&mut row, "More")] {
+        let button = t.rect(&find::button(label));
+        assert!(
+            button.width >= 44.0 && button.height >= 44.0,
+            "{label}: {button:?}"
+        );
+    }
+    for t in [pages, row] {
+        t.finish_unchecked("a toolbar alone, without the text whose keys do the same");
+    }
 }

@@ -14,7 +14,6 @@
   takes a press is clickable to services that read no list of actions.
 - **`flui-cli`**: an Android application's dialogs and its window before the first frame follow the
   device's dark mode.
-- **`flui-native`**: the crate builds on Windows, Android, macOS and iOS without the `http` feature.
 - **`flui-native`**: on Android an application follows the first of the user's languages also where the
   system has no resources in it, as with Arabic on a Galaxy S21; it took the next one.
 - **`flui-cli`**: `flui build android` on Windows packages an application that declares languages;

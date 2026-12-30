@@ -12,7 +12,7 @@ consumed by path (not published to crates.io).
 
 | Family | Contents |
 |--------|----------|
-| `layout` | sizing, padding, alignment, baseline, aspect ratio, flex, wrap, flow, list body, stack, indexed stack, theater, table, transform, fractional translation, fitted box, intrinsics, overflow and limits, rotation, custom layout delegates, layout builder, container, toolbar items |
+| `layout` | sizing, padding, alignment, baseline, aspect ratio, flex, wrap, flow, stack, indexed stack, theater, table, transform, fractional translation, fitted box, intrinsics, overflow and limits, rotation, custom layout delegates, layout builder, container, toolbar items |
 | `proxy` | paint-effect and annotation proxies: opacity, clips, decoration, color, custom paint, backdrop filter, shader mask, physical model, repaint boundary, leader/follower, paint and subtree anchors, semantics annotations, annotated region, visibility, skeleton and shimmer mask, ignore baseline, error box |
 | `interaction` | hit-test/visibility proxies: absorb/ignore pointer, listener, mouse region, hit slop, content shape, input region, interactive, press pass-through, offstage, metadata |
 | `text` | `RenderEditable`, `RenderIcon`, `RenderParagraph` |

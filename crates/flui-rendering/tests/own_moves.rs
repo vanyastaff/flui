@@ -65,7 +65,7 @@ impl RenderBox for Moves {
         ctx.paint_child();
     }
 
-    fn paint_effects(&self, _: Size) -> PaintEffects {
+    fn paint_effects(&self, _: Size) -> Option<PaintEffects> {
         let effects = match self.clip {
             Some(rect) => PaintEffects::NONE.with_clip(PaintClip::Rect {
                 rect,
@@ -75,9 +75,9 @@ impl RenderBox for Moves {
         };
         if self.in_a_layer {
             let by = Matrix4::translation(self.by.dx, self.by.dy, 0.0);
-            effects.with_transform(PaintTransform::at_rest(by))
+            Some(effects.with_transform(PaintTransform::at_rest(by)))
         } else {
-            effects
+            Some(effects)
         }
     }
 
@@ -266,9 +266,9 @@ fn an_own_move_shows_what_a_transform_layer_does() {
 /// Red-check: build the own effects at the moved origin.
 /// ```diff
 /// src/pipeline/owner/paint/node.rs
-///                  render_node.paint_effects(),
-/// -                site.origin,
-/// +                inside.origin,
+///                  let size = render_node.laid_out_size();
+/// -                own_effect_layers(effects, site.origin, size, own_effects);
+/// +                own_effect_layers(effects, inside.origin, size, own_effects);
 /// ```
 #[test]
 fn an_own_move_is_inside_the_nodes_own_clip() {

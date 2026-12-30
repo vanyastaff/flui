@@ -936,7 +936,9 @@ fn build_semantics_fragments_impl<'f>(
     regions.described += 1;
     let mut config = describe_semantics_configuration(node, regions);
     // The runs regions may hold are the authored ones, transformed or not.
-    let authored_runs = config.text_content().map(|content| content.runs().len());
+    let authored_runs = config
+        .text_content()
+        .map(flui_semantics::TextContent::run_count);
     // Runs are laid out in the declaring render object's space; its node is
     // published in the window's.
     if let Some(content) = config.text_content() {

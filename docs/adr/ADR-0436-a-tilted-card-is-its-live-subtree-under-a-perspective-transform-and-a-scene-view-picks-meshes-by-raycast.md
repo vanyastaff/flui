@@ -3,6 +3,7 @@
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Revised:** 2026-12-10: the GPU engine draws a transform layer with a perspective row (ADR-0437), so the Consequences no longer limit the card to the headless and test hosts; §3 is built, its seam decided by [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md), so §2's render object takes a surface child for each of several instances (2026-12-29)
+- **Revised:** 2026-12-30: a hit past a side of a surface lands on what the material shows there (ADR-0609).
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   (how a frame records its `Scene3d`), [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   and [ADR-0435](ADR-0435-a-scene3d-shades-eight-punctual-lights-in-one-forward-loop-and-its-environment-as-sh9-radiance-through-a-precomputed-dfg-table.md)
@@ -170,7 +171,8 @@ A mesh material's surface is a child subtree of the scene view, which the engine
 offscreen of its own before the scene's pass samples it, in the live-surface order of ADR-0432;
 like a captured picture's, that offscreen is a pool texture until a scene's surfaces lower onto
 the frame graph (the ADR-0429 entry in `docs/gaps.md`). Hit testing continues from a `SceneHit`
-on that mesh: its `uv` times the surface's logical size is the child's local position, and the walk enters the child there, so the
+on that mesh: its `uv` times the surface's logical size, and past a side what the material shows there (ADR-0609), is
+the child's local position, and the walk enters the child there, so the
 child's own widgets take the pointer. It replaces `SurfaceContent::Picture` captured by hand for
 live widgets; a picture stays for static content. ADR-0438 decides the seam (a
 `MeshSurfaceLayer` recorded under a minted `MeshSurfaceId`, a `SurfaceContent::Layer` that names

@@ -78,7 +78,8 @@ impl Scene3d {
     }
 
     /// Where `viewport` shows a flat surface of `size` around the point of `hit`, a hit of this
-    /// scene: the map of [`Self::surface_transform`], of the plane of the triangle hit. It is exact
+    /// scene: the map of [`Self::surface_transform`], of the plane of the triangle hit and, on a mesh that shows the
+    /// surface again and again, of the copy hit. It is exact
     /// over that triangle, and over a flat face it is a part of.
     ///
     /// `None` where [`Self::surface_transform`] answers it, and for a triangle whose texture
@@ -93,7 +94,8 @@ impl Scene3d {
         let to_viewport = self.to_viewport(hit.instance_index, size, viewport)?;
         let shown = Shown::of(&self.instances()[hit.instance_index]);
         let plane = shown.plane_of(hit.triangle_index as usize, size)?;
-        finite((to_viewport * plane).flattened())
+        let tile = (self.instances()[hit.instance_index].material).tile_of_surface(hit.uv, size);
+        finite((to_viewport * plane * tile).flattened())
     }
 
     /// How many times its size, on each axis, an offscreen of a flat surface of `size` on the mesh of
@@ -191,7 +193,7 @@ impl MeshInstance3d {
     /// covers where the view shows it, under `to_clip`, the map of the mesh to clip space.
     ///
     /// A triangle is taken by the box around its texture coordinates, so one of a curved mesh counts
-    /// a little more of its own plane than it covers. Coordinates past the surface show it again.
+    /// a little more of its own plane than it covers. Coordinates past the surface may show it again.
     fn surface_density(&self, to_clip: &Matrix4, size: Size, viewport: Size) -> [f64; 2] {
         let culls = self.material.culls_backs();
         let is_mirrored = self.is_mirrored();
@@ -709,7 +711,7 @@ mod tests {
         assert_eq!(shown(quad(), beside, 1.0), [1.0, 1.0]);
         // A face of a cube holds the whole surface: a unit square, here half the view high.
         assert_eq!(shown(Mesh3d::cube(1.0), Matrix4::IDENTITY, 2.0), [1.0, 2.0]);
-        // Coordinates past the surface show it again: here its second and third copies.
+        // Coordinates past the surface may show it again: here its second and third copies.
         let mut vertices = quad().vertices().to_vec();
         for vertex in &mut vertices {
             vertex.uv[0] = 1.0 + 2.0 * vertex.uv[0];

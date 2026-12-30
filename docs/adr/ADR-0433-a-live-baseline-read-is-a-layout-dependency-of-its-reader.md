@@ -9,7 +9,7 @@
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) (owned `f64` geometry)
 - **Revised:** 2026-12-29: a line read over a `LayoutBuilder` that has not run is an answer of its own
   (§2); 2026-12-30: the walk also enters the children of a box whose line is the highest or the first of theirs (§1),
-  so a stack, a row and a column read no line of their own in their layout (§3)
+  so a stack, a wrap, an overflow bar, a row and a column read no line of their own in their layout (§3)
 - **Sources:** `flutter/flutter@3.50.1`, `androidx/androidx@bd68362782016681b60bc8f0a8824e02e823aae1`,
   cited inline
 
@@ -39,7 +39,7 @@ that read it, and what is the rest of the baseline contract it sits in?
 - A parent's layout reads the child's size and its baseline; both are its inputs, and a change of
   either must reach it in the same frame, whatever boundary lies between them.
 - A relayout boundary keeps its benefit for the marks no reader depends on, and for the marks
-  under a reader whose line held. Grid, Theater, a list body and an overflow bar read every
+  under a reader whose line held. A grid and a theater read every
   child's baseline in each of their layouts to record their own line, so a rule that lays the
   reader out whenever a read child is marked spends their children's boundaries.
 - A render node is at its slot budget (`render_node_slot_stays_within_its_budget` bounds
@@ -115,8 +115,8 @@ follows adds the child's committed vertical layout offset, and a child the box d
 in it. Where there are several children the walk enters each, up to the one the line is of where it is the first. It is bounded by the
 lease's node count, which admits every valid tree and ends a malformed cycle; a node entered up
 the stack ends its branch with no baseline. A line that is not finite is no baseline, and a composed one
-past what an `f64` holds stands at the largest distance there is; a wrap and an overflow bar, which
-compose theirs in their layout, answer none then. Paint-only transforms do not move a layout line.
+past what an `f64` holds stands at the largest distance there is. Paint-only transforms do not move a
+layout line.
 
 Single-child sizing and positioning objects opt into this walk instead of keeping a copy of the
 child's baseline. Their dry baseline methods derive the child's constraints and offset from the
@@ -161,7 +161,7 @@ Removing or detaching a subtree evicts its records with its poison records.
 
 ### §3 Multi-child objects select the line their layout exposes
 
-Stack and Wrap report the highest natural line of the children they show, a row the highest,
+Stack, Wrap and OverflowBar report the highest natural line of the children they show, a row the highest,
 and a column that of the first child that has one
 (`Line::Highest` and `Line::Child`, ADR-0521 §6): the walk of §1 reads it where it is asked for, and a dry query runs the
 body of the layout. Theater reports the highest onstage child baseline and clears it when no onstage child

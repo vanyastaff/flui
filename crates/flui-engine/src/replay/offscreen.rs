@@ -201,7 +201,7 @@ impl GpuReplay {
         }
 
         let offscreen = fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
-        if layer.shown_as.is_some() {
+        if !layer.shown_as.is_empty() {
             return Ok(());
         }
 

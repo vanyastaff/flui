@@ -72,7 +72,7 @@ use crate::text::inline_children::{
     boxes_of_widths, child_constraints, dry_boxes, lay_out_children,
 };
 use crate::text::live_color::LiveColor;
-use crate::text::runs::{LaidLines, text_runs};
+use crate::text::runs::text_block;
 
 use interaction::Interaction;
 use links::{Ambient, Cuts, ShownGlyphs, SpanRuns, has_words};
@@ -377,18 +377,10 @@ impl RenderParagraph {
         if !self.painter.has_layout() {
             return None;
         }
-        let laid = LaidLines {
+        let described = text_block(
             text,
-            lines: self.painter.line_layouts(),
-            start: 0,
-            first_line: 0,
-        };
-        let mut runs = Vec::new();
-        let described = text_runs(
-            &mut runs,
-            laid,
+            self.painter.line_layouts(),
             self.painter.text_direction().unwrap_or(TextDirection::Ltr),
-            Offset::ZERO,
             |start, line| {
                 let caret = self
                     .painter
@@ -402,7 +394,7 @@ impl RenderParagraph {
             },
             cuts,
         );
-        match described.and_then(|()| TextContent::try_new(runs)) {
+        match described.and_then(|block| TextContent::of_blocks([(block, Offset::ZERO)])) {
             Ok(content) => Some(content),
             Err(error) => {
                 tracing::error!(%error, "BUG: a paragraph's layout described a run the semantics model refuses");
@@ -1482,14 +1474,9 @@ impl RenderBox for RenderParagraph {
         if !is_in_parts || !self.painter.has_layout() {
             return SemanticsRegions::default();
         }
-        let run_ranges: Vec<std::ops::Range<usize>> =
-            self.selectable_runs().map_or_default(|content| {
-                content
-                    .runs()
-                    .iter()
-                    .map(flui_semantics::TextRun::byte_range)
-                    .collect()
-            });
+        let run_ranges: Vec<std::ops::Range<usize>> = self
+            .selectable_runs()
+            .map_or_default(|content| content.runs().map(|run| run.byte_range()).collect());
         let regions = interaction.runs.semantics_regions(
             &self.shown_glyphs(size),
             &interaction.link_routes,

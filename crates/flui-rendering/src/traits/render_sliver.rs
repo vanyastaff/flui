@@ -209,11 +209,11 @@ pub trait RenderSliver: flui_foundation::inspect::Inspect + 'static {
     /// This node's own paint effects (opacity, clip, filter and transform) as one
     /// value.
     ///
-    /// Default: [`PaintEffects::NONE`]. See [`RenderObject::paint_effects`]
+    /// Default: `None`. See [`RenderObject::paint_effects`]
     /// for the full contract (pure in `(self, size)`, no user code).
-    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
+    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> Option<PaintEffects> {
         let _ = size;
-        PaintEffects::NONE
+        None
     }
 
     /// Returns the transform matrix for hit testing.
@@ -467,7 +467,7 @@ where
         <T as RenderSliver>::skip_paint(self, size)
     }
 
-    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
+    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> Option<PaintEffects> {
         <T as RenderSliver>::paint_effects(self, size)
     }
 

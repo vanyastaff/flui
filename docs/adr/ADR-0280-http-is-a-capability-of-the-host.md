@@ -117,7 +117,7 @@ lets a test hand every layer the same scripted client.
    `NSURLErrorDomain` is mapped by its code (TLS, timeout, a bad response, else a failed
    connection); the delegate's methods are OS entries (ADR-0151 §16). Linux and the BSDs, which have
    no system stack, send through `ureq`
-   (`flui_native::http::UreqClient`, `flui-native`'s `http` feature, which `flui-app`'s turns on)
+   (`flui_native::http::UreqClient`)
    in the same model, held on the IO lane the same way, over rustls with the platform's verifier
    and the proxy the environment names. `ureq` interrupts an agent, not a request:
    `Agent::shutdown` closes the agent's connection under a blocked handshake, send or read, so
@@ -125,7 +125,8 @@ lets a test hand every layer the same scripted client.
    ended goes back to a pool of eight idle agents, matched by origin, so the next request there
    reuses its connection; the abort and the return each take the agent out of the request's slot
    under one lock, so an abort that comes after the return reaches no later request, and an
-   aborted agent never goes back. Without the feature the
+   aborted agent never goes back. Each native client is built under `flui-native`'s `http` feature,
+   which `flui-app`'s turns on. Without the feature the
    capability is not registered.
 4. **The kit's client.** `flui_platform::testing::ScriptedHttp` answers what a test scripted per
    URL, holds and releases requests, counts them and the abandoned ones, and fails an unscripted URL

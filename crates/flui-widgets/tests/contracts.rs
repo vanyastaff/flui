@@ -1259,6 +1259,10 @@ fn toolbar_pages() {
                 "toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once",
                 crate::toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once,
             ),
+            (
+                "toolbar_pages::a_plain_button_is_as_large_as_a_finger_needs",
+                crate::toolbar_pages::a_plain_button_is_as_large_as_a_finger_needs,
+            ),
         ],
     );
 }
@@ -2158,7 +2162,7 @@ fn layout_and_render_object_wiring() {
             ("single_child_layout::painting_transforms_hand_their_options_to_the_render_object", crate::single_child_layout::painting_transforms_hand_their_options_to_the_render_object),
             ("table::table_mounts_render_table_and_lays_out_a_grid_row_major", crate::table::table_mounts_render_table_and_lays_out_a_grid_row_major),
             ("table::table_defaults_reach_the_render_table", crate::table::table_defaults_reach_the_render_table),
-            ("layout_options::list_body_options_reach_the_render_list_body", crate::layout_options::list_body_options_reach_the_render_list_body),
+            ("layout_options::list_body_options_reach_its_flex", crate::layout_options::list_body_options_reach_its_flex),
             ("layout_options::flow_options_reach_the_render_flow", crate::layout_options::flow_options_reach_the_render_flow),
             ("layout_options::intrinsic_width_steps_reach_the_render_object", crate::layout_options::intrinsic_width_steps_reach_the_render_object),
             ("layout_options::sized_overflow_box_options_reach_the_render_object", crate::layout_options::sized_overflow_box_options_reach_the_render_object),
@@ -2465,6 +2469,7 @@ fn nested_scroll_channel_nested_fling() {
             ("scroll::show_on_screen_failure_continues_live_ancestors_and_fresh_requests_recover", crate::scroll::show_on_screen_failure_continues_live_ancestors_and_fresh_requests_recover),
             ("scroll::show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers", crate::scroll::show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers),
             ("scroll::show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion", crate::scroll::show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion),
+            ("scroll::a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow", crate::scroll::a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow),
         ],
     );
 }
