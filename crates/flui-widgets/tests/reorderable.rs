@@ -1099,6 +1099,7 @@ pub(crate) fn a_row_left_alone_keeps_its_state_and_its_drag() {
 /// once the drag has moved over it there.
 pub(crate) fn a_dragged_row_keeps_its_place_as_rows_leave() {
     let shelf = Shelf::new(&["a", "b", "c"]);
+    shelf.log.with_feedback.set(true);
     let mut t = shelf.show();
     let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
     shelf.items.set(strings(&["a", "c"]));
