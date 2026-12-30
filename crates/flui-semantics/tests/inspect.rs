@@ -294,3 +294,94 @@ fn two_mounts_of_one_tree_describe_themselves_alike() {
         }
     }
 }
+
+/// Configurations and what the last node says of each between its rects and its actions.
+const LINES: &[(Configure, &str)] = &[
+    (
+        |c, m| {
+            c.add_relation(SemanticsRelation::DescribedBy, m.title.clone());
+            c.add_relation(SemanticsRelation::Details, m.body.clone());
+            c.add_relation(SemanticsRelation::DescribedBy, m.body.clone());
+            c.set_document_selection(Some(DocumentSelection::new(
+                DocumentPosition::new(m.title.clone(), 1),
+                DocumentPosition::new(m.body.clone(), 2),
+            )));
+            c.set_hosted_runs(Some(3..5));
+            c.set_native_view(m.view);
+            c.set_focus_node(m.focus);
+        },
+        "native_view=NativeView#1  \
+         document_selection_anchor=SemanticsAnchor#1  document_selection_anchor_byte=1  \
+         document_selection_focus=SemanticsAnchor#2  document_selection_focus_byte=2  \
+         hosted_runs_start=3  hosted_runs_end=5  \
+         described_by=[SemanticsAnchor#1, SemanticsAnchor#2]  details=[SemanticsAnchor#2]  \
+         focus_node=FocusNode#1",
+    ),
+    (
+        |c, _| {
+            c.set_collection(SemanticsCollection::new(
+                SemanticsCollectionKind::Tree,
+                Some(7),
+            ));
+            c.set_table_shape(TableShape::new(SetSize::Known(3), SetSize::Unknown));
+            c.set_cell_position(CellPosition::new(at(2), at(4)).spanning(at(5), at(6)));
+            c.set_numeric_range(
+                NumericRange::try_new(2.0, 1.0, 9.0, 0.5)
+                    .and_then(|range| range.with_jump(4.0))
+                    .expect("the value is in the range"),
+            );
+        },
+        "role=tree  size_of_set=7  table_rows=3  table_columns=Unknown  \
+         cell_row=2  cell_column=4  cell_row_span=5  cell_column_span=6  \
+         range_value=2  range_min=1  range_max=9  range_step=0.5  range_jump=4  \
+         collection=Tree  collection_count=7  collection_origin=Authored",
+    ),
+    (
+        |c, _| {
+            let mut second = TextRunParts::new(
+                "גד",
+                2,
+                1,
+                TextDirection::Rtl,
+                Rect::from_ltwh(0.0, 10.0, 20.0, 10.0),
+            );
+            second.character_lengths = vec![2, 2];
+            second.character_positions = vec![0.0, 12.0];
+            second.character_widths = vec![12.0, 8.0];
+            second.word_starts = vec![1];
+            let runs = [word(10.0, 9.0, 0.0), second]
+                .map(|parts| TextRun::try_new(parts).expect("the run is whole"));
+            c.set_text_content(
+                TextContent::try_new(runs.into())
+                    .and_then(|text| {
+                        text.with_selection(TextRunSelection::new(
+                            TextRunPosition::new(0, 1),
+                            TextRunPosition::new(1, 2),
+                        ))
+                    })
+                    .expect("the runs follow each other and hold the selection"),
+            );
+        },
+        "text_runs=[\"ab\", \"גד\"]  text_run_starts=[0, 2]  text_run_lines=[0, 1]  \
+         text_run_directions=[Ltr, Rtl]  text_run_rects=[0,0 20x10, 0,10 20x10]  \
+         text_character_lengths=[1, 1, 2, 2]  text_character_positions=[0, 10, 0, 12]  \
+         text_character_widths=[10, 9, 12, 8]  text_word_starts=[0, 3]  \
+         text_selection_anchor_run=0  text_selection_anchor_character=1  \
+         text_selection_focus_run=1  text_selection_focus_character=2",
+    ),
+];
+
+/// Fails if a published value is written under another's name, twice, or not at all: a value that
+/// moves with another of its kind is missed by a comparison of two descriptions.
+#[test]
+fn each_published_value_is_written_under_its_name() {
+    let minted = Minted::after(0);
+    for (configure, said) in LINES {
+        let text = description(&minted, *configure);
+        let line = text.lines().last().expect("a line a node");
+        let line = line
+            .strip_prefix("  SemanticsNode s4  rect=0,40 100x60  reveal_rect=0,40 100x60  ")
+            .and_then(|line| line.strip_suffix("  actions=[]  custom_actions=[]"));
+        assert_eq!(line, Some(*said));
+    }
+}
