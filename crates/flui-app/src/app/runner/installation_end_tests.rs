@@ -12,8 +12,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_platform::{Launch, OpenTarget, Opened};
-use flui_view::navigation::OpenDeclarations;
 use flui_view::NewWindow;
+use flui_view::navigation::OpenDeclarations;
 use flui_view::prelude::*;
 use flui_widgets::prelude::*;
 use flui_widgets::{Router, SizedBox};
@@ -21,7 +21,9 @@ use flui_widgets::{Router, SizedBox};
 use super::super::desktop::{InstalledWindow, RenderedMain, install_desktop_window};
 use super::super::host::APP_RUNTIME;
 use super::super::native_bindings::PreparedNativeWindow;
-use super::super::owner_dispatch::{PresentationDispatcher, RuntimeTask, dispatch_platform_ui_runtime};
+use super::super::owner_dispatch::{
+    PresentationDispatcher, RuntimeTask, dispatch_platform_ui_runtime,
+};
 use super::Installer;
 use crate::app::window_registry::PreparedWindowRegistration;
 use crate::app::{AppConfig, AppHandle, AppWindowError, Application, ExitPolicy};
@@ -63,7 +65,13 @@ fn router(built: &Built) -> Router<Page> {
 }
 
 fn link(url: &str) -> Opened {
-    Opened::bounded([url.to_owned()], [], OpenTarget::Application, Launch::Running).0
+    Opened::bounded(
+        [url.to_owned()],
+        [],
+        OpenTarget::Application,
+        Launch::Running,
+    )
+    .0
 }
 
 fn turns(run: &HeadlessRunHandle, count: usize) {
@@ -92,6 +100,7 @@ fn replace_installer(installer: Installer) -> Installer {
 /// An installer whose window ends as `end` says, counting its calls.
 fn ending(end: End, calls: Rc<Cell<u32>>, built: &Built) -> Installer {
     let built = Rc::clone(built);
+    let listening = RefCell::new(None);
     Box::new(move |_, window, host, opening| {
         calls.set(calls.get() + 1);
         let platform_window: Rc<dyn flui_platform::PlatformWindow> = window.clone();
@@ -103,10 +112,14 @@ fn ending(end: End, calls: Rc<Cell<u32>>, built: &Built) -> Installer {
                     // The runtime's own refusal: a second root.
                     End::RootNotAttached => runtime.attach_root_widget(&root)?,
                     End::InitializationPanicked => {
-                        runtime
-                            .scheduler()
-                            .listen_lifecycle_state(|_| panic!("{LISTENER}"))
-                            .detach();
+                        // The installation starts the runtime again, which its listener
+                        // hears.
+                        runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Hidden);
+                        listening.replace(Some(
+                            runtime
+                                .scheduler()
+                                .listen_lifecycle_state(|_| panic!("{LISTENER}")),
+                        ));
                     }
                     End::Cancelled | End::NativeRefused => {}
                 }
@@ -214,9 +227,17 @@ fn a_link_outlives_an_installation_that_ends_as(end: End) {
     let expected = (end == End::InitializationPanicked).then(|| LISTENER.to_owned());
     assert_eq!(caught, expected, "{end:?}: {log}");
     let ((), later) = flui_testing::log_capture::capture(|| turns(&run, 12));
-    assert_eq!(calls.get(), 1, "{end:?}: the link caused one opening: {later}");
+    assert_eq!(
+        calls.get(),
+        1,
+        "{end:?}: the link caused one opening: {later}"
+    );
     let count = |text: &str| log.count_containing(text) + later.count_containing(text);
-    assert_eq!(count("opened URLs were refused"), 1, "{end:?}: refused once: {log}{later}");
+    assert_eq!(
+        count("opened URLs were refused"),
+        1,
+        "{end:?}: refused once: {log}{later}"
+    );
     let reason = match end {
         End::Cancelled => "its window closed",
         End::RootNotAttached | End::NativeRefused | End::InitializationPanicked => {
@@ -233,13 +254,21 @@ fn a_link_outlives_an_installation_that_ends_as(end: End) {
             .runtime_ids()
             .expect("no publication runs here")
     });
-    assert_eq!(runtimes, [beside.ui_runtime_id], "{end:?}: its UI runtime is gone");
+    assert_eq!(
+        runtimes,
+        [beside.ui_runtime_id],
+        "{end:?}: its UI runtime is gone"
+    );
 
     drop(replace_installer(real));
     built.borrow_mut().clear();
     run.open(link("myapp:///note/4"));
     turns(&run, 4);
-    assert_eq!(run.open_windows().len(), 2, "{end:?}: the next link opens the window");
+    assert_eq!(
+        run.open_windows().len(),
+        2,
+        "{end:?}: the next link opens the window"
+    );
     assert!(
         built.borrow().contains(&Page::Note { id: 4 }),
         "{end:?}: on its page: {:?}",

@@ -637,3 +637,42 @@ pub(crate) fn the_application_handler_hears_a_root_panic_of_an_opened_window() {
     );
     drop(run);
 }
+
+/// A host that defers the creation of a window cannot open one for
+/// `Windows`: the open fails and names the deferral, and the loop waits for
+/// it no longer.
+pub(crate) fn an_open_the_host_defers_fails() {
+    let kept = Kept::default();
+    let ready = Rc::clone(&kept);
+    let platform = flui_native::testing::HeadlessPlatform::new();
+    let deferred = platform.enable_deferred_window_open();
+    // A resident run opens no main window, which the host would defer too.
+    let run = HeadlessRun::start_resident_on(
+        Application::new().on_ready(move |_, windows| {
+            let window = windows
+                .expect("the desktop runner hands on_ready the capability")
+                .open(NewWindow::new(), SizedBox::new(10.0, 10.0))
+                .expect("the runner admits the open");
+            ready.replace(Some(window));
+        }),
+        |_| SizedBox::new(10.0, 10.0),
+        platform,
+    );
+    let state = settle(&run, &kept);
+    assert!(
+        matches!(
+            &state,
+            OpenState::Failed(OpenError::Native(cause))
+                if cause.to_string().contains("defer")
+        ),
+        "the open names the deferral: {state:?}"
+    );
+    // The window the host makes after all belongs to no open.
+    drop(deferred.resolve_next());
+    run.run_owner_turn();
+    assert!(matches!(
+        settle(&run, &kept),
+        OpenState::Failed(OpenError::Native(_))
+    ));
+    run.join().expect("the run ends");
+}
