@@ -1022,6 +1022,18 @@ impl PresentationState {
         self.frames_rendered() + self.frames_dropped() - self.frames_counted_twice.get()
     }
 
+    /// The GPU answered for the frame handed over under `epoch`: the agents are told with the
+    /// frame that follows.
+    pub(crate) fn tell_agents_of_gpu_time(
+        &self,
+        epoch: flui_foundation::FrameEpoch,
+        took: Duration,
+    ) {
+        if let Some(agent) = self.agent_side.get() {
+            agent.frame_timed_on_gpu(self, epoch, took);
+        }
+    }
+
     fn tell_agents_of_frame(&self, presented: bool, settled: Option<&SettledFrame>) {
         if let Some(agent) = self.agent_side.get() {
             agent.frame_counted(self, presented, settled);
