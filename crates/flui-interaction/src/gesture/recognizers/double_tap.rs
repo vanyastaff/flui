@@ -232,7 +232,7 @@ impl DoubleTapGestureRecognizer {
             });
             keep_first(&mut first, candidate, "double tap first rejection");
             // A recognizer that is cancelled lets go in the middle of what cancels it, such as a tree
-            // that is going away with the other contenders: the contest is settled after that.
+            // that is going away with the other contenders: the end of its hold settles nothing yet.
             let candidate = caught(|| {
                 if cancelled {
                     entry.release_deferred();

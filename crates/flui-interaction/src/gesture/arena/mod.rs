@@ -773,8 +773,9 @@ impl GestureArenaEntry {
         }
     }
 
-    /// Release this exact generation's retained hold without notifying members.
-    /// Owners call this for their held tokens before silent withdrawal in Drop.
+    /// Release this exact generation's retained hold without notifying members: what the hold kept
+    /// open is settled by the next drain. For an owner that is cancelled or dropped, whose peers may
+    /// be going too.
     pub(crate) fn release_deferred(&self) {
         if self.arena.shared.owner_closed.get() {
             return;
@@ -782,17 +783,19 @@ impl GestureArenaEntry {
         let Some(slot) = self.slot.upgrade() else {
             return;
         };
-        if slot.generation != self.contest.generation()
-            || !self.arena.is_live_slot(self.contest.pointer(), &slot)
-        {
-            return;
-        }
         let should_queue = {
             let mut entry = slot.data.borrow_mut();
             if entry.is_resolved {
                 return;
             }
             entry.release(&self.member);
+            // The hold ends for a contact its terminal event is being routed for as well: the
+            // sweep after the route settles that one, so only a live slot is queued.
+            if slot.generation != self.contest.generation()
+                || !self.arena.is_live_slot(self.contest.pointer(), &slot)
+            {
+                return;
+            }
             (entry.has_pending_sweep && !entry.is_held())
                 || matches!(
                     entry.follow_up(),

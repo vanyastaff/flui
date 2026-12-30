@@ -1087,7 +1087,7 @@ fn a_cancelled_hold_leaves_the_contest_to_the_next_drain() {
     for (name, waiting) in [("double tap", double_tap), ("multi tap", multi_tap)] {
         // A contest that no binding drives is abandoned by a cancel instead.
         let lane = Lane::new();
-        let arena = lane.arena.clone();
+        let arena = &lane.arena;
         let pointer = id(1);
         let waits = waiting(arena.clone());
         let at = Offset::new(10.0, 10.0);
@@ -1109,6 +1109,45 @@ fn a_cancelled_hold_leaves_the_contest_to_the_next_drain() {
         arena.drain_deferred_resolutions();
         assert_eq!((tap.get(), other.get()), ((1, 0), (0, 1)), "{name}");
         assert!(arena.is_empty());
+    }
+}
+
+fn a_hold_cancelled_while_the_contact_lifts_ends() {
+    type Waiting = fn(GestureArena) -> Rc<dyn GestureRecognizer>;
+    let double_tap: Waiting = |arena| DoubleTapGestureRecognizer::builder(arena).build();
+    let multi_tap: Waiting =
+        |arena| MultiTapGestureRecognizer::builder(arena, MultiTapCount::TWO).build();
+    for (name, waiting) in [("double tap", double_tap), ("multi tap", multi_tap)] {
+        let lane = Lane::new();
+        let waits = waiting(lane.arena.clone());
+        let others: [_; 2] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let (arena, member, contenders) = (lane.arena.clone(), Rc::clone(&waits), others.clone());
+        lane.binding
+            .pointer_router()
+            .add_global_handler(Rc::new(move |event| {
+                let dispatch = PointerDispatch::at_root(event);
+                match event {
+                    PointerEvent::Down(_) => {
+                        member.add_pointer(dispatch);
+                        for contender in &contenders {
+                            arena.add(id(1), contender);
+                        }
+                    }
+                    PointerEvent::Up(_) => {
+                        member.handle_event(dispatch);
+                        let _ = member.cancel();
+                    }
+                    _ => {}
+                }
+            }));
+        let at = Offset::new(10.0, 10.0);
+        let down = make_down_event_for_id(id(1), at, PointerKind::Touch).expect("a valid sample");
+        lane.send(&down);
+        let up = make_up_event_for_id(id(1), at, PointerKind::Touch).expect("a valid sample");
+        lane.send(&up);
+        let verdicts = others.each_ref().map(|other| other.get());
+        assert_eq!(verdicts, [(1, 0), (0, 1)], "{name}");
+        assert!(lane.arena.is_empty(), "{name}");
     }
 }
 
@@ -1828,6 +1867,10 @@ fn gesture_lifecycle_matrix() {
         (
             "a_cancelled_hold_leaves_the_contest_to_the_next_drain",
             a_cancelled_hold_leaves_the_contest_to_the_next_drain,
+        ),
+        (
+            "a_hold_cancelled_while_the_contact_lifts_ends",
+            a_hold_cancelled_while_the_contact_lifts_ends,
         ),
         (
             "mouse_drift_beyond_the_precise_slop_cancels_taps_and_presses",

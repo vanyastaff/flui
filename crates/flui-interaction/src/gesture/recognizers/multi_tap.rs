@@ -293,7 +293,7 @@ impl MultiTapGestureRecognizer {
             keep_first(
                 first,
                 caught(|| {
-                    // As for a double tap: a cancelled recognizer leaves the contest to be settled
+                    // As for a double tap: the end of a cancelled recognizer's hold settles the contest
                     // after what cancels it.
                     if abandon_self_driven {
                         contact.entry.release_deferred();
