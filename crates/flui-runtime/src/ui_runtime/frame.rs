@@ -1027,7 +1027,7 @@ impl UiRuntime {
                     let sample = frame_time
                         .checked_sub(flui_interaction::pointer::DEFAULT_RESAMPLE_LOOKBACK)
                         .unwrap_or(frame_time);
-                    if let Some(next) = sample.checked_add(gestures.sampling_clock().period()) {
+                    if let Some(next) = sample.checked_add(gestures.sample_period()) {
                         gestures
                             .flush_pending_moves_at(sample, next)
                             .expect("BUG: positive sampling period creates an advancing window");
