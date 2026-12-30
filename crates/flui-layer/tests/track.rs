@@ -259,6 +259,77 @@ fn a_curve_that_goes_on_leaves_at_the_velocity_it_took_and_lands_at_rest() {
     assert_eq!(going_on(0.0, f64::NAN), Err(TrackError::NonFinite));
 }
 
+/// A motion scaled is every value and velocity times the factor, one that took a velocity over included.
+#[test]
+fn a_curve_that_goes_on_is_scaled_whole() {
+    let steep = CubicBezier::try_new(0.3, 0.6, 0.7, 0.4).expect("a curve");
+    let from = TrackSample {
+        value: 10.0,
+        velocity: -300.0,
+    };
+    let length = Duration::from_millis(400);
+    let track = CubicBezierTrack::try_continuing_from(steep, START, length, from, 90.0);
+    let track = MotionTrack::from(track.expect("a track"));
+    let scaled = track.try_scaled(-2.5, 0.5).expect("a track");
+    for millis in (0..=400).step_by(20).map(f64::from) {
+        let [was, is] = [track, scaled].map(|track| track.evaluate(after(millis)));
+        let off = (is.value + 2.5 * was.value).abs() + (is.velocity + 2.5 * was.velocity).abs();
+        assert!(off < 1e-9, "at {millis}: {is:?} of {was:?}");
+    }
+    for factor in [f64::NAN, f64::INFINITY, 1e307] {
+        assert_eq!(track.try_scaled(factor, 0.5), Err(TrackError::NonFinite));
+    }
+}
+
+/// Each number is held to its own bound: one bad among good ones is refused.
+#[test]
+fn a_track_refuses_each_number_that_is_none() {
+    let (bad, second) = (f64::INFINITY, Duration::from_secs(1));
+    for at in 0..4 {
+        let mut controls = [0.5; 4];
+        controls[at] = bad;
+        let [x1, y1, x2, y2] = controls;
+        let curve = CubicBezier::try_new(x1, y1, x2, y2);
+        assert_eq!(curve, Err(TrackError::NonFinite), "{controls:?}");
+    }
+    let outside = CubicBezier::try_new(0.5, 0.0, 1.1, 1.0);
+    assert_eq!(outside, Err(TrackError::CurveControls));
+    assert_eq!(
+        CubicBezier::EASE.ease(f64::NAN),
+        CubicBezier::EASE.ease(0.0)
+    );
+
+    let spring = Spring::try_new(1.0, 100.0, 20.0).expect("a spring");
+    let huge = f64::MAX;
+    for (from, to) in [(bad, 0.0), (0.0, bad), (-huge, huge)] {
+        let curve = CubicBezierTrack::try_new(CubicBezier::EASE, START, second, from, to);
+        assert_eq!(curve, Err(TrackError::NonFinite), "{from} to {to}");
+        let round = RepeatTrack::try_new(START, second, from, to);
+        assert_eq!(round, Err(TrackError::NonFinite), "{from} to {to}");
+    }
+    for (from, to) in [(bad, 0.0), (0.0, bad)] {
+        let spring = SpringTrack::try_new(spring, START, from, to, 0.5);
+        assert_eq!(spring, Err(TrackError::NonFinite), "{from} to {to}");
+    }
+    let never = SpringTrack::try_new(spring, START, 0.0, 1.0, bad);
+    assert_eq!(never, Err(TrackError::RestDistance));
+    assert_eq!(
+        Spring::try_new(1.0, bad, 20.0),
+        Err(TrackError::SpringParameters)
+    );
+
+    let late = TrackTime::from_nanos(u64::MAX - 5);
+    let curve = CubicBezierTrack::try_new(CubicBezier::EASE, late, second, 0.0, 1.0);
+    assert_eq!(curve, Err(TrackError::NeverRests));
+    let fast = TrackSample {
+        value: 0.0,
+        velocity: 1e307,
+    };
+    let long = Duration::from_secs(100);
+    let thrown = CubicBezierTrack::try_continuing_from(CubicBezier::EASE, START, long, fast, 1.0);
+    assert_eq!(thrown, Err(TrackError::NonFinite));
+}
+
 /// Rounds longer than a second go so much slower.
 #[test]
 fn a_round_moves_as_fast_as_its_way_over_its_period() {
@@ -1127,6 +1198,20 @@ mod mesh {
         }
     }
 
+    /// It moves while any run does, one that came to rest beside it or not.
+    #[test]
+    fn a_mesh_moves_while_one_of_its_runs_does() {
+        let to = |x| mesh(Color::RED, Point::new(x, 0.5));
+        let quick = CubicBezierTrack::try_new(CubicBezier::EASE, after(0), SECOND / 4, 1.0, 0.0);
+        let track = MeshTrack::still(to(0.2))
+            .try_sent(to(0.4), after(0), quick.expect("a fade"))
+            .and_then(|track| track.try_sent(to(0.8), after(100), fade(after(100))))
+            .expect("one grid");
+        assert!(track.moves_between(after(150), after(200)));
+        assert!(track.moves_between(after(600), after(700)));
+        assert!(!track.moves_between(after(1_100), after(1_200)));
+    }
+
     /// Each point is bent by its own curve and not by that of the point its column and row name swapped.
     #[test]
     fn a_side_of_a_mesh_starts_from_the_curve_it_had() {
@@ -1430,6 +1515,22 @@ mod lens {
         let curve = track.mix_at(after(1)).over(pane()).parts().curve;
         assert_eq!(curve, CornerCurve::Circular, "at once");
 
+        let near = |angle| GlassLens::new(4.0).light(lit(angle, 1.0, 1.0));
+        let ahead = LensTrack::still(near(0.25))
+            .try_sent(near(0.75), after(0), fade(0))
+            .expect("a run");
+        let angle = ahead
+            .mix_at(after(500))
+            .over(pane())
+            .parts()
+            .light
+            .parts()
+            .0;
+        assert!(
+            (angle - 0.5).abs() < 1e-9,
+            "a small turn is the short way: {angle}"
+        );
+
         let between = LensMix::from(plain).lerp_to(&LensMix::from(stated), 0.5);
         let mut shown = numbers(&LensTrack::still(between), 0);
         shown[5] -= if shown[5] > 0.0 { TAU } else { 0.0 };
@@ -1562,6 +1663,16 @@ mod lens {
         let tall = Corners::all(Radius::elliptical(10.0, f64::INFINITY));
         let corner = over(GlassLens::with_corners(tall)).corners.top_left;
         assert!(corner.x == 10.0 && corner.y > 1e9, "{corner:?}");
+
+        let [top_left, top_right, bottom_right, bottom_left] =
+            [1.0, 2.0, 3.0, 4.0].map(Radius::circular);
+        let each = Corners {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        };
+        assert_eq!(over(GlassLens::with_corners(each)).corners, each);
     }
 }
 
