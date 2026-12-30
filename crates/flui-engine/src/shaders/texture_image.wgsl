@@ -55,7 +55,7 @@ fn read_at(in: VertexOutput, uv: vec2<f32>) -> vec2<f32> {
         return uv;
     }
     let size = vec2<f32>(textureDimensions(texture_view, 0));
-    return (texel_at(uv * size) + vec2<f32>(0.5)) / size;
+    return (nearestTexelAt(uv * size) + vec2<f32>(0.5)) / size;
 }
 
 fn read_point(in: VertexOutput, uv: vec2<f32>) -> vec4<f32> {

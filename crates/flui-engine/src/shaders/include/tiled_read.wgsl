@@ -76,7 +76,7 @@ fn readLevel(tex: texture_2d<f32>, samp: sampler, image: TiledImage, uv: vec2<f3
 // The texel `uv` falls in, as the texture holds it: `samp` is the nearest one, and tiles.
 fn nearestTexel(tex: texture_2d<f32>, samp: sampler, image: TiledImage, uv: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(tex, 0));
-    let texel = texel_at(uv * size);
+    let texel = nearestTexelAt(uv * size);
     // A place that is no number is inside of nothing, as one past the edge.
     let inside = (texel >= vec2<f32>(0.0)) & (texel < size);
     if (any(!inside & (image.tiles == vec2<u32>(TILE_DECAL)))) {

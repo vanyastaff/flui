@@ -81,7 +81,7 @@ fn shown(start: f64, texels: f64) -> Option<Vec<(&'static str, Vec<u32>)>> {
 /// Red-check: a place a little before the line is not past it
 /// ```diff
 /// src/shaders/include/nearest.wgsl
-/// -    return floor(place + vec2<f32>(PAST_THE_LINE));
+/// -    return floor(place + vec2<f32>(NEAREST_PAST_LINE));
 /// +    return floor(place);
 /// ```
 #[test]
