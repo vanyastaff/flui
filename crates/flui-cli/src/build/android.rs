@@ -49,6 +49,8 @@ struct PackageContents<'a> {
     assets: &'a [crate::build::assets::PackagedAsset],
     /// The resource naming the application's languages, where it declares any.
     locales: Option<&'a Path>,
+    /// The files of the theme the manifest names.
+    theme: &'a [PathBuf],
 }
 
 impl AndroidBuilder {
@@ -544,6 +546,7 @@ impl AndroidBuilder {
         let by_gradle = gradle_wrapper_path.exists();
         let declarations = self.declarations(ctx)?;
         self.write_manifest(&facts.config, &declarations, by_gradle)?;
+        let theme = super::android_theme::sync(&self.workspace_root)?;
         let locales = super::android_locales::sync(
             &self.workspace_root,
             facts.config.app.languages.as_ref(),
@@ -571,6 +574,7 @@ impl AndroidBuilder {
                     declarations: &declarations,
                     assets: &assets,
                     locales: locales.as_deref(),
+                    theme: &theme,
                 },
                 &outputs,
             )
@@ -883,6 +887,7 @@ impl AndroidBuilder {
             signing: &facts.signing,
             assets: contents.assets,
             locales: contents.locales,
+            theme: contents.theme,
         };
         tools
             .package(&spec, &ctx.output_dir.join("apk-work"), &outputs.apk)

@@ -94,6 +94,7 @@ mod seam;
 pub mod a11y;
 pub mod agent_service;
 pub mod backend_conformance;
+pub mod close_conformance;
 pub mod control_cost;
 pub mod drop_ledger;
 pub mod find;

@@ -137,6 +137,8 @@ mod scene3d_materials_readback;
 #[cfg(feature = "testing")]
 mod scene3d_readback;
 #[cfg(feature = "testing")]
+mod scene3d_second_uvs_readback;
+#[cfg(feature = "testing")]
 mod scene3d_shadows_readback;
 #[cfg(feature = "testing")]
 mod scene3d_unlit_readback;

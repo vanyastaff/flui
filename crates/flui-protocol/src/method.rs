@@ -398,6 +398,11 @@ impl Addressed for crate::act::ActParams {
     fn address(&mut self, window: WindowId) {
         address_target(&mut self.target, window);
     }
+
+    /// The act holds out for its element until its timeout.
+    fn holds_for(&self) -> Duration {
+        Duration::from_millis(self.effective_timeout_ms())
+    }
 }
 
 /// The window a gesture's target names: an element's or a point's, or the window a locator names.

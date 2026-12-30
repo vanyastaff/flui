@@ -1,30 +1,13 @@
 //! [`TransformationController`] — the external handle for
 //! [`InteractiveViewer`](crate::InteractiveViewer)'s transform.
 
-use std::{cell::Cell, fmt, rc::Rc};
+use std::{fmt, rc::Rc};
 
+use flui_foundation::Listenable;
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::Offset;
-use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
 
-/// The heap-allocated state shared by every clone of a
-/// [`TransformationController`].
-struct Inner {
-    value: Cell<Matrix4>,
-    notifier: ChangeNotifier,
-}
-
-impl Listenable for Inner {
-    fn listen(&self, listener: ListenerCallback) -> flui_foundation::Subscription {
-        self.notifier.listen(listener)
-    }
-    fn listen_with_recovery(
-        &self,
-        relay: flui_foundation::ListenerObserver,
-    ) -> flui_foundation::Subscription {
-        Listenable::listen_with_recovery(&self.notifier, relay)
-    }
-}
+use crate::scroll::scene_gestures::SceneController;
 
 /// A shared, cheaply-cloneable handle to an `InteractiveViewer`'s
 /// transformation matrix.
@@ -36,12 +19,12 @@ impl Listenable for Inner {
 /// The value defaults to [`Matrix4::identity`] — no transformation.
 #[derive(Clone)]
 pub struct TransformationController {
-    inner: Rc<Inner>,
+    scene: SceneController<Matrix4>,
 }
 
 impl fmt::Debug for TransformationController {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let value = self.inner.value.get();
+        let value = self.scene.place();
         f.debug_struct("TransformationController")
             .field("value", &value)
             .finish_non_exhaustive()
@@ -55,9 +38,11 @@ impl Default for TransformationController {
 }
 
 impl TransformationController {
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.inner, &other.inner)
+    /// The scene the viewer's gestures move.
+    pub(crate) fn scene(&self) -> &SceneController<Matrix4> {
+        &self.scene
     }
+
     /// A controller starting at the identity matrix (no transformation).
     #[must_use]
     pub fn new() -> Self {
@@ -68,17 +53,14 @@ impl TransformationController {
     #[must_use]
     pub fn with_value(value: Matrix4) -> Self {
         Self {
-            inner: Rc::new(Inner {
-                value: Cell::new(value),
-                notifier: ChangeNotifier::new(),
-            }),
+            scene: SceneController::new(value),
         }
     }
 
     /// The current transform.
     #[must_use]
     pub fn value(&self) -> Matrix4 {
-        self.inner.value.get()
+        self.scene.place()
     }
 
     /// Replaces the transform and notifies listeners if it actually changed.
@@ -89,11 +71,7 @@ impl TransformationController {
     /// writing it through this setter; a direct `set_value` call (from a
     /// test, or an external animation) bypasses those clamps entirely.
     pub fn set_value(&self, value: Matrix4) {
-        if self.inner.value.get().m == value.m {
-            return;
-        }
-        self.inner.value.set(value);
-        self.inner.notifier.notify_listeners();
+        self.scene.set_place(value);
     }
 
     /// Returns the scene point at the given viewport point.
@@ -123,7 +101,7 @@ impl TransformationController {
     /// does not require subscribers to detach and register again.
     #[must_use]
     pub fn listenable(&self) -> Rc<dyn Listenable> {
-        Rc::clone(&self.inner) as Rc<dyn Listenable>
+        self.scene.listenable()
     }
 
     /// The number of listeners currently registered.
@@ -134,18 +112,18 @@ impl TransformationController {
     /// actually removed rather than left dangling into a torn-down subtree.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.inner.notifier.len()
+        self.scene.listeners()
     }
 
     /// Whether any listeners are currently registered. See [`len`](Self::len).
     #[must_use]
     pub fn has_listeners(&self) -> bool {
-        self.inner.notifier.has_listeners()
+        !self.is_empty()
     }
 
     /// Whether no listeners are currently registered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.inner.notifier.is_empty()
+        self.len() == 0
     }
 }

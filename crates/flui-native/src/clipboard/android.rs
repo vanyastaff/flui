@@ -577,6 +577,7 @@ mod tests {
             "dev.flui.platform.FluiHost",
             "dev.flui.platform.FluiActivity",
             "dev.flui.platform.FluiKeyboardMotion",
+            "dev.flui.platform.FluiReaderFrame",
         ] {
             let source = java_source(class);
             assert!(!source.contains("coerceToText("), "{class} coerces an item");

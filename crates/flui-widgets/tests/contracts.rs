@@ -770,6 +770,9 @@ fn pointer_and_gesture_recognition() {
             ("interactive_viewer::viewer_rebuild_from_its_update_callback_keeps_the_gesture", crate::interactive_viewer::viewer_rebuild_from_its_update_callback_keeps_the_gesture),
             ("interactive_viewer::viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back", crate::interactive_viewer::viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back),
             ("interactive_viewer::viewer_touch_twist_rotates_only_when_rotation_is_enabled", crate::interactive_viewer::viewer_touch_twist_rotates_only_when_rotation_is_enabled),
+            ("interactive_viewer::a_place_written_during_a_gesture_ends_what_it_pulled", crate::interactive_viewer::a_place_written_during_a_gesture_ends_what_it_pulled),
+            ("interactive_viewer::a_place_written_past_the_bounds_stands_when_the_finger_lets_go", crate::interactive_viewer::a_place_written_past_the_bounds_stands_when_the_finger_lets_go),
+            ("interactive_viewer::a_pan_builds_nothing", crate::interactive_viewer::a_pan_builds_nothing),
             ("interactive_viewer::viewer_contact_gives_it_the_keys", crate::interactive_viewer::viewer_contact_gives_it_the_keys),
             ("interactive_viewer::viewer_preserves_surrounding_semantics_label_when_panned_away", crate::interactive_viewer::viewer_preserves_surrounding_semantics_label_when_panned_away),
             ("interactive_viewer::viewer_key_sequence_ends_when_focus_moves_before_the_release", crate::interactive_viewer::viewer_key_sequence_ends_when_focus_moves_before_the_release),
@@ -2788,6 +2791,14 @@ fn transform_motion() {
             (
                 "transform_motion::a_rebuilt_transform_comes_to_rest_with_its_run",
                 crate::transform_motion::a_rebuilt_transform_comes_to_rest_with_its_run as fn(),
+            ),
+            (
+                "transform_motion::two_viewers_of_one_controller_move_and_rest_together",
+                crate::transform_motion::two_viewers_of_one_controller_move_and_rest_together,
+            ),
+            (
+                "transform_motion::a_viewer_given_another_controller_leaves_the_first_at_rest",
+                crate::transform_motion::a_viewer_given_another_controller_leaves_the_first_at_rest,
             ),
             (
                 "transform_motion::a_source_disposed_mid_run_leaves_no_moving_layer",

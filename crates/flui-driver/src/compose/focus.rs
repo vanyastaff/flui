@@ -145,7 +145,7 @@ impl Focus {
         place: FocusPlace,
     ) -> Result<()> {
         if let (FocusBy::Action, Some(element)) = (by, self.aim.element) {
-            let focus = ActParams::new(element, ActionName::Focus);
+            let focus = ActParams::new(element, ActionName::Focus).timeout_ms(0);
             let on_line = place.is_on_line();
             // An element that offers the focus and refuses it may take it a frame later, once a dialog over it
             // has closed, say.

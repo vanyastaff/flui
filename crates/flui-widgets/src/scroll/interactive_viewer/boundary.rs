@@ -1,7 +1,7 @@
 //! Matrix math of a gesture: composing a transform in viewport space and
 //! clamping its translation and scale to the boundary and the scale bounds.
 
-use flui_foundation::geometry::{Axis, Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Rect};
 
 /// Compose in viewport space, then keep the same scene point under the moving
 /// focal point. Publish only an invertible finite matrix inside the boundary.
@@ -236,24 +236,6 @@ pub(super) fn excess_is_negligible(excess: Offset<f64>) -> bool {
     is_negligible(excess.dx) && is_negligible(excess.dy)
 }
 
-/// Locks a `PanAxis::Aligned` drag to whichever axis dominates `delta`.
-/// `delta` must be non-zero (callers only invoke this on real movement).
-pub(super) fn dominant_axis(delta: Offset<f64>) -> Axis {
-    if delta.dx.abs() > delta.dy.abs() {
-        Axis::Horizontal
-    } else {
-        Axis::Vertical
-    }
-}
-
-/// Zeroes out the off-axis component of `delta`.
-pub(super) fn align_to_axis(delta: Offset<f64>, axis: Axis) -> Offset<f64> {
-    match axis {
-        Axis::Horizontal => Offset::new(delta.dx, 0.0),
-        Axis::Vertical => Offset::new(0.0, delta.dy),
-    }
-}
-
 /// Applies `translation` (in scene units) to `matrix`, clamped so the
 /// transformed viewport stays within `boundary` when `boundary` is finite.
 ///
@@ -368,4 +350,27 @@ pub(super) fn clamp_double(x: f64, min: f64, max: f64) -> f64 {
     } else {
         x
     }
+}
+
+/// Scales `matrix` by `factor` within the bounds and keeps the scene point under `focal` where it
+/// is, as far as `boundary` lets.
+pub(super) fn wheel_transform(
+    matrix: Matrix4,
+    focal: Offset<f64>,
+    factor: f64,
+    min_scale: f64,
+    max_scale: f64,
+    viewport: Rect<f64>,
+    boundary: Rect<f64>,
+) -> Matrix4 {
+    let scaled = clamp_scale(matrix, factor, min_scale, max_scale, viewport, boundary);
+    // A matrix with no inverse has no scene point under the pointer: the correction is zero.
+    let scene = |matrix: Matrix4| {
+        matrix.try_inverse().map_or(focal, |inverse| {
+            let (x, y) = inverse.transform_point(focal.dx, focal.dy);
+            Offset::new(x, y)
+        })
+    };
+    let correction = scene(scaled) - scene(matrix);
+    clamp_translation(scaled, correction, viewport, boundary)
 }

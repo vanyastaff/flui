@@ -651,6 +651,34 @@ impl GestureOptions {
     /// is this long.
     pub const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1_000;
 
+    /// By `via`'s path.
+    #[must_use]
+    pub fn via(mut self, via: InputPolicy) -> Self {
+        self.via = Some(via);
+        self
+    }
+
+    /// Every actionability check but `attached` skipped.
+    #[must_use]
+    pub fn forced(mut self) -> Self {
+        self.force = true;
+        self
+    }
+
+    /// Locating and actionability given at most `ms` milliseconds.
+    #[must_use]
+    pub fn timeout_ms(mut self, ms: u64) -> Self {
+        self.timeout_ms = Some(ms);
+        self
+    }
+
+    /// `snapshot` read back.
+    #[must_use]
+    pub fn snapshot(mut self, snapshot: Snapshot) -> Self {
+        self.snapshot = snapshot;
+        self
+    }
+
     /// The timeout the act names, in milliseconds, at most [`Self::MAX_TIMEOUT_MS`]; `None` when
     /// it names none, for the caller's own default.
     #[must_use]
@@ -726,6 +754,13 @@ impl LongPressParams {
             duration_ms: None,
             options: GestureOptions::default(),
         }
+    }
+
+    /// The same press, held for `duration`.
+    #[must_use]
+    pub fn held_for(mut self, duration: Duration) -> Self {
+        self.duration_ms = Some(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        self
     }
 }
 
@@ -832,6 +867,18 @@ pub struct PinchParams {
     /// How.
     #[cfg_attr(feature = "serde", serde(flatten))]
     pub options: GestureOptions,
+}
+
+impl PinchParams {
+    /// Two contacts around the centre of `target`, to `scale`.
+    #[must_use]
+    pub fn new(target: impl Into<Target>, scale: f64) -> Self {
+        Self {
+            target: target.into(),
+            scale,
+            options: GestureOptions::default(),
+        }
+    }
 }
 
 /// `element.scroll_into_view`: scroll each scrollable ancestor until the target is visible.
@@ -1003,7 +1050,46 @@ impl PressKeysParams {
             options: GestureOptions::default(),
         }
     }
+
+    /// Give `target` the focus, then press `keys` in turn.
+    #[must_use]
+    pub fn on(
+        target: impl Into<Target>,
+        keys: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            target: Some(target.into()),
+            window: None,
+            keys: keys.into_iter().map(Into::into).collect(),
+            options: GestureOptions::default(),
+        }
+    }
 }
+
+macro_rules! takes_options {
+    ($($params:ty),+ $(,)?) => {$(
+        impl $params {
+            /// The same act, done as `options` say.
+            #[must_use]
+            pub fn options(mut self, options: GestureOptions) -> Self {
+                self.options = options;
+                self
+            }
+        }
+    )+};
+}
+
+takes_options!(
+    DragParams,
+    LongPressParams,
+    PinchParams,
+    PressKeysParams,
+    ScrollIntoViewParams,
+    ScrollUntilVisibleParams,
+    SwipeParams,
+    TapParams,
+    TypeTextParams,
+);
 
 vocabulary! {
     /// What kind of device delivered a journal entry.
