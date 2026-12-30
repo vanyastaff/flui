@@ -64,7 +64,9 @@ pub trait SelectionMenu: 'static {
     /// says, from the toolbar's first layout on, which side it stands on and
     /// where the selection is from it, for a look that points at the
     /// selection; it is read at paint, since a placement can change without
-    /// a build.
+    /// a build. When the labels or the intents of `items` change, the look is
+    /// mounted anew: a press held on a button ends, and so does what the look
+    /// keeps in its state.
     fn toolbar(
         &self,
         items: &[MenuItem],

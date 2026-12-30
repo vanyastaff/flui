@@ -5,7 +5,7 @@ use flui_foundation::geometry::Rect;
 use smallvec::SmallVec;
 
 use super::{
-    BackdropOp, BlendMode, DrawRun, DrawSegment, FilterOp, GroupClip, ImageFilterPass, LayerQuad,
+    BackdropOp, BlendMode, DrawRun, DrawSegment, FilterOp, GroupClip, ImageFilterPass,
     PathShadowOp, PendingOpacityLayer, RecordedRun, ScissorRect, SealedSegment,
 };
 use crate::{
@@ -170,27 +170,16 @@ impl SealedSegment {
 }
 
 impl PendingOpacityLayer {
-    /// The quads that composite the layer placed `on` an attachment, without
-    /// those that write none; `None` where one takes a pass of its own.
+    /// The quad that composites the layer placed `on` an attachment, none where it
+    /// writes no pixel; `None` where it takes a pass of its own.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
-        let mut placed = PlacedQuads::new();
-        for quad in self.quads() {
-            let coloring = quad
-                .coloring
-                .unwrap_or(&ImageColoring::PLAIN)
-                .faded(quad.opacity);
-            placed.extend(PlacedQuad::of(
-                quad.bounds,
-                Mixed {
-                    blend: quad.blend,
-                    never_clamps: quad.never_clamps,
-                    clip: quad.clip,
-                },
-                coloring,
-                on,
-            )?);
-        }
-        Some(placed)
+        let over = Mixed {
+            blend: self.blend,
+            never_clamps: self.half.is_some(),
+            clip: self.composite_clip.as_ref(),
+        };
+        let coloring = self.coloring.as_deref().unwrap_or(&ImageColoring::PLAIN);
+        PlacedQuad::of(self.bounds, over, coloring.faded(self.opacity), on)
     }
 }
 
@@ -258,7 +247,8 @@ impl PathShadowOp {
 #[derive(Clone, Copy, Debug)]
 struct Mixed<'a> {
     blend: BlendMode,
-    /// As [`LayerQuad::never_clamps`].
+    /// Whether the sum with what is under it stays below one at every coverage, as that of the second half of a
+    /// layer with a native view does ([`GroupHalf`](crate::record::compositor::GroupHalf)): the blender may add it then.
     never_clamps: bool,
     clip: Option<&'a GroupClip>,
 }
@@ -317,13 +307,6 @@ impl PlacedQuad {
             coloring,
             clip: slot.zip(chain.cloned()),
         }]))
-    }
-}
-
-impl LayerQuad<'_> {
-    /// Whether the quad takes an entry in the table of clips of the segment that draws it.
-    pub(crate) fn takes_a_slot(&self) -> bool {
-        (self.clip).is_some_and(|clip| clip.chain.cut_over(self.bounds).0 == ClipForm::Slot)
     }
 }
 

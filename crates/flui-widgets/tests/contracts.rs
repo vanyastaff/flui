@@ -1100,6 +1100,7 @@ fn selection_menu() {
             ("selection_menu::the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area", crate::selection_menu::the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area),
             ("selection_menu::the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare", crate::selection_menu::the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare),
             ("selection_menu::a_rebuilt_field_refreshes_its_shown_toolbar", crate::selection_menu::a_rebuilt_field_refreshes_its_shown_toolbar),
+            ("selection_menu::a_press_held_on_a_command_runs_no_other", crate::selection_menu::a_press_held_on_a_command_runs_no_other),
             ("selection_menu::a_toolbar_wider_than_the_window_moves_its_last_commands_behind_more", crate::selection_menu::a_toolbar_wider_than_the_window_moves_its_last_commands_behind_more),
             ("selection_menu::the_toolbar_reads_in_the_field_s_direction", crate::selection_menu::the_toolbar_reads_in_the_field_s_direction),
             ("selection_menu::a_field_rebuilt_without_its_menu_closes_the_popup", crate::selection_menu::a_field_rebuilt_without_its_menu_closes_the_popup),
@@ -1153,6 +1154,26 @@ fn toolbar_pages() {
             (
                 "toolbar_pages::a_plain_page_button_centres_its_arrow_in_a_tall_toolbar",
                 crate::toolbar_pages::a_plain_page_button_centres_its_arrow_in_a_tall_toolbar,
+            ),
+            (
+                "toolbar_pages::a_fling_over_a_toolbar_turns_its_page",
+                crate::toolbar_pages::a_fling_over_a_toolbar_turns_its_page,
+            ),
+            (
+                "toolbar_pages::a_toolbar_with_a_transition_fades_between_its_pages",
+                crate::toolbar_pages::a_toolbar_with_a_transition_fades_between_its_pages,
+            ),
+            (
+                "toolbar_pages::steps_within_a_toolbar_s_fade_all_count",
+                crate::toolbar_pages::steps_within_a_toolbar_s_fade_all_count,
+            ),
+            (
+                "toolbar_pages::a_widened_toolbar_keeps_the_page_two_steps_return_to",
+                crate::toolbar_pages::a_widened_toolbar_keeps_the_page_two_steps_return_to,
+            ),
+            (
+                "toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once",
+                crate::toolbar_pages::under_reduced_motion_a_toolbar_turns_its_page_at_once,
             ),
         ],
     );

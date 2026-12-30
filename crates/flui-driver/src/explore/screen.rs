@@ -226,6 +226,15 @@ pub(super) struct Shown {
     pub(super) offers: Vec<Offer>,
 }
 
+/// Which screen it is, and in which state.
+pub(super) type Place = (Screen, State);
+
+impl Shown {
+    pub(super) const fn place(&self) -> Place {
+        (self.screen, self.state)
+    }
+}
+
 /// The elements of a tree that are left alone: what [`Explore::avoid`](super::Explore::avoid) takes, and
 /// all within it.
 #[derive(Debug, Default, PartialEq, Eq)]

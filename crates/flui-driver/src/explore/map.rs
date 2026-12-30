@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use fastrand::Rng;
 
-use super::screen::{Attempt, Deed, Move, Offer, Screen, Shown, State, Who};
+use super::screen::{Attempt, Deed, Move, Offer, Place, Screen, Shown, State, Who};
 use super::step::{Act, Gesture, Step};
 
 /// One choice in this many follows the mix alone.
@@ -576,12 +576,12 @@ impl Map {
 
     /// The steps of the shortest known way from what the app opens on to `to`: to the state, or else to
     /// a like one of its screen.
-    pub(super) fn way_to(&self, to: &Shown) -> Option<Vec<Step>> {
+    pub(super) fn way_to(&self, (screen, state): Place) -> Option<Vec<Step>> {
         let First { at, offered } = self.first.as_ref()?;
         let states = ways(at.1, usize::MAX, offered, |at| self.leads_on(at));
-        walk(&states, to.state).map(steps_of).or_else(|| {
+        walk(&states, state).map(steps_of).or_else(|| {
             let screens = ways(at.0, usize::MAX, offered, |at| self.leads(at));
-            walk(&screens, to.screen).map(steps_of)
+            walk(&screens, screen).map(steps_of)
         })
     }
 
@@ -867,10 +867,10 @@ mod tests {
         let to_the_room = chosen(&map, &hall);
         assert!(to_the_room[0] > 900, "the way leads there: {to_the_room:?}");
         for _ in 0..3 {
-            assert!(map.way_to(&room).is_some());
+            assert!(map.way_to(room.place()).is_some());
             map.missed(&hall, tap(&hall, 0));
         }
-        assert!(map.way_to(&room).is_none());
+        assert!(map.way_to(room.place()).is_none());
         let stays = chosen(&map, &hall);
         assert!(stays[1] > 100, "the other move has its turn: {stays:?}");
     }
@@ -990,7 +990,7 @@ mod tests {
         assert!(ways > 90, "the way to the search: {ways}");
         // It is a way no more once it has left the app.
         map.leaves(&here, rows[2]);
-        assert!(map.way_to(&window(&["look"])).is_none());
+        assert!(map.way_to(window(&["look"]).place()).is_none());
         assert!((0..100).all(|seed| row(&map, seed) == 1));
     }
 
@@ -1144,7 +1144,7 @@ mod tests {
         // Beyond `b` lies a screen with a lot to do; from `a` there is no telling how to reach it.
         let room = window(&["one", "two"]);
         map.done(&on_b, key(&on_b), &outcome, &room);
-        assert!(map.way_to(&room).is_none());
+        assert!(map.way_to(room.place()).is_none());
         let led = (0..100).filter(|seed| {
             let next = map.choose(&mut Rng::with_seed(*seed), &on_b, false);
             next == Some(Next::Offer {

@@ -656,13 +656,12 @@ fn spatial_candidates(
     current: &Rc<FocusNode>,
 ) -> SmallVec<[SpatialCandidate; 16]> {
     let mut candidates = SmallVec::new();
-    let mut stack = root.children();
-    stack.reverse();
+    let mut stack: Vec<_> = root.children().rev().collect();
     while let Some(node) = stack.pop() {
         let unit = node.is_traversal_unit();
         let inside = unit && (Rc::ptr_eq(&node, current) || belongs_to(current, &node));
         if !unit || inside {
-            stack.extend(node.children().into_iter().rev());
+            stack.extend(node.children().rev());
         }
         if !inside {
             candidates.push(SpatialCandidate {

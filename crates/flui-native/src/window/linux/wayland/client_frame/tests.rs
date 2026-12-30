@@ -3,6 +3,7 @@ use flui_painting::FontCollection;
 
 use super::title::TitleText;
 use super::*;
+use crate::input::regions::presses::DOUBLE_CLICK_INTERVAL;
 use crate::window::linux::wayland::configure::{TiledEdges, ToplevelStates, WmCapabilities};
 
 const EVERYTHING: Offers = Offers {
@@ -22,7 +23,7 @@ fn framed(states: ToplevelStates) -> Frame {
     }
 }
 
-fn floating() -> Frame {
+pub(super) fn floating() -> Frame {
     framed(ToplevelStates::default())
 }
 
@@ -260,22 +261,25 @@ fn the_pointer_on_a_frame_asks_for_what_it_pressed() {
     );
     assert_eq!(pointer.hovered(), Some(Part::Caption));
     assert_eq!(
-        pointer.button(&frame, BTN_LEFT, true, 1_000),
+        pointer.button(&frame, BTN_LEFT, true, 1_000, DOUBLE_CLICK_INTERVAL),
         Some(Action::Move)
     );
-    assert_eq!(pointer.button(&frame, BTN_LEFT, false, 1_050), None);
     assert_eq!(
-        pointer.button(&frame, BTN_LEFT, true, 1_200),
+        pointer.button(&frame, BTN_LEFT, false, 1_050, DOUBLE_CLICK_INTERVAL),
+        None
+    );
+    assert_eq!(
+        pointer.button(&frame, BTN_LEFT, true, 1_200, DOUBLE_CLICK_INTERVAL),
         Some(Action::Maximize),
         "a double press"
     );
     assert_eq!(
-        pointer.button(&frame, BTN_LEFT, true, 1_300),
+        pointer.button(&frame, BTN_LEFT, true, 1_300, DOUBLE_CLICK_INTERVAL),
         Some(Action::Move),
         "the double press is spent"
     );
     assert_eq!(
-        pointer.button(&frame, BTN_LEFT, true, 1_300 + DOUBLE_CLICK),
+        pointer.button(&frame, BTN_LEFT, true, 1_701, DOUBLE_CLICK_INTERVAL),
         Some(Action::Move),
         "too late for a double press"
     );
@@ -289,11 +293,17 @@ fn the_pointer_on_a_frame_asks_for_what_it_pressed() {
     let mut wrapped = PointerOnFrame::default();
     wrapped.moved(&maximized, Piece::Header, 20.0, 18.0);
     assert_eq!(
-        wrapped.button(&maximized, BTN_LEFT, true, u32::MAX - 10),
+        wrapped.button(
+            &maximized,
+            BTN_LEFT,
+            true,
+            u32::MAX - 10,
+            DOUBLE_CLICK_INTERVAL
+        ),
         Some(Action::Move)
     );
     assert_eq!(
-        wrapped.button(&maximized, BTN_LEFT, true, 20),
+        wrapped.button(&maximized, BTN_LEFT, true, 20, DOUBLE_CLICK_INTERVAL),
         Some(Action::Restore),
         "across the millisecond counter's wrap"
     );
@@ -303,32 +313,38 @@ fn the_pointer_on_a_frame_asks_for_what_it_pressed() {
         CursorIcon::SeResize
     );
     assert_eq!(
-        pointer.button(&frame, BTN_LEFT, true, 5_000),
+        pointer.button(&frame, BTN_LEFT, true, 5_000, DOUBLE_CLICK_INTERVAL),
         Some(Action::Resize(Edge::BottomRight))
     );
 
     let close = frame.button_rect(Button::Close).expect("shown");
     pointer.moved(&frame, Piece::Header, close.x + 12.0, close.y + 12.0);
-    assert_eq!(pointer.button(&frame, BTN_LEFT, true, 6_000), None);
+    assert_eq!(
+        pointer.button(&frame, BTN_LEFT, true, 6_000, DOUBLE_CLICK_INTERVAL),
+        None
+    );
     assert_eq!(pointer.held(), Some(Button::Close));
     assert_eq!(
-        pointer.button(&frame, BTN_LEFT, false, 6_100),
+        pointer.button(&frame, BTN_LEFT, false, 6_100, DOUBLE_CLICK_INTERVAL),
         Some(Action::Close)
     );
     // Released elsewhere, the button does nothing.
-    pointer.button(&frame, BTN_LEFT, true, 7_000);
+    pointer.button(&frame, BTN_LEFT, true, 7_000, DOUBLE_CLICK_INTERVAL);
     pointer.moved(&frame, Piece::Header, 20.0, 18.0);
-    assert_eq!(pointer.button(&frame, BTN_LEFT, false, 7_100), None);
+    assert_eq!(
+        pointer.button(&frame, BTN_LEFT, false, 7_100, DOUBLE_CLICK_INTERVAL),
+        None
+    );
     // A pointer that leaves lets go of the button.
     pointer.moved(&frame, Piece::Header, close.x + 12.0, close.y + 12.0);
-    pointer.button(&frame, BTN_LEFT, true, 8_000);
+    pointer.button(&frame, BTN_LEFT, true, 8_000, DOUBLE_CLICK_INTERVAL);
     pointer.left();
     assert_eq!(pointer.held(), None);
 
     let mut menu = PointerOnFrame::default();
     menu.moved(&frame, Piece::Header, 120.0, 10.0);
     assert_eq!(
-        menu.button(&frame, BTN_RIGHT, true, 9_000),
+        menu.button(&frame, BTN_RIGHT, true, 9_000, DOUBLE_CLICK_INTERVAL),
         Some(Action::Menu { x: 120, y: 10 - 37 }),
         "relative to the content's surface"
     );
@@ -339,13 +355,16 @@ fn the_pointer_on_a_frame_asks_for_what_it_pressed() {
         },
         ..frame
     };
-    assert_eq!(menu.button(&no_menu, BTN_RIGHT, true, 9_100), None);
+    assert_eq!(
+        menu.button(&no_menu, BTN_RIGHT, true, 9_100, DOUBLE_CLICK_INTERVAL),
+        None
+    );
     let mut maximize = PointerOnFrame::default();
     let button = maximized.button_rect(Button::Maximize).expect("shown");
     maximize.moved(&maximized, Piece::Header, button.x + 1.0, button.y + 1.0);
-    maximize.button(&maximized, BTN_LEFT, true, 10_000);
+    maximize.button(&maximized, BTN_LEFT, true, 10_000, DOUBLE_CLICK_INTERVAL);
     assert_eq!(
-        maximize.button(&maximized, BTN_LEFT, false, 10_010),
+        maximize.button(&maximized, BTN_LEFT, false, 10_010, DOUBLE_CLICK_INTERVAL),
         Some(Action::Restore)
     );
 }
@@ -656,7 +675,10 @@ fn each_seats_pointer_is_followed_on_its_own() {
     let mut pointers = FramePointers::<u32>::default();
 
     pointers.moved(&1, &frame, Piece::Header, over_x, over_y);
-    assert_eq!(pointers.button(&1, &frame, BTN_LEFT, true, 1_000), None);
+    assert_eq!(
+        pointers.button(&1, &frame, BTN_LEFT, true, 1_000, DOUBLE_CLICK_INTERVAL),
+        None
+    );
     assert_eq!(pointers.held(), Some(Button::Close));
 
     pointers.moved(&2, &frame, Piece::Header, 20.0, 18.0);
@@ -668,7 +690,7 @@ fn each_seats_pointer_is_followed_on_its_own() {
         CursorIcon::SeResize
     );
     assert_eq!(
-        pointers.button(&2, &frame, BTN_LEFT, true, 1_100),
+        pointers.button(&2, &frame, BTN_LEFT, true, 1_100, DOUBLE_CLICK_INTERVAL),
         Some(Action::Resize(Edge::BottomRight)),
         "where seat 2's pointer is"
     );
@@ -679,17 +701,17 @@ fn each_seats_pointer_is_followed_on_its_own() {
         assert!(pointers.followed() <= MAX_SEATS, "seat {seat}");
     }
     assert_eq!(
-        pointers.button(&1, &frame, BTN_LEFT, false, 1_200),
+        pointers.button(&1, &frame, BTN_LEFT, false, 1_200, DOUBLE_CLICK_INTERVAL),
         Some(Action::Close),
         "seat 1 kept its place and its button"
     );
 
     pointers.moved(&1, &frame, Piece::Header, over_x, over_y);
-    pointers.button(&1, &frame, BTN_LEFT, true, 2_000);
+    pointers.button(&1, &frame, BTN_LEFT, true, 2_000, DOUBLE_CLICK_INTERVAL);
     pointers.forget(&1);
     assert_eq!((pointers.hovered(), pointers.held()), (None, None));
     assert_eq!(
-        pointers.button(&1, &frame, BTN_LEFT, false, 2_100),
+        pointers.button(&1, &frame, BTN_LEFT, false, 2_100, DOUBLE_CLICK_INTERVAL),
         None,
         "a seat that went holds nothing"
     );
@@ -830,7 +852,14 @@ fn a_press_on_the_applications_bar_is_the_windows() {
 
     assert_eq!(pointer.moved(&chrome, 200.0, 16.0), None, "no press held");
     assert_eq!(
-        pointer.button(&chrome, Some(&bare), BTN_LEFT, true, at),
+        pointer.button(
+            &chrome,
+            Some(&bare),
+            BTN_LEFT,
+            true,
+            at,
+            DOUBLE_CLICK_INTERVAL
+        ),
         Taken(None)
     );
     assert_eq!(pointer.moved(&chrome, 202.0, 17.0), None, "within the slop");
@@ -841,18 +870,39 @@ fn a_press_on_the_applications_bar_is_the_windows() {
         "one move a press"
     );
     assert_eq!(
-        pointer.button(&chrome, Some(&bare), BTN_LEFT, false, at),
+        pointer.button(
+            &chrome,
+            Some(&bare),
+            BTN_LEFT,
+            false,
+            at,
+            DOUBLE_CLICK_INTERVAL
+        ),
         Taken(None)
     );
 
     let later = at + Duration::from_secs(2);
     pointer.moved(&chrome, 100.0, 10.0);
     assert_eq!(
-        pointer.button(&chrome, Some(&bare), BTN_LEFT, true, later),
+        pointer.button(
+            &chrome,
+            Some(&bare),
+            BTN_LEFT,
+            true,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         Taken(None)
     );
     assert_eq!(
-        pointer.button(&chrome, Some(&bare), BTN_LEFT, false, later),
+        pointer.button(
+            &chrome,
+            Some(&bare),
+            BTN_LEFT,
+            false,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         Taken(None)
     );
     assert_eq!(
@@ -861,17 +911,32 @@ fn a_press_on_the_applications_bar_is_the_windows() {
             Some(&bare),
             BTN_LEFT,
             true,
-            later + Duration::from_millis(100)
+            later + Duration::from_millis(100),
+            DOUBLE_CLICK_INTERVAL,
         ),
         Taken(Some(Action::Maximize)),
         "a double-click"
     );
     assert_eq!(
-        pointer.button(&chrome, Some(&bare), BTN_LEFT, false, later),
+        pointer.button(
+            &chrome,
+            Some(&bare),
+            BTN_LEFT,
+            false,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         Taken(None)
     );
     assert_eq!(
-        pointer.button(&chrome, Some(&bare), BTN_RIGHT, true, later),
+        pointer.button(
+            &chrome,
+            Some(&bare),
+            BTN_RIGHT,
+            true,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         Taken(Some(Action::Menu { x: 100, y: 10 }))
     );
     let no_menu = Frame {
@@ -882,28 +947,56 @@ fn a_press_on_the_applications_bar_is_the_windows() {
         ..bare
     };
     assert_eq!(
-        pointer.button(&chrome, Some(&no_menu), BTN_RIGHT, true, later),
+        pointer.button(
+            &chrome,
+            Some(&no_menu),
+            BTN_RIGHT,
+            true,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         App
     );
 
     pointer.moved(&chrome, 100.0, 200.0);
     assert_eq!(
-        pointer.button(&chrome, Some(&bare), BTN_LEFT, true, later),
+        pointer.button(
+            &chrome,
+            Some(&bare),
+            BTN_LEFT,
+            true,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         App,
         "the content"
     );
     assert_eq!(
-        pointer.button(&chrome, Some(&bare), BTN_LEFT, false, later),
+        pointer.button(
+            &chrome,
+            Some(&bare),
+            BTN_LEFT,
+            false,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         App
     );
     pointer.moved(&chrome, 100.0, 10.0);
     assert_eq!(
-        pointer.button(&chrome, Some(&floating()), BTN_LEFT, true, later),
+        pointer.button(
+            &chrome,
+            Some(&floating()),
+            BTN_LEFT,
+            true,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         App,
         "the frame's own title bar"
     );
     assert_eq!(
-        pointer.button(&chrome, None, BTN_LEFT, true, later),
+        pointer.button(&chrome, None, BTN_LEFT, true, later, DOUBLE_CLICK_INTERVAL),
         App,
         "no frame"
     );
@@ -918,7 +1011,14 @@ fn a_press_on_the_applications_bar_is_the_windows() {
     };
     assert_eq!(pointers.content_moved(&1, &chrome, 200.0, 16.0), None);
     assert_eq!(
-        pointers.content_button(&1, &chrome, Some(&bare), press, later),
+        pointers.content_button(
+            &1,
+            &chrome,
+            Some(&bare),
+            press,
+            later,
+            DOUBLE_CLICK_INTERVAL
+        ),
         Taken(None)
     );
     assert_eq!(
@@ -967,12 +1067,12 @@ fn frameless_content_chrome_answers_move_resize_maximize_and_menu() {
     // Drag in a WindowMove region on a frameless window starts a move.
     pointer.moved(&chrome, 100.0, 12.0);
     assert_eq!(
-        pointer.button(&chrome, None, BTN_LEFT, true, at),
+        pointer.button(&chrome, None, BTN_LEFT, true, at, DOUBLE_CLICK_INTERVAL),
         Taken(None)
     );
     assert_eq!(pointer.moved(&chrome, 124.0, 20.0), Some(Action::Move));
     assert_eq!(
-        pointer.button(&chrome, None, BTN_LEFT, false, at),
+        pointer.button(&chrome, None, BTN_LEFT, false, at, DOUBLE_CLICK_INTERVAL),
         Taken(None)
     );
 
@@ -980,11 +1080,11 @@ fn frameless_content_chrome_answers_move_resize_maximize_and_menu() {
     let later = at + Duration::from_secs(1);
     pointer.moved(&chrome, 390.0, 290.0);
     assert_eq!(
-        pointer.button(&chrome, None, BTN_LEFT, true, later),
+        pointer.button(&chrome, None, BTN_LEFT, true, later, DOUBLE_CLICK_INTERVAL),
         Taken(Some(Action::Resize(Edge::BottomRight)))
     );
     assert_eq!(
-        pointer.button(&chrome, None, BTN_LEFT, false, later),
+        pointer.button(&chrome, None, BTN_LEFT, false, later, DOUBLE_CLICK_INTERVAL),
         Taken(None)
     );
 
@@ -994,11 +1094,17 @@ fn frameless_content_chrome_answers_move_resize_maximize_and_menu() {
         maximized: false,
         offers: EVERYTHING,
     });
-    assert_eq!(pointer.button(&chrome, None, BTN_LEFT, true, later), App);
+    assert_eq!(
+        pointer.button(&chrome, None, BTN_LEFT, true, later, DOUBLE_CLICK_INTERVAL),
+        App
+    );
 
     // Press outside chrome regions passes to the application.
     pointer.moved(&chrome, 100.0, 150.0);
-    assert_eq!(pointer.button(&chrome, None, BTN_LEFT, true, later), App);
+    assert_eq!(
+        pointer.button(&chrome, None, BTN_LEFT, true, later, DOUBLE_CLICK_INTERVAL),
+        App
+    );
 }
 
 /// A move, a resize and the window menu are carried out under the press's

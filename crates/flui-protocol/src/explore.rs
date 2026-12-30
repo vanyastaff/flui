@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use crate::audit::{AuditRule, NotChecked};
 use crate::locator::Locator;
 
 /// The longest a client may have an application explored, in seconds.
@@ -27,6 +28,12 @@ pub const MAX_SILENT: usize = 16;
 
 /// The most operations refused with all their values an [`ExploreReport`] names.
 pub const MAX_REFUSED: usize = 16;
+
+/// The most defects of screens an [`ExploreReport`] names.
+pub const MAX_DEFECTS: usize = 32;
+
+/// The longest way to a defect a [`ScreenDefect`] tells.
+pub const MAX_STEPS_TO_A_DEFECT: usize = 16;
 
 /// `app.explore`: use the application as somebody would who tries everything, until something goes
 /// wrong in it.
@@ -129,6 +136,38 @@ pub struct ExploreReport {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub refused: Vec<String>,
+    /// How many looks at a screen `audit.screen` answered: with none, that no defect is named says nothing.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub audits: u32,
+    /// What is wrong with the screens it came by, by the rules of `audit.screen`, each kind of defect
+    /// once, in the order they were come upon. At most [`MAX_DEFECTS`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub defects: Vec<ScreenDefect>,
+    /// The kinds of defect past [`MAX_DEFECTS`], counted and not named.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub more_defects: u32,
+    /// The rules that did not run on some screen, or not over all of it, each with why it was so first: that such
+    /// a rule names no defect is not that there is none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub not_checked: Vec<NotChecked>,
+    /// The most findings one audit counted and did not carry: with any, a kind of defect may be missing.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub truncated: u32,
     /// Why it ended before its time did.
     #[cfg_attr(
         feature = "serde",
@@ -161,4 +200,51 @@ pub struct FoundFailure {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub test: Option<String>,
+}
+
+/// Something wrong with a screen that nothing failed on: what one rule says of the elements it finds, told
+/// once however many screens show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct ScreenDefect {
+    /// The rule broken.
+    pub rule: AuditRule,
+    /// What is wrong, as the first finding of the kind says it.
+    pub detail: String,
+    /// The element of that finding, where the application tells it from others.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub element: Option<String>,
+    /// The most elements one screen showed it on, of the findings an audit carries.
+    pub elements: u32,
+    /// What to do to a fresh start of the application to come to it, a line for each step: none where it
+    /// opens with it. Absent past [`MAX_STEPS_TO_A_DEFECT`] of them.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub steps: Option<Vec<String>>,
+    /// Whether a fresh start of the application showed it again by those steps. Where not, they are all that was
+    /// done before it was seen, and may not do.
+    pub is_seen_again: bool,
+}
+
+impl ScreenDefect {
+    /// The defect `rule` finds and words as `detail`, on one element, on the screen the application opens
+    /// with.
+    #[must_use]
+    pub fn new(rule: AuditRule, detail: impl Into<String>) -> Self {
+        Self {
+            rule,
+            detail: detail.into(),
+            element: None,
+            elements: 1,
+            steps: Some(Vec::new()),
+            is_seen_again: true,
+        }
+    }
 }
