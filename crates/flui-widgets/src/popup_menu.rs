@@ -1295,8 +1295,13 @@ impl ViewState<MenuRow> for MenuRowState {
             None => semantics.role(SemanticsRole::MenuItem),
         };
         match &view.shows {
-            RowShows::Submenu(_) => {
-                semantics = semantics.has_popup(HasPopup::Menu).expanded(is_open);
+            RowShows::Submenu(opener) => {
+                let (opens, closes) = (Rc::clone(opener), Rc::clone(opener));
+                semantics = semantics.has_popup(HasPopup::Menu).expandable(
+                    is_open,
+                    move |_ctx| opens.open(false),
+                    move |_ctx| closes.close(),
+                );
             }
             // As `aria-keyshortcuts` writes them, not as the row draws the first.
             RowShows::Item(item) => {

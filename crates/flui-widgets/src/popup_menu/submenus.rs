@@ -89,6 +89,12 @@ impl Opener {
         self.submenus.open(self, enters);
     }
 
+    pub(super) fn close(&self) {
+        if self.is_open() {
+            self.submenus.close_from(self.depth);
+        }
+    }
+
     pub(super) fn is_open(&self) -> bool {
         let open = self.submenus.open.borrow();
         open.get(self.depth)
