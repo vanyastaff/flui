@@ -336,8 +336,8 @@ fn the_painted_end_of_a_range_is_its_own() {
 /// Red-check: read each line by itself.
 /// ```diff
 /// src/parley_text/caret.rs
-/// -let wraps = |pair: &[PlacedLine]| pair[0].text_end == pair[1].text_start;
-/// +let wraps = |_: &[PlacedLine]| false;
+/// -matches!(&self.shaping.text[between], "" | "\u{2028}")
+/// +false
 /// ```
 #[test]
 fn a_wrapped_paragraph_reads_one_way_on_every_line() {
@@ -368,5 +368,65 @@ fn the_first_paragraph_with_a_letter_orders_the_lines() {
         let places = walk(&laid, TextPosition::upstream(2), LineSide::Left, character);
         let last = places.last().expect("one place at least");
         assert_eq!(laid.at(*last).0, 2, "{places:?}");
+    }
+}
+
+/// Nothing is painted of an empty range, inside a character of two code points included, and a line
+/// that U+2028 ends is of one paragraph with the next.
+///
+/// Red-check: answer an empty range.
+/// ```diff
+/// src/parley_text/caret.rs
+/// -(!range.is_empty() && range.end <= line.text_end)
+/// +(range.end <= line.text_end)
+/// ```
+/// Red-check: end a paragraph at U+2028.
+/// ```diff
+/// src/parley_text/caret.rs
+/// -matches!(&self.shaping.text[between], "" | "\u{2028}")
+/// +matches!(&self.shaping.text[between], "")
+/// ```
+#[test]
+fn an_empty_range_and_a_line_separator() {
+    for laid in Laid::both("e\u{301}ab", Ltr, f64::INFINITY) {
+        for at in 0..=3 {
+            assert_eq!(laid.painted_edge(at..at, LineSide::Left), None, "at {at}");
+        }
+    }
+    for (between, reads) in [("\u{2028}", Ltr), ("\n", Rtl), ("\u{2029}", Rtl)] {
+        let text = format!("ab{between}\u{5D0}\u{5D1}");
+        for laid in Laid::both(&text, Ltr, f64::INFINITY) {
+            let last = TextPosition::downstream(text.len());
+            assert_eq!(laid.reading(last), reads, "after {between:?}");
+        }
+    }
+}
+
+/// A long text laid out in several blocks answers what one layout of it does.
+///
+/// Red-check: answer in the bytes of the block.
+/// ```diff
+/// src/text_painter/long_text/query.rs
+/// -let within = range.start - block.start..range.end.checked_sub(block.start)?;
+/// +let within = range.clone();
+/// ```
+#[test]
+fn a_text_of_several_blocks_steps_as_one() {
+    let text = ["abc \u{5D0}\u{5D1} de", "one two", "\u{5D2}\u{5D3} 12", ""].join("\n");
+    let text = [text.as_str(); 8].join("\n");
+    let [one, several] = Laid::both(&text, Ltr, f64::INFINITY);
+    for cluster in graphemes(&text) {
+        let start = TextPosition::downstream(cluster.start);
+        assert_eq!(one.reading(start), several.reading(start), "{cluster:?}");
+        for side in [LineSide::Left, LineSide::Right] {
+            for from in [start, TextPosition::upstream(cluster.start)] {
+                for unit in [character as Unit, word] {
+                    let (to, same) = (one.step(from, side, unit), several.step(from, side, unit));
+                    assert_eq!(to, same, "{from:?} to {side:?}");
+                }
+            }
+            let edges = |laid: &Laid| laid.painted_edge(cluster.clone(), side);
+            assert_eq!(edges(&one), edges(&several), "{cluster:?} on {side:?}");
+        }
     }
 }
