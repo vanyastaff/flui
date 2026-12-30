@@ -35,6 +35,8 @@ pub struct LineMesh(Arc<Lines>);
 
 struct Lines {
     points: Box<[[f32; 2]]>,
+    /// The triangles of the area the lines go around, of an [`AreaMesh`](super::AreaMesh) alone.
+    triangles: Box<[u32]>,
     bounds: Rect<f64>,
 }
 
@@ -56,6 +58,24 @@ impl LineMesh {
     /// The most points a mesh may hold, breaks included.
     pub const MAX_POINTS: usize = 1 << 20;
 
+    /// The mesh of `points` with their marks, whose box is `around`, and of `triangles` between them.
+    fn new(points: Vec<[f32; 2]>, around: Option<[f32; 4]>, triangles: Vec<u32>) -> Self {
+        let bounds = around.map_or(Rect::ZERO, |around| {
+            let [left, top, right, bottom] = around.map(f64::from);
+            Rect::from_ltrb(
+                left,
+                top,
+                right.max(left + Self::THINNEST),
+                bottom.max(top + Self::THINNEST),
+            )
+        });
+        Self(Arc::new(Lines {
+            points: points.into_boxed_slice(),
+            triangles: triangles.into_boxed_slice(),
+            bounds,
+        }))
+    }
+
     /// Collects the lines of a mesh.
     #[must_use]
     pub fn builder() -> LineMeshBuilder {
@@ -68,6 +88,14 @@ impl LineMesh {
     #[must_use]
     pub fn points(&self) -> &[[f32; 2]] {
         &self.0.points
+    }
+
+    /// Which of [`Self::points`] are the corners of the triangles that fill what the lines go around,
+    /// three each: there are some where the mesh is the [outline](super::AreaMesh::outline) of an
+    /// [`AreaMesh`](super::AreaMesh), and none for any other.
+    #[must_use]
+    pub fn triangles(&self) -> &[u32] {
+        &self.0.triangles
     }
 
     /// The box of the points, without the width; empty for a mesh of no line, and for no other: the
@@ -84,10 +112,10 @@ impl LineMesh {
         self.0.points.is_empty()
     }
 
-    /// The bytes its points take in memory, and once more on the GPU while it is drawn.
+    /// The bytes it takes in memory, and once more on the GPU while it is drawn.
     #[must_use]
     pub fn size_bytes(&self) -> usize {
-        size_of_val(&*self.0.points)
+        size_of_val(&*self.0.points) + size_of_val(&*self.0.triangles)
     }
 
     /// Which mesh this is, among those that are held.
@@ -210,6 +238,40 @@ impl LineMeshBuilder {
         self
     }
 
+    /// Adds `point` to a line that is put together piece by piece, which ends with it where
+    /// `is_last`, and answers where it is among the points. A line of one point is not drawn. The
+    /// caller ends the last line, and asks for nothing else before.
+    pub(super) fn piece(&mut self, point: [f32; 2], is_last: bool) -> u32 {
+        if self.points.is_empty() || self.points.last() == Some(&LineMesh::RING_BREAK) {
+            self.points.push(LineMesh::BREAK);
+        }
+        let at = self.points.len() as u32;
+        self.points.push(point);
+        self.reach(point);
+        if is_last {
+            self.points.push(LineMesh::BREAK);
+        }
+        at
+    }
+
+    /// Puts `point` into the box of the points.
+    fn reach(&mut self, [x, y]: [f32; 2]) {
+        let [left, top, right, bottom] = self.around.unwrap_or([x, y, x, y]);
+        self.around = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+    }
+
+    /// How many points there are, with the marks and copies between them.
+    pub(super) const fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    /// The mesh of the lines added, none of them refused, and of `triangles` between their points,
+    /// which leaves the builder with none.
+    pub(super) fn finish_with(&mut self, triangles: Vec<u32>) -> LineMesh {
+        let Self { points, around, .. } = std::mem::take(self);
+        LineMesh::new(points, around, triangles)
+    }
+
     /// The mesh of the lines added, which leaves the builder with none.
     ///
     /// # Errors
@@ -228,19 +290,7 @@ impl LineMeshBuilder {
         if points.len() > LineMesh::MAX_POINTS {
             return Err(LineMeshError::TooManyPoints);
         }
-        let bounds = around.map_or(Rect::ZERO, |around| {
-            let [left, top, right, bottom] = around.map(f64::from);
-            Rect::from_ltrb(
-                left,
-                top,
-                right.max(left + LineMesh::THINNEST),
-                bottom.max(top + LineMesh::THINNEST),
-            )
-        });
-        Ok(LineMesh(Arc::new(Lines {
-            points: points.into_boxed_slice(),
-            bounds,
-        })))
+        Ok(LineMesh::new(points, around, Vec::new()))
     }
 
     /// Puts `points` after `mark`, each that stands where the one before it does left out, and
@@ -279,9 +329,7 @@ impl LineMeshBuilder {
                 continue;
             }
             lines.points.push(point);
-            let [x, y] = point;
-            let [left, top, right, bottom] = lines.around.unwrap_or([x, y, x, y]);
-            lines.around = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+            lines.reach(point);
         }
         let count = lines.points.len() - first;
         added.is_kept = count > 0 && added.lines.refused.is_none();

@@ -2,8 +2,11 @@ use std::any::Any;
 
 use flui::foundation::ValueKey;
 use flui::geometry::{Matrix4, Offset, Point, Rect, Size};
-use flui::map::{Attribution, GeoPoint, Map, MapCamera, MapMarker, MapView, TileSource, Zoom};
-use flui::material::{FilledButton, OutlinedButton};
+use flui::map::{
+    Attribution, GeoPoint, Map, MapCamera, MapMarker, MapPalette, MapSource, MapStyle, MapView,
+    TileSource, VectorSource, Zoom,
+};
+use flui::material::{FilledButton, OutlinedButton, Theme};
 use flui::painting::paint::Paint;
 use flui::painting::{CustomPaintContext, CustomPainter};
 use flui::platform::http::HttpUrl;
@@ -24,11 +27,23 @@ use scene::{
 
 /// The tiles of OpenStreetMap, whose terms ask for its words on the map and a client that names
 /// itself: an application with users needs a server of its own.
-fn streets() -> TileSource {
+fn words() -> Attribution {
     let terms = HttpUrl::try_new("https://www.openstreetmap.org/copyright").expect("an address");
-    TileSource::try_new(
-        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-        Attribution::new("© OpenStreetMap contributors").link(terms),
+    Attribution::new("© OpenStreetMap contributors").link(terms)
+}
+
+/// Its tiles as pictures.
+fn pictures() -> TileSource {
+    TileSource::try_new("https://tile.openstreetmap.org/{z}/{x}/{y}.png", words())
+        .expect("the address of tiles")
+}
+
+/// Its tiles as shapes, which the map draws in the colours of the theme.
+fn shapes(surface: Color, ink: Color) -> VectorSource {
+    VectorSource::try_new(
+        "https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt",
+        words(),
+        MapStyle::streets(&MapPalette::of(surface, ink)),
     )
     .expect("the address of tiles")
 }
@@ -55,6 +70,8 @@ struct Towns;
 
 struct TownsState {
     map: Map,
+    /// Whether the map draws the shapes itself.
+    draws: Signal<bool>,
     /// Where the words of the tiles lead, once they are pressed. An application opens it with the
     /// launcher of `flui::services::system`.
     terms: Signal<String>,
@@ -67,6 +84,7 @@ impl StatefulView for Towns {
         let (_, latitude, longitude) = TOWNS[0];
         TownsState {
             map: Map::new(ctx, over(latitude, longitude)),
+            draws: ctx.signal(true),
             terms: ctx.signal(String::new()),
         }
     }
@@ -86,13 +104,24 @@ impl ViewState<Towns> for TownsState {
                 .on_pressed(move |_| map.go_to(MapCamera::at(place, Zoom::new(16.0))));
             MapMarker::new(ValueKey::new(name), place, closer).anchor(Alignment::BOTTOM_CENTER)
         });
-        let terms = self.terms;
-        let streets = MapView::new(&self.map, streets())
+        let (terms, draws) = (self.terms, self.draws);
+        let (source, other): (MapSource, _) = if draws.get(ctx) {
+            let colors = Theme::of(ctx).color_scheme;
+            let shapes = shapes(colors.surface, colors.on_surface);
+            (shapes.into(), "Pictures of the server")
+        } else {
+            (pictures().into(), "Drawn by the map")
+        };
+        let other = OutlinedButton::new(Text::new(other))
+            .on_pressed(move |ctx| draws.update(ctx, |draws| *draws = !*draws));
+        let streets = MapView::new(&self.map, source)
             .label("The streets of a town")
             .on_link(move |ctx, link| terms.set(ctx, format!("Terms: {}", link.as_str())))
             .markers(markers);
         Column::new((
-            Wrap::new(buttons).spacing(8.0).run_spacing(8.0),
+            Wrap::new(buttons.into_iter().chain([other]).collect::<Vec<_>>())
+                .spacing(8.0)
+                .run_spacing(8.0),
             SizedBox::height(320.0).child(streets),
             Text::new(format!(
                 "{:.4}, {:.4} at zoom {:.1}",

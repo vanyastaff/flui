@@ -104,7 +104,7 @@ const _: () = assert!(
     std::mem::size_of::<GradientPatchesUniforms>() as u64 == GRADIENT_PATCHES_UNIFORM_BYTES
 );
 
-/// GPU uniform block matching `LineMesh` in `line_mesh.wgsl` (160 bytes).
+/// GPU uniform block matching `MeshPen` in `include/mesh_pen.wgsl` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct LineMeshUniforms {
@@ -143,6 +143,14 @@ const LINE_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] = {
         Some(point(&wgpu::vertex_attr_array![3 => Float32x2])),
     ]
 };
+
+/// The points of an area mesh, which its triangles name.
+const AREA_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
+    &[Some(wgpu::VertexBufferLayout {
+        array_stride: LINE_POINT_BYTES,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+    })];
 
 /// How `blendVertexColor` (`include/vertex_blend.wgsl`) weighs what a mesh's paint is at a pixel,
 /// `s`, and its vertex colour, `d`: each Porter-Duff mode is
@@ -528,10 +536,11 @@ pub(crate) struct FragmentProgramPipelines {
     pub(crate) gradient_patches_block: GroupLayout,
     gradient_patches_pipe_layout: PipelineLayout,
     gradient_patches_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
-    /// Group 2 of the lines of a mesh, [`LineMeshUniforms`]; group 1 is empty.
+    /// Group 2 of the lines and of the areas of a mesh, [`LineMeshUniforms`]; group 1 is empty.
     pub(crate) line_mesh_block: GroupLayout,
     line_mesh_pipe_layout: PipelineLayout,
     line_mesh_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
+    area_mesh_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
     /// The samplers image shaders were drawn with.
     tiling_samplers: FxHashMap<Tiling, wgpu::Sampler>,
     pub(crate) linear_sampler: wgpu::Sampler,
@@ -765,6 +774,7 @@ impl FragmentProgramPipelines {
             line_mesh_block,
             line_mesh_pipe_layout,
             line_mesh_pipelines: FxHashMap::default(),
+            area_mesh_pipelines: FxHashMap::default(),
             tiling_samplers: FxHashMap::default(),
             linear_sampler,
             nearest_sampler,
@@ -919,6 +929,34 @@ impl FragmentProgramPipelines {
                         topology: wgpu::PrimitiveTopology::TriangleStrip,
                         ..wgpu::PrimitiveState::default()
                     },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                },
+            )
+        })
+    }
+
+    /// The pipeline that draws the triangles of an area mesh, leaving `output`.
+    pub(crate) fn area_mesh(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        output: FillOutput,
+    ) -> &wgpu::RenderPipeline {
+        self.area_mesh_pipelines.entry(output).or_insert_with(|| {
+            let shader = gpu.shader("FLUI Area Mesh Module", crate::shaders::AREA_MESH);
+            let entry = output.entry_point(self.surface_format);
+            let targets = fill_targets(self.surface_format, output);
+            gpu.render_pipeline(
+                &self.line_mesh_pipe_layout,
+                &PipelineDescriptor {
+                    label: "FLUI Area Mesh Pipeline",
+                    vertex: Stage::new(&shader, "vs_area"),
+                    buffers: AREA_POINT_BUFFERS,
+                    fragment: Some((
+                        Stage::new(&shader, entry).with_constants(output.constants()),
+                        &targets,
+                    )),
+                    primitive: wgpu::PrimitiveState::default(),
                     depth_stencil: None,
                     multisample: wgpu::MultisampleState::default(),
                 },

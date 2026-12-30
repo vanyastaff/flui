@@ -398,13 +398,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - On macOS and iOS the player has not run yet: the nightly macOS lane runs the table of conformance, and nothing runs it on iOS. Owed there: the table on a phone, the sound of another application stopped and given back, a call that comes in and ends, the application sent to the background and back, the silent switch, headphones pulled out, the media services beginning anew. On macOS `Heard::Mixed` changes nothing, and on iOS an application that sets the category of its audio session itself decides it. An `http` address is `NotAllowed` there unless the application's `Info.plist` allows it (App Transport Security).
 - In a browser: `Heard::Mixed` changes nothing, a video that is heard waits for a press, and a file of the device is not played. A failure of the network and one of the film's own format are told apart only where the browser does. Firefox and Safari have not run it.
 
-### A map shows pictures of tiles alone
+### A map has no words, routes or areas of its own
 
 > **Environments:** all · **Who it hurts:** Apps with a map · **Parity:** [Windows](platform-parity.md#windows)
 
-`flui::map` ([ADR-0613](adr/ADR-0613-a-map-is-drawn-by-flui-over-the-gestures-of-the-viewer-and-its-tiles-are-painted-near-the-camera.md)) draws the pictures a server makes of a map, with widgets as markers. Not there:
+`flui::map` ([ADR-0613](adr/ADR-0613-a-map-is-drawn-by-flui-over-the-gestures-of-the-viewer-and-its-tiles-are-painted-near-the-camera.md)) draws the pictures or the shapes a server has of a map ([ADR-0624](adr/ADR-0624-a-map-of-shapes-is-cut-into-meshes-off-the-frame-and-painted-layer-by-layer-over-all-its-tiles.md)), with widgets as markers. Not there:
 
-- Vector tiles: the words of a picture turn with the map, are soft between two zooms, and are in the server's language and looks.
+- The words of a map of shapes. Those of a picture turn with the map, are soft between two zooms, and are in the server's language and looks.
+- Dashed lines, icons and heights of a map of shapes, and styles in the JSON of MapLibre.
 - Lines, areas and a great many points, clusters, routes, terrain, the place of the device, maps to take offline.
 - Two views of one map load and keep the tiles each for itself, and ask the server at once for up to six each.
 - A map does not hear that the system is short of memory, so the tiles it keeps beside those it shows (48 MiB at most on a phone) stay.

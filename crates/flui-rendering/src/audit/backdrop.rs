@@ -986,6 +986,10 @@ impl Walk<'_> {
                     let shown = transform.transform_rect(&local);
                     self.paint_other(Some(shown.expand(width.physical_reach())), &current);
                 }
+                DrawOp::AreaMesh { areas, .. } => {
+                    let local = command.payload(*areas).bounds();
+                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                }
                 DrawOp::MeshGradient { rect, mesh, .. } => {
                     let unit = command.payload(*mesh).bounds();
                     let local = Rect::from_ltrb(

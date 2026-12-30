@@ -63,6 +63,7 @@ impl DrawCommand<'_> {
             | DrawOp::Vertices { .. }
             | DrawOp::MeshGradient { .. }
             | DrawOp::LineMesh { .. }
+            | DrawOp::AreaMesh { .. }
             | DrawOp::Atlas { .. }
             | DrawOp::Spatial { .. }
             | DrawOp::ClipRect { .. }

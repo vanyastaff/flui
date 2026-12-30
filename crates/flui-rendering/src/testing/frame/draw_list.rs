@@ -165,7 +165,8 @@ impl DrawList {
                 | DrawOp::Shadow { color, .. }
                 | DrawOp::BoxShadow { color, .. }
                 | DrawOp::Color { color, .. }
-                | DrawOp::LineMesh { color, .. } => vec![*color],
+                | DrawOp::LineMesh { color, .. }
+                | DrawOp::AreaMesh { color, .. } => vec![*color],
                 _ => Vec::new(),
             })
             .collect()
