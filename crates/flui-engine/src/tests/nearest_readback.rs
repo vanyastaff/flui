@@ -14,6 +14,8 @@ const SIDE: u32 = 48;
 /// Texels each way of the image.
 const TEXELS: u32 = 32;
 
+type Draw<'a> = &'a dyn Fn(&mut Canvas);
+
 /// The image, whose texels say where they are.
 fn bytes() -> Vec<u8> {
     let places = (0..TEXELS).flat_map(|y| (0..TEXELS).map(move |x| [x, y]));
@@ -41,7 +43,7 @@ fn shown(start: f64, texels: f64) -> Option<Vec<(&'static str, Vec<u32>)>> {
     };
     let [clamped, decal] = [TileMode::Clamp, TileMode::Decal].map(tiled);
     let half_floats = half_float_image(TEXELS, TEXELS, &bytes());
-    let draws: [(&'static str, &dyn Fn(&mut Canvas)); 4] = [
+    let draws: [(&str, Draw<'_>); 4] = [
         ("texels of eight bits", &|canvas| {
             canvas.draw_image_region(eight_bits(), region, place, Some(&unfiltered));
         }),
@@ -49,9 +51,11 @@ fn shown(start: f64, texels: f64) -> Option<Vec<(&'static str, Vec<u32>)>> {
             canvas.draw_image_region(half_floats.clone(), region, place, Some(&unfiltered));
         }),
         ("a clamped fill", &|canvas| {
-            canvas.draw_rect(place, &clamped)
+            canvas.draw_rect(place, &clamped);
         }),
-        ("a decal", &|canvas| canvas.draw_rect(place, &decal)),
+        ("a decal", &|canvas| {
+            canvas.draw_rect(place, &decal);
+        }),
     ];
     let rows = draws.map(|(what, draw)| {
         let mut canvas = Canvas::new();

@@ -2,8 +2,8 @@
 // (`image_shader.wgsl`) and a program's `flui_image` (`fragment_program_host.wgsl`) are one
 // picture by it (ADR-0501 §6, ADR-0564 §2).
 //
-// Needs `include/nearest.wgsl`, `cubic.wgsl` and `include/cubic_fetch.wgsl` beside it. No function takes a derivative, so
-// each may be called in any control flow.
+// Needs `include/nearest.wgsl`, `cubic.wgsl` and `include/cubic_fetch.wgsl` beside it. No
+// function takes a derivative, so each may be called in any control flow.
 
 // `FilterQuality::None`: the nearest texel, by the sampler.
 const TILED_NEAREST: u32 = 1u;
