@@ -724,6 +724,8 @@ of the repository, for code of a crate under the test's. The lines without a sig
 with `-` stand exactly once in it, whatever their indentation; a line around them tells two like
 places apart. A line `@@` starts another place of the same file, broken together with the first: two
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
+The diff of a test that only one system builds says which as it opens, ` ```diff windows ` (or `macos`,
+`linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
 The function under the comment is a test, or a case that a test of the package runs from its table.
 A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
 `tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
