@@ -305,9 +305,8 @@
   and changed by `Mounted::update`. It takes the size of every column in their order, in place of a count, a
   map and a default; the other setters are the builders `with_vertical_alignment`, `with_shared_content`,
   `with_rows_around` and `with_row_index` beside those it had. A `ColumnContent` is cloned to be shared, in
-  place of an `Rc` around it. A layout asks a cell only what its alignment needs, so a cell that is not
-  aligned by its line is not asked for one. A layout of up to four columns and one row allocates nothing for
-  the lines of the table; one of more rows allocates one block for them.
+  place of an `Rc` around it. A layout of up to five columns and one row allocates nothing for the lines of
+  the table; one of more rows allocates one block for them.
 - **`flui-objects`**: `RenderGrid` is a configuration, mounted as `Mounted::new(RenderGrid::new())` and
   changed by `Mounted::update`. It holds its tracks as `Rc<[TrackSize]>`, so a rebuild of the widget `Grid`
   copies none. It reads no line of a child in its layout. Its `has_visual_overflow` is the field of that name
@@ -465,6 +464,9 @@
 - **`flui-objects`**: `RenderFlex::new`, which was `row`, and its `update_directions`,
   `update_layout_configuration` and `set_vertical_direction`.
 - **`flui-objects`**: the setters of `RenderWrap`, its `update_configuration` and its `has_visual_overflow`.
+- **`flui-objects`**: the setters of `RenderTable` and `RenderGrid`, `RenderTable::baseline_distance`,
+  `with_column_widths`, `with_default_column_width` and `default_vertical_alignment`, and
+  `RenderGrid::has_visual_overflow`.
 - **`flui-objects`**: `RenderListBody`, in place of which stands `RenderFlex::column()` or `row()` with
   `MainAxisSize::Min` and `CrossAxisAlignment::Stretch`; its `RightToLeft` is `with_text_direction`, its
   `BottomToTop` `with_vertical_direction`.
