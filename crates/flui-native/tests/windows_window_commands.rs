@@ -1502,6 +1502,10 @@ fn a_fullscreen_window_covers_a_monitor_that_changed() {
     };
     old_size();
     send(&window, WM_DISPLAYCHANGE, 32, 0);
+    assert!(
+        !covers_its_monitor(&window),
+        "nothing moves inside the broadcast"
+    );
     settle();
     assert!(covers_its_monitor(&window), "shown");
 
