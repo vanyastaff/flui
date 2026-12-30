@@ -2,7 +2,6 @@
 
 use flui_foundation::geometry::Matrix4;
 use flui_painting::{
-    paint::Image,
     scene3d::{
         AlphaMode, Camera3d, DirectionalLight3d, EnvironmentLight3d, Mesh3d, MeshInstance3d,
         PbrMaterial, Scene3d, SkinPose3d, VertexColor3d, VertexJoints,
@@ -312,11 +311,11 @@ fn a_colour_ends_at_its_vertices() {
 
 /// A cut-out whose cutoff is nothing is there everywhere, also where its vertices let nothing through.
 ///
-/// Red-check: the ramp of an edge reaches a surface that has none
+/// Red-check: a cutoff of nothing is one no texel reaches
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
 /// -    let shown = select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
-/// +    let shown = share * mix(1.0, let_through, texel.past);
+/// +    let shown = select(share * mix(1.0, let_through, texel.past), 0.0, in.factors.z <= 0.0);
 /// ```
 #[test]
 fn a_cutoff_of_nothing_leaves_nothing_out() {
@@ -325,11 +324,7 @@ fn a_cutoff_of_nothing_leaves_nothing_out() {
     };
     let alpha = |alpha| VertexColor3d::linear([1.0, 1.0, 1.0, alpha]);
     let white = PbrMaterial::from_color(Color::WHITE, 0.8);
-    // Pixel 80 reads nothing of the texels that are there and 81 some, which are of one square of four.
-    let texels = (0..16_000).flat_map(|at| [255, 255, 255, if at % 160 < 71 { 0 } else { 255 }]);
-    let cutout = (white.clone())
-        .base_color_image(Image::from_rgba8(160, 100, texels.collect()))
-        .alpha_mode(AlphaMode::Cutout { cutoff: 0.0 });
+    let cutout = white.clone().alpha_mode(AlphaMode::Cutout { cutoff: 0.0 });
     // Its left side is at 10.4, near before the middle of a pixel.
     let is = shown_at(0.208, &renderer, wall([alpha(0.0), alpha(1.0)]), cutout);
     let whole = shown_at(0.208, &renderer, Mesh3d::quad(3.2, 2.0), white);

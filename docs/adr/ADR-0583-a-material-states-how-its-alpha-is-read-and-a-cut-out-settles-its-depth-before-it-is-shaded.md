@@ -163,11 +163,11 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
 ### 3. `sample_mask`
 
 - Good, because it is one draw, the stored alpha is one, and the samples are chosen by us.
-- Bad, because WebGL2 needs another of these options beside it.
+- Bad, because WebGL2 needs another of these options beside it. ADR-0619 pays that for the depth of option 4.
 
 ### 4. Depth first
 
-- Good, because it is one path on every backend, stores an alpha of one, and shades the nearest leaf
+- Good, because it works on every backend, stores an alpha of one, and shades the nearest leaf
   alone: the overdraw of foliage costs a texture read, not the lights.
 - Bad, because of the second transform, and because both draws need the same position bit for bit.
 

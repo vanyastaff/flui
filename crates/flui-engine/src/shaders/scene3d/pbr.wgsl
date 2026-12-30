@@ -581,7 +581,8 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> CutoutShare {
     // The levels after the first know nothing of the vertices.
     let over = whole - in.factors.z;
     let let_through = select(select(0.0, 1.0, over >= 0.0), clamp(over / vertex_change + 0.5, 0.0, 1.0), vertex_change > 1e-6);
-    // From a cutoff of nothing on, all of the surface is there.
+    // From a cutoff of nothing on, all of the surface is there. A ramp would end at its side, and a device that
+    // picks the samples by their number (OpenGL) would leave out some of those there.
     let shown = select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
     return CutoutShare(shown, toward / max(change, 1e-6));
 }

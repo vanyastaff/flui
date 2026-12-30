@@ -6,7 +6,7 @@
   §2 only for how the depth of a cut-out becomes samples, and
   [ADR-0585](ADR-0585-the-levels-of-a-cut-outs-texture-hold-how-much-of-it-is-there.md) §3 only for the same
 - **Sources:** WebGPU, `gpuweb/gpuweb@375fd01398683db48c8b2fadab482d0abce0a9d9` `spec/index.bs:16985-17000`
-  ("Alpha to Coverage") and `17012-17029` ("Sample Masking")
+  ("Alpha to Coverage"), `16563-16566` (where the four samples lie) and `17012-17029` ("Sample Masking")
 
 ## Context and problem statement
 
@@ -42,22 +42,29 @@ Chosen: option 4, with option 1 on OpenGL.
 
 ### §1 A sample is covered by its own threshold
 
-`cutoutSamples` answers one for each of the four samples that is covered. A sample is where the share of the pixel is
-at least its threshold:
+`cutoutSamples` answers for each of the four samples whether it is covered: it is where the share of the pixel
+reaches the threshold of the sample.
 
 ```wgsl
-let edge = vec4<f32>(0.5) - (across * there.inward.x + down * there.inward.y);
+let edge = vec4<f32>(0.5) - along;
 let spread = (vec4<f32>(1.0, 2.0, 3.0, 4.0) - orderedShare(in.clip_pos.xy)) * 0.25;
-return select(vec4<f32>(0.0), vec4<f32>(1.0), vec4<f32>(there.share) >= mix(edge, spread, texel.past));
+let threshold = mix(edge, spread, texel.past);
+let reached = vec4<f32>(there.share) >= select(threshold, 1.0 - threshold, is_other);
 ```
 
-At the first level of the texture the threshold is `edge`: `inward` is the way the alpha grows, one long, and
-`across` and `down` are where WebGPU puts the four samples. The share grows by one over a pixel that way, so this
-asks whether the alpha at the sample is the cutoff. No sample lies further than 0.4 of a pixel from the middle, so an
-empty texel still covers none and a full one all.
+At the first level of the texture the threshold is `edge`: `along` is how far a sample lies from the middle of the
+pixel the way the alpha grows. The share grows by one over a pixel that way, so this asks whether the alpha is the
+cutoff at the place of the sample. Where the ramp ends early, since the alpha jumps to nothing or to a full texel
+(ADR-0583 §2), the alpha is taken to change by no more than the ramp: no sample lies further than 0.4 of a pixel
+from the middle, so an empty texel covers none and a full one all.
 
 Past the first level the alpha is a share and has no edge (ADR-0585), so the threshold is `spread`: as many samples as
-the share is, the rest given to that part of the pixels.
+the share is, the rest given to that part of the pixels. Between the two levels the thresholds go from the one to the
+other; a flat share is drawn with more contrast there, a low one with less of it and a high one with more.
+
+An edge seen from its other side has the way the alpha grows turned round, and a share of one less this one.
+`is_other` picks one side of each line, and there the thresholds are one less those of the other. So of two surfaces
+that part a pixel each sample goes to the one or to the other, at every level.
 
 ### §2 The depth is drawn by a mask, on OpenGL by an alpha
 
@@ -71,16 +78,18 @@ The light is drawn as before (ADR-0583 §2), where the depth is equal and a samp
 ### Consequences
 
 - Good, because the samples of a cut-out are the same on Vulkan, Metal, Direct3D 12 and WebGPU.
-- Good, because two cut-outs that part a pixel along one edge cover all of it.
+- Good, because two cut-outs that part a pixel along one edge cover all of it, near and far, and from near so do a
+  cut-out and a solid mesh.
+- Bad, because from afar a cut-out beside a solid mesh may still leave a sample to what is behind them.
 - Bad, because there are two entry points for one depth, and OpenGL has the faults named above.
 - Neutral, because an edge that is neither upright nor level crosses other samples than before: a pixel is covered
   by a step of a quarter all the same.
 
 ### Confirmation
 
-- `scene3d_cutout_readback`: `cut_outs_that_meet_at_an_edge_leave_no_gap`,
+- `scene3d_cutout_readback`: `cut_outs_that_meet_at_an_edge_leave_no_gap`, `a_cut_out_and_a_solid_edge_leave_no_gap`,
   `a_cut_out_ends_where_its_alpha_meets_the_cutoff`, `a_texel_is_there_or_not`,
-  `a_cut_out_keeps_its_area_as_it_goes_away`. All but the first run on OpenGL too.
+  `a_cut_out_keeps_its_area_as_it_goes_away`. All but the first two run on OpenGL too.
 - That it cures the phone is reasoned from the measured half and is not measured: `docs/gaps.md` has the run owed.
 
 ## Pros and cons of the options

@@ -81,7 +81,7 @@ one, it is the alpha itself over `whole`, which is the share of the pixel that i
 
 ### §3 The shader says how many samples a share is
 
-A share that is not a whole number of samples would be lost or doubled if it were rounded, so past the first level
+A share that is not a whole number of samples would be lost or doubled if it were rounded, so from the second level on
 a pixel has `floor(4 * share + t)` samples, where `t` is one of sixteen thresholds by the place of the pixel in a
 square of four. Of a wide surface of which a tenth is there, a tenth of the samples is. ADR-0619 says which samples
 they are, and how WebGL2 is told their number.
