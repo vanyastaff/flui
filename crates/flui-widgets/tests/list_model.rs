@@ -1,0 +1,371 @@
+//! A lazy list on the screen against the rows it was given.
+//!
+//! [`ListView::builder`] builds the rows near its viewport, guesses the extents of the others and
+//! corrects its offset as it learns them. The model knows every extent, so it does not need the
+//! list's: after each frame at rest it holds what is shown to the rows themselves. They stand one
+//! after another in their order, at their own extents; they cover the viewport where there are
+//! enough of them; the first is at the top where the offset is at its start and the last at the
+//! bottom where it is at its end; a scroll moves a row by what was asked; and a row that stays in
+//! sight keeps its state, whatever was put in, taken out or moved around it.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use flui_foundation::ValueKey;
+use flui_foundation::geometry::Size;
+use flui_foundation::testing::goals::{Goal, Goals, cases};
+use flui_objects::RenderDecoratedBox;
+use flui_painting::styling::Color;
+use flui_rendering::layout::Mounted;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui_testing::widgets::SharedSignal;
+use flui_view::prelude::*;
+use flui_view::{BoxedView, ViewExt};
+use flui_widgets::prelude::*;
+use flui_widgets::{ColoredBox, ScrollController};
+use proptest::collection::vec;
+use proptest::prelude::*;
+
+/// The width of the list, and of each row.
+const WIDTH: f64 = 100.0;
+/// What the list guesses a row it has not laid out to be.
+const GUESS: f64 = 40.0;
+/// How far a place may be from the model's: the list adds up `f64` extents in another order.
+const NEAR: f64 = 1e-6;
+
+/// One row: a name nothing else has, and its extent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Row {
+    name: u16,
+    extent: u8,
+}
+
+/// What the application gives the list.
+#[derive(Clone, Debug, PartialEq)]
+struct Given {
+    rows: Vec<Row>,
+    viewport: u8,
+}
+
+/// The color a row is told by: its name in the red and green channels, and which life of the row
+/// it is in the blue one.
+fn color_of(name: u16, life: u8) -> Color {
+    let [high, low] = name.to_be_bytes();
+    Color::rgb(high, low, life)
+}
+
+/// How many times the state of each row was made.
+type Lives = Rc<RefCell<BTreeMap<u16, u8>>>;
+
+/// A row that remembers which of its lives it is in.
+#[derive(Clone, StatefulView)]
+struct Told {
+    row: Row,
+    #[view(key)]
+    key: ValueKey<u16>,
+    lives: Lives,
+}
+
+struct ToldState {
+    life: u8,
+}
+
+impl StatefulView for Told {
+    type State = ToldState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> ToldState {
+        let mut lives = self.lives.borrow_mut();
+        let life = lives.entry(self.row.name).or_default();
+        *life = life.wrapping_add(1);
+        ToldState { life: *life }
+    }
+}
+
+impl ViewState<Told> for ToldState {
+    fn build(&self, view: &Told, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(WIDTH, f64::from(view.row.extent))
+            .child(ColoredBox::new(color_of(view.row.name, self.life)))
+    }
+}
+
+/// The list over what it is given now.
+#[derive(Clone, StatefulView)]
+struct Listed {
+    given: SharedSignal<Given>,
+    controller: ScrollController,
+    lives: Lives,
+    finds: bool,
+}
+
+struct ListedState {
+    given: Signal<Given>,
+}
+
+impl StatefulView for Listed {
+    type State = ListedState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> ListedState {
+        ListedState {
+            given: self.given.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<Listed> for ListedState {
+    fn build(&self, view: &Listed, ctx: &dyn BuildContext) -> impl IntoView {
+        let given = self.given.get(ctx);
+        let rows: Rc<[Row]> = given.rows.into();
+        let (built, lives) = (Rc::clone(&rows), Rc::clone(&view.lives));
+        let mut list = ListView::builder(rows.len(), GUESS, move |index| {
+            built.get(index).map(|&row| -> BoxedView {
+                Told {
+                    row,
+                    key: ValueKey::new(row.name),
+                    lives: Rc::clone(&lives),
+                }
+                .boxed()
+            })
+        })
+        .controller(view.controller.clone());
+        if view.finds {
+            list = list.find_index_by_key(move |key| {
+                let key = (key as &dyn std::any::Any).downcast_ref::<ValueKey<u16>>()?;
+                rows.iter().position(|row| row.name == *key.value())
+            });
+        }
+        Constrain::tight(Size::new(WIDTH, f64::from(given.viewport))).child(list)
+    }
+}
+
+/// What a step does. Places are taken modulo what there is.
+#[derive(Clone, Debug)]
+enum Step {
+    /// The offset moves by this many pixels.
+    By(i16),
+    /// The offset goes to this part of its range, in 255ths.
+    To(u8),
+    Insert(u8, Vec<u8>),
+    Remove(u8, u8),
+    Move(u8, u8),
+    Extent(u8, u8),
+    Viewport(u8),
+}
+
+fn extent() -> impl Strategy<Value = u8> {
+    prop_oneof![4 => 10_u8..=90, 1 => 1_u8..=9, 1 => 150_u8..=255]
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        5 => (-300_i16..300).prop_map(Step::By),
+        2 => prop_oneof![Just(0_u8), Just(255), any::<u8>()].prop_map(Step::To),
+        2 => (any::<u8>(), vec(extent(), 1..6)).prop_map(|(at, rows)| Step::Insert(at, rows)),
+        2 => (any::<u8>(), 1_u8..8).prop_map(|(at, count)| Step::Remove(at, count)),
+        1 => (any::<u8>(), any::<u8>()).prop_map(|(from, to)| Step::Move(from, to)),
+        2 => (any::<u8>(), extent()).prop_map(|(at, extent)| Step::Extent(at, extent)),
+        1 => (60_u8..=250).prop_map(Step::Viewport),
+    ]
+}
+
+/// The states the cases have to come to.
+struct Reached {
+    end: Goal,
+    middle: Goal,
+    short: Goal,
+    emptied: Goal,
+    moved: Goal,
+    kept: Goal,
+    relocated: Goal,
+}
+
+/// A row as the frame shows it.
+#[derive(Clone, Copy, Debug)]
+struct Shown {
+    index: usize,
+    name: u16,
+    life: u8,
+    top: f64,
+}
+
+struct Run<'a> {
+    tester: Tester<Headless<Unobserved>>,
+    given: SharedSignal<Given>,
+    model: Given,
+    controller: ScrollController,
+    next: u16,
+    shown: Vec<Shown>,
+    reached: &'a Reached,
+}
+
+impl<'a> Run<'a> {
+    fn open(extents: &[u8], viewport: u8, finds: bool, reached: &'a Reached) -> Self {
+        let rows: Vec<Row> = (0..).zip(extents).map(|(name, &extent)| Row { name, extent }).collect();
+        let model = Given { rows, viewport };
+        let given = SharedSignal::new(model.clone());
+        let controller = ScrollController::new();
+        let view = Listed {
+            given: given.clone(),
+            controller: controller.clone(),
+            lives: Lives::default(),
+            finds,
+        };
+        let window = TestWindow::new(WindowSpec::new(200, 300));
+        Self {
+            tester: Tester::mount_unobserved(view, window),
+            given,
+            next: u16::try_from(extents.len()).expect("a case has few rows"),
+            model,
+            controller,
+            shown: Vec::new(),
+            reached,
+        }
+    }
+
+    fn extent(&self) -> f64 {
+        self.model.rows.iter().map(|row| f64::from(row.extent)).sum()
+    }
+
+    fn follow(&mut self, step: &Step) {
+        let rows = self.model.rows.len();
+        let place = |at: u8| usize::from(at) % rows.max(1);
+        let mut by = None;
+        match step {
+            Step::By(delta) => {
+                let from = self.controller.pixels();
+                by = Some((from, f64::from(*delta)));
+                self.controller.jump_to(from + f64::from(*delta)).expect("nothing builds");
+            }
+            Step::To(part) => {
+                let to = self.controller.max_scroll_extent() * f64::from(*part) / 255.0;
+                self.controller.jump_to(to).expect("nothing builds");
+            }
+            Step::Insert(at, extents) => {
+                let at = usize::from(*at) % (rows + 1);
+                let new: Vec<Row> = (self.next..).zip(extents).map(|(name, &extent)| Row { name, extent }).collect();
+                self.next += u16::try_from(new.len()).expect("a step puts in few rows");
+                self.model.rows.splice(at..at, new);
+            }
+            Step::Remove(at, count) => {
+                let at = place(*at);
+                let past = (at + usize::from(*count)).min(rows);
+                self.model.rows.drain(at..past);
+            }
+            Step::Move(from, to) if rows > 0 => {
+                let row = self.model.rows.remove(place(*from));
+                self.model.rows.insert(place(*to), row);
+            }
+            Step::Extent(at, extent) if rows > 0 => self.model.rows[place(*at)].extent = *extent,
+            Step::Move(..) | Step::Extent(..) => {}
+            Step::Viewport(extent) => self.model.viewport = *extent,
+        }
+        self.given.set_if_changed(self.model.clone());
+        self.at_rest(step, by);
+    }
+
+    /// The rows the frame shows, from the top.
+    fn read(&mut self) -> Vec<Shown> {
+        let viewport = f64::from(self.model.viewport);
+        let boxes = self.tester.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|row| row.decoration().color.expect("a row is colored").to_f32_array());
+        let mut shown: Vec<Shown> = boxes
+            .into_iter()
+            .filter_map(|(at, color)| {
+                let origin = at.to_window.expect("a shown row is laid out").transform_point(0.0, 0.0);
+                let height = at.size.expect("a shown row is laid out").height;
+                let [high, low, life] = [color[0], color[1], color[2]].map(|channel| (channel * 255.0).round() as u8);
+                let name = u16::from_be_bytes([high, low]);
+                let index = self.model.rows.iter().position(|row| row.name == name);
+                let index = index.unwrap_or_else(|| panic!("row {name} is shown and is not in the list"));
+                assert!(
+                    (height - f64::from(self.model.rows[index].extent)).abs() < NEAR,
+                    "row {name} is {height} tall"
+                );
+                let top = origin.1;
+                (top + height > NEAR && top < viewport - NEAR).then_some(Shown { index, name, life, top })
+            })
+            .collect();
+        shown.sort_by(|a, b| a.top.total_cmp(&b.top));
+        shown
+    }
+
+    fn at_rest(&mut self, step: &Step, by: Option<(f64, f64)>) {
+        self.tester.settle();
+        let shown = self.read();
+        let before = std::mem::replace(&mut self.shown, shown.clone());
+        let (pixels, end) = (self.controller.pixels(), self.controller.max_scroll_extent());
+        let viewport = f64::from(self.model.viewport);
+        let whole = self.extent();
+        let told = || format!("after {step:?} at {pixels} of {end} in {viewport}: {shown:?} of {:?}", self.model.rows);
+
+        assert!((-NEAR..=end + NEAR).contains(&pixels), "the offset is out of its range {}", told());
+        let Some((first, last)) = shown.first().zip(shown.last()) else {
+            assert!(self.model.rows.is_empty(), "nothing is shown {}", told());
+            self.reached.emptied.reach();
+            return;
+        };
+        let bottom = |row: &Shown| row.top + f64::from(self.model.rows[row.index].extent);
+        for pair in shown.windows(2) {
+            assert_eq!(pair[0].index + 1, pair[1].index, "a row is left out or out of order {}", told());
+            assert!((bottom(&pair[0]) - pair[1].top).abs() < NEAR, "a gap or an overlap {}", told());
+        }
+        if whole <= viewport {
+            self.reached.short.reach();
+            assert_eq!(shown.len(), self.model.rows.len(), "a row of a short list is not shown {}", told());
+            assert!(first.top.abs() < NEAR, "a short list does not start at the top {}", told());
+        } else {
+            assert!(first.top < NEAR, "a gap at the top {}", told());
+            assert!(bottom(last) > viewport - NEAR, "a gap at the bottom {}", told());
+            if pixels < NEAR {
+                assert!(first.index == 0 && first.top.abs() < NEAR, "the start is not the first row {}", told());
+            } else if end - pixels < NEAR {
+                self.reached.end.reach();
+                assert!(
+                    last.index + 1 == self.model.rows.len() && (bottom(last) - viewport).abs() < NEAR,
+                    "the end is not the last row {}",
+                    told()
+                );
+            } else {
+                self.reached.middle.reach();
+            }
+        }
+        for row in &shown {
+            let Some(was) = before.iter().find(|was| was.name == row.name) else { continue };
+            self.reached.kept.reach_if(was.index != row.index);
+            self.reached.relocated.reach_if(was.index.abs_diff(row.index) > 3);
+            assert_eq!(was.life, row.life, "row {} lost its state {}", row.name, told());
+            if let Some((from, delta)) = by
+                && pixels > NEAR
+                && end - pixels > NEAR
+                && from + delta > NEAR
+            {
+                self.reached.moved.reach_if(delta < 0.0);
+                assert!((was.top - delta - row.top).abs() < NEAR, "row {} was at {} {}", row.name, was.top, told());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lazy_list_shows_what_the_model_of_its_rows_says() {
+    let goals = Goals::new();
+    let reached = Reached {
+        end: goals.must("a list rested at its end"),
+        middle: goals.must("a list rested between its ends"),
+        short: goals.must("a list was shorter than its viewport"),
+        emptied: goals.must("a list was emptied"),
+        moved: goals.must("a scroll toward the start moved a row that stays"),
+        kept: goals.must("a row in sight took another index"),
+        relocated: goals.must("a row in sight went far in the list"),
+    };
+    proptest!(ProptestConfig::with_cases(cases(512)), |(
+        extents in vec(extent(), 0..40),
+        viewport in 60_u8..=250,
+        finds in any::<bool>(),
+        steps in vec(step(), 1..20),
+    )| {
+        let mut run = Run::open(&extents, viewport, finds, &reached);
+        run.at_rest(&Step::By(0), None);
+        for step in &steps {
+            run.follow(step);
+        }
+    });
+}
