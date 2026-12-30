@@ -98,9 +98,9 @@ impl TextRunIdentities {
         });
     }
 
-    /// The identities of the runs of `blocks`, the text of `field` now, a list a block. A block the
-    /// field had keeps its list, and no run of it is looked at. The runs of those between are each
-    /// given the identity [`matched`] gives it or a new one.
+    /// The identities of the runs of `blocks`, the text of `field` now, a list a block. The blocks
+    /// before the first change and after the last keep their lists, and no run of them is looked
+    /// at. The runs of those between are each given the identity [`matched`] gives it or a new one.
     fn follow(
         &mut self,
         field: SemanticsSource,

@@ -107,8 +107,8 @@ const ALLOCATIONS_OF_LONGER_LISTS: u64 = 40;
 /// again is over a thousand.
 const BYTES_PER_LINE: u64 = 320;
 
-/// With a reader attached, a key pressed in a field of 10 000 lines tells it of the lines of the
-/// block the key falls in, as in a field of 100: as many nodes, and no allocation for a line of
+/// With a reader attached, a key pressed in a field of 10 000 lines compares the lines of the
+/// block the key falls in with what it published, as in a field of 100: as many nodes told, and no allocation for a line of
 /// another block.
 #[test]
 fn perf_scaling_a_reader_of_a_long_field_is_told_of_the_edited_block() {

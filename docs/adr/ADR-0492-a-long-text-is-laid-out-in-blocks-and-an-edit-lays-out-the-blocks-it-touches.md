@@ -172,7 +172,7 @@ structure of shared pieces replaces the string: every reader of a field's text, 
 - Bad, because there are two painters of text. `TextPainter` keeps what a field does not need (spans of
   several styles, a line limit, an ellipsis, placeholders) and `LongTextPainter` what a label does not.
   They share the layout, the resolution of styles and the painting of decorations.
-- Good, because the semantics of a field stop at a block too: a key publishes the runs of the block it
+- Good, because the semantics of a field stop at a block too: a key describes and compares the block it
   falls in, 0.6 ms in 1 000 lines and 2.9 ms in 10 000 where every line said again took 2.7 and 27. What
   still grows is the field's list of its runs, and a line added moves those after it
   ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).

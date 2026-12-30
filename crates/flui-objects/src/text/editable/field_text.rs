@@ -25,8 +25,6 @@ pub(super) struct LaidLines<'a> {
     pub(super) lines: &'a [TextLineLayout],
     /// The byte of the whole text that `text` starts at.
     pub(super) start: usize,
-    /// The line of the whole text that `lines` start at.
-    pub(super) first_line: usize,
     /// How far down the text they start.
     pub(super) top: f64,
     /// What was kept of the lines, where they are laid out apart from the rest of the text.
@@ -442,7 +440,6 @@ impl FieldText {
                     text: line.text(),
                     lines: line.painter.line_layouts(),
                     start: 0,
-                    first_line: 0,
                     top: 0.0,
                     memo: None,
                 };
@@ -454,7 +451,6 @@ impl FieldText {
             text: block.text,
             lines: block.lines,
             start: block.start,
-            first_line: block.first_line,
             top: block.top,
             memo: Some(block.memo),
         });

@@ -20,8 +20,6 @@ use crate::typography::{
 pub struct LineLayouts<'a> {
     /// The byte of the text the lines count theirs from.
     pub start: usize,
-    /// How many lines of the text are above the first.
-    pub first_line: usize,
     /// How far down the text the lines count their tops from.
     pub top: f64,
     /// The text the lines hold, their breaks included.
@@ -226,7 +224,6 @@ impl LongTextPainter {
             let (block, laid) = self.laid(index);
             LineLayouts {
                 start: block.start,
-                first_line: block.first_line,
                 top: block.top,
                 text: &self.text[block.text()],
                 lines: laid.layout.line_layouts(),

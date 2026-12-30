@@ -12,6 +12,7 @@
   `run` and `run_count` take the place of indexing the slice, and `TextRun` keeps `try_new` alone.
   `TextContent::with_run_identities` takes a list of identities a block, and `run_identities` is an iterator beside
   `run_identity`.
+- **`flui-painting`**: `LineLayouts` has no `first_line`: the lines of each follow those of the one before.
 
 ### Fixed
 

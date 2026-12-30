@@ -507,8 +507,8 @@ fn a_document_lists_a_text_nested_in_a_text_after_it() {
     assert_eq!(read(3), [Some(3)], "the document nested in the first text");
 }
 
-/// A block of `lines`, each a run, and what of the text it holds.
-fn block(lines: &[&str]) -> (TextBlock, usize) {
+/// A block of `lines`, each a run.
+fn block(lines: &[&str]) -> TextBlock {
     let mut start = 0;
     let runs = lines
         .iter()
@@ -519,98 +519,91 @@ fn block(lines: &[&str]) -> (TextBlock, usize) {
             run
         })
         .collect();
-    let block = TextBlock::try_new(runs).expect("fixture lines are contiguous");
-    (block, start)
+    TextBlock::try_new(runs).expect("fixture lines are contiguous")
 }
 
 /// The text of `blocks` one below the other, published under `ids`, a list a block.
 fn text_of(
-    blocks: &[(TextBlock, usize)],
+    blocks: &[TextBlock],
     ids: &[Arc<[SemanticsRegionId]>],
     selection: TextRunPosition,
 ) -> TextContent {
-    let (mut start, mut line) = (0, 0);
-    let placed = blocks
-        .iter()
-        .map(|(block, bytes)| {
-            let at = Offset::new(0.0, 20.0 * line as f64);
-            let placed = block.clone().at(start, line, at);
-            start += bytes;
-            line += block.run_count();
-            placed
-        })
-        .collect();
+    let mut line = 0;
+    let placed = blocks.iter().map(|block| {
+        let at = Offset::new(0.0, 20.0 * line as f64);
+        line += block.run_count();
+        (block.clone(), at)
+    });
     TextContent::of_blocks(placed)
         .and_then(|text| text.with_selection(TextRunSelection::collapsed(selection)))
         .and_then(|text| text.with_run_identities(ids.to_vec()))
         .expect("the fixture's blocks are one text")
 }
 
-/// The ids of the nodes in the last update `received` holds, sorted.
+/// The ids of the runs in the last update `received` holds, sorted.
 fn told(received: &Rc<RefCell<Vec<TreeUpdate>>>) -> Vec<u64> {
     let received = received.borrow();
     let last = received.last().expect("an update was published");
-    let mut ids: Vec<u64> = last.nodes.iter().map(|(id, _)| id.0).collect();
+    let mut ids: Vec<u64> = last
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == accesskit::Role::TextRun)
+        .map(|(id, _)| id.0)
+        .collect();
     ids.sort_unstable();
     ids
 }
 
-/// The published ids of `field` and of the runs of `ids`, sorted.
-fn nodes_of(field: u32, ids: &[&Arc<[SemanticsRegionId]>]) -> Vec<u64> {
-    let runs = ids.iter().flat_map(|ids| ids.iter());
-    let mut nodes: Vec<u64> = runs.map(|id| id.accessibility_id().as_u64()).collect();
-    nodes.push(field_id(field).0);
-    nodes.sort_unstable();
-    nodes
+/// The published ids of `runs`, sorted.
+fn published<'a>(runs: impl IntoIterator<Item = &'a SemanticsRegionId>) -> Vec<u64> {
+    let runs = runs.into_iter();
+    let mut ids: Vec<u64> = runs.map(|id| id.accessibility_id().as_u64()).collect();
+    ids.sort_unstable();
+    ids
 }
 
-/// An edit tells of the runs of the block it falls in, and of a block it moved: the runs of the
-/// others are what a reader has already.
+/// An edit tells of the runs it changed and of the ones it moved, wherever the blocks are cut.
 #[test]
-fn an_edit_tells_of_the_runs_of_its_block_and_of_the_blocks_it_moved() {
+fn an_edit_tells_of_the_runs_it_changed_and_of_the_ones_it_moved() {
     let mut source = SemanticsIdentitySource::default();
     let blocks = [
         block(&["one\n", "two\n"]),
-        block(&["six\n"]),
-        block(&["ten"]),
+        block(&["six\n", "ten\n"]),
+        block(&["end"]),
     ];
     let ids: Vec<Arc<[SemanticsRegionId]>> = blocks
         .iter()
-        .map(|(block, _)| identities(&mut source, block.run_count()).into())
+        .map(|block| identities(&mut source, block.run_count()).into())
         .collect();
     let caret = TextRunPosition::new(2, 0);
     let first = text_of(&blocks, &ids, caret);
     let (mut fixture, received) = fields(|c| c.set_text_content(first), |_| {});
 
     // A letter in the middle block, which moves nothing.
-    let blocks = [blocks[0].clone(), block(&["silx\n"]), blocks[2].clone()];
+    let [above, _, below] = blocks;
+    let blocks = [above.clone(), block(&["silx\n", "ten\n"]), below.clone()];
     let edited = text_of(&blocks, &ids, caret);
     fixture
         .rebuild(2, &[], |c| c.set_text_content(edited))
         .flush();
-    // The field's selection stands, and so does the field; the consumer reads the edit.
-    let mut run_alone = nodes_of(2, &[&ids[1]]);
-    run_alone.retain(|&id| id != field_id(2).0);
-    let mut after = told(&received);
-    after.retain(|&id| id != field_id(2).0);
-    assert_eq!(after, run_alone);
+    assert_eq!(told(&received), published([&ids[1][0]]));
 
     // A line more in it moves the last block down, and the first stands.
-    let blocks = [
-        blocks[0].clone(),
-        block(&["si\n", "x\n"]),
-        blocks[2].clone(),
+    let blocks = [above, block(&["si\n", "x\n", "ten\n"]), below];
+    let added = identities(&mut source, 1)[0];
+    let longer_ids = [
+        Arc::clone(&ids[0]),
+        [ids[1][0], added, ids[1][1]].into(),
+        Arc::clone(&ids[2]),
     ];
-    let ids = [
-        ids[0].clone(),
-        identities(&mut source, 2).into(),
-        ids[2].clone(),
-    ];
-    let longer = text_of(&blocks, &ids, caret);
+    let longer = text_of(&blocks, &longer_ids, caret);
     fixture
         .rebuild(2, &[], |c| c.set_text_content(longer))
         .flush();
-    assert_eq!(told(&received), nodes_of(2, &[&ids[1], &ids[2]]));
+    assert_eq!(
+        told(&received),
+        published([&ids[1][0], &added, &ids[1][1], &ids[2][0]])
+    );
 }
 
 /// A field that stops publishing its text and starts again tells of every run, though it holds the
@@ -628,11 +621,11 @@ fn a_text_that_comes_back_is_told_whole() {
     fixture
         .rebuild(2, &[], |c| c.set_role(SemanticsRole::Button))
         .flush();
-    assert_eq!(told(&received), nodes_of(2, &[]));
+    assert_eq!(told(&received), []);
     fixture
         .rebuild(2, &[], |c| c.set_role(SemanticsRole::TextInput))
         .flush();
-    assert_eq!(told(&received), nodes_of(2, &[&ids[0], &ids[1]]));
+    assert_eq!(told(&received), published([&ids[0][0], &ids[1][0]]));
 }
 
 /// A position in a text of several blocks counts the runs and the bytes of the whole text, and a
@@ -669,47 +662,41 @@ fn a_text_of_blocks_reads_as_one() {
             .map(|run| (run.line(), run.byte_range(), run.rect()))
             .collect()
     };
-    let expected: Vec<_> = read(&text)
-        .into_iter()
-        .map(|(line, bytes, rect)| {
-            let (left, right) = (2.0 * rect.left(), 2.0 * rect.right());
-            let (top, bottom) = (3.0 * rect.top(), 3.0 * rect.bottom());
-            (line, bytes, Rect::from_ltrb(left, top, right, bottom))
-        })
-        .collect();
-    assert_eq!(read(&scaled), expected);
-    let widths = |text: &TextContent| text.run(2).expect("run 2").character_widths().to_vec();
-    assert_eq!(widths(&scaled), [20.0; 4]);
+    let line = |at: usize, start: usize, bytes: usize, scale: (f64, f64)| {
+        let top = 20.0 * at as f64 * scale.1;
+        let width = 10.0 * bytes as f64 * scale.0;
+        let rect = Rect::from_ltwh(0.0, top, width, 20.0 * scale.1);
+        (at, start..start + bytes, rect)
+    };
+    let lines = |scale| {
+        let lines = [(0, 0, 4), (1, 4, 4), (2, 8, 4), (3, 12, 0)];
+        lines.map(|(at, start, bytes)| line(at, start, bytes, scale))
+    };
+    assert_eq!(read(&text), lines((1.0, 1.0)));
+    assert_eq!(read(&scaled), lines((2.0, 3.0)));
+    let widths = scaled.run(2).expect("run 2").character_widths();
+    assert_eq!(widths, [20.0; 4]);
     assert_eq!(scaled.selection(), text.selection());
 }
 
-/// Blocks that are not one text are refused: a gap between their bytes, a block that goes on the
-/// line the one before it ends on, one that lies nowhere, and none at all.
+/// Blocks that are no text are refused: none, one that lies nowhere, and one that holds no text and
+/// is not the last, whose byte would be the start of two.
 #[test]
-fn blocks_that_are_not_one_text_are_refused() {
-    let (one, _) = block(&["one\n"]);
-    let (two, _) = block(&["two"]);
-    let at = Offset::new(0.0, 20.0);
-    let second = |start, line, at| {
-        TextContent::of_blocks(vec![
-            one.clone().at(0, 0, Offset::ZERO),
-            two.clone().at(start, line, at),
-        ])
-        .map(|text| text.run_count())
+fn blocks_that_are_no_text_are_refused() {
+    let runs = |blocks: &[(&[&str], Offset)]| {
+        let blocks = blocks.iter().map(|&(lines, at)| (block(lines), at));
+        TextContent::of_blocks(blocks).map(|text| text.run_count())
     };
-    assert_eq!(second(4, 1, at), Ok(2));
-    assert_eq!(
-        second(5, 1, at),
-        Err(TextRunError::RunsNotContiguous { run: 1 })
-    );
-    assert_eq!(
-        second(4, 0, at),
-        Err(TextRunError::LinesDecrease { run: 1 })
-    );
+    let (top, below) = (Offset::ZERO, Offset::new(0.0, 20.0));
     let nowhere = Offset::new(f64::INFINITY, 0.0);
-    assert_eq!(second(4, 1, nowhere), Err(TextRunError::NonFiniteGeometry));
+    assert_eq!(runs(&[(&["one\n"], top), (&[""], below)]), Ok(2));
+    assert_eq!(runs(&[]), Err(TextRunError::NoRuns));
     assert_eq!(
-        TextContent::of_blocks(Vec::new()),
-        Err(TextRunError::NoRuns)
+        runs(&[(&["one\n"], top), (&["two"], nowhere)]),
+        Err(TextRunError::NonFiniteGeometry)
+    );
+    assert_eq!(
+        runs(&[(&["one\n"], top), (&[""], below), (&["two"], below)]),
+        Err(TextRunError::EmptyBlock { run: 1 })
     );
 }

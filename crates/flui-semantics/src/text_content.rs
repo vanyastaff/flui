@@ -78,7 +78,7 @@ impl TextRunSelection {
 #[non_exhaustive]
 pub struct TextRunParts {
     /// The run's text: the mask, for a field that hides its input. Read
-    /// through [`TextRun::text`] once the run is built.
+    /// through [`PlacedTextRun::text`] once the run is built.
     pub(crate) text: SmolStr,
     /// Where the run starts, in bytes of what it is counted from: a [`TextBlock`], or the whole
     /// value for [`TextContent::try_new`].
@@ -178,11 +178,16 @@ pub enum TextRunError {
         /// The run.
         run: usize,
     },
-    /// A run lies on an earlier line than the one before it, or a block starts on the line the
-    /// block before it ends on.
-    #[error("run {run} lies on an earlier line than it may after the run before it")]
+    /// A run lies on an earlier line than the one before it.
+    #[error("run {run} lies on an earlier line than the run before it")]
     LinesDecrease {
         /// The run.
+        run: usize,
+    },
+    /// A block without text stands before another: a byte would be the start of both.
+    #[error("the block of run {run} holds no text and another follows it")]
+    EmptyBlock {
+        /// Its first run.
         run: usize,
     },
     /// A position names a run or a character the content lacks.
@@ -329,19 +334,6 @@ impl TextBlock {
         })))
     }
 
-    /// The block in a text: its first byte at `start`, its first line at `line` and its origin at
-    /// `offset`.
-    #[must_use]
-    pub fn at(self, start: usize, line: usize, offset: Offset) -> PlacedTextBlock {
-        PlacedTextBlock {
-            block: self,
-            start,
-            line,
-            offset,
-            first_run: 0,
-        }
-    }
-
     /// How many runs it holds, one at least.
     #[must_use]
     pub fn run_count(&self) -> usize {
@@ -360,9 +352,9 @@ impl TextBlock {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    fn last(&self) -> &TextRunParts {
+    fn last(&self) -> &TextRun {
         let last = self.0.runs.last();
-        &last.expect("BUG: a block holds a run").parts
+        last.expect("BUG: a block holds a run")
     }
 }
 
@@ -524,39 +516,52 @@ impl TextContent {
     ///
     /// Those of [`TextBlock::try_new`].
     pub fn try_new(runs: Vec<TextRun>) -> Result<Self, TextRunError> {
-        Self::of_blocks(vec![TextBlock::try_new(runs)?.at(0, 0, Offset::ZERO)])
+        Self::of_blocks([(TextBlock::try_new(runs)?, Offset::ZERO)])
     }
 
-    /// The content of `blocks`, with no selection. An error counts the runs through the whole text.
+    /// The content of `blocks`, each with where its origin lies, one after the other: the bytes
+    /// and the lines of a block follow those of the one before it. With no selection.
     ///
     /// # Errors
     ///
-    /// [`TextRunError::NoRuns`], [`TextRunError::RunsNotContiguous`],
-    /// [`TextRunError::LinesDecrease`] or [`TextRunError::NonFiniteGeometry`].
-    pub fn of_blocks(mut blocks: Vec<PlacedTextBlock>) -> Result<Self, TextRunError> {
-        if blocks.is_empty() {
-            return Err(TextRunError::NoRuns);
-        }
-        let (mut run, mut end, mut line) = (0, 0, 0);
-        for block in &mut blocks {
-            if block.start != end {
-                return Err(TextRunError::RunsNotContiguous { run });
-            }
-            // A run links to the ones on its line, and a block is read alone.
-            if run > 0 && block.line + block.block.0.runs[0].parts.line <= line {
-                return Err(TextRunError::LinesDecrease { run });
-            }
+    /// [`TextRunError::NoRuns`] for no block, [`TextRunError::NonFiniteGeometry`], and
+    /// [`TextRunError::EmptyBlock`] for a block without text that another follows.
+    pub fn of_blocks(
+        blocks: impl IntoIterator<Item = (TextBlock, Offset)>,
+    ) -> Result<Self, TextRunError> {
+        let blocks = blocks.into_iter();
+        let mut placed: Vec<PlacedTextBlock> = Vec::with_capacity(blocks.size_hint().0);
+        for (block, offset) in blocks {
+            let (start, line, first_run) = match placed.last() {
+                None => (0, 0, 0),
+                Some(before) => {
+                    let last = before.block.last();
+                    let end = before.start + last.byte_range().end;
+                    if end == before.start {
+                        let run = before.first_run;
+                        return Err(TextRunError::EmptyBlock { run });
+                    }
+                    let runs = before.first_run + before.block.run_count();
+                    (end, before.line + last.parts.line + 1, runs)
+                }
+            };
+            let block = PlacedTextBlock {
+                block,
+                start,
+                line,
+                offset,
+                first_run,
+            };
             if block.moved(Offset::ZERO).is_none() {
                 return Err(TextRunError::NonFiniteGeometry);
             }
-            block.first_run = run;
-            run += block.block.run_count();
-            let last = block.block.last();
-            end = block.start + last.start + last.text.len();
-            line = block.line + last.line;
+            placed.push(block);
+        }
+        if placed.is_empty() {
+            return Err(TextRunError::NoRuns);
         }
         Ok(Self {
-            blocks: blocks.into_boxed_slice(),
+            blocks: placed.into_boxed_slice(),
             selection: None,
             identities: None,
         })
@@ -702,7 +707,7 @@ impl TextContent {
     /// The runs of the last block that starts at or before byte `byte`, and those after it,
     /// each with its index.
     fn runs_from(&self, byte: usize) -> impl Iterator<Item = (usize, PlacedTextRun<'_>)> {
-        // A block of an empty text's one run aside, a block holds bytes, so no two start at one.
+        // Each block but the last holds text (`of_blocks`), so no two start at one byte.
         let after = self.blocks.partition_point(|block| block.start <= byte);
         self.blocks[after.saturating_sub(1)..]
             .iter()

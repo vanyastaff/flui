@@ -41,7 +41,7 @@ impl RenderEditable {
         for laid in self.text.laid_lines() {
             let offset = Offset::new(0.0, laid.top) - self.scroll();
             let block = self.describe_lines(&laid)?;
-            blocks.push(block.at(laid.start, laid.first_line, offset));
+            blocks.push((block, offset));
         }
         let content = TextContent::of_blocks(blocks)?;
         match self.run_selection(&content) {

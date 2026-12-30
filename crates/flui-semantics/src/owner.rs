@@ -808,17 +808,15 @@ impl PublishedState {
     }
 
     /// Forgets the nodes the adapter `dropped`, and records what each examined node now publishes
-    /// as its text. A text that lost a run it still names is recorded no more, so its runs are
-    /// looked at again.
+    /// as its text. A text whose runs were dropped while it stands lists them no more; the flush
+    /// in which it lists them again publishes the whole tree, since it neither sends nor holds them.
     fn settle_nodes(
         &mut self,
         dropped: &FxHashSet<accesskit::NodeId>,
         texts: impl Iterator<Item = (accesskit::NodeId, Option<Arc<crate::TextContent>>)>,
     ) {
-        let mut lost_runs = false;
         for id in dropped {
-            let node = self.nodes.remove(id);
-            lost_runs |= node.is_some_and(|node| node.role() == accesskit::Role::TextRun);
+            self.nodes.remove(id);
             self.offers.remove(id);
             self.native_views.remove(id);
             self.texts.remove(id);
@@ -829,12 +827,6 @@ impl PublishedState {
             } else {
                 self.texts.remove(&id);
             }
-        }
-        if lost_runs {
-            self.texts.retain(|_, text| {
-                let mut runs = text.run_identities().into_iter().flatten();
-                !runs.any(|run| dropped.contains(&accesskit::NodeId(run.as_u64())))
-            });
         }
     }
 }

@@ -783,14 +783,20 @@ fn published(run: &FrameRun) -> TextContent {
 }
 
 /// The runs of a field that was changed are those of a field made as it is now, whichever of its
-/// blocks kept theirs: an edit keeps all but the blocks it lays out again, and a new width,
-/// alignment, direction or caret keeps none that it moves.
+/// blocks kept theirs: an edit keeps all but the blocks it lays out again, and a width that wraps
+/// their lines elsewhere, another caret, alignment or direction keeps none.
 pub(super) fn harness_editable_lines_publish_what_a_new_field_would() {
-    type Change = fn(&mut RenderEditable) -> RenderUpdateImpact;
-    let style = TextStyle::default;
-    let mounted = |field: RenderEditable| {
+    type Change = Box<dyn FnOnce(&mut RenderEditable) -> RenderUpdateImpact>;
+    /// How many of the published blocks are not ones published before.
+    #[derive(Clone, Copy, Debug)]
+    enum New {
+        One,
+        AtMostOne,
+        All,
+    }
+    let mounted = |field: RenderEditable, width: f64| {
         let mut run = RenderTester::mount(box_node(field))
-            .with_constraints(loose(f64::INFINITY))
+            .with_constraints(BoxConstraints::loose(Size::new(width, f64::INFINITY)))
             .with_semantics_enabled()
             .run_frame();
         run.pump();
@@ -799,56 +805,75 @@ pub(super) fn harness_editable_lines_publish_what_a_new_field_would() {
     // An empty line among the others, whose run is as large as the caret.
     let text = format!("{}\n\n{}", numbered(150), numbered(150));
     let of = |text: &str| field(text, FieldLines::many(..));
+    let becomes = |text: &str| -> Change {
+        let text = text.to_owned();
+        Box::new(move |field| field.set_text(&text, &[], &TextStyle::default()))
+    };
     let edited = text.replacen("line 140", "line forty", 1);
     let cut = text.replacen("line 20\n", "", 1);
-    let cases: [(&str, Change, RenderEditable, usize); 5] = [
+    let mut cases: Vec<(String, Change, RenderEditable, f64, New)> = vec![
         (
-            "a word typed",
-            |field| {
-                let edited = field.plain_text().replacen("line 140", "line forty", 1);
-                field.set_text(&edited, &[], &TextStyle::default())
-            },
+            "a word typed".to_owned(),
+            becomes(&edited),
             of(&edited),
-            1,
+            WIDE,
+            New::One,
         ),
         (
-            "a line cut",
-            |field| {
-                let cut = field.plain_text().replacen("line 20\n", "", 1);
-                field.set_text(&cut, &[], &TextStyle::default())
-            },
+            "a line cut".to_owned(),
+            becomes(&cut),
             of(&cut),
-            1,
+            WIDE,
+            New::One,
         ),
         (
-            "a wider and taller caret",
-            |field| field.set_caret_size(5.0, 30.0),
+            "a width that wraps every line".to_owned(),
+            Box::new(|_| RenderUpdateImpact::NONE),
+            of(&text),
+            30.0,
+            New::All,
+        ),
+        (
+            "a wider and taller caret".to_owned(),
+            Box::new(|field| field.set_caret_size(5.0, 30.0)),
             of(&text).with_caret_width(5.0).with_caret_height(30.0),
-            usize::MAX,
+            WIDE,
+            New::All,
         ),
         (
-            "lines moved to the end",
-            |field| field.set_text_align(TextAlign::End),
+            "lines moved to the end".to_owned(),
+            Box::new(|field| field.set_text_align(TextAlign::End)),
             of(&text).with_text_align(TextAlign::End),
-            usize::MAX,
+            WIDE,
+            New::All,
         ),
         (
-            "the other direction",
-            |field| field.set_text_direction(TextDirection::Rtl),
-            RenderEditable::new(text.as_str(), style(), TextDirection::Rtl)
+            "the other direction".to_owned(),
+            Box::new(|field| field.set_text_direction(TextDirection::Rtl)),
+            RenderEditable::new(text.as_str(), TextStyle::default(), TextDirection::Rtl)
                 .with_caret_height(None)
                 .with_lines(FieldLines::many(..), None),
-            usize::MAX,
+            WIDE,
+            New::All,
         ),
     ];
-    for (name, change, made, new_blocks) in cases {
-        let mut run = mounted(of(&text));
+    // Wherever the text is cut after a break, its last block has the line the break opens.
+    let ends = text.match_indices('\n').map(|(at, _)| at + 1);
+    for end in ends.skip(100).take(33) {
+        let short = &text[..end];
+        let name = format!("the text cut at byte {end}");
+        cases.push((name, becomes(short), of(short), WIDE, New::AtMostOne));
+    }
+    for (name, change, made, width, expected) in cases {
+        let mut run = mounted(of(&text), WIDE);
         let before = published(&run);
         let root = run.root();
+        run.owner_mut()
+            .set_root_constraints(Some(BoxConstraints::loose(Size::new(width, f64::INFINITY))));
         update_render_object::<RenderEditable>(run.owner_mut(), root, change);
         run.pump();
         let after = published(&run);
-        let made = published(&mounted(made));
+        let made = published(&mounted(made, width));
         assert_eq!(after.run_count(), made.run_count(), "{name}");
         for (told, new) in after.runs().zip(made.runs()) {
             let read = |run: &PlacedTextRun<'_>| {
@@ -876,7 +901,15 @@ pub(super) fn harness_editable_lines_publish_what_a_new_field_would() {
             |at: &&PlacedTextBlock| before.blocks().iter().any(|was| was.block().is(at.block()));
         let new = blocks.len() - blocks.iter().filter(kept).count();
         assert!(blocks.len() > 2, "{name}: {} blocks", blocks.len());
-        assert_eq!(new, new_blocks.min(blocks.len()), "{name}: new blocks");
+        let as_expected = match expected {
+            New::One => new == 1,
+            New::AtMostOne => new <= 1,
+            New::All => new == blocks.len(),
+        };
+        assert!(
+            as_expected,
+            "{name}: {new} new blocks, expected {expected:?}"
+        );
     }
 }
 

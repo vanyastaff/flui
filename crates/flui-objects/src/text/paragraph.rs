@@ -1,5 +1,6 @@
 //! RenderParagraph — lays out and paints styled text.
 //!
+//! Wraps [`flui_painting::TextPainter`] (the shaping and metrics authority)
 //! the way [`RenderImage`](crate::RenderImage) wraps a leaf: the render
 //! object owns a painter, drives its layout from box constraints, and
 //! forwards intrinsics / baseline / paint to it. Every measurement goes
@@ -393,8 +394,7 @@ impl RenderParagraph {
             },
             cuts,
         );
-        match described.and_then(|block| TextContent::of_blocks(vec![block.at(0, 0, Offset::ZERO)]))
-        {
+        match described.and_then(|block| TextContent::of_blocks([(block, Offset::ZERO)])) {
             Ok(content) => Some(content),
             Err(error) => {
                 tracing::error!(%error, "BUG: a paragraph's layout described a run the semantics model refuses");
