@@ -109,6 +109,8 @@ mod agent_withdrawal;
 
 #[path = "contracts/agent_act.rs"]
 mod agent_act;
+#[path = "contracts/agent_emulation.rs"]
+mod agent_emulation;
 #[path = "contracts/agent_gesture_composition.rs"]
 mod agent_gesture_composition;
 #[path = "contracts/agent_gesture_unwinding.rs"]

@@ -161,10 +161,13 @@ pub(super) fn audit(
             RuleOutcome::NotChecked(reason) => not_checked.push((rule, reason)),
         }
     }
-    not_checked.into_iter().fold(
-        AuditReport::new(checked, findings),
-        |report, (rule, reason)| report.not_checked(rule, reason),
-    )
+    not_checked
+        .into_iter()
+        .fold(
+            AuditReport::new(checked, findings),
+            |report, (rule, reason)| report.not_checked(rule, reason),
+        )
+        .text_scale(super::agent_emulation::laid_out_scale(state))
 }
 
 /// Runs `rule` over `state`'s window.

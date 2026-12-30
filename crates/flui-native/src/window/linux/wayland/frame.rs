@@ -415,6 +415,16 @@ mod tests {
     /// window is asked for a frame once a second forever; release the
     /// callback out on any `done` and the stale one lets the next frame go
     /// before the compositor showed the last.
+    /// ```diff
+    /// src/window/linux/wayland/frame.rs
+    /// -                grace: grace(self.unanswered),
+    /// +                grace: grace(0),
+    /// ```
+    /// ```diff
+    /// src/window/linux/wayland/frame.rs
+    /// -            Some(out) if out.ticket <= ticket => self.out = None,
+    /// +            Some(_) => self.out = None,
+    /// ```
     #[test]
     fn unanswered_callbacks_back_off_to_the_ceiling_until_one_is_answered() {
         let start = Instant::now();

@@ -25,6 +25,8 @@ mod earlier;
 mod part;
 mod scan;
 mod sources;
+mod switch;
+mod together;
 mod tree;
 mod verdict;
 
@@ -32,5 +34,6 @@ pub use earlier::Earlier;
 pub use part::Part;
 pub use scan::{Break, Site, in_words};
 pub use sources::Sources;
+pub use switch::Switched;
 pub use tree::{Passed, Tree};
 pub use verdict::Verdict;

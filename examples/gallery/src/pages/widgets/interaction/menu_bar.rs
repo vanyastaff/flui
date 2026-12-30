@@ -110,7 +110,7 @@ impl ViewState<Editor> for EditorState {
 
 /// The editor in the height its window would give it: the page under a bar fills what is left.
 fn window(styled: bool) -> BoxedView {
-    SizedBox::height(140.0).child(Editor { styled }).boxed()
+    SizedBox::height(260.0).child(Editor { styled }).boxed()
 }
 
 pub(super) const PAGE: Page = Page {

@@ -47,6 +47,7 @@ extend-ignore-identifiers-re = [
 extend-ignore-re = [
     # The event a media element fires as a seek ends, which flui-video's player hears.
     "\"seeked\"",
+    "MF_MEDIA_ENGINE_EVENT_SEEKED",
     # libei spells an EI region's height `hight` (`ei_device.region`, reis's
     # `Event::Region`); the Wayland lane binds that field to `height` where it destructures it.
     "hight: height",

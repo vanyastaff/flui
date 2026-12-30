@@ -284,6 +284,7 @@ mod leased;
 pub(crate) use leased::LeasedWindow;
 mod agent_act_read;
 mod agent_audit;
+mod agent_emulation;
 mod agent_environment;
 mod agent_events;
 mod agent_inspect;

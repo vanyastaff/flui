@@ -530,6 +530,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   An empty list asks every rule the protocol names, so it fails on a window
   that does not run them all. `Tester::audit` judges the frame last
   presented and `Settled::audit` the frame its settle holds still.
+- **Larger text is audited by the protocol's own loop.** `Tester::audit_text_scale` runs
+  `flui_protocol::client::audit_text_scale` over the test's connection, and `Tester::emulate` is
+  `emulation.set_preferences` (ADR-0605), so both mean the same on a device. A scale the window
+  did not settle at, or drew no frame at, fails the audit with its reason
+  (`a_scale_the_window_was_not_judged_at_is_no_pass`). `TestPlatform::set_system_preferences` is
+  the host's own report and stands under what is emulated.
 - **A tester with no agent is not a connection.** `Headless<Unobserved>`
   (`Tester::mount_unobserved`) attaches no agent and takes no lease, so it
   implements the sealed `scenario::Target`, which the tester's end and

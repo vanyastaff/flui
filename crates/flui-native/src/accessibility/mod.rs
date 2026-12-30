@@ -101,6 +101,11 @@ mod tests {
     /// host whose platform does not tell FLUI has no entry, and its column of
     /// the parity row says ❌. Red-check: leave the Android stop out of the
     /// TalkBack row's entry (the bridge stays active).
+    /// ```diff
+    /// src/accessibility/provided_tree.rs
+    /// -        if !enabled && (was_enabled || self.shared.is_active()) {
+    /// +        if !enabled && was_enabled {
+    /// ```
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn each_native_adapter_ends_its_tree_when_its_platform_says_nobody_listens() {

@@ -443,6 +443,8 @@ mod tester;
 mod tester_scenario;
 #[path = "tester_verbs.rs"]
 mod tester_verbs;
+#[path = "text_scale_audit.rs"]
+mod text_scale_audit;
 #[path = "text_store_kit.rs"]
 mod text_store_kit;
 #[path = "ticking.rs"]

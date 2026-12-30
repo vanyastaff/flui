@@ -643,7 +643,13 @@ mod tests {
 
     /// An actuator reads the pen of the window it was made for, never of a
     /// window the OS later built behind the same handle. Red-check: read
-    /// the context by handle alone in `pen_pointer`.
+    /// the context by handle alone in `pen_in_range`.
+    /// ```diff windows
+    /// src/input/windows/mod.rs
+    ///      ) -> Option<u64> {
+    /// -        let input = self.of(window)?;
+    /// +        let input = self.by_handle(window.hwnd())?;
+    /// ```
     #[test]
     fn an_actuator_reads_only_its_own_windows_pen() {
         let platform = WindowsPlatform::try_new().expect("platform");

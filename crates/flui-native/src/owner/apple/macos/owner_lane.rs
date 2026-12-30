@@ -155,7 +155,14 @@ mod tests {
     /// A timer fires on its queue, once, at the time it was set to last. The queue is the test's
     /// own: the test harness turns no main run loop.
     ///
-    /// Red-check: leave the time set before in place, and it fires at once.
+    /// Red-check: fire at once whatever the delay.
+    /// ```diff macos
+    /// src/owner/apple/macos/owner_lane.rs
+    /// -        self.set_at(DispatchTime::try_from(delay).unwrap_or(DispatchTime::FOREVER));
+    /// +        let _ = delay;
+    /// +        let at = DispatchTime::try_from(std::time::Duration::ZERO);
+    /// +        self.set_at(at.unwrap_or(DispatchTime::FOREVER));
+    /// ```
     #[test]
     fn a_lane_timer_fires_once_at_the_time_set_last() {
         use std::time::{Duration, Instant};

@@ -243,7 +243,7 @@ impl UiRuntime {
 
             let result = match attempt {
                 Ok(Ok(outcome)) => {
-                    super::text_preparation::finish(presentation);
+                    super::text_preparation::finish_laid_out(presentation);
                     // A terminal clean result resets only after every
                     // contained report from this attempt was delivered. A
                     // painted scene is not through yet: its sink's verdict

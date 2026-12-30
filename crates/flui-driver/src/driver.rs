@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use flui_protocol::app::{AppConfigReading, AppMemoryReading};
+use flui_protocol::audit::TextScaleParams;
 use flui_protocol::check::CheckParams;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
@@ -1079,7 +1080,9 @@ impl Driver {
                     .capabilities
                     .as_ref()
                     .is_some_and(|capabilities| capabilities.record.contains(&RecordLayer::Native));
-                let mut params = RecordParams::input(Some(window)).keep_text(options.keep_text);
+                let mut params = RecordParams::input(Some(window))
+                    .keep_text(options.keep_text)
+                    .beside_calls();
                 if native {
                     params.layers.push(RecordLayer::Native);
                 }
@@ -1520,6 +1523,17 @@ impl Driver {
         Ok(window)
     }
 
+    /// Run `run` with `window` as the one the driver, as a connection, drives: a composed method
+    /// that names its window is run over the connection, whose own window stands again after it.
+    pub(crate) fn connected_to<T>(
+        &mut self,
+        window: WindowId,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let own = self.connection_window.replace(window);
+        self.run_then(run, |driver| driver.connection_window = own)
+    }
+
     /// The OS lane the session's OS input goes through, when it has one.
     #[must_use]
     pub fn lane_name(&self) -> Option<&str> {
@@ -1617,6 +1631,10 @@ fn holds_for(method: &str, params: &Value) -> Duration {
                 .map_or(Duration::ZERO, |p| timeout(p.timeout_ms));
         }
         method::InputPerformActions::NAME => return held::<InputParams>(params),
+        method::AuditTextScale::NAME => {
+            return serde_json::from_value::<TextScaleParams>(params.clone())
+                .map_or(Duration::ZERO, |params| params.holds_for());
+        }
         method::AppCheck::NAME => {
             // None at all are the defaults, as the run reads them.
             return serde_json::from_value::<Option<CheckParams>>(params.clone())

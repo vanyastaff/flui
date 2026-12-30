@@ -170,6 +170,14 @@ pub(crate) enum AgentError {
         /// Why, for people.
         reason: &'static str,
     },
+    /// Input is recorded, or a window is emulated, and the call asks for the other: a recording
+    /// tells no emulation, so its replay would lay the window out differently (ADR-0605). It
+    /// succeeds once the one that stands ends.
+    #[error("{reason}")]
+    RecordingAndEmulation {
+        /// Which one stands, for people.
+        reason: &'static str,
+    },
     /// The render tree was busy (a layout was in progress) when the hit-test
     /// asked for it; the same call can succeed after the frame.
     #[error("the render tree was busy")]
@@ -365,6 +373,7 @@ impl AgentError {
             | Self::NumbersSpent { .. }
             | Self::TreeBusy(_)
             | Self::DialogBusy
+            | Self::RecordingAndEmulation { .. }
             | Self::SnapshotBusy => ErrorCode::Busy,
             Self::InputPartial { failure, .. } | Self::AfterFocus(failure) => failure.code(),
             Self::InputFailed(answer) => answer.code,
@@ -422,6 +431,7 @@ impl AgentError {
             | Self::RuntimeLeasesFull
             | Self::DriverSeatTaken
             | Self::TreeBusy(_)
+            | Self::RecordingAndEmulation { .. }
             | Self::DialogBusy
             | Self::SnapshotBusy
             | Self::SnapshotTimedOut => Retry::Soon,

@@ -477,10 +477,10 @@ evidence = "The scripted engine runs the rules and the life of a page in `flui-p
 
 [[group.section.row]]
 id = "video-inside-the-ui"
-unheld = { web = "the player's tests run in Chrome in the full lane of `main`" }
+unheld = { windows = "the player's own rows run over Media Foundation in the nightly Windows lane (`flui-video`)", web = "the player's tests run in Chrome in the full lane of `main`" }
 feature = 'Video inside the UI, played by the system'
-status = { windows = "missing", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "partial", headless = "yes" }
-note = "`Video`, `VideoView` and `VideoProgress` over a player of `flui-video` (ADR-0604): the system shows the picture under the interface, so a video that plays builds nothing and asks for no frame, its position is a place, a moment and a speed, and one that nobody sees stands still and gives its decoder back after others. On the Web it is a `<video>` element, which plays what the browser can and waits for a press where a film is heard. The other systems have no player yet and refuse a video with `NotYetOnThisHost`, whose place shows its placeholder."
+status = { windows = "partial", macos = "missing", wayland = "missing", x11 = "missing", ios = "missing", android = "missing", web = "partial", headless = "yes" }
+note = "`Video`, `VideoView` and `VideoProgress` over a player of `flui-video` (ADR-0604): the system shows the picture under the interface, so a video that plays builds nothing and asks for no frame, its position is a place, a moment and a speed, and one that nobody sees stands still and gives its decoder back after others. On the Web it is a `<video>` element, which plays what the browser can and waits for a press where a film is heard. On Windows it is Media Foundation's media engine, which draws by the graphics card into a buffer of its own that the window shows as it is, and plays files, addresses and HLS streams. The other systems have no player yet and refuse a video with `NotYetOnThisHost`, whose place shows its placeholder."
 evidence = "The scripted player runs the rules, the holds, the position and the life of a video in `flui-platform` (`video`) and the widgets in `flui-widgets` (`video`), on every pull request."
 
 [[group.section]]

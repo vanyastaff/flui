@@ -449,6 +449,11 @@ pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
 ///
 /// Red-check: mint the press of a key from `ContactRegistry::presses`, and the second click of the
 /// replay is named by the id the key took.
+/// ```diff
+/// src/input/assembly/registry.rs
+/// -self.key_presses.next().ok()
+/// +self.presses.next().ok()
+/// ```
 pub fn a_key_between_two_clicks_leaves_the_replay_their_names() {
     let presses = |events: &[PlatformInput]| -> Vec<_> {
         let pointers = events.iter().filter_map(PlatformInput::as_pointer);

@@ -400,22 +400,23 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - In a browser: a page is shown under `WebPageRules::anywhere` alone, its address, title, history and failure are never told, `go_back` and `go_forward` do nothing, and a reload is the target again. A page that rests goes on sounding. Without `Element.moveBefore` (Safari) it is ended, and loads anew as it is shown again. A page whose server forbids frames (`X-Frame-Options`, `frame-ancestors`) shows the browser's error, and is told finished. A page of the application's own origin can reach the application's document, as any code of that origin can.
 - A page has no camera, download, popup or print, and no way for the application to run a script in it or to choose where its cookies are kept.
 
-### A video plays in a browser alone
+### A video plays on Windows and in a browser alone
 
 > **Environments:** all · **Who it hurts:** Apps with a film, a lesson, a feed of clips or a camera's stream · **Parity:** [Windows](platform-parity.md#windows)
 
-- [ADR-0604](adr/ADR-0604-a-video-is-an-object-the-application-holds-the-system-plays-it-and-its-position-is-an-anchor.md) is built for the browser's `<video>` (`crates/flui-video/src/web.rs`) and the scripted player: `Video`, `VideoView`, `VideoProgress`, the rules, the holds, the anchor of the position and the life of a player.
-- Windows, macOS and iOS have no player yet and refuse a video with `NotYetOnThisHost`; X11, Wayland and Android have no native view to show one in either.
+- [ADR-0604](adr/ADR-0604-a-video-is-an-object-the-application-holds-the-system-plays-it-and-its-position-is-an-anchor.md) is built for Windows' Media Foundation (`crates/flui-video/src/windows.rs`), the browser's `<video>` (`crates/flui-video/src/web.rs`) and the scripted player: `Video`, `VideoView`, `VideoProgress`, the rules, the holds, the anchor of the position and the life of a player.
+- macOS and iOS have no player yet and refuse a video with `NotYetOnThisHost`; X11, Wayland and Android have no native view to show one in either.
 - There is no protected video, no choice of tracks and captions, no picture in picture, AirPlay or casting, no use of the system's media keys and lock screen, no playing on in the background of a phone, and no picture is taken out of a video.
 - A picture under the interface is not blurred, turned in perspective or read back ([native views](#native-views-inside-the-ui-web-view-map-video-are-missing-on-wayland-and-android)).
+- On Windows: `Heard::Mixed` changes nothing, a server that does not answer is told after 16 seconds, and the place of a film with pictures that refer to later ones begins some pictures after zero. Owed: a Windows N, whose refusal no run has shown, a graphics device that goes while a film plays, a machine without a sound device, and Windows 10.
 - In a browser: `Heard::Mixed` changes nothing, a video that is heard waits for a press, and a file of the device is not played. A failure of the network and one of the film's own format are told apart only where the browser does. Firefox and Safari have not run it.
 
-### Video and external content never reach an OS compositor layer
+### An external texture never reaches an OS compositor layer
 
 > **Environments:** all · **Who it hurts:** Video, camera and streaming apps; battery life during playback · **Parity:** [Windows](platform-parity.md#windows)
 
-- FLUI composites every pixel itself into one GPU surface per window. An external texture's frame is a CPU image, copied to the GPU each time it changes ([ADR-0233](adr/ADR-0233-external-texture-registry.md)), or a GPU surface its producer lends, which the device samples in place ([ADR-0444](adr/ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md); [which devices import one](#a-lent-gpu-surface-has-been-sampled-on-d3d12-only-dma-buf-iosurface-and-ahardwarebuffer-owe-hardware-runs)). Either way the GPU composes the frame: it never reaches the display's hardware overlay planes, which players use to scan out without the GPU composing a frame.
-- No host gives content its own OS layer: no DirectComposition visual on Windows, no content `CALayer` under the window's Metal layer on macOS and iOS, no `wl_subsurface` for content on Wayland (the native host's subsurfaces carry only its client-side title bar and borders), no `SurfaceControl` on Android, and no DOM element over the canvas on the Web.
+- FLUI composites every pixel itself into one GPU surface per window, but for a [native view](#native-views-inside-the-ui-web-view-map-video-are-missing-on-wayland-and-android), the picture of a `Video` among them, which the system composes. An external texture's frame is a CPU image, copied to the GPU each time it changes ([ADR-0233](adr/ADR-0233-external-texture-registry.md)), or a GPU surface its producer lends, which the device samples in place ([ADR-0444](adr/ADR-0444-an-external-surface-is-lent-for-one-access-that-ends-when-the-gpu-has-run-the-frames-that-sampled-it.md); [which devices import one](#a-lent-gpu-surface-has-been-sampled-on-d3d12-only-dma-buf-iosurface-and-ahardwarebuffer-owe-hardware-runs)). Either way the GPU composes the frame: it never reaches the display's hardware overlay planes, which players use to scan out without the GPU composing a frame.
+- No host gives such a texture an OS layer of its own: no DirectComposition visual on Windows, no `CALayer` on macOS and iOS, no `wl_subsurface` on Wayland (the native host's subsurfaces carry only its client-side title bar and borders), no `SurfaceControl` on Android, and no DOM element on the Web.
 - Not scheduled. The ADR that brings it decides how a layer the OS composes sits in the retained scene (its clip, its order with FLUI's own content above and below it, its damage), and takes the place and the hole of [native views](#native-views-inside-the-ui-web-view-map-video-are-missing-on-wayland-and-android).
 
 ### A lent GPU surface has been sampled on D3D12 only; DMA-BUF, IOSurface and AHardwareBuffer owe hardware runs
@@ -851,6 +852,26 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The build runs in the terminal's foreground group, where cargo may ask for a password, so nothing holds it: a `flui` that is killed leaves cargo and its compilers to finish. `SIGTERM` stops cargo alone, and the compilers it started end by themselves. Under `--watch` the build is in a group of its own and ends with `flui`, as a test does.
 - A terminal closed on a running test ends `flui` on macOS and the BSDs as a kill does (`crates/flui-cli/src/interrupt.rs`). That the test ends then is held by a test that kills `flui`; a terminal closed on macOS was not run.
 
+### What breaks at larger text is found only where the audit is asked for
+
+> **Environments:** all · **Who it hurts:** Application authors who expect `flui check`, an exploration or a test's end to judge a screen at larger text · **Parity:** none (a development tool)
+
+- `audit.text_scale` (ADR-0605 §3) runs where a test, a script or a model asks for it. The end checks of a test (`EndChecks`), an exploration (`Explore::audits`) and `flui check` judge a screen at the scale it is shown at.
+- A pass says that nothing mounted now, at the offsets the lists stand at, breaks a rule at those scales. It does not say that the text grew: a subtree under a `MediaQuery` of its own and a `RichText` keep the sizes their author gave them, and no rule tells one that should have grown.
+- An exploration that audits each screen at larger text has two traps. A defect is confirmed by playing its steps again, which has to audit at the scale that showed it, since at any other it does not appear. And a layout at another scale may move what the walk acts on off the screen or unmount it, so the screen has to be given back, settled, and its elements found again before the next step.
+- A tap the application installs itself (`InputTaps::install`) while a window is emulated is not refused, and its recording does not name the emulation. A client's recording is refused (ADR-0605 §2).
+- The entry closes when `EndChecks`, `Explore` and `flui check` take text scales, each with a test of the two traps, and an audit names the texts that kept their size.
+
+### A data table's rows and a toolbar's overflow button do not grow with the text
+
+> **Environments:** all · **Who it hurts:** People who read at larger text, in applications with a `DataTable`, `ToolbarItems` or `ToolbarPages` in a narrow window · **Parity:** none (found by the audit at twice the text)
+
+- A data row of a `DataTable` or a `SliverDataTable` is 48 px high unless the application gives another `data_row_max_height`, so a cell whose text wraps at a larger scale is painted past its row.
+- A `DataTable` wider than its window has nothing to scroll it sideways: at twice the text on a phone its last column stands past the edge.
+- The buttons `ToolbarItems` and `ToolbarPages` put beside what did not fit are as wide as their glyph and its padding, 37 and 33 px at twice the text, under the 44 px a target needs. A larger text is only what makes the toolbar need them.
+- `no_page_breaks_a_layout_rule_at_twice_the_text` (`examples/gallery/tests/pages.rs`) lists each of these with its reason and fails once one is gone.
+- The entry closes when that list has only the `text` page, whose story cuts its lines on purpose.
+
 ### The trail of an act misses what runs without an event context
 
 > **Environments:** all · **Who it hurts:** Agents and people who ask which code of the application an input ran · **Parity:** none (a development tool)
@@ -984,7 +1005,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - **ADR-0572 §3.** A miss of `perf-gates` over main is reported without the commit that brought it: `tools/perf-culprit.sh` searches only the counts of `perf-counts`, since a run of the instructions is a release build under callgrind. A count is wrong on main for up to a day before the nightly run reports it.
 - **ADR-0597 §4 and §5, the engines.** Built: §1 to §4, the `iframe`, WebView2 and WKWebView, the last not run yet. Linux and Android have none ([gaps](#a-web-page-is-not-shown-on-linux-and-android)).
 - **ADR-0603 §5, and the edges of §2 and §3.** `flui inspect` draws no time line and saves no file: `perf.read` is served and nothing of FLUI reads it yet. No perf scenario holds the cost of a time line on a screen of 2000 nodes; the bench `work_track` of `flui-foundation` is run by hand. No test holds the drain of the engine's sets through `flui-app`'s raster slot: the engine's scripted slots time no frame. The engine's inbox of sixteen undrained sets drops its oldest without a count, so redraws at ticks with no owner frame between them leave holes in the journal of frames that nothing tells. A sink is asked for what it timed only after a submit, so the steps and passes of a window's last frame wait for its next one, and a slot told to time its frames goes on doing so after `perf.stop` until its window's next frame.
-- **ADR-0604 §5 and §7, the players.** Built: §1 to §4, §6, and the browser's `<video>`. Windows, macOS and iOS have none, nor the audio session of iOS; the table of conformance over real players comes with the second one ([gaps](#a-video-plays-in-a-browser-alone)).
+- **ADR-0604 §5 and §7, the players.** Built: §1 to §4, §6, Windows' player, the browser's `<video>`, and the table of conformance, which Windows' runs. macOS and iOS have none, nor the audio session of iOS ([gaps](#a-video-plays-on-windows-and-in-a-browser-alone)).
 - **[ADR-0577](adr/ADR-0577-a-native-view-lies-under-the-windows-surface-and-shows-through-a-hole-the-frame-cuts-for-it.md) §4 and §7, native views on a system of their own.** Not built for Wayland and Android, and on Windows, macOS and iOS without the place in the semantics tree (§7): [what each lacks](#native-views-inside-the-ui-web-view-map-video-are-missing-on-wayland-and-android).
 
 ### A menu opened on a word stays where the word was
