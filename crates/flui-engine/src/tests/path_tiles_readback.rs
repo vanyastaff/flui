@@ -453,12 +453,8 @@ fn a_leaned_fill_stays_within_an_eighth_of_its_share() {
             bench
                 .painter
                 .follow_fills(Some(crate::record::batches::FillRoute::Triangles));
-            let (_, pixels) = bench.frame(draw);
-            assert_eq!(
-                bench.painter.fills_drawn(),
-                crate::record::batches::FillRoute::Triangles,
-                "{name}"
-            );
+            let (work, pixels) = bench.frame(draw);
+            assert!(work.multisample_passes > 0, "{name}: from triangles");
             bench.painter.follow_fills(None);
             let error = edge_error(&pixels, inside, 0.3);
             assert!(

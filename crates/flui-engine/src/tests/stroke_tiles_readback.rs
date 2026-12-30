@@ -452,8 +452,9 @@ fn the_triangles_of_a_stroke_are_those_of_its_outline() {
     };
     let mut by = |route| {
         bench.painter.follow_fills(Some(route));
-        let (_, pixels) = bench.frame(leaned);
-        assert_eq!(bench.painter.fills_drawn(), route);
+        let (work, pixels) = bench.frame(leaned);
+        let from_triangles = work.multisample_passes > 0;
+        assert_eq!(from_triangles, route == FillRoute::Triangles, "{route:?}");
         pixels
     };
     let (tiles, triangles) = (by(FillRoute::Tiles), by(FillRoute::Triangles));
@@ -463,7 +464,7 @@ fn the_triangles_of_a_stroke_are_those_of_its_outline() {
     assert!(tiles.iter().filter(|pixel| pixel[0] == 255).count() > 200);
 }
 
-/// A stroke as wide as two pixels has triangles however large it is: tiles doubled for its grid
+/// A stroke of a pixel and a half has triangles however large it is: tiles doubled for its grid
 /// to fit are not taken for a line four samples would lose, which would keep its whole
 /// frame on tiles.
 ///
@@ -480,8 +481,8 @@ fn a_thin_stroke_of_twelve_thousand_pixels_leaves_the_frame_its_triangles() {
     };
     let line = open(&[(10.0, 10.0), (12_000.0, 11_000.0), (60.0, 100.0)]);
     bench.painter.follow_fills(Some(FillRoute::Triangles));
-    let (_, pixels) = bench.frame(|painter| painter.draw_path(&line, &round(2.0)));
-    assert_eq!(bench.painter.fills_drawn(), FillRoute::Triangles);
+    let (work, pixels) = bench.frame(|painter| painter.draw_path(&line, &round(1.5)));
+    assert!(work.multisample_passes > 0, "from triangles");
     assert!(pixels.iter().any(|pixel| pixel[0] > 200), "the line draws");
 }
 

@@ -106,7 +106,7 @@ wider than a tile unit along either axis of the path (`TileScale::of`,
 smaller part of its tile then, so the edge is the same and a pixel adds up more pieces.
 
 Where the transform leans the path's axes past §2's bound, tile space leans too: along the shorter axis, as the
-transform draws them, it is sheared by a number of 1024ths that brings the two back near a right angle (`Lean`). The
+transform draws them, it is sheared by a multiple of 1/1024 that brings the two back near a right angle (`Lean`). The
 steps are coarse, a quarter to a half of how far the shorter axis stands off the longer, so a lean in motion keeps its
 tiles for a while. Curves are cut into straight pieces that lie
 within a thirty-second of a unit of them, closer where the transform stretches the path.
