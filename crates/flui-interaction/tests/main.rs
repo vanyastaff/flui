@@ -67,6 +67,7 @@ mod recognizer_lifecycle;
 #[path = "velocity_and_resampling.rs"]
 mod velocity_and_resampling;
 
+mod binding_and_mouse_regressions;
 mod binding_invariants;
 mod binding_services;
 mod drag_sessions;

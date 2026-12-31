@@ -178,10 +178,10 @@ impl GestureBinding {
                 // slop) is the scroll targets', whichever member the sweep of
                 // the release then picks.
                 if last.arbitration.is_some() {
-                    // A move still waiting for its frame may be the one that
-                    // crosses slop.
+                    // A move still waiting for its frame or resampler sample
+                    // may be the one that crosses slop.
                     let flushed = caught(|| {
-                        self.flush_pending_moves();
+                        self.flush_pending_input();
                     });
                     keep_first(first, flushed, "scroll-fed contact flush");
                 }

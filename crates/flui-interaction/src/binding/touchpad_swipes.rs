@@ -223,6 +223,24 @@ impl GestureBinding {
                     first_panic.resume();
                     return;
                 }
+                // Supersede any active pointer contact sharing this pointer ID
+                // before opening the swipe so their arenas do not collide.
+                if self.contacts.contains(pointer)
+                    || self.moves.contains_pointer(pointer)
+                    || arena.has_active(pointer)
+                {
+                    let cleanup = self.supersede(pointer);
+                    keep_first(
+                        &mut first_panic,
+                        cleanup,
+                        "touchpad swipe superseded contact teardown",
+                    );
+                    if self.close.is_closed() {
+                        path.retire_metadata(&mut first_panic);
+                        first_panic.resume();
+                        return;
+                    }
+                }
                 // If a displaced callback reentrantly opened a swipe on the same
                 // pointer or filled the table, evict once more, then refuse if
                 // reentrancy still leaves the pointer occupied or the table full.

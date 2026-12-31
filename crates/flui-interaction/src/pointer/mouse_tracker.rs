@@ -948,6 +948,7 @@ impl MouseTracker {
         state.last_position = position;
         state.inside_window = true;
         state.observation = observation;
+        inner.cursor_owner = CursorOwner::Physical(surface, pointer);
     }
 
     /// Updates the hover state `surface` holds for the move's source.

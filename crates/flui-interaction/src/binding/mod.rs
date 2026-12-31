@@ -1291,8 +1291,11 @@ impl GestureBinding {
                     // `Listener` and a nested `MouseRegion` fire in hit-test
                     // order relative to each other, not as two separate full
                     // passes.
-                    let delivered =
-                        self.dispatch_ephemeral_with_hover_interleaved(&event, &hit_test);
+                    let delivered = if self.is_hover_frozen() {
+                        self.dispatch_ephemeral(&event, &hit_test)
+                    } else {
+                        self.dispatch_ephemeral_with_hover_interleaved(&event, &hit_test)
+                    };
                     keep_first(&mut first_panic, delivered, "coalesced hover move");
                     hit_test.retire_metadata(&mut first_panic);
                     count += 1;
@@ -1750,6 +1753,13 @@ impl GestureBinding {
             self.cancel_orphaned_scroll_contacts(orphans, cancel.time, first);
             let native = self.pan_zooms.withdraw_source(source);
             self.retire_pan_zoom_sequences(native, first);
+            for swipe in self.touchpad_swipes.take_displaced(cancel.pointer.id) {
+                if self.close.withholds_delivery() {
+                    swipe.path.retire_metadata(first);
+                    continue;
+                }
+                self.cancel_touchpad_swipe(swipe, first);
+            }
         }
         self.handle_pointer_event_after_signal_withdrawal(surface, event, hit_test, first);
     }
@@ -1806,6 +1816,7 @@ impl GestureBinding {
                         CancelReason::DeviceRemoved,
                     ));
                     let delivered = caught(|| {
+                        let _dispatched = self.scoped_dispatched();
                         self.handle_pointer_event_after_signal_withdrawal(
                             contact.surface,
                             &cancel,
@@ -2793,6 +2804,8 @@ impl GestureBinding {
             }) else {
                 continue;
             };
+            let _dispatched = self.scoped_dispatched();
+            self.publish_contact_sequence(contact.pointer.id, contact.sequence.0, contact.surface);
             let delivered = self.cancel_claimed(contact.pointer, contact.time, token, owner);
             keep_first(&mut first, delivered, "claimed-contact cancellation");
         }
@@ -2891,7 +2904,11 @@ impl GestureBinding {
                     self.dispatch_on_cached_route(pointer_id, event)
                 }
                 Some(PendingMove::Hover { event, hit_test }) => {
-                    self.dispatch_ephemeral_with_hover_interleaved(event, hit_test)
+                    if self.is_hover_frozen() {
+                        self.dispatch_ephemeral(event, hit_test)
+                    } else {
+                        self.dispatch_ephemeral_with_hover_interleaved(event, hit_test)
+                    }
                 }
                 _ => FirstPanic::new(),
             }) {

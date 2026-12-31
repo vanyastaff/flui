@@ -215,6 +215,12 @@ fn raise_time(event: &mut PointerEvent, floor: u64) -> u64 {
             *update = measured_move(update, sample);
             return sample.time.as_nanos();
         }
+        PointerEvent::Cancel(cancel) => &mut cancel.time,
+        PointerEvent::Enter(signal) | PointerEvent::Leave(signal) => &mut signal.time,
+        PointerEvent::ButtonChange(change) => match change {
+            flui_platform::input::pointer::ButtonChange::Pressed(p) => &mut p.sample.time,
+            flui_platform::input::pointer::ButtonChange::Released(r) => &mut r.sample.time,
+        },
         _ => return floor,
     };
     *time = EventTime::from_nanos(time.as_nanos().max(floor));
