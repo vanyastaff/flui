@@ -299,7 +299,7 @@ fn a_watcher_that_panicked_is_joined_with_its_payload_contained() {
 #[test]
 fn a_watcher_ends_within_its_interval() {
     let path = scratch_artifact("ends-within-its-interval");
-    let (wake, _wakes) = channel_wake();
+    let (wake, wakes) = channel_wake();
     let watcher = ArtifactWatcher::spawn(
         &path,
         Duration::from_secs(40),
@@ -308,6 +308,13 @@ fn a_watcher_ends_within_its_interval() {
         FILE,
     )
     .expect("the watcher starts");
+    // One look, asked for ahead of its time, shows that the thread runs: it is in its wait again after it.
+    std::fs::write(&path, b"a rebuilt artifact").expect("write the artifact");
+    let thread = watcher.handle.as_ref().expect("the watcher has its thread");
+    thread.thread().unpark();
+    wakes
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the watcher looked");
     let asked = Instant::now();
     drop(watcher);
     assert!(
