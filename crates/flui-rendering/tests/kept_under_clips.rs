@@ -459,8 +459,8 @@ fn a_row_an_edge_cuts_keeps_its_node() {
 /// Red-check: cut every row in place.
 /// ```diff
 /// src/pipeline/owner/semantics/kept.rs
-/// -                holds == Holds::Whole || self.nodes.iter().all(|node| node.facts.follows_clips)
-/// +                holds == Holds::Whole || self.nodes.len() < 9
+/// -                        && self.nodes.iter().all(|node| node.facts.follows_clips)
+/// +
 /// ```
 ///
 /// Red-check: take a label of no area for one the clips cut with its row.
@@ -560,8 +560,8 @@ fn a_row_that_came_to_hold_a_region_is_described_again_where_it_is_cut() {
 /// Red-check: trust the arena to have a row as its own record does.
 /// ```diff
 /// src/pipeline/owner/semantics/kept.rs
-/// -            let is_cut_anew = node.facts.follows_clips && !edges_meet(&in_arena, &recorded);
-/// +            let is_cut_anew = false;
+/// -        let is_cut_anew = self.facts.follows_clips && !edges_meet(&in_arena, &recorded);
+/// +        let is_cut_anew = false;
 /// ```
 #[test]
 fn rows_cut_at_random_are_what_a_whole_walk_publishes() {
