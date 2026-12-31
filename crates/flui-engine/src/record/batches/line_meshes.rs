@@ -1,7 +1,7 @@
 //! A line mesh (`Canvas::draw_line_mesh`) and an area mesh (`Canvas::draw_area_mesh`): their points
 //! given a place on the GPU, and the width of lines found in device pixels.
 
-use flui_painting::{AreaMesh, LineMesh, LineWidth, paint::Paint, styling::Color};
+use flui_painting::{AreaMesh, LineMesh, LineStroke, paint::Paint, styling::Color};
 use glam::DMat2;
 
 use super::{DrawBatcher, RecordTarget, shader_fills::ShaderFillShape};
@@ -15,14 +15,14 @@ use crate::{
 };
 
 impl DrawBatcher {
-    /// Draws the lines of `mesh` as wide as `width` in `color`. Nothing of the mesh is copied but at
-    /// the first draw since its points left the GPU.
+    /// Draws the lines of `mesh` by `stroke` in `color`. Nothing of the mesh is copied but at the first
+    /// draw since its points left the GPU, and at the first by a pattern.
     pub(crate) fn draw_line_mesh(
         &mut self,
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
         mesh: &LineMesh,
-        width: &LineWidth,
+        stroke: &LineStroke,
         color: Color,
     ) {
         if mesh.is_empty() {
@@ -33,7 +33,7 @@ impl DrawBatcher {
             // Seen edge-on: a plane without a side to show, as for a path.
             return;
         }
-        let width = width.physical(scale) as f32;
+        let width = stroke.width.physical(scale) as f32;
         if !width.is_finite() {
             (target.segment.budget).record_error(RecordError::Geometry(GeometryError::NonFinite {
                 context: "line mesh width",
@@ -44,10 +44,13 @@ impl DrawBatcher {
         if width <= 0.0 || paint.color.alpha_f32() <= 0.0 {
             return;
         }
-        let Some(place) = self.place_lines(target, mesh) else {
+        let mut pen = LinePen::of_width(rgb(color), width);
+        if let Some(pattern) = stroke.pattern {
+            pen = pen.patterned(pattern, scale);
+        }
+        let Some(place) = self.place_lines(target, mesh, pen) else {
             return;
         };
-        let pen = LinePen::of_width(rgb(color), width);
         Self::push_mesh(
             target,
             state,
@@ -73,10 +76,10 @@ impl DrawBatcher {
             return;
         }
         let mesh = mesh.outline();
-        let Some(place) = self.place_lines(target, mesh) else {
+        let pen = LinePen::of_edge(rgb(color));
+        let Some(place) = self.place_lines(target, mesh, pen) else {
             return;
         };
-        let pen = LinePen::of_edge(rgb(color));
         for geometry in [
             ShaderFillGeometry::Area(place),
             ShaderFillGeometry::Lines(place),
@@ -85,9 +88,19 @@ impl DrawBatcher {
         }
     }
 
-    /// The place of `mesh` on the GPU; `None`, which fails the frame, where there is none for it.
-    fn place_lines(&mut self, target: &mut RecordTarget<'_>, mesh: &LineMesh) -> Option<LinePlace> {
-        let place = self.line_cache.place(mesh);
+    /// The place of what `pen` reads of `mesh` on the GPU; `None`, which fails the frame, where there is
+    /// none for it.
+    fn place_lines(
+        &mut self,
+        target: &mut RecordTarget<'_>,
+        mesh: &LineMesh,
+        pen: LinePen,
+    ) -> Option<LinePlace> {
+        let place = if pen.has_pattern() {
+            self.line_cache.place_with_lengths(mesh)
+        } else {
+            self.line_cache.place(mesh)
+        };
         if place.is_none() {
             target.segment.budget.record_error(RecordError::Limit {
                 resource: "points or triangles of a mesh",

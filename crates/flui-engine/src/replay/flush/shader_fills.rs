@@ -79,6 +79,8 @@ pub(crate) enum PreparedFill {
     /// The segments of a line mesh, which read nothing at group 1.
     Lines {
         points: PreparedLines,
+        /// How far along its line each of the points is, where a pattern is drawn.
+        lengths: Option<PreparedLines>,
         /// Group 2: what is this draw's own.
         block: DynamicUniformBinding,
     },
@@ -113,7 +115,15 @@ pub(crate) struct PreparedLines {
 impl PreparedLines {
     /// Those at `place` of the cache; `None` where it holds others by now.
     fn of(place: LinePlace, ctx: &ReplayContext<'_>) -> Option<Self> {
-        let (page, points) = ctx.line_cache?.placed(place)?;
+        Self::on(ctx.line_cache?.placed(place)?)
+    }
+
+    /// The lengths along the lines of those at `place`.
+    fn lengths_of(place: LinePlace, ctx: &ReplayContext<'_>) -> Option<Self> {
+        Self::on(ctx.line_cache?.placed_lengths(place)?)
+    }
+
+    fn on((page, points): (&wgpu::Buffer, Range<u32>)) -> Option<Self> {
         Some(Self {
             page: page.clone(),
             bytes: u64::from(points.start) * LINE_POINT_BYTES
@@ -122,9 +132,11 @@ impl PreparedLines {
         })
     }
 
-    /// Binds the points once for each of the four a segment reads, each a point further on.
-    fn bind(&self, pass: &mut CountedPass<'_>) {
-        for (slot, start) in (0..4).zip((self.bytes.start..).step_by(LINE_POINT_BYTES as usize)) {
+    /// Binds the points once for each of `slots`, the first to the point `skipped` further on than the
+    /// first of all, and each after it a point further on.
+    fn bind(&self, slots: Range<u32>, skipped: u64, pass: &mut CountedPass<'_>) {
+        let first = self.bytes.start + skipped * LINE_POINT_BYTES;
+        for (slot, start) in slots.zip((first..).step_by(LINE_POINT_BYTES as usize)) {
             pass.set_vertex_buffer(slot, self.page.slice(start..self.bytes.end));
         }
     }
@@ -137,8 +149,21 @@ fn prepare_mesh(fill: &ShaderFill, pen: LinePen, ctx: &mut ReplayContext<'_>) ->
         return PreparedFill::Refused;
     };
     let ShaderFillGeometry::Area(place) = fill.geometry else {
+        let lengths = if pen.has_pattern() {
+            let lengths = place.and_then(|place| PreparedLines::lengths_of(place, ctx));
+            if lengths.is_none() {
+                return PreparedFill::Refused;
+            }
+            lengths
+        } else {
+            None
+        };
         let block = prepare_line_mesh(fill, pen, ctx);
-        return PreparedFill::Lines { points, block };
+        return PreparedFill::Lines {
+            points,
+            lengths,
+            block,
+        };
     };
     let triangles = ctx
         .line_cache
@@ -164,8 +189,9 @@ enum FillVertices<'a> {
     Patches(u32),
     /// The tiles of a path.
     Tiles(PlacedTiles<'a>),
-    /// The points of a line mesh, a segment an instance.
-    Lines(&'a PreparedLines),
+    /// The points of a line mesh, a segment an instance, and the lengths along its lines where a pattern
+    /// is drawn.
+    Lines(&'a PreparedLines, Option<&'a PreparedLines>),
     /// The points of an area mesh, and the page of the indices.
     Area(&'a PreparedLines, &'a wgpu::Buffer),
 }
@@ -231,10 +257,10 @@ fn pipeline_of<'p>(
     let geometry = match &fill.paint {
         ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
         ShaderFillPaint::Patches(_) => return Ok(pipelines.gradient_patches(gpu, output)),
-        ShaderFillPaint::Pen(_) => {
+        ShaderFillPaint::Pen(pen) => {
             return Ok(match fill.geometry {
                 ShaderFillGeometry::Area(_) => pipelines.area_mesh(gpu, output),
-                _ => pipelines.line_mesh(gpu, output),
+                _ => pipelines.line_mesh(gpu, output, pen.has_pattern()),
             });
         }
         _ => (fill.geometry.kind())
@@ -505,10 +531,13 @@ impl GpuReplay {
                     )
                 }
                 ShaderFillGeometry::Lines(_) => {
-                    let PreparedFill::Lines { points, .. } = prepared else {
+                    let PreparedFill::Lines {
+                        points, lengths, ..
+                    } = prepared
+                    else {
                         continue;
                     };
-                    (0..4, FillVertices::Lines(points))
+                    (0..4, FillVertices::Lines(points, lengths.as_ref()))
                 }
                 ShaderFillGeometry::Area(_) => {
                     let PreparedFill::Area {
@@ -563,8 +592,12 @@ impl GpuReplay {
             match geometry {
                 FillVertices::None => pass.draw(drawn, 0..1),
                 FillVertices::Patches(count) => pass.draw(drawn, 0..count),
-                FillVertices::Lines(points) => {
-                    points.bind(pass);
+                FillVertices::Lines(points, lengths) => {
+                    points.bind(0..4, 0, pass);
+                    if let Some(lengths) = lengths {
+                        // Of the two ends of the segment alone.
+                        lengths.bind(4..6, 1, pass);
+                    }
                     bound_vertices = None;
                     pass.draw(drawn, 0..points.segments);
                 }
@@ -884,7 +917,7 @@ fn prepare_line_mesh(
         placed: [x, y, left, top],
         color: [red, green, blue, alpha],
         half_width: pen.half_width(),
-        unused: [0.0; 3],
+        pattern: pen.pattern(),
         clip: fill.clip,
     };
     let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);

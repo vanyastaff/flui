@@ -12,7 +12,7 @@ segments of buildings in one feature, 9 000 of streets. How does a map draw them
 theme cost no more than they do over pictures?
 
 In scope: reading the format, a style in Rust, areas and lines. Words are a decision of their own (ADR-0628).
-Out: MapLibre's JSON styles, icons, dashes, heights, tiles of one file.
+Out: MapLibre's JSON styles, icons, heights, tiles of one file.
 
 ## Decision drivers
 

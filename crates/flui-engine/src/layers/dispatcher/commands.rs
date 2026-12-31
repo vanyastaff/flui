@@ -515,7 +515,7 @@ impl LayerDispatcher<'_> {
         transform: &Matrix4,
     ) {
         self.with_transform(transform, |painter| {
-            painter.draw_line_mesh(&lines.mesh, &lines.width, color);
+            painter.draw_line_mesh(&lines.mesh, &lines.stroke, color);
         });
     }
 

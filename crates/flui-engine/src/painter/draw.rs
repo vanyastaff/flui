@@ -873,11 +873,11 @@ impl super::FramePainter {
         );
     }
 
-    /// Draw the lines of `mesh` as wide as `width` in `color`.
+    /// Draw the lines of `mesh` by `stroke` in `color`.
     pub(crate) fn draw_line_mesh(
         &mut self,
         mesh: &flui_painting::LineMesh,
-        width: &flui_painting::LineWidth,
+        stroke: &flui_painting::LineStroke,
         color: flui_painting::styling::Color,
     ) {
         let super::RecordBorrows {
@@ -886,7 +886,7 @@ impl super::FramePainter {
             state,
             ..
         } = self.recording();
-        batcher.draw_line_mesh(&mut target, state, mesh, width, color);
+        batcher.draw_line_mesh(&mut target, state, mesh, stroke, color);
     }
 
     /// Fill the areas of `mesh` with `color`.

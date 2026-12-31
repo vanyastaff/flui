@@ -183,7 +183,7 @@ pub(super) fn draw(
             let mut lines = LineMesh::builder();
             lines.line([[left, bottom], [right, top], [right, bottom], [left, top]]);
             let mesh = lines.finish().expect("points within reach");
-            painter.draw_line_mesh(&mesh, &LineWidth::Local(3.0), color);
+            painter.draw_line_mesh(&mesh, &LineWidth::Local(3.0).into(), color);
         }
         22 => {
             let [left, top, right, bottom] =

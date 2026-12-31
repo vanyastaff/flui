@@ -18,6 +18,13 @@ struct MeshPen {
     color: vec4<f32>,
     // Of lines, in device pixels. An area has none.
     half_width: f32,
+    // The rest is of lines drawn by a pattern alone (`line_pattern.wgsl`). How long one is, in units of
+    // the mesh; below zero where it goes against the line.
+    every: f32,
+    // What part of it is a dash; none where it is an arrow.
+    dash: f32,
+    // Device pixels in a unit of the mesh.
+    scale: f32,
     clip: ClipShape,
 }
 

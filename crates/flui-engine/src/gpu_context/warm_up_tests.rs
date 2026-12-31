@@ -993,7 +993,7 @@ fn wide_mipmap_scene() -> Scene {
 }
 
 fn line_mesh_scene() -> Scene {
-    use flui_painting::{AreaMesh, LineMesh, LineWidth};
+    use flui_painting::{AreaMesh, LineMesh, LinePattern, LineWidth};
 
     let mut lines = LineMesh::builder();
     lines.line([[4.0, 4.0], [28.0, 20.0]]);
@@ -1001,14 +1001,25 @@ fn line_mesh_scene() -> Scene {
     let mut areas = AreaMesh::builder();
     (areas.area(&[[[4.0, 4.0], [28.0, 8.0], [10.0, 28.0]]])).expect("an area within reach");
     let areas = areas.finish();
+    let dashes = LinePattern::dashes(2.0, 1.0).expect("two lengths");
     picture(|canvas| {
         canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.draw_line_mesh(
+            &mesh,
+            LineWidth::Physical(3.0).patterned(dashes),
+            Color::RED,
+        );
         canvas.draw_area_mesh(&areas, Color::RED);
         canvas.clip_rrect(RRect::from_rect_circular(
             Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
             6.0,
         ));
         canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.draw_line_mesh(
+            &mesh,
+            LineWidth::Physical(3.0).patterned(dashes),
+            Color::RED,
+        );
         canvas.draw_area_mesh(&areas, Color::RED);
     })
 }

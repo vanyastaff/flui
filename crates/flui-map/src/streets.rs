@@ -1,5 +1,6 @@
 //! A style for tiles of the [Shortbread](https://shortbread-tiles.org/schema/1.0/) schema.
 
+use flui_sdk::painting::LinePattern;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::{FontStyle, FontWeight, TextStyle};
 
@@ -159,6 +160,7 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
             ByZoom::new([(14.0, 0.0), (15.0, 0.7), (17.0, 1.6), (20.0, 6.0)]),
             p.path,
         )
+        .pattern(dashes(3.0, 1.5))
         .from_zoom(14.0),
     );
     // A road under the ground is a faint band, so that it does not end at a tunnel's mouth.
@@ -204,17 +206,62 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
         ]),
         p.rail,
     ));
-    layers.push(
-        MapLayer::lines(
-            "boundaries",
-            ByZoom::new([(2.0, 0.6), (8.0, 1.4), (14.0, 2.4)]),
-            p.border,
-        )
-        .only("admin_level", [2.0])
-        .but_not("maritime", [true]),
-    );
+    layers.extend(one_ways(p));
+    layers.extend(borders(p));
     layers.extend(words(p));
     MapStyle::new(p.ground).layers(layers)
+}
+
+fn dashes(on: f64, off: f64) -> LinePattern {
+    LinePattern::dashes(on, off).expect("two lengths above zero")
+}
+
+/// Arrows on the streets that are driven one way. `oneway` is true of those too that go against their line,
+/// which `oneway_reverse` tells.
+fn one_ways(p: &MapPalette) -> [MapLayer; 2] {
+    let arrows = LinePattern::arrows(26.0).expect("room for an arrow");
+    let layer = |pattern| {
+        let kinds = (CLASSES.iter()).flat_map(|class| class.kinds.iter().copied());
+        MapLayer::lines(
+            "streets",
+            ByZoom::new([(16.0, 4.5), (18.0, 6.0), (20.0, 11.0)]),
+            Color::lerp(p.street, p.words, 0.45),
+        )
+        .pattern(pattern)
+        .only("kind", kinds)
+        .but_not("tunnel", [true])
+        .from_zoom(16.0)
+    };
+    [
+        layer(arrows)
+            .only("oneway", [true])
+            .but_not("oneway_reverse", [true]),
+        layer(arrows.backwards()).only("oneway_reverse", [true]),
+    ]
+}
+
+/// Between countries a whole line, or a dashed one where they do not agree, and between the parts of a
+/// country a faint dashed one.
+fn borders(p: &MapPalette) -> [MapLayer; 3] {
+    let layer = |level: f64, width: &[(f64, f64)], color| {
+        MapLayer::lines("boundaries", ByZoom::new(width.iter().copied()), color)
+            .only("admin_level", [level])
+            .but_not("maritime", [true])
+    };
+    let countries = || layer(2.0, &[(2.0, 0.6), (8.0, 1.4), (14.0, 2.4)], p.border);
+    [
+        layer(
+            4.0,
+            &[(7.0, 0.6), (10.0, 1.0), (14.0, 1.4)],
+            Color::lerp(p.ground, p.border, 0.6),
+        )
+        .pattern(dashes(5.0, 3.0))
+        .from_zoom(7.0),
+        countries().but_not("disputed", [true]),
+        countries()
+            .only("disputed", [true])
+            .pattern(dashes(4.0, 3.0)),
+    ]
 }
 
 /// The names, the least first: a greater one is given room before it.
