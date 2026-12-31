@@ -18,16 +18,16 @@ use flui_layer::{
     SceneWriter, ShaderMaskLayer, SurfaceKey, TransformLayer,
 };
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
+    AreaMesh, BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
     paint::{
-        BlendMode, BlurStyle, ColorFilter, FilterLength, FragmentProgram, Image, ImageFilter,
-        MaskFilter, Paint, Path, Shader, TileMode,
+        BlendMode, BlurStyle, ColorFilter, ColorLut, ColorMatrix, FilterAmount, FilterLength,
+        FragmentProgram, Image, ImageFilter, MaskFilter, Paint, Path, Shader, TileMode,
     },
     styling::Color,
     typography::{TextSpan, TextStyle},
 };
 
-use super::page::{Ink, Item, Kind, SIDE, Shape, Under};
+use super::page::{Ink, Item, Kind, SIDE, Shape, Step, Steps, Under};
 use crate::{
     frame::damage::FramePlan,
     headless::HeadlessRenderer,
@@ -46,6 +46,7 @@ pub(super) struct Contents {
     image: Image,
     words: Arc<ShapedParagraph>,
     shade: FragmentProgram,
+    table: ColorLut,
 }
 
 impl Contents {
@@ -55,6 +56,11 @@ impl Contents {
             image: Image::from_rgba8(4, 4, [200, 90, 10, 255, 10, 60, 220, 128].repeat(8)),
             words: shaped_paragraph(&FontCollection::new(), words),
             shade: FragmentProgram::try_new("shade", SHADE, 0).expect("a valid program"),
+            table: ColorLut::try_from_1d_rgba8(std::array::from_fn(|at| {
+                let level = (at / 4) as u8;
+                if at % 4 == 3 { level } else { 255 - level }
+            }))
+            .expect("a table"),
         }
     }
 }
@@ -255,7 +261,7 @@ fn effect(under: Under, contents: &Contents) -> Effect {
             edges,
         ))
         .into(),
-        Under::Grow(radius) => ImageFilterLayer::new(ImageFilter::dilate(length(radius))).into(),
+        Under::Filter(steps) => ImageFilterLayer::new(filter(steps, contents)).into(),
         Under::Shade => ImageFilterLayer::new(
             ImageFilter::try_program(contents.shade.shader(), 0.0, 0.0).expect("no reach"),
         )
@@ -263,12 +269,36 @@ fn effect(under: Under, contents: &Contents) -> Effect {
         Under::Tint(color, blend_mode) => {
             ColorFilterLayer::new(ColorFilter::Mode { color, blend_mode }).into()
         }
-        Under::Glass { area, sigma, mode } => {
-            BackdropFilterLayer::new(ImageFilter::blur(length(sigma)), mode, area).into()
-        }
+        Under::Glass {
+            area,
+            filter: steps,
+            mode,
+        } => BackdropFilterLayer::new(filter(steps, contents), mode, area).into(),
         Under::Mask(area) => {
             ShaderMaskLayer::new(ramp(area, Color::BLACK), BlendMode::DstIn, area).into()
         }
+    }
+}
+
+fn filter(steps: Steps, contents: &Contents) -> ImageFilter {
+    let length = FilterLength::new;
+    let mut steps: Vec<_> = (steps.into_iter().flatten())
+        .map(|step| match step {
+            Step::Blur(sigma, edges) => {
+                ImageFilter::blur_with_tile_mode(length(sigma), length(sigma), edges)
+            }
+            Step::Grow(radius) => ImageFilter::dilate(length(radius)),
+            Step::Shrink(radius) => ImageFilter::erode(length(radius)),
+            Step::Hue(degrees) => {
+                ImageFilter::matrix(ColorMatrix::hue_rotate(FilterAmount::new(degrees as f32)))
+            }
+            Step::Table => ImageFilter::ColorLut(contents.table.clone()),
+        })
+        .collect();
+    if steps.len() == 1 {
+        steps.remove(0)
+    } else {
+        ImageFilter::Compose(steps)
     }
 }
 
@@ -292,6 +322,25 @@ fn star(area: Rect<f64>) -> Path {
     path.line_to(Point::new(area.right(), area.center().y));
     path.close();
     path
+}
+
+/// A slanted area with a slanted hole.
+fn land(area: Rect<f64>) -> AreaMesh {
+    let slanted = |by: f64| {
+        let part = area.inflate(-by, -by);
+        [
+            [part.left(), part.center().y],
+            [part.center().x, part.top()],
+            [part.right(), part.center().y],
+            [part.center().x, part.bottom()],
+        ]
+        .map(|at| at.map(|along| along as f32))
+    };
+    let hole = area.width().min(area.height()) / 4.0;
+    let mut land = AreaMesh::builder();
+    land.area(&[slanted(0.0), slanted(hole)])
+        .expect("two rings of finite points");
+    land.finish()
 }
 
 fn draw(canvas: &mut Canvas, ink: Ink, contents: &Contents) {
@@ -357,6 +406,23 @@ fn draw(canvas: &mut Canvas, ink: Ink, contents: &Contents) {
             &fill
                 .with_mask_filter(MaskFilter::blur(BlurStyle::Normal, 2.0).expect("a finite blur")),
         ),
+        // It has no blend mode: it covers what is under it.
+        Shape::Land => canvas.draw_area_mesh(&land(area), color),
+        // It has no blend mode either: a colour one sees through is that of the glyphs.
+        Shape::Street => {
+            let words = &contents.words;
+            let (wide, tall) = (words.size().width + 8.0, words.size().height);
+            let line = [(0.0, 0.0), (0.4, 0.5), (1.0, 0.7)]
+                .map(|(x, y)| area.min + Offset::new(x * wide, y * wide / 2.0));
+            let (street, at) =
+                (words.along(&line, 2.0, tall / 2.0)).expect("a line longer than it");
+            canvas.draw_paragraph(
+                &Arc::new(street.halo(1.5).expect("a width")),
+                at,
+                Color::WHITE,
+            );
+            canvas.draw_paragraph(&Arc::new(street), at, color);
+        }
         Shape::Turned => {
             canvas.save();
             canvas.clip_rrect(RRect::from_rect_circular(area, 6.0));

@@ -57,7 +57,7 @@ fn fill(painter: &mut FramePainter, rect: Rect<f64>) {
     painter.draw_rect(rect, &Paint::fill(Color::RED).with_anti_alias(false));
 }
 
-/// Draws a blurred triangle that leans past what tiles are cut for (ADR-0512 §2): its mask is cut
+/// Draws a blurred triangle beside a point past the range of tiles (ADR-0512 §4): its mask is cut
 /// from triangles, whose buffers are the pool's, and it is a draw of its own.
 fn softened(painter: &mut FramePainter, [ax, ay, bx, by, cx, cy]: [f64; 6]) {
     let mut path = Path::new();
@@ -65,28 +65,10 @@ fn softened(painter: &mut FramePainter, [ax, ay, bx, by, cx, cy]: [f64; 6]) {
     path.line_to(Point::new(bx, by));
     path.line_to(Point::new(cx, cy));
     path.close();
+    path.move_to(Point::new(4.0e6, 0.0));
+    path.line_to(Point::new(4.0e6, 1.0));
     let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a blur");
-    painter.save();
-    painter.transform(&Matrix4::new(
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        -0.8,
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        0.0,
-        0.8 * ay,
-        0.0,
-        0.0,
-        1.0,
-    ));
     painter.draw_path(&path, &Paint::fill(Color::BLACK).with_mask_filter(blur));
-    painter.restore();
 }
 
 fn shadow(painter: &mut FramePainter) {
@@ -212,10 +194,11 @@ const ROWS: [Row; 12] = [
             );
         },
         holds: Buffers {
-            segments: 1,
+            // The segment of its layer, and the one that went on after it.
+            segments: 2,
             shadows: 0,
         },
-        made: 1,
+        made: 0,
     },
     Row {
         name: "a shadow",
@@ -341,7 +324,7 @@ const ROWS: [Row; 12] = [
 ///
 /// ```diff
 /// src/painter/layer/restore.rs
-/// -self.segment_pool.park_segment(empty);
+/// -self.segment_pool.park_segment(segment);
 /// ```
 ///
 /// ```diff

@@ -20,7 +20,9 @@ use super::payload::{
     self, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
     SpatialPlacement, SpriteAtlas, StoredPayload, TexturePlacement, VertexMesh,
 };
-use super::{BlurSigma, BorderBand, BoxShadowSide, DrawnLines, GlyphFill, ShapedParagraph};
+use super::{
+    AreaMesh, BlurSigma, BorderBand, BoxShadowSide, DrawnLines, GlyphFill, ShapedParagraph,
+};
 use super::{ColorFilter, ImageRepeat};
 use crate::display_list::{BlendMode, Clip, ClipOp, Paint, PointMode, TextureId};
 
@@ -492,6 +494,14 @@ pub enum DrawOp {
         color: Color,
     },
 
+    /// Fill areas that lie on the GPU with one opaque colour.
+    AreaMesh {
+        /// The areas.
+        areas: PayloadId<AreaMesh>,
+        /// Their colour.
+        color: Color,
+    },
+
     /// Fill entire canvas with a color (respects clipping).
     Color {
         /// Color to fill with.
@@ -582,6 +592,7 @@ impl DrawOp {
             Self::Vertices { mesh, .. } => Some(mesh.index()),
             Self::MeshGradient { mesh, .. } => Some(mesh.index()),
             Self::LineMesh { lines, .. } => Some(lines.index()),
+            Self::AreaMesh { areas, .. } => Some(areas.index()),
             Self::Atlas { atlas, .. } => Some(atlas.index()),
             Self::Spatial { spatial, .. } => Some(spatial.index()),
             Self::ImageFiltered { filter, .. } => Some(filter.index()),
@@ -636,6 +647,7 @@ impl DrawOp {
             Self::Vertices { mesh, .. } => *mesh = PayloadId::at(map(mesh.index())),
             Self::MeshGradient { mesh, .. } => *mesh = PayloadId::at(map(mesh.index())),
             Self::LineMesh { lines, .. } => *lines = PayloadId::at(map(lines.index())),
+            Self::AreaMesh { areas, .. } => *areas = PayloadId::at(map(areas.index())),
             Self::Atlas { atlas, .. } => *atlas = PayloadId::at(map(atlas.index())),
             Self::Spatial { spatial, .. } => *spatial = PayloadId::at(map(spatial.index())),
             Self::ImageFiltered { filter, .. } => *filter = PayloadId::at(map(filter.index())),

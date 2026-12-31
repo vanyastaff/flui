@@ -2,7 +2,7 @@
 //! over whole where nothing changed (ADR-0304 §2).
 //!
 //! A paint of a boundary appends the entries of each subtree side by side, so what a child of a
-//! parent with several left is one [`Stretch`] of the content. The next paint of the content
+//! parent with several left, and one painted in a space of its own, is one [`Stretch`] of the content. The next paint of the content
 //! comes to the child again. What a walk of the child records follows from the state of the
 //! render objects below it, their layout, and the [`Spot`] the child is painted at. So where the
 //! child owes no paint work and stands at the same spot, the stretch is copied out of the content
@@ -28,7 +28,7 @@ use flui_foundation::{PagedSlab, RenderId, SlotSet};
 use rustc_hash::FxHashMap;
 
 use super::super::eviction::evict_records;
-use super::reach::{Cull, Walked};
+use super::reach::{Cull, Reach, Walked};
 use super::{AnchorFrame, PaintSite};
 
 /// A place in what a paint makes of a boundary: how much of each of its lists stands before it.
@@ -149,6 +149,28 @@ impl From<PaintSite> for Spot {
     }
 }
 
+impl Spot {
+    /// Whether a walk of the subtree that was painted here, and `reached` that far, records the
+    /// same at `now`. `slots` says that it slotted a repaint boundary, whose record names the
+    /// space.
+    pub(super) fn records_alike(&self, now: &Self, reached: Reach, slots: bool) -> bool {
+        let (then, here) = (&self.surroundings, &now.surroundings);
+        let named = slots || then.anchor.is_some() || here.anchor.is_some();
+        stands_at(self.origin, now.origin)
+            && (!named || stands_at(then.space, here.space) && then.anchor == here.anchor)
+            && (then.cull.stands_at(here.cull)
+                || then.cull.shows_all(reached) && here.cull.shows_all(reached))
+    }
+}
+
+/// Whether `there` is the place `here` is. A place in a moved space is a difference of two large
+/// numbers that a scroll changed both of, so it comes back within their rounding and not exactly.
+/// Each is held against the place something was recorded at, so what is let through does not add up.
+pub(super) fn stands_at(here: Offset, there: Offset) -> bool {
+    const ROUNDING: f64 = 1.0 / 1_048_576.0;
+    (here.dx - there.dx).abs() <= ROUNDING && (here.dy - there.dy).abs() <= ROUNDING
+}
+
 /// Where a stretch begins in the content published before, and the paint that last walked what
 /// is in it.
 #[derive(Clone, Copy, Debug)]
@@ -184,7 +206,7 @@ impl Around {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stretch {
     /// The child whose stretch is the one around it. Which children leave one follows the number of
-    /// their siblings, so it may be another in the next paint.
+    /// their siblings and the space they are painted in, so it may be another in the next paint.
     pub(super) within: Option<RenderId>,
     /// Where it begins in the stretch around it.
     pub(super) start: Place,
@@ -208,13 +230,13 @@ struct Kept {
     surroundings: Option<u32>,
 }
 
-// One for each child in a content that has siblings there.
+// One for each child in a content that has siblings there or a space of its own.
 const _: () = assert!(size_of::<Kept>() == 168);
 
 /// Fewer stretches than these are not worth a search for the ones out of use.
 const FEWEST_DROPPED: usize = 64;
 
-/// The stretches of the children painted beside others, by child.
+/// The stretches of the children painted beside others or in a space of their own, by child.
 ///
 /// A child that shows nothing is forgotten, and what was kept of the children inside it is out of
 /// use with it, but nobody comes to each of them; nor does a paint to each child of a run that the

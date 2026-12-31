@@ -32,6 +32,8 @@
 - **Superseded-by:** [ADR-0452](ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md) §9,
   for §6's clause that grapheme and word boundaries come from ICU4X's segmenters only: they are
   those segmenters with one tailoring, a U+FFFC being a segment of its own.
+- **Superseded-by:** [ADR-0627](ADR-0627-the-words-of-a-script-without-spaces-are-told-by-dictionaries-a-feature-brings.md)
+  §2 and §3, for §6 only (its last sentence: dictionaries are built with a feature, and Parley is given them)
 - **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md) §3,
   for §3's "`PipelineOwner::new` and `new_with_capacity` take the handle" only: `try_new` and
   `try_new_with_capacity` take it, and the two named there exist in a testing build.

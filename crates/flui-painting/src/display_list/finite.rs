@@ -220,6 +220,7 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
         | DrawOp::Vertices { .. }
         | DrawOp::MeshGradient { .. }
         | DrawOp::LineMesh { .. }
+        | DrawOp::AreaMesh { .. }
         | DrawOp::Color { .. }
         | DrawOp::Paint { .. }
         | DrawOp::Atlas { .. }
@@ -246,6 +247,7 @@ impl DrawOp {
             // A payload is checked apart, by `payload_finite`.
             DrawOp::Border { .. }
             | DrawOp::LineMesh { .. }
+            | DrawOp::AreaMesh { .. }
             | DrawOp::ClipRRect { .. }
             | DrawOp::ClipRSuperellipse { .. }
             | DrawOp::ClipPath { .. } => true,
@@ -357,6 +359,7 @@ impl DrawOp {
             | DrawOp::BoxShadow { .. }
             | DrawOp::Points { .. }
             | DrawOp::LineMesh { .. }
+            | DrawOp::AreaMesh { .. }
             | DrawOp::Color { .. }
             | DrawOp::Paint { .. }
             | DrawOp::Spatial { .. }
@@ -452,9 +455,11 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
             atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
         }
         // The points were checked when the mesh was made.
-        StoredPayload::Lines(lines) => lines.width.is_finite(),
-        // Neither is built from a number that is not finite.
-        StoredPayload::ColorFilter(_) | StoredPayload::MeshGradient(_) => true,
+        StoredPayload::Lines(lines) => lines.stroke.width.is_finite(),
+        // None is built from a number that is not finite.
+        StoredPayload::ColorFilter(_)
+        | StoredPayload::MeshGradient(_)
+        | StoredPayload::Areas(_) => true,
         StoredPayload::Spatial(spatial) => match spatial {
             super::payload::SpatialPlacement::Scene3d(scene) => scene.is_finite(),
             super::payload::SpatialPlacement::CardScene3d(group) => group.is_finite(),

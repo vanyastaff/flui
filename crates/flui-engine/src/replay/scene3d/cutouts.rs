@@ -66,10 +66,10 @@ impl CutoutPipelines {
                 )
             })
         };
-        // WebGL2 has no `gl_SampleMask`, and OpenGL has one path wherever it runs.
-        let by_samples = match gpu.device().adapter_info().backend {
-            wgpu::Backend::Gl => BY_ALPHA,
-            _ => "fs_cutout_depth",
+        let by_samples = if names_samples(&gpu.device().adapter_info()) {
+            "fs_cutout_depth"
+        } else {
+            BY_ALPHA
         };
         let four_samples = || CutoutSampledPipelines {
             depth: Some(build(
@@ -108,6 +108,25 @@ impl CutoutPipelines {
                 ),
             },
         }
+    }
+}
+
+/// Whether the shaders of `adapter` name the samples a cut-out covers (ADR-0619 §2).
+pub(crate) fn names_samples(adapter: &wgpu::AdapterInfo) -> bool {
+    takes_a_sample_mask(adapter.backend, adapter.vendor, cfg!(windows))
+}
+
+/// Intel, as a PCI vendor.
+const INTEL: u32 = 0x8086;
+
+fn takes_a_sample_mask(backend: wgpu::Backend, vendor: u32, is_windows: bool) -> bool {
+    match backend {
+        // WebGL2 has no `gl_SampleMask`, and OpenGL has one path wherever it runs.
+        wgpu::Backend::Gl => false,
+        // Vulkan has the mask as an array, and naga 31 writes one number
+        // (VUID-SampleMask-SampleMask-04359). Intel's driver for Windows ends the program over it.
+        wgpu::Backend::Vulkan => !(is_windows && vendor == INTEL),
+        _ => true,
     }
 }
 
@@ -181,3 +200,34 @@ const ALPHA_ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
         11,
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::{INTEL, takes_a_sample_mask};
+    use wgpu::Backend;
+
+    /// The driver of an Intel for Windows is handed no sample mask through Vulkan: it ends the program as it builds
+    /// the pipeline. Every other device but OpenGL's is.
+    ///
+    /// Red-check: ask for the mask on every device of Vulkan.
+    /// ```diff
+    /// src/replay/scene3d/cutouts.rs
+    /// -wgpu::Backend::Vulkan => !(is_windows && vendor == INTEL),
+    /// +wgpu::Backend::Vulkan => true,
+    /// ```
+    #[test]
+    fn intels_vulkan_driver_for_windows_is_handed_no_sample_mask() {
+        const NVIDIA: u32 = 0x10de;
+        for (backend, vendor, is_windows, named) in [
+            (Backend::Vulkan, INTEL, true, false),
+            (Backend::Vulkan, INTEL, false, true),
+            (Backend::Vulkan, NVIDIA, true, true),
+            (Backend::Dx12, INTEL, true, true),
+            (Backend::Metal, INTEL, false, true),
+            (Backend::Gl, NVIDIA, true, false),
+        ] {
+            let answer = takes_a_sample_mask(backend, vendor, is_windows);
+            assert_eq!(answer, named, "{backend:?} {vendor:#x} {is_windows}");
+        }
+    }
+}

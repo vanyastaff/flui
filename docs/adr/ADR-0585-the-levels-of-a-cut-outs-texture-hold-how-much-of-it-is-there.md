@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Revised:** 2026-12-30: the vertices of a mesh have a part in the alpha (ADR-0607); the shader names the samples of a
-  cut-out (ADR-0619).
+  cut-out (ADR-0619); §2 has the size of the texture from the vertex stage.
 - **Superseded-by:** [ADR-0619](ADR-0619-a-cut-out-names-the-samples-it-covers-each-by-where-it-lies.md) §1 and §2 only for how a share becomes samples
 - **Supersedes:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   §2 only for what is covered where a texture is read past its first level
@@ -62,7 +62,9 @@ for every texel is there, and neither has one above the base alpha, for none is.
 What an alpha means depends on the level it is of, and WGSL does not say which one a sampler reads: an
 anisotropic one takes a finer level on a surface that turns away, and how fine is the device's choice. So
 `cutoutTexel` names the level. It reads two places along a pixel that is longer than wide on the texture,
-each of the level of half its length or of its width. The first level is read apart from the others, and
+each of the level of half its length or of its width. How many texels long a pixel is takes the size of the texture,
+which the vertex stage hands over: asked for in a fragment stage as long as `fs_cutout`, the compiler of an Adreno
+(Galaxy S21) answers with next to nothing, and every pixel was read as near. The first level is read apart from the others, and
 `past`, from nothing to one, says how far beyond it the pixel is.
 
 The coverage of a pixel is then one ramp about a middle:

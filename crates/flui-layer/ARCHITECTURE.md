@@ -346,7 +346,9 @@ takes the box of that to the box of its projected corners. A stored bound has no
 bound of a placed or slotted node, or of an effect in a content, says no more than "anywhere", its
 footprint is read by its parts (`scene/geometry/by_part.rs`), each through the whole chain from its own bound
 where it has one, and at most 1024 of them; a scope that holds more, or a part that draws anywhere, damages
-all its clips show.
+all its clips show. A filter inside a perspective reads and writes in the pixels it is drawn in, and
+both rects reach the surface through its cameras and motions; one that reaches past a clip around a camera, or
+past the surface, takes all that shows there (`scene/geometry/effect_space.rs`).
 A node's foreground filter inputs are read
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface

@@ -5,6 +5,7 @@ use flui_driver::protocol::events::{Event, FrameEvent, FrameRaster, GapEvent, In
 use flui_driver::protocol::input::{DeviceClass, InputKind, JournalEntry};
 use flui_driver::protocol::timeline::{
     FrameFact, FrameFactKind, TimedSpan, Timeline, TimelineJournal, WorkEntry, WorkKind,
+    WorkSubject,
 };
 use flui_driver::protocol::tree::WindowId;
 use std::sync::Arc;
@@ -684,4 +685,123 @@ fn the_engines_steps_are_added_up_by_their_names() {
         ]
     );
     assert_eq!((told.raster_us, told.gpu_us), (5.0, 110.0));
+}
+
+/// What an app says its work is about takes a bounded room here, however long the names are.
+#[test]
+fn the_subjects_that_are_kept_are_bounded() {
+    let mut work = TimeLine::of(window());
+    let mut answer = |numbers: std::ops::RangeInclusive<u64>| {
+        let mut told = Timeline::new(500);
+        let name = "n".repeat(64 * 1024);
+        told.subjects = numbers
+            .map(|seq| WorkSubject::new(seq, name.clone(), None))
+            .collect();
+        work.take(TimelineJournal::Subjects, told)
+    };
+    assert!(answer(1..=100));
+    assert!(answer(101..=200));
+    let kept: usize = work
+        .subjects()
+        .iter()
+        .map(|subject| subject.name.len())
+        .sum();
+    assert!(
+        kept > 6 << 20 && kept <= 8 << 20,
+        "{kept} bytes of names are kept"
+    );
+    assert!(work.subject(1).is_some() && work.subject(200).is_none());
+    assert_eq!(work.read_of(TimelineJournal::Subjects), Some(200));
+}
+
+/// A redraw is no first drawing of a frame whose own set came without its steps.
+#[test]
+fn a_redraw_after_an_emptied_set_is_a_redraw() {
+    let mut work = TimeLine::of(window());
+    let first = entry(1, 1, true, &[(10, 5.0, WorkKind::Phase, 0)]);
+    work.take(TimelineJournal::Work, of_work(vec![first]));
+    let mut submitted = fact(1, FrameFactKind::Submitted, 3);
+    submitted.segment = Some(1);
+    let emptied = fact(2, FrameFactKind::Steps, 3);
+    let mut redraw = fact(3, FrameFactKind::Steps, 3);
+    redraw.spans = vec![TimedSpan::new("encode", 5000, 100)];
+    work.take(
+        TimelineJournal::Frames,
+        of_frames(vec![submitted, emptied, redraw]),
+    );
+    let sheet = segments(&work);
+    assert_eq!(sheet[0].steps[0].set, 1);
+    assert_eq!(sheet[0].breakdown().raster_us, 0.0);
+}
+
+/// More facts than wait for their segments are lost, and the segments they were about say that they may
+/// have been handed over.
+#[test]
+fn a_segment_whose_fact_waited_too_long_may_have_been_submitted() {
+    let mut work = TimeLine::of(window());
+    let submits = (1..=4100).map(|number| {
+        let mut submitted = fact(number, FrameFactKind::Submitted, number);
+        submitted.segment = Some(number);
+        submitted
+    });
+    work.take(TimelineJournal::Frames, of_frames(submits.collect()));
+    assert_eq!(work.dropped(), 4);
+    let entries = (1..=4100).map(|number| {
+        entry(
+            number,
+            number,
+            true,
+            &[(number * 10, 5.0, WorkKind::Phase, 0)],
+        )
+    });
+    work.take(TimelineJournal::Work, of_work(entries.collect()));
+    for segment in work.segments() {
+        let is_lost = segment.number <= 4;
+        assert_eq!(segment.epoch.is_none(), is_lost, "{segment:?}");
+        assert_eq!(segment.may_have_been_submitted, is_lost, "{segment:?}");
+    }
+}
+
+/// Facts that wait take a bounded room, whatever an app names its steps.
+#[test]
+fn the_facts_that_wait_are_bounded_by_what_they_take() {
+    let mut work = TimeLine::of(window());
+    let mib = "n".repeat(1 << 20);
+    for seq in 1..=20 {
+        let mut steps = fact(seq, FrameFactKind::Steps, 7);
+        steps.spans = vec![TimedSpan::new(mib.clone(), 10, 5)];
+        work.take(TimelineJournal::Frames, of_frames(vec![steps]));
+    }
+    assert_eq!(
+        work.dropped(),
+        13,
+        "seven of 1 MiB fit in 8 with their rest"
+    );
+}
+
+/// The names of the steps that are kept take a bounded room: one that comes past it is said to be
+/// unnamed, and one that is known costs nothing more.
+#[test]
+fn the_names_of_steps_are_bounded() {
+    let mut work = TimeLine::of(window());
+    let first = entry(1, 1, true, &[(10, 5.0, WorkKind::Phase, 0)]);
+    work.take(TimelineJournal::Work, of_work(vec![first]));
+    let mut submitted = fact(1, FrameFactKind::Submitted, 3);
+    submitted.segment = Some(1);
+    work.take(TimelineJournal::Frames, of_frames(vec![submitted]));
+    let names = (0..20).map(|nth| format!("{nth:02}{}", "n".repeat(1 << 20)));
+    let names: Vec<String> = names.collect();
+    for (seq, name) in (2..).zip(names.iter().chain(&names)) {
+        let mut steps = fact(seq, FrameFactKind::Steps, 3);
+        steps.spans = vec![TimedSpan::new(name.clone(), 10, 5)];
+        work.take(TimelineJournal::Frames, of_frames(vec![steps]));
+    }
+    let sheet = segments(&work);
+    let steps = &sheet[0].steps;
+    assert_eq!(steps.len(), 40);
+    let kept: Vec<bool> = steps.iter().map(|step| step.name.len() > 1 << 20).collect();
+    let expected: Vec<bool> = (0..40).map(|at| at % 20 < 7).collect();
+    assert_eq!(kept, expected);
+    assert_eq!(&*steps[39].name, "a step whose name was not kept");
+    assert!(Arc::ptr_eq(&steps[0].name, &steps[20].name));
 }

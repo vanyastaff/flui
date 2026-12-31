@@ -9,7 +9,7 @@
 //!
 //! # Not implemented
 //!
-//! * Soft wrap and hyphens: `Text::wrap` and `Text::hyphens` are the run's own. Text width basis and text height behavior: `Text` has
+//! * Soft wrap: `Text::wrap` is the run's own. Text width basis and text height behavior: `Text` has
 //!   no counterpart properties yet; they join when it grows them.
 //! * An inheritance opt-out: the properties of a `TextStyle` are all optional and unset
 //!   ones always inherit via `merge`, so a run that wants no inheritance

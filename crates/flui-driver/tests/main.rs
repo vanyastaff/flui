@@ -75,6 +75,7 @@ mod orca;
 #[cfg(any(unix, windows))]
 mod os_answers;
 mod page_launch;
+mod perf_explain;
 mod pixels;
 mod policy;
 mod press_arguments;
@@ -95,6 +96,7 @@ mod socket;
 mod spoken;
 mod steps;
 mod time_line;
+mod time_line_file;
 mod trace;
 mod trace_bounds;
 mod trace_codegen;

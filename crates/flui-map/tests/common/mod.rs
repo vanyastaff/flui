@@ -1,5 +1,7 @@
 //! A map over a scripted server whose tiles say in their colour which they are.
 
+pub mod tile_writer;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -79,6 +81,8 @@ type Dress = Rc<dyn Fn(&Map, TileSource) -> BoxedView>;
 pub struct Page {
     camera: MapCamera,
     dress: Dress,
+    /// Whether it reads where its map came to rest, and is built again there.
+    reads: bool,
     out: Rc<Out>,
 }
 
@@ -103,7 +107,9 @@ impl StatefulView for Page {
 
 impl ViewState<Page> for PageState {
     fn build(&self, view: &Page, ctx: &dyn BuildContext) -> impl IntoView {
-        view.out.rests_at.set(Some(self.0.camera().get(ctx)));
+        if view.reads {
+            view.out.rests_at.set(Some(self.0.camera().get(ctx)));
+        }
         (view.dress)(&self.0, source())
     }
 }
@@ -174,9 +180,30 @@ impl World {
         window: WindowSpec,
         shows: impl Fn(&Map, TileSource) -> V + 'static,
     ) -> Self {
+        Self::mount(server, camera, window, shows, true)
+    }
+
+    /// The same in a page that is not built again as the map moves.
+    pub fn in_a_page_that_does_not_look<V: IntoView>(
+        server: ScriptedHttp,
+        camera: MapCamera,
+        window: WindowSpec,
+        shows: impl Fn(&Map, TileSource) -> V + 'static,
+    ) -> Self {
+        Self::mount(server, camera, window, shows, false)
+    }
+
+    fn mount<V: IntoView>(
+        server: ScriptedHttp,
+        camera: MapCamera,
+        window: WindowSpec,
+        shows: impl Fn(&Map, TileSource) -> V + 'static,
+        reads: bool,
+    ) -> Self {
         let out = Rc::new(Out::default());
         let page = Page {
             camera,
+            reads,
             dress: Rc::new(move |map, source| shows(map, source).into_view().boxed()),
             out: Rc::clone(&out),
         };

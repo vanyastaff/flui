@@ -3,6 +3,7 @@
 //! the cursor queries read the layout that measured it.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::typography::{
     LineMetrics, TextBox, TextDecoration, TextLineBounds, TextLineLayout, TextPosition, TextRange,
@@ -14,7 +15,7 @@ use super::decoration::{self, Fills, Pass, Ruled};
 use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
 use crate::canvas::{Canvas, Outline};
-use crate::display_list::{DamageExtent, PlacedFills, UNFILLED};
+use crate::display_list::{DamageExtent, PlacedFills, ShapedParagraph, UNFILLED};
 use crate::styling::Color;
 use crate::text_layout::drawn_fill;
 
@@ -32,6 +33,22 @@ impl TextPainter {
                  layout that layout() populates"
             )
         })
+    }
+
+    /// The glyphs [`Self::paint`] draws, for a caller that sets them along a line or under a halo of
+    /// their own ([`ShapedParagraph::along`], [`ShapedParagraph::halo`]). The backgrounds, shadows and
+    /// decorations of its spans are not among them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    #[must_use]
+    pub fn shaped(&self) -> Arc<ShapedParagraph> {
+        let cache = self.laid_out("shaped");
+        Arc::clone(built_once(&cache.paragraph, || {
+            cache.layout.painted(&cache.fills)
+        }))
     }
 
     // ===== Cursor and Selection =====

@@ -18,6 +18,10 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+#[path = "along_a_line.rs"]
+mod along_a_line;
+#[path = "area_mesh.rs"]
+mod area_mesh;
 #[path = "caret_contract.rs"]
 mod caret_contract;
 
@@ -351,6 +355,8 @@ mod compile_fail;
 mod damage_extent;
 #[path = "decoration_unit.rs"]
 mod decoration_unit;
+#[path = "dictionary_lines.rs"]
+mod dictionary_lines;
 #[path = "flutter_text_corpus.rs"]
 mod flutter_text_corpus;
 
@@ -378,6 +384,8 @@ mod golden_store;
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
 mod hue_lerp;
+#[path = "hyphenation.rs"]
+mod hyphenation;
 #[path = "image_decode.rs"]
 mod image_decode;
 #[path = "image_gain_map.rs"]
@@ -542,6 +550,10 @@ fn text_memory_contract() {
     run_cases(
         "text_memory",
         &[
+            (
+                "a_caret_places_every_line_in_a_few_blocks",
+                tm::a_caret_places_every_line_in_a_few_blocks,
+            ),
             (
                 "a_label_holds_what_its_line_shows",
                 tm::a_label_holds_what_its_line_shows,
@@ -2015,6 +2027,30 @@ fn decoration_contract() {
                 decoration_unit::hidden_uniform_circle_borders_do_not_paint,
             ),
             (
+                "a_long_broken_side_is_drawn_in_parts",
+                decoration_unit::a_long_broken_side_is_drawn_in_parts,
+            ),
+            (
+                "a_broken_border_needs_room_for_its_sides",
+                decoration_unit::a_broken_border_needs_room_for_its_sides,
+            ),
+            (
+                "a_broken_border_is_a_line_in_the_middle_of_its_band",
+                decoration_unit::a_broken_border_is_a_line_in_the_middle_of_its_band,
+            ),
+            (
+                "a_broken_side_keeps_its_style_until_half_way",
+                decoration_unit::a_broken_side_keeps_its_style_until_half_way,
+            ),
+            (
+                "a_border_is_drawn_in_its_gradient",
+                decoration_unit::a_border_is_drawn_in_its_gradient,
+            ),
+            (
+                "the_gradient_of_a_border_blends_with_a_colour",
+                decoration_unit::the_gradient_of_a_border_blends_with_a_colour,
+            ),
+            (
                 "hidden_table_borders_do_not_paint",
                 decoration_unit::hidden_table_borders_do_not_paint,
             ),
@@ -3234,3 +3270,5 @@ fn text_indent_contract() {
         ],
     );
 }
+#[path = "word_break.rs"]
+mod word_break;

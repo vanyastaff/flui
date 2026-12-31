@@ -1133,6 +1133,7 @@ pub(crate) fn close_filtered(
                 geometry,
                 key,
                 record.content(),
+                surface,
                 closures,
                 &mut cost.filter_input_reads,
             ) {
@@ -1163,10 +1164,12 @@ pub(crate) fn close_filtered(
                 }
                 match input {
                     Reach::Rect(content) => {
-                        closures.push_moving(layer, &space.ctm, content, &space.sweeps);
+                        closures.push_shown(layer, &space.ctm, content, |drawn| {
+                            space.shows(drawn, surface)
+                        });
                     }
                     Reach::Nothing => {}
-                    // Under a camera the kernel has no one size: the whole of what the filter shows.
+                    // It holds a camera, or draws anywhere: the whole of what the filter shows.
                     Reach::Unbounded | Reach::NonFinite => {
                         closures.push(over_all_of(geometry.entry_reach(at.node, at.entry)));
                     }
@@ -1194,6 +1197,7 @@ fn direct_closures(
     geometry: Geometry<'_>,
     key: NodeKey,
     content: &BoundaryContent,
+    surface: (u32, u32),
     out: &mut Closures,
     reads: &mut u64,
 ) -> bool {
@@ -1214,7 +1218,9 @@ fn direct_closures(
                         entry: index,
                     };
                     if let Some(space) = geometry.effect_space(at) {
-                        out.push_moving(layer, &space.ctm, Rect::ZERO, &space.sweeps);
+                        out.push_shown(layer, &space.ctm, Rect::ZERO, |drawn| {
+                            space.shows(drawn, surface)
+                        });
                     }
                     false
                 }

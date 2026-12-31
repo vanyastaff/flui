@@ -17,6 +17,8 @@
 //! It lives in the facade for the reason `composited_layer_update_readback` does: it needs both
 //! the render pipeline and `flui_engine::HeadlessRenderer`.
 
+mod scrolled_viewport;
+
 use flui_engine::HeadlessRenderer;
 use flui_foundation::geometry::{RRect, Rect, Size};
 use flui_objects::{
@@ -219,7 +221,7 @@ fn adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset() {
 }
 
 /// The GPU readback of two adjacent clipped slivers at a whole-pixel and at a fractional
-/// scroll offset, on the available GPU adapter.
+/// scroll offset, and of a scrolled viewport, on the available GPU adapter.
 #[test]
 #[ignore = "needs a GPU adapter"]
 fn sliver_clip_readbacks() {
@@ -233,6 +235,10 @@ fn sliver_clip_readbacks() {
             (
                 "adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset",
                 adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset,
+            ),
+            (
+                "a_scrolled_viewport_shows_its_rows_on_the_pixels_they_have_without_its_layer",
+                scrolled_viewport::a_scrolled_viewport_shows_its_rows_on_the_pixels_they_have_without_its_layer,
             ),
         ],
     );

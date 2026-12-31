@@ -4,7 +4,7 @@
 use super::{
     clip_frames::Stage,
     frame_graph::{lower_onto, lowered_onto},
-    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
+    held_draws::{Contents, KINDS, SIZE, draw, farthest, reads_the_page},
     shown_contents::blurred,
     *,
 };
@@ -132,7 +132,7 @@ fn panes_in_the_pass_of_a_segment_look_as_in_their_own() {
                                 let color = Color::rgba(random.below(256) as u8, 90, 20, alpha);
                                 let within = area.inflate(grown, grown);
                                 let kind = random.below(KINDS);
-                                reads |= kind == READING_LAYER;
+                                reads |= reads_the_page(kind);
                                 draw(painter, kind, within, color, &contents);
                             }
                             painter.restore();
@@ -375,12 +375,12 @@ fn a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer() {
 /// src/record/backdrop_share.rs
 /// -                first += 1;
 /// ```
-/// Or let `FrameGraphBuilder::capture` share the blurs of runs whatever they copy.
+/// Or let `FrameGraphBuilder::capture` share the passes of runs whatever they copy.
 /// ```diff
 /// src/graph/frame.rs
 /// -            let joins = texels <= room
-/// -                && lone_blur(&op_of(run.item).chain, &run.draw, max_extent).is_some();
-/// +            let joins = lone_blur(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+/// -                && shared_steps(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+/// +            let joins = shared_steps(&op_of(run.item).chain, &run.draw, max_extent).is_some();
 /// ```
 #[test]
 fn panes_apart_blur_in_the_passes_of_one() {
@@ -622,7 +622,11 @@ fn cards_with_nothing_on_them_share_a_pass() {
     let before_a_shape = cards(3, |painter| {
         mixed_apart(painter);
     });
-    assert_eq!(before_a_shape, [&together[..], &["other"]].concat());
+    // The layer of the shape is made first, and the segment that draws the panes shows it.
+    assert_eq!(
+        before_a_shape,
+        ["pane", "pane", "pane", "other", "segment over 3"]
+    );
     // A layer that fades nothing leaves its draws to the order, and they draw the panes.
     let before_draws = cards(3, |painter| {
         painter.save_layer(None, &Paint::fill(Color::BLACK));
@@ -683,9 +687,16 @@ fn cards_of_two_groups_and_of_a_layer_share_a_pass() {
             painter.restore_layer();
         })
     };
-    let one_run = ["pane", "pane", "pane", "segment over 3", "other"];
+    let one_run = ["pane", "pane", "pane", "other", "segment over 3"];
     assert_eq!(ends_in_a_layer(1, 0), one_run);
-    let another_group = ["pane", "pane", "segment over 2", "pane", "other"];
+    let another_group = [
+        "pane",
+        "pane",
+        "segment over 2",
+        "pane",
+        "other",
+        "segment over 1",
+    ];
     assert_eq!(ends_in_a_layer(1, 1), another_group);
 }
 

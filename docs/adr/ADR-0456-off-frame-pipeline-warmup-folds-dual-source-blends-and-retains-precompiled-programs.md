@@ -223,7 +223,7 @@ coverage does not fold.
 ### §3. The first set holds what a plain frame draws
 
 `PipelineSet::new` builds 23 pipelines on a device that isolates, filters and blends from two
-sources. The filter and advanced blend pipelines (`filters::PassSet`) and the filtered image's
+sources. The filter pipelines (`filters::PassSet`) and the filtered image's
 `SrcOver` composite are left to the head of the deferred list, after the registered programs, the
 four-sample twins, the background clear and the clip masks, and before the path shadow. Each
 entry of that head (`DeferredPipeline::hands_over_at_once`) crosses back to the context as soon as

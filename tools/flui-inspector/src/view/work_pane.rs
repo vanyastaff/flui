@@ -19,6 +19,7 @@ use flui::painting::{CustomPaintContext, CustomPainter, TextConstraints, TextPai
 use flui::prelude::*;
 use flui::view::{SignalError, ValueKey};
 use flui::widgets::{DragSlot, Focus, FocusRing};
+use flui_driver::protocol::perf::short_type_name;
 use flui_driver::protocol::timeline::WorkKind;
 use flui_driver::time_line::{Bar, Breakdown, Segment, Share};
 
@@ -30,10 +31,9 @@ use super::timeline_pane::Inks;
 use crate::desk::Desk;
 use crate::ledger::Extent;
 use crate::look::Chosen;
+use crate::saving::Saved;
 use crate::tracks::Track;
-use crate::work::{
-    AXIS, Mark, ROW, Sheet, Shown, Take, row_of, short, tick_us, told_tick, told_time,
-};
+use crate::work::{AXIS, Mark, ROW, Sheet, Shown, Take, row_of, tick_us, told_tick, told_time};
 
 /// How much longer or shorter a pixel stands for after one notch of a wheel or one press of a
 /// key.
@@ -127,6 +127,9 @@ impl ViewState<WorkPane> for WorkPaneState {
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
                     .boxed()
             }
+            None if sheet.as_ref().is_some_and(Sheet::is_saved) => {
+                Notice::new("The app did nothing while this was recorded.").boxed()
+            }
             None => Notice::new(
                 "Record, and what the window's owners do appears here: every build, layout and \
                  paint, and the raster and the GPU's work of each frame.",
@@ -198,11 +201,11 @@ impl Place {
     }
 
     /// What a chart `width` wide shows of `sheet`: what the person moved to, or else the frame
-    /// chosen in the strip, or else the last one that did something.
+    /// chosen in the strip, or else the last one that did something, or all of a file.
     fn shown(self, sheet: &Sheet, kept: Kept<Shown>, width: f64) -> Option<Shown> {
         self.holds(kept)
             .or_else(|| sheet.segment_shown(self.frame?, width))
-            .or_else(|| sheet.followed(width))
+            .or_else(|| sheet.followed(width).filter(|_| !sheet.is_saved()))
             .or_else(|| Some(Shown::whole_of(sheet.span_us()?, width)))
     }
 }
@@ -402,12 +405,16 @@ impl WorkPaneState {
                     .iter()
                     .map(|segment| segment.bars.len())
                     .sum();
-                let mut lost = match sheet.dropped {
+                let mut lost = match sheet.read.dropped() {
                     0 => String::new(),
                     dropped => format!(", {dropped} entries were gone before they were read"),
                 };
-                if sheet.untold > 0 {
-                    let _ = write!(lost, ", {} events were lost on the way", sheet.untold);
+                if sheet.read.untold() > 0 {
+                    let _ = write!(
+                        lost,
+                        ", {} events were lost on the way",
+                        sheet.read.untold()
+                    );
                 }
                 let inputs = match sheet.tracks.inputs().len() {
                     0 => String::new(),
@@ -443,37 +450,53 @@ impl WorkPaneState {
                     hands.show(ctx, to, 0.0, hands.width.get())
                 })
         };
+        let is_saved = sheet.is_some_and(Sheet::is_saved);
+        // What a file shows is recorded and written already.
+        let mut parts: Vec<BoxedView> = Vec::new();
+        if !is_saved {
+            parts.extend([record.boxed(), follow.boxed()]);
+        }
+        let line = |text: String, color| {
+            Text::new(text)
+                .max_lines(1)
+                .overflow(TextOverflow::Ellipsis)
+                .style(TextStyle::new().with_font_size(13.0).with_color(color))
+        };
+        parts.push(Expanded::new(line(state, color)).boxed());
+        if let Some(sheet) = sheet.filter(|_| !is_saved) {
+            let saved = desk.saving.saved.get(ctx);
+            let is_underway = saved == Saved::Underway;
+            let told = match saved {
+                Saved::Done(take, Err(why)) if take == sheet.take => Some((why, colors.error)),
+                // That one is on the screen no more, and in no file either.
+                Saved::Done(_, Err(why)) => {
+                    Some((format!("The recording before: {why}").into(), colors.error))
+                }
+                Saved::Done(take, Ok(place)) if take == sheet.take => {
+                    Some((place, colors.on_surface_variant))
+                }
+                Saved::Done(..) | Saved::Nothing | Saved::Underway => None,
+            };
+            if let Some((told, color)) = told {
+                parts.push(Flexible::new(line(told.to_string(), color)).boxed());
+            }
+            let (saving, sheet) = (Rc::clone(&desk.saving), sheet.clone());
+            let save = sheet.span_us().is_some() && !is_underway;
+            let save = save.then_some(move |ctx: &mut EventContext<'_>| saving.save(ctx, &sheet));
+            parts.push(leap("Save", colors, save));
+        }
         Padding::symmetric(12.0, 6.0).child(
-            Row::new((
-                record,
-                follow,
-                Expanded::new(
-                    Text::new(state)
-                        .max_lines(1)
-                        .overflow(TextOverflow::Ellipsis)
-                        .style(TextStyle::new().with_font_size(13.0).with_color(color)),
-                ),
-            ))
-            .spacing(8.0)
-            .cross_axis_alignment(CrossAxisAlignment::Center),
+            Row::new(parts)
+                .spacing(8.0)
+                .cross_axis_alignment(CrossAxisAlignment::Center),
         )
     }
 
     /// The chart, and what a pointer and the keys do to it.
-    fn chart(
-        &self,
-        desk: &Desk,
-        sheet: &Sheet,
-        seen: Seen,
-        ctx: &dyn BuildContext,
-    ) -> LayoutBuilder {
+    fn chart(&self, desk: &Desk, sheet: &Sheet, seen: Seen) -> LayoutBuilder {
         let focus = Rc::clone(&self.focus);
         let hands = self.hands(desk);
-        // Read here and not as the chart is laid out: this pane is built again when it changes.
-        let period = desk.period.get(ctx);
-        let period_us = period
-            .filter(|(stage, _)| *stage == sheet.take.stage)
-            .map(|(_, period)| period as f64);
+        let period_us = sheet.period_us();
         let sheet = sheet.clone();
         LayoutBuilder::new(move |ctx, room| {
             let (width, height) = (room.max_width, room.max_height);
@@ -558,7 +581,7 @@ impl WorkPaneState {
             ColoredBox::new(colors.surface_container)
                 .child(SizedBox::width(NAMES).child(Column::new(names))),
             VerticalDivider::new().width(1.0),
-            Expanded::new(self.chart(desk, sheet, seen, ctx)),
+            Expanded::new(self.chart(desk, sheet, seen)),
         ))
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }
@@ -835,7 +858,10 @@ fn heaviest_of(
         rows.push(
             Row::new((
                 ColoredBox::new(ink).child(SizedBox::square(8.0)),
-                Expanded::new(line(short(sheet.name_of(share.subject)), colors.on_surface)),
+                Expanded::new(line(
+                    short_type_name(sheet.name_of(share.subject)),
+                    colors.on_surface,
+                )),
                 SizedBox::width(68.0).child(
                     Align::new(Alignment::CENTER_RIGHT)
                         .child(line(share.times.to_string(), colors.on_surface)),
@@ -1049,7 +1075,7 @@ impl Bars {
     fn name_on(&self, segment: &Segment, bar: &Bar, width: f64) -> String {
         let name = match (bar.kind, segment.frame) {
             (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
-            _ => short(self.sheet.name_of(bar.subject)),
+            _ => short_type_name(self.sheet.name_of(bar.subject)),
         };
         timed(&name, bar.spent_us, width)
     }

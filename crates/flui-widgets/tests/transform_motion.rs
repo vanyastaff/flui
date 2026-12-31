@@ -201,8 +201,8 @@ pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
 /// ```
 pub(crate) fn two_viewers_of_one_controller_move_and_rest_together() {
     let controller = TransformationController::new();
-    let half = || SizedBox::new(PAGE, PAGE).child(viewer(&controller));
-    let mut t = show(2.0 * PAGE, PAGE, Row::new((half(), half())));
+    let half = |name: &str| SizedBox::new(PAGE, PAGE).child(viewer(&controller).label(name));
+    let mut t = show(2.0 * PAGE, PAGE, Row::new((half("Left"), half("Right"))));
     let finger = HeldPointer::touch();
     finger.press(&mut t, seq::point(at(250.0, 150.0)));
     for x in [230.0, 200.0, 170.0, 150.0] {

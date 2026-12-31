@@ -400,6 +400,7 @@ pub(crate) fn a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_line
             | "ideographs"
             | "ideographs among words"
             | "hyphens"
+            | "words of a dictionary"
             | "a break set as the text after another" => 0..=0,
             "tight letters" | "a letter set back" | "a letter wider than the line" => {
                 1..=placed + widths

@@ -218,11 +218,10 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         let device = std::sync::Arc::clone(domain.device());
         let queue = std::sync::Arc::clone(domain.queue());
         let mut resources = crate::resources::GpuResources::new(domain);
-        let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = crate::filters::resample::ResamplePipeline::new(
             crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba16Float,
-            &filter_samplers,
+            &crate::filters::pass::filter_sampler(&device),
         );
         let src_tex =
             resources
@@ -283,7 +282,7 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
             resources
                 .layer_texture_pool_mut()
                 .acquire(2, 2, wgpu::TextureFormat::Rgba16Float);
-        crate::filters::resample::apply_resample(
+        let draw = crate::filters::resample::draw(
             &crate::filters::resample::ResamplePlan {
                 map: glam::DMat3::from(map),
                 filter: crate::filters::resample::ResampleFilter::Cubic(
@@ -293,13 +292,12 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
                 source_size: (8, 8),
                 size: (2, 2),
             },
-            src_tex.view(),
-            &crate::graph::PassTarget::pooled(&out_tex),
+            None,
             &pipeline,
             resources.uniform_pool_mut(),
-            &device,
-            &mut encoder,
         );
+        let target = crate::graph::PassTarget::pooled(&out_tex);
+        draw.encode(src_tex.view(), &target, &device, &mut encoder);
         queue.submit(encoder.finish());
         let raw_out =
             crate::tests::support::readback_texels(&device, &queue, out_tex.texture(), 2, 2, 8);

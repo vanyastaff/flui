@@ -5,54 +5,40 @@
 //! a pointer over one control and the keyboard's focus on another, so a change of a colour, a
 //! size, a shape or a state layer moves its picture. What a control does is held by the suites of
 //! `flui-material`.
-//!
-//! `FLUI_SHEETS=<dir>` also writes each sheet there as a PNG, whatever the adapter.
 
-use std::path::Path;
 use std::time::Duration;
 
-use flui::geometry::DevicePixelRatio;
 use flui::material::{
     AlertDialog, AppBar, Card, Checkbox, Chip, CircularProgressIndicator,
     CircularWavyProgressIndicator, DataCell, DataColumn, DataRow, DataTable, Divider, Drawer,
     ElevatedButton, FilledButton, FilterChip, FloatingActionButton, IconButton, InputDecoration,
     LinearProgressIndicator, LinearWavyProgressIndicator, ListTile, MaterialApp, NavigationBar,
-    NavigationDestination, OutlinedButton, Radio, Scaffold, ScaffoldMessengerScope, ScaffoldScope,
-    SnackBar, SnackBarAction, Switch, Tab, TabBar, TabController, TextButton, TextField, ThemeData,
+    NavigationDestination, OutlinedButton, Radio, Scaffold, ScaffoldMessengerScope, SnackBar,
+    SnackBarAction, Switch, Tab, TabBar, TabController, TextButton, TextField, ThemeData,
     ThemeMode, show_dialog,
 };
 use flui::prelude::*;
 use flui::testing::golden;
-use flui::testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
+use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
 use flui::view::BoxedView;
 
-/// How long a sheet runs before its frame is held: longer than any transition of the catalog, and
-/// the instant a repeating motion is held at.
-const HELD_AT: Duration = Duration::from_millis(1_500);
+use crate::sheet::{self, HELD_AT, hover};
 
-/// Holds `screen` in a window of `size` as the goldens `material_<name>_light` and
-/// `material_<name>_dark`, after `hands` did to it what the sheet shows.
+/// Holds `screen` as the sheet `material_<name>` ([`sheet::hold`]).
 #[track_caller]
 fn hold(name: &str, size: (u32, u32), screen: fn() -> BoxedView, hands: fn(&mut Tester)) {
-    let goldens = golden::goldens!();
-    let two = DevicePixelRatio::try_new(2.0).expect("2 is a device pixel ratio");
-    for (mode, theme) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
-        let name = format!("material_{name}_{theme}");
-        let app = MaterialApp::new(screen())
+    let app = |dark| {
+        MaterialApp::new(screen())
             .theme(ThemeData::light())
             .dark_theme(ThemeData::dark())
-            .theme_mode(mode);
-        let window = TestWindow::new(WindowSpec::new(size.0, size.1).scale(two));
-        let mut t = Tester::mount_in(app, window);
-        hands(&mut t);
-        let mut held = t.freeze_at(HELD_AT);
-        if let (Some(dir), Some(renderer)) = (std::env::var_os("FLUI_SHEETS"), goldens.renderer()) {
-            held.screenshot(renderer)
-                .save_png(Path::new(&dir).join(format!("{name}.png")))
-                .expect("the sheet is written");
-        }
-        held.golden(&goldens, &name);
-    }
+            .theme_mode(if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            })
+            .boxed()
+    };
+    sheet::hold(&format!("material_{name}"), size, app, hands);
 }
 
 /// An icon of the Material face.
@@ -89,12 +75,6 @@ fn row(controls: Vec<BoxedView>) -> BoxedView {
         .spacing(12.0)
         .main_axis_size(MainAxisSize::Min)
         .boxed()
-}
-
-/// Rests a mouse over the control `find` finds.
-fn hover(t: &mut Tester, find: &Find) {
-    let at = t.rect(find).center();
-    HeldPointer::mouse().move_to(t, at);
 }
 
 fn buttons() -> BoxedView {
@@ -264,6 +244,14 @@ fn cards_and_lists() -> BoxedView {
                 .main_axis_size(MainAxisSize::Min),
             )
             .boxed(),
+        row(vec![
+            Card::filled()
+                .child(Padding::all(16.0).child(Text::new("Filled")))
+                .boxed(),
+            Card::outlined()
+                .child(Padding::all(16.0).child(Text::new("Outlined")))
+                .boxed(),
+        ]),
     ])
 }
 
@@ -445,11 +433,10 @@ fn page_that_opens(opened: Opened) -> BoxedView {
 #[derive(Clone, Copy)]
 enum Opened {
     Dialog,
-    Drawer,
     SnackBar,
 }
 
-/// The button of [`page_that_opens`]: a view of its own, below the scaffold it asks.
+/// The button of [`page_that_opens`]: a view of its own, below the application it asks.
 #[derive(Clone, StatelessView)]
 struct OpenButton {
     opened: Opened,
@@ -459,11 +446,9 @@ impl StatelessView for OpenButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let page = PageHandle::of(ctx).expect("BUG: the sheet is a page of its application");
         let messenger = ScaffoldMessengerScope::of(ctx);
-        let drawer = ScaffoldScope::of(ctx);
         let opened = self.opened;
         FilledButton::new(Text::new("Open")).on_pressed(move |_ctx| match opened {
             Opened::Dialog => drop(show_dialog::<(), _, _>(&page, |_ctx| delete_the_draft())),
-            Opened::Drawer => drawer.open_drawer(),
             Opened::SnackBar => drop(
                 messenger.show_snack_bar(
                     SnackBar::new(Text::new("The draft is deleted"))
@@ -518,7 +503,7 @@ fn the_chips() {
 
 #[test]
 fn the_cards_and_lists() {
-    hold("cards_and_lists", (400, 480), cards_and_lists, |t| {
+    hold("cards_and_lists", (400, 560), cards_and_lists, |t| {
         hover(t, &find::button("Ada Lovelace Hovered"));
     });
 }
@@ -560,8 +545,8 @@ fn an_open_drawer() {
     hold(
         "drawer",
         (360, 320),
-        || page_that_opens(Opened::Drawer),
-        open,
+        || page_that_opens(Opened::Dialog),
+        |t| t.tap(&find::button("Open navigation menu")),
     );
 }
 

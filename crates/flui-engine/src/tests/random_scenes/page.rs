@@ -58,9 +58,13 @@ pub(super) enum Shape {
     Slice,
     /// A rounded rectangle blurred by its paint.
     Soft,
+    /// An area with a hole, of triangles kept on the GPU.
+    Land,
+    /// A word along a bend, over its halo.
+    Street,
 }
 
-const SHAPES: [Shape; 16] = [
+const SHAPES: [Shape; 18] = [
     Shape::Rect,
     Shape::Rounded,
     Shape::Oval,
@@ -77,6 +81,8 @@ const SHAPES: [Shape; 16] = [
     Shape::Hollow,
     Shape::Slice,
     Shape::Soft,
+    Shape::Land,
+    Shape::Street,
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -94,16 +100,30 @@ pub(super) enum Under {
     /// A map a finger or an animation holds, whose text is not put on the pixel grid.
     Moving(Matrix4),
     Blur(f64, TileMode),
-    Grow(f64),
+    Filter(Steps),
     /// A program over where a pixel stands in the box of what is under it.
     Shade,
     Tint(Color, BlendMode),
     Glass {
         area: Rect<f64>,
-        sigma: f64,
+        filter: Steps,
         mode: BlendMode,
     },
     Mask(Rect<f64>),
+}
+
+/// A filter of one step to three, each over what the one before it made.
+pub(super) type Steps = [Option<Step>; 3];
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Step {
+    Blur(f64, TileMode),
+    Grow(f64),
+    Shrink(f64),
+    /// Turns the hue by degrees.
+    Hue(f64),
+    /// Inverts by a table of colours.
+    Table,
 }
 
 /// The modes a draw and a group are mixed in: the usual one half of the time.
@@ -237,12 +257,36 @@ impl Hand {
             ),
             9 => Under::Mask(self.area()),
             10 if self.one_in(2) => Under::Shade,
-            10 => Under::Grow(f64::from(self.numbers.below(4))),
+            10 => Under::Filter(self.steps()),
             _ => Under::Glass {
                 area: self.area(),
-                sigma: 1.0 + self.length(5),
+                filter: if self.one_in(2) {
+                    self.steps()
+                } else {
+                    [
+                        Some(Step::Blur(1.0 + self.length(5), TileMode::Decal)),
+                        None,
+                        None,
+                    ]
+                },
                 mode: self.any(&[BlendMode::SrcOver, BlendMode::SrcOver, BlendMode::Src]),
             },
+        }
+    }
+
+    fn steps(&mut self) -> Steps {
+        let count = 1 + self.numbers.below(3);
+        [0, 1, 2].map(|at| (at < count).then(|| self.step()))
+    }
+
+    fn step(&mut self) -> Step {
+        let radius = f64::from(self.numbers.below(4));
+        match self.numbers.below(5) {
+            0 => Step::Blur(0.5 + radius, self.any(&[TileMode::Decal, TileMode::Clamp])),
+            1 => Step::Grow(radius),
+            2 => Step::Shrink(radius),
+            3 => Step::Hue(30.0 + radius * 60.0),
+            _ => Step::Table,
         }
     }
 
@@ -405,6 +449,11 @@ fn turned_clip(items: &[Item], turned: bool, boxed: bool) -> bool {
                 }
                 Under::Shade => boxed = true,
                 Under::Blur(_, tile) => boxed |= *tile != TileMode::Decal,
+                Under::Filter(steps) => {
+                    boxed |= (steps.iter().flatten()).any(
+                        |step| matches!(step, Step::Blur(_, tile) if *tile != TileMode::Decal),
+                    );
+                }
                 Under::Cut(..)
                 | Under::CutRound(..)
                 | Under::CutSmooth(..)

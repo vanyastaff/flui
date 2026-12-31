@@ -20,10 +20,7 @@ use crate::{
             shader_fills::{program_over, unit_in},
         },
         clip_geometry::ValidatedAffine,
-        command_ir::{
-            AdvancedShapeOp, DrawItem, DrawRun, DrawSegment, GradientForm, RecordError,
-            ShaderFillPaint,
-        },
+        command_ir::{DrawRun, DrawSegment, GradientForm, RecordError, ShaderFillPaint},
         effects::gradient::{GradientShape, pack_gradient_flags, weighted_mode_flags},
         instancing::{
             InstanceBatch, LinearGradientInstance, RadialGradientInstance, SweepGradientInstance,
@@ -109,7 +106,6 @@ fn reserve_gradient_stops(segment: &mut DrawSegment, stops: &PackedRamp) -> Opti
 struct PlacedGradient {
     /// `None` for one colour.
     packed: Option<PackedGeometry>,
-    device_bounds: Rect<f64>,
     /// The device pixels the box covers, turned or not.
     pixels: f64,
 }
@@ -140,14 +136,16 @@ impl PlacedGradient {
             ],
             "gradient affine coefficient",
         )?;
-        let Some(device_bounds) = ValidatedAffine::try_new(matrix)?.map_bounds(bounds)? else {
+        if ValidatedAffine::try_new(matrix)?
+            .map_bounds(bounds)?
+            .is_none()
+        {
             return Ok(None);
-        };
+        }
         let origin = matrix * glam::dvec4(bounds.left(), bounds.top(), 0.0, 1.0);
         all_survive_f32(&[origin.x, origin.y], "gradient rebased origin")?;
         Ok(Some(Self {
             packed,
-            device_bounds,
             pixels: bounds.width() * bounds.height() * across.cross(down).z.abs(),
         }))
     }
@@ -175,14 +173,14 @@ struct GradientDraw<'a> {
 
 impl GradientDraw<'_> {
     /// Adds the stops, the instance and its run to `segment`, whose clip table holds the clip of
-    /// the state at `clip_id`: the caller interned it, since it is the one that can seal. Whether it
-    /// did: a refused draw leaves its failure on the segment instead.
-    fn record(&self, segment: &mut DrawSegment, clip_id: u32, blend: BlendMode) -> bool {
+    /// the state at `clip_id`: the caller interned it, since it is the one that can seal. A refused
+    /// draw leaves its failure on the segment.
+    fn record(&self, segment: &mut DrawSegment, clip_id: u32, blend: BlendMode) {
         if segment.recording_result().is_err() {
-            return false;
+            return;
         }
         let Some(stop_offset) = reserve_gradient_stops(segment, self.ramp) else {
-            return false;
+            return;
         };
         // Under the modes a box without an edge is worth a form of its own (`lays_a_mask`): under one that
         // folds coverage, one call takes boxes with an edge and without.
@@ -195,7 +193,7 @@ impl GradientDraw<'_> {
             self.ramp.count(),
             has_no_edge,
         ) else {
-            return false;
+            return;
         };
         (self.ramp).append_to(&mut segment.current_gradient_stops, &mut segment.budget);
 
@@ -248,10 +246,9 @@ impl GradientDraw<'_> {
             self.single_coverage,
         );
         segment.record_run(run, self.state.clip_chain_ref());
-        true
     }
 
-    /// Records the gradient in the open segment, for a mode the device draws in place.
+    /// Records the gradient in the open segment.
     ///
     /// A segment's stops are one texture at replay, whose rows no device keeps below
     /// [`GRADIENT_STOP_TABLE_ROWS`](super::GRADIENT_STOP_TABLE_ROWS): a draw that would overflow
@@ -263,40 +260,6 @@ impl GradientDraw<'_> {
         }
         let clip_id = DrawBatcher::intern_state_clip(target, self.state);
         self.record(target.segment, clip_id, blend);
-    }
-
-    /// Records the gradient alone in a segment that replay mixes with a copy of what is under
-    /// `device_bounds`. The open segment is sealed first, so what it draws is in the copy.
-    ///
-    /// The segment of its own charges the frame budget like any other: it hands its charges and
-    /// first failure back, so a refused gradient fails the frame and every advanced draw counts
-    /// toward one cap. Its clip table starts empty, so the clip is admitted without a seal.
-    fn record_apart(
-        &self,
-        target: &mut RecordTarget<'_>,
-        mode: BlendMode,
-        device_bounds: Rect<f64>,
-    ) {
-        target.seal();
-        let (isolated, recorded) = target.segment.record_sibling(|isolated| {
-            let clip_id = if self.state.has_sdf_clip() {
-                (isolated.clip_table)
-                    .intern(self.state.active_clip())
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            self.record(isolated, clip_id, BlendMode::SrcOver)
-        });
-        if !recorded {
-            return;
-        }
-        target.push_apart(DrawItem::AdvancedShape(AdvancedShapeOp {
-            segment: isolated.seal(),
-            mode,
-            device_bounds,
-            stage: None,
-        }));
     }
 }
 
@@ -318,10 +281,9 @@ impl DrawBatcher {
     /// caller fills with the paint's colour instead. [`Self::shades_with_gradient_pipeline`]
     /// answers the same question before a caller tessellates.
     ///
-    /// Under a mode the device draws in place
-    /// ([`BlendSources::draws_in_place`](crate::shaders::keys::BlendSources::draws_in_place)) the
-    /// instance joins the open segment and its run carries the mode, which keys the pipeline.
-    /// Under another it is a [`DrawItem::AdvancedShape`] of its own.
+    /// The mode of `paint` is one the device draws in place
+    /// ([`BlendSources::draws_in_place`](crate::shaders::keys::BlendSources::draws_in_place); a draw under another
+    /// is `SrcOver` in a layer of its own, `FramePainter::mix_apart`), and keys the pipeline of the run.
     ///
     /// The edge of a rounded box is analytic. A mesh's coverage is its triangles, smoothed by the
     /// four-sample pass it draws in (ADR-0454 §2). `bounds` is the box of the geometry in the
@@ -404,11 +366,7 @@ impl DrawBatcher {
                 ShaderGeometry::RoundedBox { .. } => SingleCoverage::NotNeeded,
             },
         };
-        if target.blends.draws_in_place(paint.blend_mode) {
-            draw.record_in_place(target, paint.blend_mode);
-        } else {
-            draw.record_apart(target, paint.blend_mode, placed.device_bounds);
-        }
+        draw.record_in_place(target, paint.blend_mode);
         true
     }
 

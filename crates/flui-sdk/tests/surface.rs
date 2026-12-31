@@ -131,9 +131,15 @@ mod measured {
     };
     // A text style's shadows and the op a paragraph's shadow records (ADR-0309).
     use flui_sdk::painting::BlurSigma as _;
+    // What a map drawn from shapes is made of (ADR-0621, ADR-0623).
     use flui_sdk::painting::BoxShadowSide as _;
     use flui_sdk::painting::EdgePlacement as _;
     use flui_sdk::painting::styling::Shadow as _;
+    use flui_sdk::painting::{
+        AreaMesh as _, AreaMeshBuilder as _, AreaMeshError as _, LineMark as _, LineMesh as _,
+        LineMeshBuilder as _, LineMeshError as _, LinePattern as _, LinePatternError as _,
+        LineStroke as _, LineWidth as _, WidthStops as _, WidthStopsError as _,
+    };
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
     use flui_sdk::painting::TextSizing as _;
@@ -323,10 +329,10 @@ mod measured {
     // (ADR-0613 §2, §8).
     #[cfg(feature = "images")]
     use flui_sdk::images::{
-        DecodedImage as _, Http as _, HttpCapability as _, HttpError as _, HttpUrl as _,
-        ImageCache as _, ImageCacheConfig as _, ImageLoad as _, ImageLoadError as _,
-        ImageLoadErrorKind as _, ImageRequest as _, ImageSource as _, Keep as _, LoadPriority as _,
-        LoadServices as _, SharedPriority as _,
+        DecodedImage as _, Http as _, HttpCapability as _, HttpError as _, HttpRequest as _,
+        HttpResponse as _, HttpUrl as _, ImageCache as _, ImageCacheConfig as _, ImageLoad as _,
+        ImageLoadError as _, ImageLoadErrorKind as _, ImageRequest as _, ImageSource as _,
+        Keep as _, LoadPriority as _, LoadServices as _, SharedPriority as _, StatusCode as _,
     };
     use flui_sdk::widgets::MatrixTransition as _;
     use flui_sdk::widgets::scene::{
@@ -758,18 +764,34 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::Alignment;",
         "pub use flui_painting::AlignmentDirectional;",
         "pub use flui_painting::AlignmentGeometry;",
+        "pub use flui_painting::AreaMesh;",
+        "pub use flui_painting::AreaMeshBuilder;",
+        "pub use flui_painting::AreaMeshError;",
         "pub use flui_painting::BlurSigma;",
         "pub use flui_painting::BoxShadowSide;",
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
         "pub use flui_painting::EdgePlacement;",
+        "pub use flui_painting::LineMark;",
+        "pub use flui_painting::LineMesh;",
+        "pub use flui_painting::LineMeshBuilder;",
+        "pub use flui_painting::LineMeshError;",
+        "pub use flui_painting::LinePattern;",
+        "pub use flui_painting::LinePatternError;",
+        "pub use flui_painting::LineStroke;",
+        "pub use flui_painting::LineWidth;",
         "pub use flui_painting::LiveValue;",
         "pub use flui_painting::PaintField;",
         "pub use flui_painting::PaintRecord;",
         "pub use flui_painting::PaintSource;",
         "pub use flui_painting::PaintValue;",
         "pub use flui_painting::RecordField;",
+        "pub use flui_painting::ShapedParagraph;",
+        "pub use flui_painting::TextConstraints;",
+        "pub use flui_painting::TextPainter;",
         "pub use flui_painting::TextSizing;",
+        "pub use flui_painting::WidthStops;",
+        "pub use flui_painting::WidthStopsError;",
         "pub use flui_painting::paint::DecodedImage;",
         "pub use flui_painting::paint::ImageRequest;",
         "pub use flui_painting::{paint, scene3d, styling, typography};",
@@ -864,8 +886,11 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::http::Http;",
         "pub use flui_platform::http::HttpCapability;",
         "pub use flui_platform::http::HttpError;",
+        "pub use flui_platform::http::HttpRequest;",
+        "pub use flui_platform::http::HttpResponse;",
         "pub use flui_platform::http::HttpUrl;",
         "pub use flui_platform::http::Keep;",
+        "pub use flui_platform::http::StatusCode;",
         "pub use flui_platform::input::capabilities::InputCapabilities;",
         "pub use flui_platform::input::capabilities::PointerKindSet;",
         "pub use flui_platform::input::pointer::ButtonChange;",

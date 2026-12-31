@@ -115,8 +115,8 @@ page past the hard limit refuses the frame with `PreparedResourceLimit`, as any 
 - Bad, because the ends of a segment are placed in `f32`: one a million pixels off the screen shows a line a
   few hundredths of a pixel from its place, one ten million off half a pixel. A map counts its points from a
   tile; a chart zoomed that far is cut to what it shows by who draws it.
-- Neutral, because `Path` keeps dashes, miters, square ends, shaders and blend modes: a line mesh is a
-  colour.
+- Neutral, because `Path` keeps miters, square ends, shaders and blend modes: a line mesh is a
+  colour, whole or by a pattern ([ADR-0630](ADR-0630-a-dash-and-an-arrow-are-a-pattern-that-the-gpu-lays-along-a-line-by-its-length.md)).
 
 ### Confirmation
 

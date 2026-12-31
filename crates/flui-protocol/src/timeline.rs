@@ -116,8 +116,21 @@ pub struct Timeline {
     pub subjects: Vec<WorkSubject>,
     /// How many entries after `since` the journal no longer holds.
     pub dropped: u64,
+    /// Whether the journal holds entries after these, left for the next read.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub has_more: bool,
     /// The making of the time line, in microseconds on the clock of `window.frame`'s times.
     pub origin_us: u64,
+    /// The time to the window's next frame, in microseconds: the display's refresh period, or several of
+    /// them where the host saves energy. Absent while the display's rate is unknown.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub period_us: Option<u64>,
 }
 
 impl Timeline {

@@ -12,11 +12,14 @@ use flui_painting::paint::{BlendMode, Paint};
 use smallvec::smallvec;
 
 use super::FramePainter;
-use crate::record::{
-    clip_chain::{ClipChain, ClipOp},
-    clip_geometry::{ValidatedAffine, ValidatedClip},
-    command_ir::{GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, RecordError},
-    compositor::{ParentRecording, SavedLayer},
+use crate::{
+    record::{
+        clip_chain::{ClipChain, ClipOp},
+        clip_geometry::{ValidatedAffine, ValidatedClip},
+        command_ir::{GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, RecordError},
+        compositor::{GroupHalf, ParentRecording, SavedLayer},
+    },
+    shaders::keys::BlendSources,
 };
 
 mod restore;
@@ -158,6 +161,47 @@ impl FramePainter {
         }
     }
 
+    /// Draws what `draw` records as a layer of its own mixed by `mode`, where no blend state of the device draws in
+    /// that mode, and answers whether it did. A fill `is_shaded` by an image, a program or a mesh gradient, or of
+    /// vertices with a shader, has one source on every device, so it is such a layer under `Multiply` too. `draw`
+    /// leaves the mode out and records as any draw under `SrcOver`, by the same instances, tiles and pipelines, and
+    /// the layer shares its target, its pass and the copy of what is under it with others (ADR-0429 §4).
+    ///
+    /// A clip cuts the quad that shows the layer and not the draw.
+    pub(super) fn mix_apart(
+        &mut self,
+        mode: BlendMode,
+        is_shaded: bool,
+        draw: impl FnOnce(&mut Self),
+    ) -> bool {
+        let sources = if is_shaded {
+            BlendSources::One
+        } else {
+            self.blends
+        };
+        if sources.draws_in_place(mode) {
+            return false;
+        }
+        if self.suppressed_layer_depth != 0 {
+            // The frame has failed on a layer too deep, and nothing of it is shown.
+            return true;
+        }
+        // It holds one draw and closes here, so it counts toward no limit of what a caller nests.
+        let region = self.composite_region(None);
+        let filters = LayerFilters::Color(LayerFilterChain::new());
+        let clip = self.composite_clip(None);
+        self.open_layer(
+            Some(region),
+            GroupComposite::new(1.0, mode),
+            filters,
+            clip,
+            None,
+        );
+        draw(self);
+        self.restore_layer();
+        true
+    }
+
     /// Open an isolated group whose inherited coverage is applied at composite.
     pub(crate) fn save_layer_clipped(&mut self, clip: GroupClip, bounds: Rect<f64>) {
         let clip_bounds = self.clip_bounds();
@@ -203,7 +247,8 @@ impl FramePainter {
     /// Open a compositing layer routed through a multi-stage
     /// [`LayerFilterChain`] before compositing. The layer's region is `bounds`
     /// as given; [`Self::save_layer_with_filter_stages`] cuts it to the clip
-    /// in force and composites under that clip.
+    /// in force and composites under that clip. One quad applies all of the
+    /// chain: at most [`MOST_QUAD_FILTERS`](crate::record::image_source::MOST_QUAD_FILTERS) filters.
     pub(crate) fn save_layer_with_filter_chain(
         &mut self,
         bounds: Option<Rect<f64>>,
@@ -258,6 +303,18 @@ impl FramePainter {
                 });
             return;
         }
+        self.open_layer(bounds, composite, filters, composite_clip, half);
+    }
+
+    /// Opens a layer whatever the depth it opens at.
+    fn open_layer(
+        &mut self,
+        bounds: Option<Rect<f64>>,
+        composite: GroupComposite,
+        filters: LayerFilters,
+        composite_clip: Option<GroupClip>,
+        half: Option<GroupHalf>,
+    ) {
         let inherited_scissor = self.state.current_scissor();
         let inherited = self.state.begin_clip_group();
         let (chain, image_filter) = match filters {
@@ -313,6 +370,8 @@ impl FramePainter {
             image_filter,
             bounds_array
         );
+        let around = self.compositor.reads(self.size);
+        let reads = (image_filter.as_ref()).map_or(around, |filter| filter.reads(around?));
         self.compositor.push_layer(SavedLayer {
             parent,
             composite,
@@ -321,6 +380,7 @@ impl FramePainter {
             image_filter,
             composite_clip,
             half,
+            reads,
         });
     }
 

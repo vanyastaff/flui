@@ -5,35 +5,22 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
 use flui_foundation::InputSequenceId;
 use flui_foundation::geometry::Vec2;
 use flui_interaction::events::{Code, Key, NamedKey};
-use flui_view::environment::VsyncScope;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     NestedScroll, ScrollCause, ScrollController, ScrollDevice, ScrollEndReason, ScrollView,
     SizedBox,
 };
 
-use crate::common::LaidOut;
+use flui_testing::scenario::Tester;
 
-use super::{
-    DEVICES, Keys, Probe, Seen, at, fling, list, mounted, panic_tree, replay_contained, settle,
-    slow,
-};
+use super::{DEVICES, Keys, Probe, Seen, at, framed, list, panic_content, seq, show};
 
 /// A list under `probe`.
-pub(super) fn list_under(
-    probe: &Rc<Probe>,
-    controller: &ScrollController,
-    vsync: &Vsync,
-) -> BoxedView {
-    VsyncScope::new(
-        vsync.clone(),
-        NestedScroll::new(probe.connection(), list(controller)),
-    )
-    .boxed()
+pub(super) fn list_under(probe: &Rc<Probe>, controller: &ScrollController) -> BoxedView {
+    NestedScroll::new(probe.connection(), list(controller)).boxed()
 }
 
 /// The programmatic sequences `probe` was offered steps of, in order.
@@ -93,13 +80,8 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
             Callout::PostFling,
             Callout::Ended,
         ] {
-            let (controller, near, probe, vsync) = (
-                ScrollController::new(),
-                Probe::new(),
-                Probe::new(),
-                Vsync::new(),
-            );
-            let mut laid = mounted(panic_tree(&controller, &near, &probe, &vsync), vsync);
+            let (controller, near, probe) = (ScrollController::new(), Probe::new(), Probe::new());
+            let mut t = show(300.0, 300.0, panic_content(&controller, &near, &probe));
             // From its end the list leaves its drag to the probe; from short
             // of it a fling offers the residual.
             let (start, target) = match callout {
@@ -109,7 +91,7 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
                 Callout::Pre | Callout::Released => (0.0, 500.0),
             };
             controller.jump_to(start).expect("no build is running");
-            laid.tick();
+            t.pump();
             probe.take();
             let armed = Rc::new(Cell::new(true));
             let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
@@ -119,12 +101,12 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
                 }
             });
             let script = if callout == Callout::PostFling {
-                fling(device, at(150.0, 250.0), at(150.0, 160.0))
+                seq::fling(device, at(150.0, 250.0), at(150.0, 160.0))
             } else {
-                slow(device, at(150.0, 250.0), at(150.0, 100.0))
+                seq::slow(device, at(150.0, 250.0), at(150.0, 100.0))
             };
-            laid.replay(&script);
-            settle(&mut laid);
+            t.perform(&script);
+            t.settle();
             assert!(!armed.get(), "{device:?}/{callout:?}: the callout ran");
             let pixels = controller.pixels();
             match callout {
@@ -165,6 +147,7 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
                     .contains(&(jumps[0], ScrollEndReason::Released)),
                 "{device:?}/{callout:?}: and ends released"
             );
+            t.finish();
         }
     }
 }
@@ -174,10 +157,10 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
 /// offset the step published, then the jump's.
 pub(crate) fn a_jump_from_a_position_listener_never_nests_inside_a_step() {
     for device in DEVICES {
-        let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-        let mut laid = mounted(list_under(&probe, &controller, &vsync), vsync);
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(300.0, 300.0, list_under(&probe, &controller));
         controller.jump_to(650.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         probe.take();
         let listenable = controller.listenable();
         let armed = Rc::new(Cell::new(true));
@@ -190,8 +173,8 @@ pub(crate) fn a_jump_from_a_position_listener_never_nests_inside_a_step() {
         let heard = Rc::new(RefCell::new(Vec::new()));
         let (log, reader) = (Rc::clone(&heard), controller.clone());
         let after = listenable.listen(Rc::new(move || log.borrow_mut().push(reader.pixels())));
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 100.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 100.0)));
+        t.settle();
         jumper.detach();
         after.detach();
         assert!(!armed.get(), "{device:?}: the list reached its end");
@@ -213,6 +196,7 @@ pub(crate) fn a_jump_from_a_position_listener_never_nests_inside_a_step() {
             controller.pixels()
         );
         assert_eq!(programmatic(&probe).len(), 1, "{device:?}: one jump");
+        t.finish();
     }
 }
 
@@ -233,14 +217,9 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
             Requests::JumpThenAnimate,
             Requests::AnimateThenJump,
         ] {
-            let (controller, near, probe, vsync) = (
-                ScrollController::new(),
-                Probe::new(),
-                Probe::new(),
-                Vsync::new(),
-            );
-            let mut laid = mounted(panic_tree(&controller, &near, &probe, &vsync), vsync);
-            laid.tick();
+            let (controller, near, probe) = (ScrollController::new(), Probe::new(), Probe::new());
+            let mut t = show(300.0, 300.0, panic_content(&controller, &near, &probe));
+            t.pump();
             let armed = Rc::new(Cell::new(true));
             let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
             // The nearer participant hears the release first and asks; the
@@ -273,8 +252,8 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
                     }
                 }
             });
-            laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 150.0)));
-            settle(&mut laid);
+            t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 150.0)));
+            t.settle();
             assert!(
                 !armed.get(),
                 "{device:?}/{requests:?}: the release was heard"
@@ -314,6 +293,7 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
                     assert_eq!(steps, 1, "{device:?}: and no run starts");
                 }
             }
+            t.finish();
         }
     }
 }
@@ -324,9 +304,9 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
 /// offset.
 pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
     for device in DEVICES {
-        let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-        let mut laid = mounted(list_under(&probe, &controller, &vsync), vsync);
-        laid.tick();
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(300.0, 300.0, list_under(&probe, &controller));
+        t.pump();
         let armed = Rc::new(Cell::new(true));
         let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
         probe.set_observe(move |seen| {
@@ -337,8 +317,8 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
                 reentrant.jump_to(100.0).expect("no build is running");
             }
         });
-        laid.replay(&fling(device, at(150.0, 250.0), at(150.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::fling(device, at(150.0, 250.0), at(150.0, 150.0)));
+        t.settle();
         assert!(!armed.get(), "{device:?}: the fling ran");
         assert_eq!(
             controller.pixels(),
@@ -363,9 +343,11 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
         );
         assert_eq!(probe.flings(), 0, "{device:?}: no residual is offered");
 
-        let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-        let mut laid = mounted(list_under(&probe, &controller, &vsync), vsync);
-        laid.tick();
+        t.finish();
+
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(300.0, 300.0, list_under(&probe, &controller));
+        t.pump();
         let armed = Rc::new(Cell::new(true));
         let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
         probe.set_observe(move |seen| {
@@ -376,8 +358,8 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
                 reentrant.jump_to(500.0).expect("no build is running");
             }
         });
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 100.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 100.0)));
+        t.settle();
         assert!(
             controller.pixels() > 500.0,
             "{device:?}: the contact goes on from the jump, at {}",
@@ -394,18 +376,15 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
             ],
             "{device:?}: the jump does not end the contact, which ends released"
         );
+        t.finish();
     }
 
     let down = Key::Named(NamedKey::ArrowDown);
-    let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-    let tree = VsyncScope::new(
-        vsync.clone(),
-        NestedScroll::new(probe.connection(), list(&controller).autofocus(true)),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
-    laid.tick();
-    let keys = Keys::of(&laid);
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let tree = NestedScroll::new(probe.connection(), list(&controller).autofocus(true)).boxed();
+    let mut t = show(300.0, 300.0, tree);
+    t.pump();
+    let keys = Keys::of(&mut t);
     let armed = Rc::new(Cell::new(true));
     let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
     probe.set_observe(move |seen| {
@@ -428,11 +407,12 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
         probe.seen()
     );
     keys.up(Code::ArrowDown, down);
-    settle(&mut laid);
+    t.settle();
     assert!(
         probe.ended().contains(&(held, ScrollEndReason::Released)),
         "its release ends it"
     );
+    t.finish();
 }
 
 /// A participant that asks for a jump and then panics loses neither: the
@@ -441,13 +421,8 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
 pub(crate) fn a_jump_asked_before_a_participant_panics_still_lands() {
     for device in DEVICES {
         for competing in [false, true] {
-            let (controller, near, far, vsync) = (
-                ScrollController::new(),
-                Probe::new(),
-                Probe::new(),
-                Vsync::new(),
-            );
-            let mut laid = mounted(panic_tree(&controller, &near, &far, &vsync), vsync);
+            let (controller, near, far) = (ScrollController::new(), Probe::new(), Probe::new());
+            let mut t = show(300.0, 300.0, panic_content(&controller, &near, &far));
             let armed = Rc::new(Cell::new(true));
             let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
             near.set_pre(move |_| {
@@ -460,9 +435,8 @@ pub(crate) fn a_jump_asked_before_a_participant_panics_still_lands() {
             if competing {
                 *near.on_end.borrow_mut() = Some(Box::new(|| panic!("second participant failure")));
             }
-            let failures =
-                replay_contained(&mut laid, &slow(device, at(150.0, 250.0), at(150.0, 100.0)));
-            settle(&mut laid);
+            let failures = seq::slow_contained(&mut t, device, at(150.0, 250.0), at(150.0, 100.0));
+            t.settle();
             assert_eq!(
                 failures,
                 vec!["first participant failure".to_owned()],
@@ -477,14 +451,13 @@ pub(crate) fn a_jump_asked_before_a_participant_panics_still_lands() {
 
             *near.on_end.borrow_mut() = None;
             controller.jump_to(0.0).expect("no build is running");
-            laid.tick();
+            t.pump();
             near.take();
             assert!(
-                replay_contained(&mut laid, &slow(device, at(150.0, 250.0), at(150.0, 100.0)))
-                    .is_empty(),
+                seq::slow_contained(&mut t, device, at(150.0, 250.0), at(150.0, 100.0)).is_empty(),
                 "{device:?}: the next sequence runs clean"
             );
-            settle(&mut laid);
+            t.settle();
             assert_eq!(
                 near.started().len(),
                 1,
@@ -495,6 +468,7 @@ pub(crate) fn a_jump_asked_before_a_participant_panics_still_lands() {
                 0,
                 "{device:?}: it is offered steps again"
             );
+            t.finish_unchecked("the contained panic poisoned the tester");
         }
     }
 }
@@ -502,11 +476,10 @@ pub(crate) fn a_jump_asked_before_a_participant_panics_still_lands() {
 /// A mounted list whose position listener jumps one pixel on from every
 /// change it hears, while `remaining` lasts.
 struct JumpingOnEveryChange {
-    laid: LaidOut,
+    t: Tester,
     controller: ScrollController,
     probe: Rc<Probe>,
     remaining: Rc<Cell<u32>>,
-    vsync: Vsync,
     /// Held for its detach; nothing reads it.
     #[expect(
         dead_code,
@@ -517,9 +490,9 @@ struct JumpingOnEveryChange {
 
 impl JumpingOnEveryChange {
     fn new(budget: u32) -> Self {
-        let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-        let mut laid = mounted(list_under(&probe, &controller, &vsync), vsync.clone());
-        laid.tick();
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(300.0, 300.0, list_under(&probe, &controller));
+        t.pump();
         let remaining = Rc::new(Cell::new(budget));
         let (left, reentrant) = (Rc::clone(&remaining), controller.clone());
         let listening = controller.listenable().listen(Rc::new(move || {
@@ -531,11 +504,10 @@ impl JumpingOnEveryChange {
             }
         }));
         Self {
-            laid,
+            t,
             controller,
             probe,
             remaining,
-            vsync,
             listening,
         }
     }
@@ -570,6 +542,7 @@ pub(crate) fn a_jump_feedback_loop_is_bounded_and_keeps_its_target() {
         landed + 1.0,
         "the waiting target lands on the next notification"
     );
+    scene.t.finish();
 }
 
 /// A jump still waiting when its scrollable unmounts is not dropped: the
@@ -582,13 +555,13 @@ pub(crate) fn a_jump_pending_across_an_unmount_writes_the_position() {
         .expect("no build is running");
     let landed = scene.controller.pixels();
     scene.remaining.set(0);
-    scene.laid.pump_widget(VsyncScope::new(
-        scene.vsync.clone(),
-        SizedBox::new(300.0, 300.0),
-    ));
+    scene
+        .t
+        .replace_root(framed(300.0, 300.0, SizedBox::new(300.0, 300.0)));
     assert_eq!(
         scene.controller.pixels(),
         landed + 1.0,
         "the waiting target is written when the scrollable goes"
     );
+    scene.t.finish();
 }

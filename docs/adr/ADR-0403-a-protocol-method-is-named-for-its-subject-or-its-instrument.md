@@ -255,7 +255,7 @@ AppProcess = "app.process", Supervisor, ReadOnly, Control,
 AppReload = "app.reload", Supervisor, Destructive, Control,
     $crate::reload::ReloadParams => $crate::reload::ReloadReport;
 /// What is wrong with the screen a window shows: content with no room, cut text, controls
-/// nobody can reach, name or read. Says what was checked and what was not.
+/// nobody can reach, name or read. Says what was not checked.
 AuditScreen = "audit.screen", Agent(window), ReadOnly, Core,
     $crate::audit::AuditParams => $crate::audit::AuditReport;
 /// Change, step or read a window's animation clock (ADR-0176).

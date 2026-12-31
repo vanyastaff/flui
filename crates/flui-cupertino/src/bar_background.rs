@@ -17,8 +17,8 @@ const BAR_BLUR_SIGMA: FilterLength = FilterLength::new(10.0);
 /// none.
 ///
 /// The default is a variant rather than a `Border` built at construction
-/// because its width (one device pixel) and, for the tab bar, its colour
-/// (light or dark) depend on the context the bar builds in.
+/// because its width (one device pixel) and its colour (light or dark)
+/// depend on the context the bar builds in.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum BarBorder {
     /// The bar's own hairline, built in `build` for the ambient context.

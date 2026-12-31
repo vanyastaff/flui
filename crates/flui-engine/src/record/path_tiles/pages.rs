@@ -244,6 +244,7 @@ mod tests {
             indices: vec![0; indices],
             segments: vec![TileSegment::default(); pieces],
             bounds: [0.0; 4],
+            contour: [0.0; 4],
         }
     }
 

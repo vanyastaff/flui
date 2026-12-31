@@ -13,7 +13,6 @@ use std::sync::Arc;
 use crate::{
     device::pipeline_device::PipelineSource,
     pipelines::registered::ProgramTable,
-    pixel_space::RootRect,
     record::batches::{
         DrawBatcher, FillRoute, GlyphDraw, GlyphInk, ParagraphDrawn, RecordTarget, SegmentPool,
         for_each_lasting_tiles,
@@ -99,8 +98,8 @@ pub struct FramePainter {
     // ===== Segment-flush replay / GPU plumbing =====
     /// Owns the five static GPU plumbing fields (`viewport_buffer`,
     /// `viewport_bind_group`, `quads`,
-    /// `linear_sampler`), the per-frame texture-instance scratch batch, all
-    /// six segment-flush methods, the frame's `submit` and its item loop, and
+    /// `linear_sampler`), the per-frame texture-instance scratch batch, the
+    /// segment-flush methods, the frame's `submit` and its item loop, and
     /// opacity-layer recursion (`flush_opacity_layer`).  Separated so the
     /// flush path can borrow `&mut replay` independently of the remaining
     /// painter fields.
@@ -956,17 +955,23 @@ impl FramePainter {
                 StripedText::settle(order, items, parts);
             }
         }
-        if self.replay_resources.frame_graph().joins_composites() {
-            if partial_rects.is_empty() {
-                let on = Onto {
-                    pixels: PixelBox::of_size(self.size),
-                    sources: self.blends,
-                };
-                share_all(items, on, &mut self.segment_pool);
-            } else {
-                let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
-                share_targets(items, rects, self.blends, &mut self.segment_pool);
-            }
+        #[cfg(all(test, feature = "testing"))]
+        {
+            self.segment_pool.places_contents_apart =
+                !self.replay_resources.frame_graph().joins_composites();
+        }
+        let past_one = crate::shaders::is_extended_range(self.surface_format);
+        if partial_rects.is_empty() {
+            let on = Onto {
+                pixels: PixelBox::of_size(self.size),
+                sources: self.blends,
+                past_one,
+            };
+            share_all(items, on, &mut self.segment_pool);
+        } else {
+            let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
+            let of = (self.blends, past_one);
+            share_targets(items, rects, of, &mut self.segment_pool);
         }
         self.segment_pool.join_runs(items);
 
@@ -1512,13 +1517,12 @@ impl FramePainter {
 
 // ===== Recording cache =====
 impl FramePainter {
-    /// The pixels a draw recorded now can change: the active scissor's, or the target's under none.
-    /// `None` in a layer without a scissor, whose filter may read past the target.
+    /// The pixels a draw recorded now can change: the active scissor's, or under none those that can
+    /// come to the target ([`LayerCompositor::reads`]). `None` in a layer whose filter goes by all
+    /// its content. Neither the clips around a layer nor the damage cut them, so what a layer
+    /// records, and whether it takes a target, are a partial frame's as a full one's.
     fn shown_pixels(&self) -> ScissorRect {
-        self.state.current_scissor().or_else(|| {
-            let (width, height) = self.size;
-            (self.compositor.depth() == 0).then(|| RootRect::new(0, 0, width, height))
-        })
+        (self.state.current_scissor()).or_else(|| self.compositor.reads(self.size))
     }
 
     /// How a paragraph recorded now records its glyphs in `ink`: it leaves out those outside the
@@ -1742,19 +1746,28 @@ impl FramePainter {
     /// The IR recorded so far this frame, as bytes a test compares.
     #[cfg(test)]
     pub(crate) fn recorded_ir(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for item in &self.draw_order {
-            match item {
-                DrawItem::Segment(segment) => segment.ir_bytes(&mut out),
-                DrawItem::Backdrop(_)
-                | DrawItem::OpacityLayer(_)
-                | DrawItem::AdvancedShape(_)
-                | DrawItem::PathShadow(_)
-                | DrawItem::Filter(_)
-                | DrawItem::Spatial(_) => out.extend_from_slice(b"<item>"),
+        fn items_ir(items: &[DrawItem], last: &DrawSegment, out: &mut Vec<u8>) {
+            for item in items {
+                if let DrawItem::Segment(segment) = item {
+                    segment.ir_bytes(out);
+                    continue;
+                }
+                out.extend_from_slice(b"<item>");
+                match item {
+                    DrawItem::OpacityLayer(layer) => {
+                        items_ir(&layer.items, &layer.final_segment, out);
+                    }
+                    DrawItem::Filter(op) => items_ir(&op.items, &op.input, out),
+                    DrawItem::Segment(_)
+                    | DrawItem::Backdrop(_)
+                    | DrawItem::PathShadow(_)
+                    | DrawItem::Spatial(_) => {}
+                }
             }
+            last.ir_bytes(out);
         }
-        self.current_segment.ir_bytes(&mut out);
+        let mut out = Vec::new();
+        items_ir(&self.draw_order, &self.current_segment, &mut out);
         out
     }
 
