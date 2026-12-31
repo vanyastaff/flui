@@ -46,6 +46,7 @@ mod os;
 mod secrets;
 #[expect(unsafe_code, reason = "the share sheet's interop call")]
 mod share;
+mod shell_form;
 #[expect(unsafe_code, reason = "RegisterHotKey and its message-only window")]
 pub(crate) mod shortcuts;
 #[expect(
@@ -62,7 +63,6 @@ pub(crate) mod taskbar;
 mod threads;
 #[expect(unsafe_code, reason = "the known folders' lookup")]
 mod user_dirs;
-mod verbatim;
 
 use std::ffi::OsStr;
 use std::num::NonZeroIsize;

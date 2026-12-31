@@ -27,7 +27,7 @@ use crate::navigator::{ResultType, RouteResult};
 ///
 /// In a shell and in the pages of its [`Outlet<C>`](super::Outlet),
 /// `Router::<C>::of(ctx)` answers a handle of the shell's **run**, the
-/// consecutive entries of one `#[nest]` variant with one printed prefix
+/// consecutive entries of one `#[nest]` variant with equal prefix parameters
 /// (ADR-0443 §2). It reads the run's child values and moves the run's entries
 /// and no other: a push stays in the run whatever the outer route type is. An
 /// edit the router's [guard](super::Router::guard) redirects is the whole
@@ -81,8 +81,8 @@ impl<R: Routable> RouterHandle<R> {
     /// Push `route` as a new page, with its entrance transition. A value equal
     /// to the current top is pushed again.
     ///
-    /// A value that continues the top run (the same `#[nest]` variant with the
-    /// same printed prefix) becomes a page of the run's `Outlet`, and the shell
+    /// A value that continues the top run (the same `#[nest]` variant with
+    /// equal prefix parameters) becomes a page of the run's `Outlet`, and the shell
     /// stays. The popups above the shell are popped first: the page would
     /// otherwise open beneath them.
     ///

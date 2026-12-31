@@ -86,7 +86,7 @@ impl TextRunIdentities {
             }
             stack.extend(node.children.iter_mut().filter_map(|child| match child {
                 SemanticsChild::Built(built) => Some(&mut **built),
-                SemanticsChild::Kept(_) => None,
+                SemanticsChild::Kept(_) | SemanticsChild::Run(_) => None,
             }));
         }
         self.fields.retain(|&field, blocks| {

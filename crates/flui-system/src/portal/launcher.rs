@@ -17,6 +17,7 @@ use zbus::Variant;
 
 use super::request::{self, Method, Response};
 use super::{Interface, Portal, PortalError, with_parent};
+use crate::program::begins_as_a_program;
 
 /// `OpenURI` at the version each method needs: `OpenFile` came with 2,
 /// `OpenDirectory` with 3.
@@ -205,8 +206,10 @@ fn open(path: &Path, purpose: Purpose) -> Result<File, LaunchError> {
 /// or unlinked inode), its resolved name (`/proc/self/fd`, read before `fstat`
 /// so a concurrent `unlink` that appends `" (deleted)"` is caught by
 /// `nlink == 0`) is not one that [`runs_when_opened`], a desktop entry
-/// included, and it is not a regular file with an execute bit, which a file
-/// manager may run. A directory is a folder to show, whatever its bits.
+/// included, and it is not a program: a regular file with an execute bit that
+/// [`begins_as_a_program`]. The bit alone says nothing, since exFAT and NTFS
+/// keep none and Linux shows every file of such a drive with it, and a copy
+/// made from there keeps it. A directory is a folder to show, whatever its bits.
 fn judge_opened(file: &File) -> Result<(), LaunchError> {
     use std::os::unix::fs::MetadataExt as _;
 
@@ -224,7 +227,10 @@ fn judge_opened(file: &File) -> Result<(), LaunchError> {
     if runs_when_opened(&resolved) {
         return Err(LaunchError::NotADocument);
     }
-    if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 {
+    if metadata.is_file()
+        && metadata.permissions().mode() & 0o111 != 0
+        && begins_as_a_program(file).map_err(failed)?
+    {
         return Err(LaunchError::NotADocument);
     }
     Ok(())

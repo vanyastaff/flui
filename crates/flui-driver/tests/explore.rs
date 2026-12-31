@@ -1505,9 +1505,9 @@ fn a_defect_of_a_screen_is_told_once_with_the_way_to_it() {
 
     let clean = explored(Defect::Nothing);
     assert_eq!(clean.defects.len(), 1, "{clean}");
-    assert!(clean.audits > clean.launches, "{clean}");
+    assert!(clean.audits.answered > clean.launches, "{clean}");
     let unasked = shop(Defect::HelpUnnamed).steps(20).run().expect("explored");
-    assert_eq!((unasked.audits, unasked.defects.len()), (0, 0));
+    assert_eq!((unasked.audits.answered, unasked.defects.len()), (0, 0));
 }
 
 /// What a screen looks like is not all in its tree: the first page without its dot reads as the page the app opens

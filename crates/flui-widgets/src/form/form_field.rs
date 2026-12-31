@@ -10,6 +10,7 @@ use flui_view::{EventContextError, RebuildHandle, RebuildReason};
 
 use super::{AutovalidateMode, Form, FormFieldEntry, FormHandle, FormInner};
 use crate::interaction::Focus;
+use flui_interaction::focus::FocusNode;
 use flui_view::handler::{EventCallback, event_callback, ref_callback};
 
 /// Checks a value; `Some(message)` is the error to show.
@@ -39,6 +40,9 @@ struct FieldInner<T> {
     force_error_text: RefCell<Option<String>>,
     /// The mounted field's rebuild; `None` while the handle is detached.
     rebuild: RefCell<Option<RebuildHandle>>,
+    /// The node the mounted field's content stands under in the focus tree; `None` while the handle is
+    /// detached.
+    place: RefCell<Option<Rc<FocusNode>>>,
     /// The form this field is registered with.
     form: RefCell<Weak<FormInner>>,
     /// Where a value change is pushed back to — a text field's controller.
@@ -82,6 +86,7 @@ impl<T> Default for FieldInner<T> {
             mode: Cell::new(AutovalidateMode::Disabled),
             force_error_text: RefCell::new(None),
             rebuild: RefCell::new(None),
+            place: RefCell::new(None),
             form: RefCell::new(Weak::new()),
             value_sink: RefCell::new(None),
             value_source: RefCell::new(None),
@@ -110,6 +115,7 @@ impl<T: Clone + 'static> Drop for FieldAttachment<T> {
         *self.inner.form.borrow_mut() = Weak::new();
         let writer = self.inner.writer.borrow_mut().take();
         let rebuild = self.inner.rebuild.borrow_mut().take();
+        let place = self.inner.place.borrow_mut().take();
         // Take every user closure out of its `RefCell` before calling `source()`
         // or dropping any capture, so a re-entrant read or panicking destructor
         // neither trips a live borrow nor leaves remaining closures retained.
@@ -133,6 +139,7 @@ impl<T: Clone + 'static> Drop for FieldAttachment<T> {
         }
         first.retire(writer);
         first.retire(rebuild);
+        first.retire(place);
         first.retire(validator);
         first.retire(on_saved);
         first.retire(on_reset);
@@ -313,6 +320,10 @@ impl<T: Clone + 'static> FormFieldEntry for FieldInner<T> {
     fn is_enabled(&self) -> bool {
         self.enabled.get()
     }
+
+    fn place(&self) -> Option<Rc<FocusNode>> {
+        self.place.borrow().clone()
+    }
 }
 
 // ============================================================================
@@ -397,12 +408,14 @@ impl<T: Clone + 'static> FormFieldHandle<T> {
         &self,
         writer: &WriterSource,
         rebuild: &RebuildHandle,
+        place: &Rc<FocusNode>,
     ) -> Option<FieldAttachment<T>> {
         if self.inner.active_attachment.get().is_some() {
             return None;
         }
         *self.inner.writer.borrow_mut() = Some(writer.clone());
         *self.inner.rebuild.borrow_mut() = Some(rebuild.clone());
+        *self.inner.place.borrow_mut() = Some(Rc::clone(place));
         let generation = self
             .inner
             .next_attachment
@@ -678,6 +691,7 @@ pub struct FormFieldState<T: Clone + 'static> {
     /// What every handle this field attaches carries.
     writer: WriterSource,
     rebuild: RebuildHandle,
+    place: Rc<FocusNode>,
 }
 
 impl<T: Clone + 'static> std::fmt::Debug for FormFieldState<T> {
@@ -691,29 +705,31 @@ impl<T: Clone + 'static> std::fmt::Debug for FormFieldState<T> {
 
 impl<T: Clone + 'static> FormFieldState<T> {
     fn attach(view: &FormField<T>, writer: WriterSource, rebuild: RebuildHandle) -> Self {
+        let place = FocusNode::with_debug_label("FormField");
         let requested = view.handle.clone().unwrap_or_default();
-        let (handle, attachment) = if let Some(attachment) = requested.try_attach(&writer, &rebuild)
-        {
-            (requested, attachment)
-        } else {
-            tracing::error!(
-                "FormFieldHandle is already attached to a mounted FormField; the duplicate \
+        let (handle, attachment) =
+            if let Some(attachment) = requested.try_attach(&writer, &rebuild, &place) {
+                (requested, attachment)
+            } else {
+                tracing::error!(
+                    "FormFieldHandle is already attached to a mounted FormField; the duplicate \
                  field uses an isolated internal handle so it cannot mutate or detach the \
                  existing owner"
-            );
-            requested.inner.attachment_error_pending.set(true);
-            let handle = FormFieldHandle::new();
-            let attachment = handle
-                .try_attach(&writer, &rebuild)
-                .expect("BUG: a fresh FormFieldHandle has no existing attachment");
-            (handle, attachment)
-        };
+                );
+                requested.inner.attachment_error_pending.set(true);
+                let handle = FormFieldHandle::new();
+                let attachment = handle
+                    .try_attach(&writer, &rebuild, &place)
+                    .expect("BUG: a fresh FormFieldHandle has no existing attachment");
+                (handle, attachment)
+            };
         let state = Self {
             handle,
             attachment: Some(attachment),
             form: None,
             writer,
             rebuild,
+            place,
         };
         state.configure(view);
         *state.handle.inner.value.borrow_mut() = Some(view.initial_value.clone());
@@ -751,7 +767,7 @@ impl<T: Clone + 'static> FormFieldState<T> {
     /// but no longer rebuilds the field, writes its controller or belongs to
     /// the form.
     fn try_adopt(&mut self, handle: FormFieldHandle<T>) {
-        let Some(attachment) = handle.try_attach(&self.writer, &self.rebuild) else {
+        let Some(attachment) = handle.try_attach(&self.writer, &self.rebuild, &self.place) else {
             tracing::error!(
                 "FormFieldHandle is already attached to a mounted FormField; retaining the \
                  current attachment until a later update can acquire the requested handle"
@@ -768,6 +784,7 @@ impl<T: Clone + 'static> FormFieldState<T> {
         to.error.borrow_mut().clone_from(&from.error.borrow());
         to.interacted.set(from.interacted.get());
         from.rebuild.borrow_mut().take();
+        from.place.borrow_mut().take();
         // A text field binds its controller to the new handle itself; a
         // plain field's value binding, if any, moves across.
         let sink = from.value_sink.borrow_mut().take();
@@ -879,7 +896,7 @@ impl<T: Clone + 'static> ViewState<FormField<T>> for FormFieldState<T> {
         Focus::new(content)
             .can_request_focus(false)
             .include_semantics(false)
-            .debug_label("FormField")
+            .focus_node(Rc::clone(&self.place))
             .on_focus_change(move |_ctx, focused| {
                 if !focused && inner.validates_on_unfocus() {
                     inner.run_validate();

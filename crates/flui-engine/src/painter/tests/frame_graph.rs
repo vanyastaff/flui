@@ -531,6 +531,7 @@ fn item_kind(item: &DrawItem) -> &'static str {
         DrawItem::PathShadow(_) => "PathShadow",
         DrawItem::Filter(_) => "Filter",
         DrawItem::Spatial(_) => "Spatial",
+        DrawItem::PicturePart(_) => "PicturePart",
     }
 }
 

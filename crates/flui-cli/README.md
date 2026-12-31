@@ -560,7 +560,8 @@ What it finds is shortened first: the app is started again and again, until no s
 It prints the steps that are left, how often they fail, the taps that did nothing at all and the operations the app
 refused with all the values they were given, and exits 1
 where it found a failure or the app did not start. Every screen on the way is audited too (`audit.screen`): each
-kind of defect is told once, with its element and the shortest way to it, and changes no exit code. With `--json` that is one `drive.exploration` event.
+kind of defect is told once, with its element and the shortest way to it, and changes no exit code. Each different screen
+is audited once more with text of twice its size, and a panic that brings on is a failure like any other. With `--json` that is one `drive.exploration` event.
 Ctrl-C ends the search and tells what it found by then. `--example` and `--package` explore another binary
 of the workspace in the directory of its package, with its own identifier, assets and `[platforms]`, and what
 follows `--` is handed to the app.
@@ -690,8 +691,10 @@ replay refuses the file there.
 
 `flui check` answers what is wrong with an application and where it is slow, with no test written and
 no app running beforehand. It builds the project, starts the app and explores it as
-[`flui drive explore`](#finding-what-nobody-tried) does. After each step it asks the app what the
-step cost (`perf.stop`) and what is wrong with the screen it led to (`audit.screen`). A step the
+[`flui drive explore`](#finding-what-nobody-tried) does. It audits each screen the steps lead to (`audit.screen`),
+and each different one once more with text of twice its size, as a person has it who set that in the system.
+After each step it asks the app what the
+step cost (`perf.stop`); what the audits cost the app is not counted. A step the
 exploration hurries past, without waiting for the app, is measured together with the one after
 it. The step a run of the app ends with, such as the one that fails, is not measured, nor are the
 first frames of a window a step opens: its span begins once the step is over. It prints
@@ -732,7 +735,7 @@ The score has four parts:
 |------|--------|-----------------|
 | Failures | 40 | 20 for each failure of the exploration: a panic, a hang, a failure in the log, input left held. The steps that reach it are shortened, as `flui drive explore` shortens them. |
 | Speed | 30 | The time frames ran past their refresh period for each second measured. Under 5 ms a second all 30 stay and at 10 ms half are left, the two bounds Apple gives for its hitch time ratio; at 20 ms none are. A span keeps its 64 longest frames: where a step presented more and all of those ran late, the report says the late time is a floor. A span that names no one refresh period is judged against 60 Hz, and the report says so. |
-| Screen | 30 | 5 for each defect `audit.screen` finds on a screen the steps led to: a control with no name, too small a target, text cut or of low contrast, a control no key reaches. A defect is one rule in one wording, however many elements and screens show it. The rules an audit could not run are named. |
+| Screen | 30 | 5 for each defect `audit.screen` finds on a screen the steps led to: a control with no name, too small a target, text cut or of low contrast, a control no key reaches. A defect is one rule in one wording, whatever its measures and however many elements and screens show it. One that only larger text shows counts as another does, and the line says how many are of those. The rules an audit could not run are named. |
 | Memory | 20 | 10 for each way there and back that leaves memory behind each time it is gone. |
 
 A part that could not be judged (speed where no frame was measured, the screen where the app answered
@@ -755,14 +758,16 @@ Under the score each finding has the step that shows it and the place it points 
 - **Memory that stays** names each way there and back that left more on the heap every time, by its
   steps and the bytes a time: `about 22.1 KiB stay each time: tap button "Archive", then tap button
   "Cancel"`.
-- **Screen defects** carry the rule, what `audit.screen` says of it, the step after which it
-  first showed, how many of the audits showed it and the most elements one of them showed it on.
+- **Screen defects** carry the rule, the element, what `audit.screen` says of it, the most elements one
+  screen showed it on and the shortest steps to it from a start of the app. The steps to one that larger text
+  alone shows end in `set the text to 2 times its size`.
 - **Controls that did nothing** are the taps after which no code ran and the tree stayed as it was.
 
 The last line is the command that takes the same steps again. The same seed takes the same steps
 only while the application stays as it is. `--for` bounds the steps; the ways there and back are then
 repeated for as long again at most, and a failure found is shortened for as long again at most,
-each failure for itself.
+each failure for itself. The steps to the defects are shortened in 30 seconds at most, less what the
+failures took.
 
 The ways repeated are those the steps found: from a screen to another and back to the first as it was,
 a dialog opened and closed among them. Each is gone 10 to 50 times, so what a cache fills with the first
@@ -791,7 +796,8 @@ SINCE THE EARLIER CHECK, WHICH SCORED 95
 Such a check exits 1 for a failure or a kind of defect the earlier one had not, or a way that leaves
 memory behind and did not then, and not for those it had; `--min-score` holds beside it. A failure
 is told as `flui drive explore` tells one from another.
-A kind of defect is a rule and its wording without the place, the size and the colours of the
+A defect that showed with larger text alone, and shows without it now, is a new one; the other way round it is
+not. A kind of defect is a rule and its wording without the place, the size and the colours of the
 control, so a button that moved is not a new one. Where the wording names the control by its role
 alone, as `unnamed` does, one more button of the kind is no new kind: it is shown as "on more
 elements" when one screen holds more of them than before, and fails nothing. A text a rule quotes is

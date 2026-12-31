@@ -539,7 +539,9 @@ fn viewport_bind_group_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(16),
+                    min_binding_size: wgpu::BufferSize::new(
+                        size_of::<super::clip::MaskPlace>() as u64
+                    ),
                 },
                 count: None,
             },

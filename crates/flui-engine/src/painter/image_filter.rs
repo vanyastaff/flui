@@ -20,7 +20,7 @@ use crate::{
 
 /// Cuts `desired` by the root-space bounds of `clip`, expanding by one pixel
 /// when any link of `clip` is antialiased.
-fn intersect_composite_clip(
+pub(super) fn intersect_composite_clip(
     desired: Rect<f64>,
     clip: &GroupClip,
 ) -> Result<Rect<f64>, RecordError> {
@@ -154,6 +154,7 @@ impl FramePainter {
                 fb_origin: plan.input.origin,
                 fb_dim: plan.input.dim,
                 shown_as: None,
+                picture: None,
                 shared: None,
                 stage: None,
             })));

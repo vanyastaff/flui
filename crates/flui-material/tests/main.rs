@@ -609,6 +609,10 @@ fn ink_feedback_contracts() {
             ink_ripple::a_settled_well_detaches_its_painter,
         ),
         (
+            "ink_ripple::a press shows on the inner of two wells",
+            ink_ripple::a_press_shows_on_the_inner_of_two_wells,
+        ),
+        (
             "ink_ripple::a disabled ripple configuration paints no feedback",
             ink_ripple::a_disabled_ripple_configuration_paints_no_feedback,
         ),

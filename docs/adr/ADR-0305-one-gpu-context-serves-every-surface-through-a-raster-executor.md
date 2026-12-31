@@ -21,7 +21,10 @@
     frame-telemetry rows, §5's raster protocol and §7 steps 3 and 4 only (acknowledgements on a
     lossy telemetry lane, a one-shot shutdown completion, a raster owner per presentation): a slot
     of the one executor settles each frame with a verdict.
-- **Superseded-by:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
+- **Superseded-by:** [ADR-0602](ADR-0602-the-host-tries-again-for-a-given-up-gpu-device-while-its-window-is-seen.md)
+  for §8's clauses that nothing retries on its own after `GivenUp` and that the owner's probe blocks its
+  thread: the host tries by itself, and asks the driver on a worker.
+  [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask globals` and `xtask send-impls` gates only (Confirmation): the rule stands and its
   reader confirms it.
   [ADR-0375](ADR-0375-before-the-first-release-a-pull-request-runs-a-fixed-gate-and-no-api-contract-gate.md)
@@ -329,7 +332,7 @@ pub enum RasterCommand {
     Release { slot: SlotId },                          // the window's surface goes away
     Restore { slot: SlotId, surface: PendingSurface },
     Detach { slot: SlotId },
-    RetryDevice { device: GpuDevice },                // the application asked again (ADR-0267)
+    RetryDevice { device: GpuDevice },                // a try brought a device (ADR-0602)
     Frame { slot: SlotId, snapshot: SceneSnapshot },
     Configure { slot: SlotId, change: SlotChange },
     Trim(MemoryPressureLevel),
@@ -568,19 +571,18 @@ executor runs each command under its own catch, in both placements.
   and the executor restamps every slot whenever a lost device renders again, whichever way it
   came back. A backend whose device requests cannot be answered where the executor runs (the web,
   below) is given up
-  at the first due attempt. After `GivenUp` the context stays given up until
-  the application asks again; nothing retries on its own.
-  That retry runs ADR-0244 decision 1's probe again in fresh instances, because the backend whose
-  rebuilds exhausted the backoff may be the cause. The owner runs it (`GpuContext::probe`, over
-  a window the platform still gives a surface; it blocks the owner thread and logs how long it
-  took as `gpu_probe` on the `flui.gpu` target) and sends the device it answers in
-  `RetryDevice { device: GpuDevice }`, only for a device it read given up. The executor adopts
+  at the first due attempt. After `GivenUp` the context stays given up until the owner sends it another
+  device; when the owner tries, by itself and when the application asks, is ADR-0602's.
+  A try runs ADR-0244 decision 1's probe again in fresh instances, because the backend whose
+  rebuilds exhausted the backoff may be the cause. The driver is asked on a worker, the surface that
+  tells which adapters present to a window is made on the owner (`GpuContext::probe_in_steps`), and the
+  owner sends the device in `RetryDevice { device: GpuDevice }`, only for a device it read given up. The executor adopts
   every device it is sent, in order, so its instance is the one the owner's newest factory
   makes surfaces on. Adopting drops every window surface, since each was made on
   the instance the device's replaces, and restamps every slot as a rebuild does; the owner's
   factory is replaced by the probe's, and every window gets a new surface from it in a
-  `Restore`. A probe that answers no device leaves the rebuild given up for the next request
-  (`crates/flui-app/src/app/runner/raster_host/device_retry.rs`).
+  `Restore`. A probe that answers no device leaves the device given up for the next try
+  (`crates/flui-app/src/app/runner/raster_host/device_return.rs`).
 - A rebuild that succeeds mints each configured slot's next surface generation, so a frame
   stamped before it is refused as after a `Restore`; a size the lost device refused is `Pending`
   again, for the new device to answer, and a size not settled keeps its barrier

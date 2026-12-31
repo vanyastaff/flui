@@ -172,6 +172,33 @@ impl ArenaEntryData {
         self.competitors().next().and_then(Weak::upgrade)
     }
 
+    /// Records that a release makes `member` the winner from now on.
+    pub(super) fn win_on_release(&mut self, member: &Member) {
+        if let Some((_, admission)) = self
+            .admissions
+            .iter_mut()
+            .find(|(candidate, _)| Weak::ptr_eq(candidate, member))
+        {
+            admission.wins_on_release = true;
+        }
+    }
+
+    /// Whether a live member that wins on a release competes ahead of `member`:
+    /// [`Self::sweep`] gives a released contact to the first competitor, and a
+    /// member that does not win on a release has left by then.
+    pub(super) fn release_is_before(&self, member: &Member) -> bool {
+        !self.is_resolved
+            && self
+                .competitors()
+                .take_while(|ahead| !Weak::ptr_eq(ahead, member))
+                .any(|ahead| {
+                    ahead.strong_count() != 0
+                        && self
+                            .admission(ahead)
+                            .is_some_and(|admission| admission.wins_on_release)
+                })
+    }
+
     /// Whether exactly one unblocked competitor remains in this contest.
     fn is_lone_unblocked_competitor(&self) -> bool {
         let mut competitors = self.competitors();
@@ -457,6 +484,7 @@ impl ArenaEntryData {
                 branch: branch.cloned(),
                 pan_claim: pan_claim.cloned(),
                 role: context.role,
+                wins_on_release: context.wins_on_release,
                 dormant: false,
                 feeder: context.feeder,
                 frame: context.frame,

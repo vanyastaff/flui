@@ -25,8 +25,8 @@ use flui_view::__runtime::{CloseGuardSource, WidgetsBinding};
 #[cfg(test)]
 use super::test_platform_window;
 use super::{
-    FailureRetry, PointerResampling, PresentationLifecycle, PresentationState, PresentationWindow,
-    RuntimeCapabilities, show_cursor, window_pace::WindowPace,
+    FailureRetry, FrozenPicture, PointerResampling, PresentationLifecycle, PresentationState,
+    PresentationWindow, RuntimeCapabilities, show_cursor, window_pace::WindowPace,
 };
 use crate::epoch::TreeRevision;
 use crate::frame_failure::SegmentPhase;
@@ -433,6 +433,7 @@ impl PresentationState {
             recent_shown_frames: Cell::default(),
             failure_retry: Cell::new(FailureRetry::default()),
             device_recovery: Cell::new(None),
+            frozen_picture: FrozenPicture::default(),
             segment_phase: FramePhaseMarker::new(SegmentPhase::Build),
             #[cfg(any(test, feature = "testing"))]
             segment_probe: RefCell::new(None),
@@ -618,6 +619,7 @@ impl PresentationState {
             recent_shown_frames: Cell::default(),
             failure_retry: Cell::new(FailureRetry::default()),
             device_recovery: Cell::new(None),
+            frozen_picture: FrozenPicture::default(),
             segment_phase: FramePhaseMarker::new(SegmentPhase::Build),
             #[cfg(any(test, feature = "testing"))]
             segment_probe: RefCell::new(None),

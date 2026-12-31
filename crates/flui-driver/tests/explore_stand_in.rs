@@ -9,16 +9,21 @@ use std::time::Duration;
 use flui_driver::explore::{Exploration, Explore, Gesture, Growth, Mix, Step, Violation};
 use flui_driver::protocol::act::{ActOutcome, ActionabilityCheck, Effect, EffectKind};
 use flui_driver::protocol::app::{AppMemoryReading, HeapReading};
+use flui_driver::protocol::audit::{AuditFinding, AuditReport, AuditRule};
 use flui_driver::protocol::dialog::{
     Answerer, DialogId, DialogReading, OpenDialog, OpenQuestion, Question,
 };
+use flui_driver::protocol::emulation::{EmulatedPreferences, EmulationParams, TextScale};
 use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind};
+use flui_driver::protocol::input_recording::Brightness;
 use flui_driver::protocol::locator::{DerivedLocator, Locator};
 use flui_driver::protocol::log::{LogEntry, LogEntryKind, LogJournal};
 use flui_driver::protocol::method::{self, Method};
 use flui_driver::protocol::session::{Holds, WindowHolds};
-use flui_driver::protocol::tree::{ElementId, Node, Preorder, Rect, Tree, TreeRevision, WindowId};
-use flui_driver::protocol::window::Windows;
+use flui_driver::protocol::tree::{
+    ElementId, ElementRef, Node, Preorder, Rect, Tree, TreeRevision, WindowId,
+};
+use flui_driver::protocol::window::{Environment, Windows};
 use flui_driver::protocol::wire::{ActionName, Role};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::trace::CodegenOptions;
@@ -53,6 +58,10 @@ struct App {
     /// What its heap holds, as it answers.
     heap: HeapReading,
     press: Press,
+    /// Whether its text can be set to another size, on which it opens a second window over that one.
+    resizes: bool,
+    /// The windows that were given one, with that.
+    scales: BTreeMap<u32, TextScale>,
 }
 
 /// How an app goes that serves its window no more.
@@ -224,12 +233,47 @@ impl App {
                     )))
                 })
             }
+            _ if method == method::WindowEnvironment::NAME => {
+                let (id, _) = self.window(named)?;
+                Reply::Result(to(&self.environment(id)))
+            }
+            _ if method == method::EmulationSetPreferences::NAME => {
+                let (id, _) = self.window(named)?;
+                let asked: EmulationParams =
+                    serde_json::from_value(params.clone()).expect("preferences");
+                match asked.preferences.text_scale {
+                    Some(scale) => self.scales.insert(id, scale),
+                    None => self.scales.remove(&id),
+                };
+                if self.windows.len() == 1 {
+                    self.windows.push((2, vec!["close"]));
+                }
+                Reply::Result(to(&self.environment(id)))
+            }
+            // Text of twice its size is cut in every window.
+            _ if method == method::AuditScreen::NAME => {
+                let (id, _) = self.window(named)?;
+                let scale = self.scales.get(&id).copied();
+                let button = ElementRef::new(window_id(id), element(id, 0));
+                let cut = scale.map(|_| AuditFinding::new(AuditRule::TextCut, button, "it is cut"));
+                let mut audit =
+                    AuditReport::new(vec![AuditRule::TextCut], cut.into_iter().collect());
+                audit.text_scale = Some(scale.unwrap_or(TextScale::ONE));
+                Reply::Result(to(&audit))
+            }
             _ if method == method::AppMemory::NAME && self.ends_asked => Reply::Close,
             _ if method == method::AppMemory::NAME => {
                 Reply::Result(to(&AppMemoryReading::new(self.heap.clone())))
             }
             _ => panic!("the exploration asked `{method}`"),
         })
+    }
+
+    fn environment(&self, window: u32) -> Environment {
+        let mut environment = Environment::new(window_id(window), Brightness::Light);
+        let scale = self.scales.get(&window);
+        environment.emulated = scale.map(|scale| EmulatedPreferences::new().text_scale(*scale));
+        environment
     }
 
     /// The failure a press in the window `window` left in its log.
@@ -293,7 +337,11 @@ fn start(
     asks: bool,
     press: Press,
 ) -> flui_driver::Result<(ScriptedAgent, Driver)> {
-    let mut app = App {
+    start_app(app_of(buttons, asks, press))
+}
+
+fn app_of(buttons: &[&'static str], asks: bool, press: Press) -> App {
+    App {
         windows: vec![(1, buttons.to_vec())],
         logs: BTreeMap::new(),
         held: false,
@@ -313,19 +361,32 @@ fn start(
             HeapReading::InUse { bytes: 1 << 20 }
         },
         press,
-    };
+        resizes: false,
+        scales: BTreeMap::new(),
+    }
+}
+
+fn start_app(mut app: App) -> flui_driver::Result<(ScriptedAgent, Driver)> {
+    let mut serves = vec![
+        method::WindowList::NAME,
+        method::WindowSnapshot::NAME,
+        method::WaitSettled::NAME,
+        method::WindowDialog::NAME,
+        method::WindowLog::NAME,
+        method::SessionHolds::NAME,
+        method::ElementLocator::NAME,
+        method::ElementTap::NAME,
+        method::AppMemory::NAME,
+    ];
+    if app.resizes {
+        serves.extend([
+            method::WindowEnvironment::NAME,
+            method::EmulationSetPreferences::NAME,
+            method::AuditScreen::NAME,
+        ]);
+    }
     let agent = ScriptedAgent::start(
-        &[
-            method::WindowList::NAME,
-            method::WindowSnapshot::NAME,
-            method::WaitSettled::NAME,
-            method::WindowDialog::NAME,
-            method::WindowLog::NAME,
-            method::SessionHolds::NAME,
-            method::ElementLocator::NAME,
-            method::ElementTap::NAME,
-            method::AppMemory::NAME,
-        ],
+        &serves,
         Box::new(move |method, params| {
             let answer = app.answer(method, params);
             answer.unwrap_or_else(Reply::Error)
@@ -1039,4 +1100,55 @@ fn an_app_that_reads_no_heap_says_why() {
         Some("it allocates by itself")
     );
     assert!(explored.repeated.is_empty(), "{explored}");
+}
+
+/// An app that lets no size of text be set is explored all the same, and what was not looked at is told.
+#[test]
+fn an_app_of_one_text_size_is_explored_at_that() {
+    let agents = RefCell::new(Vec::new());
+    let explored = Explore::new(|| {
+        let (agent, driver) = start(&["idle"], false, |_, _| None)?;
+        agents.borrow_mut().push(agent);
+        Ok(driver)
+    })
+    .mix(TAPS)
+    .patience(Duration::from_millis(20))
+    .steps(5)
+    .audits([])
+    .at_larger_text(TextScale::DOUBLE)
+    .run()
+    .expect("the app is explored");
+    explored.assert_clean();
+    assert_eq!((explored.launches, explored.steps), (1, 5), "{explored}");
+    let larger = &explored.audits_at_larger_text;
+    assert_eq!((larger.answered, larger.unanswered), (0, 1), "{explored}");
+    let why = larger.why_unanswered.as_deref();
+    assert_eq!(why, Some("the app lets no size of text be set"));
+}
+
+/// Where another window comes up over the one whose text was made larger, that one is left for good: its larger
+/// text is not taken for the app as it is once the other window closed.
+#[test]
+fn larger_text_that_stays_is_not_taken_for_the_app() {
+    let agents = RefCell::new(Vec::new());
+    let explored = Explore::new(|| {
+        let mut app = app_of(&["idle"], false, |app, name| {
+            app.closes = name == "close";
+            None
+        });
+        app.resizes = true;
+        let (agent, driver) = start_app(app)?;
+        agents.borrow_mut().push(agent);
+        Ok(driver)
+    })
+    .mix(TAPS)
+    .patience(Duration::from_millis(20))
+    .steps(12)
+    .audits([])
+    .at_larger_text(TextScale::DOUBLE)
+    .run()
+    .expect("the app is explored");
+    explored.assert_clean();
+    assert_eq!((explored.launches, explored.steps), (2, 12), "{explored}");
+    assert_eq!(explored.defects, [], "{explored}");
 }

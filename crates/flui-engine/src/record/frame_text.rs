@@ -118,7 +118,7 @@ impl StripedText {
                 }
                 // What a filter reads is not shown pixel for pixel, nor is a surface of a 3D
                 // scene, and both are composited over the target.
-                DrawItem::Filter(_) | DrawItem::Spatial(_) => {}
+                DrawItem::Filter(_) | DrawItem::PicturePart(_) | DrawItem::Spatial(_) => {}
             }
         }
         if last_reach.is_some() {
@@ -172,7 +172,7 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
             }))
         }
         DrawItem::Segment(segment) => segment.reach_of_mixed_channels(),
-        DrawItem::Filter(_) | DrawItem::Spatial(_) => None,
+        DrawItem::Filter(_) | DrawItem::PicturePart(_) | DrawItem::Spatial(_) => None,
     }
 }
 
