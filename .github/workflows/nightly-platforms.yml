@@ -89,7 +89,8 @@ name: Nightly platforms
 # beside ci.yml's, and the repository's 10 GB would evict the pull-request
 # entries first. A cold build is the price of a nightly run, not of a merge.
 # A red run on main keeps the "Nightly platforms are red on main" issue open,
-# and a green one closes it.
+# and a green one closes it. A test the platform table names that did not pass on its host makes a run red too
+# (tools/nightly-tests.sh).
 
 on:
   schedule:
@@ -963,12 +964,21 @@ jobs:
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (!inputs.lane || inputs.lane == 'all') }}
     runs-on: ubuntu-26.04
     permissions:
+      actions: read
       issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A filter that leaves a test out, or a device a test does not find, keeps every lane green.
+      - name: The tests the platform table names
+        id: named
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/nightly-tests.sh
 
       - name: Keep the tracking issue
         uses: ./.github/actions/tracking-issue
@@ -977,8 +987,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         with:
           title: Nightly platforms are red on main
-          outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
+          outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || steps.named.outcome == 'failure') && 'failure' || 'success' }}
           body: >-
             A nightly platform run failed on main. The run names the leg (a cancelled one ran
-            out of its time) and the failing test; fix it or file it as a gap:
+            out of its time) and the failing test, and the step "The tests the platform table names" of
+            `report` those that did not pass on their host; fix it or file it as a gap:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
