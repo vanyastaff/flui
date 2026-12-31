@@ -2419,12 +2419,15 @@ fn a_long_text_in_a_layer_shows_what_its_filter_reads() {
             let target = shown.pixels.len();
             let middle = &taller.pixels[target..2 * target];
             assert!(shows_ink(&shown), "{layer} at {down}: precondition");
-            // The frame of a blur is as wide as the lines recorded, and its passes round by it.
+            // The frame of a blur is as wide as the lines recorded, and its passes round by it. Letters that an
+            // edge of the target cuts are read a little off their texels by WARP, 6 levels.
+            let is_software = renderer.adapter_info().device_type == wgpu::DeviceType::Cpu;
+            let most = if is_software { 6 } else { 1 };
             let furthest = (shown.pixels.iter().zip(middle))
                 .map(|(a, b)| a.abs_diff(*b))
                 .max();
             assert!(
-                furthest <= Some(1),
+                furthest <= Some(most),
                 "{layer} at {down}: {furthest:?} levels apart"
             );
             assert_eq!(

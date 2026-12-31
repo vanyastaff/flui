@@ -3,7 +3,6 @@
 
 use std::{ops::Range, sync::Arc};
 
-use flui_foundation::geometry::Offset;
 use flui_painting::paint::BlendMode;
 use rustc_hash::FxHashMap;
 
@@ -51,7 +50,8 @@ enum MadeTexture {
 struct ScenePicture {
     content: ShownContent,
     image: ResolvedImage,
-    holds: TexelMap,
+    /// The root pixels it holds; `None` where it lies between them, and its quad says what each shows.
+    holds: Option<TexelMap>,
     /// Whether the segment being flushed shows it.
     is_bound: bool,
 }
@@ -60,8 +60,8 @@ struct ScenePicture {
 #[derive(Clone, Copy, Debug)]
 struct ShownImage {
     texture: MadeTexture,
-    /// The root pixels it holds.
-    holds: TexelMap,
+    /// [`ScenePicture::holds`].
+    holds: Option<TexelMap>,
     /// Whether a pane of glass bends what it shows, which reads between the texels.
     is_bent: bool,
     /// Whether the quad is mixed with a copy of what is under it.
@@ -85,7 +85,7 @@ impl ShownImage {
         // shadow is coarser than the pixels.
         MadeKey {
             texture: self.texture,
-            between_texels: self.is_bent || self.holds.is_reduced(),
+            between_texels: self.is_bent || self.holds.is_none_or(|holds| holds.is_reduced()),
             reads_beneath: self.reads_beneath,
         }
     }
@@ -222,23 +222,18 @@ impl ExternalImages {
             + self.scenes.capacity()
     }
 
-    /// Has the segment that shows `content` draw `image`, whose first texel is the root pixel at `corner`.
+    /// Has the segment that shows `content` draw `image`, which holds the root pixels of `holds`, or lies between
+    /// them.
     pub(in crate::replay) fn bring(
         &mut self,
         content: ShownContent,
         image: ResolvedImage,
-        corner: Offset<f64>,
-        size: (u32, u32),
+        holds: Option<TexelMap>,
     ) {
         self.scenes.push(ScenePicture {
             content,
             image,
-            holds: TexelMap {
-                corner: [corner.dx, corner.dy],
-                texel: [1.0; 2],
-                first: [0; 2],
-                size,
-            },
+            holds,
             is_bound: false,
         });
     }
@@ -287,7 +282,11 @@ impl ExternalImages {
             Some((texture, scene.image.view(), scene.holds))
         } else if let Some((step, holds)) = graph.shown(&image.texture) {
             target = graph.target(step);
-            Some((MadeTexture::Graph(step.texture()), &target.view, holds))
+            Some((
+                MadeTexture::Graph(step.texture()),
+                &target.view,
+                Some(holds),
+            ))
         } else {
             None
         };
@@ -444,16 +443,16 @@ impl ExternalImages {
 /// The quad of `image`, which reads the part of the texture `shown` that holds what it shows.
 fn placed_instance(image: &ExternalImage, shown: Option<ShownImage>) -> TextureInstance {
     let mut instance = image.instance;
-    let Some(shown) = shown else {
+    let Some(holds) = shown.and_then(|shown| shown.holds) else {
         return instance;
     };
     match &image.texture {
         ExternalSource::Application(..) => {}
-        ExternalSource::Content(_, output) => instance.src_uv = shown.holds.uv(*output),
+        ExternalSource::Content(_, output) => instance.src_uv = holds.uv(*output),
         ExternalSource::Backdrop(ShownBackdrop { output, reads, .. }) => {
-            instance.src_uv = shown.holds.uv(*output);
+            instance.src_uv = holds.uv(*output);
             if let Some(reads) = reads {
-                instance.near = shown.holds.middles_of(*reads);
+                instance.near = holds.middles_of(*reads);
             }
         }
     }

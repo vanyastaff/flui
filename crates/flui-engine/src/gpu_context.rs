@@ -381,7 +381,7 @@ impl GpuContext {
     }
 
     /// The adapter the device was made on, as wgpu reports it.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn adapter_info(&self) -> wgpu::AdapterInfo {
         self.adapter.get_info()
     }

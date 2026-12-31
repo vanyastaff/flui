@@ -125,8 +125,9 @@ device pixels. The scene renders at the snapped size and composites with `Filter
 moving pure translation moves the snapped quad by the whole device pixels of ADR-0425's carry, so
 a sliding scene stays sharp and steps by whole pixels, as the 2D content beside it does. A moving
 scale, rotation or shear takes the grid off, and the scene composites through the linear, mapped
-path. A quad wider or taller than the size limit (§4) is not snapped: its image, drawn at the
-limit, is magnified linearly. On whole pixels the quad is drawn in the pass of what surrounds it (ADR-0429 §4).
+path, its sides covered in part like an image's (ADR-0559). A quad wider or taller than the size limit (§4) is not
+snapped: its image, drawn at the limit, is magnified linearly. Wherever it lies, the quad is drawn in the pass of what
+surrounds it (ADR-0429 §4).
 
 ### §4. Opacity and the size limit
 
