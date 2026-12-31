@@ -296,7 +296,7 @@ fn a_dictionary_tells_the_words_of_a_script_without_spaces() {
 /// as they come.
 #[test]
 fn a_script_with_no_dictionary_has_a_word_for_each_character() {
-    // Tai Tham, which ICU4X has no dictionary for: a letter with a vowel sign, and two letters.
+    // Lanna, which ICU4X has no dictionary for: a letter with a vowel sign, and two letters.
     let run = ["\u{1A20}\u{1A6E}", "\u{1A21}", "\u{1A22}"];
     let text = format!("a {} b", run.concat());
     let found: Vec<&str> = word_segments(&text)

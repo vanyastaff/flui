@@ -59,7 +59,7 @@ a paragraph of Thai has a table of its line ends as any other (ADR-0491).
 ### §3. Without a dictionary a word is a character
 
 A character whose words this build has no dictionary for is a word segment with its marks, as UAX #29 says (WB999)
-and as Parley marks its clusters. That holds for the scripts ICU4X has no dictionary for at all, as Tai Tham.
+and as Parley marks its clusters. That holds for the scripts ICU4X has no dictionary for at all, as Lanna.
 
 ### Consequences
 

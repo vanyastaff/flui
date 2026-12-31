@@ -65,12 +65,13 @@ pub(super) fn has_no_dictionary(c: char) -> bool {
     use icu_properties::props::Script;
 
     let properties = Properties::get(c);
-    properties.needs_dictionary_word_break()
-        && !match properties.script() {
-            Script::Han | Script::Hiragana => cfg!(feature = "chinese-japanese-words"),
-            Script::Thai | Script::Lao | Script::Khmer | Script::Myanmar => {
-                cfg!(feature = "southeast-asian-words")
-            }
-            _ => false,
-        }
+    let script = properties.script();
+    let is_held = (cfg!(feature = "chinese-japanese-words")
+        && matches!(script, Script::Han | Script::Hiragana))
+        || (cfg!(feature = "southeast-asian-words")
+            && matches!(
+                script,
+                Script::Thai | Script::Lao | Script::Khmer | Script::Myanmar
+            ));
+    properties.needs_dictionary_word_break() && !is_held
 }
