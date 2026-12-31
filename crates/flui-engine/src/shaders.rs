@@ -326,6 +326,9 @@ const VERTEX_BLEND: ShaderText = wgsl_source!("include/vertex_blend.wgsl");
 /// What a line mesh and an area mesh are drawn with (`line_mesh.wgsl`, `area_mesh.wgsl`).
 const MESH_PEN: ShaderText = wgsl_source!("include/mesh_pen.wgsl");
 
+/// Where a segment of a line mesh lies (`line_mesh.wgsl`, `line_pattern.wgsl`).
+const LINE_SEGMENT: ShaderText = wgsl_source!("include/line_segment.wgsl");
+
 /// What fills a path with one colour.
 const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
 
@@ -777,7 +780,18 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         CLIP_CARRIED,
         COVERAGE_PREMULTIPLIED,
         MESH_PEN,
+        LINE_SEGMENT,
         wgsl_source!("line_mesh.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
+    /// The segments of a line mesh by a pattern (`pipelines::fragment_program`, ADR-0630).
+    LINE_PATTERN = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
+        LINE_SEGMENT,
+        wgsl_source!("line_pattern.wgsl"),
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];

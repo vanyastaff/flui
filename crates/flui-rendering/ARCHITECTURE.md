@@ -1392,7 +1392,7 @@ layout and nothing else.
 
 **Alternatives considered:** recording every laid-out node in the arena and marking each, which
 is the literal reading. It is rejected on two counts. It is redundant: the semantics walk
-describes the marked root again and keeps of its subtree only what was not laid out since,
+describes the marked root again and keeps of its subtree only what was not laid out since, or was and stands,
 which each node's layout generation says ([ADR-0483](../../docs/adr/ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2).
 And it is expensive in a way that is easy to miss: each `mark_needs_semantics` delivers
 the visual-update wake, whose production callback asks the platform to redraw, so an N-node
@@ -1772,9 +1772,13 @@ render object an application writes needs no code for it.
 `PipelineOwner::labels_off_centre`, the rule `off_centre` (ADR-0238 §10), judges by the same reading, and
 only against a box the control draws or fills: a laid-out box nobody sees, such as
 the room for a finger around a tab, has no middle to be off.
+`PipelineOwner::near_misses`, the rule `near_miss`, compares the drawings of neighbours, and tells one only
+where neither its drawing nor the box around it lines up with theirs: letters and strokes keep some room in
+their boxes, and boxes that line up are what the author placed.
 
 **Test.** `scenario_layout` in `flui-testing`: `the_terms_add_up_however_the_wrappers_nest`,
-`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`.
+`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`,
+`a_neighbour_a_little_off_the_line_is_found`.
 
 ### Multi-source design references in this crate
 

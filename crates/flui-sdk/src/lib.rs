@@ -373,9 +373,13 @@ pub mod painting {
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
     pub use flui_painting::EdgePlacement;
+    pub use flui_painting::LineMark;
     pub use flui_painting::LineMesh;
     pub use flui_painting::LineMeshBuilder;
     pub use flui_painting::LineMeshError;
+    pub use flui_painting::LinePattern;
+    pub use flui_painting::LinePatternError;
+    pub use flui_painting::LineStroke;
     pub use flui_painting::LineWidth;
     pub use flui_painting::LiveValue;
     pub use flui_painting::PaintField;

@@ -25,7 +25,7 @@
 | TP8 | `flui-material`: навигация, диалоги, приложение, каркас | сделана | `crates/flui-material/tests/{drawer,open_container,page_transitions}.rs` на `scenario::Tester` |
 | TP9 | `flui-widgets`: раскладка | частично | `wrap.rs`, `table.rs`, `composition.rs`, `layout_builder.rs` на `scenario::Tester`; нет: часть `stack_positioned.rs`, `overflow_probe.rs`, `directionality_dependency.rs` |
 | TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs`, `selection_menu.rs` |
-| TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, часть `scroll.rs`, `page_view.rs`, `nested_scroll.rs`, `refresh_indicator.rs`, `reorderable_grid.rs`, `interactive_viewer.rs`; нет: остаток первых файлов и названные ниже |
+| TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, `scroll.rs`, `page_view*.rs`, `nested_scroll*.rs`, `refresh_indicator.rs`, `reorderable_grid.rs`, `interactive_viewer.rs`, `carousel.rs`, `snap_step.rs`, `list_wheel.rs`, `collapsing_header.rs`, `sliver_persistent_header.rs`; нет: названные ниже |
 | TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector.rs`, `gesture_detector_advanced.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs`, `system_gesture_exclusion.rs`, `tap_region.rs`, `anchored_drag.rs`, `reorderable.rs`, `gesture_alternatives.rs`, `context_menu_area.rs`, `dismissible.rs` без одного теста; нет: остаток, названный ниже |
 | TP13 | `flui-widgets`: навигация и анимация | частично | `motion.rs` целиком, часть `implicit_animations.rs`, `transitions.rs`, `activity_indicator.rs` на `scenario::Tester`; нет: навигация (`navigator.rs`, `router.rs`, `hero*.rs`), остаток анимаций |
 | TP14 | `flui-widgets`: фокус, семантика, изображения | частично | `focus.rs`, `keyboard_focus/`, `keyboard_modifiers.rs`, `shortcuts.rs`, `actions.rs`, `action_outcome.rs`, `semantics.rs`, `collection_semantics.rs`, `screen_reader_reach.rs`, `spoken_language.rs` на `scenario::Tester`; нет: `image*.rs` и тесты, названные ниже |
@@ -129,20 +129,11 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   паника шага, преобразования слоёв, `SignalProbe`)
   и весь `selection_area.rs` (дерево AccessKit, текст узла, `SetTextSelection`, первичное
   выделение).
-- **TP11, остались на старой форме:** `page_view.rs` (действия узла),
-  `page_view_events.rs` (паника в обратном вызове, семантическое действие прокрутки),
-  `sliver_persistent_header.rs` (замена `Vsync` окна), `animated_list.rs` (прозрачность строки
+- **TP11, остались на старой форме:** `animated_list.rs` (прозрачность строки
   как произведение, переопределение движения, паника при сбросе элемента), `lazy_list.rs`
-  (бюджет проходов полосы, размер не размещённого элемента), `carousel.rs` (номер в наборе,
-  порядок узлов, фокус вспомогательной технологии), `nested_scroll.rs` (прокрутка по направлению
-  у узла по идентификатору, перехват паники по шагам, владелец
-  платформенного перетаскивания), 18 тестов `scroll.rs` (диапазон прокрутки и флаг скрытого узла, замена
-  `Vsync`, второе устройство ввода, колёсико в щелчках и страницах, пальцы на трекпаде без
-  движения, граф сигналов), остальные файлы прокрутки и жестов.
+  (бюджет проходов полосы, размер не размещённого элемента).
 - **TP12, остались на старой форме:** `dismissal_updates_follow_owner_lifetime` в `dismissible.rs`
-  (свой обратный вызов после кадра рядом с обновлениями, паника позднего деструктора),
-  `collapsing_header.rs` (`ScrollUp` и
-  `ScrollDown`, коэффициент пикселей окна).
+  (свой обратный вызов после кадра рядом с обновлениями, паника позднего деструктора).
 - **TP13, остались на старой форме:** `navigator.rs`, `router.rs`, `hero*.rs`,
   `page_route.rs`, `transition_route.rs`, часть `implicit_animations.rs`, `transitions.rs` и
   `activity_indicator.rs` (строки, которые ведут контроллер на реестре, принадлежащем тесту).

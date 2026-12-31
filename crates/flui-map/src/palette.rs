@@ -50,7 +50,7 @@ pub struct MapPalette {
     pub path: Color,
     /// Rails.
     pub rail: Color,
-    /// Between two countries.
+    /// Between two countries, and fainter between the parts of one.
     pub border: Color,
     /// The names of places and streets.
     pub words: Color,

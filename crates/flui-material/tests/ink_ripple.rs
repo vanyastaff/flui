@@ -388,7 +388,9 @@ pub fn reduced_motion_paints_the_state_layer_without_a_wave() {
 /// A press near the shared edge of two adjacent wells paints nothing inside
 /// the other well: the wave is clipped to its own well.
 pub fn a_wave_never_paints_inside_the_adjacent_well() {
-    let row = Row::new(vec![well().into_view().boxed(), well().into_view().boxed()]);
+    let beside = SizedBox::new(WIDTH, HEIGHT).child(Text::new("Beside"));
+    let beside = InkWell::new().child(beside).on_tap(|_| {});
+    let row = Row::new(vec![well().into_view().boxed(), beside.into_view().boxed()]);
     let mut t = mount_wide(tinted(row), 2 * WIDTH as u32);
     down(&mut t, WIDTH - 5.0, HEIGHT / 2.0);
     t.pump_for(ms(100));

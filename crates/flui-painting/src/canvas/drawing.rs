@@ -17,7 +17,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Re
 use super::Canvas;
 use crate::display_list::{
     AreaMesh, BlendMode, BorderBand, ColorFilter, DrawOp, DrawnLines, FilterQuality,
-    ImageRegionPlacement, ImageRepeat, LineMesh, LineWidth, NestedRRects, Paint, PointMode,
+    ImageRegionPlacement, ImageRepeat, LineMesh, LineStroke, NestedRRects, Paint, PointMode,
     TextureId,
 };
 use crate::display_list::{BlurSigma, BoxShadowSide, GlyphFill, ShapedParagraph};
@@ -403,22 +403,24 @@ impl Canvas {
         });
     }
 
-    /// Draws the lines of `mesh` as wide as `width`, in `color`.
+    /// Draws the lines of `mesh` by `stroke`, in `color`: as wide as a [`LineWidth`](crate::LineWidth)
+    /// says, or that wide and by a [`LinePattern`](crate::LinePattern) of dashes or arrows.
     ///
     /// The points lie on the GPU from the first draw on, so a frame that draws the mesh under another
-    /// transform, in another width or in another colour sends none of them ([`LineMesh`]).
+    /// transform, in another width, pattern or colour sends none of them ([`LineMesh`]).
     ///
     /// Each pixel is drawn once where two segments of a line meet, and once for each line where two
     /// cross or one comes back within its own width: a colour that is not opaque shows those places,
     /// unless the draw stands in a layer of its own ([`Self::save_layer`]). Nothing is recorded where
     /// nothing would be drawn: of a mesh without a line, in no width or in a transparent colour.
-    pub fn draw_line_mesh(&mut self, mesh: &LineMesh, width: LineWidth, color: Color) {
+    pub fn draw_line_mesh(&mut self, mesh: &LineMesh, stroke: impl Into<LineStroke>, color: Color) {
+        let stroke = stroke.into();
         // A width that is no number is refused below, and counted.
-        let shows = !mesh.is_empty() && !width.is_none() && color.alpha_f32() > 0.0;
-        if !shows && width.is_finite() {
+        let shows = !mesh.is_empty() && !stroke.width.is_none() && color.alpha_f32() > 0.0;
+        if !shows && stroke.width.is_finite() {
             return;
         }
-        let lines = DrawnLines::new(mesh.clone(), width);
+        let lines = DrawnLines::new(mesh.clone(), stroke);
         self.record_with(lines, |lines| DrawOp::LineMesh { lines, color });
     }
 

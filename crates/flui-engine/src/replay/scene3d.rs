@@ -10,7 +10,6 @@
 //! on first 3D draw and cached for the lifetime of [`PipelineSet`](crate::replay::pipeline_set::PipelineSet).
 
 mod ahead;
-mod apart;
 mod batches;
 mod bent;
 mod bindings;
@@ -43,12 +42,12 @@ pub(crate) use pipelines::Scene3dPipelines;
 pub(crate) use recording::Scene3dRecording;
 pub(crate) use resources::Scene3dResources;
 
-use flui_foundation::geometry::Offset;
 use flui_painting::paint::Image;
 
 use crate::{
     device::{RenderTarget, encode_worker::SideRecording, encoder::FrameEncoder},
     error::Result,
+    record::{command_ir::GroupClip, spatial::PicturePlace, texel_map::TexelMap},
     replay::{GpuReplay, ReplayContext},
     resources::{
         GpuResources,
@@ -128,7 +127,7 @@ impl GpuReplay {
             .map(Some)
     }
 
-    /// Draws `op`. `prepared` is the texture a scene prepared ahead of the walk
+    /// Draws the picture of `op` for the segment that shows it. `prepared` is the texture a scene prepared ahead of the walk
     /// resolves into ([`ScenesAhead`]); without it the scene is prepared and
     /// recorded here, in the walk's encoder.
     pub(crate) fn replay_spatial(
@@ -136,11 +135,13 @@ impl GpuReplay {
         op: &SpatialOp,
         prepared: Option<ResolvedImage>,
         ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
     ) -> Result<()> {
         if !op.draws_anything() {
             return Ok(());
         }
+        let Some(content) = op.shown_as else {
+            return Err(GroupClip::refusal(op.clip.as_ref()));
+        };
         if op.clamped > 0 {
             note_clamped(ctx.replay_resources, op.clamped);
         }
@@ -186,13 +187,17 @@ impl GpuReplay {
             )?),
         };
 
-        let upright = op.upright_bounds();
-        if let (Some(content), Some(bounds)) = (op.shown_as, upright) {
-            let corner = Offset::new(bounds.left(), bounds.top());
-            (self.external_images).bring(content, resolved_1x, corner, op.viewport_px);
-            return Ok(());
-        }
-        self.draw_picture_apart(op, resolved_1x.view(), ctx, target)
+        let holds = match op.place {
+            PicturePlace::Pixels(pixels) => Some(TexelMap {
+                corner: [pixels.left(), pixels.top()],
+                texel: [1.0; 2],
+                first: [0; 2],
+                size: op.viewport_px,
+            }),
+            PicturePlace::Between(_) => None,
+        };
+        self.external_images.bring(content, resolved_1x, holds);
+        Ok(())
     }
 
     /// Draws each of `surfaces` that `levels_of` answers levels for, by its index and size, into level

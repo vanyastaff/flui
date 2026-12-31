@@ -57,7 +57,8 @@ fn warm() -> TextContext {
 /// A text on one line keeps its letters, a glyph and an advance each, beside what a paragraph of
 /// any length does: a few blocks, and eight bytes a letter. The text is the one its span holds; up to
 /// `SharedText::IN_PLACE` bytes it lies in the paragraph, eight bytes more than a pointer to it and no
-/// block of its own beside.
+/// block of its own beside. One word of it is for the places a language or a script moves the breaks to
+/// (ADR-0631).
 pub(crate) fn a_label_holds_what_its_line_shows() {
     let mut context = warm();
     let [short, long] = ["Delivered", "Delivered, and signed for at the door"].map(|text| {
@@ -65,7 +66,7 @@ pub(crate) fn a_label_holds_what_its_line_shows() {
         assert_eq!((heap.allocations, heap.reallocations), (4, 0), "{text:?}");
         heap.live_bytes
     });
-    assert!(short <= 424, "{short}");
+    assert!(short <= 432, "{short}");
     assert!(long - short <= 28 * 9, "{long} and {short}");
 }
 

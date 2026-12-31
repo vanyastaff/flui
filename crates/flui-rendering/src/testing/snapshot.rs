@@ -407,11 +407,14 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
 
         DrawOp::LineMesh { lines, color } => {
             let lines = cmd.payload(*lines);
+            let pattern = (lines.stroke.pattern).map_or_else(String::new, |pattern| {
+                format!(" pattern={:?} every={}", pattern.mark(), pattern.every())
+            });
             DrawCommandSummary {
                 line: format!(
-                    "DrawLineMesh points={} width={:?} color={}",
+                    "DrawLineMesh points={} width={:?}{pattern} color={}",
                     lines.mesh.points().len(),
-                    lines.width,
+                    lines.stroke.width,
                     hex_color(*color),
                 ),
             }

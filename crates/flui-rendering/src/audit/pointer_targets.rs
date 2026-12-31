@@ -5,7 +5,7 @@
 //! for the elements of those that matter.
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::{HitTestResult, PointerTarget};
 use flui_layer::TrackTime;
@@ -117,5 +117,28 @@ impl PipelineOwner {
                 .iter()
                 .any(|hit| hit.pointer_target.as_ref() == Some(&of.target))
         })
+    }
+
+    /// The whole box of `id` in the window, past every clip. `None` for one that is no laid-out box, and for one
+    /// shown turned, slanted or in perspective, which has corners there it does not reach.
+    #[must_use]
+    pub fn level_box(&self, id: RenderId) -> Option<Rect> {
+        let size = self.box_size(id)?;
+        let shown = self.shown_in_window(id)?;
+        // Down from across, across from down, and what either adds to the distance to the eye.
+        let is_level = [1, 4, 3, 7].iter().all(|&at| shown.m[at].abs() < 1e-6);
+        is_level.then(|| shown.transform_rect(&Rect::from_origin_size(Point::ZERO, size)))
+    }
+
+    /// How many of the window's logical pixels one of `id`'s own is wide.
+    pub(crate) fn shown_scale(&self, id: RenderId) -> Option<f64> {
+        let shown = self.shown_in_window(id)?;
+        Some(shown.m[0].hypot(shown.m[1])).filter(|scale| scale.is_normal())
+    }
+
+    /// What takes `id`'s own coordinates to the window's.
+    fn shown_in_window(&self, id: RenderId) -> Option<Matrix4> {
+        let window = std::iter::successors(Some(id), |&at| self.render_tree().parent(at)).last();
+        self.transform_to(id, window?)
     }
 }

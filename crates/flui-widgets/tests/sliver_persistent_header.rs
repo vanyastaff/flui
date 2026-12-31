@@ -17,18 +17,13 @@
 //!
 //! Floating snap tests exercise gesture release, registry migration and
 //! withdrawal during an active run through the mounted widget.
-//!
-//! `an_active_floating_snap_migrates_and_unmounts` stays on the widget harness: it replaces the
-//! window's `Vsync` with a registry of its own and reads whether that registry holds a seat
-//! (`Vsync::has_running`, `is_empty`), which the Tester does not expose (the `lay_out` entry
-//! of `docs/gaps.md`).
 
 use flui_widgets::ScrollView;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{lay_out, tight};
+use crate::common::{Registry, in_window};
 use flui_testing::scenario::HeldPointer;
 use flui_view::BoxedView;
 use flui_view::IntoView;
@@ -297,13 +292,12 @@ pub(crate) fn an_active_floating_snap_migrates_and_unmounts() {
 fn exercise_floating_snap_migration(pinned: bool) {
     use std::time::Duration;
 
-    use flui_animation::Vsync;
     use flui_view::environment::VsyncScope;
 
     let builds = Rc::new(RefCell::new(Vec::new()));
     let builds_for_delegate = Rc::clone(&builds);
     let controller = ScrollController::new();
-    let vsync = Vsync::new();
+    let (mut old, mut next) = (Registry::new(), Registry::new());
 
     let scrollable = Scrollable::new(move |position| {
         Viewport::new(
@@ -321,15 +315,11 @@ fn exercise_floating_snap_migration(pinned: bool) {
     })
     .controller(controller.clone());
 
-    let mut laid = lay_out(
-        VsyncScope::new(vsync.clone(), scrollable.clone()),
-        tight(300.0, 300.0),
-    );
-    laid.adopt_vsync(vsync.clone()).expect("clock admission");
+    let mut t = in_window(VsyncScope::new(old.vsync(), scrollable.clone()), 300, 300);
 
     // Scroll deep: the floating header scrolls away entirely.
     controller.jump_to(200.0).expect("no build is running");
-    laid.pump();
+    t.pump();
     assert_eq!(
         builds.borrow().last().map(|(shrink, _)| *shrink),
         Some(120.0),
@@ -339,18 +329,19 @@ fn exercise_floating_snap_migration(pinned: bool) {
     // A small START-WARD drag (finger moving down = revealing earlier
     // content = Forward), released without fling velocity: the release is
     // what must trigger the snap.
-    laid.dispatch_pointer_down(150.0, 100.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(150.0, 100.0));
     // The sole pan member wins the closed arena at Down. Both moves are
     // accepted updates, so their full displacement reaches the scroll offset.
-    laid.dispatch_pointer_move(150.0, 170.0);
-    laid.tick();
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 170.0));
+    t.pump();
     assert_eq!(
         controller.pixels(),
         130.0,
         "premise: the sole accepted pan delivers the first 70px update"
     );
-    laid.dispatch_pointer_move(150.0, 175.0); // small further drag
-    laid.tick();
+    finger.move_to(&mut t, LogicalPoint::new(150.0, 175.0)); // small further drag
+    t.pump();
     assert_eq!(
         controller.pixels(),
         125.0,
@@ -367,54 +358,55 @@ fn exercise_floating_snap_migration(pinned: bool) {
     );
     // Hardware timestamps follow the virtual clock. A stationary gap makes
     // this a release without a fling, rather than two rapid samples at Up.
-    laid.pump_for(Duration::from_millis(100));
-    laid.dispatch_pointer_up(150.0, 175.0);
+    old.frame(&mut t, Duration::from_millis(100));
+    finger.release(&mut t);
     assert!(
         !controller.position().is_scrolling(),
         "premise: the stationary release ends scrolling"
     );
 
-    laid.pump_for(Duration::from_millis(16));
-    laid.pump_for(Duration::from_millis(16));
+    old.frame(&mut t, Duration::from_millis(16));
+    old.frame(&mut t, Duration::from_millis(16));
     let before = builds.borrow().last().expect("header built").0;
     assert!(
         before > 0.0 && before < 120.0,
         "snap is in flight: {before}"
     );
-    assert!(vsync.has_running(), "a real snap owns frame delivery");
+    assert!(old.vsync().has_running(), "a real snap owns frame delivery");
 
-    let next = Vsync::new();
-    laid.pump_widget(VsyncScope::new(next.clone(), scrollable));
-    assert!(vsync.is_empty(), "migration withdraws the preceding seats");
-    laid.adopt_vsync(next.clone())
-        .expect("replacement clock admission");
-    laid.pump_for(Duration::ZERO);
+    t.replace_root(VsyncScope::new(next.vsync(), scrollable));
+    assert!(
+        old.vsync().is_empty(),
+        "migration withdraws the preceding seats"
+    );
+    next.frame(&mut t, Duration::ZERO);
     let migrated = builds.borrow().last().expect("header built").0;
     assert!(
         (migrated - before).abs() < 1e-8,
         "migration preserves the displayed header: {before} -> {migrated}"
     );
-    laid.pump_for(Duration::from_millis(16));
+    next.frame(&mut t, Duration::from_millis(16));
     let advanced = builds.borrow().last().expect("header built").0;
     assert!(
         advanced < migrated && advanced > 0.0,
         "new registry advances the same unfinished snap: {migrated} -> {advanced}"
     );
-    assert!(next.has_running());
+    assert!(next.vsync().has_running());
 
-    laid.pump_widget(SizedBox::shrink());
+    t.replace_root(SizedBox::shrink());
     assert!(
-        next.is_empty(),
+        next.vsync().is_empty(),
         "unmount withdraws the active header and scroll owner"
     );
     let retired_builds = builds.borrow().len();
-    laid.pump_for(Duration::from_secs(1));
+    next.frame(&mut t, Duration::from_secs(1));
     assert_eq!(
         builds.borrow().len(),
         retired_builds,
         "retired snap cannot rebuild its delegate"
     );
-    assert!(!next.has_running());
+    t.finish();
+    assert!(!next.vsync().has_running());
 }
 
 // ============================================================================

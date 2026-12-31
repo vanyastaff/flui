@@ -23,7 +23,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text | `text_layout/{host,fallback_chain,fallback_tables,registered_faces,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; the boxes of either's placeholders (`text_painter/placeholders.rs`); `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (what the host and the tables put in its fallback lists); constructed by the composition root |
 | Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
-| Parley shaping | `parley_text/{shape,inline_box,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{balance,box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
+| Parley shaping | `parley_text/{shape,inline_box,breaks,breaks/hyphenation,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{balance,box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs`, `text_boundaries/{dictionaries,words}.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line. The words of a script without spaces come from the dictionaries of two features, and Parley is given those that say where a line may end (ADR-0627). One tailoring: a U+FFFC, the character of a placeholder, is a grapheme and a word of its own (ADR-0452 §9). Parley has a box as one, and a shaping split on each side makes a U+FFFC with no box one too. `line_break_between` says whether a line may break beside one, by UAX #14, which a paragraph with boxes answers Parley's breaker with |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,outline_span,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/{union,texels,cells}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,effect_parameter,device_kernel,blur,blur_kernel,local_reach,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs; their numbers are `FilterLength`, `FilterAmount` and `UnitAmount`, which hold no NaN and no infinity, and `ImageFilter::device_sigma` and `device_radius` map their lengths to the device for the engine and the scene alike, ADR-0447), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
@@ -302,11 +302,18 @@ is corrected and the lines are broken again. A text with such a line is broken a
 widths is known to keep its lines. Under `Hyphens::Hidden` the line ends there with nothing drawn or counted,
 and the shape cache keeps the text apart from the same one with its hyphens.
 
+Where a line may end beside the places of UAX #14 is a list found once at the shaping (`parley_text/breaks.rs`,
+[ADR-0631](../../docs/adr/ADR-0631-a-word-is-parted-by-the-patterns-of-its-language-and-korean-breaks-between-words-where-a-text-asks.md)):
+inside a word, with a hyphen, under `Hyphens::Auto`, and not inside a word of Korean under `WordBreak::KeepHangul`.
+The text is not changed. Parley is told by `set_line_break_override`, whose function gets two characters and no
+place, so `Told` counts the pairs it is called for; `LineEnds` and `ClusterEnds` read the same list. The hyphen of a
+parted word has no glyph of the text to stand for, so it is drawn past the last one.
+
 A text on one line, left to right, of one style and a glyph a cluster, is kept as a `Label`
 (`parley_text/shape/label.rs`, ADR-0533): the run's face and metrics, and a glyph and an advance a letter. A
 painter's layout makes it of the layout Parley built, a measurement never does, and `KeptLine` is what
 painting and the queries read of either. It answers for each box the line fits; the first narrower one has
-the text shaped again into a layout, which it keeps from then on. "Delivered" takes 448 bytes beside its
+the text shaped again into a layout, which it keeps from then on. "Delivered" takes 432 bytes beside its
 painter. `a_label_answers_as_its_lines_do` holds the two forms equal to the bit.
 
 Any other shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and
@@ -1947,8 +1954,13 @@ by `a_box_shadow_is_the_convolution_of_its_silhouette`,
 colour ([ADR-0621](../../docs/adr/ADR-0621-lines-made-ahead-lie-on-the-gpu-as-points-and-their-width-is-a-number-of-the-draw.md)).
 The mesh is an `Arc`, equal to its clones alone, so a recording that holds it is compared by address and the
 engine keeps its points on the GPU by the same address. What a stroked `Path` can do and a mesh can not
-(dashes, miters, square ends, shaders, blend modes) stays with the path; the mesh is for many segments that
-hold still while their width, colour or transform changes.
+(dashes of any list and phase, miters, square ends, shaders, blend modes) stays with the path; the mesh is for many
+segments that hold still while their width, colour or transform changes.
+
+A `LineStroke` is the width with a `LinePattern` along the line, dashes or arrows
+([ADR-0630](../../docs/adr/ADR-0630-a-dash-and-an-arrow-are-a-pattern-that-the-gpu-lays-along-a-line-by-its-length.md)). It is of the draw too,
+in widths of the line, and a line holds a whole number of patterns. `LineMesh::lengths` measures the points at the first
+draw that has a pattern.
 
 A width of the screen reaches a number of device pixels past the points, which no box of the canvas says:
 `DisplayList::damage_extent` answers without it and `DisplayList::physical_reach` says how many pixels to add

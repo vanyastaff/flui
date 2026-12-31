@@ -284,16 +284,26 @@ impl TextOverflow {
     }
 }
 
-/// Whether a line that ends at a soft hyphen (U+00AD) shows one. Either way a line may end there.
+/// Which words a line may end inside of, and whether it shows a hyphen there.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 #[derive(flui_foundation::inspect::Inspect)]
 pub enum Hyphens {
-    /// The line ends with the hyphen of its face. It does not end there where the box has no room
-    /// for that.
+    /// A line may end at a soft hyphen (U+00AD), with the hyphen of its face. It does not end there
+    /// where the box has no room for that.
     #[default]
     Manual,
-    /// The line ends with its last letter, and nothing says that the word goes on.
+    /// A line may end at a soft hyphen, with its last letter: nothing says that the word goes on.
     Hidden,
+    /// As [`Manual`](Self::Manual), and a word without a soft hyphen is parted by the rules of its
+    /// language (ADR-0631).
+    ///
+    /// The language is the one of the [`TextStyle`](crate::typography::TextStyle), or else of the
+    /// paragraph, which a widget takes from the locale of the application. The rules are compiled in
+    /// with a feature: `english-hyphenation` for English alone, `hyphenation` for every language there
+    /// are rules of. A word of another language, or without the feature, stays whole, and so do a word
+    /// of fewer than five letters, an address, and a name such as `JavaScript`. A word joiner (U+2060)
+    /// in a word keeps it whole.
+    Auto,
 }
