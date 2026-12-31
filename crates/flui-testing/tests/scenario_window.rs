@@ -593,7 +593,7 @@ fn the_focus_manager_follows_the_keyboard() {
         seen.borrow_mut().push((old.is_some(), new.is_some()));
     });
     assert!(manager.primary_focus().is_none());
-    t.press_keys(&["tab"]);
+    t.press_keys(&["Tab"]);
     assert!(node.has_primary_focus());
     assert_eq!(*moves.borrow(), [(false, true)]);
     t.finish();
