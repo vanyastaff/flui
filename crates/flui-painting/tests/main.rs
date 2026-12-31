@@ -353,6 +353,8 @@ mod compile_fail;
 mod damage_extent;
 #[path = "decoration_unit.rs"]
 mod decoration_unit;
+#[path = "dictionary_lines.rs"]
+mod dictionary_lines;
 #[path = "flutter_text_corpus.rs"]
 mod flutter_text_corpus;
 

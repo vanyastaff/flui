@@ -268,3 +268,41 @@ fn a_line_breaks_beside_an_object_replacement_character_as_uax_14_says() {
         );
     }
 }
+
+/// The words of a script written without spaces are its dictionary's: what a double tap selects
+/// and a word step passes. Fails if the segmenter is made without the dictionary.
+#[test]
+fn a_dictionary_tells_the_words_of_a_script_without_spaces() {
+    let cases: [(&str, &[&str]); 6] = [
+        // "hello" and the polite particle, "glad", "welcome".
+        ("Thai", &["สวัสดี", "ครับ", "ยินดี", "ต้อนรับ"]),
+        ("Lao", &["ພາສາ", "ລາວ"]),
+        ("Khmer", &["ខ្ញុំ", "ចង់ទៅ", "ផ្សារ"]),
+        ("Burmese", &["မြန်မာ", "စာ"]),
+        ("Chinese", &["中文", "文本", "测试"]),
+        ("Japanese", &["東京", "に", "行き", "ます"]),
+    ];
+    for (name, words) in cases {
+        let text = words.concat();
+        let found: Vec<&str> = word_segments(&text)
+            .map(|word| &text[word.start..word.end])
+            .collect();
+        assert_eq!(found, words, "{name}");
+    }
+}
+
+/// A character of a script no dictionary of this build tells the words of is a word with its marks,
+/// and not a part of one as long as the run (UAX #29, WB999). Fails if ICU4X's segments are taken
+/// as they come.
+#[test]
+fn a_script_with_no_dictionary_has_a_word_for_each_character() {
+    // Tai Tham, which ICU4X has no dictionary for: a letter with a vowel sign, and two letters.
+    let run = ["\u{1A20}\u{1A6E}", "\u{1A21}", "\u{1A22}"];
+    let text = format!("a {} b", run.concat());
+    let found: Vec<&str> = word_segments(&text)
+        .map(|word| &text[word.start..word.end])
+        .collect();
+    assert_eq!(found, ["a", " ", run[0], run[1], run[2], " ", "b"]);
+    assert_eq!(next_word_start(&text, 2), 2 + run[0].len());
+    assert_eq!(previous_word_start(&text, 2 + run[0].len()), 2);
+}

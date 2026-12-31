@@ -17,7 +17,7 @@
 //!
 //! Sums do not tell the lines of every text. [`LineEnds::read`] makes no table where
 //! none would hold at any width: a cluster moves the pen back, so a longer line may
-//! be the narrower one; a line may end inside a cluster, or where a dictionary says;
+//! be the narrower one; a line may end inside a cluster;
 //! the lines are not all as tall; or a word changes beside a line's edge. And
 //! [`LineEnds::lines_at`] finds no lines at a width where
 //!
@@ -42,23 +42,6 @@ use super::indent::{After, Indent, box_for};
 use super::shape::{Hyphen, Hyphenated, SOFT_HYPHEN, Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::{is_line_break, line_segmenter};
-
-/// Whether where a line may end beside `c` is looked up in a dictionary (line
-/// break class SA, by block: Thai, Lao, Khmer, Burmese and the scripts beside
-/// them). Parley has one where any crate of the application turns its
-/// `complex-scripts` feature on, which FLUI does not see.
-fn needs_a_dictionary(c: char) -> bool {
-    matches!(c,
-        '\u{e00}'..='\u{eff}'
-        | '\u{1000}'..='\u{109f}'
-        | '\u{1780}'..='\u{17ff}'
-        | '\u{1950}'..='\u{19ff}'
-        | '\u{1a20}'..='\u{1aaf}'
-        | '\u{a9e0}'..='\u{a9ff}'
-        | '\u{aa60}'..='\u{aadf}'
-        | '\u{116d0}'..='\u{116ff}'
-        | '\u{11700}'..='\u{1174f}')
-}
 
 /// Whether `c` hangs past the end of a line it ends, a hard break included
 /// (`whitespace_hangs` in Parley, for whitespace that is preserved and wraps).
@@ -383,13 +366,10 @@ impl CountedLine {
 impl LineEnds {
     /// The places the lines of `layout`, a layout of `text` nothing else needs, may
     /// end. `None` where sums do not tell the lines: a cluster moves the pen back or
-    /// by a sum of its own, a line may end inside one or where a dictionary says, the
+    /// by a sum of its own, a line may end inside one, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
     /// With `cut` it holds the units an ellipsis may hide too.
     pub(super) fn read(mut layout: Layout<Unpainted>, text: &str, cut: bool) -> Option<Self> {
-        if text.chars().any(needs_a_dictionary) {
-            return None;
-        }
         if layout.lines().any(|line| is_wrapped(line.break_reason())) {
             // An edge inside the text has the clusters beside it shaped anew.
             layout.break_all_lines(None);

@@ -30,6 +30,7 @@ use crate::parley_text::indent::Indent;
 use crate::parley_text::inline_box;
 use crate::parley_text::shape_cache::{Held, Made, Shaping};
 use crate::parley_text::stable_widths::{StableWidths, break_lines};
+use crate::text_boundaries::Dictionaries;
 use crate::text_layout::{SPARE_SPAN_TEXT, TextContext, TextLayoutError};
 use crate::typography::{
     FontStyle, Hyphens, SharedText, TextAlign, TextIndent, TextOverflow, TextStyle, TextWrap,
@@ -635,6 +636,7 @@ impl TextContext {
         let mut builder = self
             .layout_ctx
             .ranged_builder(&mut self.font_ctx, &breaks, 1.0, false);
+        builder.set_dictionary_provider(Dictionaries::for_text(&breaks));
         // The explicit direction is the paragraph's bidi base direction, as
         // SkParagraph's `TextDirection` is: Latin-first text under `Rtl` is
         // ordered as a right-to-left paragraph (mapping decision 12).
