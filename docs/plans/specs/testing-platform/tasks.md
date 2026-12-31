@@ -28,7 +28,7 @@
 | TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, часть `scroll.rs`, `page_view.rs`, `nested_scroll.rs`; нет: остаток этих файлов и `reorderable_grid.rs`, `interactive_viewer.rs` и др. |
 | TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector_advanced.rs`; нет: остаток `gesture_detector.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs` |
 | TP13 | `flui-widgets`: навигация и анимация | частично | `motion.rs` целиком, часть `implicit_animations.rs`, `transitions.rs`, `activity_indicator.rs` на `scenario::Tester`; нет: навигация (`navigator.rs`, `router.rs`, `hero*.rs`), остаток анимаций |
-| TP14 | `flui-widgets`: фокус, семантика, изображения | не начата | `focus.rs`, `semantics.rs`, `image*.rs`, `keyboard_focus/` на `lay_out` |
+| TP14 | `flui-widgets`: фокус, семантика, изображения | частично | `focus.rs`, `keyboard_focus/`, `keyboard_modifiers.rs`, `shortcuts.rs`, `actions.rs`, `action_outcome.rs`, `semantics.rs`, `collection_semantics.rs`, `screen_reader_reach.rs`, `spoken_language.rs` на `scenario::Tester`; нет: `image*.rs` и тесты, названные ниже |
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
 | TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; каталоги и `flui-sdk` на `Tester`, кроме названных в записи ADR-0400 в `docs/gaps.md`; `HeadlessHost` остаётся публичным стендом среды и контрактов платформы (`flui-runtime`, `flui-native`, `flui-system`, тесты нескольких окон); нет: половины хоста в `Unsettled` раннера |
@@ -122,20 +122,20 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   время ввода, лупа: виды слоёв, тактильная отдача, выделение текста в дереве доступности);
   `editable_text_platform_selection.rs`, `editable_text_clipboard.rs` и 42 теста
   `editable_text.rs` (хост ввода и текстовое хранилище в `TestWindow`, события IME, буфер
-  обмена и первичное выделение, ответ «клавиша поглощена» у `press_keys`, чтение внутренних
+  обмена и первичное выделение, чтение внутренних
   размеров, предки картинки в дереве слоёв); остатки `selection_area_input.rs`,
   `selection_area_handles.rs`, `selection_area_menu.rs`, `selection_menu.rs`,
   `context_menu_area.rs` (буфер обмена, действия узла `ShowContextMenu` и `Click`, хуки сбоя,
   паника шага, преобразования слоёв, `SignalProbe`, таблица `flui_testing::gesture_alternatives`)
   и весь `selection_area.rs` (дерево AccessKit, текст узла, `SetTextSelection`, первичное
   выделение).
-- **TP11, остались на старой форме:** `page_view.rs` (ответ менеджера фокуса, действия узла),
+- **TP11, остались на старой форме:** `page_view.rs` (действия узла),
   `page_view_events.rs` (паника в обратном вызове, семантическое действие прокрутки),
   `sliver_persistent_header.rs` (замена `Vsync` окна), `animated_list.rs` (прозрачность строки
   как произведение, переопределение движения, паника при сбросе элемента), `lazy_list.rs`
   (бюджет проходов полосы, размер не размещённого элемента), `carousel.rs` (номер в наборе,
   порядок узлов, фокус вспомогательной технологии), `nested_scroll.rs` (прокрутка по направлению
-  у узла по идентификатору, ответ менеджера фокуса, перехват паники по шагам, владелец
+  у узла по идентификатору, перехват паники по шагам, владелец
   платформенного перетаскивания), `refresh_indicator.rs` (действие узла по идентификатору,
   таблица соответствия), 18 тестов `scroll.rs` (диапазон прокрутки и флаг скрытого узла, замена
   `Vsync`, второе устройство ввода, колёсико в щелчках и страницах, пальцы на трекпаде без
@@ -150,8 +150,10 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 - **TP13, остались на старой форме:** `navigator.rs`, `router.rs`, `hero*.rs`,
   `page_route.rs`, `transition_route.rs`, часть `implicit_animations.rs`, `transitions.rs` и
   `activity_indicator.rs` (строки, которые ведут контроллер на реестре, принадлежащем тесту).
-- **TP14:** фокус, семантика и изображения (`focus.rs`, `semantics.rs`, `keyboard_focus/`,
-  `collection_semantics.rs`, `image*.rs` и соседние файлы) целиком на старой форме.
+- **TP14, остались на старой форме:** 8 тестов `semantics.rs` (обновления, которые окно отдаёт
+  платформе по одному, прозрачность слоя, исчерпание номеров узлов, коэффициент
+  пикселей у владельца конвейера, паника подписчика журнала), по одному в `focus.rs` (сбой запроса
+  кадра) и `tab_order.rs` (снятая раскладка) и все `image*.rs`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 

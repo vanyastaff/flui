@@ -44,11 +44,15 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
     let mut cameras: SmallVec<[(usize, Camera); 1]> = SmallVec::new();
     let mut ctm = Matrix4::IDENTITY;
     let mut carried = 0.0;
+    let mut spans = 0.0;
     for (index, link) in links.steps().iter().enumerate() {
         match link {
-            Link::Clip(..) | Link::Swept(_) | Link::Filter(..) | Link::Extent(_) => {
+            Link::Clip(..) => ctms.push((ctm, carried + spans)),
+            Link::Swept(sweep) => {
                 ctms.push((ctm, carried));
+                spans = spans_in(sweep.under(&ctm), spans);
             }
+            Link::Filter(..) | Link::Extent(_) => ctms.push((ctm, carried)),
             Link::Popup(_) | Link::Hidden | Link::Everywhere => {}
             Link::Translate(_)
             | Link::Matrix(..)
@@ -57,6 +61,7 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
             | Link::Swung(_) => {
                 if let Some(camera) = links.enter(link, &mut ctm, &mut carried) {
                     cameras.push((index, camera));
+                    spans = 0.0;
                 }
             }
         }
@@ -96,6 +101,18 @@ pub(crate) fn map_out_spread(links: &Links<'_>, scope: Scope) -> Reach {
         };
     }
     out
+}
+
+/// How many device pixels apart two points of one pixel can lie inside `sweep`, where the motions of the
+/// chain are told from, `around` of them outside it ([`Sweep::spans`]). A pixel that shows ink through a
+/// clip touches the two that far apart there, so the clip is taken as that much larger.
+fn spans_in(sweep: Option<Sweep>, around: f64) -> f64 {
+    let spans = sweep.map_or(f64::INFINITY, Sweep::spans);
+    if spans == 0.0 {
+        around
+    } else {
+        spans * around.max(1.0)
+    }
 }
 
 /// Everywhere `out` lands during the motion `sweep`, both on the surface; `None` is a motion
@@ -171,6 +188,8 @@ pub(crate) struct Chain {
     /// each (ADR-0425 §3), and the grid of a picture seen through a camera: what the space holds lands up to this far from its
     /// true place.
     carried: f64,
+    /// How many device pixels apart two points of one pixel can lie in the space ([`spans_in`]).
+    spans: f64,
     innermost: Option<u32>,
 }
 
@@ -179,6 +198,7 @@ impl Chain {
     pub(crate) const SURFACE: Self = Self {
         ctm: Matrix4::IDENTITY,
         carried: 0.0,
+        spans: 0.0,
         innermost: None,
     };
 
@@ -193,11 +213,15 @@ impl Chain {
                 | Link::Resolved(_)
                 | Link::Carried(_)
                 | Link::Swung(_) => match links.enter(link, &mut self.ctm, &mut self.carried) {
-                    Some(camera) => Outer::Camera(camera),
+                    Some(camera) => {
+                        self.spans = 0.0;
+                        Outer::Camera(camera)
+                    }
                     None => continue,
                 },
                 Link::Clip(clip, _) => {
-                    let clip = pixels_of(mapped(&self.ctm, clip)).spread(self.carried);
+                    let past = self.carried + self.spans;
+                    let clip = pixels_of(mapped(&self.ctm, clip)).spread(past);
                     if let Some(&(Outer::Clip(outer), outward)) =
                         self.innermost.map(|at| steps.get(at))
                     {
@@ -206,7 +230,11 @@ impl Chain {
                     }
                     Outer::Clip(clip)
                 }
-                Link::Swept(sweep) => Outer::Swept(sweep.under(&self.ctm)),
+                Link::Swept(sweep) => {
+                    let sweep = sweep.under(&self.ctm);
+                    self.spans = spans_in(sweep, self.spans);
+                    Outer::Swept(sweep)
+                }
                 Link::Filter(_, at) => Outer::Filter(
                     at.expect("BUG: the links of a version name each filter's entry"),
                     self.ctm,
