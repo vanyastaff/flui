@@ -37,7 +37,7 @@ mod stretches;
 use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
-use composer::{FragmentComposer, PaintOutcome, PaintVisit};
+use composer::{FragmentComposer, PaintOutcome, PaintVisit, Slotted};
 pub(super) use effect_layers::conjugate;
 use effect_layers::scope_layer;
 use kept_chunks::PaintedSlots;
@@ -263,10 +263,10 @@ impl PipelineOwner {
                 }
             };
             work.reach.stretches.drop_out_of_use(
-                (self.scene_frame.iter().map(|frame| frame.painted_in)).chain(
+                (self.scene_frame.iter().filter_map(|frame| frame.painted_in)).chain(
                     self.boundary_records
                         .values()
-                        .map(|record| record.painted_in),
+                        .filter_map(|record| record.painted_in),
                 ),
             );
             let mut composer = FragmentComposer::new(writer, work, keep_chunks);
@@ -632,7 +632,7 @@ impl PipelineOwner {
             let published = (self.scene_frame.as_ref())
                 .filter(|frame| frame.root == root_id && frame.node.lineage() == lineage)
                 .filter(|_| composer.after_commit())
-                .map(|frame| frame.painted_in);
+                .and_then(|frame| frame.painted_in);
             let around = Around::content(at, published);
             self.paint_subtree(composer, root_id, PaintSite::root(None, around), inputs);
         }
@@ -1436,13 +1436,15 @@ impl PipelineOwner {
             placement,
             clipped: cull != Cull::Open,
         };
-        composer.slot(child_id, node);
-        let before = committed.filter(|record| record.node == node);
-        if before.is_none_or(|record| record.placed.placement != placement) {
-            composer.place(node, placement);
-        }
-        if before.is_none_or(|record| record.placed != placed) {
-            composer.stage_placed(child_id, placed);
+        let slotted = composer.slot(child_id, node);
+        let before = committed.filter(|record| record.node == node && slotted == Slotted::Once);
+        if slotted != Slotted::StandsElsewhere {
+            if before.is_none_or(|record| record.placed.placement != placement) {
+                composer.place(node, placement);
+            }
+            if before.is_none_or(|record| record.placed != placed) {
+                composer.stage_placed(child_id, placed);
+            }
         }
         Walked {
             shown: Some(reach),
@@ -1518,7 +1520,7 @@ impl PipelineOwner {
             .filter(|_| composer.after_commit());
         let content = previous.map(|record| &record.content);
         composer.begin_boundary(Some(id), content, self.paint_serials.next());
-        let painted = previous.map(|record| record.painted_in);
+        let painted = previous.and_then(|record| record.painted_in);
         let around = Around::content(Place::default(), painted);
         let walked =
             self.paint_subtree(composer, id, PaintSite::root(region_anchor, around), inputs);

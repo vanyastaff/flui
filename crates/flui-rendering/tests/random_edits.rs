@@ -144,14 +144,13 @@ const PAINTS: [Paints; 5] = [
     Paints::Reversed,
 ];
 
-/// How the columns of an [`APART`] run paint. None paints a row twice: a boundary in one would be named by
-/// two slots.
+/// How the columns of an [`APART`] run paint. A boundary in a row painted twice keeps its last place.
 const PAINTS_APART: [Paints; 5] = [
     Paints::Once,
     Paints::Apart,
     Paints::SomeApart,
     Paints::InScopes,
-    Paints::Reversed,
+    Paints::Twice,
 ];
 
 fn column(pitch: f64, paints: Paints) -> Column {

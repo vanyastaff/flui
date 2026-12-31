@@ -28,8 +28,8 @@ pub(in crate::pipeline::owner) struct RecordedFollowers {
 /// would under its parent.
 #[derive(Debug)]
 pub(in crate::pipeline::owner) struct BoundaryRecord {
-    /// The paint that left the content.
-    pub(super) painted_in: PaintSerial,
+    /// The paint that left the content; `None` where nothing says what lies where in it.
+    pub(super) painted_in: Option<PaintSerial>,
     pub(super) node: SceneNodeId,
     pub(super) content: Arc<BoundaryContent>,
     pub(super) placed: Placed,
@@ -158,8 +158,8 @@ impl Placed {
 /// layer, and the root's slot or its inline paint.
 #[derive(Clone, Debug)]
 pub(in crate::pipeline::owner) struct FrameRecord {
-    /// The paint that left the content.
-    pub(super) painted_in: PaintSerial,
+    /// The paint that left the content; `None` where nothing says what lies where in it.
+    pub(super) painted_in: Option<PaintSerial>,
     pub(super) node: SceneNodeId,
     pub(super) root: RenderId,
     pub(super) root_is_boundary: bool,

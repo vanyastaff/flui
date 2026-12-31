@@ -14,9 +14,9 @@ use flui_semantics::{
 };
 
 use crate::kept_semantics::{
-    down, edit_container, labels, leaf, move_to, page, published, relabel, semantics,
+    down, edit_container, labels, leaf, move_to, page, published, relabel, semantics, walked,
 };
-use crate::semantics_assembly::{SemanticsContainer, labelled};
+use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf, labelled};
 
 type SetClip = fn(&mut SemanticsContainer);
 
@@ -370,5 +370,137 @@ fn a_node_is_described_again_when_the_clip_uncovers_a_whole_child() {
             clips,
             "the clip ends at {bottom}"
         );
+    }
+}
+
+/// `child` in "content" beside a row, in a viewport a hundred pixels high with a cache of fifty
+/// around, under a node that can scroll to what is in it.
+fn revealable(child: TreeNode) -> FrameRun {
+    under(
+        |holder| {
+            let mut reveals = SemanticsConfiguration::new();
+            reveals.add_action(
+                SemanticsAction::ScrollIntoView,
+                SemanticsActionHandler::new(|_| {}),
+            );
+            *holder = std::mem::take(holder).with_configuration(reveals);
+            HUNDRED[2].1(holder);
+        },
+        no_node([child, leaf("other")]),
+    )
+}
+
+/// A row of a scrollable that an edge of the window or of the scroll cache cuts keeps its node, and
+/// only what the window leaves of it is told anew: the pass describes what is above the row alone.
+///
+/// Red-check: walk a row the window's edge cuts.
+/// ```diff
+/// src/pipeline/owner/semantics/kept.rs
+/// -            revealable.then_some(Holds::ButForPaintClip)
+/// +            None
+/// ```
+///
+/// Red-check: let the edge of the cache cut a row that can be scrolled to.
+/// ```diff
+/// src/pipeline/owner/semantics/clips.rs
+/// -        (revealable || clip_stands(self.cache, then.cache, &reach.held, moved))
+/// +        clip_stands(self.cache, then.cache, &reach.held, moved)
+/// ```
+///
+/// Red-check: leave the cut row the rect it had.
+/// ```diff
+/// src/pipeline/owner/semantics/kept.rs
+/// -                        kept.is_cut_anew = true;
+/// ```
+#[test]
+fn a_row_an_edge_cuts_keeps_its_node() {
+    let mut run = revealable(leaf("row"));
+    move_to(&mut run, "content", down(50.0));
+    run.pump();
+    let id = |run: &FrameRun| {
+        let tree = semantics(run).tree();
+        tree.find_by_accessibility_id(run.id("row").into())
+            .expect("the row has a node")
+    };
+    let node = id(&run);
+    for (to, left) in [
+        (93.0, 7.0),
+        (95.0, 5.0),
+        (145.0, 10.0),
+        (147.0, 10.0),
+        (160.0, 10.0),
+        (99.0, 1.0),
+        (20.0, 10.0),
+        (-4.0, 6.0),
+    ] {
+        move_to(&mut run, "content", down(to));
+        run.pump();
+        assert_eq!(
+            walked(&run),
+            (3, 1),
+            "moved to {to}: the root, the holder and the content are described, the rows are not"
+        );
+        assert_eq!(id(&run), node);
+        assert_eq!(published(&run, "row").1.height(), left, "moved to {to}");
+    }
+    // The records made of the cut rows hold as those of a walk do.
+    move_to(&mut run, "content", down(-5.0));
+    run.pump();
+    relabel(&mut run, "row", "renamed");
+    run.pump();
+    assert_eq!(published(&run, "row").1.height(), 5.0);
+}
+
+/// Where more than the clip above decides what is left of a row, one an edge cuts is described
+/// again, and what is left of it is right: a node with a child, one under a clip of its own, one with
+/// a region, and one that took in what is painted past it.
+///
+/// Red-check: cut every row in place.
+/// ```diff
+/// src/pipeline/owner/semantics/kept.rs
+/// -                holds == Holds::Whole || self.nodes.iter().all(|node| node.facts.follows_clips)
+/// +                holds == Holds::Whole || self.nodes.len() < 9
+/// ```
+#[test]
+fn a_row_with_more_to_cut_than_its_rect_is_described_again() {
+    let clipped = SemanticsContainer {
+        paint_clip: Some(Rect::from_ltrb(0.0, 0.0, 200.0, 6.0)),
+        ..SemanticsContainer::default().with_side(40.0)
+    };
+    let with_region = SemanticsContainer {
+        regions: vec![SemanticsRegion::new(
+            SemanticsRegionKey(1),
+            Rect::from_ltrb(0.0, 30.0, 10.0, 36.0),
+            labelled("region"),
+        )],
+        ..SemanticsContainer::default()
+            .with_boundary()
+            .with_side(40.0)
+    };
+    let took_in = SemanticsContainer::default()
+        .with_boundary()
+        .with_side(10.0)
+        .with_child_offset(0.0, 20.0);
+    let rows = [
+        ("a node with a child", a_child_past_its_edge()),
+        ("a clip of its own", box_node(clipped).child(leaf("row"))),
+        ("a region", box_node(with_region)),
+        (
+            "ink past it",
+            box_node(took_in).child(box_node(SemanticsLeaf::new(10.0).with_label("inside"))),
+        ),
+    ];
+    for (name, row) in rows {
+        let mut run = revealable(row);
+        let mut whole = 0;
+        for to in [
+            50.0, 71.0, 73.0, 85.0, 92.0, 95.0, 97.0, 103.0, 60.0, -3.0, -8.0,
+        ] {
+            move_to(&mut run, "content", down(to));
+            // Compared with a walk of the whole tree.
+            run.pump();
+            whole = whole.max(walked(&run).0);
+        }
+        assert!(whole > 3, "{name}: a cut row is walked");
     }
 }

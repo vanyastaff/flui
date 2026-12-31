@@ -540,7 +540,7 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         if let Some(seen) = seen {
             *transform *= seen;
         }
-        *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+        transform.translate_within(child_offset.dx, child_offset.dy);
     }
 
     fn perform_layout_raw(

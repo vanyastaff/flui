@@ -17,7 +17,7 @@ use crate::lazy::LazySlot;
 use crate::storage::RenderNode;
 
 use super::super::eviction::evict_records;
-use super::clips::{Reach, SemanticsClips, edges_meet};
+use super::clips::{Clearance, Reach, SemanticsClips, edges_meet};
 use super::collections::Membership;
 use super::marks::MarkedPaths;
 use super::regions::{AssemblyRegions, SemanticsSource};
@@ -27,7 +27,7 @@ use super::{
 };
 
 /// All a subtree's semantics take from above it but where it stands.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(super) struct Surroundings {
     /// The transform to the window without its translation, column-major.
     linear: [f64; 16],
@@ -37,50 +37,126 @@ pub(super) struct Surroundings {
 }
 
 impl Surroundings {
-    /// The surroundings of a node that inherits `above`, and where it stands.
-    pub(super) fn split(above: &Inherited) -> (Self, Offset) {
-        let Inherited {
-            transform,
-            clips,
-            context,
-            blocks_user_actions,
-        } = *above;
-        let mut linear = transform.to_col_major_array();
-        let at = Offset::new(linear[12], linear[13]);
-        linear[12] = 0.0;
-        linear[13] = 0.0;
-        (
-            Self {
-                linear,
-                clips,
-                context,
-                blocks_user_actions,
-            },
-            at,
-        )
+    /// Those of a node that inherits `above`.
+    fn of(above: &Inherited) -> Self {
+        Self {
+            linear: linear_part(above.transform),
+            clips: above.clips,
+            context: above.context,
+            blocks_user_actions: above.blocks_user_actions,
+        }
     }
 
-    /// Where a node whose transform to the window is `transform` stands.
-    pub(super) fn translation_of(transform: Matrix4) -> Offset {
-        let transform = transform.to_col_major_array();
-        Offset::new(transform[12], transform[13])
+    /// Whether these are the surroundings of a node that inherits `above`.
+    fn are_of(&self, above: &Inherited) -> bool {
+        self.clips == above.clips && self.are_of_but_for_clips(above)
     }
 
-    /// Whether another translation moves everything under the transform by the difference: under a
-    /// perspective it does not.
-    fn moves_whole(&self) -> bool {
-        let [.., x, _, _, _, y, _, _, _, z, _, _, _, w] = self.linear;
-        x == 0.0 && y == 0.0 && z == 0.0 && w == 1.0
+    fn are_of_but_for_clips(&self, above: &Inherited) -> bool {
+        self.context == above.context
+            && self.blocks_user_actions == above.blocks_user_actions
+            && self.linear == linear_part(above.transform)
     }
 
-    /// Whether these are `then` for a subtree that reached `reach` under those and has moved by
+    /// What a subtree that reached `reach` under these takes from `above` as it did, having moved by
     /// `moved` since.
-    fn stand_as(&self, then: &Self, reach: &Reach, moved: Offset) -> bool {
-        self.linear == then.linear
-            && (moved == Offset::ZERO || self.moves_whole())
-            && self.context == then.context
-            && self.blocks_user_actions == then.blocks_user_actions
-            && self.clips.leave_the_same_as(&then.clips, reach, moved)
+    fn stand_as(&self, above: &Inherited, reach: &Reach, moved: Offset) -> Option<Holds> {
+        if !self.are_of_but_for_clips(above)
+            || moved != Offset::ZERO && !moves_whole(above.transform)
+        {
+            return None;
+        }
+        let revealable = above.context.has_reveal_ancestor;
+        let (now, then) = (&above.clips, &self.clips);
+        // What is under a node that can scroll to it is neither hidden nor left out by the paint clip.
+        if !now.leave_the_same_but_for_paint(then, reach, moved, revealable) {
+            None
+        } else if now.paint_the_same_as(then, reach, moved) {
+            Some(Holds::Whole)
+        } else {
+            revealable.then_some(Holds::ButForPaintClip)
+        }
+    }
+}
+
+/// What of a record holds for the child it is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// All of it: its nodes stay as they are.
+    Whole,
+    /// All but what the paint clip leaves of each node.
+    ButForPaintClip,
+}
+
+/// What a subtree that is not walked contributes.
+pub(super) struct Kept<'f> {
+    pub(super) fragments: SemanticsFragments<'f>,
+    /// The record of the subtree as it is cut now, where the paint clip leaves another part of it.
+    pub(super) cut: Option<SubtreeRecord>,
+}
+
+/// Where a node whose transform to the window is `transform` stands.
+pub(super) fn translation_of(transform: Matrix4) -> Offset {
+    Offset::new(transform.m[12], transform.m[13])
+}
+
+fn linear_part(transform: Matrix4) -> [f64; 16] {
+    let mut linear = transform.m;
+    linear[12] = 0.0;
+    linear[13] = 0.0;
+    linear
+}
+
+/// Whether another translation moves everything under `transform` by the difference: under a
+/// perspective it does not.
+fn moves_whole(transform: Matrix4) -> bool {
+    let [.., x, _, _, _, y, _, _, _, z, _, _, _, w] = transform.m;
+    x == 0.0 && y == 0.0 && z == 0.0 && w == 1.0
+}
+
+/// The surroundings a child shares with the siblings around it, compared once for all of them.
+#[derive(Debug)]
+pub(super) struct Shared {
+    surroundings: Rc<Surroundings>,
+    /// They are those of every child its parent only offsets and clips nothing of.
+    of_each_offset_child: bool,
+    moves_whole: bool,
+    clearance: Clearance,
+}
+
+impl Shared {
+    /// Those of a child that inherits `above`: `known` where they are, else what `record` of the child
+    /// has where it still holds. `None` where the child has others than were recorded.
+    pub(super) fn with(
+        known: Option<Self>,
+        above: &Inherited,
+        is_only_offset: bool,
+        record: Option<&SubtreeRecord>,
+    ) -> Option<Self> {
+        known
+            .filter(|known| {
+                known.of_each_offset_child && is_only_offset || known.surroundings.are_of(above)
+            })
+            .or_else(|| {
+                let recorded = &record?.surroundings;
+                recorded
+                    .are_of(above)
+                    .then(|| Self::new(Rc::clone(recorded), above, is_only_offset))
+            })
+    }
+
+    /// `surroundings`, which are those of a child that inherits `above`.
+    pub(super) fn new(
+        surroundings: Rc<Surroundings>,
+        above: &Inherited,
+        is_only_offset: bool,
+    ) -> Self {
+        Self {
+            surroundings,
+            of_each_offset_child: is_only_offset,
+            moves_whole: moves_whole(above.transform),
+            clearance: above.clips.clearance(above.context.has_reveal_ancestor),
+        }
     }
 }
 
@@ -90,8 +166,113 @@ pub(super) struct ChildPlace<'a> {
     pub(super) id: RenderId,
     pub(super) node: &'a RenderNode,
     pub(super) parent: RenderId,
-    pub(super) surroundings: &'a Surroundings,
-    pub(super) at: Offset,
+    pub(super) above: &'a Inherited,
+    /// The surroundings `above` gives, where a record has them.
+    pub(super) shared: Option<&'a Shared>,
+    /// What the last passes recorded of the child.
+    pub(super) record: Option<&'a SubtreeRecord>,
+}
+
+impl ChildPlace<'_> {
+    /// Where the child stands in the window.
+    fn at(&self) -> Offset {
+        translation_of(self.above.transform)
+    }
+
+    /// What the child contributes, when nothing in it is marked and its record holds.
+    pub(super) fn take<'f>(self, last: LastPass<'_>, scratch: &'f FrameArena) -> Option<Kept<'f>> {
+        let record = self.record?;
+        if last.marks.contains(self.id) {
+            return None;
+        }
+        let holds = record.holds_for(self)?;
+        let mut fragments = record.contribution(self.at(), last.arena, scratch)?;
+        let cut = match holds {
+            Holds::Whole => None,
+            Holds::ButForPaintClip => {
+                for fragment in &mut fragments.nodes {
+                    if let SemanticsFragment::Formed(SemanticsChild::Kept(kept)) = fragment {
+                        let left = self.above.clips.apply(kept.reveal_rect, true);
+                        kept.rect = left.rect;
+                        kept.facts.is_shown = left.is_shown;
+                        kept.is_cut_anew = true;
+                    }
+                }
+                Some(SubtreeRecord::of(self, &fragments)?)
+            }
+        };
+        Some(Kept { fragments, cut })
+    }
+
+    /// Whether the child stands exactly where its record was made, was not laid out since and has its
+    /// nodes in `arena`, so that only what is marked in it can have changed.
+    pub(super) fn is_where_it_was(self, arena: &SemanticsTree) -> bool {
+        self.record.is_some_and(|record| {
+            record.at == self.at()
+                && record.holds_for(self) == Some(Holds::Whole)
+                && record.is_in(arena)
+        })
+    }
+
+    /// What the record of the child says it contributes, when its nodes are in `arena`.
+    pub(super) fn read<'f>(
+        self,
+        arena: &SemanticsTree,
+        scratch: &'f FrameArena,
+    ) -> Option<SemanticsFragments<'f>> {
+        self.record?.contribution(self.at(), arena, scratch)
+    }
+
+    /// Whether the child, whose parent nothing changed about, contributes to it what it did:
+    /// `fragments`, recorded in `now`, look from above as the nodes in `arena` do.
+    ///
+    /// A control an annotation above may name does not stand: whether it takes the name, which a new
+    /// role, state or identifier decides, is asked where the annotation is assembled.
+    pub(super) fn stands(
+        self,
+        now: &SubtreeRecord,
+        fragments: &SemanticsFragments<'_>,
+        arena: &SemanticsTree,
+    ) -> bool {
+        let Some(was) = self.record else {
+            return false;
+        };
+        let may_be_named = self.above.context.may_be_named_above
+            && matches!(
+                fragments.nodes.as_slice(),
+                [SemanticsFragment::Formed(SemanticsChild::Built(control))]
+                    if control.config.names_a_control(true, false)
+            );
+        !may_be_named
+            && was.blocks_previous_siblings == now.blocks_previous_siblings
+            && was.reading_rank == now.reading_rank
+            && was.nodes.len() == now.nodes.len()
+            && self.above.clips.ask_the_same_of(
+                &was.reach.moved(now.at - was.at),
+                &now.reach,
+                self.above.context.has_reveal_ancestor,
+            )
+            && was.nodes.iter().zip(&now.nodes).zip(&fragments.nodes).all(
+                |((was, now), fragment)| {
+                    let (SemanticsFragment::Formed(node), Some((id, _))) =
+                        (fragment, was.find(arena))
+                    else {
+                        return false;
+                    };
+                    was.identity == now.identity
+                        && was.facts.contained == now.facts.contained
+                        && was.facts.is_shown == now.facts.is_shown
+                        && was.facts.holds_popup == now.facts.holds_popup
+                        && was.facts.declares_position == now.facts.declares_position
+                        && arena
+                            .window_rect(id)
+                            .is_some_and(|rect| edges_meet(&rect, node.rect()))
+                        && arena
+                            .window_reveal_rect(id)
+                            .is_some_and(|rect| edges_meet(&rect, node.reveal_rect()))
+                },
+            )
+    }
 }
 
 /// What the nodes above read of a semantics node they do not look into.
@@ -101,6 +282,10 @@ pub(super) struct NodeFacts {
     pub(super) contained: bool,
     /// See [`ClippedRect::is_shown`](super::clips::ClippedRect::is_shown).
     pub(super) is_shown: bool,
+    /// The clips above the subtree decide only what is left of the node's rect, and so whether it is
+    /// shown: it has no children, all merged into it lies inside its unclipped rect, and it is under
+    /// no clip of the subtree's own.
+    pub(super) follows_clips: bool,
     /// See [`BuiltSemanticsNode::holds_popup`](super::BuiltSemanticsNode::holds_popup).
     pub(super) holds_popup: bool,
     /// It holds a position in a set numbered above it: see
@@ -123,6 +308,8 @@ pub(super) struct KeptNode {
     pub(super) rect: Rect<f64>,
     /// Its unclipped rect in window coordinates.
     pub(super) reveal_rect: Rect<f64>,
+    /// The clips leave another part of the node than the arena has.
+    pub(super) is_cut_anew: bool,
     pub(super) facts: NodeFacts,
 }
 
@@ -172,13 +359,7 @@ impl SubtreeRecord {
     /// The record of `child`, which contributed `fragments`; `None` where the parent has to see
     /// into them: a fragment without a node of its own, which the parent may absorb; a region,
     /// whose identity is reserved after the walk.
-    ///
-    /// `recorded` is the child's surroundings where an earlier record has them, for this one to share.
-    pub(super) fn of(
-        child: ChildPlace<'_>,
-        fragments: &SemanticsFragments<'_>,
-        recorded: Option<&Rc<Surroundings>>,
-    ) -> Option<Self> {
+    pub(super) fn of(child: ChildPlace<'_>, fragments: &SemanticsFragments<'_>) -> Option<Self> {
         let nodes = fragments
             .nodes
             .iter()
@@ -197,6 +378,7 @@ impl SubtreeRecord {
                         facts: NodeFacts {
                             contained: built.contained,
                             is_shown: built.is_shown,
+                            follows_clips: built.follows_clips,
                             holds_popup: built.holds_popup,
                             declares_position: built.declares_position(),
                             membership: None,
@@ -208,8 +390,11 @@ impl SubtreeRecord {
             })
             .collect::<Option<SmallVec<[RecordedNode; 1]>>>()?;
         Some(Self {
-            surroundings: recorded.map_or_else(|| Rc::new(child.surroundings.clone()), Rc::clone),
-            at: child.at,
+            surroundings: child.shared.map_or_else(
+                || Rc::new(Surroundings::of(child.above)),
+                |shared| Rc::clone(&shared.surroundings),
+            ),
+            at: child.at(),
             reach: fragments.reach,
             layout_generation: child.node.layout_generation(),
             parent: child.parent,
@@ -229,18 +414,40 @@ impl SubtreeRecord {
         self.nodes.iter().any(|node| node.identity == identity)
     }
 
-    /// Whether everything the record was computed from holds for `child`, but for the marks.
-    fn holds_for(&self, child: ChildPlace<'_>) -> bool {
-        self.layout_generation == child.node.layout_generation()
+    /// What of the record holds for `child`, but for the marks; `None` where the child is to be walked.
+    fn holds_for(&self, child: ChildPlace<'_>) -> Option<Holds> {
+        let is_the_same = self.layout_generation == child.node.layout_generation()
             && !child.node.layout_unsettled()
             && self.parent == child.parent
             && self.lazy_slot == stamped_slot(child.node)
-            && self.reading_rank == child.node.reading_rank()
-            && (std::ptr::eq(&raw const *self.surroundings, child.surroundings)
-                && self.at == child.at
-                || child
-                    .surroundings
-                    .stand_as(&self.surroundings, &self.reach, child.at - self.at))
+            && self.reading_rank == child.node.reading_rank();
+        if !is_the_same {
+            return None;
+        }
+        let moved = child.at() - self.at;
+        if child
+            .shared
+            .is_some_and(|shared| self.is_clear_in(shared, moved))
+        {
+            return Some(Holds::Whole);
+        }
+        self.surroundings
+            .stand_as(child.above, &self.reach, moved)
+            .filter(|&holds| {
+                holds == Holds::Whole || self.nodes.iter().all(|node| node.facts.follows_clips)
+            })
+    }
+
+    /// Whether `shared` are the very surroundings recorded, and no clip of them takes anything from
+    /// the subtree where it was nor `moved` from there.
+    ///
+    /// It says yes only where [`Surroundings::stand_as`] does, without comparing the surroundings
+    /// again: of the rows a scroll moves all but the ones at an edge are told by it.
+    fn is_clear_in(&self, shared: &Shared, moved: Offset) -> bool {
+        Rc::ptr_eq(&self.surroundings, &shared.surroundings)
+            && (moved == Offset::ZERO
+                || shared.moves_whole
+                    && shared.clearance.holds_before_and_after(&self.reach, moved))
     }
 
     /// What the subtree contributes where it stands at `at`: the nodes `arena` has of it, or `None`
@@ -262,6 +469,7 @@ impl SubtreeRecord {
                 origin: kept.origin(),
                 rect: kept.rect().translate_offset(window),
                 reveal_rect: kept.reveal_rect().translate_offset(window),
+                is_cut_anew: false,
                 facts: node.facts.clone(),
             })));
         }
@@ -328,106 +536,9 @@ impl KeptSubtrees {
         evict_records(&mut self.records, removed, |_, _| {});
     }
 
-    /// `surroundings` as the record of `child` has them, when it does.
-    pub(super) fn recorded(
-        &self,
-        child: RenderId,
-        surroundings: &Surroundings,
-    ) -> Option<Rc<Surroundings>> {
-        let record = self.records.get(&child)?;
-        (*record.surroundings == *surroundings).then(|| Rc::clone(&record.surroundings))
-    }
-
-    /// Whether `child` has a record, whatever became of it since.
-    pub(super) fn knows(&self, child: RenderId) -> bool {
-        self.records.contains_key(&child)
-    }
-
-    /// What `child` contributes, when nothing in it is marked and its record holds.
-    pub(super) fn take<'f>(
-        &self,
-        child: ChildPlace<'_>,
-        last: LastPass<'_>,
-        scratch: &'f FrameArena,
-    ) -> Option<SemanticsFragments<'f>> {
-        if last.marks.contains(child.id) {
-            return None;
-        }
-        let record = self.records.get(&child.id)?;
-        record
-            .holds_for(child)
-            .then(|| record.contribution(child.at, last.arena, scratch))?
-    }
-
-    /// Whether `child` stands exactly where its record was made, was not laid out since and has its
-    /// nodes in `arena`, so that only what is marked in it can have changed.
-    pub(super) fn is_where_it_was(&self, child: ChildPlace<'_>, arena: &SemanticsTree) -> bool {
-        self.records.get(&child.id).is_some_and(|record| {
-            record.at == child.at && record.holds_for(child) && record.is_in(arena)
-        })
-    }
-
-    /// What the record of `child` says it contributes, when its nodes are in `arena`.
-    pub(super) fn read<'f>(
-        &self,
-        child: ChildPlace<'_>,
-        arena: &SemanticsTree,
-        scratch: &'f FrameArena,
-    ) -> Option<SemanticsFragments<'f>> {
-        self.records
-            .get(&child.id)?
-            .contribution(child.at, arena, scratch)
-    }
-
-    /// Whether `child`, whose parent nothing changed about, contributes to it what it did:
-    /// `fragments`, recorded in `now`, look from above as the nodes in `arena` do.
-    ///
-    /// A control an annotation above may name does not stand: whether it takes the name, which a new
-    /// role, state or identifier decides, is asked where the annotation is assembled.
-    pub(super) fn stands(
-        &self,
-        child: ChildPlace<'_>,
-        now: &SubtreeRecord,
-        fragments: &SemanticsFragments<'_>,
-        arena: &SemanticsTree,
-    ) -> bool {
-        let Some(was) = self.records.get(&child.id) else {
-            return false;
-        };
-        let may_be_named = child.surroundings.context.may_be_named_above
-            && matches!(
-                fragments.nodes.as_slice(),
-                [SemanticsFragment::Formed(SemanticsChild::Built(control))]
-                    if control.config.names_a_control(true, false)
-            );
-        !may_be_named
-            && was.blocks_previous_siblings == now.blocks_previous_siblings
-            && was.reading_rank == now.reading_rank
-            && was.nodes.len() == now.nodes.len()
-            && child
-                .surroundings
-                .clips
-                .ask_the_same_of(&was.reach.moved(now.at - was.at), &now.reach)
-            && was.nodes.iter().zip(&now.nodes).zip(&fragments.nodes).all(
-                |((was, now), fragment)| {
-                    let (SemanticsFragment::Formed(node), Some((id, _))) =
-                        (fragment, was.find(arena))
-                    else {
-                        return false;
-                    };
-                    was.identity == now.identity
-                        && was.facts.contained == now.facts.contained
-                        && was.facts.is_shown == now.facts.is_shown
-                        && was.facts.holds_popup == now.facts.holds_popup
-                        && was.facts.declares_position == now.facts.declares_position
-                        && arena
-                            .window_rect(id)
-                            .is_some_and(|rect| edges_meet(&rect, node.rect()))
-                        && arena
-                            .window_reveal_rect(id)
-                            .is_some_and(|rect| edges_meet(&rect, node.reveal_rect()))
-                },
-            )
+    /// The record of `child`, whatever became of it since.
+    pub(super) fn record(&self, child: RenderId) -> Option<&SubtreeRecord> {
+        self.records.get(&child)
     }
 
     /// Which node of `arena` the one `source` forms in `child` was, and what the record has on its
@@ -443,8 +554,7 @@ impl KeptSubtrees {
         };
         let identity = AccessibilityNodeId::from(source);
         let node = self
-            .records
-            .get(&child)?
+            .record(child)?
             .nodes
             .iter()
             .find(|node| node.identity == identity)?;
