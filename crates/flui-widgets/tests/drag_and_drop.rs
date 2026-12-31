@@ -714,19 +714,20 @@ pub(crate) fn a_drag_the_os_refuses_shows_its_feedback_again() {
         TransferActions::MOVE,
         TransferActions::COPY,
     ));
-    let mut laid = mount(&shared);
-    lift_alice_to(&laid, inside(DONE));
-    laid.pump();
-    laid.dispatch_pointer_move(600.0, 30.0);
-    settle(&mut laid);
-    assert!(laid.window().os_drags().started().is_empty(), "refused");
-    assert!(laid.find_text("feedback").is_some());
-    laid.dispatch_pointer_up(600.0, 30.0);
-    settle(&mut laid);
+    let mut t = mount(&shared);
+    lift_alice_to(&mut t, inside(DONE));
+    t.pump();
+    finger().move_to(&mut t, LogicalPoint::new(600.0, 30.0));
+    settle(&mut t);
+    assert!(t.platform().os_drags().started().is_empty(), "refused");
+    assert!(!texts_at(&mut t, "feedback").is_empty());
+    finger().release(&mut t);
+    settle(&mut t);
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Cancelled")
     );
+    t.finish();
 }
 
 /// On a platform that takes a drag over as it starts, the feedback is not shown beside the image the
