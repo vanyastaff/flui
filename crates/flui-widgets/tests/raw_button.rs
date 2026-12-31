@@ -182,7 +182,7 @@ pub(crate) fn raw_button_activates_from_the_keyboard() {
     use flui_widgets::{Row, SizedBox};
 
     use crate::common::harness::mount;
-    use crate::keyboard_focus::{press, tab};
+    use crate::keyboard_focus::to_manager::{press, tab};
 
     let presses = Rc::new(Cell::new(0));
     let counted = Rc::clone(&presses);
@@ -367,7 +367,8 @@ pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
                 );
                 if focused {
                     let manager = app.focus_manager();
-                    let moved = app.enter_owner_scope(|| crate::keyboard_focus::tab(&manager));
+                    let moved =
+                        app.enter_owner_scope(|| crate::keyboard_focus::to_manager::tab(&manager));
                     assert_eq!(moved, enabled, "Tab reaches an enabled button only");
                     app.pump();
                 }
@@ -601,7 +602,7 @@ impl ViewState<Switched> for SwitchedState {
 pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
     use flui_platform::input::keyboard::{Key, NamedKey};
 
-    use crate::keyboard_focus::{press as press_key, tab};
+    use crate::keyboard_focus::to_manager::{press as press_key, tab};
 
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let log = PressLog::default();
@@ -852,7 +853,7 @@ impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
 pub(crate) fn a_focused_raw_button_follows_the_bindings_above_it() {
     use flui_platform::input::keyboard::Key;
 
-    use crate::keyboard_focus::{press as press_key, tab};
+    use crate::keyboard_focus::to_manager::{press as press_key, tab};
 
     let second = flui_testing::widgets::SharedSignal::new(false);
     let log = PressLog::default();
@@ -950,7 +951,7 @@ impl ViewState<Stated> for StatedState {
 pub(crate) fn raw_button_writes_its_states_to_the_controller() {
     use std::time::Duration;
 
-    use crate::keyboard_focus::tab;
+    use crate::keyboard_focus::to_manager::tab;
 
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let shown = flui_testing::widgets::SharedSignal::new(true);
@@ -1232,7 +1233,7 @@ pub(crate) fn hover_repaints_without_rebuilding() {
 /// +Some(()).map(|()| {
 /// ```
 pub(crate) fn a_panicking_focus_edge_still_reports_the_shown_focus() {
-    use crate::keyboard_focus::tab;
+    use crate::keyboard_focus::to_manager::tab;
 
     let shown = Rc::new(RefCell::new(Vec::<bool>::new()));
     let seen = Rc::clone(&shown);

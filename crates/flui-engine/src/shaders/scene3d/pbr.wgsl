@@ -599,6 +599,11 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> CutoutShare {
 // texel, and a sample both miss shows what is behind them. One both take shows the nearer.
 const CUTOUT_REACH: f32 = 0.03125;
 
+// So past the first level, in shares of a pixel. What a sampler reads of two alphas that add up to one is rounded
+// for each, and where the two come to less a threshold in between is reached by neither. The lowest threshold is
+// 1/128, so an empty texel still covers nothing.
+const CUTOUT_FAR_REACH: f32 = 0.00390625;
+
 // Which of a pixel's four samples a cut-out covers, one for each: those whose threshold its share
 // reaches. The thresholds of an edge and of the same edge from its other side add up to one, at every
 // level, so what one surface leaves of a pixel its neighbour takes.
@@ -615,7 +620,7 @@ fn cutoutSamples(in: VertexOut, texel: CutoutTexel) -> vec4<f32> {
     // part of the pixels.
     let spread = (vec4<f32>(1.0, 2.0, 3.0, 4.0) - orderedShare(in.clip_pos.xy)) * 0.25;
     let threshold = mix(edge, spread, texel.past);
-    let share = there.share + CUTOUT_REACH * (1.0 - texel.past);
+    let share = there.share + max(CUTOUT_REACH * (1.0 - texel.past), CUTOUT_FAR_REACH);
     let reached = vec4<f32>(share) >= select(threshold, 1.0 - threshold, is_other);
     return select(vec4<f32>(0.0), vec4<f32>(1.0), reached);
 }

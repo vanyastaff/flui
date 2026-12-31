@@ -18,7 +18,7 @@ other `drive` commands read one started with `flui run --agent`.
 | What is broken, slow, unreadable or leaking here, with nothing written for it | `flui check`, a report in a minute or two once it is built ([how it judges](../../crates/flui-cli/README.md#checking-an-app-in-one-run)) |
 | Did my change make the application worse | `flui check --save base.json` on the merge base, `flui check --against base.json` on the change |
 | Which steps break it | `flui drive explore -o <file>.rs`: the fewest steps, as a Rust test ([more](../../crates/flui-cli/README.md#finding-what-nobody-tried)) |
-| Why is this frame slow | `flui inspect`, "Time line" with "Record" on: each build, layout, paint, raster step and GPU pass, then the tables "Heaviest" and "Call tree"; "Save" keeps it in a file that `--profile` opens ([more](../../crates/flui-cli/README.md#looking-into-a-running-app)) |
+| Why is this frame slow | `flui inspect`, "Time line" with "Record" on: each build, layout, paint, raster step and GPU pass, then the tables "Slowest" (the late frames and what kept each), "Heaviest" and "Call tree"; "Save" keeps it in a file that `--profile` opens ([more](../../crates/flui-cli/README.md#looking-into-a-running-app)) |
 | Which frames ran late and what took their time, as text | `perf_start` with `timeline: true`, what is slow, then `perf_explain`, of `flui mcp` or as `perf explain` of `flui drive session` |
 | Which views rebuild, and what keeps them from being skipped | `flui perf views` ([more](../../crates/flui-cli/README.md#what-rebuilds-and-why)) |
 | Did the code run, and with what values | `flui drive app trail` after the act, `flui::mark!(value)` inside a function while looking (ADR-0496) |

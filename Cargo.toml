@@ -618,8 +618,14 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 parley = { version = "0.14.0", default-features = false, features = ["std"] }
 # ICU4X grapheme and word segmentation for hit-testing and word boundaries on
 # the Parley layout (ADR-0416 §6): the copy Parley already builds and
-# marks its clusters with, so no second one, and no dictionary or LSTM data.
-icu_segmenter = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
+# marks its clusters with, so no second one. Its dictionaries are flui-painting's to turn on (ADR-0627).
+# `~2.4.0`, as Parley: the constructors a dictionary is given through may change in a minor version.
+icu_segmenter = { version = "~2.4.0", default-features = false, features = ["compiled_data"] }
+# Which dictionaries those segmenters and Parley are given (ADR-0627); `sync`, since the segmenters are
+# shared by every thread.
+icu_provider = { version = "2.4", default-features = false, features = ["sync"] }
+# Which characters a dictionary is asked for: the table Parley reads.
+parley_data = { version = "0.14.0", default-features = false }
 static_assertions = "1.1"
 # Compile-fail suites (flui-painting, flui-view, flui-engine, flui-rendering):
 # each drives `tests/<dir>/*.rs` fixtures and pins the diagnostic text a
@@ -1015,6 +1021,10 @@ cupertino-icons = ["flui-painting/cupertino-icons"]
 ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
 # Read the meshes of a `.glb` or a `.gltf` that Draco packed (ADR-0618).
 draco = ["flui-painting/draco"]
+# The dictionaries that tell the words of Thai, Lao, Khmer and Burmese, by which their lines break, and of
+# Chinese and Japanese (ADR-0627).
+southeast-asian-words = ["flui-painting/southeast-asian-words"]
+chinese-japanese-words = ["flui-painting/chinese-japanese-words"]
 
 # === Capability crates (ADR-0154 §8) ===
 # Off by default like every capability (ADR-0088 §6): `system` gives

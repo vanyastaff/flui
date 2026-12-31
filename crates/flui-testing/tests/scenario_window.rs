@@ -513,6 +513,92 @@ fn the_published_accessibility_tree_is_read_and_asked() {
     t.finish();
 }
 
+/// An action looked up while its node offered it answers, when it is run after the node left, that
+/// nothing was done.
+#[test]
+fn an_action_resolved_before_its_node_left_does_nothing_after() {
+    use flui_testing::a11y::{Action, ActionRequest, TreeId};
+    use flui_widgets::ActionOutcome;
+
+    let calls = Rc::new(RefCell::new(0));
+    let button = || {
+        let calls = Rc::clone(&calls);
+        Semantics::new()
+            .container(true)
+            .label("Save")
+            .on_click(move |_ctx| *calls.borrow_mut() += 1)
+            .child(SizedBox::new(48.0, 48.0))
+    };
+    let mut t = Tester::mount(button());
+    let tree = t.platform().accessibility_tree();
+    let request = ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node: tree.find_by_label("Save").expect("it is published").id(),
+        data: None,
+    };
+    let resolve = |t: &mut Tester| {
+        let action = t.platform().resolve_accessibility_action(&request);
+        action.expect("the button offers a click")
+    };
+    let (now, late) = (resolve(&mut t), resolve(&mut t));
+    assert_eq!(*calls.borrow(), 0, "resolving runs nothing");
+    let did = t.platform().run_accessibility_action(now);
+    assert_eq!((did, *calls.borrow()), (Ok(ActionOutcome::Performed), 1));
+
+    t.replace_root(SizedBox::new(10.0, 10.0));
+    let did = t.platform().run_accessibility_action(late);
+    assert_eq!((did, *calls.borrow()), (Ok(ActionOutcome::NotPerformed), 1));
+    let gone = t.platform().resolve_accessibility_action(&request);
+    assert!(gone.is_err(), "the node has left: {gone:?}");
+    t.finish();
+}
+
+/// The screen reader's cursor tells the subtree it enters and leaves, at the next frame.
+#[test]
+fn the_assistive_cursor_is_told_to_the_subtree_it_enters_and_leaves() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&heard);
+    let mut t = Tester::mount(
+        Semantics::new()
+            .container(true)
+            .label("Inbox")
+            .on_assistive_focus_within(move |_ctx, within| record.borrow_mut().push(within))
+            .child(SizedBox::new(48.0, 48.0)),
+    );
+    let tree = t.platform().accessibility_tree();
+    let inbox = tree.find_by_label("Inbox").expect("it is published").id();
+    for (to, told) in [(Some(inbox), true), (None, false)] {
+        t.platform().move_assistive_focus(to);
+        assert!(heard.borrow().is_empty(), "nothing before the frame");
+        t.pump();
+        assert_eq!(heard.take(), [told]);
+    }
+    t.finish();
+}
+
+/// The window's focus manager answers for the tree the window shows, and tells its listener of a
+/// move the keyboard makes.
+#[test]
+fn the_focus_manager_follows_the_keyboard() {
+    use flui_interaction::focus::FocusNode;
+    use flui_widgets::Focus;
+
+    let node = FocusNode::with_debug_label("field");
+    let mut t = Tester::mount(Focus::new(SizedBox::new(48.0, 48.0)).focus_node(Rc::clone(&node)));
+    let manager = t.platform().focus_manager();
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&moves);
+    let _listener = manager.listen(move |old, new| {
+        seen.borrow_mut().push((old.is_some(), new.is_some()));
+    });
+    assert!(manager.primary_focus().is_none());
+    t.press_keys(&["Tab"]);
+    assert!(node.has_primary_focus());
+    assert_eq!(*moves.borrow(), [(false, true)]);
+    t.finish();
+}
+
 /// The pages of an application that opens `myapp:` links.
 #[derive(flui_widgets::Routable, Debug, Clone, PartialEq)]
 enum Place {

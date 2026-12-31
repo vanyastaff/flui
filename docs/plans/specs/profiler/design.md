@@ -22,7 +22,8 @@ the file.
 
 The tab holds, top to bottom: the strip of frames the inspector already has, used to choose a
 range; tracks on one time axis (owner thread as nested bars, raster steps, GPU passes, input, heap
-and GPU memory as lines); and tables for the chosen range: a summary by kind, the subjects by own
+and GPU memory as lines); and tables for the chosen range: the frames by their slowest stage with what kept each, a
+summary by kind, the subjects by own
 time, the tree of calls, the list of events. A bar and a row lead to the view's creation site.
 
 ## Order of work

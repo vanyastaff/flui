@@ -34,7 +34,8 @@ struct SlowRow(u32);
 
 impl StatelessView for SlowRow {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        spin(Duration::from_micros(300));
+        // Long beside what the whole list takes to lay out in a build with no optimisation.
+        spin(Duration::from_millis(2));
         Text::new(format!("Row {}", self.0))
     }
 }
@@ -132,7 +133,7 @@ fn a_list_whose_row_is_slow_to_build_names_the_row_first() {
         first.times >= 50,
         "ten rows in each of five turns: {first:?}"
     );
-    assert!(first.own_ms >= 15.0, "each takes 0.3 ms: {first:?}");
+    assert!(first.own_ms >= 100.0, "each takes 2 ms: {first:?}");
     // Not of the slowest of all: a thread that was not run for a moment makes any work long.
     let is_first = |frame: &FrameCost| frame.work[0].name == first.name;
     assert!(told.slowest.iter().any(is_first), "{:?}", told.slowest);

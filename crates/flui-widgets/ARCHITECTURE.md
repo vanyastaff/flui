@@ -2105,7 +2105,7 @@ Raw text-store/IME scalar selection remains exact under ADR-0090.
 **Tests:** `insertion_keeps_the_caret_after_the_joined_combining_cluster`,
 `deleting_a_separator_keeps_the_caret_after_the_joined_flag`.
 
-### Word and grapheme movement use ICU4X (UAX #29), not dictionary segmentation
+### Word and grapheme movement use ICU4X, with the dictionaries the application brings
 
 **Rule:** one Unicode source (ADR-0416 §6): graphemes and words are segmented
 by ICU4X, the data Parley shapes with, and no second segmenter is a dependency.
@@ -2113,7 +2113,7 @@ by ICU4X, the data Parley shapes with, and no second segmenter is a dependency.
 **Choice:** the controller's grapheme steps (arrow keys, Backspace, Delete,
 the selection setters' snap) and keyboard word jumps walk the boundaries in
 `flui_painting::text_boundaries`: ICU4X's grapheme segmenter and its word
-segmenter for non-complex scripts, the data Parley already brings and clusters
+segmenter with the dictionaries of the build, the data Parley already brings and clusters
 the painted text by (ADR-0416 §6). The obscuring mask and the text store's
 obscured ranges count the same clusters. Double-tap word selection
 (`TextPainter::word_boundary`; flui-painting's `ARCHITECTURE.md`, "Carets,
@@ -2128,23 +2128,11 @@ after LF is mandatory for graphemes and words), so a step costs the length of
 its line, not of the buffer; the backward word jump walks forward one line at
 a time and allocates nothing.
 
-**Background:** ICU's word-mode break iterator (the usual backing for Ctrl+Arrow
-word-jump and double-tap word selection) is **dictionary-based**
-for two distinct groups: Thai, Lao, Khmer, and Myanmar (scripts with no
-spaces between words at all, where the Unicode Standard Annex #29
-default algorithm — rule-based, no lexicon — cannot find a linguistically
-correct boundary on its own), and separately Chinese/Japanese, via ICU's
-`cjdict` word-frequency dictionary (these scripts DO have UAX
-#29-recognized character-class boundaries, so the rule-based default
-does not fail outright the way it does for the first group — it just
-segments per character/script-run rather than per linguistic word).
-
-**Why no dictionary.** The dictionary and LSTM data — both the
-Thai/Lao/Khmer/Myanmar lexicons and `cjdict` — are the expensive part,
-megabytes of data, not an algorithm, and Parley's `complex-scripts` feature,
-which would bring them, stays off (ADR-0416 §6). Every script with
-UAX #29-recognized boundaries (Latin, Cyrillic, Greek, Arabic, Hebrew,
-Hangul, and more) already works without it.
+**Words of scripts without spaces.** Thai, Lao, Khmer and Burmese, and apart from them Chinese and
+Japanese, have words no rule of UAX #29 finds. Their dictionaries are megabytes, so an application brings
+them with the features `southeast-asian-words` and `chinese-japanese-words` of `flui`
+([ADR-0627](../../docs/adr/ADR-0627-the-words-of-a-script-without-spaces-are-told-by-dictionaries-a-feature-brings.md)).
+Every other script works without.
 
 **Tests:** `the_editor_steps_the_graphemes_the_painter_snaps_to`
 (`tests/editable_text.rs`, the `text_editing` table) steps the arrow keys and
@@ -2156,18 +2144,10 @@ returns.
 
 **Consequences, named rather than left to be discovered:**
 
-- **Thai/Lao/Khmer/Myanmar word-jump and word-select do not find any
-  linguistically meaningful boundary** — no whitespace and no
-  UAX #29-recognized word-class transition to key on means the segmenter
-  falls back to its rule-based default (effectively per-cluster stops).
-- **Chinese/Japanese word-jump and word-select segment per
-  character/script-run, not per linguistic word** — `"東京"` ("Tokyo",
-  one word to ICU's `cjdict`) splits into `"東"` and `"京"` here, because
-  Han characters have no special UAX #29 word-class merging rule by
-  default (unlike consecutive Katakana, which UAX #29's own `WB13` rule
-  does merge — a script-specific rule already correct here, no dictionary
-  needed for it). A known limitation, not a silent bug.
-  **Unasserted:** no test pins this.
+- **Without its feature a character of such a script is a word**: a word jump and a double tap take one
+  character with its marks (WB999). flui-painting's
+  `a_dictionary_tells_the_words_of_a_script_without_spaces` and
+  `without_a_dictionary_each_character_is_a_word` pin both sides.
 - **Every other script named here — Arabic (clusters-only, see the caveat
   below), Latin with apostrophes, emoji clusters — segments correctly** per
   UAX #29's own rules, which is the ceiling this crate claims for them; no
@@ -2217,8 +2197,8 @@ recognizer's presence next to them. `GestureDetector`'s
 contact) and its `on_double_tap_down` callback widens the caret `Listener`
 just placed into the enclosing word through
 `RenderEditable::word_range_at_local_offset`, which asks
-its painter's `word_boundary` (see "Word and grapheme movement use ICU4X (UAX
-#29), not dictionary segmentation"). That is ICU4X word segmentation over the
+its painter's `word_boundary` (see "Word and grapheme movement use ICU4X, with the
+dictionaries the application brings"). That is ICU4X word segmentation over the
 same segments Ctrl/Alt+Arrow word-jump walks, and NOT the same function: the
 keyboard path's `next_word_start`/`previous_word_start`
 (`flui_painting::text_boundaries`, the stops a field also publishes) answer a directional

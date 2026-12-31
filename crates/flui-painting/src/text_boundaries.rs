@@ -1,5 +1,5 @@
-//! Grapheme and word boundaries over ICU4X, the segmenters Parley marks its
-//! clusters with (ADR-0416 §6; `ARCHITECTURE.md`, mapping decision 15), and
+//! Grapheme and word boundaries over ICU4X, the segmenters Parley analyses a text
+//! with (ADR-0416 §6; `ARCHITECTURE.md`, mapping decision 15), and
 //! whether a line may end beside an object replacement character.
 //!
 //! Hit-testing and carets snap to these boundaries, and an editor that steps
@@ -22,20 +22,29 @@
 //! nothing before it changes the answer, and a query costs the length of its
 //! line, not of the text.
 //!
-//! The segmenters are borrowed from compiled data in a `const` block, so
-//! there is no `static` and nothing to build per call. The word and the line
-//! segmenter are the ones for non-complex scripts: no dictionary or LSTM data,
-//! so CJK and Thai text segments per character.
+//! The words of a script without spaces are told by the dictionaries of this build
+//! (`dictionaries.rs`, ADR-0627). Where it does not hold the one a character asks for, each
+//! grapheme is a word segment, as UAX #29 says (WB999), and a line ends inside a run of Thai,
+//! Khmer or Burmese only where a word is cut. No word segment ends inside a grapheme.
+//!
+//! The grapheme segmenter is borrowed from compiled data in a `const` block. The
+//! word and the line segmenter hold a reference to each dictionary, which no
+//! `const` can load, so each is made once for the process and never changes.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
-use icu_segmenter::options::{
-    LineBreakOptions, LineBreakStrictness, LineBreakWordOption, WordBreakInvariantOptions,
-};
+use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
 use icu_segmenter::{
     GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, LineSegmenter,
-    LineSegmenterBorrowed, WordSegmenter, WordSegmenterBorrowed,
+    LineSegmenterBorrowed,
 };
+
+pub(crate) use dictionaries::Dictionaries;
+use words::Words;
+
+mod dictionaries;
+mod words;
 
 /// The character a placeholder is in a text, box or not.
 pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
@@ -44,17 +53,24 @@ fn grapheme_segmenter() -> GraphemeClusterSegmenterBorrowed<'static> {
     const { GraphemeClusterSegmenter::new() }
 }
 
-fn word_segmenter() -> WordSegmenterBorrowed<'static> {
-    const { WordSegmenter::new_for_non_complex_scripts(WordBreakInvariantOptions::default()) }
-}
-
 /// The segmenter Parley's analysis runs over text whose style asks for no other
-/// (`SegmenterKey::DEFAULT` in `parley_engine`), without a dictionary.
+/// (`SegmenterKey::DEFAULT` in `parley_engine`), with the dictionaries it is given.
+#[expect(
+    clippy::expect_used,
+    reason = "a dictionary fails to load only where the provider answers another error than an unknown one"
+)]
 pub(crate) fn line_segmenter() -> LineSegmenterBorrowed<'static> {
-    let mut options = LineBreakOptions::default();
-    options.strictness = Some(LineBreakStrictness::Strict);
-    options.word_option = Some(LineBreakWordOption::Normal);
-    LineSegmenter::new_for_non_complex_scripts(options)
+    static LINES: LazyLock<LineSegmenter> = LazyLock::new(|| {
+        let mut options = LineBreakOptions::default();
+        options.strictness = Some(LineBreakStrictness::Strict);
+        options.word_option = Some(LineBreakWordOption::Normal);
+        let mut segmenter = LineSegmenter::new_for_non_complex_scripts(options).static_to_owned();
+        segmenter
+            .load_dictionary_unstable(&Dictionaries::OF_LINES)
+            .expect("BUG: a dictionary this build lacks is refused as unknown");
+        segmenter
+    });
+    LINES.as_borrowed()
 }
 
 /// Whether a line may end between `before` and `after`, two characters in a row
@@ -250,7 +266,8 @@ pub fn word_segments_from(text: &str, at: usize) -> impl Iterator<Item = WordSeg
 
 fn word_segments_at(text: &str, from: usize) -> impl Iterator<Item = WordSegment> + '_ {
     let rest = &text[from..];
-    let boundaries = around_object_replacements(rest, word_segmenter().segment_str(rest));
+    let words = Words::of_this_build().boundaries(rest);
+    let boundaries = around_object_replacements(rest, words);
     pairs(boundaries).map(move |range| {
         let (start, end) = (from + range.start, from + range.end);
         WordSegment {
@@ -388,7 +405,7 @@ pub(crate) fn grapheme_bounds(text: &str, offset: usize) -> (usize, usize) {
 ///   answers the word just typed and one right before a word (`"foo bar"`
 ///   at `b`) answers the word about to be typed into;
 /// - both sides non-whitespace (`"(foo"` at `(`/`f`, or two CJK characters,
-///   each its own segment without a dictionary): the following segment, so
+///   each its own segment where the build has no dictionary): the following segment, so
 ///   a double-tap on the second character of a CJK run selects it.
 pub(crate) fn word_at(text: &str, offset: usize) -> (usize, usize) {
     let total = text.len();

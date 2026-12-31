@@ -8,12 +8,15 @@
 //! scenario over a [`Connection`](flui_protocol::client::Connection) cannot write them.
 
 use std::panic::Location;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::MotionOverride;
 use flui_foundation::PopupId;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_interaction::focus::FocusManager;
 use flui_interaction::ids::InputSurface;
+use flui_platform::input::keyboard::KeyEvent;
 use flui_platform::menu::{MenuBarPicture, MenuEntryId};
 use flui_platform::native_view::NativeViewPlacement;
 use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
@@ -24,15 +27,16 @@ use flui_platform::{
     WindowInsets,
 };
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
-use flui_semantics::ActionOutcome;
+use flui_semantics::arguments::WrongArguments;
 use flui_semantics::platform::AccessibilityActionListener;
+use flui_semantics::{ActionOutcome, SemanticsActionInvocation};
 use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
 
 use super::headless::{Headless, Observed};
 use super::target::Target;
 use super::tester::Tester;
-use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, invoke_semantics_action};
+use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, NodeId, invoke_semantics_action};
 use crate::host::{HeadlessHost, ScriptedClipboard, ScriptedPrimarySelection};
 
 /// What the platform reports to a [`Headless`] tester's window, lent by [`Tester::platform`].
@@ -250,6 +254,18 @@ where
         })
     }
 
+    /// The focus manager of the window: which node has the focus, and every move of it as it
+    /// happens. A key reaches it through
+    /// [`Tester::press_keys`] or [`key`](Self::key).
+    #[track_caller]
+    pub fn focus_manager(&mut self) -> Rc<FocusManager> {
+        self.query("platform.focus_manager", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner(flui_view::__runtime::BuildOwner::focus_manager)
+        })
+    }
+
     /// Whether the window has told the platform that it takes the next Back, which decides whose
     /// preview a predictive Back shows.
     #[track_caller]
@@ -347,6 +363,14 @@ where
     #[track_caller]
     pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
         self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// Hand the window one key event, as its host does, and whether the application took it: the
+    /// platform answers itself a key that nothing took. No frame runs, and a key pressed so is
+    /// not let go at the test's end; [`Tester::press_keys`] is what the user does.
+    #[track_caller]
+    pub fn key(&mut self, event: KeyEvent) -> bool {
+        self.query("platform.key", |host| host.dispatch_key(event))
     }
 
     /// The menus the window has in the system's menu bar; `None` where that shows its standard
@@ -521,6 +545,63 @@ impl TestPlatform<'_, Observed> {
             host.published_a11y_tree(host.primary_window())
                 .expect("BUG: a window with an agent has published its semantics")
         })
+    }
+
+    /// Look up what `request` asks for, to run it later with
+    /// [`run_accessibility_action`](Self::run_accessibility_action): an action asked for while its
+    /// node offered it, and run once the application has changed, or removed, what it acts on.
+    ///
+    /// # Errors
+    ///
+    /// As [`accessibility_action`](Self::accessibility_action).
+    #[track_caller]
+    pub fn resolve_accessibility_action(
+        &mut self,
+        request: &ActionRequest,
+    ) -> Result<SemanticsActionInvocation, InvokeActionError> {
+        self.query("platform.resolve_accessibility_action", |host| {
+            let pipeline = host
+                .ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .expect("BUG: a mounted window has a pipeline");
+            pipeline.with(|owner| {
+                let request = owner.decode_semantics_action(request)?;
+                Ok(owner.resolve_semantics_action(request)?)
+            })
+        })
+    }
+
+    /// Run an action [resolved](Self::resolve_accessibility_action) before, on the owner's turn, and
+    /// what came of it. No frame has run when this returns. It is the handler alone: the tap regions
+    /// of the window, which [`accessibility_action`](Self::accessibility_action) tells of a click, hear
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`]: the request gave the action values it does not take, and nothing was done.
+    #[track_caller]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test holds the invocation between its lookup and its run, which the window's one door does in one step"
+    )]
+    pub fn run_accessibility_action(
+        &mut self,
+        action: SemanticsActionInvocation,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        self.query("platform.run_accessibility_action", |host| {
+            host.enter(|_| action.invoke())
+        })
+    }
+
+    /// Move the screen reader's cursor to `node` of the [tree](Self::accessibility_tree), or off it
+    /// for `None`, as VoiceOver or TalkBack reports it. The subtrees it left and entered hear of it
+    /// at the next frame.
+    #[track_caller]
+    pub fn move_assistive_focus(&mut self, node: Option<NodeId>) {
+        self.query("platform.move_assistive_focus", |host| {
+            host.move_assistive_focus(node);
+        });
     }
 
     /// Hand the window one request of assistive technology for a node of its
