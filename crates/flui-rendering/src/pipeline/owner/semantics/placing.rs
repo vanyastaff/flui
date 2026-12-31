@@ -254,6 +254,12 @@ fn insert_below(
             SemanticsChild::Built(built) => insert_built_node(tree, *built, regions, hit_rects),
             SemanticsChild::Kept(kept) => {
                 tree.set_origin(kept.id, kept.origin);
+                if kept.is_cut_anew
+                    && let Some(last) = tree.get(kept.id).map(SemanticsNode::rect)
+                {
+                    let left = kept.rect.translate_offset(-kept.window);
+                    tree.set_shown_rect(kept.id, settled_rect(left, last));
+                }
                 kept.id
             }
         })

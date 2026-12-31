@@ -32,7 +32,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
-| Decorations | `styling/box_decoration_paint.rs`, `styling/{box_shadow_paint,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
+| Decorations | `styling/box_decoration_paint.rs`, `styling/{broken_border,box_shadow_paint,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
 | Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain, gzip, stored as given or a prefix of the document before, with an optional `CPAL` palette), `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), `svg_glyph_font_over_colr` (an `SVG ` glyph under `colrv1_large_font`'s paint), `svg_paths_font` (a glyph of many paths, for timing) and `gzip_member`, written by the `font_file.rs` table writer (`testing` feature) |
 | Pixel comparison | `pixels.rs`, `pixels/{diff,likeness,golden,run}.rs` | `compare_rgba8`, the metric of two RGBA8 frames of one adapter, `Likeness`, that of two adapters' (ADR-0598), and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
@@ -1879,6 +1879,12 @@ resolved width, which the engine fits like a rectangle; a stroked path is never 
 `a_divider_and_a_line_of_one_logical_pixel_are_whole_device_pixels`
 (`crates/flui-engine/src/tests/stroke_width_readback.rs`) read each band back at ratios 1.25, 1.5,
 1.75 and 2.0 and four device origins.
+
+A border with a side of dashes or dots is laid by `styling/broken_border.rs` as strokes along the middle of its band,
+its pattern fitted so that corners are whole and a ring has no seam
+([ADR-0629](../../docs/adr/ADR-0629-the-dashes-of-a-border-are-fitted-to-its-sides-and-a-gradient-is-of-the-whole-border.md)).
+`BoxDecoration::border_gradient` is laid over the box and drawn in the same band. Insets and `ink_bounds` read widths
+alone.
 
 ### 27. A box shadow is one op with the authored offset, blur and colour
 

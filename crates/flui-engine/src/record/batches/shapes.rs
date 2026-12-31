@@ -2,7 +2,7 @@
 
 use crate::shaders::keys::PipelineKey;
 use flui_foundation::geometry::{Point, RRect, Rect};
-use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
+use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle, paint::Path};
 
 use super::{
     super::{
@@ -41,9 +41,9 @@ pub(crate) fn arc_path(
 ) -> flui_painting::paint::Path {
     let (start, sweep) = (f64::from(start_angle), f64::from(sweep_angle));
     if !use_center {
-        return flui_painting::paint::Path::arc(rect, start, sweep);
+        return Path::arc(rect, start, sweep);
     }
-    let mut sector = flui_painting::paint::Path::new();
+    let mut sector = Path::new();
     sector.move_to(rect.center());
     sector.add_arc(rect, start, sweep);
     sector.close();
@@ -265,12 +265,7 @@ impl DrawBatcher {
                     return;
                 }
             }
-            self.draw_path(
-                target,
-                state,
-                &flui_painting::paint::Path::rectangle(rect),
-                paint,
-            );
+            self.draw_path(target, state, &Path::rectangle(rect), paint);
             return;
         }
 
@@ -324,7 +319,7 @@ impl DrawBatcher {
                         self.draw_path(
                             target,
                             state,
-                            &flui_painting::paint::Path::rectangle(rect),
+                            &Path::rectangle(rect),
                             &solid_fill_of(paint),
                         );
                         return;
@@ -383,12 +378,12 @@ impl DrawBatcher {
                 }
             }
             if let Some((centre, width)) = fitted_stroke(state, rect, paint.stroke_width) {
-                let path = flui_painting::paint::Path::rectangle(centre);
+                let path = Path::rectangle(centre);
                 let paint = paint.clone().with_stroke_width(width);
                 self.draw_path(target, state, &path, &paint);
                 return;
             }
-            let path = flui_painting::paint::Path::rectangle(rect);
+            let path = Path::rectangle(rect);
             self.draw_path(target, state, &path, paint);
         }
     }
@@ -459,12 +454,7 @@ impl DrawBatcher {
                     return;
                 }
             }
-            self.draw_path(
-                target,
-                state,
-                &flui_painting::paint::Path::from_rrect(rrect),
-                paint,
-            );
+            self.draw_path(target, state, &Path::from_rrect(rrect), paint);
             return;
         }
 
@@ -475,7 +465,7 @@ impl DrawBatcher {
             // the path of the shape, whose pipeline is the mode's
             // (`PipelineKey::from_paint`).
             if paint.blend_mode != BlendMode::SrcOver {
-                let path = flui_painting::paint::Path::from_rrect(rrect);
+                let path = Path::from_rrect(rrect);
                 self.draw_path(target, state, &path, &solid_fill_of(paint));
                 return;
             }
@@ -522,7 +512,24 @@ impl DrawBatcher {
             {
                 return;
             }
-            let path = flui_painting::paint::Path::from_rrect(rrect);
+            // As a dashed stroke of a rectangle, on the grid, and its dashes stretched as its
+            // contour is, so a pattern that closed on it still does.
+            if let Some(dashes) = &paint.dash_pattern
+                && let Some((centre, width)) = fitted_stroke(state, rrect.rect, paint.stroke_width)
+            {
+                let length = |rrect: RRect| Path::from_rrect(rrect).measure().total_length();
+                let placed = RRect {
+                    rect: centre,
+                    ..rrect
+                };
+                let stretch = length(placed) / length(rrect);
+                let intervals = dashes.intervals.iter().map(|on| on * stretch).collect();
+                let paint = (paint.clone().with_stroke_width(width))
+                    .with_dash(intervals, dashes.phase * stretch);
+                self.draw_path(target, state, &Path::from_rrect(placed), &paint);
+                return;
+            }
+            let path = Path::from_rrect(rrect);
             self.draw_path(target, state, &path, paint);
         }
     }
@@ -651,7 +658,7 @@ impl DrawBatcher {
                     return;
                 }
             }
-            let path = flui_painting::paint::Path::from_rsuperellipse(rsuperellipse);
+            let path = Path::from_rsuperellipse(rsuperellipse);
             self.draw_path(target, state, &path, paint);
             return;
         }
@@ -682,7 +689,7 @@ impl DrawBatcher {
             return;
         }
 
-        let path = flui_painting::paint::Path::from_rsuperellipse(rsuperellipse);
+        let path = Path::from_rsuperellipse(rsuperellipse);
         self.draw_path(target, state, &path, paint);
     }
 
@@ -806,12 +813,7 @@ impl DrawBatcher {
             {
                 return;
             }
-            self.draw_path(
-                target,
-                state,
-                &flui_painting::paint::Path::circle(center, r),
-                paint,
-            );
+            self.draw_path(target, state, &Path::circle(center, r), paint);
             return;
         }
 
@@ -830,11 +832,11 @@ impl DrawBatcher {
                     "circle affine packing",
                 );
             } else {
-                let path = flui_painting::paint::Path::circle(center, f64::from(radius));
+                let path = Path::circle(center, f64::from(radius));
                 self.draw_path(target, state, &path, &solid_fill_of(paint));
             }
         } else {
-            let path = flui_painting::paint::Path::circle(center, f64::from(radius));
+            let path = Path::circle(center, f64::from(radius));
             self.draw_path(target, state, &path, paint);
         }
     }
@@ -877,7 +879,7 @@ impl DrawBatcher {
         // No instanced ellipse carries a shader: a gradient paints the path's
         // fill or stroke, whatever the blend mode.
         if Self::shades_with_gradient_pipeline(paint) {
-            let path = flui_painting::paint::Path::oval(rect);
+            let path = Path::oval(rect);
             self.draw_path(target, state, &path, paint);
             return;
         }
@@ -900,12 +902,7 @@ impl DrawBatcher {
             {
                 return;
             }
-            self.draw_path(
-                target,
-                state,
-                &flui_painting::paint::Path::oval(rect),
-                paint,
-            );
+            self.draw_path(target, state, &Path::oval(rect), paint);
             return;
         }
 
@@ -919,10 +916,10 @@ impl DrawBatcher {
                 "oval affine packing",
             );
         } else if paint.style == PaintStyle::Fill {
-            let path = flui_painting::paint::Path::oval(rect);
+            let path = Path::oval(rect);
             self.draw_path(target, state, &path, &solid_fill_of(paint));
         } else {
-            let path = flui_painting::paint::Path::oval(rect);
+            let path = Path::oval(rect);
             self.draw_path(target, state, &path, paint);
         }
     }

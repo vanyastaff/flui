@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use crate::storage::{RenderNode, RenderTree};
 
 use super::collections::Membership;
-use super::kept::{ChildPlace, SubtreeRecord, Surroundings};
+use super::kept::{ChildPlace, Shared, SubtreeRecord, translation_of};
 use super::regions::AssemblyRegions;
 use super::{
     BuiltSemanticsNode, Contribution, Inherited, LastPass, SemanticsChild, SemanticsFragment, Walk,
@@ -164,7 +164,8 @@ pub(super) fn walk_marked_children<'f>(
         };
         // A child without a record cannot be taken from the arena, which it has to be when another
         // of these changed.
-        let recorded = last.subtrees.knows(child_id);
+        let record = last.subtrees.record(child_id);
+        let recorded = record.is_some();
         let above = handed_down.for_child(&child);
         let contribution = build_semantics_fragments(
             walk,
@@ -176,17 +177,17 @@ pub(super) fn walk_marked_children<'f>(
         stand &= match &contribution {
             Some(Contribution::AsBefore) => true,
             Some(Contribution::Fragments(fragments)) if recorded => {
-                let (surroundings, at) = Surroundings::split(&above);
+                let shared = Shared::with(None, &above, child.is_only_offset, record);
                 let place = ChildPlace {
                     id: child_id,
                     node: child.node,
                     parent: id,
-                    surroundings: &surroundings,
-                    at,
+                    above: &above,
+                    shared: shared.as_ref(),
+                    record,
                 };
-                let recorded = last.subtrees.recorded(child_id, &surroundings);
-                match SubtreeRecord::of(place, fragments, recorded.as_ref())
-                    .filter(|record| last.subtrees.stands(place, record, fragments, last.arena))
+                match SubtreeRecord::of(place, fragments)
+                    .filter(|record| place.stands(record, fragments, last.arena))
                 {
                     Some(record) => {
                         records.push((child_id, record));
@@ -226,7 +227,7 @@ pub(super) fn walk_marked_children<'f>(
     regions
         .standing
         .nodes
-        .push((id, Surroundings::translation_of(handed_down.transform)));
+        .push((id, translation_of(handed_down.transform)));
     MarkedChildren::Stand
 }
 
