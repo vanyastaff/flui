@@ -56,57 +56,19 @@ impl UiRuntime {
     ///
     /// Checked in order:
     ///
-    /// 1. the test override (`set_now_secs_for_test`, compiled only for
-    ///    tests and `testing`), for deterministic stepping through a
-    ///    bare `draw_frame`/`render_frame`. An override that is not a valid
-    ///    duration (NaN, ±∞, negative) reads as raw time zero, which every
-    ///    clock past its first frame treats as stale and holds;
-    /// 2. the timestamp of the frame [`Self::pump`] is running — the one
+    /// 1. the timestamp of the frame [`Self::pump`] is running: the one
     ///    instant its [`FrameClockSource`](crate::pump::FrameClockSource)
     ///    returned, so `Vsync` controllers advance on the frame's clock, as
     ///    every ticker sees the frame's timestamp;
-    /// 3. the UI runtime's clock source now, for a frame driven outside a pump
-    ///    (the wall clock for a host's `ClockSource::Platform`).
+    /// 2. the UI runtime's clock source now, for a frame driven outside a pump
+    ///    (the wall clock for `ClockSource::Platform`, or the virtual clock
+    ///    for `ClockSource::Manual`).
     pub(super) fn raw_frame_time(&self) -> Duration {
-        #[cfg(any(test, feature = "testing"))]
-        {
-            let bits = self.now_secs_override.load(Ordering::Relaxed);
-            if bits != 0 {
-                return Duration::try_from_secs_f64(f64::from_bits(bits)).unwrap_or_default();
-            }
-        }
         match self.frame_time.get() {
             Some(frame_time) => frame_time.saturating_duration_since(self.start),
             None => flui_foundation::MonotonicClock::now(&self.clock)
                 .saturating_duration_since(self.start),
         }
-    }
-
-    /// Inject a deterministic virtual `now_secs` for test frames: overrides
-    /// the wall-clock read `raw_frame_time` otherwise takes, so a test can drive
-    /// the Vsync tick and frame accounting from values it controls instead
-    /// of racing real elapsed time. `0.0` is stored as a sentinel-adjusted
-    /// nonzero bit pattern so `raw_frame_time`'s `bits != 0` check (its "no
-    /// override installed" test) cannot mistake an explicit zero override
-    /// for an absent one.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn set_now_secs_for_test(&self, secs: f64) {
-        let bits = secs.to_bits();
-        let stored = if bits == 0 { 1u64 } else { bits };
-        self.now_secs_override.store(stored, Ordering::Relaxed);
-    }
-
-    /// Clear the test clock override, reverting to wall-clock time.
-    #[cfg(test)]
-    #[expect(
-        dead_code,
-        reason = "no test in this file's migrated set needs to revert to \
-                  wall-clock mid-test; kept as the counterpart to \
-                  set_now_secs_for_test for whichever future test needs to \
-                  revert mid-run instead of dropping the whole ui_runtime"
-    )]
-    pub(crate) fn clear_now_secs_for_test(&self) {
-        self.now_secs_override.store(0, Ordering::Relaxed);
     }
 
     // ========================================================================

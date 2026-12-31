@@ -1,11 +1,12 @@
 use super::*;
 
 pub(crate) fn closed_presentation_animation_cannot_wake_a_surviving_window() {
-    use crate::pump::SampledClock;
     use flui_animation::AnimationController;
+    use flui_foundation::ManualClock;
     use std::time::Duration;
 
-    let mut runtime = mount_root_here();
+    let mut clock = ManualClock::new();
+    let mut runtime = mount_root_on(&clock);
     let closed = runtime.install_second_presentation_for_test();
     let retired_clock = runtime
         .presentations
@@ -14,9 +15,7 @@ pub(crate) fn closed_presentation_animation_cannot_wake_a_surviving_window() {
         .vsync();
     assert!(runtime.close_presentation_entered(closed));
     let mut sink = ScriptedSink::always_presents();
-    let origin = web_time::Instant::now();
-    runtime.set_now_secs_for_test(0.0);
-    let _ = runtime.pump(&mut SampledClock(origin), &mut sink);
+    let _ = runtime.pump(&mut clock, &mut sink);
     assert!(
         !runtime.scheduler().is_frame_scheduled(),
         "survivor quiesces"
@@ -42,18 +41,15 @@ pub(crate) fn closed_presentation_animation_cannot_wake_a_surviving_window() {
 }
 
 pub(crate) fn starting_an_idle_presentation_animation_requests_its_first_frame() {
-    use crate::pump::SampledClock;
     use flui_animation::{Animation as _, AnimationController};
+    use flui_foundation::ManualClock;
     use std::time::Duration;
 
-    let mut runtime = mount_root_here();
+    let mut clock = ManualClock::new();
+    let mut runtime = mount_root_on(&clock);
     let mut sink = ScriptedSink::always_presents();
-    let origin = web_time::Instant::now();
-    runtime.set_now_secs_for_test(0.0);
     assert!(
-        runtime
-            .pump(&mut SampledClock(origin), &mut sink)
-            .presented(),
+        runtime.pump(&mut clock, &mut sink).presented(),
         "mount frame presents"
     );
     assert!(
@@ -73,11 +69,8 @@ pub(crate) fn starting_an_idle_presentation_animation_requests_its_first_frame()
         "accepted run wakes the driver before a pump"
     );
 
-    runtime.set_now_secs_for_test(0.02);
-    let _ = runtime.pump(
-        &mut SampledClock(origin + Duration::from_millis(20)),
-        &mut sink,
-    );
+    clock.advance(Duration::from_millis(20));
+    let _ = runtime.pump(&mut clock, &mut sink);
     assert!(
         owner.controller().is_animating(),
         "first sample preserves the run"
@@ -86,11 +79,8 @@ pub(crate) fn starting_an_idle_presentation_animation_requests_its_first_frame()
         runtime.needs_redraw(),
         "the running animation requests continuation"
     );
-    runtime.set_now_secs_for_test(0.12);
-    let _ = runtime.pump(
-        &mut SampledClock(origin + Duration::from_millis(120)),
-        &mut sink,
-    );
+    clock.advance(Duration::from_millis(100));
+    let _ = runtime.pump(&mut clock, &mut sink);
     assert_eq!(owner.controller().value(), 1.0);
     assert!(
         !runtime.vsync().has_running(),
@@ -100,10 +90,12 @@ pub(crate) fn starting_an_idle_presentation_animation_requests_its_first_frame()
 
 pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_frame() {
     use flui_animation::{Animation as _, AnimationController};
+    use flui_foundation::ManualClock;
     use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
     use std::time::Duration;
 
-    let mut runtime = mount_root_here();
+    let clock = ManualClock::new();
+    let mut runtime = mount_root_on(&clock);
     let a = runtime.presentation_id();
     let b = runtime.install_second_presentation_for_test();
     runtime
@@ -127,20 +119,19 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
     edit(&a_window, ClockRequest::new().rate(2.0));
     edit(&b_window, ClockRequest::new().rate(0.5));
     let mut sink = ScriptedSink::always_presents();
-    runtime.set_now_secs_for_test(0.0);
     let _ = runtime.render_frame(&mut sink);
-    runtime.set_now_secs_for_test(0.25);
+    clock.advance(Duration::from_millis(250));
     let _ = runtime.render_frame(&mut sink);
     assert!((a_owner.controller().value() - 0.5).abs() < 1e-9);
     assert!((b_owner.controller().value() - 0.125).abs() < 1e-9);
 
     edit(&a_window, ClockRequest::new().rate(0.0));
-    runtime.set_now_secs_for_test(10.0);
+    clock.advance(Duration::from_millis(9_750));
     let _ = runtime.render_frame(&mut sink);
     assert_eq!(a_owner.controller().value(), 0.5);
     assert_eq!(b_owner.controller().value(), 1.0);
     edit(&b_window, ClockRequest::new().rate(0.0));
-    runtime.set_now_secs_for_test(11.0);
+    clock.advance(Duration::from_secs(1));
     let _ = runtime.render_frame(&mut sink);
     let a_frames = runtime
         .presentations
@@ -175,7 +166,7 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
             .produced_count(),
         b_frames
     );
-    runtime.set_now_secs_for_test(12.0);
+    clock.advance(Duration::from_secs(1));
     let _ = runtime.render_frame(&mut sink);
     assert_eq!(
         runtime
@@ -240,10 +231,12 @@ pub(crate) fn agent_playback_drives_independent_windows_and_one_paused_step_fram
 /// where the step left it, at the raw time that passed since the resume.
 pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
     use flui_animation::{Animation as _, AnimationController};
+    use flui_foundation::ManualClock;
     use flui_protocol::{clock::ClockParams, clock::ClockRequest, method};
     use std::time::Duration;
 
-    let mut runtime = mount_root_here();
+    let clock = ManualClock::new();
+    let mut runtime = mount_root_on(&clock);
     let a = runtime.presentation_id();
     let window = runtime.leased_window(a).expect("agent");
     let edit = |runtime: &mut UiRuntime, request| {
@@ -265,9 +258,8 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
     owner.controller().forward().expect("run");
     let mut sink = ScriptedSink::always_presents();
-    runtime.set_now_secs_for_test(0.0);
     let _ = runtime.render_frame(&mut sink);
-    runtime.set_now_secs_for_test(0.1);
+    clock.advance(Duration::from_millis(100));
     let _ = runtime.render_frame(&mut sink);
     assert!((owner.controller().value() - 0.1).abs() < 1e-9);
 
@@ -275,7 +267,7 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
     edit(&mut runtime, ClockRequest::new().step_ms(100));
     let _ = runtime.render_frame(&mut sink);
     assert!((owner.controller().value() - 0.2).abs() < 1e-9);
-    runtime.set_now_secs_for_test(2.0);
+    clock.advance(Duration::from_millis(1_900));
     let _ = runtime.render_frame(&mut sink);
     let paused_frames = produced(&runtime);
     runtime.mark_rendered();
@@ -290,7 +282,7 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
         runtime.needs_redraw(),
         "the resume command wakes the runtime for a frame"
     );
-    runtime.set_now_secs_for_test(2.3);
+    clock.advance(Duration::from_millis(300));
     let _ = runtime.render_frame(&mut sink);
     assert_eq!(
         produced(&runtime),
@@ -302,7 +294,7 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
         "the run resumes from the step's 0.2 at the resume's raw time (value {})",
         owner.controller().value()
     );
-    runtime.set_now_secs_for_test(2.5);
+    clock.advance(Duration::from_millis(200));
     let _ = runtime.render_frame(&mut sink);
     assert!(
         (owner.controller().value() - 0.7).abs() < 1e-9,
@@ -314,6 +306,7 @@ pub(crate) fn agent_playback_resumes_a_paused_stepped_run_at_normal_speed() {
 pub(crate) fn gated_presentations_hold_samples_then_catch_up_when_visible() {
     use flui_animation::{Animation as _, AnimationController, AnimationStatus};
     use flui_animation::{SpringDescription, SpringSimulation, Tolerance};
+    use flui_foundation::ManualClock;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::Duration;
@@ -321,7 +314,8 @@ pub(crate) fn gated_presentations_hold_samples_then_catch_up_when_visible() {
     for (hidden, kind) in [true, false].into_iter().flat_map(|hidden| {
         ["tween", "repeat", "finite repeat", "spring"].map(|kind| (hidden, kind))
     }) {
-        let runtime = mount_root_here();
+        let clock = ManualClock::new();
+        let runtime = mount_root_on(&clock);
         let owner =
             AnimationController::builder(Duration::from_secs(1)).build_on(Some(&runtime.vsync()));
         let controller = owner.controller();
@@ -363,9 +357,8 @@ pub(crate) fn gated_presentations_hold_samples_then_catch_up_when_visible() {
             }
         }));
         let mut sink = ScriptedSink::always_presents();
-        runtime.set_now_secs_for_test(0.0);
         let _ = runtime.render_frame(&mut sink);
-        runtime.set_now_secs_for_test(0.25);
+        clock.advance(Duration::from_millis(250));
         let _ = runtime.render_frame(&mut sink);
         let expected = if kind == "spring" {
             1.0 - 3.5 * (-2.5_f64).exp()
@@ -384,8 +377,8 @@ pub(crate) fn gated_presentations_hold_samples_then_catch_up_when_visible() {
             scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Hidden);
         }
         let held_frames = runtime.presentations.primary().clock().produced_count();
-        for time in [0.5, 1.0, 2.0] {
-            runtime.set_now_secs_for_test(time);
+        for delta_ms in [250, 500, 1_000] {
+            clock.advance(Duration::from_millis(delta_ms));
             let _ = runtime.render_frame(&mut sink);
             assert!(
                 (controller.value() - held_value).abs() < 1e-9,
@@ -408,7 +401,7 @@ pub(crate) fn gated_presentations_hold_samples_then_catch_up_when_visible() {
         } else {
             scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Resumed);
         }
-        runtime.set_now_secs_for_test(2.1);
+        clock.advance(Duration::from_millis(100));
         let _ = runtime.render_frame(&mut sink);
         let repeating = matches!(kind, "repeat" | "finite repeat");
         let expected = if repeating { 0.1 } else { 1.0 };
@@ -424,9 +417,9 @@ pub(crate) fn gated_presentations_hold_samples_then_catch_up_when_visible() {
             if repeating { &[][..] } else { &[Ok(())][..] }
         );
 
-        runtime.set_now_secs_for_test(3.1);
+        clock.advance(Duration::from_secs(1));
         let _ = runtime.render_frame(&mut sink);
-        runtime.set_now_secs_for_test(3.2);
+        clock.advance(Duration::from_millis(100));
         let _ = runtime.render_frame(&mut sink);
         if kind == "repeat" {
             assert!((controller.value() - 0.2).abs() < 1e-9);
@@ -454,6 +447,14 @@ fn table_constraints() -> BoxConstraints {
 /// private to that sibling module.
 fn mount_root_here() -> UiRuntime {
     let ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .enter(|ui_runtime| ui_runtime.attach_root_widget(&flui_widgets::SizedBox::new(1.0, 1.0)))
+        .expect("attach succeeds");
+    ui_runtime
+}
+
+fn mount_root_on(clock: &flui_foundation::ManualClock) -> UiRuntime {
+    let ui_runtime = UiRuntime::for_test_on_manual_clock(clock);
     ui_runtime
         .enter(|ui_runtime| ui_runtime.attach_root_widget(&flui_widgets::SizedBox::new(1.0, 1.0)))
         .expect("attach succeeds");
@@ -537,9 +538,15 @@ pub(crate) fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rea
     use std::time::Duration;
 
     use flui_animation::AnimationController;
+    use flui_foundation::ManualClock;
 
+    let manual_clock = ManualClock::new();
     let (wake, wake_count) = super::counting_wake();
-    let ui_runtime = super::new_runtime(wake).expect("runtime");
+    let ui_runtime = super::new_runtime_on(
+        wake,
+        flui_scheduler::ClockSource::Manual(manual_clock.clone()),
+    )
+    .expect("runtime");
     let mut owner =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&ui_runtime.vsync()));
     let controller = owner.controller();
@@ -558,8 +565,8 @@ pub(crate) fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rea
 
     let mut backend = ScriptedSink::always_presents();
 
-    for tick in 1..=5 {
-        ui_runtime.set_now_secs_for_test(0.01 * f64::from(tick));
+    for _ in 1..=5 {
+        manual_clock.advance(Duration::from_millis(10));
         let _ = ui_runtime.render_frame(&mut backend);
     }
     assert_eq!(
@@ -575,7 +582,7 @@ pub(crate) fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rea
     // controller's continuation in its own post-render step --
     // the two are no longer split across two separate callbacks.
     clock.set_min_produce_interval(None);
-    ui_runtime.set_now_secs_for_test(0.10);
+    manual_clock.advance(Duration::from_millis(50));
     let _ = ui_runtime.render_frame(&mut backend);
     assert_eq!(
         wake_count.load(Ordering::Relaxed),
@@ -603,8 +610,16 @@ pub(crate) fn n_ticks_under_backpressure_wake_the_platform_exactly_once_then_rea
 /// `set_presentation_hidden`, this demand would strand: nothing
 /// self-wakes a loop blocked with nothing due.
 pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_exactly_once() {
+    use flui_foundation::ManualClock;
+    use std::time::Duration;
+
+    let manual_clock = ManualClock::new();
     let (wake, wake_count) = super::counting_wake();
-    let ui_runtime = super::new_runtime(wake).expect("runtime");
+    let ui_runtime = super::new_runtime_on(
+        wake,
+        flui_scheduler::ClockSource::Manual(manual_clock.clone()),
+    )
+    .expect("runtime");
     ui_runtime
         .enter(|ui_runtime| ui_runtime.attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0)))
         .expect("attach succeeds");
@@ -612,7 +627,6 @@ pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_
     let mut backend = ScriptedSink::always_presents();
 
     // Settle the attach's own first paint.
-    ui_runtime.set_now_secs_for_test(0.0);
     let _ = ui_runtime.render_frame(&mut backend);
     let produced_before = ui_runtime.presentations.primary().clock().produced_count();
     let submits_before = backend.submit_calls;
@@ -642,7 +656,7 @@ pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_
         });
 
     for pump in 1..=3 {
-        ui_runtime.set_now_secs_for_test(0.016 * f64::from(pump));
+        manual_clock.advance(Duration::from_millis(16));
         let presented = ui_runtime.render_frame(&mut backend);
         assert!(!presented, "pump {pump}: must not present while hidden");
     }
@@ -669,7 +683,7 @@ pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_
 
     // ...and produce exactly once on the very next pump, with no
     // further external input.
-    ui_runtime.set_now_secs_for_test(0.1);
+    manual_clock.advance(Duration::from_millis(52));
     let presented = ui_runtime.render_frame(&mut backend);
     assert!(presented, "the unhide pump must present");
     assert_eq!(
@@ -685,7 +699,7 @@ pub(crate) fn occlude_then_dirty_then_unocclude_wakes_exactly_once_and_produces_
 
     // Settling: a further pump with nothing newly dirtied produces
     // nothing more.
-    ui_runtime.set_now_secs_for_test(0.2);
+    manual_clock.advance(Duration::from_millis(100));
     let _ = ui_runtime.render_frame(&mut backend);
     assert_eq!(
         ui_runtime.presentations.primary().clock().produced_count(),
@@ -785,28 +799,23 @@ pub(crate) fn surface_lost_retry_preserves_the_original_input_epoch_for_the_pres
 /// pump leaves no redraw owed, and the settlement that frees a place asks for the next frame
 /// (ADR-0305 §5).
 pub(crate) fn an_animation_at_the_in_flight_limit_waits_for_the_settlement() {
-    use crate::pump::SampledClock;
     use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
     use flui_animation::AnimationController;
-    use flui_foundation::PresentationAddress;
+    use flui_foundation::{ManualClock, PresentationAddress};
     use std::time::Duration;
 
-    let mut runtime = mount_root_here();
+    let mut clock = ManualClock::new();
+    let mut runtime = mount_root_on(&clock);
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued)
         .holding(std::num::NonZeroUsize::new(2).expect("BUG: two is not zero"));
-    let origin = web_time::Instant::now();
-    runtime.set_now_secs_for_test(0.0);
     let owner =
         AnimationController::builder(Duration::from_secs(10)).build_on(Some(&runtime.vsync()));
     owner.controller().forward().expect("fresh run");
-    for step in 1..=3_u64 {
+    for _ in 1..=3_u64 {
         // Each frame of the animation has something to paint.
         runtime.mark_primary_needs_full_repaint();
-        runtime.set_now_secs_for_test(0.016 * step as f64);
-        let _ = runtime.pump(
-            &mut SampledClock(origin + Duration::from_millis(16 * step)),
-            &mut sink,
-        );
+        clock.advance(Duration::from_millis(16));
+        let _ = runtime.pump(&mut clock, &mut sink);
     }
     assert_eq!(sink.epochs.len(), 2, "two frames fill the sink's depth");
     assert!(

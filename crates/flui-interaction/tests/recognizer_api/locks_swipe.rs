@@ -449,17 +449,7 @@ fn run_rows(rows: &[(&str, fn())]) {
         .iter()
         .filter_map(|&(name, row)| {
             flui_foundation::panic::catch(row).err().map(|payload| {
-                let message = payload
-                    .payload()
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| {
-                        payload
-                            .payload()
-                            .downcast_ref::<&str>()
-                            .map(ToString::to_string)
-                    })
-                    .unwrap_or_default();
+                let message = payload.text().unwrap_or_default();
                 format!("{name}: {message}")
             })
         })

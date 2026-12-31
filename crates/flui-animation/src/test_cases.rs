@@ -6,19 +6,8 @@ pub(crate) fn run_cases(cases: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for (name, case) in cases {
         if let Err(payload) = flui_foundation::panic::catch(case) {
-            let message = payload
-                .payload()
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .payload()
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_else(|| "non-string panic payload".to_owned());
+            let message = payload.text().unwrap_or("non-string panic payload");
             failures.push(format!("case `{name}` failed: {message}"));
-            drop(payload);
         }
     }
     assert!(

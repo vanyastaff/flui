@@ -41,8 +41,6 @@ use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
-#[cfg(any(test, feature = "testing"))]
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(test)]
@@ -374,13 +372,6 @@ pub struct UiRuntime {
     /// Where this runtime's render owners lease; every presentation factory copies it
     /// (ADR-0565 §3).
     render_owners: crate::render_owners::RenderOwners,
-    /// Test-only injectable clock, stored as the f64 bits in a u64 atomic
-    /// (rather than an `Option<f64>`/`Cell<f64>`) so [`Self::raw_frame_time`] can
-    /// read it with a single relaxed load; `0u64` is the "not set" sentinel
-    /// (see [`Self::set_now_secs_for_test`] for why a genuine `t=0.0` is
-    /// nudged to the smallest positive subnormal instead).
-    #[cfg(any(test, feature = "testing"))]
-    now_secs_override: AtomicU64,
     rx: Receiver<UiCommand>,
     /// Prototype for [`Self::command_sender`]: crossbeam receivers cannot
     /// mint senders, so the runtime keeps one sender to clone from. Holding

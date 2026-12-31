@@ -32,8 +32,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 #[cfg(any(test, feature = "testing"))]
-use std::sync::atomic::AtomicU64;
-#[cfg(any(test, feature = "testing"))]
 use std::sync::atomic::Ordering;
 
 impl UiRuntime {
@@ -276,8 +274,6 @@ impl UiRuntime {
             close,
             text,
             render_owners,
-            #[cfg(any(test, feature = "testing"))]
-            now_secs_override: AtomicU64::new(0),
             rx,
             sender_prototype,
             redraw_pending,
