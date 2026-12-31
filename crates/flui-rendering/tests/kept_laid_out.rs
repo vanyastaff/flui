@@ -131,7 +131,7 @@ fn children_moved_and_moved_back_are_published_where_they_are() {
     let mut run = noted_pane([leaf("first"), leaf("second")]);
     for to in [1.0, 0.0, 1.0, 0.0] {
         arrange(&mut run, "pane", |pane| {
-            pane.child_offset = Some(Offset::new(0.0, to))
+            pane.child_offset = Some(Offset::new(0.0, to));
         });
         run.pump();
         assert_eq!(published(&run, "second").1.top(), to);
@@ -167,7 +167,7 @@ fn what_moves_against_its_page_is_published_where_it_stands() {
         for (name, to) in [("page", Some(page)), ("pane", pane)] {
             let Some(to) = to else { continue };
             arrange(&mut run, name, |it| {
-                it.child_offset = Some(Offset::new(0.0, to))
+                it.child_offset = Some(Offset::new(0.0, to));
             });
         }
         run.pump();
@@ -189,7 +189,7 @@ fn a_layout_of_the_whole_page_is_published() {
     let mut run = moving_page();
     for to in [0.0, 0.0, 13.0] {
         arrange(&mut run, "shifted", |it| {
-            it.child_offset = Some(Offset::new(0.0, to))
+            it.child_offset = Some(Offset::new(0.0, to));
         });
         for name in ROWS.as_flattened() {
             lay_out(&mut run, name, 10.0 + to);
