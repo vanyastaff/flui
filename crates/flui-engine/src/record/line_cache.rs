@@ -29,6 +29,8 @@ struct Placed {
     mesh: WeakLineMesh,
     address: usize,
     span: Span,
+    /// Where the lengths along the lines are, once a pattern was drawn by them.
+    lengths: Option<Span>,
     triangles: Option<Span>,
     generation: Generation,
     last_used: DrawTick,
@@ -96,12 +98,24 @@ impl LineCache {
             mesh: mesh.downgrade(),
             address,
             span,
+            lengths: None,
             triangles,
             generation,
             last_used: self.now,
         });
         self.by_address.insert(address, slot);
         Some(LinePlace { slot, generation })
+    }
+
+    /// [`Self::place`] of a mesh a pattern is drawn along, with a place for the lengths along its lines
+    /// too. A mesh that has its own keeps it, so a recording of the whole lines stands.
+    pub(crate) fn place_with_lengths(&mut self, mesh: &LineMesh) -> Option<LinePlace> {
+        let place = self.place(mesh)?;
+        let placed = self.recency.touch(place.slot);
+        if placed.lengths.is_none() {
+            placed.lengths = Some((self.points).place(bytemuck::cast_slice(mesh.lengths()))?);
+        }
+        Some(place)
     }
 
     /// Whether each of `places` still holds what it held; where all do, they are drawn in this
@@ -146,6 +160,12 @@ impl LineCache {
         on_page(&self.points, placed.span)
     }
 
+    /// [`Self::placed`] of the lengths along the lines, one for each point; `None` where no pattern was
+    /// drawn by them.
+    pub(crate) fn placed_lengths(&self, place: LinePlace) -> Option<(&wgpu::Buffer, Range<u32>)> {
+        on_page(&self.points, self.at(place)?.lengths?)
+    }
+
     /// [`Self::placed`] of the indices of the triangles at `place`, which count from the first of its
     /// points; `None` where it has none too.
     pub(crate) fn placed_triangles(&self, place: LinePlace) -> Option<(&wgpu::Buffer, Range<u32>)> {
@@ -167,6 +187,9 @@ impl LineCache {
         let placed = self.recency.remove(slot);
         self.by_address.remove(&placed.address);
         self.points.release(placed.span, &mut self.dropped);
+        if let Some(lengths) = placed.lengths {
+            self.points.release(lengths, &mut self.dropped);
+        }
         if let Some(triangles) = placed.triangles {
             self.triangles.release(triangles, &mut self.dropped);
         }

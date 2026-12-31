@@ -146,7 +146,7 @@ fn a_line_is_its_distance_whatever_it_is_cut_into() {
                     let (_, pixels) = bench.frame(|painter| {
                         painter.save();
                         painter.transform(&map);
-                        painter.draw_line_mesh(&drawn, &LineWidth::Physical(width), VEIL);
+                        painter.draw_line_mesh(&drawn, &LineWidth::Physical(width).into(), VEIL);
                         painter.restore();
                     });
                     let what = format!("{name} in {cuts}, {width} wide");
@@ -186,7 +186,7 @@ fn a_ring_has_neither_a_gap_nor_a_hole() {
         let open = around(radius, corners);
         let ring = mesh(|lines| _ = lines.ring(open.iter().copied()));
         let (_, pixels) = bench.frame(|painter| {
-            painter.draw_line_mesh(&ring, &LineWidth::Local(width), VEIL);
+            painter.draw_line_mesh(&ring, &LineWidth::Local(width).into(), VEIL);
         });
         let mut closed = open.clone();
         closed.push(open[0]);
@@ -213,7 +213,7 @@ fn lines_of_one_mesh_do_not_meet() {
             .line([[70.0, 20.0], [110.0, 50.0]]);
     });
     let (_, pixels) = bench.frame(|painter| {
-        painter.draw_line_mesh(&several, &LineWidth::Physical(5.0), VEIL);
+        painter.draw_line_mesh(&several, &LineWidth::Physical(5.0).into(), VEIL);
     });
     let apart: [&[[f32; 2]]; 4] = [
         &[[10.0, 10.0], [50.0, 14.0]],
@@ -235,9 +235,13 @@ fn lines_of_one_mesh_do_not_meet() {
         );
     }
     let (work, _) = bench.frame(|painter| {
-        painter.draw_line_mesh(&mesh(|_| ()), &LineWidth::Physical(5.0), VEIL);
-        painter.draw_line_mesh(&several, &LineWidth::Physical(0.0), VEIL);
-        painter.draw_line_mesh(&several, &LineWidth::Physical(5.0), Color::TRANSPARENT);
+        painter.draw_line_mesh(&mesh(|_| ()), &LineWidth::Physical(5.0).into(), VEIL);
+        painter.draw_line_mesh(&several, &LineWidth::Physical(0.0).into(), VEIL);
+        painter.draw_line_mesh(
+            &several,
+            &LineWidth::Physical(5.0).into(),
+            Color::TRANSPARENT,
+        );
     });
     assert_eq!(work.draws, 0, "{work:?}");
 }
@@ -273,7 +277,7 @@ fn a_width_is_of_the_canvas_or_of_the_screen() {
         let (_, pixels) = bench.frame(|painter| {
             painter.save();
             painter.transform(&map);
-            painter.draw_line_mesh(&line, &width, VEIL);
+            painter.draw_line_mesh(&line, &width.clone().into(), VEIL);
             painter.restore();
         });
         let (worst, reached) = worst(&pixels, &points, &map, expected);
@@ -300,7 +304,7 @@ fn a_clip_cuts_lines() {
         pixels
     };
     let everywhere = clipped(&|painter| {
-        painter.draw_line_mesh(&line, &LineWidth::Physical(400.0), Color::WHITE);
+        painter.draw_line_mesh(&line, &LineWidth::Physical(400.0).into(), Color::WHITE);
     });
     let boxed = clipped(&|painter| {
         let all = Rect::from_xywh(0.0, 0.0, 128.0, 128.0);
@@ -340,8 +344,8 @@ fn points_go_to_the_gpu_once() {
         let (work, _) = bench.frame(|painter| {
             painter.save();
             painter.scale(scale as f32, scale as f32);
-            painter.draw_line_mesh(mesh, &LineWidth::Physical(width + 2.0), Color::BLACK);
-            painter.draw_line_mesh(mesh, &LineWidth::Physical(width), VEIL);
+            painter.draw_line_mesh(mesh, &LineWidth::Physical(width + 2.0).into(), Color::BLACK);
+            painter.draw_line_mesh(mesh, &LineWidth::Physical(width).into(), VEIL);
             painter.restore();
         });
         let memory = bench.painter.memory_snapshot();
@@ -423,7 +427,7 @@ fn lines_past_the_hard_limit_refuse_the_frame() {
     let line = mesh(|lines| _ = lines.line([[4.0, 4.0], [120.0, 90.0]]));
     let draw = |painter: &mut FramePainter| {
         painter.translate(Offset::ZERO);
-        painter.draw_line_mesh(&line, &LineWidth::Physical(4.0), VEIL);
+        painter.draw_line_mesh(&line, &LineWidth::Physical(4.0).into(), VEIL);
     };
     // What a frame holds anyway, so that the points alone are too much for the hard limit, which
     // is four times the budget.
@@ -472,7 +476,7 @@ fn meshes_and_paths_of_one_pass_draw_their_own_points() {
     for order in [[0, 1], [1, 0]] {
         let (_, pixels) = bench.frame(|painter| {
             for at in order {
-                painter.draw_line_mesh(&meshes[at], &width, VEIL);
+                painter.draw_line_mesh(&meshes[at], &width.clone().into(), VEIL);
             }
         });
         for (at, pixel) in pixels.iter().enumerate() {
@@ -516,7 +520,8 @@ fn meshes_and_paths_of_one_pass_draw_their_own_points() {
     };
     let alone = leaves(&|_| ());
     assert!(alone.iter().filter(|pixel| pixel[3] == 255).count() > 500);
-    let with_lines = leaves(&|painter| painter.draw_line_mesh(&meshes[1], &width, VEIL));
+    let with_lines =
+        leaves(&|painter| painter.draw_line_mesh(&meshes[1], &width.clone().into(), VEIL));
     assert_eq!(first_difference(&with_lines, &alone), None);
 }
 
@@ -531,7 +536,7 @@ fn a_mesh_under_a_scale_of_nothing_is_not_drawn() {
         for (across, down) in [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
             painter.save();
             painter.scale(across, down);
-            painter.draw_line_mesh(&line, &LineWidth::Physical(5.0), VEIL);
+            painter.draw_line_mesh(&line, &LineWidth::Physical(5.0).into(), VEIL);
             painter.restore();
         }
     });

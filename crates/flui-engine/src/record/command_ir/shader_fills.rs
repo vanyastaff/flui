@@ -2,8 +2,9 @@
 
 use std::ops::Range;
 
-use flui_painting::paint::{
-    BlendMode, CoverageClass, FragmentShader, ImageShader, VertexBlendMode,
+use flui_painting::{
+    LineMark, LinePattern,
+    paint::{BlendMode, CoverageClass, FragmentShader, ImageShader, VertexBlendMode},
 };
 
 use super::{DrawRun, DrawSegment, RecordError, ScissorRect};
@@ -86,6 +87,18 @@ pub(crate) struct LinePen {
     half_width: f32,
     /// What the lines have of the colour.
     share: f32,
+    pattern: PenPattern,
+}
+
+/// What a pen repeats along its lines; all zeros where it draws them whole.
+#[derive(Clone, Copy, Debug)]
+struct PenPattern {
+    /// How long one is in units of the mesh, below zero where it goes against the line.
+    every: f32,
+    /// What part of it is a dash; none where it is an arrow.
+    dash: f32,
+    /// Device pixels in a unit of the mesh.
+    scale: f32,
 }
 
 impl LinePen {
@@ -96,7 +109,40 @@ impl LinePen {
             color,
             half_width: (width * 0.5).max(0.5),
             share: width.min(1.0),
+            pattern: PenPattern {
+                every: 0.0,
+                dash: 0.0,
+                scale: 0.0,
+            },
         }
+    }
+
+    /// The pen that draws `pattern` along lines whose mesh has `scale` pixels in a unit. Dashes of less
+    /// than two pixels with their gap are a fainter line: a pixel would show none of them.
+    pub(crate) fn patterned(mut self, pattern: LinePattern, scale: f64) -> Self {
+        let width = f64::from(self.half_width) * 2.0;
+        let (dash, facing) = match pattern.mark() {
+            LineMark::Dash(on) => (on / pattern.every(), 1.0),
+            LineMark::ArrowBack => (0.0, -1.0),
+            _ => (0.0, 1.0),
+        };
+        let every = pattern.every() * width;
+        if dash > 0.0 && every < 2.0 {
+            self.share *= dash as f32;
+            return self;
+        }
+        self.pattern = PenPattern {
+            // Within what the shader divides a length by.
+            every: (every / scale).clamp(1e-20, 1e30) as f32 * facing,
+            // Nothing is an arrow to the shader, and a dash of next to nothing is none.
+            dash: if dash > 0.0 {
+                (dash as f32).max(1e-6)
+            } else {
+                0.0
+            },
+            scale: scale as f32,
+        };
+        self
     }
 
     /// The one of the edge of an area, whose triangles colour the pixels they hold the centre of:
@@ -106,7 +152,22 @@ impl LinePen {
             color,
             half_width: 0.0,
             share: 1.0,
+            pattern: PenPattern {
+                every: 0.0,
+                dash: 0.0,
+                scale: 0.0,
+            },
         }
+    }
+
+    pub(crate) const fn has_pattern(&self) -> bool {
+        self.pattern.every != 0.0
+    }
+
+    /// The pattern as `LineMeshUniforms` has it.
+    pub(crate) const fn pattern(self) -> [f32; 3] {
+        let PenPattern { every, dash, scale } = self.pattern;
+        [every, dash, scale]
     }
 
     pub(crate) const fn color(self) -> [f32; 3] {

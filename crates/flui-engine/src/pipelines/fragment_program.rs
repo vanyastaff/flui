@@ -114,7 +114,9 @@ pub(crate) struct LineMeshUniforms {
     /// Premultiplied.
     pub(crate) color: [f32; 4],
     pub(crate) half_width: f32,
-    pub(crate) unused: [f32; 3],
+    /// How long a pattern is in the mesh, what part of it is a dash, and how many pixels a unit of the
+    /// mesh takes; zeros for whole lines and areas.
+    pub(crate) pattern: [f32; 3],
     pub(crate) clip: ClipSlot,
 }
 
@@ -125,8 +127,9 @@ pub(crate) const LINE_POINT_BYTES: u64 = 8;
 
 /// The points of a line mesh in four slots, each bound a point after the one before it, so an
 /// instance reads the two ends of a segment and the points beside it out of one list. A slot alone
-/// cannot: WebGPU refuses an attribute that reaches past the stride.
-const LINE_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] = {
+/// cannot: WebGPU refuses an attribute that reaches past the stride. [`LINE_POINT_BUFFERS`] and the lengths
+/// at the two ends of the segment, bound in the same way, are what a pattern takes.
+const PATTERN_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>; 6] = {
     const fn point(
         attribute: &'static [wgpu::VertexAttribute; 1],
     ) -> wgpu::VertexBufferLayout<'static> {
@@ -141,8 +144,14 @@ const LINE_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] = {
         Some(point(&wgpu::vertex_attr_array![1 => Float32x2])),
         Some(point(&wgpu::vertex_attr_array![2 => Float32x2])),
         Some(point(&wgpu::vertex_attr_array![3 => Float32x2])),
+        Some(point(&wgpu::vertex_attr_array![4 => Float32x2])),
+        Some(point(&wgpu::vertex_attr_array![5 => Float32x2])),
     ]
 };
+
+/// The points alone, for whole lines.
+const LINE_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
+    PATTERN_POINT_BUFFERS.split_at(4).0;
 
 /// The points of an area mesh, which its triangles name.
 const AREA_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
@@ -539,7 +548,8 @@ pub(crate) struct FragmentProgramPipelines {
     /// Group 2 of the lines and of the areas of a mesh, [`LineMeshUniforms`]; group 1 is empty.
     pub(crate) line_mesh_block: GroupLayout,
     line_mesh_pipe_layout: PipelineLayout,
-    line_mesh_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
+    /// By what they leave, and whether they draw by a pattern.
+    line_mesh_pipelines: FxHashMap<(FillOutput, bool), wgpu::RenderPipeline>,
     area_mesh_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
     /// The samplers image shaders were drawn with.
     tiling_samplers: FxHashMap<Tiling, wgpu::Sampler>,
@@ -899,22 +909,36 @@ impl FragmentProgramPipelines {
             })
     }
 
-    /// The pipeline that draws the segments of a line mesh, leaving `output`.
+    /// The pipeline that draws the segments of a line mesh, whole or by a pattern, leaving `output`.
     pub(crate) fn line_mesh(
         &mut self,
         gpu: PipelineDevice<'_>,
         output: FillOutput,
+        by_pattern: bool,
     ) -> &wgpu::RenderPipeline {
-        self.line_mesh_pipelines.entry(output).or_insert_with(|| {
-            let shader = gpu.shader("FLUI Line Mesh Module", crate::shaders::LINE_MESH);
+        let key = (output, by_pattern);
+        self.line_mesh_pipelines.entry(key).or_insert_with(|| {
+            let (label, shader, buffers) = if by_pattern {
+                (
+                    "FLUI Line Pattern Pipeline",
+                    gpu.shader("FLUI Line Pattern Module", crate::shaders::LINE_PATTERN),
+                    PATTERN_POINT_BUFFERS.as_slice(),
+                )
+            } else {
+                (
+                    "FLUI Line Mesh Pipeline",
+                    gpu.shader("FLUI Line Mesh Module", crate::shaders::LINE_MESH),
+                    LINE_POINT_BUFFERS,
+                )
+            };
             let entry = output.entry_point(self.surface_format);
             let targets = fill_targets(self.surface_format, output);
             gpu.render_pipeline(
                 &self.line_mesh_pipe_layout,
                 &PipelineDescriptor {
-                    label: "FLUI Line Mesh Pipeline",
+                    label,
                     vertex: Stage::new(&shader, "vs_segment"),
-                    buffers: LINE_POINT_BUFFERS,
+                    buffers,
                     fragment: Some((
                         Stage::new(&shader, entry).with_constants(output.constants()),
                         &targets,

@@ -1941,8 +1941,13 @@ by `a_box_shadow_is_the_convolution_of_its_silhouette`,
 colour ([ADR-0621](../../docs/adr/ADR-0621-lines-made-ahead-lie-on-the-gpu-as-points-and-their-width-is-a-number-of-the-draw.md)).
 The mesh is an `Arc`, equal to its clones alone, so a recording that holds it is compared by address and the
 engine keeps its points on the GPU by the same address. What a stroked `Path` can do and a mesh can not
-(dashes, miters, square ends, shaders, blend modes) stays with the path; the mesh is for many segments that
-hold still while their width, colour or transform changes.
+(dashes of any list and phase, miters, square ends, shaders, blend modes) stays with the path; the mesh is for many
+segments that hold still while their width, colour or transform changes.
+
+A `LineStroke` is the width with a `LinePattern` along the line, dashes or arrows
+([ADR-0630](../../docs/adr/ADR-0630-a-dash-and-an-arrow-are-a-pattern-that-the-gpu-lays-along-a-line-by-its-length.md)). It is of the draw too,
+in widths of the line, and a line holds a whole number of patterns. `LineMesh::lengths` measures the points at the first
+draw that has a pattern.
 
 A width of the screen reaches a number of device pixels past the points, which no box of the canvas says:
 `DisplayList::damage_extent` answers without it and `DisplayList::physical_reach` says how many pixels to add

@@ -60,6 +60,8 @@ pub(crate) enum DeferredPipeline {
     GradientPatches,
     /// The lines of a mesh, as [`Self::MeshGradient`] is.
     LineMesh,
+    /// The same by a pattern.
+    LinePattern,
     /// The areas of a mesh, as [`Self::MeshGradient`] is. Their edge is [`Self::LineMesh`]'s.
     AreaMesh,
     /// The clear a partial frame opens with.
@@ -266,6 +268,7 @@ impl DeferredPipeline {
             | Self::MeshGradient
             | Self::GradientPatches
             | Self::LineMesh
+            | Self::LinePattern
             | Self::AreaMesh
             | Self::BackgroundClear
             | Self::ClipMasks
@@ -469,6 +472,7 @@ impl DeferredPipeline {
             Self::MeshGradient,
             Self::GradientPatches,
             Self::LineMesh,
+            Self::LinePattern,
             Self::AreaMesh,
         ]);
         list.extend(PASSES.map(|(samples, depth_use)| Self::Lens(samples, depth_use)));
@@ -658,13 +662,14 @@ impl PipelineSet {
                     _ = programs.gradient_patches(gpu, output);
                 }
             }
-            DeferredPipeline::LineMesh => {
+            DeferredPipeline::LineMesh | DeferredPipeline::LinePattern => {
+                let by_pattern = which == DeferredPipeline::LinePattern;
                 let (gpu, programs) = self.fragment_programs_on(device);
                 for output in [
                     FillOutput::UnclippedOver,
                     FillOutput::Folded(BlendMode::SrcOver),
                 ] {
-                    _ = programs.line_mesh(gpu, output);
+                    _ = programs.line_mesh(gpu, output, by_pattern);
                 }
             }
             DeferredPipeline::AreaMesh => {
@@ -885,10 +890,10 @@ mod tests {
     /// (ADR-0527 §2, ADR-0466, ADR-0481 §4). A two-source device has fewer, the modes of a
     /// source factor sharing one. Its only one more is the shape's four-sample `SingleCoverage`
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
-    /// `SrcOver` of an image, of a gradient, of a line mesh and of an area mesh is there twice, under a clip and under
-    /// none.
-    const UNLIKELY_ENTRIES: usize = 692;
-    const UNLIKELY_PIPELINES: u32 = 723;
+    /// `SrcOver` of an image, of a gradient, of a line mesh, whole or by a pattern, and of an area mesh is there
+    /// twice, under a clip and under none.
+    const UNLIKELY_ENTRIES: usize = 693;
+    const UNLIKELY_PIPELINES: u32 = 725;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

@@ -405,11 +405,11 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 `flui::map` ([ADR-0613](adr/ADR-0613-a-map-is-drawn-by-flui-over-the-gestures-of-the-viewer-and-its-tiles-are-painted-near-the-camera.md)) draws the pictures or the shapes a server has of a map ([ADR-0624](adr/ADR-0624-a-map-of-shapes-is-cut-into-meshes-off-the-frame-and-painted-layer-by-layer-over-all-its-tiles.md)), with widgets as markers. Not there:
 
 - The words of a map of shapes ([ADR-0628](adr/ADR-0628-the-words-of-a-map-are-placed-over-the-whole-view-and-lie-in-a-picture-that-a-pan-moves.md)) are not in the accessibility tree and keep their size whatever size of text the person set. A street that crosses the edge of a tile is two lines, and a short one may be named on neither. Those of a map of pictures turn with the map, are soft between two zooms, and are in the server's language and looks.
-- Dashed lines, icons and heights of a map of shapes, and styles in the JSON of MapLibre.
+- Icons and heights of a map of shapes, and styles in the JSON of MapLibre. The arrows of one-way streets ([ADR-0630](adr/ADR-0630-a-dash-and-an-arrow-are-a-pattern-that-the-gpu-lays-along-a-line-by-its-length.md)) do not make room for the names.
 - Lines, areas and a great many points, clusters, routes, terrain, the place of the device, maps to take offline.
 - Two views of one map load and keep the tiles each for itself, and ask the server at once for up to six each.
 - A map does not hear that the system is short of memory, so the tiles it keeps beside those it shows (48 MiB at most on a phone) stay.
-- It has run against a real server in no window of a system: the tests answer from a script.
+- It has run against a real server in a window of Windows alone, on the faster of two cards: on Windows the engine takes the card of high performance and nothing asks for the other.
 - The node of a map, as of any `InteractiveViewer`, has a value that is adjusted, and is a slider for that. The markers and what is in a viewer are inside it, which ARIA lets a browser leave out. Chromium shows them; other browsers and the readers of each system are not checked.
 
 ### An external texture never reaches an OS compositor layer

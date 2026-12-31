@@ -33,6 +33,7 @@ mod lens_readback;
 mod letters_along_readback;
 #[cfg(feature = "testing")]
 mod line_mesh_readback;
+mod line_pattern_readback;
 mod mesh_gradient_readback;
 mod mesh_surface_readback;
 pub(crate) mod native_view_readback;

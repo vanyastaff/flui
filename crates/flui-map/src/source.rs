@@ -261,9 +261,16 @@ impl TileSource {
         level
     }
 
-    /// The level `by` further out than `level`, where the source has it.
-    pub(crate) fn level_above(&self, level: u8, by: u8) -> Option<u8> {
-        level.checked_sub(by).filter(|above| *above >= self.first)
+    /// The levels whose tiles are held to stand in for those of `level`, the nearest first: every other one
+    /// from the first of the source to two above it, or the first alone where it is the next. They are the same
+    /// for a view further in or out, so a move finds them here.
+    pub(crate) fn levels_above(&self, level: u8) -> impl Iterator<Item = u8> + use<> {
+        // One level above the first there is only that one.
+        let last = (level > self.first).then(|| level.saturating_sub(2).max(self.first));
+        let first = self.first;
+        (last.into_iter())
+            .flat_map(move |last| (first..=last).step_by(2))
+            .rev()
     }
 
     /// How many pixels of a tile are kept a side.
@@ -486,6 +493,20 @@ mod tests {
             TileSource::try_new("https://a.example/{z}/{x}/{y}", Attribution::new(" ")),
             Err(TileSourceError::NoWords)
         );
+    }
+
+    #[test]
+    fn a_level_has_every_other_one_above_it() {
+        let whole = source("https://a.example/{z}/{x}/{y}").expect("a source");
+        let part = whole.clone().try_levels(5..=14).expect("levels");
+        let above = |of: &TileSource, level| of.levels_above(level).collect::<Vec<_>>();
+        assert_eq!(above(&whole, 0), []);
+        assert_eq!(above(&whole, 1), [0]);
+        assert_eq!(above(&whole, 2), [0]);
+        assert_eq!(above(&whole, 7), [4, 2, 0]);
+        assert_eq!(above(&part, 5), []);
+        assert_eq!(above(&part, 6), [5]);
+        assert_eq!(above(&part, 10), [7, 5]);
     }
 
     #[test]
