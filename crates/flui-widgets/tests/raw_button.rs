@@ -5,7 +5,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use flui_interaction::events::{PointerEvent, make_move_event_for_id};
 use flui_interaction::pointer::HitTestBehavior;
+use flui_platform::input::pointer::{PenTool, PointerButtons, PointerId, PointerKind};
+use flui_protocol::audit::AuditRule;
+use flui_protocol::geometry::LogicalPoint;
 use flui_semantics::SemanticsRole;
 use flui_testing::a11y::{Action, ActionRequest, NodeId, TreeId};
 use flui_view::prelude::*;
@@ -18,7 +22,14 @@ use flui_widgets::{
     Column, RawButton, Semantics, Text, WidgetState, WidgetStates, WidgetStatesController,
 };
 
-use crate::common::{LaidOut, lay_out, loose};
+use flui_testing::scenario::{HeldPointer, Tester, find};
+
+use crate::common::{in_window, loosely, texts_at};
+use crate::keyboard_focus::{press, tab};
+
+/// Why a mounted subject of this file breaks a rule of the screen: it stands alone, and what
+/// answers for it (its name, its keys, the action beside the gesture) is the application's.
+const BARE: &str = "the subject stands alone, without what an application puts around it";
 
 /// What a press does, chosen by the test.
 #[derive(Clone, Copy)]
@@ -90,18 +101,6 @@ fn counter(press: Press) -> (Counter, Seen) {
     )
 }
 
-/// A primary-button tap at the centre of the button's label, then a frame.
-fn press(app: &mut LaidOut) {
-    let label = app.find_text("Press").expect("the button's label");
-    let offset = app.absolute_offset(label);
-    let size = app.size(label);
-    let x = offset.dx + size.width / 2.0;
-    let y = offset.dy + size.height / 2.0;
-    app.dispatch_pointer_down(x, y);
-    app.dispatch_pointer_up(x, y);
-    app.tick();
-}
-
 fn value(seen: &Seen) -> Result<u32, SignalError> {
     let seen = seen.borrow();
     let (sig, writer) = seen.as_ref().expect("the counter built");
@@ -109,10 +108,9 @@ fn value(seen: &Seen) -> Result<u32, SignalError> {
 }
 
 /// The node of the button: the one labelled with the button's text.
-fn button_node(app: &mut LaidOut) -> (flui_testing::a11y::A11yTree, NodeId) {
-    app.enable_semantics();
+fn button_node(app: &mut Tester) -> (flui_testing::a11y::A11yTree, NodeId) {
     app.pump();
-    let tree = app.a11y_tree().expect("semantics enabled before the frame");
+    let tree = app.platform().accessibility_tree();
     let id = tree
         .find_by_label("Press")
         .unwrap_or_else(|error| panic!("one node labelled \"Press\": {error}\n{}", tree.describe()))
@@ -122,7 +120,7 @@ fn button_node(app: &mut LaidOut) -> (flui_testing::a11y::A11yTree, NodeId) {
 
 pub(crate) fn raw_button_press_is_reachable_through_a_platform_click() {
     let (root, seen) = counter(Press::Add(1));
-    let mut app = lay_out(root, loose(400.0));
+    let mut app = loosely(root, 400.0);
     let (tree, id) = button_node(&mut app);
     let node = tree.find_by_label("Press").expect("located a moment ago");
     assert!(
@@ -138,13 +136,14 @@ pub(crate) fn raw_button_press_is_reachable_through_a_platform_click() {
     );
     assert!(!node.is_disabled());
 
-    app.invoke_semantics_action(ActionRequest {
-        action: Action::Click,
-        target_tree: TreeId::ROOT,
-        target_node: id,
-        data: None,
-    })
-    .expect("a click on a node advertising one resolves");
+    app.platform()
+        .accessibility_action(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            data: None,
+        })
+        .expect("a click on a node advertising one resolves");
     assert_eq!(
         value(&seen),
         Ok(1),
@@ -154,21 +153,29 @@ pub(crate) fn raw_button_press_is_reachable_through_a_platform_click() {
 
     app.pump();
     assert_eq!(value(&seen), Ok(1), "no later frame replays the press");
-    assert!(app.find_text("1").is_some(), "the count's reader rebuilt");
+    assert!(
+        !texts_at(&mut app, "1").is_empty(),
+        "the count's reader rebuilt"
+    );
+    app.finish();
 }
 
 pub(crate) fn a_refused_write_in_a_press_is_reported_not_panicked() {
     let (root, seen) = counter(Press::Released);
-    let mut app = lay_out(root, loose(400.0));
+    let mut app = loosely(root, 400.0);
 
-    let ((), log) = flui_testing::log_capture::capture(|| press(&mut app));
+    let ((), log) = flui_testing::log_capture::capture(|| app.tap(&find::text("Press")));
 
     assert!(
         log.contains("an event callback's signal write was refused"),
         "the refusal is logged at the dispatch boundary: {log}"
     );
     assert_eq!(value(&seen), Ok(0), "other state is intact");
-    assert!(app.find_text("0").is_some(), "and the tree still lays out");
+    assert!(
+        !texts_at(&mut app, "0").is_empty(),
+        "and the tree still lays out"
+    );
+    app.finish();
 }
 
 /// The keyboard reaches an enabled button the way a tap does: Tab focuses it,
@@ -181,41 +188,42 @@ pub(crate) fn raw_button_activates_from_the_keyboard() {
     use flui_widgets::{ButtonActivateIntent, Shortcuts, SingleActivator};
     use flui_widgets::{Row, SizedBox};
 
-    use crate::common::harness::mount;
-    use crate::keyboard_focus::to_manager::{press, tab};
-
     let presses = Rc::new(Cell::new(0));
     let counted = Rc::clone(&presses);
-    let harness = mount(
+    let mut app = in_window(
         Shortcuts::new(Row::new((
             RawButton::new(SizedBox::new(40.0, 40.0)),
             RawButton::new(SizedBox::new(40.0, 40.0))
                 .on_pressed(move |_ctx| counted.set(counted.get() + 1)),
         )))
         .shortcut(SingleActivator::character("b"), ButtonActivateIntent),
+        800,
+        600,
     );
-    let manager = harness.focus_manager();
+    let manager = app.platform().focus_manager();
 
-    assert!(tab(&manager), "Tab finds the enabled button");
+    assert!(tab(&mut app), "Tab finds the enabled button");
     let focused = manager.primary_focus().expect("a button has the focus");
-    assert!(press(&manager, &Key::Named(NamedKey::Enter)));
+    assert!(press(&mut app, &Key::Named(NamedKey::Enter)));
     assert_eq!(presses.get(), 1, "Enter presses it");
-    let _ = press(&manager, &Key::character(" "));
+    let _ = press(&mut app, &Key::character(" "));
     assert_eq!(presses.get(), 2, "Space presses it");
-    assert!(press(&manager, &Key::character("b")));
+    assert!(press(&mut app, &Key::character("b")));
     assert_eq!(
         presses.get(),
         3,
         "a ButtonActivateIntent shortcut presses it"
     );
 
-    let _ = tab(&manager);
+    let _ = tab(&mut app);
     assert!(
         manager
             .primary_focus()
             .is_some_and(|node| Rc::ptr_eq(&node, &focused)),
         "Tab stays on the enabled button: the disabled one is not a Tab stop"
     );
+    app.expect_finding(AuditRule::Unnamed, BARE);
+    app.finish();
 }
 
 /// The same button made two ways, so one test body compares them.
@@ -358,23 +366,20 @@ pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
             let tree = |made: Made| {
                 let log = PressLog::default();
                 let on_pressed = enabled.then(|| logging(&log, "press"));
-                let mut app = lay_out(
+                let mut app = loosely(
                     Column::new((
                         Text::new("Above"),
                         button(made, on_pressed, Text::new("Press")),
                     )),
-                    loose(400.0),
+                    400.0,
                 );
                 if focused {
-                    let manager = app.focus_manager();
-                    let moved =
-                        app.enter_owner_scope(|| crate::keyboard_focus::to_manager::tab(&manager));
+                    let moved = tab(&mut app);
                     assert_eq!(moved, enabled, "Tab reaches an enabled button only");
                     app.pump();
                 }
-                app.enable_semantics();
                 app.pump();
-                let tree = app.a11y_tree().expect("semantics enabled before the frame");
+                let tree = app.platform().accessibility_tree();
                 let clicks = tree
                     .find_by_label("Press")
                     .expect("the button is one node named by its label")
@@ -383,7 +388,9 @@ pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
                     clicks, enabled,
                     "{made:?}: only an enabled button offers a click"
                 );
-                format!("{:#?}", tree.raw())
+                let outcome = format!("{:#?}", tree.raw());
+                app.finish();
+                outcome
             };
             let (raw, wrappers) = (tree(Made::Raw), tree(Made::Wrappers));
             assert!(
@@ -415,25 +422,23 @@ const CONTACTS: [Contact; 4] = [
 ];
 
 /// Makes `contact` starting at `(x, y)` and settles.
-fn contact(app: &mut LaidOut, contact: Contact, x: f64, y: f64) {
+fn contact(app: &mut Tester, contact: Contact, x: f64, y: f64) {
     use std::time::Duration;
 
-    app.dispatch_pointer_down(x, y);
+    HeldPointer::touch().press(app, LogicalPoint::new(x, y));
     match contact {
-        Contact::Tap => app.dispatch_pointer_up(x, y),
+        Contact::Tap => HeldPointer::touch().release(app),
         Contact::DragPastSlop => {
-            for step in 1..=6 {
-                let moved = y - 10.0 * f64::from(step);
-                app.dispatch_pointer_move_after(x, moved, Duration::from_millis(16));
-                app.pump_for(Duration::from_millis(16));
-            }
-            app.dispatch_pointer_up(x, y - 60.0);
+            let points =
+                [10.0, 20.0, 30.0, 40.0, 50.0, 60.0].map(|moved| LogicalPoint::new(x, y - moved));
+            HeldPointer::touch().sweep(app, &points);
+            HeldPointer::touch().release(app);
         }
         Contact::LongPress => {
             app.pump_for(Duration::from_millis(800));
-            app.dispatch_pointer_up(x, y);
+            HeldPointer::touch().release(app);
         }
-        Contact::Cancel => app.dispatch_pointer_cancel(),
+        Contact::Cancel => HeldPointer::touch().cancel(app),
     }
     app.pump_for(Duration::from_millis(400));
 }
@@ -454,12 +459,9 @@ fn scrollable_scene(made: Made, log: &PressLog) -> flui_widgets::SizedBox {
 }
 
 /// What a contact left behind: the presses, and where the label ended up.
-fn outcome(app: &LaidOut, log: &PressLog) -> (Vec<&'static str>, String) {
-    let label = app.find_text("Press").expect("the button's label");
-    (
-        log.borrow().clone(),
-        format!("{:?}", app.absolute_offset(label)),
-    )
+fn outcome(app: &mut Tester, log: &PressLog) -> (Vec<&'static str>, String) {
+    let label = texts_at(app, "Press");
+    (log.borrow().clone(), format!("{label:?}"))
 }
 
 /// A button in a scrollable enters the arena as a `GestureDetector` does: a
@@ -477,11 +479,13 @@ pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
     for made_contact in CONTACTS {
         let run = |made: Made| {
             let log = PressLog::default();
-            let mut app = lay_out(scrollable_scene(made, &log), loose(400.0));
-            let before = outcome(&app, &log).1;
+            let mut app = loosely(scrollable_scene(made, &log), 400.0);
+            let before = outcome(&mut app, &log).1;
             contact(&mut app, made_contact, 150.0, 30.0);
-            let (presses, after) = outcome(&app, &log);
-            (presses, before != after)
+            let (presses, after) = outcome(&mut app, &log);
+            let outcome = (presses, before != after);
+            app.finish();
+            outcome
         };
         let (raw, wrappers) = (run(Made::Raw), run(Made::Wrappers));
         assert_eq!(raw, wrappers, "{made_contact:?}");
@@ -521,9 +525,12 @@ pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
                     Some(logging(&log, "outer")),
                     Column::new((SizedBox::new(200.0, 40.0), inner)),
                 );
-                let mut app = lay_out(outer, loose(400.0));
+                let mut app = loosely(outer, 400.0);
                 contact(&mut app, made_contact, 100.0, y);
-                log.borrow().clone()
+                let outcome = log.borrow().clone();
+                app.expect_finding(AuditRule::Unnamed, BARE);
+                app.finish();
+                outcome
             };
             let (raw, wrappers) = (run(Made::Raw), run(Made::Wrappers));
             assert_eq!(raw, wrappers, "{made_contact:?} over the {place} button");
@@ -602,43 +609,35 @@ impl ViewState<Switched> for SwitchedState {
 pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
     use flui_platform::input::keyboard::{Key, NamedKey};
 
-    use crate::keyboard_focus::to_manager::{press as press_key, tab};
-
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let log = PressLog::default();
-    let mut app = lay_out(
+    let mut app = loosely(
         Switched {
             enabled: enabled.clone(),
             log: Rc::clone(&log),
         },
-        loose(400.0),
+        400.0,
     );
-    let manager = app.focus_manager();
-    let offers_click = |app: &mut LaidOut| {
+    let manager = app.platform().focus_manager();
+    let offers_click = |app: &mut Tester| {
         let (tree, _id) = button_node(app);
         let node = tree.find_by_label("Press").expect("the button's node");
         (node.supports_action(Action::Click), node.is_disabled())
     };
-    let enter = |app: &LaidOut| {
-        let manager = app.focus_manager();
-        app.enter_owner_scope(|| press_key(&manager, &Key::Named(NamedKey::Enter)))
-    };
+    let enter = |app: &mut Tester| press(app, &Key::Named(NamedKey::Enter));
 
     // Enabled: every part works.
     assert_eq!(offers_click(&mut app), (true, false));
     contact(&mut app, Contact::Tap, 20.0, 20.0);
-    assert!(
-        app.enter_owner_scope(|| tab(&manager)),
-        "an enabled button is a Tab stop"
-    );
-    let _ = enter(&app);
+    assert!(tab(&mut app), "an enabled button is a Tab stop");
+    let _ = enter(&mut app);
     assert_eq!(*log.borrow(), ["press", "press"]);
 
     // A contact goes down, and the button is disabled under it.
-    app.dispatch_pointer_down(20.0, 20.0);
+    HeldPointer::touch().press(&mut app, LogicalPoint::new(20.0, 20.0));
     enabled.set(false);
     app.pump();
-    app.dispatch_pointer_up(20.0, 20.0);
+    HeldPointer::touch().release(&mut app);
     app.pump_for(std::time::Duration::from_millis(400));
     assert_eq!(
         *log.borrow(),
@@ -657,10 +656,7 @@ pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
         "a disabled button gives up the focus it holds"
     );
     contact(&mut app, Contact::Tap, 20.0, 20.0);
-    assert!(
-        !app.enter_owner_scope(|| tab(&manager)),
-        "a disabled button is not a Tab stop"
-    );
+    assert!(!tab(&mut app), "a disabled button is not a Tab stop");
     assert_eq!(
         *log.borrow(),
         ["press", "press"],
@@ -672,20 +668,21 @@ pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
     app.pump();
     assert_eq!(offers_click(&mut app), (true, false));
     contact(&mut app, Contact::Tap, 20.0, 20.0);
-    assert!(app.enter_owner_scope(|| tab(&manager)));
-    let _ = enter(&app);
+    assert!(tab(&mut app));
+    let _ = enter(&mut app);
     assert_eq!(*log.borrow(), ["press", "press", "press", "press"]);
 
     // Disabled while it holds the focus: the key activates nothing, here
     // or above.
     enabled.set(false);
     app.pump();
-    let _ = enter(&app);
+    let _ = enter(&mut app);
     assert_eq!(
         *log.borrow(),
         ["press", "press", "press", "press"],
         "the activation key reaches neither the disabled button nor the action above it"
     );
+    app.finish();
 }
 
 /// A button under a gesture scope whose settings the test switches.
@@ -741,12 +738,12 @@ impl ViewState<UnderPolicy> for UnderPolicyState {
 pub(crate) fn a_raw_button_presses_after_its_gesture_policy_changes() {
     let slow = flui_testing::widgets::SharedSignal::new(false);
     let log = PressLog::default();
-    let mut app = lay_out(
+    let mut app = loosely(
         UnderPolicy {
             slow: slow.clone(),
             log: Rc::clone(&log),
         },
-        loose(400.0),
+        400.0,
     );
     contact(&mut app, Contact::Tap, 20.0, 20.0);
     assert_eq!(*log.borrow(), ["press"], "the button presses");
@@ -768,6 +765,7 @@ pub(crate) fn a_raw_button_presses_after_its_gesture_policy_changes() {
         ["press", "press", "press"],
         "the button presses under the policy it started with"
     );
+    app.finish();
 }
 
 /// An intent no button binds, which a binding above the button answers.
@@ -853,37 +851,32 @@ impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
 pub(crate) fn a_focused_raw_button_follows_the_bindings_above_it() {
     use flui_platform::input::keyboard::Key;
 
-    use crate::keyboard_focus::to_manager::{press as press_key, tab};
-
     let second = flui_testing::widgets::SharedSignal::new(false);
     let log = PressLog::default();
-    let mut app = lay_out(
+    let mut app = loosely(
         UnderSwitchedBinding {
             second: second.clone(),
             log: Rc::clone(&log),
         },
-        loose(400.0),
+        400.0,
     );
-    let manager = app.focus_manager();
-    assert!(
-        app.enter_owner_scope(|| tab(&manager)),
-        "the button is a Tab stop"
-    );
-    let archive = |app: &LaidOut| {
-        let manager = app.focus_manager();
-        app.enter_owner_scope(|| press_key(&manager, &Key::character("a")))
-    };
-    assert!(archive(&app), "the shortcut is handled");
+    assert!(tab(&mut app), "the button is a Tab stop");
+    let archive = |app: &mut Tester| press(app, &Key::character("a"));
+    assert!(archive(&mut app), "the shortcut is handled");
     assert_eq!(*log.borrow(), ["first"]);
 
     second.set(true);
     app.pump();
-    assert!(archive(&app), "the shortcut is handled after the switch");
+    assert!(
+        archive(&mut app),
+        "the shortcut is handled after the switch"
+    );
     assert_eq!(
         *log.borrow(),
         ["first", "second"],
         "the intent reaches the binding above the button as it is now"
     );
+    app.finish();
 }
 
 /// A button given a states controller, with the switches the test turns.
@@ -928,6 +921,21 @@ impl ViewState<Stated> for StatedState {
     }
 }
 
+/// The pointer `id` of `kind` hovers `(x, y)` with no button held; no frame runs.
+fn hover_raw(app: &mut Tester, id: u64, kind: PointerKind, x: f64, y: f64) {
+    let mut event = make_move_event_for_id(
+        PointerId::try_from(id).expect("nonzero"),
+        flui_foundation::geometry::Offset::new(x, y),
+        kind,
+    )
+    .expect("finite");
+    let PointerEvent::Move(update) = &mut event else {
+        unreachable!("a move event");
+    };
+    update.buttons = PointerButtons::NONE;
+    app.platform().pointer(event);
+}
+
 /// The button writes its interaction states to the controller it is given
 /// (ADR-0322 §3): `Hovered` for a pointer inside it, `Pressed` for a contact
 /// that is down, `Focused` and
@@ -951,8 +959,6 @@ impl ViewState<Stated> for StatedState {
 pub(crate) fn raw_button_writes_its_states_to_the_controller() {
     use std::time::Duration;
 
-    use crate::keyboard_focus::to_manager::tab;
-
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let shown = flui_testing::widgets::SharedSignal::new(true);
     let first = flui_testing::widgets::SharedSignal::new(true);
@@ -962,67 +968,63 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         WidgetStatesController::new(WidgetStates::PRESSED | WidgetStates::HOVERED),
     ];
     let [one, other] = controllers.clone();
-    let mut app = lay_out(
+    let mut app = loosely(
         Stated {
             enabled: enabled.clone(),
             shown: shown.clone(),
             first: first.clone(),
             controllers,
         },
-        loose(400.0),
+        400.0,
     );
-    let manager = app.focus_manager();
     let focus_states = WidgetStates::FOCUSED | WidgetStates::FOCUS_VISIBLE;
     assert_eq!(one.value(), WidgetStates::NONE, "an idle button");
 
-    app.dispatch_pointer_hover(20.0, 20.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(20.0, 20.0));
     app.pump();
     assert_eq!(
         one.value(),
         WidgetStates::HOVERED,
         "a pointer inside the button hovers it"
     );
-    app.dispatch_pointer_hover(300.0, 300.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(300.0, 300.0));
     app.pump();
     assert_eq!(
         one.value(),
         WidgetStates::NONE,
         "and leaving ends the hover"
     );
-    app.dispatch_pointer_hover(20.0, 20.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(20.0, 20.0));
     // A pen is a second pointer: it hovers beside the mouse.
-    let pen_hover = |app: &LaidOut, x: f64, y: f64| {
-        use flui_interaction::events::{PointerEvent, make_move_event_for_id};
-        use flui_platform::input::pointer::{PenTool, PointerButtons, PointerId, PointerKind};
-        let mut event = make_move_event_for_id(
-            PointerId::try_from(2_u64).expect("non-zero"),
-            flui_foundation::geometry::Offset::new(x, y),
-            PointerKind::Pen { tool: PenTool::Tip },
-        )
-        .expect("finite");
-        let PointerEvent::Move(update) = &mut event else {
-            unreachable!("a move event");
-        };
-        update.buttons = PointerButtons::NONE;
-        app.dispatch_pointer_event(&event);
-    };
-    pen_hover(&app, 30.0, 30.0);
+    hover_raw(
+        &mut app,
+        2,
+        PointerKind::Pen { tool: PenTool::Tip },
+        30.0,
+        30.0,
+    );
     app.pump();
-    app.dispatch_pointer_hover(300.0, 300.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(300.0, 300.0));
     app.pump();
     assert_eq!(
         one.value(),
         WidgetStates::HOVERED,
         "a pen still over the button keeps it hovered when the mouse leaves"
     );
-    pen_hover(&app, 300.0, 300.0);
+    hover_raw(
+        &mut app,
+        2,
+        PointerKind::Pen { tool: PenTool::Tip },
+        300.0,
+        300.0,
+    );
     app.pump();
     assert_eq!(
         one.value(),
         WidgetStates::NONE,
         "the last pointer out ends it"
     );
-    app.dispatch_pointer_hover(20.0, 20.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(20.0, 20.0));
     app.pump();
     enabled.set(false);
     app.pump();
@@ -1031,35 +1033,35 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         WidgetStates::DISABLED,
         "a disabled button tracks no pointer"
     );
-    app.dispatch_pointer_hover(300.0, 300.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(300.0, 300.0));
     enabled.set(true);
     app.pump();
     assert_eq!(one.value(), WidgetStates::NONE);
-    app.dispatch_pointer_hover(20.0, 20.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(20.0, 20.0));
     app.pump();
     assert_eq!(
         one.value(),
         WidgetStates::HOVERED,
         "a button enabled again with the same controller tracks the pointer again"
     );
-    app.dispatch_pointer_hover(300.0, 300.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(300.0, 300.0));
     app.pump();
     assert_eq!(one.value(), WidgetStates::NONE);
 
-    app.dispatch_pointer_down(20.0, 20.0);
+    HeldPointer::touch().press(&mut app, LogicalPoint::new(20.0, 20.0));
     app.pump_for(Duration::from_millis(200));
     assert!(
         one.value().contains_state(WidgetState::Pressed),
         "a contact that is down presses the button"
     );
-    app.dispatch_pointer_up(20.0, 20.0);
+    HeldPointer::touch().release(&mut app);
     app.pump_for(Duration::from_millis(400));
     assert!(
         !one.value().contains_state(WidgetState::Pressed),
         "and its release ends the press"
     );
 
-    assert!(app.enter_owner_scope(|| tab(&manager)));
+    assert!(tab(&mut app));
     app.pump();
     assert_eq!(
         one.value().intersection(focus_states),
@@ -1067,7 +1069,7 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         "focus a key gave is held and shown"
     );
 
-    app.dispatch_pointer_down(20.0, 20.0);
+    HeldPointer::touch().press(&mut app, LogicalPoint::new(20.0, 20.0));
     app.pump_for(Duration::from_millis(200));
     assert!(one.value().contains_state(WidgetState::Pressed));
     enabled.set(false);
@@ -1077,13 +1079,13 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         WidgetStates::DISABLED,
         "a button disabled under a contact, with the focus, is disabled and nothing else"
     );
-    app.dispatch_pointer_up(20.0, 20.0);
+    HeldPointer::touch().release(&mut app);
     app.pump_for(Duration::from_millis(400));
     assert_eq!(one.value(), WidgetStates::DISABLED);
 
     enabled.set(true);
     app.pump();
-    assert!(app.enter_owner_scope(|| tab(&manager)));
+    assert!(tab(&mut app));
     app.pump();
     assert_eq!(one.value(), focus_states);
     first.set(false);
@@ -1098,18 +1100,18 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         focus_states,
         "and the one it is given starts at what the button is, whatever it held"
     );
-    app.dispatch_pointer_hover(20.0, 20.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(20.0, 20.0));
     app.pump();
     assert_eq!(
         (one.value(), other.value()),
         (WidgetStates::NONE, focus_states | WidgetStates::HOVERED),
         "a hover after the swap reaches the controller the button is given"
     );
-    app.dispatch_pointer_hover(300.0, 300.0);
+    HeldPointer::mouse().move_to(&mut app, LogicalPoint::new(300.0, 300.0));
     app.pump();
     assert_eq!(other.value(), focus_states, "and so does its end");
 
-    app.dispatch_pointer_down(20.0, 20.0);
+    HeldPointer::touch().press(&mut app, LogicalPoint::new(20.0, 20.0));
     app.pump_for(Duration::from_millis(200));
     assert!(other.value().contains_state(WidgetState::Pressed));
     first.set(true);
@@ -1120,7 +1122,7 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         WidgetStates::FOCUSED | WidgetStates::PRESSED,
         "a press follows its contact to the controller given under it, and a pointer press ends the shown focus"
     );
-    app.dispatch_pointer_up(20.0, 20.0);
+    HeldPointer::touch().release(&mut app);
     app.pump_for(Duration::from_millis(400));
     assert_eq!(one.value(), WidgetStates::FOCUSED, "and ends there");
 
@@ -1131,6 +1133,7 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         WidgetStates::NONE,
         "a controller keeps no state of a button that is gone"
     );
+    app.finish();
 }
 
 /// Paints from the states a control writes, and repaints when they change.
@@ -1168,15 +1171,13 @@ impl flui_rendering::delegates::CustomPainter for StateReader {
 pub(crate) fn hover_repaints_without_rebuilding() {
     use std::time::Duration;
 
-    use flui_rendering::pipeline::PipelineOwner;
-
     let states = WidgetStatesController::default();
     let painted = Rc::new(RefCell::new(Vec::<WidgetStates>::new()));
     let reader = StateReader {
         states: states.clone(),
         painted: Rc::clone(&painted),
     };
-    let mut app = lay_out(
+    let mut app = loosely(
         Column::new((
             RawButton::new(
                 flui_widgets::RepaintBoundary::new().child(
@@ -1189,20 +1190,16 @@ pub(crate) fn hover_repaints_without_rebuilding() {
             .on_pressed(|_ctx: &mut EventContext<'_>| {}),
             Text::new("A neighbour"),
         )),
-        loose(400.0),
+        400.0,
     );
-    app.pump_for(Duration::ZERO);
+    app.pump();
     painted.borrow_mut().clear();
-    let before = app.pipeline_owner().with(PipelineOwner::counters);
 
-    app.dispatch_pointer_hover(20.0, 20.0);
-    app.pump_for(Duration::ZERO);
+    hover_raw(&mut app, 1, PointerKind::Mouse, 20.0, 20.0);
+    app.pump_for(Duration::from_millis(16));
 
-    let work = app
-        .pipeline_owner()
-        .with(PipelineOwner::counters)
-        .since(before);
-    let built = app.with_build_owner_mut(|owner| owner.last_frame_build_report());
+    let report = app.frame().report().clone();
+    let (built, work) = (report.build, report.pipeline);
     assert_eq!(states.value(), WidgetStates::HOVERED);
     assert_eq!(
         *painted.borrow(),
@@ -1218,6 +1215,8 @@ pub(crate) fn hover_repaints_without_rebuilding() {
         work.nodes_painted, 2,
         "the reader and its repaint boundary paint, the button and its neighbour do not: {work:#?}"
     );
+    app.expect_finding(AuditRule::Unnamed, BARE);
+    app.finish();
 }
 
 /// A focus edge handler that panics does not cost the other edge
@@ -1233,23 +1232,20 @@ pub(crate) fn hover_repaints_without_rebuilding() {
 /// +Some(()).map(|()| {
 /// ```
 pub(crate) fn a_panicking_focus_edge_still_reports_the_shown_focus() {
-    use crate::keyboard_focus::to_manager::tab;
-
     let shown = Rc::new(RefCell::new(Vec::<bool>::new()));
     let seen = Rc::clone(&shown);
-    let mut app = lay_out(
+    let mut app = loosely(
         Focus::new(flui_widgets::SizedBox::new(120.0, 60.0))
             .on_focus_change(move |_ctx, held| {
                 // Only the edge in: the tree's teardown runs the edge out.
                 assert!(!held, "focus edge handler");
             })
             .on_visible_focus_change(move |_ctx, now| seen.borrow_mut().push(now)),
-        loose(400.0),
+        400.0,
     );
-    let manager = app.focus_manager();
 
     let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _moved: bool = app.enter_owner_scope(|| tab(&manager));
+        let _moved: bool = tab(&mut app);
         app.pump();
     }));
 
@@ -1259,6 +1255,7 @@ pub(crate) fn a_panicking_focus_edge_still_reports_the_shown_focus() {
         flui_foundation::panic::payload_text(&*payload),
         Some("focus edge handler")
     );
+    app.finish_unchecked("the contained panic poisoned the tester");
 }
 
 /// `Pressed` has two sources, the contact the button's recognizer tracks and
@@ -1293,19 +1290,19 @@ pub(crate) fn a_press_hold_and_a_contact_give_one_pressed_edge() {
         }))
     };
     let enabled = flui_testing::widgets::SharedSignal::new(true);
-    let mut app = lay_out(
+    let mut app = loosely(
         Toggled {
             enabled: enabled.clone(),
             states: states.clone(),
         },
-        loose(400.0),
+        400.0,
     );
-    let press = |app: &mut LaidOut| {
-        app.dispatch_pointer_down(20.0, 20.0);
+    let press = |app: &mut Tester| {
+        HeldPointer::touch().press(app, LogicalPoint::new(20.0, 20.0));
         app.pump_for(Duration::from_millis(200));
     };
-    let release = |app: &mut LaidOut| {
-        app.dispatch_pointer_up(20.0, 20.0);
+    let release = |app: &mut Tester| {
+        HeldPointer::touch().release(app);
         app.pump_for(Duration::from_millis(400));
     };
 
@@ -1351,6 +1348,8 @@ pub(crate) fn a_press_hold_and_a_contact_give_one_pressed_edge() {
     app.pump();
     assert_eq!(states.value(), WidgetStates::NONE);
     assert_eq!(*edges.borrow(), [true, false]);
+    app.expect_finding(AuditRule::Unnamed, BARE);
+    app.finish();
 }
 
 /// A button that its test turns off and on, writing to `states`.

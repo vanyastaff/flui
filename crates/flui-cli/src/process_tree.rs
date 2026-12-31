@@ -344,7 +344,8 @@ pub(crate) mod tests {
             let listed = listed.expect("the processes are listed").stdout;
             Some(String::from_utf8_lossy(&listed).trim().to_owned())
         };
-        state.is_some_and(|state| !state.is_empty() && !state.starts_with('Z'))
+        // `Z` waits to be reaped, and `X` is being reaped.
+        state.is_some_and(|state| !state.is_empty() && !state.starts_with(['Z', 'X']))
     }
 
     /// A command past its limit ends with the process it started, and what both wrote before is

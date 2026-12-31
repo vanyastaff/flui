@@ -20,6 +20,7 @@ use flui_widgets::{
     SwipeAction, SwipeActions, SwipeActionsError, SwipeAlternative, SwipeEdge, Text,
 };
 
+use crate::common::in_window;
 use crate::nested_scroll::{DEVICES, Device, at, framed, line, seq, show};
 
 /// The row's content.
@@ -123,31 +124,6 @@ fn content(t: &mut Tester) -> f64 {
     painted(t, CONTENT)
 }
 
-/// The same scene on a host of the test's own, for the rows that read what the scenario
-/// tester has no name for: the input regions a window reports, and a panic of a frame.
-mod host {
-    use flui_animation::Vsync;
-    use flui_view::environment::VsyncScope;
-    use flui_view::{IntoView, ViewExt};
-
-    use crate::anchored_drag::painted_at;
-    use crate::common::LaidOut;
-    use crate::nested_scroll::mounted;
-    pub(super) use crate::nested_scroll::{press, settle, slow};
-
-    pub(super) fn mount(view: impl IntoView) -> LaidOut {
-        let vsync = Vsync::new();
-        let mut laid = mounted(VsyncScope::new(vsync.clone(), view).boxed(), vsync);
-        laid.tick();
-        laid
-    }
-
-    /// Where the row's content is painted: its left edge.
-    pub(super) fn content(laid: &LaidOut) -> f64 {
-        painted_at(laid, super::CONTENT).0
-    }
-}
-
 fn near(value: f64, target: f64) -> bool {
     (value - target).abs() < 0.5
 }
@@ -207,6 +183,7 @@ pub(crate) fn swipe_actions_reveal_settle_and_perform_a_tapped_action() {
             ["Delete", "Pin"],
             "{device:?}: the tap pinned"
         );
+        t.finish();
     }
 }
 
@@ -239,6 +216,7 @@ pub(crate) fn swipe_actions_full_swipe_performs_the_first_action_on_release() {
                 near(at_rest, expected_at),
                 "{device:?}, full swipe {full_swipe}: the row rests at {at_rest}"
             );
+            t.finish();
         }
     }
 }
@@ -268,6 +246,7 @@ pub(crate) fn swipe_actions_mirror_right_to_left() {
             "{device:?}: Delete is at the left"
         );
         assert!(near(content(&mut t), 0.0), "{device:?}: and the row closed");
+        t.finish();
     }
 }
 
@@ -306,6 +285,7 @@ pub(crate) fn swipe_rows_in_a_vertical_list_share_contacts_by_axis() {
             "{device:?}: and the row it went down on stays closed"
         );
         assert!(log.borrow().is_empty());
+        t.finish();
     }
 }
 
@@ -342,20 +322,21 @@ pub(crate) fn swipe_actions_leave_the_system_edges_to_the_os() {
     ];
     for (name, device, from, to, rest) in rows {
         let log = Log::default();
-        let mut laid = host::mount(scene(Options::default(), &log));
-        laid.replay(&host::slow(device, at(from, 30.0), at(to, 30.0)));
-        host::settle(&mut laid);
+        let mut t = in_window(scene(Options::default(), &log), 300, 300);
+        t.perform(&seq::slow(device, at(from, 30.0), at(to, 30.0)));
+        t.settle();
         assert!(
-            near(host::content(&laid), rest),
+            near(content(&mut t), rest),
             "{name}: the row rests at {}, not {rest}",
-            host::content(&laid)
+            content(&mut t)
         );
-        let excluded = laid.window().input_region_updates().iter().any(|update| {
+        let excluded = t.platform().input_regions().iter().any(|update| {
             update
                 .iter()
                 .any(|region| region.kind() == InputRegionKind::SystemGestureExclusion)
         });
         assert!(!excluded, "{name}: the row excludes no system gesture");
+        t.finish();
     }
 }
 
@@ -393,6 +374,7 @@ pub(crate) fn swipe_actions_unmounted_mid_swipe_perform_nothing() {
     t.perform(&seq::slow(Device::Touch, at(270.0, 30.0), at(5.0, 30.0)));
     t.settle();
     assert_eq!(*log.borrow(), ["Delete"], "and its full swipe works");
+    t.finish();
 }
 
 /// An action that panics leaves the row closed: the close is committed
@@ -406,44 +388,42 @@ pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
         delete_panics: true,
         ..Options::default()
     };
-    let mut laid = host::mount(scene(options, &log));
-    laid.replay(&host::slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
-    host::settle(&mut laid);
-    assert!(near(host::content(&laid), -160.0), "open");
+    let mut t = mount(scene(options, &log));
+    t.perform(&seq::slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
+    t.settle();
+    assert!(near(content(&mut t), -160.0), "open");
     let tapped = catch_unwind(AssertUnwindSafe(|| {
-        laid.replay(&host::press(Device::Touch, at(260.0, 30.0)));
+        t.perform(&seq::press(Device::Touch, at(260.0, 30.0)));
     }));
     let payload = tapped.expect_err("the tapped action's panic reaches the caller");
     assert_eq!(
         payload.downcast_ref::<&str>().copied(),
         Some("intentional Delete action panic")
     );
-    host::settle(&mut laid);
-    assert!(
-        near(host::content(&laid), 0.0),
-        "the tap closed the row first"
-    );
+    t.settle();
+    assert!(near(content(&mut t), 0.0), "the tap closed the row first");
 
     let swiped = catch_unwind(AssertUnwindSafe(|| {
-        laid.replay(&host::slow(Device::Touch, at(270.0, 30.0), at(5.0, 30.0)));
-        host::settle(&mut laid);
+        t.perform(&seq::slow(Device::Touch, at(270.0, 30.0), at(5.0, 30.0)));
+        t.settle();
     }));
     let payload = swiped.expect_err("the full swipe's panic reaches the frame");
     assert_eq!(
         payload.downcast_ref::<&str>().copied(),
         Some("intentional Delete action panic")
     );
-    host::settle(&mut laid);
+    t.settle();
     assert!(
-        near(host::content(&laid), 0.0),
+        near(content(&mut t), 0.0),
         "the full swipe closed the row first"
     );
 
-    laid.replay(&host::slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
-    host::settle(&mut laid);
-    laid.replay(&host::press(Device::Touch, at(180.0, 30.0)));
-    host::settle(&mut laid);
+    t.perform(&seq::slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
+    t.settle();
+    t.perform(&seq::press(Device::Touch, at(180.0, 30.0)));
+    t.settle();
     assert_eq!(*log.borrow(), ["Archive"], "the row works on");
+    t.finish_unchecked("the contained panic poisoned the tester");
 }
 
 /// A cancelled contact undoes its swipe: past the full swipe it performs
@@ -480,6 +460,7 @@ pub(crate) fn a_cancelled_swipe_returns_where_it_began() {
         "a cancelled drag of an open row leaves it open, at {}",
         content(&mut t)
     );
+    t.finish();
 }
 
 /// A row needs an action, and its commands must be told apart.
@@ -541,5 +522,6 @@ fn a_revealed_action_is_read_on_its_side_of_the_content() {
             })
             .collect();
         assert_eq!(read, order, "swiped to {to}");
+        t.finish();
     }
 }

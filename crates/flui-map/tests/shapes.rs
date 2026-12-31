@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_map::{
-    Attribution, MapCamera, MapLayer, MapPalette, MapStyle, MapView, MapWidth, VectorSource,
+    Attribution, ByZoom, MapCamera, MapLayer, MapPalette, MapStyle, MapView, VectorSource,
 };
 use flui_painting::{DrawOp, LineMesh};
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
@@ -48,7 +48,7 @@ fn server() -> ScriptedHttp {
 }
 
 fn style(street: Color) -> MapStyle {
-    let width = |width| MapWidth::by_zoom([(2.0, width), (3.0, width * 2.0)]);
+    let width = |width| ByZoom::new([(2.0, width), (3.0, width * 2.0)]);
     MapStyle::new(GROUND).layers([
         MapLayer::areas("water", WATER),
         MapLayer::lines("streets", width(6.0), EDGE),

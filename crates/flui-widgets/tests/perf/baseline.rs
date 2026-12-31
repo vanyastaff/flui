@@ -17,6 +17,7 @@ use flui_testing::perf::Baselines;
 const SCENARIOS: &[&str] = &[
     "buttons_rebuilt",
     "caret_blink_in_10k_list",
+    "column_of_texts_scroll",
     "filter_3000_equal_rows",
     "filter_3000_keyed_rows",
     "filter_3000_memo_rows",
@@ -33,6 +34,7 @@ const SCENARIOS: &[&str] = &[
     "list_10k_scroll_one_screen",
     "list_10k_scroll_warm",
     "list_10k_scroll_within_a_row",
+    "list_of_texts_scroll",
     "list_scroll_under_a_pinned_header",
     "moving_gradient_heading",
     "not_shown_retry",

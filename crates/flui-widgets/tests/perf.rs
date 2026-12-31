@@ -312,15 +312,16 @@ fn perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band() {
     assert!(report.pipeline.frames_produced >= 1, "{report:#?}");
 }
 
-/// Frames that scroll a page by less than a row describe the way to the rows and the rows that an
-/// edge of the window or of the cache cuts, and deliver the scrollable and those rows: a row that
-/// only moved is kept, neither walked nor sent, and a pane beside the list costs nothing (ADR-0483).
+/// Frames that scroll a page by less than a row describe the way to the rows, and deliver the
+/// scrollable and the rows that an edge of the window cuts: a row that only moved is neither walked
+/// nor sent, one that is cut keeps its nodes, and a pane beside the list costs nothing (ADR-0483).
 #[test]
 fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
-    // Four rows are cut: of ten render nodes each where a row is three texts, of fifty where it is a
-    // shelf of cards, five of them in the window. A shelf that comes into the window tells of its six
-    // cards past the side besides: a reader stops at its edge (ADR-0483 §7).
-    const MOST: [(usize, u64); 4] = [(60, 12), (60, 12), (60, 12), (220, 26)];
+    // The scrollable and what is around it are described. Two rows are cut by the window: a row of three
+    // texts keeps its nodes, and a shelf of cards, which clips them itself, is described. A shelf that
+    // comes into the window tells of its six cards past the side besides: a reader stops at its edge
+    // (ADR-0483 §7).
+    const MOST: [(usize, u64); 4] = [(16, 12), (16, 12), (17, 12), (80, 26)];
     const COUNTS: [[&str; 2]; 4] = [
         ["column_described", "column_delivered"],
         ["list_described", "list_delivered"],
@@ -394,6 +395,50 @@ fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
             "the row that holds the list and the pane is all a pane of 200 rows adds"
         );
     }
+}
+
+/// Four frames that scroll a page of rows of text by a part of a row each, while something reads the
+/// tree. The rows that only moved are told by one look at each, which asks nothing of the heap, so a
+/// column of 200 rows asks for less than one allocation, in all the frames together, for each row it has
+/// more than a list that mounts those in view (ADR-0483 §2).
+#[test]
+fn perf_a_row_that_only_moved_costs_the_semantics_walk_no_allocation() {
+    const FRAMES: usize = 4;
+    /// The column has 200, the list mounts fewer than 40.
+    const MORE_ROWS: u64 = 160;
+    const SCENARIOS: [&str; 2] = ["column_of_texts_scroll", "list_of_texts_scroll"];
+    let pages = std::iter::zip(SCENARIOS, scrolled_pages::PAGES).map(|(scenario, (_, build))| {
+        let controller = ScrollController::new();
+        let mut host = HeadlessHost::new(HeadlessWindow::new(
+            scrolled_pages::WIDTH,
+            scrolled_pages::HEIGHT,
+        ));
+        host.attach(&build(controller.clone()))
+            .expect("a fresh host takes a root");
+        host.enable_semantics();
+        host.set_semantics_full_walk_check(false);
+        let mut at = 644.0;
+        let mut tick = || {
+            at += 3.0;
+            controller.jump_to(at).expect("no build is running");
+            let _ = host.pump(FRAME);
+        };
+        // The first jump brings its rows in; the next frames let the tables take their room.
+        for _ in 0..FRAMES {
+            tick();
+        }
+        let ((), cost) = measure(|| (0..FRAMES).for_each(|_| tick()));
+        let held = baseline::baselines().hold_measured(scenario, &[], &cost);
+        (cost.heap(), held)
+    });
+    let [(column, _column_held), (list, _list_held)] = pages
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("a page for each scenario"));
+    assert!(
+        column.allocations < list.allocations + MORE_ROWS,
+        "a row that only moved asks for memory: {column:?} for a column, {list:?} for a list"
+    );
 }
 
 /// A list scrolled within a row, by whole pixels a frame: its rows stand still in the space the
