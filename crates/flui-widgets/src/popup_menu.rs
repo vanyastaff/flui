@@ -285,7 +285,7 @@ impl Presenter {
 }
 
 /// The bounds of what `shown` is on, in the root's coordinates.
-fn rect_in_root(owner: &PipelineCell, shown: &SubtreeAnchor) -> Option<Rect> {
+pub(crate) fn rect_in_root(owner: &PipelineCell, shown: &SubtreeAnchor) -> Option<Rect> {
     let area = shown.get()?;
     owner
         .try_with_layout(|owner| {
@@ -297,7 +297,11 @@ fn rect_in_root(owner: &PipelineCell, shown: &SubtreeAnchor) -> Option<Rect> {
 }
 
 /// `in_root` in the coordinates of `overlay`.
-fn rect_in_overlay(owner: &PipelineCell, overlay: RenderId, in_root: Rect) -> Option<Rect> {
+pub(crate) fn rect_in_overlay(
+    owner: &PipelineCell,
+    overlay: RenderId,
+    in_root: Rect,
+) -> Option<Rect> {
     owner
         .try_with_layout(|owner| {
             let corner = |x: f64, y: f64| owner.global_to_local(overlay, Point::new(x, y), None);

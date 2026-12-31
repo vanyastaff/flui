@@ -1543,7 +1543,7 @@ Each item is absent for a stated reason, not by omission:
 | `SizeChangedLayoutNotifier` | It reports through a notification. `flui-view` has the transport (`element/notification.rs`) and no production listener widget or sender ("The notification transport has no production listener or sender", [gaps.md](../../../gaps.md)) | `GeometryObserver` (R19), or `LayoutBuilder` |
 | `_RenderSliverEnsureSemantics` | A node says by itself that it clips its children, from what the clips leave of each (`PendingSemanticsNode::form`), so no sliver has to be kept in the tree by hand | Nothing to do |
 | `_RenderScrollSemantics`, `_RenderSemanticsClipper` | The same rule: the clip may stand below the scroll view's node | Nothing to do |
-| `_RenderExclusiveMouseRegion` | Private to Flutter's tooltip; it belongs to a tooltip spec, with the tooltip widget FLUI does not have | `MouseRegion::opaque` |
+| `_RenderExclusiveMouseRegion` | Private to Flutter's tooltip. `RawTooltip` tells the tooltip around it to keep back instead | `MouseRegion::opaque` |
 | `_RenderCompositionCallback` | Flutter's way to track a text field's transform for the IME; FLUI's cursor-area loop is ADR-0030's | — |
 | Material and cupertino private render objects | Catalog work; the design lists the primitives they need | — |
 | Add-to-app embedding of FLUI in a native view | FLUI owns the process ("Add-to-app: no FLUI view inside an existing native app", [gaps.md](../../../gaps.md)); the reverse of R17 | — |

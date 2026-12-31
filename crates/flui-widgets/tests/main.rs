@@ -462,6 +462,8 @@ mod text_store_kit;
 mod toolbar_items;
 #[path = "toolbar_pages.rs"]
 mod toolbar_pages;
+#[path = "tooltip.rs"]
+mod tooltip;
 #[path = "transform_3d.rs"]
 mod transform_3d;
 #[path = "transition_route.rs"]
