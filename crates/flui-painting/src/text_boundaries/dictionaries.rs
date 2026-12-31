@@ -67,7 +67,7 @@ impl Dictionaries {
 }
 
 /// Whether the word `c` is in is told by a dictionary.
-pub(super) fn needs_a_dictionary(c: char) -> bool {
+fn needs_a_dictionary(c: char) -> bool {
     // Thai is the first of those scripts, and most text is before it.
     c >= '\u{e00}' && Properties::get(c).needs_dictionary_word_break()
 }

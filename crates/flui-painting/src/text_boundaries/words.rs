@@ -8,7 +8,7 @@ use icu_segmenter::iterators::GraphemeClusterBreakIterator;
 use icu_segmenter::options::WordBreakInvariantOptions;
 use icu_segmenter::scaffold::Utf8;
 
-use super::dictionaries::{Dictionaries, needs_a_dictionary};
+use super::dictionaries::Dictionaries;
 use super::grapheme_segmenter;
 
 /// Tells the words of a text by the dictionaries it was made with.
@@ -51,6 +51,8 @@ impl Words {
         let segmenter = self.segmenter.as_borrowed();
         let mut found = segmenter.segment_str(text);
         let mut start = 0;
+        // The end of the last grapheme that was looked up: no byte is read again for the next.
+        let mut past = 0;
         // The segment being cut: where it is, and those of its graphemes that are still to come.
         let mut cutting: Option<(
             Range<usize>,
@@ -70,8 +72,14 @@ impl Words {
                     return Some(cut.unwrap_or(end));
                 }
                 let end = found.next()?;
-                if is_inside_a_grapheme(text, start, end) {
+                if end < past {
                     continue;
+                }
+                if end > past {
+                    past = grapheme_end(text, start.max(past), end);
+                    if end < past {
+                        continue;
+                    }
                 }
                 let segment = start..end;
                 start = end;
@@ -85,15 +93,18 @@ impl Words {
     }
 }
 
-/// Whether `end`, a word boundary after `start`, is inside a grapheme of `text`, which it is only
-/// beside a character whose words a dictionary tells. `start` is a grapheme boundary.
-fn is_inside_a_grapheme(text: &str, start: usize, end: usize) -> bool {
-    (text[..end].ends_with(needs_a_dictionary) || text[end..].starts_with(needs_a_dictionary))
-        && grapheme_segmenter()
-            .segment_str(&text[start..])
-            .map(|at| start + at)
-            .find(|&at| at >= end)
-            != Some(end)
+/// The end of the grapheme of `text` that holds the character before `end`: `end`, or a place past it.
+/// `from` is a grapheme boundary before `end`.
+fn grapheme_end(text: &str, from: usize, end: usize) -> usize {
+    // No two of the characters before the combining marks are one grapheme, but for CR LF, and
+    // that is one word segment.
+    let stands_alone = |c| c < '\u{300}';
+    if text[..end].ends_with(stands_alone) && text[end..].starts_with(stands_alone) {
+        return end;
+    }
+    let mut ends = grapheme_segmenter().segment_str(&text[from..]);
+    ends.find(|&at| from + at >= end)
+        .map_or(text.len(), |at| from + at)
 }
 
 #[cfg(test)]
@@ -120,6 +131,30 @@ mod tests {
                 .map(|bounds| &text[bounds[0]..bounds[1]])
                 .collect();
             assert_eq!(found, words);
+        }
+    }
+
+    /// A number sign (U+0600) is one grapheme with the bracket or the space after it, and a virama joins
+    /// the letters beside it: none of those is told by a dictionary.
+    #[test]
+    fn no_word_ends_inside_a_grapheme() {
+        let chain = "\u{eb8}\u{301}".repeat(200);
+        for text in [
+            "\u{600}(",
+            "\u{605} a",
+            "ច\u{94D}क",
+            "か\u{3099}くせい",
+            &chain,
+        ] {
+            for words in [Words::of_this_build(), &Words::by(Dictionaries::NONE)] {
+                let graphemes: Vec<usize> = grapheme_segmenter().segment_str(text).collect();
+                let bounds: Vec<usize> = words.boundaries(text).collect();
+                assert!(
+                    bounds.iter().all(|at| graphemes.contains(at)),
+                    "{text}: {bounds:?}"
+                );
+                assert_eq!(bounds.last(), Some(&text.len()), "{text}");
+            }
         }
     }
 }

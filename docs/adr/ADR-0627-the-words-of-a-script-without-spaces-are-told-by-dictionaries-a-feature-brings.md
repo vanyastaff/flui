@@ -58,7 +58,8 @@ say where a line may end, so not the one of Chinese and Japanese: it changes no 
 for the word flags of its clusters, which FLUI does not read, at twice the time of its analysis (29 µs to 53 µs for
 400 ideographs). Those flags tell no word of a script whose dictionary Parley was not given.
 
-Parley is given them for every text with a character of Thai, Lao, Khmer or Burmese, in place of its own, which any
+Parley is given them for every text with a character of Thai, Lao, Khmer, Burmese or another script whose lines a
+dictionary tells, in place of its own, which any
 crate of an application may turn on. So FLUI knows where its lines may end, and a paragraph of Thai has a table of
 its line ends as any other (ADR-0491).
 
