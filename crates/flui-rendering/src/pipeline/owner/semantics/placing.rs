@@ -105,6 +105,10 @@ fn place_under(
                     child.origin = settled(child.window - window, child.origin);
                     kept.push(child.id);
                 }
+                SemanticsChild::Run(run) => {
+                    run.place_under(window, last);
+                    kept.extend(run.ids());
+                }
             }
         }
     });
@@ -125,6 +129,7 @@ fn space_its_children_ask_for(
 ) -> Option<Offset> {
     let answers = children.iter().filter_map(|child| {
         let was_child = match child {
+            SemanticsChild::Run(run) => return Some((run.space_asked_for(was, last)?, run.len())),
             SemanticsChild::Kept(kept) => kept.id,
             SemanticsChild::Built(built) => {
                 last.find_by_accessibility_id(identity_of(built.source, regions))?
@@ -133,30 +138,27 @@ fn space_its_children_ask_for(
         let was_child = last
             .get(was_child)
             .filter(|child| child.parent() == Some(was))?;
-        Some(match child {
+        let answer = match child {
+            SemanticsChild::Run(_) => return None,
             SemanticsChild::Kept(kept) => kept.window - was_child.origin(),
             // A walked child has no space yet, so its unclipped corner stands for it.
             SemanticsChild::Built(built) => {
                 let (now, then) = (built.reveal_rect.min, was_child.reveal_rect().min);
                 Offset::new(now.x - then.x, now.y - then.y) - was_child.origin()
             }
-        })
+        };
+        Some((answer, 1))
     });
-    // The majority, in one pass (Boyer and Moore, 1981).
+    // The majority, in one pass (Boyer and Moore, 1981), a run with a vote for each of its nodes.
     let mut standing = None;
     let mut lead = 0_usize;
-    for answer in answers {
+    for (answer, votes) in answers {
         match standing {
-            Some(candidate) if lead > 0 => {
-                if meets(answer, candidate) {
-                    lead += 1;
-                } else {
-                    lead -= 1;
-                }
-            }
+            Some(candidate) if meets(answer, candidate) => lead += votes,
+            Some(_) if lead >= votes => lead -= votes,
             _ => {
                 standing = Some(answer);
-                lead = 1;
+                lead = votes - lead;
             }
         }
     }
@@ -170,7 +172,7 @@ pub(super) fn meets(a: Offset, b: Offset) -> bool {
 
 /// `now`, or `last` where they differ by rounding alone, so a node that stayed is published as it
 /// was.
-fn settled(now: Offset, last: Offset) -> Offset {
+pub(super) fn settled(now: Offset, last: Offset) -> Offset {
     if meets(now, last) { last } else { now }
 }
 
@@ -248,10 +250,15 @@ fn insert_below(
     hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
 ) -> (SemanticsNode, Vec<SemanticsId>) {
     let (node, children) = semantics_node_parts(built, regions, hit_rects);
-    let children = children
-        .into_iter()
-        .map(|child| match child {
+    let mut ids = Vec::with_capacity(children.len());
+    for child in children {
+        ids.push(match child {
             SemanticsChild::Built(built) => insert_built_node(tree, *built, regions, hit_rects),
+            SemanticsChild::Run(run) => {
+                run.settle_in(tree);
+                ids.extend(run.ids());
+                continue;
+            }
             SemanticsChild::Kept(kept) => {
                 tree.set_origin(kept.id, kept.origin);
                 if kept.is_cut_anew
@@ -262,9 +269,9 @@ fn insert_below(
                 }
                 kept.id
             }
-        })
-        .collect();
-    (node, children)
+        });
+    }
+    (node, ids)
 }
 
 /// Splits an assembled node into its arena representation, in its own space, and its children; a

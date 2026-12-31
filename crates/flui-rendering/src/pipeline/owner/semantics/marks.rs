@@ -100,7 +100,8 @@ impl MarkedPaths {
             .copied()
     }
 
-    fn below(&self, id: RenderId) -> &[RenderId] {
+    /// The children of `id` that are noted or above a noted one.
+    pub(super) fn below(&self, id: RenderId) -> &[RenderId] {
         self.towards.get(&id).map_or(&[], SmallVec::as_slice)
     }
 }

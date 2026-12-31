@@ -18,11 +18,11 @@ use crate::kept_semantics::{
 };
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf, labelled};
 
-type SetClip = fn(&mut SemanticsContainer);
+pub(crate) type SetClip = fn(&mut SemanticsContainer);
 
 /// The first hundred pixels, as paint clips them, as authored bounds do and as a viewport shows
 /// them with a cache around.
-const HUNDRED: [(&str, SetClip); 3] = [
+pub(crate) const HUNDRED: [(&str, SetClip); 3] = [
     ("paint", |holder| {
         holder.paint_clip = Some(Rect::from_ltrb(0.0, 0.0, 200.0, 100.0));
     }),
@@ -35,7 +35,7 @@ const HUNDRED: [(&str, SetClip); 3] = [
     }),
 ];
 
-fn moved(name: &'static str) -> TreeNode {
+pub(crate) fn moved(name: &'static str) -> TreeNode {
     box_node(Mounted::new(RenderTransform::new(Matrix4::IDENTITY))).label(name)
 }
 
@@ -49,7 +49,7 @@ fn no_node(children: impl IntoIterator<Item = TreeNode>) -> TreeNode {
 }
 
 /// `child` in "content", which moves under the clip that `set` gives the holder.
-fn under(set: SetClip, child: TreeNode) -> FrameRun {
+pub(crate) fn under(set: SetClip, child: TreeNode) -> FrameRun {
     let mut holder = SemanticsContainer::default()
         .with_boundary()
         .with_side(200.0);
@@ -375,7 +375,7 @@ fn a_node_is_described_again_when_the_clip_uncovers_a_whole_child() {
 
 /// `child` in "content" beside a row, in a viewport a hundred pixels high with a cache of fifty
 /// around, under a node that can scroll to what is in it.
-fn revealable(child: TreeNode) -> FrameRun {
+pub(crate) fn revealable(child: TreeNode) -> FrameRun {
     under(
         |holder| {
             let mut reveals = SemanticsConfiguration::new();
@@ -518,6 +518,39 @@ fn a_row_with_more_to_cut_than_its_rect_is_described_again() {
         }
         assert!(whole > 3, "{name}: a cut row is walked");
     }
+}
+
+/// A row that came to hold a node of its own is walked where an edge cuts it, though nothing above it
+/// was when it did: the clip cuts what it holds too.
+///
+/// Red-check: let the nodes above a row stand that no longer follows the clips.
+/// ```diff
+/// src/pipeline/owner/semantics/kept.rs
+/// -                        && (now.facts.follows_clips || !was.facts.follows_clips)
+/// +
+/// ```
+#[test]
+fn a_row_that_came_to_hold_a_region_is_described_again_where_it_is_cut() {
+    let row = SemanticsContainer::default()
+        .with_boundary()
+        .with_side(40.0);
+    let rows = no_node([box_node(row).label("row"), leaf("a")]).label("rows");
+    let mut run = revealable(rows);
+    move_to(&mut run, "content", down(10.0));
+    run.pump();
+    edit_container(&mut run, "row", |row| {
+        let inside = SemanticsRegion::new(
+            SemanticsRegionKey(1),
+            Rect::from_ltrb(0.0, 0.0, 40.0, 40.0),
+            labelled("inside"),
+        );
+        row.regions = vec![inside];
+    });
+    run.pump();
+    // The edge of the window cuts the row and the region in it.
+    move_to(&mut run, "content", down(80.0));
+    run.pump();
+    assert_eq!(published(&run, "row").1.bottom(), 100.0);
 }
 
 /// Rows of a scrollable, at random places under a clip of random height and changed at random: each

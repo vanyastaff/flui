@@ -19,7 +19,8 @@
   rect anew, asks nothing of the cache's clip about a row that can be scrolled to, and compares what
   siblings share once; such a row was described again, and each child was compared alone.
   It also keeps a node that a layout went through and left as it was; a laid-out node was described
-  again with all it holds beside the change.
+  again with all it holds beside the change. It takes the children of a node with many in runs of
+  sixteen; each was looked at in every pass.
 - **Sources:** `flutter/flutter@3.50.4`, `packages/flutter/lib/src/rendering/object.dart:6119-6153`,
   `:6222-6237` and `:6471-6479`, `semantics/semantics.dart:2907-2937`, and its issues
   [#189124](https://github.com/flutter/flutter/issues/189124),
@@ -136,6 +137,16 @@ translation, one set of clips and one context. The walk compares those with the 
 them. The next ones whose records name the same surroundings are asked only whether the clips take
 anything from what they reach, before the move or after it.
 
+A node with 32 children or more has them taken in runs. When a pass keeps, just as they are, the children
+in sixteen neighbouring slots, none of which ranks or bars its siblings, it notes what they contributed
+together: their nodes, the rect around all they reach and the one around all that is shown of them.
+Where the node was neither marked nor laid out since and nothing in the run is marked, the next walk asks
+the conditions above once, of the run's first child and of that rect, and then only looks each node up
+in the arena. The nodes above and the placing read the run as one. So a scroll goes over the rows of a long
+page one by one only in the runs an edge of the window cuts. A row that shows where it stands in a set, or
+that holds a popup, is in no run. A subtree of 32 nodes or more that an edge cuts is walked, down to where
+its runs are, since cutting each of its nodes costs more.
+
 A child has a record where its parent has other children. An only child is walked with its parent and
 gets one when either of the two is marked or the parent is laid out, and keeps it from then on: another mark is likely to
 follow, as in an animation, so from its second frame on a slide keeps all it moves with one lookup
@@ -153,7 +164,7 @@ subtrees that hold a control named from above.
 A change that is not seen from above stops there. A node that is unmarked and stands where it stood
 walks only its children on the way to a mark. If each contributes what it did, the node does too, and
 its other children are not even looked up. A child contributes what it did when it has the same nodes
-in the same order at the same rects in the window, the same part in the sets and tables above, the
+in the same order at the same rects in the window, each still cut by its rect alone if it was, the same part in the sets and tables above, the
 same barrier, and the same reach as far as a clip above asks, and when it has not become a control an
 annotation above can name. Its new nodes take the places of the
 last ones in the arena, under the same ids and parents. Otherwise the node is assembled from all its
