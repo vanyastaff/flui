@@ -5,7 +5,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flui_map::{Attribution, ByZoom, MapCamera, MapLayer, MapStyle, MapView, VectorSource};
+use flui_map::{
+    Attribution, ByZoom, Map, MapCamera, MapLayer, MapStyle, MapView, TileSource, VectorSource,
+};
 use flui_painting::{DrawOp, GlyphFill, ShapedParagraph};
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 use flui_sdk::animation::MotionOverride;
@@ -33,12 +35,7 @@ fn street(name: &'static str, line: &[[i32; 2]]) -> Feature {
 
 /// A world whose every tile of levels 0 to 2 but those of `only` is empty, and has `places` and `streets`
 /// there.
-fn world(
-    only: &[(u8, u8, u8)],
-    (places, streets): (Vec<Feature>, Vec<Feature>),
-    camera: MapCamera,
-    style: impl Fn() -> MapStyle + 'static,
-) -> World {
+fn server(only: &[(u8, u8, u8)], places: Vec<Feature>, streets: Vec<Feature>) -> ScriptedHttp {
     let server = ScriptedHttp::new();
     let full = tile(&[("places", 4096, places), ("streets", 4096, streets)]);
     let empty = tile(&[("nothing", 4096, vec![])]);
@@ -50,18 +47,27 @@ fn world(
             server.respond(address, ScriptedResponse::ok(bytes));
         }
     }
-    World::in_window(
-        server,
-        camera,
-        WindowSpec::new(VIEW, VIEW),
-        move |map, _| {
-            let words = Attribution::new("© nobody");
-            let source =
-                VectorSource::try_new("https://words.test/{z}/{x}/{y}.mvt", words, style())
-                    .and_then(|source| source.try_levels(0..=2));
-            MapView::new(map, source.expect("a source"))
-        },
-    )
+    server
+}
+
+fn world(
+    only: &[(u8, u8, u8)],
+    (places, streets): (Vec<Feature>, Vec<Feature>),
+    camera: MapCamera,
+    style: impl Fn() -> MapStyle + 'static,
+) -> World {
+    let server = server(only, places, streets);
+    World::in_window(server, camera, WindowSpec::new(VIEW, VIEW), shows(style))
+}
+
+/// A map of the server's tiles in `style`.
+fn shows(style: impl Fn() -> MapStyle + 'static) -> impl Fn(&Map, TileSource) -> MapView + 'static {
+    move |map, _| {
+        let words = Attribution::new("© nobody");
+        let source = VectorSource::try_new("https://words.test/{z}/{x}/{y}.mvt", words, style())
+            .and_then(|source| source.try_levels(0..=2));
+        MapView::new(map, source.expect("a source"))
+    }
 }
 
 /// Places over streets.
@@ -327,23 +333,34 @@ fn a_turned_map_is_read_from_left_to_right() {
 /// Red-check: a word that was there is not known again.
 /// ```diff
 /// src/words.rs
-/// -                    && shown.says == name.says
-/// +                    && shown.says != name.says
+/// -            let comes = was.map_or(begins, |(was, _)| old.swap_remove(was).comes);
+/// +            let comes = begins;
 /// ```
 #[test]
 fn a_name_stays_over_the_levels_and_goes_with_a_pan() {
-    // The same place in the tile of level 0 and in the one of level 1.
-    let server_places = |at| (vec![place("Sintra", 1.0, at)], vec![]);
-    let mut world = world(
-        &[(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 1, 1)],
-        server_places([2048, 2048]),
-        camera(0.0, 0.0, 1.9),
-        style,
-    );
+    let places = vec![place("Sintra", 1.0, [2048, 2048])];
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.9), style);
     until(&mut world, &["Sintra"]);
     world.until_quiet();
     let before = words(&mut world);
     before[0].stands_at(256.0, 256.0);
+
+    // The same place in the next level: the first corner of its last tile.
+    let corner = tile(&[("places", 4096, vec![place("Sintra", 1.0, [0, 0])])]);
+    (world.server).respond("https://words.test/1/1/1.mvt", ScriptedResponse::ok(corner));
+    // Its tiles are asked for from here on.
+    world.map().jump_to(camera(0.0, 0.0, 2.05));
+    for _ in 0..60 {
+        world.t.pump();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let shown = words(&mut world);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].color, INK);
+        shown[0].stands_at(256.0, 256.0);
+    }
+    world.map().jump_to(camera(0.0, 0.0, 1.9));
+    world.until_quiet();
+    let before = words(&mut world);
 
     // A quarter of a view to the east.
     world.map().jump_to(camera(0.0, 40.0, 1.9));
@@ -466,4 +483,167 @@ fn a_word_is_there_at_once_for_who_asked_for_less_motion() {
         );
         shown.iter().any(|word| word.color == Color::RED)
     });
+}
+
+/// More names than are shaped in a frame: those there are stay as they are while a finger moves them,
+/// and none is shaped or painted again.
+///
+/// Red-check: the words are painted with what moves them.
+/// ```diff
+/// src/view.rs
+/// -                        RepaintBoundary::new()
+/// +                        flui_sdk::widgets::SizedBox::expand()
+/// ```
+#[test]
+fn a_pan_shapes_none_of_many_words_again() {
+    let mut names = Vec::new();
+    for row in 0..6_i32 {
+        for column in 0..6_i32 {
+            let name = format!("P{row}{column}").leak();
+            names.push(place(name, 1.0, [400 + 660 * column, 400 + 660 * row]));
+        }
+    }
+    let server = server(&[(0, 0, 0)], names, vec![]);
+    let from = camera(0.0, 0.0, 1.3);
+    let window = WindowSpec::new(VIEW, VIEW);
+    let mut world = World::in_a_page_that_does_not_look(server, from, window, shows(style));
+    world.until("all are here", |world| {
+        let shown = words(world);
+        shown.len() > 24 && shown.iter().all(|word| word.color == INK)
+    });
+    world.until_quiet();
+    let before = words(&mut world);
+    // Under a finger the map is a layer of its own, and at rest it is none.
+    for east in [2.0, 4.0, 6.0] {
+        world.map().jump_to(camera(0.0, east, 1.3));
+        for _ in 0..3 {
+            world.t.pump();
+            let after = words(&mut world);
+            assert_eq!(after.len(), before.len());
+            let by = 256.0 * 1.3_f64.exp2() * east / 360.0;
+            for (before, after) in before.iter().zip(&after) {
+                assert!(Arc::ptr_eq(&before.text, &after.text), "{}", after.says);
+                let moved = before.middle() - after.middle();
+                assert!((moved - Offset::new(by, 0.0)).distance() < 1.0, "{moved:?}");
+            }
+        }
+    }
+}
+
+/// A tile that comes after a pan has the words painted where the map is by then.
+///
+/// Red-check: the matrix of the words hears of the camera alone.
+/// ```diff
+/// src/sheet.rs
+/// -        let painted = (self.0.words.changed).listen_with_recovery(Rc::clone(&relay));
+/// +        let painted = Subscription::inert();
+/// ```
+#[test]
+fn a_late_tile_leaves_the_words_on_their_places() {
+    let server = server(
+        &[(1, 0, 0), (1, 1, 1)],
+        vec![place("Sintra", 1.0, [3072, 3072])],
+        vec![],
+    );
+    let late = "https://words.test/1/1/1.mvt";
+    server.hold(late);
+    let window = WindowSpec::new(VIEW, VIEW);
+    let from = camera(0.0, 0.0, 2.0);
+    let mut world = World::in_a_page_that_does_not_look(server, from, window, shows(style));
+    until(&mut world, &["Sintra"]);
+    for _ in 0..40 {
+        world.t.pump();
+    }
+    let east = 36.0 * 360.0 / 1024.0;
+    world.map().jump_to(camera(0.0, east, 2.0));
+    for _ in 0..40 {
+        world.t.pump();
+    }
+    words(&mut world)[0].stands_at(128.0 - 36.0, 128.0);
+    world.server.release(late);
+    until(&mut world, &["Sintra", "Sintra"]);
+    let shown = words(&mut world);
+    shown[0].stands_at(128.0 - 36.0, 128.0);
+    shown[1].stands_at(640.0 - 36.0, 640.0);
+}
+
+/// Another colour is the next frame's: no word goes and comes in again.
+///
+/// Red-check: any other style writes other words.
+/// ```diff
+/// src/sheet.rs
+/// -            self.words.restyle(is_as_before);
+/// +            self.words.restyle(false);
+/// ```
+#[test]
+fn another_colour_leaves_the_words_there() {
+    let ink = Rc::new(Cell::new(INK));
+    let of_words = Rc::clone(&ink);
+    let style = move || {
+        let ink = of_words.get();
+        MapStyle::new(GROUND).layer(MapLayer::words("places", 14.0, ink).halo(HALO, 1.5))
+    };
+    let places = vec![place("Sintra", 1.0, [2048, 2048])];
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.0), style);
+    until(&mut world, &["Sintra"]);
+    world.until_quiet();
+    let before = words(&mut world);
+    for red in [0x40, 0x80, 0xC0] {
+        ink.set(Color::rgb(red, 0, 0));
+        // The page reads where the map is, and is built again.
+        world.map().jump_to(camera(0.0, f64::from(red) * 1e-5, 1.0));
+        world.t.pump();
+        world.t.pump();
+        let after = words(&mut world);
+        assert_eq!(after[0].color, ink.get());
+        assert!(Arc::ptr_eq(&before[0].text, &after[0].text));
+    }
+}
+
+/// Two of one name are two, and a square has its name beside a street that is named for it.
+#[test]
+fn things_of_one_name_are_each_named() {
+    let places = vec![
+        place("12", 1.0, [2048, 1024]),
+        place("12", 1.0, [2368, 1024]),
+        place("Rossio", 1.0, [2048, 2048]),
+    ];
+    let streets = vec![street("Rossio", &[[1024, 2400], [3072, 2400]])];
+    let mut world = world(
+        &[(0, 0, 0)],
+        (places, streets),
+        camera(0.0, 0.0, 1.0),
+        style,
+    );
+    until(&mut world, &["12", "12", "Rossio", "Rossio"]);
+}
+
+/// Round the world the words go along, from one copy of it into the next.
+#[test]
+fn words_go_round_the_world() {
+    let places = vec![place("Taveuni", 1.0, [4000, 2048])];
+    let mut world = world(
+        &[(1, 1, 0)],
+        (places, vec![]),
+        camera(40.0, 178.0, 2.0),
+        style,
+    );
+    until(&mut world, &["Taveuni"]);
+    world.until_quiet();
+    let before = words(&mut world)[0].middle();
+    for step in 1..=40 {
+        let east = 178.0 + f64::from(step) * 0.2;
+        let east = if east > 180.0 { east - 360.0 } else { east };
+        world.map().jump_to(camera(40.0, east, 2.0));
+        world.t.pump();
+        let shown = words(&mut world);
+        assert_eq!(shown.len(), 1, "{step}");
+        let by = f64::from(step) * 0.2 * 1024.0 / 360.0;
+        let moved = before - shown[0].middle();
+        assert!(
+            (moved - Offset::new(by, 0.0)).distance() < 1.0,
+            "{step}: {moved:?}"
+        );
+        assert_eq!(shown[0].color, INK);
+    }
 }

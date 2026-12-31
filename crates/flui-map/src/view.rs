@@ -22,7 +22,7 @@ use flui_sdk::widgets::scene::{SceneGestures, SceneInput};
 use flui_sdk::widgets::{
     Alternative, ClipRect, ColoredBox, ControlPlacement, ControlSpec, CustomPaint,
     GestureAlternatives, GestureCommand, GestureDetector, LayoutBuilder, MatrixTransition, Padding,
-    Positioned, Semantics, SizedBox, Stack, Text, WheelScaleGate, ZoomIntent,
+    Positioned, RepaintBoundary, Semantics, SizedBox, Stack, Text, WheelScaleGate, ZoomIntent,
 };
 
 use crate::geo::GeoPoint;
@@ -30,7 +30,7 @@ use crate::loader::Services;
 use crate::map::{Map, Seen};
 use crate::markers::{MapMarker, pins};
 use crate::rules::MapRules;
-use crate::sheet::{Look, Sheet, SheetMatrix, SheetPainter, WordsMatrix, WordsPainter};
+use crate::sheet::{Look, Next, Sheet, SheetMatrix, SheetPainter, WordsMatrix, WordsPainter};
 use crate::source::MapSource;
 
 /// How often at least the list is made while a tile comes in: at each frame of a run this long,
@@ -316,7 +316,11 @@ impl Laid {
             let words = sheet.has_words().then(|| {
                 let sheet = Rc::clone(&sheet);
                 MatrixTransition::new(Rc::new(WordsMatrix(Rc::clone(&sheet))))
-                    .child(CustomPaint::new().painter(WordsPainter { sheet }))
+                    // What moves them does not paint them.
+                    .child(
+                        RepaintBoundary::new()
+                            .child(CustomPaint::new().painter(WordsPainter { sheet })),
+                    )
                     .boxed()
             });
             let ground = MatrixTransition::new(Rc::new(SheetMatrix(Rc::clone(&sheet))))
@@ -378,8 +382,11 @@ impl Laid {
             &view.source,
             look,
             services,
-            move |coming| {
-                if !coming || clock.is_animating() || clock.forward_from(0.0).is_ok() {
+            move |next| {
+                if next == Next::Rest
+                    || clock.is_animating()
+                    || (next == Next::Look && clock.forward_from(0.0).is_ok())
+                {
                     return;
                 }
                 // A clock is not started while the view is built.

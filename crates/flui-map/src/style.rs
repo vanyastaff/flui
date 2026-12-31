@@ -123,6 +123,23 @@ impl MapStyle {
     pub(crate) fn there_at(&self, zoom: f64) -> usize {
         self.layers.iter().filter(|it| it.is_at(zoom)).count()
     }
+
+    /// Whether `other` writes the same words the same way, but for their colours: the same layers of
+    /// words at the same places among all layers.
+    pub(crate) fn writes_as(&self, other: &Self) -> bool {
+        let written = |style: &Self| -> Vec<_> {
+            (style.drawn().enumerate())
+                .filter(|(_, (layer, _))| layer.is_words())
+                .map(|(at, (layer, _))| {
+                    let reach = layer.halo_drawn().map(|(_, width)| (Color::BLACK, width));
+                    let mut layer = layer.clone();
+                    (layer.color, layer.lettering.halo) = (Color::BLACK, reach);
+                    (at, layer)
+                })
+                .collect()
+        };
+        self.language == other.language && written(self) == written(other)
+    }
 }
 
 /// One layer of a [`MapStyle`]: shapes of one layer of the tiles, in one colour.

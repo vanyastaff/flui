@@ -9,7 +9,9 @@ use smallvec::SmallVec;
 const NAMES: usize = 8192;
 /// A name longer than this, in bytes, is no name.
 const LETTERS: usize = 160;
-/// How many pieces that meet in one place are looked at to go on.
+/// The most points of streets one pick takes out of a tile.
+const POINTS: usize = 1 << 16;
+/// How many pieces that meet in one place may go on in each other.
 const MEET: usize = 8;
 
 /// One name.
@@ -20,9 +22,17 @@ pub(crate) struct Name {
     pub(crate) rank: f64,
     /// One point, or the line the name goes along, in points of the tile.
     pub(crate) points: Box<[[f32; 2]]>,
+    /// The least and the greatest of them.
+    within: [[f32; 2]; 2],
 }
 
 impl Name {
+    /// The corners of the box its line lies in, going round.
+    pub(crate) fn corners(&self) -> [[f32; 2]; 4] {
+        let [[left, top], [right, bottom]] = self.within;
+        [[left, top], [right, top], [right, bottom], [left, bottom]]
+    }
+
     pub(crate) fn held_bytes(&self) -> usize {
         // Two counts stand before the text.
         size_of::<Self>() + size_of_val(&*self.points) + self.says.len() + 16
@@ -42,6 +52,7 @@ pub(crate) struct Names<'t> {
     places: Vec<Name>,
     streets: FxHashMap<&'t str, Street>,
     pieces: usize,
+    points: usize,
 }
 
 impl<'t> Names<'t> {
@@ -57,19 +68,21 @@ impl<'t> Names<'t> {
                 says: says.into(),
                 rank,
                 points: [point].into(),
+                within: [point, point],
             });
         }
     }
 
     /// A name along `piece`, which may be a part of a longer line.
     pub(crate) fn along(&mut self, says: &'t str, rank: f64, piece: &[[f32; 2]]) {
-        if piece.len() < 2 || !self.has_room_for(says) {
+        if piece.len() < 2 || !self.has_room_for(says) || self.points + piece.len() > POINTS {
             return;
         }
         let mut piece = piece.to_vec();
         piece.dedup();
         if piece.len() > 1 {
             self.pieces += 1;
+            self.points += piece.len();
             let street = self.streets.entry(says).or_default();
             street.rank = street.rank.max(rank);
             street.pieces.push(piece);
@@ -85,6 +98,12 @@ impl<'t> Names<'t> {
             names.extend(joined(street.pieces).into_iter().map(|line| Name {
                 says: Arc::clone(&says),
                 rank: street.rank,
+                within: line.iter().fold([line[0], line[0]], |[least, most], at| {
+                    [
+                        [least[0].min(at[0]), least[1].min(at[1])],
+                        [most[0].max(at[0]), most[1].max(at[1])],
+                    ]
+                }),
                 points: line.into(),
             }));
         }
@@ -106,7 +125,10 @@ fn joined(mut pieces: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
     let mut ends: FxHashMap<[u32; 2], SmallVec<[usize; 4]>> = FxHashMap::default();
     for (at, piece) in pieces.iter().enumerate() {
         for end in [piece[0], piece[piece.len() - 1]] {
-            ends.entry(key(end)).or_default().push(at);
+            let here = ends.entry(key(end)).or_default();
+            if here.len() < MEET {
+                here.push(at);
+            }
         }
     }
     let mut lines = Vec::new();
@@ -158,7 +180,7 @@ fn next_of(
         let on = way(end, next);
         own[0].mul_add(on[0], own[1] * on[1])
     };
-    (here.iter().take(MEET))
+    here.iter()
         .map(|at| (*at, straight(at)))
         .filter(|(_, straight)| *straight > 0.0)
         .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -221,6 +243,13 @@ mod tests {
         }
         let ring = finished(names);
         assert!(ring.len() < corners.len(), "{ring:?}");
+        let mut names = Names::default();
+        let line: Vec<_> = (0..1000).map(|at| [at as f32, 0.0]).collect();
+        for _ in 0..100 {
+            names.along("Estrada", 0.0, &line);
+        }
+        let points: usize = finished(names).iter().map(|name| name.points.len()).sum();
+        assert!((POINTS - 1000..=POINTS).contains(&points), "{points}");
         let mut names = Names::default();
         let long = "a".repeat(LETTERS + 1);
         names.at(&long, 0.0, [1.0, 1.0]);

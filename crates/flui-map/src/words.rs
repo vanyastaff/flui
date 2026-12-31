@@ -47,6 +47,9 @@ const LEAST: f64 = 6.0;
 const APART: f64 = 320.0;
 /// Two places of one name that are nearer are one, said by two tiles.
 const ONE_PLACE: f64 = 48.0;
+/// The most places for words, and points of streets, that are looked at for one view.
+const CANDIDATES: usize = 8192;
+const POINTS: usize = 1 << 17;
 /// How often a street is halved to find places for its name, at most.
 const HALVED: u32 = 6;
 /// The most a street may turn under a word: at one corner, and in all, as cosines of 40 degrees and as
@@ -108,6 +111,8 @@ struct State {
     placed: Option<Moment>,
     /// They have to be placed anew.
     is_due: bool,
+    /// The colours are others.
+    is_recoloured: bool,
     /// Some were left to shape for the next frame.
     is_unfinished: bool,
     shown: Vec<Shown>,
@@ -157,13 +162,22 @@ impl Words {
         }
     }
 
-    /// The style is another: nothing that was shaped or placed holds.
-    pub(crate) fn forget(&self) {
+    /// The style is another: what was shaped and placed holds if it `writes_as_before`, in other colours.
+    pub(crate) fn restyle(&self, writes_as_before: bool) {
         let mut state = self.state.borrow_mut();
-        let old = std::mem::take(&mut *state);
-        state.drawn = old.drawn;
-        drop(state);
-        drop(old);
+        state.is_recoloured = true;
+        if !writes_as_before {
+            let drawn = state.drawn;
+            let old = std::mem::replace(
+                &mut *state,
+                State {
+                    drawn,
+                    ..State::default()
+                },
+            );
+            drop(state);
+            drop(old);
+        }
     }
 
     /// The map stands as `moment` says. Asks for another picture where one is needed, and answers whether
@@ -183,7 +197,10 @@ impl Words {
         let is_due = is_stale && !state.placed.is_some_and(|placed| has_to_wait(&placed));
         // Until it is painted as it stays: `paint` clears both.
         let fades = (state.shown.iter()).any(|it| it.comes.is_some() || it.goes.is_some());
-        let is_other = is_due || fades || !state.drawn.is_some_and(|it| it.is_moved_to(&moment));
+        let is_other = is_due
+            || fades
+            || std::mem::take(&mut state.is_recoloured)
+            || !state.drawn.is_some_and(|it| it.is_moved_to(&moment));
         if is_other {
             state.draw_at(moment);
             state.is_due |= is_due;
@@ -214,7 +231,6 @@ impl Words {
     }
 
     /// Paints the words of `tiles`, placing them first where that is due. Whether the next frame has to
-    /// look again. Whether the next frame has to
     /// look again.
     pub(crate) fn paint<'t>(
         &self,
@@ -226,8 +242,9 @@ impl Words {
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
         if self.asked.take().is_none() {
+            // They are placed in the next picture, for which the map is asked where it stands.
             state.shaped = Shaped::default();
-            state.is_due = true;
+            state.placed = None;
         }
         let moment = Moment {
             now: now.now,
@@ -293,6 +310,8 @@ struct Candidate<'t> {
     name: &'t Name,
     /// It is there already.
     is_shown: bool,
+    /// The level of its tile.
+    level: u8,
     /// How often its street was halved for this place.
     halved: u32,
     at: Place,
@@ -359,24 +378,33 @@ impl State {
         self.is_unfinished = false;
         let mut left = SHAPED_A_FRAME;
         let mut standing: Vec<(usize, &Name, Standing)> = Vec::new();
-        let mut places: FxHashMap<&str, SmallVec<[Offset<f64>; 2]>> = FxHashMap::default();
+        // Where names stand: of streets by what they say, for the parts of one may be of two layers, and
+        // of places by their layer too, with the level of the tile that says so.
+        let mut streets: FxHashMap<&str, SmallVec<[Offset<f64>; 2]>> = FxHashMap::default();
+        type Places = SmallVec<[(Offset<f64>, u8); 2]>;
+        let mut places: FxHashMap<(usize, &str), Places> = FxHashMap::default();
         for candidate in &candidates {
-            let Candidate { layer, name, .. } = *candidate;
-            let (middle, apart) = match &candidate.at {
-                Place::Over(at) => (*at, ONE_PLACE),
-                Place::Along { points, far } => (way(&self.points[points.clone()], *far), APART),
-            };
-            let is_near = |other: &Offset<f64>| (*other - middle).distance() < apart;
-            if places
-                .get(&*name.says)
-                .is_some_and(|it| it.iter().any(is_near))
-            {
-                continue;
-            }
-            if matches!(candidate.at, Place::Over(_)) && self.room.is_taken(middle) {
-                continue;
-            }
+            let Candidate {
+                layer, name, level, ..
+            } = *candidate;
             let along = matches!(candidate.at, Place::Along { .. });
+            let is_there = match &candidate.at {
+                Place::Along { points, far } => {
+                    let middle = way(&self.points[points.clone()], *far);
+                    (streets.get(&*name.says).into_iter().flatten())
+                        .any(|other| (*other - middle).distance() < APART)
+                }
+                // In one level a place is in one tile, and two of one name are two.
+                Place::Over(at) => {
+                    self.room.is_taken(*at)
+                        || (places.get(&(layer, &*name.says)).into_iter().flatten()).any(
+                            |(other, of)| *of != level && (*other - *at).distance() < ONE_PLACE,
+                        )
+                }
+            };
+            if is_there {
+                continue;
+            }
             let Some((drawn, _)) = style.drawn().nth(layer) else {
                 continue;
             };
@@ -395,7 +423,12 @@ impl State {
                 }
             };
             if let Some(stands) = stands {
-                places.entry(&name.says).or_default().push(stands.middle);
+                if along {
+                    streets.entry(&name.says).or_default().push(stands.middle);
+                } else {
+                    let there = places.entry((layer, &name.says)).or_default();
+                    there.push((stands.middle, level));
+                }
                 standing.push((layer, name, stands));
             }
         }
@@ -417,13 +450,15 @@ impl State {
         old.retain(|shown| shown.goes.is_none() || shown.fades(moment.now));
         let begins = (!moment.is_still).then_some(moment.now);
         for (layer, name, stands) in standing {
-            let was = old.iter().position(|shown| {
-                shown.goes.is_none()
-                    && shown.layer == layer
-                    && shown.says == name.says
-                    && (moment.view_of(shown.anchor) - stands.middle).distance() < ONE_PLACE
-            });
-            let comes = was.map_or(begins, |was| old.swap_remove(was).comes);
+            let away = |shown: &Shown| (moment.view_of(shown.anchor) - stands.middle).distance();
+            let was = (old.iter().enumerate())
+                .filter(|(_, shown)| {
+                    shown.goes.is_none() && shown.layer == layer && shown.says == name.says
+                })
+                .map(|(at, shown)| (at, away(shown)))
+                .filter(|(_, away)| *away < ONE_PLACE)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let comes = was.map_or(begins, |(was, _)| old.swap_remove(was).comes);
             let anchor = moment
                 .camera
                 .to_world(stands.middle - moment.beside, moment.view);
@@ -467,19 +502,24 @@ impl State {
         let area = Rect::from_origin_size(Point::ZERO, moment.view).inflate(PAST, PAST);
         self.points.clear();
         let mut candidates = Vec::new();
-        for (cell, tile) in tiles {
-            let to_view = TileToView::new(cell, moment);
-            for &(layer, pick, least, size) in &layers {
+        let tiles: SmallVec<[_; 16]> = tiles.collect();
+        for &(layer, pick, least, size) in layers.iter().rev() {
+            for &(cell, tile) in &tiles {
+                let to_view = TileToView::new(cell, moment);
                 let Shape::Words(names) = tile.shape(pick) else {
                     continue;
                 };
                 let is_named = |name: &&Name| least.is_none_or(|least| name.rank >= least);
                 for name in names.iter().filter(is_named) {
+                    if candidates.len() >= CANDIDATES || self.points.len() >= POINTS {
+                        return candidates;
+                    }
                     if let [point] = *name.points {
                         let at = to_view.map(point);
                         if area.contains(Point::from(at)) {
                             candidates.push(Candidate {
                                 layer,
+                                level: cell.level,
                                 name,
                                 is_shown: self.is_shown(layer, name, at, moment),
                                 halved: 0,
@@ -487,7 +527,8 @@ impl State {
                             });
                         }
                     } else {
-                        self.along(layer, name, size, &to_view, area, moment, &mut candidates);
+                        let from = (layer, cell.level);
+                        self.along(from, name, size, &to_view, area, moment, &mut candidates);
                     }
                 }
             }
@@ -510,7 +551,7 @@ impl State {
     #[expect(clippy::too_many_arguments, reason = "one step of `candidates`")]
     fn along<'t>(
         &mut self,
-        layer: usize,
+        (layer, level): (usize, u8),
         name: &'t Name,
         size: f64,
         to_view: &TileToView,
@@ -519,6 +560,20 @@ impl State {
         candidates: &mut Vec<Candidate<'t>>,
     ) {
         let begins = self.points.len();
+        let corners = name.corners().map(|at| to_view.map(at));
+        let [first, ..] = corners;
+        let bounds = corners
+            .iter()
+            .fold(Rect::from_ltwh(first.dx, first.dy, 0.0, 0.0), |all, at| {
+                all.union(&Rect::from_ltwh(at.dx, at.dy, 0.0, 0.0))
+            });
+        let is_seen = bounds.left() <= area.right()
+            && bounds.right() >= area.left()
+            && bounds.top() <= area.bottom()
+            && bounds.bottom() >= area.top();
+        if !is_seen {
+            return;
+        }
         let mut far = 0.0;
         let mut last = to_view.map(name.points[0]);
         for &point in &name.points {
@@ -531,21 +586,14 @@ impl State {
         // A letter is a third of its height wide at least: a street much shorter has no room.
         let letters = name.says.chars().count() as f64;
         let line = &self.points[points.clone()];
-        let bounds = line.iter().skip(1).fold(
-            Rect::from_ltwh(line[0].0.dx, line[0].0.dy, 0.0, 0.0),
-            |all, (at, _)| all.union(&Rect::from_ltwh(at.dx, at.dy, 0.0, 0.0)),
-        );
-        let is_seen = bounds.left() <= area.right()
-            && bounds.right() >= area.left()
-            && bounds.top() <= area.bottom()
-            && bounds.bottom() >= area.top();
-        if far < letters * size / 3.0 || !is_seen {
+        if far < letters * size / 3.0 {
             self.points.truncate(begins);
             return;
         }
         let mut add = |far: f64, is_shown: bool, halved: u32| {
             candidates.push(Candidate {
                 layer,
+                level,
                 name,
                 is_shown,
                 halved,

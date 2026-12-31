@@ -68,6 +68,17 @@ pub(crate) struct Look {
     pub(crate) is_still: bool,
 }
 
+/// What the clock of a [`Sheet`] has to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Nothing comes in.
+    Rest,
+    /// The next frame has to look again.
+    Look,
+    /// The same, told while a frame is painted: nothing may hear of it before that is done.
+    LookAfterThis,
+}
+
 /// Where the numbers of a list are counted from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Base {
@@ -159,7 +170,7 @@ pub(crate) struct Sheet {
     /// A tile is coming in.
     coming: Cell<bool>,
     /// Hears whether a tile or a word is coming in, for which the next frame has to look again.
-    comes_in: Box<dyn Fn(bool)>,
+    comes_in: Box<dyn Fn(Next)>,
 }
 
 impl fmt::Debug for Sheet {
@@ -176,7 +187,7 @@ impl Sheet {
         source: &MapSource,
         look: Look,
         services: &Services,
-        comes_in: impl Fn(bool) + 'static,
+        comes_in: impl Fn(Next) + 'static,
     ) -> Rc<Self> {
         Rc::new_cyclic(|own: &Weak<Self>| {
             let own = own.clone();
@@ -215,9 +226,11 @@ impl Sheet {
     pub(crate) fn restyle(&self, style: Option<&MapStyle>) {
         if self.style.borrow().as_ref() != style {
             let old = self.style.replace(style.cloned());
-            drop(old);
             self.restyled.set(true);
-            self.words.forget();
+            // What the words are written in is given as they are painted.
+            let is_as_before =
+                matches!((&old, style), (Some(old), Some(new)) if old.writes_as(new));
+            self.words.restyle(is_as_before);
         }
     }
 
@@ -249,7 +262,12 @@ impl Sheet {
 
     fn follow_with_words(&self) {
         let words = self.has_words() && self.words.follow(self.moment());
-        (self.comes_in)(self.coming.get() || words);
+        let next = if self.coming.get() || words {
+            Next::Look
+        } else {
+            Next::Rest
+        };
+        (self.comes_in)(next);
     }
 
     fn moment(&self) -> Moment {
@@ -515,8 +533,9 @@ impl Sheet {
             });
         let moment = self.moment();
         let again = self.words.paint(ctx, style, shown, moment);
+        drop((lists, tiles));
         if again {
-            (self.comes_in)(true);
+            (self.comes_in)(Next::LookAfterThis);
         }
     }
 
@@ -639,11 +658,15 @@ pub(crate) struct WordsMatrix(pub(crate) Rc<Sheet>);
 
 impl Listenable for WordsMatrix {
     fn listen(&self, listener: ListenerCallback) -> Subscription {
-        self.0.scene.animation().listen(listener)
+        // Painted anew they lie where the map is now, moved by nothing.
+        let painted = self.0.words.changed.listen(Rc::clone(&listener));
+        Subscription::joined(self.0.scene.animation().listen(listener), painted)
     }
 
     fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
-        self.0.scene.animation().listen_with_recovery(relay)
+        let painted = (self.0.words.changed).listen_with_recovery(Rc::clone(&relay));
+        let moved = self.0.scene.animation().listen_with_recovery(relay);
+        Subscription::joined(moved, painted)
     }
 }
 

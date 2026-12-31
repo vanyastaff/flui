@@ -43,14 +43,16 @@ worker nor buffers that are kept in step.
 **§1 The names.** A layer of a `MapStyle` made by `MapLayer::words` picks names out of a tile as other layers pick areas and
 lines, in the same job (ADR-0624 §3): the text under `name`, or under `name_<language>` where `MapStyle::language` asks
 for one, a number that says which goes first, and a point or a line. The pieces a street is cut into are joined where
-they meet, the straightest way on where more than two do. A tile gives 8192 names a layer at most, each of 160 bytes.
+they meet, the straightest way on where more than two do. A tile gives a layer 8192 names at most, each of 160 bytes, and
+65 536 points of streets. Of a view 8192 places for words and 131 072 points are looked at, those of the upper layers first.
 
 **§2 The placing.** All names in the view and 128 points around it are put in order: the upper layer of the style first, then
 the greater number, then a word that is there already. Each takes its room in a grid of 32 points if that is free, and is
 left out if not. A place has its name over it. A street offers its middle, the middles of its halves and so on, and where
 its name stands now: these are places on the street, so they are the same after a zoom, in the next level of tiles and
 on the other side of a pan. A street that turns by more than 40 degrees at a corner under the word, or by more than 75 in
-all, is no place for it. One text stands again 320 points further on at the nearest, whichever tiles say it.
+all, is no place for it. The name of a street stands again 320 points further on at the nearest, whichever tiles say it. Two
+places of one name are two, unless tiles of two levels say so within 48 points.
 
 **§3 The picture.** The words lie in a picture in points of the view, over that of the ground. A pan moves its matrix.
 A zoom and a turn paint it anew with the same words: a place's name upright, a street's turned with its street. They are
@@ -59,7 +61,8 @@ word comes in and goes in 150 ms, and at once for who asked for less motion.
 
 **§4 The shaping.** A word is shaped when it is placed for the first time, at most 24 a frame, and the words that are there
 stay until all of the next are known. Sizes go in half points, so a zoom shapes a word again now and then. A paint the
-map did not ask for comes from other fonts or another setting of the text, and all are shaped again.
+map did not ask for comes from other fonts or another setting of the text: the next one has all of them shaped again. Another
+colour is painted with the words that are there.
 
 **§5 The style.** The size goes by the zoom and one under 6 points writes nothing, so a city lets go of its name where the
 view is inside it. `MapLayer::as_large_as` names only what is large on the screen by its own area: tiles name each cistern.
@@ -77,7 +80,8 @@ view is inside it. `MapLayer::as_large_as` names only what is large on the scree
 
 ### Confirmation
 
-- `crates/flui-map/tests/words.rs`: the places of names, which have room, a map that is turned and turned over, a pan, the
+- `crates/flui-map/tests/words.rs`: the places of names, which have room, a map that is turned and turned over, a pan of many
+  words, a tile that comes late, another colour, the way round the world, the
   next level, fading, a language, the size by the zoom.
 - `names.rs` and `cut.rs` of `flui-map`: the pieces of a street, the bounds, the edge of a tile.
 - Measured in a container without a GPU on real tiles of Paris in a view of 900 by 640 points, `flui-map` optimised: 171 names
