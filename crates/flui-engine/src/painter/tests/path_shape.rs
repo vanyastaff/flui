@@ -1439,6 +1439,7 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
             "{content:?} of radius {radius}: {:?}",
             frame.work
         );
+        assert_eq!(stage.kept_masks(), masks, "{content:?} of radius {radius}");
         assert!(
             frame.clip_work <= masks * WORK,
             "{content:?} of radius {radius}: a work of {} for {masks} masks",

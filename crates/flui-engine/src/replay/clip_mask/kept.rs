@@ -74,9 +74,9 @@ struct KeptMask {
 struct KeptSheet {
     texture: PooledTexture,
     drawn: Drawn,
-    /// The texels of the masks in it that are kept, and those of all that were.
+    /// The texels of the masks in it that are kept, and those of all that were drawn in it.
     texels: u64,
-    first_texels: u64,
+    drawn_texels: u64,
     used: DrawTick,
 }
 
@@ -136,14 +136,15 @@ impl KeptMasks {
         texture: PooledTexture,
         masks: impl IntoIterator<Item = SheetMask>,
     ) -> Option<PooledTexture> {
-        let mut texels = 0;
+        let (mut texels, mut drawn) = (0, 0);
         for mask in masks {
+            let own = u64::from(mask.pixels.0) * u64::from(mask.pixels.1);
+            drawn += own;
             let edges = mask.contours.edges().len();
             if self.masks.contains_key(&mask.key) || edges > KEPT_EDGES - self.edges {
                 continue;
             }
             self.edges += edges;
-            let own = u64::from(mask.extent.0) * u64::from(mask.extent.1);
             texels += own;
             let kept = KeptMask {
                 contours: mask.contours,
@@ -163,7 +164,7 @@ impl KeptMasks {
             texture,
             drawn: Drawn::Open(self.replay),
             texels,
-            first_texels: texels,
+            drawn_texels: drawn,
             used: self.now,
         };
         self.sheets.insert(self.count, sheet);
@@ -197,7 +198,7 @@ impl KeptMasks {
                 sheet.texels -= mask.texels;
             }
         }
-        self.give_back(|sheet| sheet.texels * 2 < sheet.first_texels);
+        self.give_back(|sheet| sheet.texels * 2 < sheet.drawn_texels);
     }
 
     fn give_back(&mut self, over: impl Fn(&KeptSheet) -> bool) {

@@ -294,6 +294,8 @@ impl ClipReplayState {
                 // What was asked for on the way to the limit is no measure of a frame.
                 self.contours = ClipContours::default();
                 self.tiles = MaskTiles::default();
+                self.sheets = MaskSheets::default();
+                self.asks = Vec::new();
                 Err(refused)
             }
         }
@@ -379,8 +381,8 @@ impl MaskFootprint {
 /// The attachment pixels a clip mask is resolved over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MaskCrop {
-    /// No pixel a draw writes lies inside the clip's bounds: a 1×1 mask of
-    /// zero coverage, so the draws write nothing (fail closed).
+    /// No pixel a draw writes lies inside the clip's bounds: a mask of
+    /// no pixel, so the draws write nothing (fail closed).
     Empty,
     /// `extent` pixels from attachment pixel `origin`.
     Region {

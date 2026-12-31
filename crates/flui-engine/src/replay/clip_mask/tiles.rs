@@ -352,7 +352,6 @@ enum Passed {
 /// One mask being cut.
 struct Cutter<'a> {
     clip: &'a ClipContours,
-    /// The size of a pixel in the clip space of the mask.
     most: usize,
     out: &'a mut MaskTiles,
 }

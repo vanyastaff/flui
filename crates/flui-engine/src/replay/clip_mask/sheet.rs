@@ -20,7 +20,11 @@ const SIDE_STEP: u32 = 64;
 pub(crate) struct SheetMask {
     pub(crate) key: MaskKey,
     pub(crate) contours: ClipContours,
-    pub(crate) extent: (u32, u32),
+    /// Its size.
+    pub(crate) pixels: (u32, u32),
+    /// The same with the texels up to the next multiple of [`TILE`], where a texture has as many: each mask
+    /// begins at one, from which a pixel finds its place in a tile.
+    room: (u32, u32),
     /// Whether it covers each of its pixels whole.
     pub(crate) whole: bool,
     /// In [`MaskSheets::tiles`].
@@ -34,13 +38,14 @@ impl SheetMask {
     pub(crate) fn new(
         key: MaskKey,
         contours: ClipContours,
-        extent: (u32, u32),
+        pixels: (u32, u32),
         whole: bool,
     ) -> Self {
         Self {
             key,
             contours,
-            extent,
+            pixels,
+            room: pixels,
             whole,
             tiles: 0..0,
             sheet: 0,
@@ -50,10 +55,8 @@ impl SheetMask {
 }
 
 impl Tile for SheetMask {
-    /// Each begins at a multiple of [`TILE`], from which a pixel finds its place in a tile.
     fn extent(&self) -> (u32, u32) {
-        let (width, height) = self.extent;
-        (width.next_multiple_of(TILE), height.next_multiple_of(TILE))
+        self.room
     }
 
     fn put(&mut self, sheet: u32, at: [u32; 2]) {
@@ -101,6 +104,10 @@ impl MaskSheets {
     /// Gives each mask its place, and answers how many textures of at most `max_extent` texels a side
     /// hold them.
     pub(crate) fn lay_out(&mut self, max_extent: u32) -> usize {
+        let room = |side: u32| side.next_multiple_of(TILE).min(max_extent).max(side);
+        for mask in &mut self.masks {
+            mask.room = (room(mask.pixels.0), room(mask.pixels.1));
+        }
         lay_out(
             &mut self.masks,
             max_extent,
@@ -111,7 +118,7 @@ impl MaskSheets {
         for (sheet, extent) in (0..).zip(&mut self.extents) {
             let mut inside = self.masks.iter().filter(|mask| mask.sheet == sheet);
             *extent = match (inside.next(), inside.next()) {
-                (Some(alone), None) => alone.extent,
+                (Some(alone), None) => alone.pixels,
                 _ => (stepped(extent.0), stepped(extent.1)),
             };
         }
@@ -145,5 +152,33 @@ impl MaskSheets {
             + self.placed.capacity()
             + self.order.capacity()
             + self.extents.capacity()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::kept::MaskKey, ClipContours, MaskSheets, MaskTiles, SheetMask};
+
+    /// A side of a texture may be of any length, and a mask as long begins at its first texel.
+    #[test]
+    fn no_texture_is_larger_than_a_device_makes() {
+        for (extent, count) in [((8190, 9), 1), ((9, 8190), 1), ((8190, 5000), 2)] {
+            let mut sheets = MaskSheets::default();
+            let contours = ClipContours::default();
+            for _ in 0..2 {
+                let key = MaskKey::of(&contours);
+                let mask = SheetMask::new(key, contours.clone(), extent, false);
+                sheets.add(mask, &MaskTiles::default());
+            }
+            assert_eq!(sheets.lay_out(8190), count, "{extent:?}");
+            for sheet in 0..count {
+                let ((width, height), _) = sheets.sheet(sheet);
+                assert!(width.max(height) <= 8190, "{extent:?}: {width}, {height}");
+            }
+            for mask in sheets.masks() {
+                assert_eq!([mask.at[0] % 4, mask.at[1] % 4], [0, 0]);
+                assert!(mask.at[0] + extent.0 <= 8190 && mask.at[1] + extent.1 <= 8190);
+            }
+        }
     }
 }
