@@ -928,12 +928,9 @@ pub(crate) mod terminal_tests {
         assert!(!is_valid_flight(Rect::ZERO, overflowing));
     }
     use std::hash::{Hash, Hasher};
-    use std::io::Read;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    use std::process::{Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
 
     #[derive(Clone, Debug)]
     pub(crate) struct Bomb {
@@ -982,67 +979,21 @@ pub(crate) mod terminal_tests {
             .or_else(|| payload.downcast_ref::<&str>().copied());
         assert_eq!(actual, Some(label));
     }
-    // Each child contains the real final-owner path. A restored double panic or
-    // lock-held destructor is reported without aborting or hanging the suite.
-    pub(crate) fn children(test: &str, selected: &str, cases: &[&str]) -> Option<String> {
-        if let Ok(case) = std::env::var(selected) {
-            return Some(case);
-        }
-        let mut failures = Vec::new();
-        for case in cases {
-            let mut child = Command::new(std::env::current_exe().expect("test executable"))
-                .args(["--exact", test, "--nocapture"])
-                .env(selected, case)
-                .env("RUST_BACKTRACE", "0")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("terminal ownership child");
-            let mut stdout = child.stdout.take().expect("child stdout");
-            let mut stderr = child.stderr.take().expect("child stderr");
-            let output = std::thread::spawn(move || {
-                let mut text = String::new();
-                stdout.read_to_string(&mut text).expect("child output");
-                text
-            });
-            let errors = std::thread::spawn(move || {
-                let mut text = String::new();
-                stderr.read_to_string(&mut text).expect("child errors");
-                text
-            });
-            let started = Instant::now();
-            while child.try_wait().expect("child status").is_none() {
-                if started.elapsed() > Duration::from_secs(10) {
-                    child.kill().expect("kill terminal ownership child");
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            let status = child.wait().expect("child exit");
-            let stdout = output.join().expect("output reader");
-            let stderr = errors.join().expect("error reader");
-            if !status.success() || !stdout.contains("1 passed; 0 failed") {
-                failures.push(format!("{case}: {status}\n{stdout}\n{stderr}"));
-            }
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-        None
-    }
-
     #[test]
     fn hero_controller_terminal_retirement() {
-        let Some(case) = children(
-            "navigator::hero_controller::terminal_tests::hero_controller_terminal_retirement",
-            "FLUI_HERO_CONTROLLER_TERMINAL_CASE",
+        // A double panic or a destructor under a borrow ends the child alone.
+        flui_foundation::testing::child::of_this_test().each(
             &[
                 "healthy",
                 "manifest_failure",
                 "incoming_unwind",
                 "shared_manifest",
             ],
-        ) else {
-            return;
-        };
+            retire,
+        );
+    }
+
+    fn retire(case: &str) {
         let incoming = case == "incoming_unwind";
         let first_failure = case == "manifest_failure";
         let (key, key_drops) = bomb("manifest retirement", first_failure);

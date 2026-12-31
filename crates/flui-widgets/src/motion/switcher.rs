@@ -706,6 +706,7 @@ impl ViewState<AnimatedSwitcher> for AnimatedSwitcherState {
 #[cfg(test)]
 mod retirement_tests {
     use super::*;
+    use flui_foundation::testing::child;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[derive(Clone, StatelessView)]
@@ -829,14 +830,18 @@ mod retirement_tests {
         healthy();
     }
 
-    crate::support::child_process::child_test! {
-        fn switcher_entry_retirement_preserves_logical_cleanup() {
-            crate::support::test_cases::run_cases("switcher entry retirement", &[
-                ("healthy", healthy),
-                ("child_failure", child_failure),
-                ("transition_failure", transition_failure),
-                ("incoming", incoming),
-            ]);
-        }
+    #[test]
+    fn switcher_entry_retirement_preserves_logical_cleanup() {
+        child::of_this_test().run(|| {
+            crate::support::test_cases::run_cases(
+                "switcher entry retirement",
+                &[
+                    ("healthy", healthy),
+                    ("child_failure", child_failure),
+                    ("transition_failure", transition_failure),
+                    ("incoming", incoming),
+                ],
+            );
+        });
     }
 }

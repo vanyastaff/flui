@@ -296,10 +296,6 @@ pub(crate) fn a_replaced_waker_that_cancels_as_it_drops_does_not_deadlock() {
     assert_eq!(task.poll(), Some(Err(BackgroundError::Cancelled)));
 }
 
-/// The variable under which `background_work_callback_keeps_its_captures`
-/// runs its child case.
-pub(crate) const CALLBACK_UNWIND_CHILD: &str = "FLUI_BACKGROUND_CALLBACK_UNWIND_CHILD";
-
 /// Panics when dropped, as a capture with a faulty `Drop` does.
 struct PanicOnDrop;
 

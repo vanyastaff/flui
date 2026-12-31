@@ -79,7 +79,9 @@ fn lifecycle_matrix() {
         ("structural_invalidation::pure_reorder_marks_layout_only", crate::structural_invalidation::pure_reorder_marks_layout_only),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = std::panic::catch_unwind(|| {
+            flui_foundation::testing::child::part(name, case);
+        }) {
             eprintln!("matrix case `{name}` failed");
             std::panic::resume_unwind(payload);
         }

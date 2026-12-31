@@ -4,8 +4,6 @@
 
 use flui_platform::input::keyboard::Modifiers;
 
-#[cfg(test)]
-pub(crate) mod child_process;
 pub(crate) mod retirement;
 #[cfg(test)]
 pub(crate) mod test_cases;

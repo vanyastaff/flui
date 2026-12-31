@@ -747,9 +747,11 @@ fn mounted() {
     clear();
 }
 fn bounded(kind: &str) {
-    super::child_payload_recovery::run_child("FLUI_OWNER_KEY_LOOKUP_REENTRY_CHILD", kind);
+    flui_foundation::testing::child::of_this_test()
+        .case(kind)
+        .run(|| in_child(kind));
 }
-pub(crate) fn dispatch_child(kind: &str) {
+fn in_child(kind: &str) {
     match kind {
         "hash-read" => reads("hash"),
         "eq-read" => reads("eq"),

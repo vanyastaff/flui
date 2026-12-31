@@ -307,7 +307,7 @@ fn eager_disposal() {
     );
 }
 
-pub(crate) fn dispatch_child(kind: &str) {
+fn in_child(kind: &str) {
     match kind {
         "eager" => eager_disposal(),
         "future" => run_child(false, false, false),
@@ -320,35 +320,9 @@ pub(crate) fn dispatch_child(kind: &str) {
     }
 }
 fn child(kind: &str) {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let mut child = Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "lifecycle_panic_containment_matrix",
-            "--nocapture",
-        ])
-        .env("FLUI_ASYNC_SNAPSHOT_CHILD", kind)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("snapshot child");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().expect("status").is_none() {
-        if Instant::now() >= deadline {
-            child.kill().expect("kill child");
-            let output = child.wait_with_output().expect("reap child");
-            panic!("snapshot recovery blocked: {output:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let output = child.wait_with_output().expect("output");
-    assert!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout)
-                .contains("test result: ok. 1 passed; 0 failed;"),
-        "snapshot recovery failed: {output:?}"
-    );
+    flui_foundation::testing::child::of_this_test()
+        .case(kind)
+        .run(|| in_child(kind));
 }
 pub(crate) fn future_publication_survives_old_value_retirement() {
     child("future");

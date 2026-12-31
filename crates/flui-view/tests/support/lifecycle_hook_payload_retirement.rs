@@ -134,7 +134,7 @@ impl Drop for Drain<'_> {
     }
 }
 
-pub(crate) fn dispatch_child(kind: &str) {
+fn in_child(kind: &str) {
     let hook = if kind.starts_with("dispose") {
         Hook::Dispose
     } else if kind.starts_with("deactivate") {
@@ -309,7 +309,9 @@ pub(crate) fn dispatch_child(kind: &str) {
     }
 }
 fn run(kind: &str) {
-    super::child_payload_recovery::run_child("FLUI_REMOVAL_HOOK_PAYLOAD_CHILD", kind);
+    flui_foundation::testing::child::of_this_test()
+        .case(kind)
+        .run(|| in_child(kind));
 }
 pub(crate) fn dispose_payload_is_dropped_after_containment() {
     run("dispose");

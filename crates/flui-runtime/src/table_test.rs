@@ -4,7 +4,9 @@
 pub(crate) fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .filter(|(name, case)| {
+            std::panic::catch_unwind(|| flui_foundation::testing::child::part(name, case)).is_err()
+        })
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");

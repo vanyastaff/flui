@@ -434,7 +434,7 @@ fn assert_independent(payload: Box<dyn std::any::Any + Send>, drops: &AtomicUsiz
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
-pub(crate) fn dispatch_child(kind: &str) {
+fn in_child(kind: &str) {
     match kind {
         "cancel" => cancelled_failure(false, false),
         "cancel_opaque" => cancelled_failure(true, false),
@@ -450,35 +450,9 @@ pub(crate) fn dispatch_child(kind: &str) {
     }
 }
 fn child(kind: &str) {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let mut child = Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "lifecycle_panic_containment_matrix",
-            "--nocapture",
-        ])
-        .env("FLUI_LIFECYCLE_RECOVERY_CHILD", kind)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("lifecycle child");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().expect("status").is_none() {
-        if Instant::now() >= deadline {
-            child.kill().expect("kill child");
-            let output = child.wait_with_output().expect("reap child");
-            panic!("lifecycle recovery blocked: {output:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let output = child.wait_with_output().expect("output");
-    assert!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout)
-                .contains("test result: ok. 1 passed; 0 failed;"),
-        "lifecycle recovery failed: {output:?}"
-    );
+    flui_foundation::testing::child::of_this_test()
+        .case(kind)
+        .run(|| in_child(kind));
 }
 pub(crate) fn self_cancelled_callback_failure_destroys_its_capture() {
     child("cancel");

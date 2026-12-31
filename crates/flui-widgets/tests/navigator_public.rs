@@ -19,7 +19,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::common::{child_process, lay_out, loose};
+use crate::common::{lay_out, loose};
+use flui_foundation::testing::child;
 use flui_view::navigation::RouteParseError;
 
 // Exercise the public prelude import path.
@@ -35,7 +36,7 @@ use flui_widgets::{Route, RouteContentBuilder, RouteSettings};
 fn default_back_stack_parser_failure_destroys_accepted_routes() {
     use std::sync::atomic::AtomicBool;
 
-    if let Some(case) = child_process::selected_case() {
+    child::of_this_test().run(|| {
         static PARSER_FAILS: AtomicBool = AtomicBool::new(true);
         static FULL_DROPS: AtomicUsize = AtomicUsize::new(0);
         static PREFIX_DROPS: AtomicUsize = AtomicUsize::new(0);
@@ -72,7 +73,6 @@ fn default_back_stack_parser_failure_destroys_accepted_routes() {
             }
         }
 
-        assert_eq!(case, "parser");
         let path = RoutePath::parse("/a/b").expect("fixture path");
         let failure = std::panic::catch_unwind(|| {
             let _ = ParsedRoute::back_stack(&path);
@@ -110,13 +110,7 @@ fn default_back_stack_parser_failure_destroys_accepted_routes() {
             3,
             "healthy prefix routes retire normally"
         );
-        child_process::pass();
-    }
-
-    child_process::run_rows(
-        "navigator_public::default_back_stack_parser_failure_destroys_accepted_routes",
-        &["parser"],
-    );
+    });
 }
 
 pub(crate) fn delivered_route_results_remain_completed() {

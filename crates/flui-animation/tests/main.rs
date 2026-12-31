@@ -13,9 +13,6 @@
     reason = "scenario functions are rows of the contract tables, so clippy no longer sees them as test functions"
 )]
 
-#[path = "support/child_process.rs"]
-mod child_process;
-
 #[path = "contracts/diagnostics.rs"]
 mod diagnostics;
 

@@ -1,3 +1,4 @@
+use flui_foundation::testing::child;
 use flui_widgets::SizedBox;
 
 use super::*;
@@ -586,33 +587,9 @@ pub(crate) fn run_opaque_frame_child(kind: &str) {
 }
 
 fn opaque_frame_child(kind: &str) {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let mut child = Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "ui_runtime::tests::frame_failure_containment_matrix",
-            "--nocapture",
-        ])
-        .env("FLUI_OPAQUE_FRAME_CHILD", kind)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn frame child");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().expect("child status").is_none() {
-        if Instant::now() >= deadline {
-            child.kill().expect("kill blocked child");
-            let output = child.wait_with_output().expect("reap child");
-            panic!("frame failure containment blocked: {output:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let output = child.wait_with_output().expect("child output");
-    assert!(
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "opaque frame failure containment failed: {output:?}"
-    );
+    child::of_this_test()
+        .case(kind)
+        .run(|| run_opaque_frame_child(kind));
 }
 
 pub(crate) fn a_segment_opaque_payload_is_dropped_and_the_frame_recovers() {

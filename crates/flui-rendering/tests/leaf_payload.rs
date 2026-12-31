@@ -1,5 +1,6 @@
 //! A layout failure stays authoritative while it is reported, and a replacement lays out.
 
+use flui_foundation::testing::child;
 use flui_foundation::{Leaf, geometry::Size};
 use flui_rendering::{
     TextContextHandle,
@@ -11,13 +12,9 @@ use flui_rendering::{
     storage::RenderEntry,
     traits::RenderBox,
 };
-use std::{
-    io::Read,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::{Duration, Instant},
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 #[derive(Debug)]
@@ -270,56 +267,5 @@ fn layout_failures_are_reported_and_recovered_from() {
         ("box reporting", box_reporting_recovers),
         ("sliver reporting", sliver_reporting_recovers),
     ];
-    const SELECTED: &str = "FLUI_LAYOUT_PAYLOAD_CASE";
-    if let Ok(selected) = std::env::var(SELECTED) {
-        cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("known child case")
-            .1();
-        return;
-    }
-    let mut failures = Vec::new();
-    for (name, _) in cases {
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([
-                    "--exact",
-                    "leaf_payload::layout_failures_are_reported_and_recovered_from",
-                    "--nocapture",
-                ])
-                .env(SELECTED, name)
-                .env("RUST_BACKTRACE", "0")
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("layout payload child");
-        let mut stdout = child.stdout.take().expect("stdout");
-        let mut stderr = child.stderr.take().expect("stderr");
-        let stdout_reader = std::thread::spawn(move || {
-            let mut output = String::new();
-            stdout.read_to_string(&mut output).expect("stdout read");
-            output
-        });
-        let stderr_reader = std::thread::spawn(move || {
-            let mut output = String::new();
-            stderr.read_to_string(&mut output).expect("stderr read");
-            output
-        });
-        let started = Instant::now();
-        while child.try_wait().expect("child status").is_none() {
-            if started.elapsed() > Duration::from_secs(10) {
-                child.kill().expect("kill stalled child");
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let status = child.wait().expect("child exit");
-        let stdout = stdout_reader.join().expect("stdout reader");
-        let stderr = stderr_reader.join().expect("stderr reader");
-        if !status.success() || !stdout.contains("1 passed; 0 failed") {
-            failures.push(format!("{name}: {status}\n{stdout}\n{stderr}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    child::of_this_test().rows(cases);
 }

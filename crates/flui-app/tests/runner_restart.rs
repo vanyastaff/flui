@@ -1433,6 +1433,9 @@ fn named_by_the_agent(endpoint: &str, token: &str) -> [String; 2] {
     .map(|name| name.as_str().unwrap_or_default().to_owned())
 }
 
+#[cfg(all(unix, debug_assertions))]
+const TOKEN: &str = "a-token-long-enough-for-the-launch-0123456789";
+
 /// The driver agent outlives the application it was launched with, and from a restart on answers for the
 /// one the restart started (ADR-0403 §6). A restart whose window fails starts none, whether it was handed
 /// the kept window or opened one anew, and the earlier application's answers stand. Run in a process of
@@ -1445,27 +1448,27 @@ fn an_agent_answers_for_the_application_a_restart_started() {
 
     use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 
-    const TOKEN: &str = "a-token-long-enough-for-the-launch-0123456789";
-    let Ok(endpoint) = std::env::var(ENDPOINT_ENV) else {
+    // Made in the parent alone, which removes it: a child ends without a destructor of its own.
+    let dir = std::env::var_os(ENDPOINT_ENV).is_none().then(|| {
         // The agent binds in no directory another user may read.
-        let dir = tempfile::Builder::new()
+        tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir()
-            .expect("a directory of this user's own");
-        let status = std::process::Command::new(std::env::current_exe().expect("this test"))
-            .args([
-                "--exact",
-                "runner_restart::an_agent_answers_for_the_application_a_restart_started",
-                "--nocapture",
-            ])
-            .env(ENDPOINT_ENV, dir.path().join("agent.sock"))
-            .env(TOKEN_ENV, TOKEN)
-            .status()
-            .expect("the child test process starts");
-        assert!(status.success(), "the child failed: {status}");
-        return;
-    };
+            .expect("a directory of this user's own")
+    });
+    let endpoint = dir
+        .as_ref()
+        .map_or_default(|dir| dir.path().join("agent.sock"));
+    flui_foundation::testing::child::of_this_test()
+        .env(ENDPOINT_ENV, endpoint)
+        .env(TOKEN_ENV, TOKEN)
+        .limit(std::time::Duration::from_secs(60))
+        .run(answers_for_the_application_a_restart_started);
+}
 
+#[cfg(all(unix, debug_assertions))]
+fn answers_for_the_application_a_restart_started() {
+    let endpoint = std::env::var(flui_protocol::launch::ENDPOINT_ENV).expect("the parent names it");
     let titled = |title| {
         AppConfig::new()
             .title(title)

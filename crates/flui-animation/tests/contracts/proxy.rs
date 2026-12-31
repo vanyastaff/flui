@@ -5,10 +5,10 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::child_process;
 use flui_animation::{
     Animation, AnimationController, AnimationStatus, ConstantAnimation, ProxyAnimation,
 };
+use flui_foundation::testing::child;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
 
 #[derive(Debug, Clone, Copy)]
@@ -227,19 +227,7 @@ fn proxy_parent_queries_allow_reentrant_replacement() {
             old_parent_status_may_reenter_during_a_swap,
         ),
     ];
-    if let Some(selected) = child_process::selected_case() {
-        cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("known child case")
-            .1();
-        child_process::pass();
-    }
-    let names: Vec<_> = cases.iter().map(|(name, _)| *name).collect();
-    child_process::run_rows(
-        "proxy::proxy_parent_queries_allow_reentrant_replacement",
-        &names,
-    );
+    child::of_this_test().rows(cases);
 }
 
 fn old_parent_removal_keeps_committed_notification_order() {

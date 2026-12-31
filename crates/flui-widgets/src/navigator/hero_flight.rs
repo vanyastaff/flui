@@ -1460,9 +1460,10 @@ impl ViewState<Shuttle> for ShuttleState {
 #[cfg(test)]
 mod terminal_tests {
     use super::super::hero::{Hero, HeroHandle};
-    use super::super::hero_controller::terminal_tests::{assert_failure, bomb, children, factory};
+    use super::super::hero_controller::terminal_tests::{assert_failure, bomb, factory};
     use super::super::navigator::NavigatorHandle;
     use super::*;
+    use flui_foundation::testing::child;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::sync::atomic::AtomicUsize;
@@ -1673,9 +1674,7 @@ mod terminal_tests {
 
     #[test]
     fn hero_flight_terminal_retirement() {
-        let Some(case) = children(
-            "navigator::hero_flight::terminal_tests::hero_flight_terminal_retirement",
-            "FLUI_HERO_FLIGHT_TERMINAL_CASE",
+        child::of_this_test().each(
             &[
                 "healthy",
                 "subscription_failure",
@@ -1696,9 +1695,11 @@ mod terminal_tests {
                 "placeholder_reentry_dismissed",
                 "placeholder_reentry_before_cleanup",
             ],
-        ) else {
-            return;
-        };
+            terminal_retirement,
+        );
+    }
+
+    fn terminal_retirement(case: &str) {
         if case.starts_with("placeholder_reentry") {
             let hero = Hero::new(
                 flui_foundation::ValueKey::new("reentered"),
@@ -1746,7 +1747,7 @@ mod terminal_tests {
             let old = launch(&old_manager);
             let current_manager = Rc::new(FlightManager::default());
             let fail = matches!(
-                case.as_str(),
+                case,
                 "placeholder_reentry_failure" | "placeholder_reentry_competing"
             );
             let replacement_manager = Rc::clone(&current_manager);
@@ -1973,14 +1974,14 @@ mod terminal_tests {
         }
         let incoming = case == "incoming_unwind";
         let failure = matches!(
-            case.as_str(),
+            case,
             "subscription_failure" | "competing" | "manager_competing"
         );
-        let factory_failure = matches!(case.as_str(), "factory_failure" | "factory_competing");
+        let factory_failure = matches!(case, "factory_failure" | "factory_competing");
         let (flight, drops) = flight(
             failure || incoming,
             factory_failure || case == "competing" || incoming,
-            matches!(case.as_str(), "factory_competing" | "competing") || incoming,
+            matches!(case, "factory_competing" | "competing") || incoming,
         );
         if case == "manager_shared_flight" {
             let manager = FlightManager::default();

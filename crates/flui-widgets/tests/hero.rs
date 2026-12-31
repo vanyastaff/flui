@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use flui_foundation::ValueKey;
+use flui_foundation::testing::child;
 use flui_view::prelude::*;
 
 use flui_widgets::__test_access::{HeroRegistry, HeroScope, HeroTag};
@@ -83,46 +84,43 @@ mod registry_reentry {
     }
 
     pub(super) fn run() {
-        let Some(case) = crate::common::child_process::selected_case() else {
-            crate::common::child_process::run_rows(
-                "contracts::hero_flights",
-                &["hash", "equality", "flight_hash", "flight_equality"],
-            );
-            return;
-        };
-        let registry = HeroRegistry::new();
-        REGISTRY.with(|slot| *slot.borrow_mut() = Some(registry.clone()));
-        if case == "hash" {
-            CALLBACK.set(Some("hash"));
-        }
-        let mut laid = crate::common::lay_out(
-            HeroScope::new(
-                registry.clone(),
-                Center::new().child(Hero::new(Key(1), SizedBox::new(30.0, 20.0))),
-            ),
-            crate::common::tight(400.0, 400.0),
+        child::of_this_test().each(
+            &["hash", "equality", "flight_hash", "flight_equality"],
+            |case| {
+                let registry = HeroRegistry::new();
+                REGISTRY.with(|slot| *slot.borrow_mut() = Some(registry.clone()));
+                if case == "hash" {
+                    CALLBACK.set(Some("hash"));
+                }
+                let mut laid = crate::common::lay_out(
+                    HeroScope::new(
+                        registry.clone(),
+                        Center::new().child(Hero::new(Key(1), SizedBox::new(30.0, 20.0))),
+                    ),
+                    crate::common::tight(400.0, 400.0),
+                );
+                assert_eq!(registry.len(), 1);
+                if case == "equality" {
+                    CALLBACK.set(Some("equality"));
+                }
+                let hero = registry
+                    .get(&HeroTag::new(Key(1)))
+                    .expect("reentrant lookup finds the mounted Hero");
+                assert!(hero.render_id().is_some());
+                assert!(
+                    registry.get(&HeroTag::new(Key(2))).is_none(),
+                    "hash collision does not alias identity"
+                );
+                laid.pump_widget(SizedBox::shrink());
+                assert_eq!(registry.len(), 0, "the mounted registration is withdrawn");
+                CALLBACK.set(None);
+                if case.starts_with("flight_") {
+                    fly(case.trim_start_matches("flight_"));
+                }
+                assert!(READS.get() > 0, "the authored callback read its registry");
+                REGISTRY.with(|slot| slot.borrow_mut().take());
+            },
         );
-        assert_eq!(registry.len(), 1);
-        if case == "equality" {
-            CALLBACK.set(Some("equality"));
-        }
-        let hero = registry
-            .get(&HeroTag::new(Key(1)))
-            .expect("reentrant lookup finds the mounted Hero");
-        assert!(hero.render_id().is_some());
-        assert!(
-            registry.get(&HeroTag::new(Key(2))).is_none(),
-            "hash collision does not alias identity"
-        );
-        laid.pump_widget(SizedBox::shrink());
-        assert_eq!(registry.len(), 0, "the mounted registration is withdrawn");
-        CALLBACK.set(None);
-        if case.starts_with("flight_") {
-            fly(case.trim_start_matches("flight_"));
-        }
-        assert!(READS.get() > 0, "the authored callback read its registry");
-        REGISTRY.with(|slot| slot.borrow_mut().take());
-        crate::common::child_process::pass();
     }
 
     fn fly(operation: &str) {

@@ -1,17 +1,15 @@
 //! Public transport delivery, cancellation and executor recovery contracts.
 use flui_foundation::sync::CrossThreadMutex;
-use flui_foundation::testing::CountingWaker;
+use flui_foundation::testing::{CountingWaker, child};
 use flui_platform::transfer::data::{
     TransferCompleter, TransferError, TransferPayload, TransferRequest,
 };
 use std::future::Future;
-use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-use std::time::{Duration, Instant};
 
 fn poll(
     request: &mut TransferRequest,
@@ -291,56 +289,5 @@ fn transfer_request_recovery() {
             cancellation_and_disconnect_resolve,
         ),
     ];
-    const SELECTED: &str = "FLUI_TRANSFER_REQUEST_RECOVERY_CASE";
-    if let Ok(selected) = std::env::var(SELECTED) {
-        cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("known child case")
-            .1();
-        return;
-    }
-    let mut failures = Vec::new();
-    for (name, _) in cases {
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([
-                    "--exact",
-                    "transfer_request::transfer_request_recovery",
-                    "--nocapture",
-                ])
-                .env(SELECTED, name)
-                .env("RUST_BACKTRACE", "0")
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("transfer request child");
-        let mut stdout = child.stdout.take().expect("stdout");
-        let mut stderr = child.stderr.take().expect("stderr");
-        let stdout_reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stdout.read_to_string(&mut text).expect("child stdout");
-            text
-        });
-        let stderr_reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stderr.read_to_string(&mut text).expect("child stderr");
-            text
-        });
-        let started = Instant::now();
-        while child.try_wait().expect("child status").is_none() {
-            if started.elapsed() > Duration::from_secs(10) {
-                child.kill().expect("kill deadlocked child");
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let status = child.wait().expect("child exit");
-        let stdout = stdout_reader.join().expect("stdout reader");
-        let stderr = stderr_reader.join().expect("stderr reader");
-        if !status.success() || !stdout.contains("1 passed; 0 failed") {
-            failures.push(format!("{name}: {status}\n{stdout}\n{stderr}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    child::of_this_test().rows(cases);
 }

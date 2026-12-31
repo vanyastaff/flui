@@ -1,5 +1,6 @@
 //! Public-contract tests for the inert ADR-0027 owner-local interaction lane.
 
+use flui_foundation::testing::child;
 use flui_interaction::gesture::GestureContest;
 use flui_interaction::pointer::MouseRegionTarget;
 use flui_interaction::pointer::{
@@ -1377,14 +1378,6 @@ fn assert_capture_route(case: CaptureCase) {
 
 #[test]
 fn binding_input_contract_matrix() {
-    if let Ok(mode) = std::env::var("FLUI_HOVER_METADATA_WORKER") {
-        match mode.as_str() {
-            "replacement" => assert_queued_hover_retirement(false, 2),
-            "mismatch" => assert_queued_hover_retirement(true, 2),
-            _ => assert_hover_path_retirement(mode != "metadata-only", 2),
-        }
-        return;
-    }
     let cases: &[(&str, fn())] = &[
         (
             "router_registration_reentry",
@@ -1687,7 +1680,7 @@ fn binding_input_contract_matrix() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = std::panic::catch_unwind(|| child::part(name, case)) {
             failures.push(format!(
                 "{name}: {}",
                 flui_foundation::panic::payload_text(&*payload).unwrap_or("unknown failure")
@@ -1868,7 +1861,8 @@ fn hover_callback_failure_stays_first_before_metadata_drop() {
     assert_hover_path_retirement(true, 1);
 }
 fn hover_competing_metadata_retirement_is_contained() {
-    assert_isolated_hover_metadata_retirement("competing");
+    // Two metadata destructors that fail must not end the process.
+    child::of_this_test().run(|| assert_hover_path_retirement(true, 2));
 }
 
 fn hover_metadata_retirement_failure_alone() {
@@ -1876,28 +1870,7 @@ fn hover_metadata_retirement_failure_alone() {
 }
 
 fn hover_metadata_retirement_failures_compete_without_body_failure() {
-    assert_isolated_hover_metadata_retirement("metadata-only");
-}
-
-fn assert_isolated_hover_metadata_retirement(mode: &str) {
-    // Two ordinary metadata destructors can abort a default path Vec Drop.
-    // Isolate that baseline failure; no panic payload has a hostile destructor.
-    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "interaction_lane::binding_input_contract_matrix",
-            "--nocapture",
-        ])
-        .env("FLUI_HOVER_METADATA_WORKER", mode)
-        .env("RUST_BACKTRACE", "0")
-        .output()
-        .expect("isolated hover metadata worker");
-    assert!(
-        output.status.success(),
-        "competing hover metadata worker failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    child::of_this_test().run(|| assert_hover_path_retirement(false, 2));
 }
 
 fn assert_queued_hover_retirement(mismatch: bool, failing_metadata: usize) {
@@ -2037,7 +2010,7 @@ fn queued_hover_failed_retirement() {
     assert_queued_hover_retirement(false, 1);
 }
 fn queued_hover_competing_retirement() {
-    assert_isolated_hover_metadata_retirement("replacement");
+    child::of_this_test().run(|| assert_queued_hover_retirement(false, 2));
 }
 fn mismatched_hover_healthy_retirement_and_reentry() {
     assert_queued_hover_retirement(true, 0);
@@ -2046,7 +2019,7 @@ fn mismatched_hover_failed_retirement_and_reentry() {
     assert_queued_hover_retirement(true, 1);
 }
 fn mismatched_hover_competing_retirement() {
-    assert_isolated_hover_metadata_retirement("mismatch");
+    child::of_this_test().run(|| assert_queued_hover_retirement(true, 2));
 }
 
 /// A hover move queued for the frame, then the pointer leaves: the window,
@@ -5449,86 +5422,29 @@ impl RouterCleanup {
 
 #[test]
 fn pointer_router_competing_retirement_preserves_first_failure_and_recovery() {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    const SELECTED: &str = "FLUI_POINTER_ROUTER_RETIREMENT_CASE";
-    let cases = [
-        ("pointer_one", RouterCleanup::Pointer, false),
-        ("pointer_two", RouterCleanup::Pointer, true),
-        ("global_one", RouterCleanup::Global, false),
-        ("global_two", RouterCleanup::Global, true),
-        ("all_one", RouterCleanup::All, false),
-        ("all_two", RouterCleanup::All, true),
-    ];
-    if let Ok(selected) = std::env::var(SELECTED) {
-        if selected == "saved_route_entries" {
-            assert_saved_route_entry_retirement();
-            return;
-        }
-        if let Some(competing) = match selected.as_str() {
-            "owner_one" => Some(false),
-            "owner_two" => Some(true),
-            _ => None,
-        } {
-            assert_router_owner_retirement(competing);
-            return;
-        }
-        let &(_, cleanup, competing) = cases
-            .iter()
-            .find(|(name, _, _)| *name == selected)
-            .expect("known router retirement child case");
-        assert_router_retirement_recovery(cleanup, competing);
-        return;
-    }
-
-    let mut failures = Vec::new();
-    for name in cases.iter().map(|(name, _, _)| *name).chain([
-        "owner_one",
-        "owner_two",
-        "saved_route_entries",
-    ]) {
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
-            .args([
-                "--exact",
-                "interaction_lane::pointer_router_competing_retirement_preserves_first_failure_and_recovery",
-                "--nocapture",
-            ])
-            .env(SELECTED, name)
-            .env("RUST_BACKTRACE", "0")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("router retirement child");
-        let mut stdout = child.stdout.take().expect("child stdout");
-        let mut stderr = child.stderr.take().expect("child stderr");
-        let stdout_reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stdout.read_to_string(&mut text).expect("read child stdout");
-            text
-        });
-        let stderr_reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stderr.read_to_string(&mut text).expect("read child stderr");
-            text
-        });
-        let started = Instant::now();
-        while child.try_wait().expect("child status").is_none() {
-            if started.elapsed() > Duration::from_secs(10) {
-                child.kill().expect("kill deadlocked retirement child");
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let status = child.wait().expect("child exit");
-        let stdout = stdout_reader.join().expect("stdout reader");
-        let stderr = stderr_reader.join().expect("stderr reader");
-        if !status.success() || !stdout.contains("1 passed; 0 failed") {
-            failures.push(format!("{name}: {status}\n{stdout}\n{stderr}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    child::of_this_test().rows(&[
+        ("pointer_one", || {
+            assert_router_retirement_recovery(RouterCleanup::Pointer, false);
+        }),
+        ("pointer_two", || {
+            assert_router_retirement_recovery(RouterCleanup::Pointer, true);
+        }),
+        ("global_one", || {
+            assert_router_retirement_recovery(RouterCleanup::Global, false);
+        }),
+        ("global_two", || {
+            assert_router_retirement_recovery(RouterCleanup::Global, true);
+        }),
+        ("all_one", || {
+            assert_router_retirement_recovery(RouterCleanup::All, false);
+        }),
+        ("all_two", || {
+            assert_router_retirement_recovery(RouterCleanup::All, true);
+        }),
+        ("owner_one", || assert_router_owner_retirement(false)),
+        ("owner_two", || assert_router_owner_retirement(true)),
+        ("saved_route_entries", assert_saved_route_entry_retirement),
+    ]);
 }
 
 fn assert_router_retirement_recovery(cleanup: RouterCleanup, competing: bool) {
@@ -5813,11 +5729,6 @@ impl Drop for DragRetirementProbe {
 
 #[test]
 fn drag_callback_ownership_and_retirement() {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    const SELECTED: &str = "FLUI_DRAG_CALLBACK_RETIREMENT_CASE";
     let cases: &[(&str, fn())] = &[
         ("dispose reentry", drag_dispose_capture_reentry),
         (
@@ -5870,56 +5781,7 @@ fn drag_callback_ownership_and_retirement() {
             stop_tracking_pointer_sweep_accepts_the_unmoved_drag_without_starting_it,
         ),
     ];
-    if let Ok(selected) = std::env::var(SELECTED) {
-        cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("known drag retirement case")
-            .1();
-        return;
-    }
-    let mut failures = Vec::new();
-    for &(name, _) in cases {
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
-            .args([
-                "--exact",
-                "interaction_lane::drag_callback_ownership_and_retirement",
-                "--nocapture",
-            ])
-            .env(SELECTED, name)
-            .env("RUST_BACKTRACE", "0")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("drag retirement child");
-        let mut stdout = child.stdout.take().expect("child stdout");
-        let mut stderr = child.stderr.take().expect("child stderr");
-        let stdout_reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stdout.read_to_string(&mut text).expect("child stdout");
-            text
-        });
-        let stderr_reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stderr.read_to_string(&mut text).expect("child stderr");
-            text
-        });
-        let started = Instant::now();
-        while child.try_wait().expect("child status").is_none() {
-            if started.elapsed() > Duration::from_secs(10) {
-                child.kill().expect("kill deadlocked drag retirement child");
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let status = child.wait().expect("child exit");
-        let stdout = stdout_reader.join().expect("stdout reader");
-        let stderr = stderr_reader.join().expect("stderr reader");
-        if !status.success() || !stdout.contains("1 passed; 0 failed") {
-            failures.push(format!("{name}: {status}\n{stdout}\n{stderr}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    child::of_this_test().rows(cases);
 }
 
 fn fresh_drag_completes_after_retirement() {

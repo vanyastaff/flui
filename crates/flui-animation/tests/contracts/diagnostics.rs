@@ -14,6 +14,8 @@ use flui_animation::{
 };
 #[cfg(feature = "diagnostics")]
 use flui_foundation::Listenable;
+#[cfg(feature = "diagnostics")]
+use flui_foundation::testing::child;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::{Layer, layer::Context, prelude::*, registry::LookupSpan};
 
@@ -603,10 +605,7 @@ fn subscriber_retirement_after_failed_close() {
 #[cfg(feature = "diagnostics")]
 #[test]
 fn diagnostic_subscriber_retirement_contract() {
-    crate::child_process::run_single(
-        "diagnostics::diagnostic_subscriber_retirement_contract",
-        subscriber_retirement_after_failed_close,
-    );
+    child::of_this_test().run(subscriber_retirement_after_failed_close);
 }
 
 #[cfg(feature = "diagnostics")]
@@ -2066,8 +2065,5 @@ fn a_refusal_and_a_failing_span_close_keep_the_typed_error() {
 #[cfg(feature = "diagnostics")]
 #[test]
 fn a_refusal_and_a_failing_span_close_contract() {
-    crate::child_process::run_single(
-        "diagnostics::a_refusal_and_a_failing_span_close_contract",
-        a_refusal_and_a_failing_span_close_keep_the_typed_error,
-    );
+    child::of_this_test().run(a_refusal_and_a_failing_span_close_keep_the_typed_error);
 }

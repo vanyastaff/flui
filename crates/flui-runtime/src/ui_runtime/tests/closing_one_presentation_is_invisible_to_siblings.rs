@@ -1,5 +1,6 @@
 use super::*;
 
+use flui_foundation::testing::child;
 use flui_foundation::trail::Trail;
 use flui_interaction::{
     focus::{FocusManager, FocusNode},
@@ -1552,87 +1553,40 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
 /// Child isolation makes accidental double-panic or reentry deadlock a bounded
 /// failure rather than terminating or hanging the full isolation matrix.
 pub(crate) fn presentation_close_retirement_failures_preserve_focus_ime_and_siblings() {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    let mut failures = Vec::new();
-    for kind in [
-        "healthy",
-        "cursor",
-        "focus",
-        "ime",
-        "cursor-focus",
-        "cursor-ime",
-        "cursor-opaque",
-        "prior-opaque",
-        "ui_runtime-prior",
-        "cursor-reentry",
-        "healthy-reentry",
-        "gesture-reentry",
-        "ui_runtime-sibling",
-        "healthy-platform",
-        "window-owner",
-        "bridge-owner",
-        "cursor-platform",
-        "outer-unwind",
-        "healthy-routes",
-        "cursor-routes",
-        "healthy-keys",
-        "competing-keys",
-        "lifecycle-between-rounds",
-        "outer-close",
-        "a_failing_dispose_and_future_drop_do_not_abort",
-        "a_runtime_dropped_inside_an_unwind_destroys_its_values",
-        "a_queued_command_outliving_a_teardown_failure_does_not_abort",
-        "a_close_that_holds_a_failure_detaches_once",
-        "a_handler_capture_sending_on_drop_is_refused",
-    ] {
-        let mut child = Command::new(std::env::current_exe().expect("test executable"))
-            .args([
-                "--exact",
-                "ui_runtime::tests::ui_runtime_and_presentation_isolation_matrix",
-                "--nocapture",
-            ])
-            .env("FLUI_PRESENTATION_CLOSE_CHILD", kind)
-            .env("RUST_BACKTRACE", "0")
-            .env("RUST_LIB_BACKTRACE", "0")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn presentation close child");
-        let mut stdout = child.stdout.take().expect("child stdout");
-        let mut stderr = child.stderr.take().expect("child stderr");
-        let stdout_reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout.read_to_end(&mut bytes).expect("read child stdout");
-            bytes
-        });
-        let stderr_reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stderr.read_to_end(&mut bytes).expect("read child stderr");
-            bytes
-        });
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut timed_out = false;
-        while child.try_wait().expect("child status").is_none() {
-            if Instant::now() >= deadline {
-                child.kill().expect("kill blocked child");
-                timed_out = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let status = child.wait().expect("reap child");
-        let stdout = stdout_reader.join().expect("stdout reader");
-        let stderr = stderr_reader.join().expect("stderr reader");
-        if timed_out || !status.success() || !String::from_utf8_lossy(&stdout).contains("1 passed")
-        {
-            failures.push(format!("presentation close {kind}: timeout={timed_out}, status={status}, stdout={}, stderr={}",
-                String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr)));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    child::of_this_test().each(
+        &[
+            "healthy",
+            "cursor",
+            "focus",
+            "ime",
+            "cursor-focus",
+            "cursor-ime",
+            "cursor-opaque",
+            "prior-opaque",
+            "ui_runtime-prior",
+            "cursor-reentry",
+            "healthy-reentry",
+            "gesture-reentry",
+            "ui_runtime-sibling",
+            "healthy-platform",
+            "window-owner",
+            "bridge-owner",
+            "cursor-platform",
+            "outer-unwind",
+            "healthy-routes",
+            "cursor-routes",
+            "healthy-keys",
+            "competing-keys",
+            "lifecycle-between-rounds",
+            "outer-close",
+            "a_failing_dispose_and_future_drop_do_not_abort",
+            "a_runtime_dropped_inside_an_unwind_destroys_its_values",
+            "a_queued_command_outliving_a_teardown_failure_does_not_abort",
+            "a_close_that_holds_a_failure_detaches_once",
+            "a_handler_capture_sending_on_drop_is_refused",
+        ],
+        run_presentation_close_child,
+    );
 }
 
 /// Oracle: a LAYER-TREE COMPARE (`format!("{:?}", ...)` on the

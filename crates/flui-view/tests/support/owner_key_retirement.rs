@@ -103,7 +103,7 @@ fn physical(kind: &str) {
     assert_eq!(events.lock().last(), Some(&"next"));
 }
 
-pub(crate) fn dispatch_child(kind: &str) {
+fn in_child(kind: &str) {
     if let Some(kind) = kind.strip_prefix("physical:") {
         physical(kind);
     } else if let Some(kind) = kind.strip_prefix("release:") {
@@ -121,7 +121,9 @@ pub(crate) fn dispatch_child(kind: &str) {
     }
 }
 fn bounded(kind: &str) {
-    super::child_payload_recovery::run_child("FLUI_OWNER_KEY_RETIREMENT_CHILD", kind);
+    flui_foundation::testing::child::of_this_test()
+        .case(kind)
+        .run(|| in_child(kind));
 }
 pub(crate) fn physical_healthy_order() {
     bounded("physical:healthy");

@@ -741,23 +741,10 @@ pub(crate) fn a_partially_committed_panicking_update_rebuilds_its_mounted_reader
 
 // Released loan values run user destructors after a caught failure; each case
 // runs in a child so a regression that aborts fails one row, not the table.
-const LOAN_CHILD_CASE: &str = "FLUI_SIGNAL_RELEASED_LOAN_CASE";
-
 fn released_loan_child(case: &str) {
-    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-        .args(["--exact", "signal_read_and_write_matrix", "--nocapture"])
-        .env(LOAN_CHILD_CASE, case)
-        .output()
-        .expect("released-loan child process");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success()
-            && stdout.contains("running 1 test")
-            && stdout.contains("test result: ok. 1 passed; 0 failed;"),
-        "{case}: child failed: {}\n{}",
-        stdout,
-        String::from_utf8_lossy(&output.stderr)
-    );
+    flui_foundation::testing::child::of_this_test()
+        .case(case)
+        .run(|| released_loan_case(case));
 }
 
 pub(crate) fn released_update_destroys_its_value_before_resuming_failure() {
@@ -788,10 +775,7 @@ pub(crate) fn release_during_unwind_preserves_the_primary_failure() {
     released_loan_child("release during unwind");
 }
 
-pub(crate) fn run_released_loan_child() -> bool {
-    let Ok(case) = std::env::var(LOAN_CHILD_CASE) else {
-        return false;
-    };
+fn released_loan_case(case: &str) {
     if case == "release during unwind" {
         struct Counted(Rc<Cell<usize>>);
         impl Drop for Counted {
@@ -830,9 +814,9 @@ pub(crate) fn run_released_loan_child() -> bool {
             .write(|ctx| next.set(ctx, 5))
             .expect("next write after failed release");
         assert_eq!(next.peek(&graph, |value| *value), Ok(5));
-        return true;
+        return;
     }
-    let (update, nested, callback_fails) = match case.as_str() {
+    let (update, nested, callback_fails) = match case {
         "update aggregate" => (true, false, true),
         "read aggregate" => (false, false, true),
         "update nested" => (true, true, true),
@@ -927,7 +911,6 @@ pub(crate) fn run_released_loan_child() -> bool {
         .write(|ctx| fresh.update(ctx, |value| *value += 1))
         .expect("next live update");
     assert_eq!(fresh.peek(&graph, |value| *value), Ok(11));
-    true
 }
 
 // ============================================================================

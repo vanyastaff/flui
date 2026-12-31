@@ -7,31 +7,35 @@ use flui_foundation::AtomicIdMint;
 
 use crate::navigator::route::{Route, RouteSettings};
 
-use crate::support::child_process::child_test;
+use flui_foundation::testing::child;
 
 // Each case runs in its own child process: the cases spend the
 // process-global identity counters, and every refusal is checked against a
 // fresh one.
 
-child_test! {
-    fn admission_at_the_last_identity_is_healthy() {
+#[test]
+fn admission_at_the_last_identity_is_healthy() {
+    child::of_this_test().run(|| {
         assert_identity_admission_custody("healthy");
-    }
+    });
 }
-child_test! {
-    fn admission_refusal_destroys_route_and_commit() {
+#[test]
+fn admission_refusal_destroys_route_and_commit() {
+    child::of_this_test().run(|| {
         assert_identity_admission_custody("refused");
-    }
+    });
 }
-child_test! {
-    fn batch_refusal_destroys_routes_and_commit() {
+#[test]
+fn batch_refusal_destroys_routes_and_commit() {
+    child::of_this_test().run(|| {
         assert_identity_batch_admission_custody("tail-route");
-    }
+    });
 }
-child_test! {
-    fn batch_overlay_refusal_publishes_nothing() {
+#[test]
+fn batch_overlay_refusal_publishes_nothing() {
+    child::of_this_test().run(|| {
         assert_identity_batch_admission_custody("tail-entry");
-    }
+    });
 }
 
 fn assert_identity_admission_custody(case: &str) {

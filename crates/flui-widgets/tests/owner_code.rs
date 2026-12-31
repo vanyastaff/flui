@@ -18,6 +18,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use flui_foundation::geometry::Bounds;
+use flui_foundation::testing::child;
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::InMemoryTextStore;
 use flui_interaction::text_input::{TextInputBackend, TextInputClient, TextInputOwner};
@@ -29,7 +30,6 @@ use flui_platform::text::store::{
 use flui_platform::{ImeEvent, PlatformTextInput};
 use flui_widgets::{EditableText, TextEditingController};
 
-use crate::common::child_process;
 use crate::common::harness::{Harness, mount_with_ime, mount_with_push_ime};
 
 /// A captured value whose destruction panics.
@@ -1807,18 +1807,7 @@ const ROWS: &[(&str, fn())] = &[
 
 #[test]
 fn owner_code_is_contained_at_every_point() {
-    if let Some(selected) = child_process::selected_case() {
-        let (_, row) = ROWS
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("a known row");
-        row();
-        child_process::pass();
-    }
-    child_process::run_rows(
-        "owner_code::owner_code_is_contained_at_every_point",
-        &ROWS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-    );
+    child::of_this_test().rows(ROWS);
 }
 
 // ----------------------------------------------------------------------------
