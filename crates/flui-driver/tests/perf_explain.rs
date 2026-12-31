@@ -225,11 +225,13 @@ impl Told {
                 }
                 told.work = self.work.iter().skip(since).take(most).cloned().collect();
                 told.dropped = std::mem::take(&mut self.dropped);
+                told.has_more = self.to_come > 0 || since + told.work.len() < self.work.len();
             }
             TimelineJournal::Frames => {
                 let after = self.frames.iter().filter(|fact| fact.seq > since as u64);
                 told.frames = after.take(most).cloned().collect();
                 told.dropped = std::mem::take(&mut self.lost_facts);
+                told.has_more = since + told.frames.len() < self.frames.len();
             }
             _ => {
                 told.subjects = self
@@ -239,6 +241,7 @@ impl Told {
                     .take(most)
                     .cloned()
                     .collect();
+                told.has_more = since + told.subjects.len() < self.subjects.len();
             }
         }
         told
@@ -584,14 +587,18 @@ fn the_budget_is_the_one_asked_for_or_the_displays() {
 fn a_second_call_answers_for_all_and_reads_what_is_new() {
     let mut app = Scripted::telling(three_frames());
     let first = app.explained(asked());
-    assert_eq!(app.reads_of_work(), [None, Some(4)]);
+    assert_eq!(
+        app.reads_of_work(),
+        [None],
+        "the app said that this was all"
+    );
     assert_eq!(app.explained(asked()), first);
     assert_eq!(app.reads_of_work(), [Some(4)]);
     app.told
         .lock()
         .segment(68_000, &[(WorkKind::Build, 2, 100.0)], true);
     assert_eq!(app.explained(asked()).frames, 4);
-    assert_eq!(app.reads_of_work(), [Some(4), Some(5)]);
+    assert_eq!(app.reads_of_work(), [Some(4)]);
 }
 
 /// A span that ended takes its time line with it: the next one is told of alone, and before it there is none.

@@ -19,7 +19,8 @@ use flui_protocol::check::{
     CheckPart, CheckReport, CheckVerdict, CheckedDefect, CheckedView, LateStep, MAX_LISTED,
     SkippableView,
 };
-use flui_protocol::perf::{BuildCause, PerfReport, ViewCost};
+use flui_protocol::perf::{BuildCause, PerfReport, ViewCost, WorkCost, short_type_name};
+use flui_protocol::timeline::WorkKind;
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::against::{Against, Earlier, Now};
@@ -83,6 +84,8 @@ pub(super) struct SlowStep {
     pub(super) frames: u64,
     /// The frames that missed their deadline, where the window says.
     pub(super) dropped: Option<u32>,
+    /// What its longest frame spent the most time of its own on.
+    pub(super) longest: Option<WorkCost>,
     /// The view whose builds took the longest in it.
     pub(super) costliest_view: Option<ViewAt>,
 }
@@ -680,6 +683,18 @@ fn at(created_at: Option<&str>) -> String {
     created_at.map_or_else(String::new, |at| format!(" ({at})"))
 }
 
+/// What `work` was, in words: `layout of Row`.
+fn done(work: &WorkCost) -> String {
+    let kind = work.kind.name();
+    match work.kind {
+        WorkKind::Phase => "work of the frame beside its build, layout and paint".to_owned(),
+        WorkKind::Semantics | WorkKind::Scene => kind.to_owned(),
+        // The walk itself is told as `layout pass`.
+        _ if work.name.starts_with(kind) => work.name.clone(),
+        _ => format!("{kind} of {}", short_type_name(&work.name)),
+    }
+}
+
 /// The lines of a list that are not shown.
 fn rest(f: &mut fmt::Formatter<'_>, all: usize) -> fmt::Result {
     match all.saturating_sub(SHOWN) {
@@ -705,7 +720,15 @@ impl Report<'_> {
                 "  step {}, {}: {:.1} ms late, the longest frame {:.1} ms, {frames}",
                 slow.step, slow.action, slow.late_ms, slow.worst_ms,
             )?;
-            if let Some(view) = &slow.costliest_view {
+            if let Some(work) = &slow.longest {
+                writeln!(
+                    f,
+                    "      in that frame: {}{}, {:.2} ms",
+                    done(work),
+                    at(work.created_at.as_deref()),
+                    work.own_ms
+                )?;
+            } else if let Some(view) = &slow.costliest_view {
                 writeln!(
                     f,
                     "      most build time: {}{}, {:.2} ms",
@@ -888,6 +911,7 @@ impl Report<'_> {
             told.worst_ms = slow.worst_ms;
             let view = slow.costliest_view.as_ref();
             told.view = view.map(|view| named(&view.view, &view.created_at, view.ms));
+            told.longest.clone_from(&slow.longest);
             told
         });
         report.costliest_views = listed(&self.views, |view| {
@@ -1274,6 +1298,8 @@ pub(super) mod tests {
         let mut built = view("shop::Row", BuildCause::ParentUpdate, 5, Some("on_press"));
         built.created_at = Some("src/shop.rs:14:9".to_owned());
         built.ms = 3.5;
+        let mut laid_out = WorkCost::new(WorkKind::Layout, "flui_objects::flex::RenderFlex", None);
+        laid_out.own_ms = 21.5;
         let shown = Shown {
             frames: measured,
             slow: vec![
@@ -1284,6 +1310,7 @@ pub(super) mod tests {
                     late_ms: 2.0,
                     frames: 1,
                     dropped: Some(1),
+                    longest: None,
                     costliest_view: None,
                 },
                 SlowStep {
@@ -1293,6 +1320,7 @@ pub(super) mod tests {
                     late_ms: 30.0,
                     frames: 2,
                     dropped: None,
+                    longest: Some(laid_out),
                     costliest_view: Some(ViewAt {
                         view: "Row".to_owned(),
                         created_at: Some("src/shop.rs:14:9".to_owned()),
@@ -1340,7 +1368,7 @@ MEMORY THAT STAYS
 
 SLOW STEPS
   step 9, tap button \"Open\", then tap button \"Buy\": 30.0 ms late, the longest frame 40.0 ms, 2 frames
-      most build time: Row (src/shop.rs:14:9), 3.50 ms
+      in that frame: layout of RenderFlex, 21.50 ms
   step 3, tap button \"Add\": 2.0 ms late, the longest frame 12.0 ms, 1 of 1 frame late
 
 MOST BUILD TIME
@@ -1378,6 +1406,11 @@ The same steps again: flui check --seed 7 --steps 12 --for 45s
         );
         let slowest = &told.late_steps[0];
         assert_eq!((slowest.late_ms, slowest.worst_ms), (30.0, 40.0));
+        let longest = slowest
+            .longest
+            .as_ref()
+            .expect("what kept its longest frame");
+        assert_eq!((longest.kind, longest.own_ms), (WorkKind::Layout, 21.5));
         let view = slowest.view.as_ref().expect("the view it built longest");
         assert_eq!(view.created_at.as_deref(), Some("src/shop.rs:14:9"));
         assert_eq!(told.costliest_views, std::slice::from_ref(view));

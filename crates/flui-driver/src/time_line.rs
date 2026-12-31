@@ -357,15 +357,16 @@ impl TimeLine {
         for _ in 0..ANSWERS {
             let mut params = TimelineParams::new(self.window, journal).max_entries(ANSWER_ENTRIES);
             params.since = self.read_of(journal);
-            if !self.take(journal, driver.call::<PerfRead>(params)?) {
+            let answer = driver.call::<PerfRead>(params)?;
+            let has_more = answer.has_more;
+            if !self.take(journal, answer) || !has_more {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// Takes what the app answered of `journal`, and says whether it answered any entry: one that
-    /// did may have more.
+    /// Takes what the app answered of `journal`, and says whether it answered any entry.
     pub fn take(&mut self, journal: TimelineJournal, answer: Timeline) -> bool {
         let Timeline {
             work,

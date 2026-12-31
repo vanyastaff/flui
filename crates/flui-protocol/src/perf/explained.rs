@@ -140,6 +140,19 @@ pub struct WorkParts {
     pub gpu_ms: f64,
 }
 
+impl WorkParts {
+    /// The parts of the thread that builds, lays out and paints: all but the engine's.
+    #[must_use]
+    pub const fn work_ms(&self) -> f64 {
+        self.build_ms
+            + self.layout_ms
+            + self.paint_ms
+            + self.semantics_ms
+            + self.scene_ms
+            + self.rest_ms
+    }
+}
+
 /// What one kind of work on one type cost.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

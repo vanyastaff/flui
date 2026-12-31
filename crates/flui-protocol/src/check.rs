@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crate::explore::{DEFAULT_SECONDS, FoundFailure};
 use crate::locator::Locator;
+use crate::perf::WorkCost;
 
 /// The most failures a check looks for.
 pub const MAX_FAILURES: u32 = 5;
@@ -129,6 +130,13 @@ pub struct LateStep {
     pub late_ms: f64,
     /// Its longest frame, in milliseconds.
     pub worst_ms: f64,
+    /// What its longest frame spent the most time of its own on: a build, a layout, a paint or another part
+    /// of the work on one type.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub longest: Option<WorkCost>,
     /// The view whose builds took the longest in it.
     #[cfg_attr(
         feature = "serde",
