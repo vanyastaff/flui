@@ -13,12 +13,12 @@ use crate::node::SemanticsNode;
 use crate::role::SemanticsRole;
 
 fn render_id(index: u32) -> RenderId {
-    RenderId::new_gen(
+    RenderId::fixture(
         index,
-        flui_foundation::generation::Generation::try_from(
-            NonZeroU32::new(3).expect("fixture generation is non-zero"),
+        flui_foundation::generation::Count::try_from(
+            NonZeroU32::new(3).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     )
 }
 

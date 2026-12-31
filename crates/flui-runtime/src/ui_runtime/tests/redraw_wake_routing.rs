@@ -261,7 +261,9 @@ pub(crate) fn a_secondary_presentation_is_laid_out_at_its_own_size() {
             .with_size(300.0, 200.0),
     );
     // A presentation holds its window weakly; the host keeps it alive.
-    let assembled = ui_runtime.assemble_presentation(Rc::clone(&window));
+    let assembled = ui_runtime
+        .assemble_presentation(Rc::clone(&window))
+        .expect("the presentation is assembled");
     let secondary = ui_runtime.install_presentation(assembled);
     ui_runtime
         .attach_root_widget_to_for_test(secondary, &SizedBox::expand())

@@ -406,11 +406,13 @@ struct Master {
     swipe: Option<OpenSwipe>,
 }
 
-/// What one event delivers to its window.
+/// What one event delivers: each input with the surface it belongs to, or
+/// `None` for a device change every window hears.
 #[derive(Debug, Default)]
 pub struct Decoded {
-    /// The input, in order.
-    pub inputs: Vec<PlatformInput>,
+    /// The input, in order, each tagged with its target surface (`None` for
+    /// a broadcast device change).
+    pub inputs: Vec<(Option<NativeSurface>, PlatformInput)>,
     /// The pointer entered (`true`) or left (`false`) the window.
     pub hover: Option<bool>,
 }
@@ -886,8 +888,18 @@ impl X11Pointers {
         }
     }
 
-    fn assemble(&mut self, reading: &NativeReading, out: &mut Vec<PlatformInput>) {
-        out.extend(decode(&mut self.contacts, reading).unwrap_or_else(DecodeError::into_inputs));
+    fn assemble(
+        &mut self,
+        reading: &NativeReading,
+        out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
+    ) {
+        let on = Some(reading.surface);
+        out.extend(
+            decode(&mut self.contacts, reading)
+                .unwrap_or_else(DecodeError::into_inputs)
+                .into_iter()
+                .map(|input| (on, input)),
+        );
     }
 
     /// What `event`, delivered to the window `surface` at `scale` device
@@ -1008,7 +1020,7 @@ impl X11Pointers {
         surface: NativeSurface,
         scale: DevicePixelRatio,
         motions: &[XiEvent],
-    ) -> Vec<PlatformInput> {
+    ) -> Vec<(Option<NativeSurface>, PlatformInput)> {
         let mut out = Vec::new();
         let mut moves: Vec<&XiEvent> = Vec::new();
         for motion in motions.iter().filter(|motion| !motion.emulated) {
@@ -1036,7 +1048,7 @@ impl X11Pointers {
         surface: NativeSurface,
         scale: DevicePixelRatio,
         moves: &[&XiEvent],
-        out: &mut Vec<PlatformInput>,
+        out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
     ) {
         let Some((last, passed)) = moves.split_last() else {
             return;
@@ -1064,7 +1076,9 @@ impl X11Pointers {
         out.extend(
             self.batch
                 .decode(&mut self.contacts, &current)
-                .unwrap_or_else(DecodeError::into_inputs),
+                .unwrap_or_else(DecodeError::into_inputs)
+                .into_iter()
+                .map(|input| (Some(surface), input)),
         );
     }
 
@@ -1078,7 +1092,7 @@ impl X11Pointers {
         surface: NativeSurface,
         scale: DevicePixelRatio,
         target: Target,
-        out: &mut Vec<PlatformInput>,
+        out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
     ) {
         let Some(master) = self.masters.get_mut(&event.master) else {
             return;
@@ -1109,7 +1123,7 @@ impl X11Pointers {
         &mut self,
         master: &mut Master,
         event: &XiEvent,
-        out: &mut Vec<PlatformInput>,
+        out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
     ) -> NativeDevice {
         if let Some(device) = master.gestures {
             return device;
@@ -1123,7 +1137,10 @@ impl X11Pointers {
             .contacts
             .add_device(device, PointerKind::Trackpad, time)
         {
-            out.push(PlatformInput::Pointer(PointerEvent::DeviceAdded(change)));
+            out.push((
+                None,
+                PlatformInput::Pointer(PointerEvent::DeviceAdded(change)),
+            ));
         }
         master.gestures = Some(device);
         device
@@ -1136,7 +1153,7 @@ impl X11Pointers {
         surface: NativeSurface,
         scale: DevicePixelRatio,
         event: &XiEvent,
-        out: &mut Vec<PlatformInput>,
+        out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
     ) {
         let Some(mut master) = self.masters.get(&event.master).copied() else {
             return;
@@ -1156,15 +1173,15 @@ impl X11Pointers {
         let mut steps: SmallVec<[(NativeSurface, ReadingAction); 2]> = SmallVec::new();
         match event.action {
             XiAction::SwipeBegin => {
-                if let Some(open) = master.swipe.take()
-                    && open.surface != surface
-                {
-                    steps.push((open.surface, cancel));
-                }
                 // The server names at least one finger; a count past a
                 // byte is still a swipe of every finger a byte holds.
                 let fingers = u8::try_from(event.detail).unwrap_or(u8::MAX);
                 if let Some(fingers) = NonZeroU8::new(fingers) {
+                    if let Some(open) = master.swipe.take()
+                        && open.surface != surface
+                    {
+                        steps.push((open.surface, cancel));
+                    }
                     master.swipe = Some(OpenSwipe { surface, fingers });
                     steps.push((surface, swipe(fingers, GesturePhase::Began, (0.0, 0.0))));
                 }
@@ -1212,14 +1229,31 @@ impl X11Pointers {
         surface: NativeSurface,
         scale: DevicePixelRatio,
         event: &XiEvent,
-        out: &mut Vec<PlatformInput>,
+        out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
     ) {
         let Some(mut master) = self.masters.get(&event.master).copied() else {
             return;
         };
         let device = self.gestures_of(&mut master, event, out);
+        let target = Target {
+            device,
+            contact: PINCH,
+            kind: PointerKind::Trackpad,
+        };
         let readings: Vec<(GestureComponent, GesturePhase, GestureDelta)> = match event.action {
             XiAction::PinchBegin => {
+                // Cancel any active pinch on the same or another surface so the
+                // accumulator resets cleanly and the prior surface never leaks.
+                if let Some(open) = master.pinch.take() {
+                    let cancel = Self::reading(
+                        event,
+                        open.surface,
+                        scale,
+                        target,
+                        ReadingAction::Cancel(NativeCancel::Platform),
+                    );
+                    self.assemble(&cancel, out);
+                }
                 master.pinch = Some(Pinch {
                     surface,
                     scale: 1.0,
@@ -1272,12 +1306,20 @@ impl X11Pointers {
                 ]
             }
             XiAction::PinchEnd { cancelled } => {
-                if master
-                    .pinch
-                    .take()
-                    .is_none_or(|pinch| pinch.surface != surface)
-                {
+                let Some(open) = master.pinch.take() else {
                     self.masters.insert(event.master, master);
+                    return;
+                };
+                if open.surface != surface {
+                    self.masters.insert(event.master, master);
+                    let cancel = Self::reading(
+                        event,
+                        open.surface,
+                        scale,
+                        target,
+                        ReadingAction::Cancel(NativeCancel::Platform),
+                    );
+                    self.assemble(&cancel, out);
                     return;
                 }
                 let phase = if cancelled {
@@ -1293,11 +1335,6 @@ impl X11Pointers {
             _ => Vec::new(),
         };
         self.masters.insert(event.master, master);
-        let target = Target {
-            device,
-            contact: PINCH,
-            kind: PointerKind::Trackpad,
-        };
         // The readings of one XInput event are one report: each but the last is
         // joined to the next, so the window hears one update for them.
         let count = readings.len();
@@ -1337,7 +1374,7 @@ impl X11Pointers {
         event: &XiEvent,
         surface: NativeSurface,
         target: Target,
-        out: &mut Vec<PlatformInput>,
+        out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
     ) {
         let Some(known) = self.devices.get(&event.source) else {
             return;
@@ -1382,7 +1419,7 @@ impl X11Pointers {
         target: Target,
         (x, y): (f64, f64),
         precision: ScrollPrecision,
-        out: &mut Vec<PlatformInput>,
+        out: &mut Vec<(Option<NativeSurface>, PlatformInput)>,
     ) {
         let Some(delta) = detent_step((x, y)) else {
             return;
@@ -1402,7 +1439,12 @@ impl X11Pointers {
             time,
             modifiers: modifiers_of_mask(event.modifiers),
         };
-        out.extend(self.contacts.scroll(&scroll));
+        out.extend(
+            self.contacts
+                .scroll(&scroll)
+                .into_iter()
+                .map(|input| (Some(surface), input)),
+        );
     }
 }
 

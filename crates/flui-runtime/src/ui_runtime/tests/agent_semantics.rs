@@ -390,12 +390,12 @@ fn an_action_on_a_node_that_left_the_tree_is_gone_not_retargeted() {
 #[test]
 fn the_record_of_issued_handles_is_exact_and_bounded_by_render_slots() {
     let at = |slot: u32, generation: u32| {
-        element(RenderId::new_gen(
+        element(RenderId::fixture(
             slot,
-            flui_foundation::generation::Generation::try_from(
-                std::num::NonZeroU32::new(generation).expect("test generations are non-zero"),
+            flui_foundation::generation::Count::try_from(
+                std::num::NonZeroU32::new(generation).expect("test counts are non-zero"),
             )
-            .expect("a test generation leaves the reserved bit clear"),
+            .expect("a test count is within its width"),
         ))
     };
     let mut issued = super::super::agent::IssuedHandles::default();

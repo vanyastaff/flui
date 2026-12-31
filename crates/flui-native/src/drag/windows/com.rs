@@ -536,7 +536,9 @@ impl TargetState {
     /// The drag left the window (or its window is going): the offer is
     /// left and retired.
     fn leave(&self) {
-        if let Some((id, _)) = self.over.take() {
+        if let Some((id, _)) = self.over.take()
+            && self.transfer.is_live(id)
+        {
             self.dispatch(|_| Some(DragDropEvent::Exited { id }), None);
             self.transfer.close_offer(id);
         }
@@ -606,6 +608,10 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             let Some((id, _)) = state.over.get() else {
                 return Ok(());
             };
+            if !state.transfer.is_live(id) {
+                state.over.set(None);
+                return Ok(());
+            }
             state.over.set(Some((id, allowed)));
             // A point the window cannot place is no movement: the window
             // keeps the position it was last told, and the OS is still
@@ -651,6 +657,10 @@ impl IDropTarget_Impl for WindowDropTarget_Impl {
             let Some((id, _)) = state.over.get() else {
                 return Ok(());
             };
+            if !state.transfer.is_live(id) {
+                state.over.set(None);
+                return Ok(());
+            }
             // The action comes from what the target last cached, never from
             // the drop itself; a refusal leaves instead of dropping.
             let Some(action) = state.transfer.feedback(id).resolve(allowed) else {

@@ -61,7 +61,7 @@ impl PipelineOwner {
                 }
                 self.semantics_owner = Some(owner);
             }
-            let seeded = self.root_id.is_some_and(|root| {
+            let seeded = self.root_id().is_some_and(|root| {
                 self.render_tree.get(root).is_some_and(|node| {
                     self.scheduler
                         .commit_node_needing_semantics(root, usize::from(node.depth()))
@@ -142,7 +142,7 @@ impl PipelineOwner {
             return;
         };
         owner.schedule_full_publish();
-        if let Some(root_id) = self.root_id {
+        if let Some(root_id) = self.root_id() {
             self.mark_needs_semantics(root_id);
         }
     }
@@ -270,7 +270,7 @@ impl PipelineOwner {
             self.keep_findings_of(retired);
         }
         if self.semantics_enabled()
-            && let Some(root) = self.root_id
+            && let Some(root) = self.root_id()
         {
             self.mark_needs_semantics(root);
         }

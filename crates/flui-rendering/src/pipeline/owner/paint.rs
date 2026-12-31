@@ -114,7 +114,7 @@ impl PipelineOwner {
 
         // A pass with nothing queued still repaints from the root when the
         // scene it would patch is not the one the records describe.
-        let owed = self.root_id.is_some()
+        let owed = self.root_id().is_some()
             && (self.staged_scene.is_some()
                 || self.retained_pixel_ratio != self.device_pixel_ratio()
                 || self
@@ -242,7 +242,7 @@ impl PipelineOwner {
         // Whether the commit of the paint-poison table marked a node for
         // semantics, which wakes the host once the pass ran its own code.
         let mut semantics_wake = false;
-        if let Some(root_id) = self.root_id
+        if let Some(root_id) = self.root_id()
             && let Some(root) = self.render_tree.get(root_id)
         {
             let PaintScratch {
@@ -355,21 +355,21 @@ impl PipelineOwner {
                 // opacity of zero, a sliver scrolled out of view.
                 if self.under_paint_poison(dirty_node.id) {
                     tracing::debug!(
-                        id = dirty_node.id.as_u64(),
+                        id = %dirty_node.id,
                         depth = dirty_node.depth,
                         "run_paint: a dirty node under a render object whose paint panicked \
                          is left out; flag cleared, boundary record dropped"
                     );
                 } else if self.left_out_of_the_picture(dirty_node.id) {
                     tracing::debug!(
-                        id = dirty_node.id.as_u64(),
+                        id = %dirty_node.id,
                         depth = dirty_node.depth,
                         "run_paint: a dirty node is kept out of the picture on purpose; \
                          flag cleared, boundary record dropped"
                     );
                 } else {
                     tracing::warn!(
-                        id = dirty_node.id.as_u64(),
+                        id = %dirty_node.id,
                         depth = dirty_node.depth,
                         "run_paint: dirty node not reached by root descent (multi-root, \
                          detached subtree); \
@@ -1352,7 +1352,7 @@ impl PipelineOwner {
             computed
         } else {
             tracing::warn!(
-                boundary = child_id.as_u64(),
+                boundary = %child_id,
                 offset = ?computed,
                 "paint: a boundary placed at a non-finite offset keeps its last placement"
             );
@@ -1487,7 +1487,7 @@ impl PipelineOwner {
                 return None;
             }
             tracing::trace!(
-                boundary = id.as_u64(),
+                boundary = %id,
                 layers = patch.layers.len(),
                 "paint: composited-layer update, content republished"
             );

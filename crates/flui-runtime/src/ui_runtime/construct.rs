@@ -143,8 +143,16 @@ impl UiRuntime {
             floor_owed,
             window_snapshot,
             track_ticks,
+            render_owners,
             tracks_in_frames,
         } = services;
+
+        // The primary presentation's render owner leases its seal before anything else of the
+        // runtime exists, the scheduler's wake hook included, so a refusal leaves nothing behind
+        // (ADR-0565 §3).
+        let pipeline_owner = render_owners
+            .build(text.clone())
+            .map_err(UiRuntimeError::RenderOwners)?;
 
         // The ui_runtime's scheduler fires the SAME platform wake its presentation
         // and command sender use. This is the edge an async completion travels:
@@ -186,6 +194,7 @@ impl UiRuntime {
 
         let presentation = PresentationState::new(
             presentation_id,
+            pipeline_owner,
             device_pixel_ratio,
             window,
             RuntimeCapabilities {
@@ -202,7 +211,6 @@ impl UiRuntime {
                 locals: owner_jobs.locals().clone(),
                 close: close.clone(),
                 clock: &clock,
-                text: text.clone(),
                 drag: drag.handle(),
             },
         );
@@ -267,6 +275,7 @@ impl UiRuntime {
             owner_jobs,
             close,
             text,
+            render_owners,
             #[cfg(any(test, feature = "testing"))]
             now_secs_override: AtomicU64::new(0),
             rx,
@@ -774,7 +783,7 @@ impl UiRuntime {
                     ui_runtime_id = report.address.ui_runtime_id.as_u64(),
                     internal_invariant,
                     render_object,
-                    render_id = render_id.as_u64(),
+                    render_id = %render_id,
                     %site,
                     panic_message = %message,
                     panic_location = ?panic_location,

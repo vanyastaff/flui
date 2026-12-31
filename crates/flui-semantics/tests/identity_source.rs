@@ -4,7 +4,7 @@
 //! a node bound to one is not its host's render boundary.
 
 use flui_foundation::RenderId;
-use flui_foundation::generation::{DOMAIN_BIT, Generation};
+use flui_foundation::generation::{Count, DOMAIN_BIT, SlotName};
 use flui_semantics::{AccessibilityNodeId, SemanticsIdentitySource, SemanticsNode};
 
 /// The slot half of a published identity.
@@ -54,7 +54,7 @@ fn a_released_identity_returns_its_slot_under_a_new_generation() {
 fn a_synthetic_identity_never_aliases_a_render_identity() {
     let mut source = SemanticsIdentitySource::default();
     let synthetic = source.allocate(1).expect("an identity")[0].accessibility_id();
-    let render = AccessibilityNodeId::from(RenderId::new_gen(0, Generation::FIRST));
+    let render = AccessibilityNodeId::from(RenderId::fixture(0, Count::FIRST));
     assert_eq!(
         synthetic.as_u64() & DOMAIN_BIT,
         DOMAIN_BIT,
@@ -68,13 +68,13 @@ fn a_synthetic_identity_never_aliases_a_render_identity() {
     assert_eq!(
         synthetic.as_u64() & !DOMAIN_BIT,
         render.as_u64(),
-        "the first slot and generation of both domains"
+        "the first slot and generation or count of both domains"
     );
     assert_ne!(synthetic, render, "publish different identities");
     assert_eq!(
-        RenderId::from_u64(synthetic.as_u64()),
+        SlotName::from_u64(synthetic.as_u64()),
         None,
-        "a synthetic identity does not decode as a render identity"
+        "a synthetic identity does not decode as a render object's name"
     );
 }
 
@@ -82,7 +82,7 @@ fn a_synthetic_identity_never_aliases_a_render_identity() {
 fn a_region_identity_replaces_the_node_s_render_source() {
     let mut source = SemanticsIdentitySource::default();
     let region = source.allocate(1).expect("an identity")[0];
-    let host = RenderId::new_gen(3, Generation::FIRST);
+    let host = RenderId::fixture(3, Count::FIRST);
 
     let boundary = SemanticsNode::new().with_source_render_id(host);
     assert_eq!(boundary.source_render_id(), Some(host));

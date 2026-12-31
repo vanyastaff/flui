@@ -308,7 +308,8 @@ fn a_wake_that_panics_for_one_window_leaves_the_next_windows_waits_answered() {
     let (mut rig, _go) = rig();
     let second = rig.runtime.install_presentation(
         rig.runtime
-            .assemble_presentation(crate::owner_publication::window()),
+            .assemble_presentation(crate::owner_publication::window())
+            .expect("the presentation is assembled"),
     );
     rig.runtime
         .attach_root_widget_to(second, &Text::new("Second"))

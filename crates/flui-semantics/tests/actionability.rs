@@ -806,6 +806,44 @@ fn a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row() {
     assert!(!facts(&f, found[0].element, None, &[]).visible);
 }
 
+/// A render object of an owner carries the owner's seal; outside the owner it is named by its
+/// slot and count, so a hit path of sealed ids reaches the node it owns (ADR-0565 §4).
+#[test]
+fn a_pointer_act_reaches_the_node_of_a_sealed_render_object() {
+    use flui_foundation::generation::{SealPool, SealedGenSlots};
+    use flui_foundation::markers::Render;
+
+    static TABLE: SealPool<Render> = SealPool::new();
+    let _other = TABLE.lease().expect("a fresh table has seals");
+    let mut ledger = SealedGenSlots::<Render>::on(TABLE.lease().expect("a fresh table has seals"));
+    let window_object = ledger.mint_fresh().expect("a fresh slot");
+    let button_object = ledger.mint_fresh().expect("a fresh slot");
+    assert!(
+        button_object.seal().is_some(),
+        "an owner's id carries its seal"
+    );
+
+    let mut f = Fixture::new();
+    f.add_render(None, 1, window_object, (0.0, 0.0, 400.0, 300.0), |c| {
+        c.set_label("Mail");
+    });
+    f.add_render(Some(1), 2, button_object, (10.0, 10.0, 80.0, 30.0), |c| {
+        c.set_role(SemanticsRole::Button);
+        c.set_label("Plain");
+    });
+    f.flush();
+    let target = element_of(button_object);
+    assert_eq!(
+        target,
+        element_of(RenderId::fixture(1, button_object.name().count())),
+        "the handle carries the name, not the seal"
+    );
+    let steady = Some(rect(10.0, 10.0, 80.0, 30.0));
+    let found = facts(&f, target, steady, &[button_object, window_object]);
+    assert!(found.receives, "the pointer reaches the button: {found:?}");
+    assert_eq!(found.first_failed(), None, "{found:?}");
+}
+
 /// A page of a popup stands past the window, and its own rect, not the window's, is what cuts the
 /// buttons on it.
 ///

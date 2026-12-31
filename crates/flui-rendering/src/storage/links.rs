@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn each_edit_of_the_child_list_changes_the_count_of_edits() {
         let mut links = NodeLinks::new();
-        let child = RenderId::new_gen(0, flui_foundation::generation::Generation::FIRST);
+        let child = RenderId::fixture(0, flui_foundation::generation::Count::FIRST);
         let mut seen = vec![links.child_edits()];
         let mut edited = |links: &NodeLinks| {
             assert!(!seen.contains(&links.child_edits()), "{seen:?}");

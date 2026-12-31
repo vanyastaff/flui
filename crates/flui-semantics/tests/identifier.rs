@@ -16,12 +16,12 @@ use std::cell::RefCell;
 const IDENTIFIER: &str = "row-7-delete";
 
 fn render_id(index: u32) -> RenderId {
-    RenderId::new_gen(
+    RenderId::fixture(
         index,
-        flui_foundation::generation::Generation::try_from(
-            core::num::NonZeroU32::new(5).expect("fixture generation is non-zero"),
+        flui_foundation::generation::Count::try_from(
+            core::num::NonZeroU32::new(5).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     )
 }
 

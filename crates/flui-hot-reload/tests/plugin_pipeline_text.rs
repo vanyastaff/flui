@@ -25,7 +25,8 @@ impl View for Label {
 #[test]
 fn a_plugin_pipeline_measures_through_the_context_it_is_given() {
     let text = TextContextHandle::standalone();
-    let mut pipeline = flui_hot_reload::PluginPipeline::mount(Label, text.clone());
+    let mut pipeline = flui_hot_reload::PluginPipeline::mount(Label, text.clone())
+        .expect("a test mounts one plugin pipeline");
 
     let _scene = pipeline
         .draw_frame(flui_sdk::geometry::Size::new(320.0, 240.0))

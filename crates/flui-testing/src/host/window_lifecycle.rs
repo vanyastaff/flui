@@ -191,20 +191,28 @@ impl HeadlessHost {
         let close_handler = window.close_request_handler.take();
         let window = Rc::new(window);
         let accessibility = Rc::new(HeadlessAccessibility::default());
-        let presentation = self.ui_runtime().assemble_presentation(
-            PresentationWindow::new(
-                Rc::clone(&window) as Rc<dyn PlatformWindow>,
-                Some(Rc::clone(&accessibility) as Rc<dyn PlatformAccessibility>),
+        let presentation = self
+            .ui_runtime()
+            .assemble_presentation(
+                PresentationWindow::new(
+                    Rc::clone(&window) as Rc<dyn PlatformWindow>,
+                    Some(Rc::clone(&accessibility) as Rc<dyn PlatformAccessibility>),
+                )
+                .with_text_store_host(
+                    text_store_host
+                        .clone()
+                        .map(|host| host as Rc<dyn TextStoreHost>),
+                )
+                .with_gesture_profiles(gesture_preset)
+                .with_occluded_surface(window.occluded_surface)
+                .with_platform(platform),
             )
-            .with_text_store_host(
-                text_store_host
-                    .clone()
-                    .map(|host| host as Rc<dyn TextStoreHost>),
-            )
-            .with_gesture_profiles(gesture_preset)
-            .with_occluded_surface(window.occluded_surface)
-            .with_platform(platform),
-        );
+            .unwrap_or_else(|refused| {
+                panic!(
+                    "the headless host opened no window: {} (ADR-0565 §3)",
+                    refused.reason
+                )
+            });
         let id = self.ui_runtime_mut().install_presentation(presentation);
         let handle = install_window_control(self.ui_runtime(), id, &window, &self.close_asks);
         // Every window's widgets reach the host's window table, as on a

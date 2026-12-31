@@ -609,8 +609,6 @@ enum OwedWithoutRoot {
     UnappliedPatch,
     /// A paint mark made after the root was removed, nothing staged.
     QueuedPaint,
-    /// A paint mark made while the root names a node no longer in the tree.
-    StaleRoot,
 }
 
 /// A frame with no root paints nothing of the tree: it forgets the records it
@@ -620,9 +618,9 @@ enum OwedWithoutRoot {
 /// made while it was gone, and the scene holds the nodes a fresh owner's
 /// would.
 pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
-    use OwedWithoutRoot::{QueuedPaint, StaleRoot, UnappliedPatch};
-    for owed in [UnappliedPatch, QueuedPaint, StaleRoot] {
-        let (mut owner, [g, p, opacity, column, inner]) = mount_nested_under_opacity();
+    use OwedWithoutRoot::{QueuedPaint, UnappliedPatch};
+    for owed in [UnappliedPatch, QueuedPaint] {
+        let (mut owner, [g, p, opacity, _column, inner]) = mount_nested_under_opacity();
         let root = owner.root_id().expect("the tree has a root");
         let mut scene = SceneHost::new();
         scene.run_frame(&mut owner).expect("the first frame");
@@ -663,14 +661,6 @@ pub(crate) fn a_frame_without_a_root_forgets_the_scene_it_cannot_paint() {
             }
             QueuedPaint => {
                 owner.set_root_id(None);
-                set_opacity(&mut owner, opacity, 0.25);
-            }
-            StaleRoot => {
-                let stale = owner
-                    .insert_child_render_object(column, Box::new(RenderColoredBox::red(5.0, 5.0)))
-                    .expect("the column takes a child");
-                owner.remove_render_object(stale);
-                owner.set_root_id(Some(stale));
                 set_opacity(&mut owner, opacity, 0.25);
             }
         }

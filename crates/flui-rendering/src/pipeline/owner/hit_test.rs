@@ -84,7 +84,7 @@ impl PipelineOwner {
         query: impl Into<HitQuery>,
         result: &mut flui_interaction::pointer::HitTestResult,
     ) -> bool {
-        let Some(root_id) = self.root_id else {
+        let Some(root_id) = self.root_id() else {
             return false;
         };
         self.hit_test_walk(root_id, position, Into::<HitQuery>::into(query), result)
@@ -148,7 +148,7 @@ impl PipelineOwner {
             }
             let Some(parent_id) = self.render_tree.parent(child_id) else {
                 // A detached subtree is not under the walk's root.
-                return self.root_id == Some(child_id);
+                return self.root_id() == Some(child_id);
             };
             let Some(parent) = self.render_tree.get(parent_id) else {
                 return false;

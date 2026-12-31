@@ -12,6 +12,8 @@
 
 use flui_foundation::{RenderId, SlotSet};
 
+use crate::storage::Held;
+
 use super::PipelineOwner;
 use super::removed_nodes::RemovedNodes;
 
@@ -22,8 +24,9 @@ pub(super) struct Teardown {
     open: bool,
     /// The render nodes of the elements the teardown unmounts, empty between
     /// teardowns and kept for its room. Each of those elements asks for its
-    /// node and for that node's parent, so the answer costs no search.
-    members: SlotSet<RenderId>,
+    /// node and for that node's parent, so the answer costs no search. A member
+    /// is an id the tree held when the teardown opened (ADR-0565 §2).
+    members: SlotSet<Held>,
 }
 
 impl Teardown {
@@ -50,10 +53,17 @@ impl PipelineOwner {
         if self.teardown.open {
             return false;
         }
-        self.teardown.open = true;
+        // An id the tree does not hold (another owner's, a removed node's) is no member, and
+        // evicts no member of its slot. The teardown opens once every member is in: a resolve
+        // that panics (a fixture id in a testing build) leaves it closed, and the next one starts
+        // from no members.
+        self.teardown.members.clear();
         for &id in members {
-            self.teardown.members.insert(id);
+            if let Some(held) = self.render_tree.held(id) {
+                self.teardown.members.insert(held);
+            }
         }
+        self.teardown.open = true;
         true
     }
 
@@ -61,11 +71,17 @@ impl PipelineOwner {
     /// removing it now would only be repeated.
     pub(super) fn teardown_takes(&self, id: RenderId) -> bool {
         let Teardown { open, members } = &self.teardown;
+        // Kept state is asked with what resolves now: an id or a parent that left the tree is
+        // not taken, and a parent that left takes nothing with it.
         *open
-            && members.contains(id)
+            && self
+                .render_tree
+                .held(id)
+                .is_some_and(|held| members.contains(held))
             && self
                 .render_tree
                 .parent(id)
+                .and_then(|parent| self.render_tree.held(parent))
                 .is_some_and(|parent| members.contains(parent))
     }
 
@@ -76,7 +92,8 @@ impl PipelineOwner {
     pub(super) fn end_teardown(&mut self) -> RemovedNodes {
         let mut members = std::mem::take(&mut self.teardown).members;
         let mut removed = self.start_removal();
-        for &id in members.as_slice() {
+        for held in members.as_slice() {
+            let id = held.id();
             if self.render_tree.contains(id) {
                 self.remove_into(id, &mut removed);
             }

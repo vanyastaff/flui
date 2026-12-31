@@ -4,7 +4,7 @@ use flui_foundation::{AtomicIdMint, IdExhausted};
 use std::num::NonZeroU64;
 
 use flui_foundation::generation::Generation;
-use flui_foundation::{GenId, Marker, SlotKey};
+use flui_foundation::{GenDomain, GenId, Marker, PlainKey, SlotKey};
 
 /// Which scene owner a version, a content version or a node id comes from.
 ///
@@ -112,6 +112,9 @@ impl ContentVersion {
 pub enum SceneNodeMarker {}
 
 impl Marker for SceneNodeMarker {}
+impl GenDomain for SceneNodeMarker {
+    type Key = PlainKey;
+}
 
 /// A node's slot and generation, without its lineage: how a version refers
 /// to its own nodes, since every node of one version shares its lineage.

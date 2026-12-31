@@ -1026,7 +1026,7 @@ names the first ten as outline lines. Actionability is two calls with the caller
 objects the hit-test found there, most specific first. A path maps to the first render object
 that shows a node in the filtered tree: a region it authored that the point reaches (a link of a
 paragraph, on its glyph boxes alone when it wraps, and nowhere for a run with no glyphs:
-`SemanticsRegion::hit_rects`), else its own node, whose id is the render object's id. The regions of
+`SemanticsRegion::hit_rects`), else its own node, whose id is the render object's name (its `SlotName`, ADR-0565 §4). The regions of
 the path's render objects are read from the tree the published read is translated from, by the
 host each region node names.
 `SemanticsOwner::revision` counts what an agent may read differently: it grows with each publication

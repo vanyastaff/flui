@@ -51,7 +51,9 @@ fn dispatch(realm: &UiRuntime, id: PresentationId, event: PointerEvent) {
 fn install_secondary(realm: &mut UiRuntime) -> PresentationId {
     let window: Rc<dyn PlatformWindow> =
         Rc::new(flui_platform::testing::MockWindow::new().focused(false));
-    let presentation = realm.assemble_presentation(window);
+    let presentation = realm
+        .assemble_presentation(window)
+        .expect("the presentation is assembled");
     realm.install_presentation(presentation)
 }
 

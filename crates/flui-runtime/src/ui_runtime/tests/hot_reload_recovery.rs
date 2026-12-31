@@ -114,7 +114,9 @@ pub(crate) fn a_hot_reload_renews_every_scene_lineage() {
         .attach_root_widget_to_for_test(ui_runtime.presentation_id(), &SizedBox::square(20.0))
         .expect("root");
     let window: Rc<dyn PlatformWindow> = Rc::new(flui_platform::testing::MockWindow::new());
-    let assembled = ui_runtime.assemble_presentation(Rc::clone(&window));
+    let assembled = ui_runtime
+        .assemble_presentation(Rc::clone(&window))
+        .expect("the presentation is assembled");
     let secondary = ui_runtime.install_presentation(assembled);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut sink = {

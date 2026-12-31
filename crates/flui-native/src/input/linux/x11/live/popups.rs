@@ -18,7 +18,7 @@ use x11rb::protocol::xproto::{
 use super::{
     Delivery, NativeSurface, Place, State, X11Input, event_mask, for_every_window, surface_of,
 };
-use crate::input::assembly::{NativeCancel, is_device_change};
+use crate::input::assembly::NativeCancel;
 use crate::input::event_timestamp_ns;
 use crate::input::linux::x11::decode::{XiAction, XiEvent, XiMaster, wheel_button};
 use crate::owner::linux::x11::{LoopPopup, PopupGrabRefused};
@@ -159,7 +159,8 @@ impl State {
         };
         let decoded = self.pointers.event(place.surface, place.scale, &event);
         if let Some(press) = ServerPress::of(&event) {
-            self.presses.name(&decoded.inputs, press);
+            self.presses
+                .name(decoded.inputs.iter().map(|(_, input)| input), press);
         }
         if event.action == XiAction::ButtonPress && self.pointers.is_pressed(place.surface, &event)
         {
@@ -173,12 +174,17 @@ impl State {
         if decoded.hover == Some(true) {
             out.extend(place.hover(true));
         }
-        for input in decoded.inputs {
-            // A master's first pinch or swipe makes its touchpad a device.
-            if is_device_change(&input) {
-                out.extend(for_every_window(&self.windows, input));
-            } else {
-                out.push(place.input(input));
+        for (target_surface, input) in decoded.inputs {
+            // A master's first pinch or swipe makes its touchpad a device (`None`).
+            // Cross-surface events (`Leave`, swipe/pinch `Cancel`) route back to their own surface.
+            match target_surface {
+                None => out.extend(for_every_window(&self.windows, input)),
+                Some(surface) if surface == place.surface => out.push(place.input(input)),
+                Some(surface) => {
+                    if let Some(target) = self.place_of(surface) {
+                        out.push(target.input(input));
+                    }
+                }
             }
         }
         if decoded.hover == Some(false) {

@@ -69,7 +69,9 @@ fn a_second_presentation_adds_no_text_context() {
         flui_platform::testing::MockWindow::new()
             .with_id(flui_platform::WindowId::try_from_raw(42).expect("42 is a nonzero window id")),
     );
-    let presentation_b = ui_runtime.assemble_presentation(window_b);
+    let presentation_b = ui_runtime
+        .assemble_presentation(window_b)
+        .expect("the presentation is assembled");
     let _b = ui_runtime.install_presentation(presentation_b);
 
     assert_eq!(ui_runtime.presentations.len(), 2);
@@ -146,7 +148,9 @@ fn every_presentation_pipeline_holds_the_ui_runtimes_text_context() {
         flui_platform::testing::MockWindow::new()
             .with_id(flui_platform::WindowId::try_from_raw(42).expect("42 is a nonzero window id")),
     );
-    let presentation_b = ui_runtime.assemble_presentation(window_b);
+    let presentation_b = ui_runtime
+        .assemble_presentation(window_b)
+        .expect("the presentation is assembled");
     let _b = ui_runtime.install_presentation(presentation_b);
 
     assert_eq!(ui_runtime.presentations.len(), 2);
