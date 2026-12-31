@@ -138,3 +138,95 @@ fn a_page_of_coloured_panes_costs_the_passes_of_one() {
     let both = passes(frosted(3.0, &[vivid()]), true);
     assert_eq!([plain, coloured, cut, both], [4, 4, 5, 5]);
 }
+
+/// The quad of a pane whose filter is one matrix of colours applies it to the copy of the backdrop as a pass between
+/// them did, at an edge of the window too, on a layer that is transparent under the pane, and where the matrix
+/// colours transparency.
+///
+/// Red-check: leave the matrix out of the quad.
+/// ```diff
+/// src/record/image_source.rs
+/// -let coloring = Self::through_matrix(matrix);
+/// -passes.clear();
+/// +let coloring = Self::PLAIN;
+/// +passes.clear();
+/// ```
+#[test]
+fn a_pane_of_one_matrix_colours_the_copy_as_a_pass_did() {
+    let mut stage = Stage::new(SIZE);
+    // Half of what is under it, and half a red of its own wherever that is.
+    let mut veil = *ColorMatrix::identity().values();
+    for (channel, value) in [
+        (0, 0.5),
+        (6, 0.5),
+        (12, 0.5),
+        (18, 0.5),
+        (4, 0.5),
+        (19, 0.5),
+    ] {
+        veil[channel] = value;
+    }
+    let veil = ColorMatrix::new(veil);
+    assert!(veil.modifies_transparent_black());
+    for (left, is_in_a_layer) in [(14.3, false), (-20.0, false), (14.3, true), (-20.0, true)] {
+        let area = Rect::from_xywh(left, 11.0, 56.0, 40.5);
+        for matrix in [vivid(), veil] {
+            let mut shown = |matrices: &[ColorMatrix]| -> Rendered {
+                let filters = matrices.iter().copied().map(ImageFilter::matrix);
+                let filter = ImageFilter::Compose(filters.collect());
+                let frame = stage.frame(|painter| {
+                    ground(painter, SIZE);
+                    if is_in_a_layer {
+                        painter.save_layer(None, &Paint::fill(Color::rgba(0, 0, 0, 160)));
+                        painter.draw_rect(
+                            Rect::from_xywh(0.0, 0.0, 40.0, 30.0),
+                            &Paint::fill(Color::rgba(90, 200, 40, 200)),
+                        );
+                    }
+                    painter.save();
+                    let round = RRect::from_rect_circular(area.inflate(-3.0, -3.0), 12.0);
+                    painter.clip_rrect(round, Clip::AntiAlias);
+                    pane(painter, area, &filter, BlendMode::SrcOver);
+                    painter.restore();
+                    if is_in_a_layer {
+                        painter.restore();
+                    }
+                });
+                frame.expect("the frame renders")
+            };
+            let quad = shown(&[matrix]);
+            let passes = shown(&[matrix, ColorMatrix::identity()]);
+            let case = format!("from {left}, in a layer {is_in_a_layer}, {matrix:?}");
+            assert_eq!(
+                quad.work.render_passes + 1,
+                passes.work.render_passes,
+                "{case}"
+            );
+            let worst = farthest(&quad.pixels, &passes.pixels);
+            assert!(worst.0 <= 2, "{case}: {worst:?} apart");
+        }
+    }
+}
+
+/// 24 panes that each colour the page in a way of their own copy it once and take no pass between it and theirs.
+#[test]
+fn panes_of_24_matrices_read_one_copy() {
+    let window = (640, 480);
+    let mut stage = Stage::new(window);
+    let frame = stage.frame(|painter| {
+        ground(painter, window);
+        for at in 0..24 {
+            let (column, row) = (f64::from(at % 6), f64::from(at / 6));
+            let area = Rect::from_xywh(column * 104.0 + 2.0, row * 116.0 + 2.0, 90.0, 100.0);
+            let matrix = ColorMatrix::saturation(FilterAmount::new(f32::from(at as u8) / 10.0));
+            pane(
+                painter,
+                area,
+                &ImageFilter::matrix(matrix),
+                BlendMode::SrcOver,
+            );
+        }
+    });
+    let work = frame.expect("the frame renders").work;
+    assert_eq!(work.render_passes, 2);
+}
