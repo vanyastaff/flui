@@ -18,15 +18,15 @@
 | TS4 | Пустые проверки и способность X11 ∥ | | M3 | не начата |
 | TS5 | `FLUI_REQUIRE_*` на `capability` | TS4 | M3 | не начата |
 | **Этап 2. Правила** | | | | |
-| TS6 | ADR вместо последнего абзаца ADR-0303 §5, запрет сна в рабочем коде | | M6 | не начата |
-| TS7 | `eventually`, пилот `flui-interaction` | TS2, TS6 | M5 | не начата |
+| TS6 | `eventually`, пилот на `flui-map` и `flui-assets` ∥ | | M5 | не начата |
+| TS7 | ADR вместо последнего абзаца ADR-0303 §5, запрет сна в рабочем коде | TS6 | M6 | не начата |
 | TS8 | Остальные крейты | TS3, TS7 | M5 | не начата |
 | **Этап 3. Форма рантайма** | | | | |
 | TS9 | ADR: контракт владельца, чтение дизайна | | M7 | не начата |
 | TS10 | Контракт владельца по ADR | TS9 | M7 | не начата |
 | TS11 | Одни часы ∥ | | M8 | не начата |
-| TS12 | Приёмник кадров и `*_for_test` | TS10 | | не начата |
-| TS13 | Таблица служб систем в `flui-system` ∥ | | | не начата |
+| TS12 | Приёмник кадров и `*_for_test` | TS10 | M11 | не начата |
+| TS13 | Таблица служб систем в `flui-system` ∥ | | M12 | не начата |
 | **Этап 4. Сценарии по имени** | | | | |
 | TS14 | `flui-widgets/tests/contracts.rs`, замер | TS1, TS3 | M9 | не начата |
 | TS15 | Остальные таблицы | TS14 | M9 | не начата |
@@ -57,10 +57,12 @@
 
 - **Файлы:** `Cargo.toml` (восемь таблиц `[profile.dev.package.*]`), комментарий у
   `CARGO_PROFILE_DEV_OPT_LEVEL` в `.github/workflows/ci.yml`, `.config/nextest.toml`,
-  `docs/testing.md`.
+  `docs/testing.md`, `tools/red-checks/src/tree.rs`.
 - **Готово, когда:** M1 и M2 взяты; число тестов в запуске не изменилось; ни один тест без своей
   строки не дольше 60 с.
 - **Ловушки:**
+  - `tools/red-checks/src/tree.rs:129` просит ноль ради быстрой пересборки → инструмент передаёт ноль
+    для восьми крейтов сам; один его запуск измерен до и после;
   - счётчики `perf` считаются с той же переменной → запуск `Perf` на ветке до слияния; сдвиг
     записан в базу с причиной;
   - кэш сборки первого запуска пуст → сравниваются вторые запуски;
@@ -78,11 +80,12 @@
   разрушаются и после сбоя, соседние проверки ждут двух. Правятся ожидание и `ARCHITECTURE.md` около
   строки 90.
 - **Проверка:** тест помощника на каждый исход: успех, паника, ноль тестов, зависание, полный вывод
-  в обе трубы, авария до метки и после неё.
+  в обе трубы, авария до метки и после неё, тест под `#[ignore]`, ребёнок внутри ребёнка.
 - **Ловушки:**
   - код до вызова помощника выполняется и в ребёнке → в документации метода и в тесте, который
     считает исполнения;
-  - имени нет на главном потоке → тест запускает ребёнка с `--test-threads=1` и ждёт отказа;
+  - помощник позван с рабочего потока → тест с безымянным потоком ждёт отказа, с чужим именем ждёт
+    провала;
   - строка таблицы `cases::run_cases` запускает ребёнка для себя одной → имя строки передаётся
     ребёнку, пока таблица жива (до TS14).
 
@@ -101,8 +104,10 @@
 
 - **Файлы:** `crates/flui-animation/tests/contracts/spring.rs:983` (`if let Ok`);
   `crates/flui-interaction/tests/velocity_and_resampling.rs:65` (`None` проходит);
-  `crates/flui-foundation/src/testing/capability.rs`; все места с «no X server answers» в
-  `flui-native` (`input/linux/x11/live/tests.rs`, `owner/linux/x11.rs`, `drag/linux/x11/tests.rs`);
+  `crates/flui-foundation/src/testing/capability.rs`; все пропуски в `flui-native/src`, где
+  сказано «no X server»: `input/linux/x11/live/tests.rs`, `owner/linux/x11.rs`,
+  `drag/linux/x11/tests.rs`, `display/linux/x11/tests.rs`, `clipboard/linux/x11/tests.rs`,
+  `clipboard/linux/x11/selection/tests.rs`, `text/linux/x11/xim_tests.rs`;
   `owner/linux/single_instance.rs`, `lifecycle/linux/logind/bus_tests.rs`, `tests/contract.rs`:
   ранние `return` в тестах, каждый прочитан.
 - **Проверка:** `Red-check:` у первых двух; у способности тест на четыре случая: есть, нет вне CI,
@@ -116,8 +121,9 @@
 ### TS5. `FLUI_REQUIRE_*` на `capability`
 
 - **Файлы:** тесты с 14 из 15 переменных (`FLUI_REQUIRE_GOLDENS` остаётся), `ci.yml`, `perf.yml`,
-  `weekly.yml`, `nightly-platforms.yml`, `docs/testing.md`.
-- **Готово, когда:** поиск `FLUI_REQUIRE_` находит только `GOLDENS`; у каждого задания записано,
+  `weekly.yml`, `nightly-platforms.yml`, `docs/testing.md`, `docs/platform-parity.md`; ADR-0305, ADR-0355 и ADR-0447
+  называют старые имена: их пункты заменяются по `docs/adr/README.md`.
+- **Готово, когда:** поиск `FLUI_REQUIRE_` вне текста заменённых ADR находит только `GOLDENS`; у каждого задания записано,
   чего у него нет.
 - **Ловушки:**
   - задание, которое раньше молча пропускало, теперь краснеет → для каждого до правки снят список
@@ -127,11 +133,21 @@
 
 ## Этап 2
 
-### TS6. ADR и запрет сна
+### TS6. `eventually` и пилот
+
+- **Файлы:** `crates/flui-foundation/src/testing/` (модуль ожидания),
+  `crates/flui-map/tests/common/mod.rs`, `tests/words.rs`, тесты `flui-assets` (10 вызовов).
+- **Почему эти крейты:** `flui-map` ждёт плиток с другого потока и между проверками сам двигает кадр;
+  `flui-assets` ждёт загрузок. В `flui-interaction` все четыре сна ждут ребёнка и уходят с TS3.
+- **Готово, когда:** переведённые тесты прошли серию из 50 запусков; в этих тестах сна нет.
+- **Ловушка:** условие с побочным действием вызывается много раз → сказано в документации, тест
+  считает вызовы.
+
+### TS7. ADR и запрет сна
 
 - **Файлы:** новый ADR, `Superseded-by` у ADR-0303 §5; `clippy.toml`,
   `crates/flui-painting/clippy.toml` и тест их сходства; около 60 мест рабочего кода, больше всего
-  в `flui-driver` и `flui-cli`; `docs/testing.md` («A family of scenarios is one table test»),
+  в `flui-driver` и `flui-cli`; временное разрешение тестам, которые сейчас не освобождены (D3);
   `docs/agents/tests.md`; запись `docs/gaps.md` со списком крейтов под общим разрешением.
 - **Готово, когда:** M6; каждая причина говорит, почему нельзя ждать события.
 - **Ловушки:**
@@ -141,35 +157,32 @@
     недостающей, и на неназванной;
   - старое правило записано не в одном месте → `rg 'ADR-0303 §5'` по коду и документам.
 
-### TS7. `eventually` и пилот
-
-- **Файлы:** `crates/flui-foundation/src/testing/` (модуль ожидания),
-  `crates/flui-interaction/src/lib.rs` и `tests/main.rs` (общее разрешение удалено), их тесты.
-- **Готово, когда:** clippy крейта чист без общего разрешения; места со сном прошли серию из 50
-  запусков.
-- **Ловушки:**
-  - условие с побочным действием вызывается много раз → сказано в документации, тест считает вызовы;
-  - после трёх из четырёх снов крейта (они ждут ребёнка) останется работа TS2, а не `eventually`;
-  - большой открытый PR того же крейта → сначала он.
-- **Итог пилота:** таблица «запрет, замена, сколько мест» в теле PR; по ней правится бриф TS8.
-
 ### TS8. Остальные крейты
 
-По PR на строку; мелкие крейты вместе. В скобках файлы тестов со `sleep`.
+По PR на строку. В скобках число файлов тестов со `sleep`; большую часть работы дают ручные
+`catch_unwind`, которые общее разрешение тоже скрывало: 317 вызовов у `flui-interaction`, 148 у
+`flui-widgets`, 123 у `flui-runtime`.
 
 | Партия | Крейты |
 |---|---|
-| а | `flui-foundation` (2), `flui-scheduler` (1), `flui-animation` (1), `flui-rendering` (2), `flui-layer`, `flui-semantics`, `flui-painting`, `flui-platform` (1), `flui-log`, `flui-assets` (2) |
-| б | `flui-view` (6), `flui-runtime` (5), `flui-widgets` (5), `flui-testing` (1), `flui-material`, `flui-cupertino`, `flui-map` (2) |
-| в | `flui-engine` (8), `flui-devtools` (3), `flui-hot-reload` (2), `flui-system` (10) |
-| г | `flui-app` (16), `flui-cli` (21) |
-| д | `flui-driver` (29) |
-| е | `flui-native` (42) |
+| а | `flui-semantics`, `flui-layer`, `flui-painting`, `flui-platform` (1), `flui-log`, `flui-assets`, `flui-map`, `flui-material`, `flui-cupertino`, `flui-objects` |
+| б | `flui-interaction`: первый большой крейт, по нему правится таблица «запрет, замена, сколько мест» |
+| в | `flui-foundation` (2), `flui-scheduler` (1), `flui-rendering` (2), `flui-animation` (1) |
+| г | `flui-view` (6) |
+| д | `flui-runtime` (5) |
+| е | `flui-widgets` (5) |
+| ж | `flui-testing` (1), `flui-devtools` (3), `flui-hot-reload` (2), `flui-engine` (8), `tools/flui-inspector` |
+| з | `flui-system` (10), `flui-app` (16) |
+| и | `flui-cli` (21) |
+| к | `flui-driver` (29) |
+| л | `flui-native` (42) |
 
 - **Готово, когда:** M5; общего разрешения `clippy::disallowed_methods` нет нигде; запись в
   `docs/gaps.md` удалена.
-- **Ловушка:** партии г, д и е ждут чужих процессов на системах, которых нет в PR → срок берётся из
-  наблюдённого времени с запасом, а не из длины старого сна.
+- **Ловушки:**
+  - партии от «з» и дальше ждут чужих процессов на системах, которых нет в PR → срок берётся из
+    наблюдённого времени с запасом, а не из длины старого сна;
+  - большой открытый PR того же крейта → сначала он.
 
 ## Этап 3
 
@@ -183,7 +196,7 @@
 
 ### TS10. Контракт по ADR
 
-- **Файлы:** `crates/flui-runtime/src/owner/`, `src/testing.rs`, 25 реализаций в тестах,
+- **Файлы:** `crates/flui-runtime/src/owner/`, `src/testing.rs`, 27 реализаций в тестах,
   `crates/flui-app/src/app/runner/installed_host.rs`.
 - **Готово, когда:** M7; порядок вызовов и отлов паники держат те же тесты, что раньше; число
   выделений памяти на кадр не выросло.
@@ -191,7 +204,8 @@
 ### TS11. Одни часы
 
 - **Файлы:** `ui_runtime/frame_clock.rs` (метод, пара к нему и поле подмены удалены),
-  `tests/frame_clock_segment_gate.rs` (28 вызовов), `tests/frame_pipeline_and_vsync.rs` (1).
+  `tests/frame_clock_segment_gate.rs` (28 вызовов), `tests/frame_pipeline_and_vsync.rs` (1),
+  `crates/flui-runtime/ARCHITECTURE.md:1016`.
 - **Ловушка:** подмена ставила абсолютные секунды, ручные часы идут от старта рантайма и только
   вперёд → тест, который отводил время назад, проверял невозможное; он назван в PR.
 
@@ -200,7 +214,7 @@
 - **Что:** имя и судьба `ScriptedSink` решены вместе с TP19 до кода. Затем лишние `FrameSink` в
   `flui-runtime` уходят; каждый `*_for_test` либо заменён публичным путём, либо переезжает в кит
   `testing`, либо остаётся с причиной.
-- **Готово, когда:** в PR есть список оставшихся реализаций `FrameSink` и методов `*_for_test`
+- **Готово, когда:** M11; в PR есть список оставшихся реализаций `FrameSink` и методов `*_for_test`
   рантайма, и у каждой строки причина.
 
 ### TS13. Службы систем
@@ -216,7 +230,8 @@
 ### TS14. `contracts.rs`
 
 - **Файлы:** `crates/flui-widgets/tests/contracts.rs` (около 1 508 строк таблиц, 66 таблиц) и модули
-  строк; `tests/main.rs` теряет разрешение `clippy::unwrap_used`.
+  строк; `tests/main.rs` теряет разрешение `clippy::unwrap_used`; правило «A family of scenarios is one table
+  test» в `docs/testing.md` и строка о таблицах в `docs/agents/tests.md`.
 - **Порядок:** одна таблица, замер, затем остальные; если PR не прочитать целиком, он делится по
   областям.
 - **Готово, когда:** `cargo nextest list` до и после содержит те же сценарии; время частей
