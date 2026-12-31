@@ -17,14 +17,16 @@ use flui_foundation::geometry::DevicePixelRatio;
 use flui_interaction::focus::FocusManager;
 use flui_interaction::ids::InputSurface;
 use flui_platform::input::keyboard::KeyEvent;
+use flui_platform::input::pointer::PointerEvent;
+use flui_platform::input::regions::DeviceInputRegion;
 use flui_platform::menu::{MenuBarPicture, MenuEntryId};
 use flui_platform::native_view::NativeViewPlacement;
 use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
 use flui_platform::text::store::TextStoreStatus;
 use flui_platform::{
-    BackGestureEvent, Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput,
-    PlatformWindow, SoftKeyboard, SystemNotice, SystemPreferences, WindowExecutionState,
-    WindowInsets,
+    BackGestureEvent, Cursor, DisplayId, DragDropEvent, InsetCurve, KeyboardPlacement,
+    PlatformInput, PlatformWindow, SoftKeyboard, SystemNotice, SystemPreferences,
+    WindowExecutionState, WindowInsets,
 };
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
 use flui_semantics::arguments::WrongArguments;
@@ -37,7 +39,9 @@ use super::headless::{Headless, Observed};
 use super::target::Target;
 use super::tester::Tester;
 use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, NodeId, invoke_semantics_action};
-use crate::host::{HeadlessHost, ScriptedClipboard, ScriptedPrimarySelection};
+use crate::host::{
+    FakeHaptics, HeadlessHost, HeadlessOsDrags, ScriptedClipboard, ScriptedPrimarySelection,
+};
 
 /// What the platform reports to a [`Headless`] tester's window, lent by [`Tester::platform`].
 ///
@@ -335,6 +339,22 @@ where
         })
     }
 
+    /// The drags the window handed the operating system, and how the test ends them.
+    #[track_caller]
+    pub fn os_drags(&mut self) -> Rc<HeadlessOsDrags> {
+        self.query("platform.os_drags", |host| {
+            Rc::clone(host.window().os_drags())
+        })
+    }
+
+    /// The actuator the window plays haptics on: every request it was handed, and its answer.
+    #[track_caller]
+    pub fn haptics(&mut self) -> Rc<FakeHaptics> {
+        self.query("platform.haptics", |host| {
+            Rc::clone(host.window().haptic_actuator())
+        })
+    }
+
     /// Whether the window keeps its screen on, as the platform was last told.
     #[track_caller]
     pub fn keeps_screen_on(&mut self) -> bool {
@@ -376,6 +396,40 @@ where
     #[track_caller]
     pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
         self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// Hand the window one pointer `event` as it is written: the device, the time and the samples
+    /// of the event are the test's own, for what no path of a
+    /// [`Gesture`](super::gesture::Gesture) reports, such as a coalesced sample or a pan-zoom that
+    /// begins twice. No frame runs, and what the event presses is not let go at the test's end.
+    #[track_caller]
+    pub fn pointer(&mut self, event: PointerEvent) -> &mut Self {
+        self.deliver(PlatformInput::Pointer(event))
+    }
+
+    /// The pointer leaves the window: every region it hovers hears its exit, and the cursor is the
+    /// platform's own again.
+    #[track_caller]
+    pub fn pointer_left(&mut self) -> &mut Self {
+        self.report("platform.pointer_left", |host| host.dispatch_hover_left())
+    }
+
+    /// Every set of input regions the window handed the platform, in device pixels and the order
+    /// they were handed over: one for each change, and none for a frame that changed nothing.
+    #[track_caller]
+    pub fn input_regions(&mut self) -> Vec<Vec<DeviceInputRegion>> {
+        self.query("platform.input_regions", |host| {
+            host.window().input_region_updates()
+        })
+    }
+
+    /// Move the window to `display` at its current scale, or to one the platform cannot name.
+    #[track_caller]
+    pub fn move_to_display(&mut self, display: Option<DisplayId>) -> &mut Self {
+        self.report("platform.move_to_display", |host| {
+            let window = host.primary_window();
+            host.move_to_display(window, display);
+        })
     }
 
     /// Hand the window one key event, as its host does, and whether the application took it: the
