@@ -13,7 +13,7 @@ mod drawn_edge;
 mod texels;
 mod union;
 
-use zeno::{Point, Verb};
+use zeno::{Point, Vector, Verb};
 
 use super::rasterizer::OutlineBuf;
 use super::{GlyphContent, GlyphImage};
@@ -325,6 +325,32 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32, halo: f32) -> O
     );
 
     GlyphImage::try_new(left, top, width, height, GlyphContent::Msdf, data).ok()
+}
+
+/// The coverage of the shape that reaches `halo` pixels past `outline`, which is moved by `offset`
+/// first, with round corners. A pixel is as full as its middle is far within: the shape has no
+/// corner for that to be wrong at. As a stroke of the outline it would have holes, in a counter
+/// smaller than the halo. `None` where it is larger than a field may be.
+pub(super) fn halo_mask(outline: &mut OutlineBuf, halo: f32, offset: Vector) -> Option<GlyphImage> {
+    for point in &mut outline.points {
+        *point = Point::new(point.x + offset.x, point.y + offset.y);
+    }
+    let field = generate_msdf(outline, 1.0, halo)?;
+    let coverage = field
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|[.., plain]| *plain);
+    GlyphImage::try_new(
+        field.left(),
+        field.top(),
+        field.width(),
+        field.height(),
+        GlyphContent::Mask,
+        coverage.collect(),
+    )
+    .ok()
 }
 
 fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawSegment>> {

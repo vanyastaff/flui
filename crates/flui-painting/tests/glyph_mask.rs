@@ -926,45 +926,54 @@ pub(crate) fn the_left_stripe_covers_what_lies_left() {
     );
 }
 
-/// A halo is its glyph, filled, and the width asked for on every side; it has one channel where the
-/// glyph has stripes, and a picture has none.
+/// A halo is its glyph and all that is nearer to it than the width asked for, a counter smaller than
+/// that too. It has one channel where the glyph has stripes, and a picture has none.
 ///
-/// Red-check: the band along the outline alone, which leaves the middle of a stem open.
+/// Red-check: a pixel is as full as the glyph's own is.
 /// ```diff
-/// src/glyphs/rasterizer.rs
-/// -            *texel = (*texel).max(*covered);
-/// +            let _ = (texel, covered);
+/// src/glyphs/msdf.rs
+/// -    let field = generate_msdf(outline, 1.0, halo)?;
+/// +    let field = generate_msdf(outline, 1.0, halo * 0.0)?;
 /// ```
 #[test]
-fn a_halo_holds_its_glyph() {
+fn a_halo_holds_its_glyph_and_no_hole() {
     let [face, picture] = [0xAAAA_0001, 0xAAAA_0002].map(|blob_id| FaceKey { blob_id, index: 0 });
     let mut raster = FontRasterizer::new();
     for (face, bytes) in [(face, ROBOTO.to_vec()), (picture, colrv1_large_font())] {
         let registered = raster.fonts_mut().register_face(face, Arc::new(bytes));
         registered.expect("test face registers");
     }
-    let mut around = Synthesis::new(0, 0);
-    around.halo = 32;
-    for letter in ['O', 'l', '%'] {
-        for size in [14.0_f32, 48.0, 96.0] {
-            let width = around.halo_width(size);
+    let halo_of = |halo| {
+        let mut synthesis = Synthesis::new(0, 0);
+        synthesis.halo = halo;
+        synthesis
+    };
+    for letter in ['O', '%', '°'] {
+        for (size, halo) in [(14.0_f32, 96), (48.0, 48), (48.0, 96), (64.0, 144)] {
+            let around = halo_of(halo);
+            let width = f64::from(around.halo_width(size));
             let key = GlyphKey::new(face, glyph_id(ROBOTO, letter), size, SubpixelBin::One);
             let glyph = raster.rasterize(key).expect("a glyph");
             let halo = key.with_synthesis(around).with_subpixels(true);
             let halo = raster.rasterize(halo).expect("its halo");
             assert_eq!(halo.content(), GlyphContent::Mask);
             let (left, up) = (glyph.left() - halo.left(), halo.top() - glyph.top());
-            for past in [left, up] {
-                assert!(
-                    (past as f32 - width).abs() <= 1.0,
-                    "{letter} at {size}: {past}"
-                );
-            }
             let row = glyph.width() as usize;
-            for (at, covered) in glyph.data().iter().enumerate() {
-                let (x, y) = (at % row + left as usize, at / row + up as usize);
-                let by = halo.data()[y * halo.width() as usize + x];
-                assert!(by >= *covered, "{letter} at {size}: a hole at {x}, {y}");
+            let inked: Vec<_> = (glyph.data().iter().enumerate())
+                .filter(|(_, covered)| **covered >= 128)
+                .map(|(at, _)| (at % row, at / row))
+                .map(|(x, y)| (x as f64 + f64::from(left), y as f64 + f64::from(up)))
+                .collect();
+            for (at, covered) in halo.data().iter().enumerate() {
+                let row = halo.width() as usize;
+                let (x, y) = ((at % row) as f64, (at / row) as f64);
+                let away = (inked.iter())
+                    .map(|(to_x, to_y)| (x - to_x).hypot(y - to_y))
+                    .fold(f64::INFINITY, f64::min);
+                let place = format!("{letter} at {size}, {away} of {width}");
+                // The middle of an inked pixel lies up to half a pixel past its edge or within.
+                assert!(away > width - 1.0 || *covered > 200, "{covered}: {place}");
+                assert!(away < width + 1.5 || *covered < 30, "{covered}: {place}");
             }
         }
     }
@@ -972,7 +981,7 @@ fn a_halo_holds_its_glyph() {
     let drawn = raster.rasterize(key).expect("a picture");
     assert_ne!(drawn.content(), GlyphContent::Mask);
     let none = raster
-        .rasterize(key.with_synthesis(around))
+        .rasterize(key.with_synthesis(halo_of(32)))
         .expect("no halo");
     assert_eq!((none.width(), none.height()), (0, 0));
 }

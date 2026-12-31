@@ -1957,3 +1957,15 @@ opaque draw, so areas that meet are blended once.
 What a filled `Path` can do and a mesh can not (curves, the two fill rules, shaders, blend modes, an edge that is
 smooth to both sides) stays with the path; the mesh is for thousands of areas that hold still while their colour or
 transform changes.
+
+### 30. A word goes along a line, and over a halo, as a paragraph
+
+`ShapedParagraph::along` and `ShapedParagraph::halo` answer paragraphs
+([ADR-0626](../../docs/adr/ADR-0626-a-word-goes-along-a-line-and-under-a-halo-as-the-paragraph-it-is.md)):
+the first turns each glyph with the line under its letter (`ShapedRun::turns`), the second writes its width into
+the `Synthesis` of every run, so a halo is a glyph image of its own. Neither is a draw operation, so what reads a
+paragraph from a display list reads these. The boxes of lines, letters and columns are not kept along a line: it
+is asked for its ink alone. `TextPainter::shaped` is the paragraph to begin with.
+
+A halo is made from the distance to the outline on both routes, the mask and the field. A stroke of the outline is
+not used: where a counter is smaller than the halo its two sides wind against each other and leave a hole.

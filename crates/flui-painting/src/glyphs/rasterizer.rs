@@ -10,8 +10,8 @@ use skrifa::{
     },
 };
 use zeno::{
-    Angle, Command, Format, Join, Mask, Origin, PathData, Placement, Point, Scratch, Stroke, Style,
-    Transform, Vector, Verb,
+    Angle, Command, Format, Mask, Origin, PathData, Placement, Point, Scratch, Style, Transform,
+    Vector, Verb,
 };
 
 use rustc_hash::FxHashMap;
@@ -329,19 +329,18 @@ const MAX_CACHED_COLOR_IMAGES: usize = 1024;
 /// The longest side of a coverage mask, in pixels.
 const MAX_MASK_AXIS: u32 = 2048;
 
-/// Draws the coverage of `outline` in `style`, moved by `offset`, into `data`, which holds
+/// Draws the coverage of `outline` moved by `offset` into `data`, which holds
 /// what fits its box; `None` for a box longer than [`MAX_MASK_AXIS`].
-fn coverage_mask<'s>(
+fn coverage_mask(
     outline: &OutlineBuf,
     scratch: &mut Scratch,
-    style: impl Into<Style<'s>>,
     offset: Vector,
     data: &mut Vec<u8>,
 ) -> Option<Placement> {
     let placement = Mask::with_scratch(outline.path(), scratch)
         .format(Format::Alpha)
         .origin(Origin::BottomLeft)
-        .style(style)
+        .style(Style::default())
         .offset(offset)
         .render_offset(offset)
         .inspect(|fmt, w, h| {
@@ -350,38 +349,6 @@ fn coverage_mask<'s>(
         })
         .render_into(&mut data[..], None);
     (placement.width <= MAX_MASK_AXIS && placement.height <= MAX_MASK_AXIS).then_some(placement)
-}
-
-/// Draws the coverage of the shape that reaches `halo` past `outline`, corners round, as
-/// [`coverage_mask`] does that of the outline. The band along the outline and the outline itself are
-/// drawn apart and the fuller of the two kept: as one path, where they wind against each other there
-/// would be holes.
-fn halo_mask(
-    outline: &OutlineBuf,
-    scratch: &mut Scratch,
-    halo: f32,
-    offset: Vector,
-    data: &mut Vec<u8>,
-) -> Option<Placement> {
-    let mut band = Stroke::new(halo * 2.0);
-    band.join(Join::Round);
-    let around = coverage_mask(outline, scratch, band, offset, data)?;
-    let mut inner = Vec::new();
-    let within = coverage_mask(outline, scratch, Style::default(), offset, &mut inner)?;
-    if within.width == 0 || within.height == 0 {
-        return Some(around);
-    }
-    // The band holds the outline, so the box of one is in that of the other.
-    let first_column = usize::try_from(within.left - around.left).ok()?;
-    let first_row = usize::try_from(around.top - within.top).ok()?;
-    let (width, side) = (within.width as usize, around.width as usize);
-    for (row, covered) in inner.chunks_exact(width).enumerate() {
-        let start = (first_row + row) * side + first_column;
-        for (texel, covered) in data.get_mut(start..)?.iter_mut().zip(covered) {
-            *texel = (*texel).max(*covered);
-        }
-    }
-    Some(around)
 }
 
 /// What a key asks the rasterizer for, read once by [`FontRasterizer::admit`]
@@ -577,7 +544,6 @@ impl FontRasterizer {
             *placement = Some(coverage_mask(
                 &self.outline,
                 &mut self.scratch,
-                Style::default(),
                 offset,
                 data,
             )?);
@@ -784,18 +750,17 @@ impl GlyphRasterizer for FontRasterizer {
             return super::msdf::generate_msdf(&self.outline, GlyphContent::MSDF_PX_RANGE, halo);
         }
 
-        // 7. Analytic scanline coverage, of the pixel or of its three stripes. The edge of a halo
-        //    is no edge of a letter, and has no stripes.
-        if key.subpixels() && halo == 0.0 {
+        // 7. The coverage of a halo, of the pixel alone: its edge is no edge of a letter.
+        if halo > 0.0 {
+            return super::msdf::halo_mask(&mut self.outline, halo, offset);
+        }
+
+        // 8. Analytic scanline coverage, of the pixel or of its three stripes.
+        if key.subpixels() {
             return self.subpixel_mask(offset);
         }
         let mut data = Vec::new();
-        let (outline, scratch) = (&self.outline, &mut self.scratch);
-        let placement = if halo > 0.0 {
-            halo_mask(outline, scratch, halo, offset, &mut data)?
-        } else {
-            coverage_mask(outline, scratch, Style::default(), offset, &mut data)?
-        };
+        let placement = coverage_mask(&self.outline, &mut self.scratch, offset, &mut data)?;
         GlyphImage::try_new(
             placement.left,
             placement.top,

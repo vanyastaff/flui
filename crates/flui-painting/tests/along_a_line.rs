@@ -1,4 +1,4 @@
-//! A shaped paragraph set along a line, and its halo (ADR-0625).
+//! A shaped paragraph set along a line, and its halo (ADR-0626).
 
 use std::sync::Arc;
 
@@ -103,6 +103,10 @@ fn a_word_longer_than_its_line_is_refused() {
     assert!(word.along(&[], 0.0, 0.0).is_none());
     assert!(word.along(&[Point::ZERO], 0.0, 0.0).is_none());
     assert!(word.along(&[Point::ZERO; 3], 0.0, 0.0).is_none());
+    let line = [Point::ZERO, Point::new(500.0, 0.0)];
+    let (along, _) = word.along(&line, 0.0, 10.0).expect("it fits");
+    assert!(along.along(&line, 0.0, 10.0).is_none(), "it has a line");
+    assert!(along.letters().is_none());
 }
 
 /// On a line that is level the word is the one that was shaped, moved to where the line has it.
@@ -134,7 +138,10 @@ fn a_level_line_moves_the_word() {
 #[test]
 fn a_halo_reaches_past_its_word() {
     let word = word("Rua");
-    let (ink, halo) = (word.ink_bounds(), word.halo(2.0).ink_bounds());
+    let (ink, halo) = (
+        word.ink_bounds(),
+        word.halo(2.0).expect("a width").ink_bounds(),
+    );
     let (ink, halo) = (ink.expect("bounds"), halo.expect("bounds"));
     for by in [
         ink.min_x() - halo.min_x(),
@@ -144,4 +151,17 @@ fn a_halo_reaches_past_its_word() {
     ] {
         assert!((by - 2.0).abs() < 0.02, "{by}");
     }
+}
+
+/// No width is no halo, and any other is one, however small: a glyph with none is the glyph itself.
+#[test]
+fn a_halo_has_a_width() {
+    let word = word("Rua");
+    assert!(
+        ![0.0, -1.0, f64::NAN, f64::INFINITY]
+            .map(|width| word.halo(width).is_some())
+            .contains(&true)
+    );
+    assert!(word.halo(1e-6).is_some_and(|halo| halo.is_halo()));
+    assert!(!word.is_halo());
 }

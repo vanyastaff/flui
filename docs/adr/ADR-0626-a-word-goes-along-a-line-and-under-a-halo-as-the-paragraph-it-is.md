@@ -1,4 +1,4 @@
-# ADR-0625: A word goes along a line, and over a halo, as the paragraph it is
+# ADR-0626: A word goes along a line, and over a halo, as the paragraph it is
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
@@ -59,11 +59,11 @@ colour that stands for it.
 **§3 A halo.** `ShapedParagraph::halo(width)` answers the paragraph whose glyphs reach `width` past their
 outlines with round corners; it is drawn first, in the colour of the halo, and the paragraph over it.
 `Synthesis::halo` in the glyph's key counts the width in 1/768 of an em in a byte, so it is a third of
-an em at most, and sizes share glyphs. The mask of a halo is the band along the outline and the
-outline's inside, drawn apart, the fuller of the two for each pixel: as one path the two would cancel
-where they wind against each other. The field of a halo is the plain distance to the outline plus the
-width, in all channels: the shape has no corners a median would have to keep. A halo has no stripes, and
-a colour glyph has no halo.
+an em at most, and sizes share glyphs. Mask and field are both made from the plain distance to the outline
+plus the width: such a shape has no corners a median would have to keep, and no holes, where a stroke of
+the outline winds against itself in a counter smaller than the halo. A halo has no stripes, and a colour
+glyph has no halo. `ShapedParagraph::is_halo` tells one from a word to those who read what is written: the
+contrast rule takes it for the ground the word lies on.
 
 ### Consequences
 
@@ -83,7 +83,8 @@ a colour glyph has no halo.
 
 - `crates/flui-painting/tests/along_a_line.rs`: the way of each letter at a corner, a mark on its letter, a
   level line, a line too short, the room a halo asks for.
-- `crates/flui-painting/tests/glyph_mask.rs`: a halo holds its glyph, and a colour glyph has none.
+- `a_halo_holds_its_glyph_and_no_hole` (`crates/flui-painting/tests/glyph_mask.rs`), and that a colour glyph has none.
+- `a_word_is_judged_against_its_halo` (`crates/flui-rendering/tests/text_contrast.rs`).
 - `a_word_along_a_straight_line_is_the_word_turned` and `a_halo_goes_round_its_word`
   (`crates/flui-engine/src/tests/letters_along_readback.rs`) hold the pixels on both routes.
 - The random scenes of `flui-engine` draw a word along a bend over its halo.

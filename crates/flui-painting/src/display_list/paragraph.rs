@@ -385,9 +385,12 @@ impl ShapedParagraph {
     }
 
     /// Where the letters stand, relative to the paragraph's top-left. `None` for a text with no
-    /// glyph but blanks.
+    /// glyph but blanks, and for one set along a line ([`Self::along`]).
     #[must_use]
     pub fn letters(&self) -> Option<Letters> {
+        if self.is_along() {
+            return None;
+        }
         use skrifa::instance::{LocationRef, NormalizedCoord, Size as FontSize};
         use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 
@@ -516,14 +519,13 @@ impl ShapedParagraph {
     /// drawn in the colour of the ground under the paragraph itself, it keeps a word legible over
     /// whatever it lies on. At most a third of a run's size, and a colour glyph has none.
     ///
-    /// All of it takes the fill it is drawn with, whatever fills the spans have.
+    /// All of it takes the fill it is drawn with, whatever fills the spans have. `None` where `width`
+    /// is not above zero.
     #[must_use]
-    pub fn halo(&self, width: f64) -> Self {
-        let width = if width.is_finite() {
-            width.max(0.0)
-        } else {
-            0.0
-        };
+    pub fn halo(&self, width: f64) -> Option<Self> {
+        if !(width > 0.0 && width.is_finite()) {
+            return None;
+        }
         let mut halo = self.clone();
         let mut widest: f32 = 0.0;
         for run in &mut halo.runs {
@@ -531,9 +533,9 @@ impl ShapedParagraph {
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "held to a byte; a size of zero makes no number, and that no halo"
+                reason = "held to a byte; at 0 it would be the glyph itself"
             )]
-            let parts = parts.round().clamp(0.0, 255.0) as u8;
+            let parts = parts.round().clamp(1.0, 255.0) as u8;
             run.synthesis.halo = parts;
             run.fill = None;
             widest = widest.max(run.synthesis.halo_width(run.font_size));
@@ -545,7 +547,14 @@ impl ShapedParagraph {
         let by = f64::from(widest);
         halo.ink = (self.ink).map(|ink| InkBox::around(ink.rect().inflate(by, by)));
         halo.reach = self.reach.map(|reach| reach.widened(widest.next_up()));
-        halo
+        Some(halo)
+    }
+
+    /// Whether it is what lies under a word and no word itself ([`Self::halo`]): a reader of what is
+    /// written skips it.
+    #[must_use]
+    pub fn is_halo(&self) -> bool {
+        self.runs.iter().any(|run| run.synthesis.halo != 0)
     }
 
     /// Whether its glyphs stand each its own way ([`Self::along`]).
@@ -641,6 +650,8 @@ impl<'a> ShapedRun<'a> {
     }
 
     /// Every glyph of the run placed in device pixels, keyed for an atlas.
+    ///
+    /// Each stands upright: a run that has [`Self::turns`] is not placed on the pixels of a device.
     ///
     /// `key` is what the raster side's registry returned for this run
     /// ([`FontRegistry::prepare_run`](crate::glyphs::FontRegistry::prepare_run)).

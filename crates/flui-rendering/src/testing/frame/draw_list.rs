@@ -110,13 +110,15 @@ impl DrawList {
             .collect()
     }
 
-    /// The text of every paragraph drawn, in paint order; a paragraph's shadow is not one.
+    /// The text of every paragraph drawn, in paint order; a paragraph's shadow or halo is not one.
     #[must_use]
     pub fn texts(&self) -> Vec<&str> {
         self.commands
             .iter()
             .filter_map(|command| match &command.op {
-                DrawOp::Paragraph { paragraph, .. } => Some(paragraph.text()),
+                DrawOp::Paragraph { paragraph, .. } if !paragraph.is_halo() => {
+                    Some(paragraph.text())
+                }
                 _ => None,
             })
             .collect()

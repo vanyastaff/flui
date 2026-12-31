@@ -149,7 +149,7 @@ pub struct Synthesis {
     pub skew_degrees: i8,
     /// How far the shape reaches past the outline on every side, corners round, in parts of
     /// [`Self::HALO_PARTS`] an em; `0` draws the glyph itself. It is what lies under a word on a
-    /// map (ADR-0625). A colour glyph has none.
+    /// map (ADR-0626). A colour glyph has none.
     pub halo: u8,
 }
 

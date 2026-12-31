@@ -1189,6 +1189,32 @@ impl Walk<'_> {
         self.paints.push(Painted { may, mark });
     }
 
+    /// The halo of a word, whose lines take `bounds`, in `color`. A text whose box is in that of the
+    /// halo is the word drawn over it, and what surrounds its letters is the halo.
+    fn halo(
+        &mut self,
+        bounds: Rect<f64>,
+        color: Option<Color>,
+        transform: &Matrix4,
+        current: &Scope,
+    ) {
+        let bounds = transform.transform_rect(&bounds);
+        if color.is_some_and(|color| color.is_transparent()) {
+            return;
+        }
+        if !bounds.is_finite() || !keeps_rects(transform) {
+            self.push(
+                None,
+                Mark::Other(ContrastUnknown::UnresolvedEffect),
+                current,
+            );
+            return;
+        }
+        let sure = current.clip.sure.within(&[bounds]);
+        let mark = solid_mark(color, sure, current.clip.unresolved_shape, current);
+        self.push(Some(bounds), mark, current);
+    }
+
     /// A paragraph `painter` painted at `offset` with `fill`, under `transform` and `current`.
     fn text(
         &mut self,
@@ -1199,6 +1225,15 @@ impl Walk<'_> {
         transform: &Matrix4,
         current: &Scope,
     ) {
+        if paragraph.is_halo() {
+            self.halo(
+                text_box(paragraph, offset),
+                fill.color(),
+                transform,
+                current,
+            );
+            return;
+        }
         if self.reads == Reads::Drawings {
             let color = |run: ShapedRun<'_>| run.fill().unwrap_or(fill).color();
             let is_seen = |run| color(run).is_none_or(|color| !color.is_transparent());

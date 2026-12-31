@@ -386,7 +386,11 @@ fn draw(canvas: &mut Canvas, ink: Ink, contents: &Contents) {
                 .map(|(x, y)| area.min + Offset::new(x * wide, y * wide / 2.0));
             let (street, at) =
                 (words.along(&line, 2.0, tall / 2.0)).expect("a line longer than it");
-            canvas.draw_paragraph(&Arc::new(street.halo(1.5)), at, Color::WHITE);
+            canvas.draw_paragraph(
+                &Arc::new(street.halo(1.5).expect("a width")),
+                at,
+                Color::WHITE,
+            );
             canvas.draw_paragraph(&Arc::new(street), at, color);
         }
         Shape::Turned => {

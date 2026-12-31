@@ -1,7 +1,8 @@
-//! A shaped paragraph set along a line that bends (ADR-0625).
+//! A shaped paragraph set along a line that bends (ADR-0626).
 
 use flui_foundation::geometry::{Offset, Point, Rect, Size};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size as FontSize};
+use skrifa::raw::TableProvider as _;
 use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 use smallvec::SmallVec;
 
@@ -74,7 +75,10 @@ impl<'a> Way<'a> {
     }
 }
 
-/// What each glyph of `run` is a part of, in their order. A glyph without a width of its own, a mark,
+/// The class of a mark in the table of what glyphs are (`GDEF`).
+const MARK: u32 = 3;
+
+/// What each glyph of `run` is a part of, in their order. A mark, or a glyph without a width of its own,
 /// belongs to the letter its ink is over or nearest to: its pen may stand past the letter's end.
 fn letters_of(run: &ShapedRun<'_>, letters: &mut SmallVec<[Letter; 32]>) -> Option<()> {
     let bytes = (**run.face().blob().bytes()).as_ref();
@@ -83,10 +87,17 @@ fn letters_of(run: &ShapedRun<'_>, letters: &mut SmallVec<[Letter; 32]>) -> Opti
         .map(|&coord| NormalizedCoord::from_bits(coord))
         .collect();
     let metrics = font.glyph_metrics(FontSize::new(run.font_size()), LocationRef::new(&coords));
+    // The shaper takes the width a face gives a mark away, so that of the face is not asked for.
+    let classes = (font.gdef().ok()).and_then(|gdef| gdef.glyph_class_def()?.ok());
+    let is_mark = |id: u16| (classes.as_ref()).is_some_and(|it| it.get(GlyphId::from(id)) == MARK);
     letters.clear();
     letters.extend(run.glyphs().iter().map(|glyph| {
         let id = GlyphId::from(glyph.id);
-        let width = f64::from(metrics.advance_width(id).unwrap_or(0.0)).max(0.0);
+        let width = if is_mark(glyph.id) {
+            0.0
+        } else {
+            f64::from(metrics.advance_width(id).unwrap_or(0.0)).max(0.0)
+        };
         let inked = if width > 0.0 {
             None
         } else {
@@ -127,7 +138,8 @@ impl ShapedParagraph {
     /// letter is turned with what stands on it. It reads the way the line goes, so for a word
     /// that would stand on its head the line is given the other way round.
     ///
-    /// `None` where it is longer than what the line has from `start` on, or a number is not finite.
+    /// `None` where it is longer than what the line has from `start` on, where it has no glyph or is set
+    /// along a line already, and where a number is not finite.
     #[must_use]
     pub fn along(
         &self,
@@ -135,6 +147,9 @@ impl ShapedParagraph {
         start: f64,
         height: f64,
     ) -> Option<(Self, Offset<f64>)> {
+        if self.is_along() {
+            return None;
+        }
         let way = Way::of(line)?;
         let mut placed = self.clone();
         let mut turns = Vec::with_capacity(self.glyphs.len());

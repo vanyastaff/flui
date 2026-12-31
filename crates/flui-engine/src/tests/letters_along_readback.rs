@@ -1,4 +1,4 @@
-//! Letters set along a line, and the halo of a word (ADR-0625).
+//! Letters set along a line, and the halo of a word (ADR-0626).
 
 use std::sync::Arc;
 
@@ -74,7 +74,7 @@ fn a_word_along_a_straight_line_is_the_word_turned() {
 /// The halo of a word covers all of it and reaches as far past it as it was told, on the device's grid,
 /// where a letter is a mask, and off it, where it is a field.
 ///
-/// Red-check: a mask is drawn without the outline's inside.
+/// Red-check: a field is that of the letter.
 /// ```diff
 /// src/record/batches/text/recorder.rs
 /// -            .with_synthesis(run.synthesis())
@@ -87,7 +87,7 @@ fn a_halo_goes_round_its_word() {
         return;
     };
     let word = word("Rio");
-    let halo = Arc::new(word.halo(WIDTH));
+    let halo = Arc::new(word.halo(WIDTH).expect("a width"));
     let turned = Matrix4::translation(60.0, 30.0, 0.0) * Matrix4::rotation_z(0.6);
     for matrix in [Matrix4::translation(30.0, 40.0, 0.0), turned] {
         let mut drawn = [&word, &halo].map(|paragraph| {
