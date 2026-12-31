@@ -978,10 +978,11 @@ jobs:
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: vulkan
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/vulkan
-        run: >-
-          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
-          $TEST_TARGETS --features "$TEST_FEATURES" --run-ignored all
-          -E "$GPU_SUITES | $GPU_VULKAN_ONLY"
+        run: |
+          # shellcheck disable=SC2086 # a list of flags
+          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast \
+            $TEST_TARGETS --features "$TEST_FEATURES" --run-ignored all \
+            -E "$GPU_SUITES | $GPU_VULKAN_ONLY"
 
       # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
@@ -1003,9 +1004,10 @@ jobs:
           LP_NUM_THREADS: "1"
           LP_NATIVE_VECTOR_WIDTH: "256"
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/goldens
-        run: >-
-          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
-          $TEST_TARGETS --features "$TEST_FEATURES" -E "$GOLDENS" --test-threads 1
+        run: |
+          # shellcheck disable=SC2086 # a list of flags
+          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast \
+            $TEST_TARGETS --features "$TEST_FEATURES" -E "$GOLDENS" --test-threads 1
 
       - name: GPU readbacks on GL
         if: ${{ !cancelled() && needs.plan.outputs.lane == 'full' && matrix.part == 'workspace-1' }}
@@ -1020,10 +1022,11 @@ jobs:
           # row right with workers.
           LP_NUM_THREADS: "0"
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/gl
-        run: >-
-          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
-          $TEST_TARGETS --features "$TEST_FEATURES" --run-ignored all
-          -E "$GPU_SUITES"
+        run: |
+          # shellcheck disable=SC2086 # a list of flags
+          cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast \
+            $TEST_TARGETS --features "$TEST_FEATURES" --run-ignored all \
+            -E "$GPU_SUITES"
 
       # The frames the readback steps kept and the golden images of a frame
       # that differed or could not be verified, per step.
