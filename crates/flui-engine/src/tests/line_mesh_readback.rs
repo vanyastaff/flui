@@ -101,9 +101,9 @@ pub(super) fn first_difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> Option<(usize, [
 ///
 /// Red-check: draw every segment over its neighbours, and joins are blended twice.
 /// ```diff
-/// src/shaders/line_mesh.wgsl
-/// -    return ShadedFragment(pen.color, select(0.0, covered, is_nearest) * clip_alpha);
-/// +    return ShadedFragment(pen.color, covered * clip_alpha);
+/// src/shaders/include/line_segment.wgsl
+/// -    return select(0.0, covered, is_nearest);
+/// +    return covered;
 /// ```
 #[test]
 fn a_line_is_its_distance_whatever_it_is_cut_into() {
@@ -165,7 +165,7 @@ fn a_line_is_its_distance_whatever_it_is_cut_into() {
 ///
 /// Red-check: give a pixel as far from two segments to neither.
 /// ```diff
-/// src/shaders/line_mesh.wgsl
+/// src/shaders/include/line_segment.wgsl
 /// -        select(NOTHING_THERE, select(1.0, 0.0, isBefore(before, start)), has_before),
 /// +        select(NOTHING_THERE, 0.0, has_before),
 /// ```
@@ -459,7 +459,7 @@ fn lines_past_the_hard_limit_refuse_the_frame() {
 /// Red-check: take the vertices bound before the lines for those bound after.
 /// ```diff
 /// src/replay/flush/shader_fills.rs
-///                      points.bind(pass);
+///                      }
 /// -                    bound_vertices = None;
 /// ```
 #[test]
