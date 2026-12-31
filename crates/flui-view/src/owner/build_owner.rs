@@ -786,7 +786,6 @@ mod tests {
     use std::any::TypeId;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use flui_foundation::panic::payload_text;
     use flui_foundation::sync::CrossThreadMutex;
     use flui_objects::RenderSizedBox;
     use flui_rendering::{
@@ -869,9 +868,9 @@ mod tests {
 
         let retrying_scheduler = scheduler.clone();
         let retrying = std::thread::spawn(move || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 retrying_scheduler.schedule(element, RebuildReason::StateChange);
-            }))
+            })
         });
         entered_second_wake.wait();
 
@@ -932,14 +931,14 @@ mod tests {
             &[ElementId::new(1)],
             RebuildReasons::from_reason(RebuildReason::StateChange),
         );
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             inbox.request_frame_if_needed(fresh, Some(&*callback));
-        }))
+        })
         .expect_err("the primary wake panic must resume");
         scheduler_slot.lock().take();
 
         assert_eq!(
-            failure.downcast_ref::<&'static str>(),
+            failure.payload().downcast_ref::<&'static str>(),
             Some(&"primary wake panic")
         );
         assert_eq!(wake_calls.load(Ordering::Relaxed), 2);
@@ -1278,11 +1277,6 @@ mod tests {
     /// Extract a panic payload's message, whether the panic macro produced a
     /// `&'static str` or an interpolated `String` — the conflict panic in
     /// `global_key_scope::claim_and_register` uses the latter.
-    fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-        payload_text(payload)
-            .map_or_else(|| String::from("<non-string panic payload>"), str::to_owned)
-    }
-
     /// A `GlobalKey` mounted in one owner while a second owner sharing the
     /// same scope still holds it must fail eagerly (traced, then panicked),
     /// and the failed attempt must leave the first owner's tree completely
@@ -1306,11 +1300,11 @@ mod tests {
         owner_b.set_global_key_scope(scope);
         let tag_b = owner_b.owner_tag();
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             tree_b.mount_root(&keyed.clone().boxed(), &mut owner_b.element_owner_mut());
-        }));
+        });
         let payload = outcome.expect_err("b must not silently alias a's live GlobalKey");
-        let message = panic_message(&*payload);
+        let message = payload.text().unwrap_or_default();
         assert!(
             message.contains(&tag_a.to_string()),
             "panic must name a's tag (the claim's holder): {message}"
@@ -1592,9 +1586,9 @@ mod tests {
         owner.pending_dependency_changes.insert(root);
         trigger_panic.store(true, Ordering::Relaxed);
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             owner.build_scope_impl(&mut tree);
-        }));
+        });
         trigger_panic.store(false, Ordering::Relaxed);
 
         assert!(
@@ -1738,11 +1732,11 @@ mod tests {
             .expect("a fresh node attaches under the root scope");
         let weak = Rc::downgrade(&manager);
         let exhausted = std::sync::atomic::AtomicU64::new(0);
-        let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let refusal = flui_foundation::panic::catch(|| {
             BuildOwner::admit(manager, TapRegionRegistry::new(), || {
                 OwnerTag::fresh_with_counter(&exhausted)
             })
-        }));
+        });
         assert!(refusal.is_err(), "an exhausted counter refuses admission");
         let manager = weak
             .upgrade()

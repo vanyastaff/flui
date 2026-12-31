@@ -280,7 +280,6 @@ pub(super) fn read(state: &PresentationState, params: &LogParams) -> LogJournal 
 
 #[cfg(test)]
 mod tests {
-    use std::panic::AssertUnwindSafe;
 
     use flui_foundation::PresentationAddress;
     use flui_foundation::panic::PanicLocation;
@@ -394,15 +393,11 @@ mod tests {
             .dev_agent_window(address.presentation_id, &Trail::new())
             .expect("the window is open");
 
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test catches the handler's panic the report resumes"
-        )]
-        let reported = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let reported = flui_foundation::panic::catch(|| {
             ui_runtime.report_contained_panic(address, &"the press failed", None);
-        }));
+        });
         if let Err(payload) = reported {
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
 
         let journal = read(&ui_runtime, None, None);

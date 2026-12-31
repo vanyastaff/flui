@@ -5,7 +5,8 @@ pub(crate) fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
         .filter(|(name, case)| {
-            std::panic::catch_unwind(|| flui_foundation::testing::child::part(name, case)).is_err()
+            flui_foundation::panic::catch(|| flui_foundation::testing::child::part(name, case))
+                .is_err()
         })
         .map(|(name, _)| *name)
         .collect();

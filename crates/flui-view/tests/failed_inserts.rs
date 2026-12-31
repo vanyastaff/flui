@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_foundation::panic::payload_text;
 use flui_foundation::{Listenable, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
@@ -379,11 +378,8 @@ fn row(children: Vec<BoxedView>) -> BoxedView {
 /// The message of the panic the next build goes on with.
 #[track_caller]
 fn failure(trees: &mut Trees) -> String {
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-        .expect_err("the panic goes on");
-    payload_text(payload.as_ref())
-        .expect("a panic with a message")
-        .to_owned()
+    let payload = flui_foundation::panic::catch(|| trees.build()).expect_err("the panic goes on");
+    payload.text().expect("a panic with a message").to_owned()
 }
 
 /// An error view factory that makes none, so nothing stands in for a child that fails.
@@ -541,12 +537,9 @@ fn an_error_view_that_cannot_be_mounted_leaves_the_parent_queued() {
         );
         children.extend(vec![Row::default().boxed(); after]);
         trees.declare(children);
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+        let payload = flui_foundation::panic::catch(|| trees.build())
             .expect_err("the panic of the error view goes on");
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some(message)
-        );
+        assert_eq!(payload.text(), Some(message));
         let standing = trees.children(trees.root);
         assert_eq!(standing.len(), built_before + after, "the place is empty");
         assert_eq!(standing[..built_before], kept);
@@ -592,9 +585,9 @@ fn a_replacement_that_cannot_be_mounted_leaves_the_place_to_the_child() {
             message.starts_with("ElementCore::mount") && failed.load(Ordering::Relaxed)
         };
         with_a_subscriber_that_fails_at(is_the_replacement, || {
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(frame))
+            let payload = flui_foundation::panic::catch(frame)
                 .expect_err("the panic of the subscriber goes on");
-            assert_eq!(payload_text(payload.as_ref()), Some("the subscriber fails"));
+            assert_eq!(payload.text(), Some("the subscriber fails"));
         });
     };
 

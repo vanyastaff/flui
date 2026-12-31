@@ -80,9 +80,7 @@ pub(crate) fn full_inbox_retries_outstanding_wake_debt_before_rejecting() {
     let runtime = new_runtime_with_capacity(1, wake).expect("runtime with one command slot");
     let sender = runtime.command_sender();
 
-    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        sender.send_assistive_focus(None)
-    }));
+    let first = flui_foundation::panic::catch(|| sender.send_assistive_focus(None));
     assert!(
         first.is_err(),
         "the accepted command's first wake must fail"

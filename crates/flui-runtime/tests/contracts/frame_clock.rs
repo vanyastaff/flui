@@ -429,9 +429,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
             armed: AtomicBool::new(true),
             calls: Arc::clone(&diagnostic_calls),
         });
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            runtime.pump(&mut clock, &mut sink)
-        }))
+        flui_foundation::panic::catch(|| runtime.pump(&mut clock, &mut sink))
     };
     assert_eq!(diagnostic_calls.load(Ordering::SeqCst), 1);
     assert_eq!(sibling.controller.value(), 0.25);
@@ -645,9 +643,9 @@ fn background_deadline_case(unknown: bool) {
     let _ = primary.arena.add(contact(72), &primary_timer);
     let _ = sibling.arena.add(contact(73), &sibling_timer);
     clock.advance(Duration::from_millis(50));
-    let background = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let background = flui_foundation::panic::catch(|| {
         runtime.pump_background();
-    }));
+    });
     assert_eq!(
         primary_effects.get(),
         1,
@@ -833,9 +831,7 @@ fn delivery_case(delivery: Delivery) {
         Delivery::Healthy | Delivery::Animation => (Duration::from_millis(250), 0.25, 0.5),
     };
     clock.advance(elapsed);
-    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.pump(&mut clock, &mut Sink)
-    }));
+    let attempt = flui_foundation::panic::catch(|| runtime.pump(&mut clock, &mut Sink));
     assert!(
         (sibling.controller.value() - sample).abs() < 1e-9,
         "healthy sibling samples the admitted tick: expected {sample}, got {}",
@@ -1139,9 +1135,7 @@ fn source_failure_case(failure: SourceFailure) {
             .expect("completion admitted to the presentation");
     }
     clock.advance(Duration::from_millis(250));
-    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.pump(&mut clock, &mut Sink)
-    }));
+    let attempt = flui_foundation::panic::catch(|| runtime.pump(&mut clock, &mut Sink));
     assert_eq!(
         source.value(),
         0.0,

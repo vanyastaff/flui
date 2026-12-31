@@ -11,7 +11,6 @@ use std::{
     any::Any,
     cell::{Cell, RefCell},
     fmt,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -355,9 +354,9 @@ fn mutation(kind: &str) {
         );
     }
     let mut incoming = owner(&shared);
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         incoming.register_global_key(b.as_ref(), element(2));
-    }));
+    });
     a.disarm();
     b.disarm();
     neighbor.disarm();
@@ -372,11 +371,11 @@ fn mutation(kind: &str) {
         let payload = result.expect_err("registration must refuse stale verdict");
         if kind == "twice" {
             assert_eq!(
-                text(payload.as_ref()),
+                text(payload.payload()),
                 "GlobalKey comparison changed scope repeatedly"
             );
         } else {
-            assert!(text(payload.as_ref()).contains("already claimed"));
+            assert!(text(payload.payload()).contains("already claimed"));
         }
         assert_eq!(incoming.element_for_global_key(b.as_ref()), None);
         PEERS.with(|slot| {
@@ -422,9 +421,9 @@ fn retirement(kind: &str) {
     a.arm(DROP_ONLY, 1);
     let c = Key::new(3, 7, &events);
     let mut incoming = owner(&shared);
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         incoming.register_global_key(c.as_ref(), element(3));
-    }));
+    });
     a.disarm();
     b.disarm();
     c.disarm();
@@ -438,7 +437,7 @@ fn retirement(kind: &str) {
         );
     } else {
         assert_eq!(
-            text(result.expect_err("retirement must fail").as_ref()),
+            text(result.expect_err("retirement must fail").payload()),
             "first scoped retirement failure"
         );
         assert_eq!(incoming.element_for_global_key(c.as_ref()), None);
@@ -467,11 +466,11 @@ fn failures(kind: &str) {
     } else {
         a.arm(FAIL_EQ, 1);
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         incoming.register_global_key(b.as_ref(), element(2));
-    }));
+    });
     assert_eq!(
-        text(result.expect_err("callback failure").as_ref()),
+        text(result.expect_err("callback failure").payload()),
         if kind == "hash" {
             "first hash failure"
         } else {
@@ -536,14 +535,14 @@ fn rollback() {
     let mut original = owner(&shared);
     original.register_global_key(a.as_ref(), element(1));
     a.control.fail_local_admission.store(true, Ordering::SeqCst);
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         original.register_global_key(b.as_ref(), element(2));
-    }));
+    });
     assert_eq!(
         text(
             result
                 .expect_err("post-admission comparison fails")
-                .as_ref()
+                .payload()
         ),
         "first local admission failure"
     );
@@ -615,11 +614,11 @@ fn losing_clone() {
     b.control.clone_compete.store(true, Ordering::SeqCst);
     b.control.fail_scope.store(true, Ordering::SeqCst);
     let mut incoming = owner(&shared);
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         incoming.register_global_key(b.as_ref(), element(2));
-    }));
+    });
     assert_eq!(
-        text(result.expect_err("losing clone retirement fails").as_ref()),
+        text(result.expect_err("losing clone retirement fails").payload()),
         "first scoped retirement failure"
     );
     a.disarm();
@@ -653,12 +652,12 @@ fn incoming_release() {
             self.0.unregister_global_key(self.1);
         }
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         let _release = Release(&mut original, a.as_ref());
         panic!("incoming lookup failure");
-    }));
+    });
     assert_eq!(
-        text(result.expect_err("incoming unwind").as_ref()),
+        text(result.expect_err("incoming unwind").payload()),
         "incoming lookup failure"
     );
     a.disarm();

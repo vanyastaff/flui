@@ -1,9 +1,5 @@
 //! Contracts exercised through the runtime's host interface.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #[path = "contracts/drag_drop.rs"]
 mod drag_drop;
 

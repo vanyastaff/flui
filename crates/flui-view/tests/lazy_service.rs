@@ -1,12 +1,10 @@
 //! What one service of a lazy host builds, keeps and gives back, read between two layout passes.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::panic::payload_text;
 use flui_rendering::lazy::MAX_BUILT_PER_SERVICE;
 use flui_view::element::{ItemBuilder, SliverList};
 use flui_view::testing::lazy_page::LazyPage;
@@ -24,10 +22,8 @@ fn page_of(window: LazyWindow, count: usize, builder: ItemBuilder<usize>) -> Laz
 /// The message of the panic that leaves `run`.
 #[track_caller]
 fn failure(run: impl FnOnce()) -> String {
-    let payload = catch_unwind(AssertUnwindSafe(run)).expect_err("the panic goes on");
-    payload_text(payload.as_ref())
-        .expect("a panic with a message")
-        .to_owned()
+    let payload = flui_foundation::panic::catch(run).expect_err("the panic goes on");
+    payload.text().expect("a panic with a message").to_owned()
 }
 
 /// Rows of which those of `failing` cannot be made while the cell is set. The error view cannot

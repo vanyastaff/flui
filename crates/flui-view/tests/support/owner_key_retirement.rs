@@ -11,7 +11,6 @@ use flui_view::{RebuildReason, RenderView, View, ViewExt};
 use std::{
     any::Any,
     cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -66,13 +65,13 @@ fn physical(kind: &str) {
     owner.set_on_build_scheduled(move || {
         let _ = &callback;
     });
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         if kind == "incoming" {
             let _owner = owner;
             panic!("incoming owner failure");
         }
         drop(owner);
-    }));
+    });
     assert_eq!(
         &*events.lock(),
         &["graph", "observer", "callback"],
@@ -91,7 +90,7 @@ fn physical(kind: &str) {
         } else {
             "callback owner leaf failed"
         };
-        assert_eq!(panic_text(payload.as_ref()), first);
+        assert_eq!(panic_text(payload.payload()), first);
     }
     let next = BuildOwner::new();
     let _next_signal = next.signal_graph().signal(Leaf {
@@ -364,13 +363,13 @@ fn release(kind: &str) {
             self.0.unregister_global_key(self.1);
         }
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         if kind == "incoming" {
             let _release = Unregister(&mut owner, &key);
             panic!("incoming key failure");
         }
         owner.unregister_global_key(&key);
-    }));
+    });
     assert_eq!(owner.element_for_global_key(&key), None);
     let expected: &[&str] = match kind {
         "healthy" | "local" | "scoped" | "reentry" | "incoming" => &["local", "scoped"],
@@ -382,7 +381,7 @@ fn release(kind: &str) {
     } else {
         let payload = result.expect_err("key failure");
         assert_eq!(
-            panic_text(payload.as_ref()),
+            panic_text(payload.payload()),
             match kind {
                 "incoming" => "incoming key failure",
                 "scoped" => "scoped key retirement failed",
@@ -417,9 +416,9 @@ fn cloning(kind: &str) {
         "local-compete" => key.control.compete_clone.store(1, Ordering::SeqCst),
         _ => panic!("unknown clone row"),
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         owner.register_global_key(&key, element(1));
-    }));
+    });
     if kind == "read" {
         assert!(result.is_ok());
         assert_eq!(key.control.reentries.load(Ordering::SeqCst), 1);
@@ -427,7 +426,7 @@ fn cloning(kind: &str) {
     } else {
         let payload = result.expect_err("rejected registration");
         if matches!(kind, "local" | "scoped") {
-            assert!(panic_text(payload.as_ref()).contains(if kind == "local" {
+            assert!(panic_text(payload.payload()).contains(if kind == "local" {
                 "key clone 1 failed"
             } else {
                 "key clone 2 failed"
@@ -440,7 +439,7 @@ fn cloning(kind: &str) {
                 "a prepared key is destroyed during the clone unwind"
             );
         } else {
-            assert!(panic_text(payload.as_ref()).contains("already claimed"));
+            assert!(panic_text(payload.payload()).contains("already claimed"));
             assert_eq!(scope.claim_count(), 1);
             assert_eq!(key.control.reentries.load(Ordering::SeqCst), 1);
             owner.unregister_global_key(&key); // stale owner cannot release competitor.
@@ -473,12 +472,12 @@ fn rollback() {
         .fail_local_admission
         .store(true, Ordering::SeqCst);
     let incoming = TestKey::new(2, &events);
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         owner.register_global_key(&incoming, element(2));
-    }));
+    });
     let payload = result.expect_err("post-admission comparison fails");
     assert_eq!(
-        panic_text(payload.as_ref()),
+        panic_text(payload.payload()),
         "local admission comparison failed"
     );
     assert_eq!(
@@ -667,18 +666,18 @@ fn frame(kind: &str) {
             self.0.finalize_tree(self.1);
         }
     }
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         if kind == "incoming" {
             let _finalize = Finalize(&mut owner, &mut tree);
             panic!("incoming frame failure");
         }
         owner.finalize_tree(&mut tree);
-    }));
+    });
     if matches!(kind, "healthy" | "displacement-healthy") {
         assert!(result.is_ok());
     } else {
         assert_eq!(
-            panic_text(result.expect_err("frame retirement failure").as_ref()),
+            panic_text(result.expect_err("frame retirement failure").payload()),
             match kind {
                 "incoming" => "incoming frame failure",
                 _ => "storage frame key retirement failed",

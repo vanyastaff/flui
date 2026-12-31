@@ -3,7 +3,6 @@
 //! handler panicked.
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Offset;
@@ -121,12 +120,15 @@ pub(crate) fn a_recorded_dispatch_that_panicked_is_recorded_then_raised() {
     let (ui_runtime, id) = keyed_runtime();
     let (rows, _tap) = tapped(&ui_runtime);
 
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         press_key(&ui_runtime, id, Code::KeyP);
-    }))
+    })
     .expect_err("the handler's panic reaches the caller");
 
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"key handler probe"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"key handler probe")
+    );
     assert_eq!(
         *rows.borrow(),
         [Seen::Key(Code::KeyP, InputOutcome::Handled)],
@@ -241,7 +243,7 @@ pub(crate) fn a_parked_recording_read_gets_the_row_the_owner_records_next() {
                     let row = recording.stream().recv_timeout(timeout);
                     let _ = sender.send((row, started.elapsed()));
                 });
-                std::thread::sleep(Duration::from_millis(200));
+                super::agent_events::let_the_reader_park();
 
                 assert!(press_key(&ui_runtime, id, Code::KeyA));
 
@@ -271,7 +273,7 @@ pub(crate) fn a_parked_recording_read_sees_the_recording_end() {
                     let end = recording.stream().recv_timeout(timeout);
                     let _ = sender.send((last, end, started.elapsed()));
                 });
-                std::thread::sleep(Duration::from_millis(200));
+                super::agent_events::let_the_reader_park();
 
                 drop(ui_runtime);
 

@@ -14,10 +14,6 @@
 //! caught — that stderr noise is expected; the test process must NOT
 //! abort and the assertions below must hold.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #![expect(
     clippy::unwrap_used,
     reason = "a panic from `unwrap` is the test failure report (docs/PANIC-POLICY.md)"
@@ -244,15 +240,12 @@ fn lifecycle_recovery_factory_panic_leaves_the_original_child_retryable() {
     owner.schedule_build_for(root, 0, flui_view::RebuildReason::ParentUpdate);
 
     let (panic, captured_log) = flui_testing::log_capture::capture(|| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             owner.build_scope(&mut tree);
-        }))
+        })
         .expect_err("a configured recovery-view factory panic remains fatal")
     });
-    assert_eq!(
-        flui_foundation::panic::payload_text(panic.as_ref()),
-        Some("configured recovery factory panic")
-    );
+    assert_eq!(panic.text(), Some("configured recovery factory panic"));
 
     assert_eq!(
         captured_log.count_containing("recovery transaction pending"),
@@ -410,7 +403,7 @@ fn error_view_recovery_matrix() {
 fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");

@@ -1259,14 +1259,14 @@ mod tests {
     /// sizing half (`default_compute_worker_count`'s headroom) has no test.
     fn frame_lane_makes_progress_while_background_lanes_are_saturated() {
         let services = ExecutionServices::with_limits(None, 2, 2);
-        let gate = Arc::new(AtomicBool::new(false));
+        // The workers park until the test, passed or failed, drops the senders.
+        let mut parked = Vec::new();
         for _ in 0..2 {
-            let gate = Arc::clone(&gate);
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            parked.push(release);
             services
                 .spawn_compute(Box::new(move || {
-                    while !gate.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
+                    let _ = released.recv();
                 }))
                 .expect("within the admission window");
         }
@@ -1291,7 +1291,7 @@ mod tests {
             "the frame lane must complete without waiting for pool capacity"
         );
 
-        gate.store(true, Ordering::Release);
+        drop(parked);
         services.shutdown(std::time::Instant::now() + Duration::from_secs(5));
     }
 
@@ -1304,9 +1304,9 @@ mod tests {
         deterministic
             .spawn_job(Box::new(|| panic!("job panic (expected by this test)")))
             .expect("deterministic spawn is unbounded");
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             deterministic.run_until_idle();
-        }));
+        });
         assert!(unwound.is_err(), "the driven job's panic propagates");
 
         let ran = Arc::new(AtomicBool::new(false));
@@ -1448,9 +1448,7 @@ mod tests {
             "the other lane has room"
         );
 
-        let drove = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            deterministic.run_until_idle()
-        }));
+        let drove = flui_foundation::panic::catch(|| deterministic.run_until_idle());
         assert!(drove.is_err(), "the first waker's panic is raised");
         assert_eq!(panicking.count(), 1);
         assert_eq!(waiting.count(), 1, "woken once past the panic");

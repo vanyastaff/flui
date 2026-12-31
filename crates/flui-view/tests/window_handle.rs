@@ -474,7 +474,7 @@ fn a_panicking_background_hook_loses_no_state() {
     });
 
     source.publish(BackdropControl::state_with(false));
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.drain()));
+    let caught = flui_foundation::panic::catch(|| source.drain());
     assert!(caught.is_err(), "the hook's panic resumes");
     assert_eq!(runs.get(), 1);
     assert_eq!(heard.get(), Some(false), "the subscribers had the state");
@@ -484,14 +484,12 @@ fn a_panicking_background_hook_loses_no_state() {
     );
 
     source.publish(BackdropControl::state_with(true));
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.drain()));
+    let caught = flui_foundation::panic::catch(|| source.drain());
     assert!(caught.is_err());
     assert_eq!(runs.get(), 2, "the next change runs the hook again");
     assert_eq!(heard.get(), Some(true));
 
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle.set_background(OpaqueColor::BLACK)
-    }));
+    let caught = flui_foundation::panic::catch(|| handle.set_background(OpaqueColor::BLACK));
     assert!(caught.is_err());
     assert_eq!(
         source.scene_background(),
@@ -1730,7 +1728,7 @@ fn a_popup_stands_on_an_older_one() {
     let (_source, handle) = (source.expect("source"), handle.expect("window"));
     let open = || handle.open_popup(|_| {}).expect("the window shows popups");
     let refused = |popup: WindowPopup, parent| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| popup.child_of(parent))).is_err()
+        flui_foundation::panic::catch(|| popup.child_of(parent)).is_err()
     };
     let (older, newer) = (open(), open());
     let itself = older.id();
@@ -2117,7 +2115,7 @@ fn an_emptied_popup_the_window_failed_to_close_is_closed_later() {
     empty.size = flui_platform::WindowExtent::try_new(Size::ZERO).expect("an extent");
     popup.follow_layout(empty);
     let frame = std::panic::AssertUnwindSafe(|| source.show_laid_out(|_| Some(Point::ZERO)));
-    assert!(std::panic::catch_unwind(frame).is_err());
+    assert!(flui_foundation::panic::catch(frame).is_err());
     answers.replace(None);
     submitted.borrow_mut().clear();
     let id = popup.id();
@@ -2204,7 +2202,7 @@ fn a_failed_request_is_made_again_and_costs_no_other_popup() {
     answers.replace(Some(Box::new(fails)));
     let frame = || {
         let run = std::panic::AssertUnwindSafe(|| source.show_laid_out(|_| Some(Point::ZERO)));
-        std::panic::catch_unwind(run).is_ok()
+        flui_foundation::panic::catch(run).is_ok()
     };
     assert!(!frame(), "the failure is raised");
     let asked = |id| {
@@ -2219,7 +2217,7 @@ fn a_failed_request_is_made_again_and_costs_no_other_popup() {
     answers.replace(Some(Box::new(fails)));
     let gone = PopupEvent::Dismissed(PopupDismissal::PressOutside);
     let report = std::panic::AssertUnwindSafe(|| source.popup(first.id(), gone));
-    assert!(std::panic::catch_unwind(report).is_err());
+    assert!(flui_foundation::panic::catch(report).is_err());
     assert_eq!(*heard.borrow(), [gone]);
     answers.replace(None);
 }

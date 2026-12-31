@@ -3,7 +3,6 @@
 
 use flui_rendering::layout::Mounted;
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_widgets::SizedBox;
@@ -102,9 +101,9 @@ fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<Seen>>>) {
 fn quietly<R>(f: impl FnOnce() -> R) -> R {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let result = catch_unwind(AssertUnwindSafe(f));
+    let result = flui_foundation::panic::catch(f);
     std::panic::set_hook(previous);
-    result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    result.unwrap_or_else(|payload| payload.raise())
 }
 
 /// The frame of a paint panic is presented, and its one report is `Contained`, leaves the

@@ -5,7 +5,6 @@ use flui_foundation::{ManualClock, geometry::Offset};
 use flui_painting::TextSizing;
 use flui_platform::Distance;
 use flui_view::prelude::*;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{
     cell::Cell,
     sync::{Arc, atomic::AtomicBool},
@@ -169,18 +168,18 @@ pub(crate) fn newer_geometry_publication_survives_query_and_diagnostic_reentry()
             .with_text_scale(1.5)
             .expect("scale");
         let result = tracing::subscriber::with_default(Diagnostics, || {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 publish(
                     runtime.presentations.primary(),
                     &old,
                     MonotonicClock::now(&clock),
                 );
-            }))
+            })
         });
         if panics {
             let failure = result.expect_err("preserve boundary failure");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&if in_query {
                     "native query failure"
                 } else {

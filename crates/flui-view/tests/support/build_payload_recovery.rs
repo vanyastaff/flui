@@ -164,9 +164,9 @@ fn run_child(kind: &str) {
         drops: Arc::clone(&report_drops),
     }));
     let result = tracing::subscriber::with_default(subscriber, || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             owner.build_scope(&mut tree);
-        }))
+        })
     });
     let root = tree
         .get(parent)
@@ -174,10 +174,7 @@ fn run_child(kind: &str) {
         .child_ids()[0];
     if kind == "factory" {
         let payload = result.expect_err("configured factory failure remains authoritative");
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("recovery factory failed")
-        );
+        assert_eq!(payload.text(), Some("recovery factory failed"));
         assert!(
             owner.take_recovered_panics().is_empty(),
             "factory failure did not commit recovery"

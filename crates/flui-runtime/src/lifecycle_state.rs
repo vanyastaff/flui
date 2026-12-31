@@ -104,7 +104,6 @@ pub(crate) fn lifecycle_ladder(
 mod lifecycle_derivation_tests {
     use std::{
         cell::RefCell,
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
         sync::{
             Arc,
@@ -293,13 +292,13 @@ mod lifecycle_derivation_tests {
                     .unregister_pointer(target)
                     .expect("cached route retains lifecycle target");
 
-                let unwind = catch_unwind(AssertUnwindSafe(|| {
+                let unwind = flui_foundation::panic::catch(|| {
                     ui_runtime.update_host_lifecycle(AppLifecycleState::Paused);
-                }));
+                });
                 let payload = unwind.expect_err("route cleanup panic must propagate");
 
                 assert_eq!(
-                    payload.downcast_ref::<&str>(),
+                    payload.payload().downcast_ref::<&str>(),
                     Some(&"lifecycle route cleanup panic")
                 );
                 assert_eq!(

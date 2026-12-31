@@ -472,14 +472,11 @@ fn every_turn_frees_what_left_the_trees() {
         .schedule(|_| panic!("the callback fails"))
         .expect("the owner takes it");
     shown.clear();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         pump(&mut unwinding, &mut ScriptedSink::always_presents())
-    }))
+    })
     .expect_err("the panic goes on");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*unwound),
-        Some("the callback fails")
-    );
+    assert_eq!(unwound.text(), Some("the callback fails"));
     assert_eq!(*log.borrow(), ["view", "render object"]);
 }
 
@@ -519,14 +516,9 @@ fn a_close_that_fails_still_destroys_what_left_while_its_trees_stand() {
     shown.rows.borrow_mut().clear();
 
     let closing = runtime.presentation_id();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.close_presentation_entered(closing)
-    }))
-    .expect_err("the failure goes on");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*unwound),
-        Some("the state's destructor fails")
-    );
+    let unwound = flui_foundation::panic::catch(|| runtime.close_presentation_entered(closing))
+        .expect_err("the failure goes on");
+    assert_eq!(unwound.text(), Some("the state's destructor fails"));
     assert_eq!(*found.borrow(), [KeyLookup::NotMounted; 2]);
 }
 
@@ -543,14 +535,9 @@ fn a_close_ends_with_the_panic_of_a_late_destructor() {
     shown.rows.borrow_mut().clear();
 
     let closing = runtime.presentation_id();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.close_presentation_entered(closing)
-    }))
-    .expect_err("the failure goes on");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*unwound),
-        Some("the view's destructor fails")
-    );
+    let unwound = flui_foundation::panic::catch(|| runtime.close_presentation_entered(closing))
+        .expect_err("the failure goes on");
+    assert_eq!(unwound.text(), Some("the view's destructor fails"));
     assert_eq!(*log.borrow(), ["other"]);
 }
 
@@ -591,14 +578,9 @@ fn a_close_ends_with_the_dispose_that_failed_before_its_late_destructors() {
     shown.rows.borrow_mut().clear();
 
     let closing = runtime.presentation_id();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.close_presentation_entered(closing)
-    }))
-    .expect_err("the failure goes on");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*unwound),
-        Some("the dispose fails")
-    );
+    let unwound = flui_foundation::panic::catch(|| runtime.close_presentation_entered(closing))
+        .expect_err("the failure goes on");
+    assert_eq!(unwound.text(), Some("the dispose fails"));
     assert_eq!(*log.borrow(), ["view"]);
 }
 

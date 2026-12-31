@@ -1533,6 +1533,10 @@ mod tests {
     #[test]
     fn a_field_whose_last_reader_left_costs_one_mark_and_then_none() {
         let mut ledger = with_sources(1);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0549 §1: the ledger keeps untyped sets, and this test gives it two"
+        )]
         let (name, email) = (FieldSet::from_bits(1), FieldSet::from_bits(2));
         let (a, b) = (element(1), element(2));
         for (reader, field) in [(a, name), (b, email)] {

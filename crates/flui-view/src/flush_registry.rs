@@ -1211,6 +1211,10 @@ mod tests {
         let runner = {
             let pool = Arc::clone(&pool);
             std::thread::spawn(move || {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the flush is to be waiting by then, and nothing tells of a parked thread"
+                )]
                 std::thread::sleep(Duration::from_millis(20));
                 run_next(&pool)
             })

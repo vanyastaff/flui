@@ -4,10 +4,8 @@
 
 use std::any::Any;
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use flui_foundation::panic::payload_text;
 use flui_foundation::{ElementId, ViewKey};
 use flui_view::{
     BoxedView, BuildContext, IntoView, LifecycleContext, RebuildReason, StatefulView, View,
@@ -279,15 +277,15 @@ fn a_panic_in_the_check_for_duplicates_hides_no_other_duplicate() {
         };
         let mut went_on = None;
         with_a_subscriber_that_fails_at(told, || {
-            went_on = catch_unwind(AssertUnwindSafe(|| {
+            went_on = flui_foundation::panic::catch(|| {
                 trees.owner.finalize_tree(&mut trees.tree);
-            }))
+            })
             .err();
         });
 
         let went_on = went_on
-            .as_deref()
-            .map(|payload| payload_text(payload).expect("a panic of the fixture has a text"));
+            .as_ref()
+            .map(|payload| payload.text().expect("a panic of the fixture has a text"));
         assert_eq!(went_on, case.goes_on, "{case:?}");
         let reports = trees.owner.take_global_key_diagnostics();
         let named: Vec<_> = reports
@@ -319,14 +317,14 @@ fn a_frame_that_a_destructor_ends_reports_its_duplicates() {
 
     removed.fails.set(Some(Part::State));
     let pipeline = trees.pipeline.clone();
-    let ended = catch_unwind(AssertUnwindSafe(|| {
+    let ended = flui_foundation::panic::catch(|| {
         trees
             .owner
             .settle_layout_with_builders(&mut trees.tree, &pipeline)
-    }));
+    });
 
     let payload = ended.expect_err("the destructor's panic goes on");
-    assert_eq!(payload_text(&*payload), Some("the key fails"));
+    assert_eq!(payload.text(), Some("the key fails"));
     let reports = trees.owner.take_global_key_diagnostics();
     let hashes: Vec<_> = reports.iter().map(|report| report.key_hash).collect();
     assert_eq!(hashes, [1]);

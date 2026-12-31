@@ -1061,9 +1061,9 @@ fn a_frame_that_unwound_in_a_callback_is_still_reported() {
         .scheduler()
         .add_post_frame_callback(Box::new(|_| panic!("a post-frame callback panics")));
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         frame(&ui_runtime, &mut sink);
-    }));
+    });
     assert!(unwound.is_err(), "the task's panic leaves the frame");
     let events = drain(&stream);
     assert_eq!(
@@ -1095,9 +1095,9 @@ fn a_frame_that_unwound_before_the_pipeline_counts_for_no_wait() {
             panic!("a task panics before the pipeline")
         }));
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         frame(&ui_runtime, &mut sink);
-    }));
+    });
     assert!(unwound.is_err(), "the task's panic leaves the frame");
     assert!(
         parked.try_take().is_none(),
@@ -1126,8 +1126,7 @@ fn a_subscription_is_answered_before_the_platform_wake_runs() {
         .expect("the inbox has room");
     panic_on_wake.store(true, Ordering::Release);
 
-    let unwound =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ui_runtime.drain_commands()));
+    let unwound = flui_foundation::panic::catch(|| ui_runtime.drain_commands());
     assert!(unwound.is_err(), "the platform's wake panics");
     assert!(
         reply
@@ -1168,13 +1167,13 @@ fn a_wake_that_panics_while_a_frame_is_reported_does_not_replace_the_frames_fail
         .add_post_frame_callback(Box::new(|_| panic!("the frame's own failure")));
     panic_on_wake.store(true, Ordering::Release);
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         frame(&ui_runtime, &mut sink);
-    }))
+    })
     .expect_err("the callback's panic leaves the frame");
     panic_on_wake.store(false, Ordering::Release);
     assert_eq!(
-        unwound.downcast_ref::<&str>(),
+        unwound.payload().downcast_ref::<&str>(),
         Some(&"the frame's own failure"),
         "the wake's panic did not replace it"
     );
@@ -1310,9 +1309,9 @@ fn a_reader_whose_waker_panics_as_it_is_destroyed_leaves_the_window_serving() {
     drop(waker);
     drop(stream);
 
-    let framed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let framed = flui_foundation::panic::catch(|| {
         frame(&ui_runtime, &mut sink);
-    }));
+    });
     assert!(framed.is_ok(), "the waker's panic stays out of the frame");
 
     let next =
@@ -1341,6 +1340,16 @@ fn read_on_thread(
         let _ = sender.send((event, started.elapsed()));
     });
     receiver
+}
+
+/// Gives a reader thread time to park, so that what the owner does next has to wake it. A
+/// reader that is late still gets its answer, without the wake being tried.
+pub(super) fn let_the_reader_park() {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: a thread that parked in the queue's own wait tells nobody"
+    )]
+    std::thread::sleep(std::time::Duration::from_millis(200));
 }
 
 /// Runs `scenario` on a thread that owns its runtime, and waits for its answer up to
@@ -1374,7 +1383,7 @@ fn a_parked_read_gets_the_event_the_owner_publishes_next() {
             let (ui_runtime, window, mut sink) = shown();
             let stream = subscribe_to(&ui_runtime, &window, &[EventName::WindowFrame]);
             let answer = read_on_thread(stream, timeout);
-            std::thread::sleep(Duration::from_millis(200));
+            let_the_reader_park();
 
             tap(&ui_runtime, &window);
             frame(&ui_runtime, &mut sink);
@@ -1413,7 +1422,7 @@ fn a_parked_read_sees_the_window_close() {
                     let end = stream.stream().recv_timeout(timeout);
                     let _ = sender.send((last, end, started.elapsed()));
                 });
-                std::thread::sleep(Duration::from_millis(200));
+                let_the_reader_park();
 
                 assert!(ui_runtime.close_presentation_entered(second));
 

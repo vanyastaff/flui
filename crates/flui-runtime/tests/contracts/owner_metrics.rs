@@ -2424,12 +2424,12 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     let fail_next_regions = || panic_regions.set(true);
     // The frame's own hand-off fails: its regions are committed anyway.
     fail_next_regions();
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
             &mut Sink,
         )
-    }));
+    });
     let sent = || {
         window
             .input_regions()
@@ -2447,9 +2447,9 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
 
     // The gesture-geometry refresh fails: the regions follow the move anyway.
     panic_display.set(true);
-    let moved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let moved = flui_foundation::panic::catch(|| {
         runtime.apply_window_observation(address, WindowObservation::Moved, &|_| {});
-    }));
+    });
     assert!(moved.is_err(), "the refresh failure resumes");
     assert_eq!(
         sent(),
@@ -2476,9 +2476,9 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
         .position
         .set((Point::new(100.0, 0.0), revision.next().expect("revision")));
     fail_next_regions();
-    let moved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let moved = flui_foundation::panic::catch(|| {
         runtime.apply_window_observation(address, WindowObservation::State, &|_| {});
-    }));
+    });
     assert!(moved.is_err(), "the backend's failure resumes");
     assert_eq!(
         delivered.get(),
@@ -2874,17 +2874,17 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     );
     window.panic_next.set(true);
     effects.fail_tail.set(true);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owner
             .update_preferences(SystemPreferences::default(), &effects)
             .expect("panicking query barrier");
-    }))
+    })
     .expect_err("the completion hook's own failure leaves the turn");
     // The getter's failure is the operation's: contained and reported
     // (ADR-0258 §1). The host's completion hook failing after it is the one
     // that leaves.
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"owner completion failure")
     );
     assert!(
@@ -3618,7 +3618,6 @@ fn accessibility_floor_holds_under_an_authored_scope() {
 }
 
 fn preference_fanout_survives_a_failing_runtime() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -3681,7 +3680,7 @@ fn preference_fanout_survives_a_failing_runtime() {
         }
         fail_wake.store(wake_fails, Ordering::Release);
         recipients[0].0.fail_tail.set(tail_fails);
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             owner
                 .update_preferences(
                     flui_platform::SystemPreferences::default()
@@ -3690,14 +3689,14 @@ fn preference_fanout_survives_a_failing_runtime() {
                     &recipients[0].0,
                 )
                 .expect("accept fanout");
-        }));
+        });
         fail_wake.store(false, Ordering::Release);
         // A recipient's wake failing is its operation's failure, contained
         // (ADR-0258 §1); the host's completion hook failing leaves the turn.
         if tail_fails {
             let failure = result.expect_err("the completion hook's failure leaves the turn");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&"owner completion failure")
             );
         } else {
@@ -4088,7 +4087,6 @@ fn queued_state_bursts_coalesce_between_observing_frames() {
 
 fn resize_failure_preserves_other_batched_window_state() {
     use flui_platform::Brightness;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -4197,7 +4195,7 @@ fn resize_failure_preserves_other_batched_window_state() {
         effects.fail_resize.set(resize_fails);
         effects.fail_tail.set(tail_fails);
         fail_wake.store(wake_fails, Ordering::Release);
-        let result = catch_unwind(AssertUnwindSafe(|| owner.continue_work(&effects)));
+        let result = flui_foundation::panic::catch(|| owner.continue_work(&effects));
         fail_wake.store(false, Ordering::Release);
         assert_eq!(
             failed_wakes.load(Ordering::SeqCst) != 0,
@@ -4209,7 +4207,7 @@ fn resize_failure_preserves_other_batched_window_state() {
         if tail_fails {
             let failure = result.expect_err("the completion hook's failure leaves the turn");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&"owner completion failure")
             );
         } else {

@@ -4,7 +4,6 @@
 //! router's own report of a handler's panic never unwinds into its caller.
 //! A close the window's owner asked for is a record apart from the quit's.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::{PresentationAddress, PresentationId, UiRuntimeId};
@@ -105,10 +104,8 @@ fn a_quit_whose_consultation_panics_is_cancelled_and_resumed_once() {
     let consultation = quit.begin_consult().expect("a quit is asked");
     let finished = {
         let _diagnostics = crate::scoped_diagnostics(FailsOnEveryEvent);
-        let answered = catch_unwind(AssertUnwindSafe(|| {
-            consultation.ask(&router, [closes_itself])
-        }))
-        .expect("the consultation keeps the drop's panic instead of unwinding");
+        let answered = flui_foundation::panic::catch(|| consultation.ask(&router, [closes_itself]))
+            .expect("the consultation keeps the drop's panic instead of unwinding");
         let mut finished = quit.finish_consult(answered);
         assert_eq!(finished.verdict(), QuitVerdict::Abandoned);
         assert!(
@@ -125,9 +122,9 @@ fn a_quit_whose_consultation_panics_is_cancelled_and_resumed_once() {
     };
     assert!(!quit.is_pending(), "the quit is cancelled");
     let resumed =
-        catch_unwind(AssertUnwindSafe(|| finished.resume())).expect_err("the kept panic resumes");
+        flui_foundation::panic::catch(|| finished.resume()).expect_err("the kept panic resumes");
     assert_eq!(
-        resumed.downcast_ref::<&str>().copied(),
+        resumed.payload().downcast_ref::<&str>().copied(),
         Some("the handler's capture failed to drop"),
         "the first panic, the handler's drop, is the one resumed"
     );
@@ -161,9 +158,9 @@ fn a_quit_whose_consultation_panics_is_cancelled_and_resumed_once() {
         "a refusal stays a refusal after the host's follow-up panicked"
     );
     let resumed =
-        catch_unwind(AssertUnwindSafe(|| finished.resume())).expect_err("the follow-up resumes");
+        flui_foundation::panic::catch(|| finished.resume()).expect_err("the follow-up resumes");
     assert_eq!(
-        resumed.downcast_ref::<&str>().copied(),
+        resumed.payload().downcast_ref::<&str>().copied(),
         Some("the host's follow-up failed")
     );
 }
@@ -190,7 +187,7 @@ fn the_router_contains_the_report_of_a_handlers_panic() {
         CloseReason::Program,
         CloseReason::SessionEnd,
     ] {
-        let answered = catch_unwind(AssertUnwindSafe(|| router.consult(at, reason)))
+        let answered = flui_foundation::panic::catch(|| router.consult(at, reason))
             .expect("the router's report does not unwind into its caller");
         assert_eq!(answered, CloseResponse::KeepOpen, "{reason:?}");
     }

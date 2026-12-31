@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_widgets::SizedBox;
@@ -75,7 +74,7 @@ pub(crate) fn every_segment_phase_survives_unwind_and_retries_to_scene() {
         let mut backend = ScriptedSink::always_presents();
 
         let first_presented = with_quiet_panics(|| {
-            catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)))
+            flui_foundation::panic::catch(|| ui_runtime.render_frame(&mut backend))
         })
         .expect("the phase panic must be contained");
         assert!(!first_presented, "{phase:?} failure must not present");
@@ -160,7 +159,7 @@ pub(crate) fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
     let first_presented = tracing::subscriber::with_default(subscriber, || {
         tracing::callsite::rebuild_interest_cache();
         with_quiet_panics(|| {
-            catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)))
+            flui_foundation::panic::catch(|| ui_runtime.render_frame(&mut backend))
         })
     });
     tracing::callsite::rebuild_interest_cache();

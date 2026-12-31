@@ -2,7 +2,6 @@
 //! gone comes right after the build, so its failure outranks what the sink or a subscriber
 //! raises later in the same frame (ADR-0211 §16).
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::DataTransferId;
@@ -189,26 +188,24 @@ fn frame_failing_twice(later: LaterFailure) -> String {
         next: std::sync::atomic::AtomicU64::new(0),
     };
     let outcome = with_subscriber(subscriber, || {
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut backend))
-        }))
+        })
     });
     let failure = outcome.expect_err("the frame fails");
     // The next frame, with the OS healthy again, is not poisoned by either failure. A scene
     // lost in the sink is owed again; one the sink answered before the subscriber failed is not.
     ui_runtime.wait_out_failure_retry_for_test();
-    let next = catch_unwind(AssertUnwindSafe(|| {
+    let next = flui_foundation::panic::catch(|| {
         ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut backend))
-    }))
+    })
     .expect("the next frame runs without a failure");
     assert_eq!(
         next,
         matches!(later, LaterFailure::SubmitSpanOpens),
         "the lost scene is presented by the next frame, an answered one is not owed again"
     );
-    flui_foundation::panic::payload_text(&*failure)
-        .expect("a text payload")
-        .to_owned()
+    failure.text().expect("a text payload").to_owned()
 }
 
 pub(crate) fn a_failed_withdrawal_outranks_a_scene_lost_in_the_sink() {
@@ -377,9 +374,9 @@ pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entrie
     });
 
     // Drop the runtime without calling `stop_presentations`; catch any resumed destructor panic.
-    let result = catch_unwind(AssertUnwindSafe(move || {
+    let result = flui_foundation::panic::catch(move || {
         drop(ui_runtime);
-    }));
+    });
     assert!(
         result.is_err(),
         "retiring panicking drag destructors surfaces the first panic rather than aborting"

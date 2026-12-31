@@ -267,9 +267,8 @@ fn a_panic_while_reading_the_facts_is_the_owners_and_answers_platform_first() {
         .expect("the inbox has room");
 
     let pipeline = ui_runtime.pipeline_for_test();
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
-        pipeline.with_mut(|_| ui_runtime.drain_commands())
-    }));
+    let unwound =
+        flui_foundation::panic::catch(|| pipeline.with_mut(|_| ui_runtime.drain_commands()));
     assert!(
         unwound.is_err(),
         "reading against a borrowed pipeline panics"
@@ -403,7 +402,7 @@ fn a_render_object_that_panics_in_the_hit_test_answers_platform_before_the_owner
             element,
         )))
         .expect("the inbox has room");
-    let unwound = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()));
+    let unwound = flui_foundation::panic::catch(|| ui_runtime.drain_commands());
     assert!(
         unwound.is_err(),
         "the render object's panic continues on the owner"

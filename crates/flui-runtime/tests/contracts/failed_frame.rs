@@ -2,7 +2,6 @@
 //! backoff, which grows while the frames keep failing; one answered `Refused`
 //! waits for its window's next change (ADR-0334).
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -185,9 +184,7 @@ fn a_dropped_frame_whose_wake_panics_still_waits_out_the_backoff() {
         let mut sink = Failing::new(verdict, 1);
         sink.panic_the_next_wake = Some(Arc::clone(&panics));
         let (turn, log) = flui_testing::log_capture::capture(|| {
-            catch_unwind(AssertUnwindSafe(|| {
-                host_turn(&mut runtime, &mut sink, &clock)
-            }))
+            flui_foundation::panic::catch(|| host_turn(&mut runtime, &mut sink, &clock))
         });
         panics.store(false, Ordering::SeqCst);
         assert!(

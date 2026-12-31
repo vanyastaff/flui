@@ -9,7 +9,6 @@ use flui_view::{ErrorView, RebuildReason, RenderView, View, ViewExt};
 use std::{
     any::TypeId,
     cell::Cell,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::{
         Arc,
@@ -143,7 +142,7 @@ fn in_child(kind: &str) {
         drops: Arc::clone(&report_drops),
     }));
     let result = tracing::subscriber::with_default(subscriber, || {
-        catch_unwind(AssertUnwindSafe(|| owner.build_scope(&mut tree)))
+        flui_foundation::panic::catch(|| owner.build_scope(&mut tree))
     });
     assert_eq!(
         original_drops.load(Ordering::SeqCst),
@@ -153,10 +152,7 @@ fn in_child(kind: &str) {
     assert_eq!(report_drops.load(Ordering::SeqCst), usize::from(telemetry));
     if factory {
         let payload = result.expect_err("factory failure remains authoritative");
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("child recovery factory failed")
-        );
+        assert_eq!(payload.text(), Some("child recovery factory failed"));
         assert!(owner.take_recovered_panics().is_empty());
     } else {
         assert!(result.is_ok(), "child recovery must complete");

@@ -57,13 +57,6 @@
 //!   presentation's scene totals, for driving a UI runtime headlessly.
 
 #![deny(unsafe_code)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 pub mod agent;
 mod build_overlay;
 pub mod capability;

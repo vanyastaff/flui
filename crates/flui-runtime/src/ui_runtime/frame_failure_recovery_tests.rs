@@ -1,6 +1,5 @@
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -86,7 +85,7 @@ fn install_collecting_handler(ui_runtime: &UiRuntime) -> Rc<RefCell<Vec<Observed
 fn render_attempt(ui_runtime: &UiRuntime, backend: &mut ScriptedSink) -> bool {
     ui_runtime.request_redraw();
     ui_runtime.mark_rendered();
-    catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(backend)))
+    flui_foundation::panic::catch(|| ui_runtime.render_frame(backend))
         .expect("the ui_runtime boundary must contain the intentional panic")
 }
 

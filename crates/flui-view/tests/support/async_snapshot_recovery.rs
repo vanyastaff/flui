@@ -10,7 +10,6 @@ use futures_core::Stream;
 use std::{
     collections::VecDeque,
     future::Future,
-    panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     rc::Rc,
     sync::{
@@ -147,15 +146,12 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
         },
     );
     fail_wake.store(competing_wake, Ordering::SeqCst);
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         owner_frame.pump_background(|| {}).expect("live owner turn")
-    }))
+    })
     .expect_err("old snapshot retirement panics");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("snapshot retirement first")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some("snapshot retirement first"));
+    drop(payload);
     assert_eq!(old_drops.load(Ordering::SeqCst), 1);
     assert_eq!(
         incoming_drops.load(Ordering::SeqCst),
@@ -201,16 +197,13 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
             drops: Arc::clone(&next_drops),
         },
     );
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         owner_frame.pump_background(|| {}).expect("live owner turn")
-    }));
+    });
     if competing_value {
         let payload = outcome.expect_err("incoming value has its own ordinary retirement failure");
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
-            Some("snapshot retirement first")
-        );
-        flui_foundation::panic::discard_payload(payload);
+        assert_eq!(payload.text(), Some("snapshot retirement first"));
+        drop(payload);
     } else {
         outcome.expect("healthy incoming retirement");
     }
@@ -272,13 +265,10 @@ fn eager_disposal() {
     let mut tree = ElementTree::new();
     let root = tree.mount_root(&view.clone().boxed(), &mut owner.element_owner_mut());
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
-    let payload = catch_unwind(AssertUnwindSafe(|| owner.build_scope(&mut tree)))
+    let payload = flui_foundation::panic::catch(|| owner.build_scope(&mut tree))
         .expect_err("root eager init resumes its old retirement failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("eager old retirement first")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some("eager old retirement first"));
+    drop(payload);
     tree.remove(root, &mut owner.element_owner_mut());
     drop(view);
     assert_eq!(old_drops.load(Ordering::SeqCst), 1);

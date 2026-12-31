@@ -337,7 +337,7 @@ fn a_hidden_presentation_releases_at_once_and_is_not_busy() {
 fn a_demand_whose_delivery_panicked_is_delivered_by_the_next_work_item() {
     let rig = Rig::new();
     rig.effects.panic_next_edge.set(true);
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.touch(true)));
+    let failed = flui_foundation::panic::catch(|| rig.touch(true));
     assert!(failed.is_err(), "the hook's failure propagates");
     assert_eq!(rig.demands(), [], "the failed delivery recorded nothing");
     rig.frame();

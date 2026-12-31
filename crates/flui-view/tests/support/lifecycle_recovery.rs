@@ -5,7 +5,6 @@ use flui_view::{
 };
 use std::{
     cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::{
         Arc,
@@ -39,12 +38,9 @@ impl Drop for DropCounted {
 fn capture(drops: &Arc<AtomicUsize>) -> Bomb {
     bomb(drops, "capture")
 }
-fn assert_first(payload: Box<dyn std::any::Any + Send>, expected: &str) {
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some(expected)
-    );
-    flui_foundation::panic::discard_payload(payload);
+fn assert_first(payload: flui_foundation::panic::CaughtPanic, expected: &str) {
+    assert_eq!(payload.text(), Some(expected));
+    drop(payload);
 }
 
 fn cancelled_failure(opaque_payload: bool, terminal: bool) {
@@ -82,10 +78,10 @@ fn cancelled_failure(opaque_payload: bool, terminal: bool) {
         .subscribe(move |state| observed.borrow_mut().push(state))
         .expect("healthy");
     source.commit(Inactive).expect("event");
-    let payload = catch_unwind(AssertUnwindSafe(|| source.drain()))
+    let payload = flui_foundation::panic::catch(|| source.drain())
         .expect_err("body failure propagates after delivery");
     if opaque_payload {
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
     } else {
         assert_first(payload, "lifecycle body first");
     }
@@ -162,7 +158,7 @@ fn nested_cancellation_after_caught_failure() {
         .subscribe(move |state| log.borrow_mut().push((4, state)))
         .expect("healthy callback");
     source.commit(Inactive).expect("first event");
-    let failure = catch_unwind(AssertUnwindSafe(|| source.drain()))
+    let failure = flui_foundation::panic::catch(|| source.drain())
         .expect_err("first failure resumes after FIFO delivery");
     assert_first(failure, "earlier lifecycle body");
     assert_eq!(
@@ -256,7 +252,7 @@ fn rejected_after_caught_failure() {
         .subscribe(move |state| log.borrow_mut().push(state))
         .expect("healthy tail listener");
     source.commit(Inactive).expect("first event");
-    let payload = catch_unwind(AssertUnwindSafe(|| source.drain()))
+    let payload = flui_foundation::panic::catch(|| source.drain())
         .expect_err("original callback failure resumes");
     assert_first(payload, "earlier rejected-admission failure");
     assert_eq!(*events.borrow(), [Inactive, Hidden, Detached]);
@@ -300,7 +296,7 @@ fn rejected_during_independent_unwind(dead: bool) {
     let drops = Arc::new(AtomicUsize::new(0));
     let bodies = Arc::new(AtomicUsize::new(0));
     let refusals = Arc::new(AtomicUsize::new(0));
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         let _reject = RejectOnDrop {
             handle,
             captures: Arc::clone(&drops),
@@ -308,7 +304,7 @@ fn rejected_during_independent_unwind(dead: bool) {
             refusals: Arc::clone(&refusals),
         };
         panic!("independent rejection failure");
-    }))
+    })
     .expect_err("independent unwind remains authoritative");
     assert_first(payload, "independent rejection failure");
     assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -381,7 +377,7 @@ fn release_retirement_failure() {
             let _keep = &later_captures;
         })
         .expect("later");
-    let payload = catch_unwind(AssertUnwindSafe(|| source.finish_close()))
+    let payload = flui_foundation::panic::catch(|| source.finish_close())
         .expect_err("ordinary first retirement failure");
     assert_first(payload, "retirement first");
     assert_eq!(first_drops.load(Ordering::SeqCst), 1);
@@ -407,16 +403,16 @@ fn independent_unwind(drop_source: bool) {
         })
         .expect("subscription");
     let payload = if drop_source {
-        catch_unwind(AssertUnwindSafe(move || {
+        flui_foundation::panic::catch(move || {
             let _owner = source;
             panic!("independent first");
-        }))
+        })
         .expect_err("independent unwind")
     } else {
-        let payload = catch_unwind(AssertUnwindSafe(move || {
+        let payload = flui_foundation::panic::catch(move || {
             let _token = token;
             panic!("independent first");
-        }))
+        })
         .expect_err("independent unwind");
         source
             .commit(Resumed)
@@ -429,7 +425,7 @@ fn independent_unwind(drop_source: bool) {
     drop(token);
     assert_independent(payload, &drops);
 }
-fn assert_independent(payload: Box<dyn std::any::Any + Send>, drops: &AtomicUsize) {
+fn assert_independent(payload: flui_foundation::panic::CaughtPanic, drops: &AtomicUsize) {
     assert_first(payload, "independent first");
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }

@@ -254,7 +254,7 @@ fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling
     // own hook back as it ends, and every later test of this process would record nothing
     // (ADR-0537). The probe's panic message is printed.
     flui_foundation::panic::location::install_hook();
-    let outcome = catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)));
+    let outcome = flui_foundation::panic::catch(|| ui_runtime.render_frame(&mut backend));
     let presented = outcome.expect(
         "a panic escaping one presentation's segment must be contained at the \
          frame-transaction boundary, not unwind out of the ui_runtime pump",
@@ -349,7 +349,7 @@ fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling
     assert!(ui_runtime.wait_out_failure_retry_for_test());
     ui_runtime.request_redraw();
     let presented = with_quiet_panics(|| {
-        catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)))
+        flui_foundation::panic::catch(|| ui_runtime.render_frame(&mut backend))
     })
     .expect("the recovery pump must not panic");
     assert!(presented, "the recovery pump must present");
@@ -390,7 +390,7 @@ pub(crate) fn consecutive_failures_count_up_and_reset_on_a_presented_frame() {
         ui_runtime.wait_out_failure_retry_for_test();
         ui_runtime.request_redraw();
         ui_runtime.mark_rendered();
-        with_quiet_panics(|| catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(backend))))
+        with_quiet_panics(|| flui_foundation::panic::catch(|| ui_runtime.render_frame(backend)))
             .expect("every failure must be contained")
     };
 
@@ -474,7 +474,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
 
     let mut backend = ScriptedSink::always_presents();
     let presented = with_quiet_panics(|| {
-        catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)))
+        flui_foundation::panic::catch(|| ui_runtime.render_frame(&mut backend))
     })
     .expect("a handler panic during a pipeline report must be contained");
     assert!(!presented);
@@ -692,7 +692,7 @@ pub(crate) fn a_panicking_semantics_report_schedules_its_retry() {
     ui_runtime.mark_rendered();
     let drawn = tracing::subscriber::with_default(Panicking, || {
         with_quiet_panics(|| {
-            catch_unwind(AssertUnwindSafe(|| ui_runtime.render_frame(&mut backend)))
+            flui_foundation::panic::catch(|| ui_runtime.render_frame(&mut backend))
         })
     });
     assert!(drawn.is_ok(), "the subscriber's panic is contained");
@@ -795,7 +795,6 @@ pub(crate) fn a_hover_refresh_a_render_object_panicked_in_is_run_again() {
 
 fn hover_after_a_partial_refresh(exit_panics: bool) {
     use std::cell::{Cell, RefCell};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     use flui_foundation::Single;
@@ -933,7 +932,7 @@ fn hover_after_a_partial_refresh(exit_panics: bool) {
             let root = owner.root_id().expect("a root");
             owner.mark_needs_paint(root);
         });
-    catch_unwind(AssertUnwindSafe(frame))
+    let _ = flui_foundation::panic::catch(frame)
         .expect_err("the hit test's panic is raised after the frame");
     assert_eq!(
         probes.count.get(),

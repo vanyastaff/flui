@@ -11,10 +11,6 @@
 //! error-view builder) live in their own [[test]] target instead —
 //! process isolation beats opt-in locking. See error_view_recovery.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #[path = "agent_wake.rs"]
 mod agent_wake;
 #[path = "ancestor_finders.rs"]
@@ -151,7 +147,8 @@ fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
         .filter(|(name, case)| {
-            std::panic::catch_unwind(|| flui_foundation::testing::child::part(name, case)).is_err()
+            flui_foundation::panic::catch(|| flui_foundation::testing::child::part(name, case))
+                .is_err()
         })
         .map(|(name, _)| *name)
         .collect();

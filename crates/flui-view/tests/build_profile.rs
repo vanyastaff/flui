@@ -146,6 +146,10 @@ const SLOW: Duration = Duration::from_millis(100);
 
 impl StatelessView for Slow {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a build that takes time is what the profile is read for"
+        )]
         std::thread::sleep(SLOW);
         Leaf
     }
@@ -650,10 +654,10 @@ fn a_build_that_panics_writes_its_event() {
 
     let binding = binding();
     let track = track(&binding);
-    let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let attached = flui_foundation::panic::catch(|| {
         let _ = binding.attach_root_widget(&Panics);
         binding.draw_frame();
-    }));
+    });
     let _ = attached;
     let events = segment(&track);
     assert_eq!(builds_of(&events, "Panics"), 1);
@@ -686,10 +690,10 @@ fn a_build_that_returns_no_views_writes_its_event() {
 
     let binding = binding();
     let track = track(&binding);
-    let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let attached = flui_foundation::panic::catch(|| {
         let _ = binding.attach_root_widget(&Stateless);
         binding.draw_frame();
-    }));
+    });
     let _ = attached;
     let events = segment(&track);
     assert_eq!(builds_of(&events, "Stateless"), 1);

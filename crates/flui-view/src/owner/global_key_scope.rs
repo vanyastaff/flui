@@ -666,12 +666,13 @@ impl OwnerTag {
         claim_and_register(&mut shared, last, &key, ElementId::new(2), &mut last_local);
 
         for _ in 0..8 {
-            let refusal = std::panic::catch_unwind(|| Self::fresh_with_counter(&counter))
+            let refusal = flui_foundation::panic::catch(|| Self::fresh_with_counter(&counter))
                 .expect_err("exhaustion must refuse owner admission, never issue a stale tag");
             let message = refusal
+                .payload()
                 .downcast_ref::<String>()
                 .map(String::as_str)
-                .or_else(|| refusal.downcast_ref::<&str>().copied())
+                .or_else(|| refusal.payload().downcast_ref::<&str>().copied())
                 .expect("owner admission refusal carries an ordinary panic message");
             assert!(message.starts_with("OwnerTag counter exhausted:"));
             assert_eq!(counter.load(Ordering::Relaxed), 0);

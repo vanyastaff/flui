@@ -417,14 +417,11 @@ fn assert_failed_error_view_leaves_its_index(error_view: ErrorViewBuilder, messa
     let elements = list.tree.len();
     list.owner.capabilities_mut().error_view_builder = Some(error_view);
 
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         list.frame(Some(LifecycleHook::Update));
-    }))
+    })
     .expect_err("the panic of the error view goes on");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some(message)
-    );
+    assert_eq!(payload.text(), Some(message));
     let left: Vec<usize> = residents(&list.tree, list.host)
         .into_iter()
         .map(|(index, _, _)| index)

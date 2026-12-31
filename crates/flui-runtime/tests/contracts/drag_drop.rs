@@ -1378,14 +1378,11 @@ fn a_start_that_panics_is_a_refusal_and_the_next_still_starts() {
         });
         assert_eq!(outcome, MoveOutcome::Escalating);
     }
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         runtime.enter_pending_os_drags();
-    }))
+    })
     .expect_err("the start's panic propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("start failed")
-    );
+    assert_eq!(failure.text(), Some("start failed"));
     assert_eq!(
         first.stage(),
         Ok(DragStage::InWindow),

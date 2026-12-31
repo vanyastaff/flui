@@ -601,12 +601,9 @@ fn a_first_build_that_panics_is_finished_by_the_next_one() {
         named("after", &log, Row::default()),
     ]);
 
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+    let payload = flui_foundation::panic::catch(|| trees.build())
         .expect_err("the panic of the error view factory goes on");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("the error view cannot be made")
-    );
+    assert_eq!(payload.text(), Some("the error view cannot be made"));
     assert_eq!(*log.borrow(), ["before", "around"]);
     assert_eq!(
         trees.owner.dirty_count(),
@@ -730,8 +727,7 @@ fn an_error_view_that_fails_too_leaves_its_place_to_the_child() {
         trees.declare(vec![child(Rc::clone(&child_fails))]);
 
         for _ in 0..2 {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-                .expect_err("the panic goes on");
+            let _ = flui_foundation::panic::catch(|| trees.build()).expect_err("the panic goes on");
             let records = trees.owner.take_recovered_panics();
             assert_eq!(records.len(), 1, "the element it replaced: {records:?}");
             assert_eq!(trees.children(trees.root), []);
@@ -876,7 +872,7 @@ fn an_error_view_that_fails_in_a_later_drain_leaves_its_place_to_the_child() {
         assert_eq!(trees.owner.take_recovered_panics().len(), 1);
 
         SHOWN.with(|shown| shown.raise());
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+        let _ = flui_foundation::panic::catch(|| trees.build())
             .expect_err("the panic of the error view goes on");
 
         assert_eq!(trees.children(trees.root), []);
@@ -1659,12 +1655,9 @@ fn a_view_that_panics_when_dropped_loses_neither_the_rebuild_nor_the_first_panic
         .boxed(),
     ]);
 
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+    let payload = flui_foundation::panic::catch(|| trees.build())
         .expect_err("the panic of the error view factory goes on");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("the error view cannot be made")
-    );
+    assert_eq!(payload.text(), Some("the error view cannot be made"));
     assert!(!armed.get(), "the view was dropped, and panicked");
     let component = trees.children(trees.root)[0];
     assert_eq!(trees.children(component), []);

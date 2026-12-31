@@ -4,7 +4,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -1392,10 +1391,10 @@ fn an_initial_value_failing_encode_and_drop_fails_the_fresh_start() {
         }));
     });
     notes.start_over();
-    let pumped = catch_unwind(AssertUnwindSafe(|| {
+    let pumped = flui_foundation::panic::catch(|| {
         laid.pump();
         laid.pump();
-    }));
+    });
     ON_NOTE_DROP.with(|hook| hook.borrow_mut().take());
     NOTE_INITIAL.with(|initial| initial.set(""));
     assert!(fired.get(), "the destructor ran");
@@ -1598,7 +1597,7 @@ fn a_listener_panic_leaves_later_changes_told() {
     let (heard, _listening) = listen(&notes);
     let barrier = storage.hold_commits();
     assert!(notes.set(Note("edited".into())).is_ok());
-    let delivery = catch_unwind(AssertUnwindSafe(|| laid.pump()));
+    let delivery = flui_foundation::panic::catch(|| laid.pump());
     assert!(panicked.get(), "the panicking listener ran");
     drop(delivery);
     assert_eq!(
@@ -1624,12 +1623,9 @@ fn a_listener_panic_leaves_later_changes_told() {
 fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
     let failing = |driver: &flui_scheduler::AsyncDriver, step: &dyn Fn()| {
         driver.set_request_frame(|| panic!("frame hook failure"));
-        let failure = catch_unwind(AssertUnwindSafe(step))
+        let failure = flui_foundation::panic::catch(step)
             .expect_err("the frame hook's panic reaches the caller");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("frame hook failure")
-        );
+        assert_eq!(failure.text(), Some("frame hook failure"));
         driver.set_request_frame(|| {});
     };
 
@@ -1695,7 +1691,7 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
         ran.store(true, std::sync::atomic::Ordering::SeqCst);
         panic!("frame hook failure");
     });
-    let watched = catch_unwind(AssertUnwindSafe(|| laid.pump()));
+    let watched = flui_foundation::panic::catch(|| laid.pump());
     driver.set_request_frame(|| {});
     drop(watched);
     assert!(
@@ -1725,9 +1721,9 @@ fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
     assert!(drive(&mut laid, notes.load()).is_ok());
     let barrier = storage.hold_commits();
     driver.set_request_frame(|| panic!("frame hook failure"));
-    let edit = catch_unwind(AssertUnwindSafe(|| notes.set(Note("unwatched".into()))));
+    let edit = flui_foundation::panic::catch(|| notes.set(Note("unwatched".into())));
     assert!(edit.is_err(), "the watch's spawn panics");
-    let delivery = catch_unwind(AssertUnwindSafe(|| laid.pump()));
+    let delivery = flui_foundation::panic::catch(|| laid.pump());
     driver.set_request_frame(|| {});
     drop(delivery);
     let (heard, _listening) = listen(&notes);
@@ -1838,12 +1834,12 @@ fn a_set_whose_replaced_value_and_frame_hook_both_panic_is_contained() {
         }));
     });
     driver.set_request_frame(|| panic!("frame hook failure"));
-    let edit = catch_unwind(AssertUnwindSafe(|| notes.set(Note("edited".into()))));
+    let edit = flui_foundation::panic::catch(|| notes.set(Note("edited".into())));
     driver.set_request_frame(|| {});
     ON_NOTE_DROP.with(|hook| hook.borrow_mut().take());
     let failure = edit.expect_err("a panic reaches the caller");
     assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
+        failure.text(),
         Some("frame hook failure"),
         "the first failure is raised, the drop's discarded behind it"
     );
@@ -1878,12 +1874,12 @@ fn a_refused_value_whose_drop_panics_behind_a_frame_hook_is_contained() {
         }));
     });
     driver.set_request_frame(|| panic!("frame hook failure"));
-    let edit = catch_unwind(AssertUnwindSafe(|| notes.set(Note("panic".into()))));
+    let edit = flui_foundation::panic::catch(|| notes.set(Note("panic".into())));
     driver.set_request_frame(|| {});
     ON_NOTE_DROP.with(|hook| hook.borrow_mut().take());
     let failure = edit.expect_err("a panic reaches the caller");
     assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
+        failure.text(),
         Some("frame hook failure"),
         "the first failure is raised, the drop's discarded behind it"
     );
@@ -2006,7 +2002,7 @@ fn a_reload_whose_replaced_value_panics_in_drop_is_told() {
             assert!(!fire.replace(false), "the replaced value's drop panics");
         }));
     });
-    let reload = catch_unwind(AssertUnwindSafe(|| drive(&mut laid, notes.load())));
+    let reload = flui_foundation::panic::catch(|| drive(&mut laid, notes.load()));
     ON_NOTE_DROP.with(|hook| hook.borrow_mut().take());
     assert!(reload.is_err(), "the drop's panic reaches the caller");
     assert!(!armed.get(), "the replaced value was dropped");

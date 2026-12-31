@@ -209,8 +209,8 @@
 | а (сделана) | `flui-semantics`, `flui-layer`, `flui-painting`, `flui-platform` (1), `flui-log`, `flui-assets`, `flui-map`, `flui-material`, `flui-cupertino`, `flui-objects` |
 | б (сделана) | `flui-interaction`: первый большой крейт, по нему правится таблица «запрет, замена, сколько мест» |
 | в (сделана) | `flui-foundation` (2), `flui-scheduler` (1), `flui-rendering` (2), `flui-animation` (1) |
-| г | `flui-view` (6) |
-| д | `flui-runtime` (5) |
+| г (сделана) | `flui-view` (6) |
+| д (сделана) | `flui-runtime` (5) |
 | е | `flui-widgets` (5) |
 | ж | `flui-testing` (1), `flui-devtools` (3), `flui-hot-reload` (2), `flui-engine` (8), `tools/flui-inspector` |
 | з | `flui-system` (10), `flui-app` (16) |

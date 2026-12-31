@@ -196,11 +196,11 @@ pub(crate) fn a_retry_after_a_failed_init_state_creates_the_state_from_the_newes
     let root = tree.mount_root(&view("fails").boxed(), &mut owner.element_owner_mut());
 
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
-    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let first = flui_foundation::panic::catch(|| {
         owner.build_scope(&mut tree);
-    }));
+    });
     if let Err(payload) = first {
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
     }
     assert_eq!(
         *log.borrow_mut(),

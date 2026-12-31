@@ -879,7 +879,6 @@ mod did_change_dependencies_on_inherited_update {
 /// ```
 pub(crate) fn a_failing_frame_request_while_a_provider_notifies_keeps_its_subtree() {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -986,14 +985,14 @@ pub(crate) fn a_failing_frame_request_while_a_provider_notifies_keeps_its_subtre
         .borrow_mut()
         .schedule_build_for(root, 0, flui_view::RebuildReason::ParentUpdate);
     armed.store(true, Ordering::SeqCst);
-    let pass = catch_unwind(AssertUnwindSafe(|| {
+    let pass = flui_foundation::panic::catch(|| {
         owner.borrow_mut().build_scope(&mut tree.borrow_mut());
-    }));
+    });
     armed.store(false, Ordering::SeqCst);
 
     let failure = pass.expect_err("the failed frame request reaches the caller");
     assert_eq!(
-        failure.downcast_ref::<&str>().copied(),
+        failure.payload().downcast_ref::<&str>().copied(),
         Some("the frame request failed")
     );
     assert!(

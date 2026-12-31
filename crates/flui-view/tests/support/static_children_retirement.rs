@@ -1,9 +1,5 @@
 //! Static children and the mapper are all destroyed; the first failure is raised.
-use std::{
-    cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use flui_view::element::{SliverList, StaticChildren};
 use flui_view::{BuildContext, IntoView, StatelessView, View, ViewExt};
@@ -67,13 +63,13 @@ fn in_child(kind: &str) {
     // Populate the weak callback cache through the actual adaptor constructor.
     drop(SliverList::over(20.0, &delegate));
     assert_eq!(Rc::strong_count(&delegate), 1);
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         if kind == "incoming" {
             let _delegate = delegate;
             panic!("incoming failure");
         }
         drop(delegate);
-    }));
+    });
     let expected: &[&str] = match kind {
         "healthy" | "mapper" | "first" | "second" | "competition" | "incoming" => {
             &["first", "second", "mapper"]
@@ -86,7 +82,7 @@ fn in_child(kind: &str) {
     } else {
         let payload = result.expect_err("first failure propagates");
         assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
+            payload.text(),
             Some(match kind {
                 "incoming" => "incoming failure",
                 "mapper" => "mapper retirement failed",

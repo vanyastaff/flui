@@ -8,7 +8,6 @@
 
 use flui_foundation::trail::Trail;
 use flui_protocol::session::ClientRole;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -519,12 +518,18 @@ fn app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once() {
         assert!(asked.try_take().is_none(), "{case}: held");
         let mut continued = None;
         for _ in 0..10 {
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| rig.frame())) {
+            if let Err(panic) = flui_foundation::panic::catch(|| rig.frame()) {
                 continued = Some(
                     panic
+                        .payload()
                         .downcast_ref::<String>()
                         .cloned()
-                        .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+                        .or_else(|| {
+                            panic
+                                .payload()
+                                .downcast_ref::<&str>()
+                                .map(|text| (*text).to_owned())
+                        })
                         .unwrap_or_else(|| "a payload of another type".to_owned()),
                 );
                 break;
@@ -542,7 +547,7 @@ fn app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once() {
         assert_eq!(refused.code, ErrorCode::Platform, "{case}: {refused:?}");
         assert!(refused.message.contains(says), "{case}: {refused:?}");
         for _ in 0..4 {
-            let _ = catch_unwind(AssertUnwindSafe(|| rig.frame()));
+            let _ = flui_foundation::panic::catch(|| rig.frame());
         }
         assert!(asked.try_take().is_none(), "{case}: answered once");
     }
@@ -572,8 +577,8 @@ fn a_handler_of_injected_input_that_panics_continues_out_of_its_frame() {
         .expect("the inbox has room");
     let mut continued = None;
     for _ in 0..20 {
-        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| rig.frame())) {
-            continued = panic.downcast_ref::<String>().cloned();
+        if let Err(panic) = flui_foundation::panic::catch(|| rig.frame()) {
+            continued = panic.payload().downcast_ref::<String>().cloned();
             break;
         }
     }
@@ -584,7 +589,7 @@ fn a_handler_of_injected_input_that_panics_continues_out_of_its_frame() {
     );
     let mut answered = None;
     for _ in 0..4 {
-        let _ = catch_unwind(AssertUnwindSafe(|| rig.frame()));
+        let _ = flui_foundation::panic::catch(|| rig.frame());
         if let Some(answer) = tap.try_take() {
             answered = Some(answer);
             break;
@@ -631,7 +636,7 @@ fn a_call_that_panics_in_the_drain_wakes_the_owner_for_the_calls_behind_it() {
         });
         // Counted once the calls are queued: what the turn that drains them wakes.
         let before = rig.wakes();
-        let drained = catch_unwind(AssertUnwindSafe(|| rig.runtime.pump_background()));
+        let drained = flui_foundation::panic::catch(|| rig.runtime.pump_background());
         assert!(
             drained.is_err(),
             "queued {queued_behind}: the hit-test's panic continues"

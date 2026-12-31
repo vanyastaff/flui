@@ -431,13 +431,11 @@ fn resampling_sibling_case(fail: bool, compete: bool) {
             )
         });
     }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        realm.pump(&mut clock, &mut sink)
-    }));
+    let result = flui_foundation::panic::catch(|| realm.pump(&mut clock, &mut sink));
     if fail {
         let payload = result.expect_err("first sample callback failed");
         assert_eq!(
-            payload.downcast_ref::<&str>().copied(),
+            payload.payload().downcast_ref::<&str>().copied(),
             Some("first presentation sample")
         );
     } else {

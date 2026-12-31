@@ -238,9 +238,9 @@ mod tests {
         );
 
         fail.store(true, Ordering::SeqCst);
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             runtime.apply_window_display(id, Some(display));
-        }));
+        });
         assert!(unwound.is_err(), "the injected wake failure unwinds");
         assert_eq!(
             runtime.frame_interval(id),

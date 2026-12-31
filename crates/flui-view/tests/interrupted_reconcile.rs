@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use flui_foundation::panic::payload_text;
 use flui_foundation::{ElementId, ViewKey};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
@@ -109,10 +108,10 @@ fn a_reconcile_that_stops_keeps_every_child_that_is_left() {
         fails.set(true);
         trees.declare(stopped.declared);
         let mut stop = || {
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+            let payload = flui_foundation::panic::catch(|| trees.build())
                 .expect_err("the panic of the error view factory goes on");
             assert_eq!(
-                payload_text(payload.as_ref()),
+                payload.text(),
                 Some("the error view cannot be made"),
                 "case {case}"
             );
@@ -173,12 +172,9 @@ fn a_reconcile_that_a_removal_stops_keeps_the_children_around_it() {
 
     armed.set(true);
     trees.declare(vec![Row::default().boxed(), kept]);
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+    let payload = flui_foundation::panic::catch(|| trees.build())
         .expect_err("the panic of the destructor goes on");
-    assert_eq!(
-        payload_text(payload.as_ref()),
-        Some("the view cannot be dropped")
-    );
+    assert_eq!(payload.text(), Some("the view cannot be dropped"));
     assert_eq!(standing(&trees), [(0, held[0]), (2, held[2])]);
     assert!(trees.tree.get(held[1]).is_none());
 
@@ -236,13 +232,10 @@ fn a_wake_that_panics_does_not_hide_what_stopped_the_reconcile() {
     trees.lay_out_for_a_host_that_fails(&wake_panics);
 
     trees.declare(vec![b, a, failing]);
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
+    let payload = flui_foundation::panic::catch(|| trees.build())
         .expect_err("the panic of the error view factory goes on");
     assert!(wake_panics.load(Ordering::Relaxed));
-    assert_eq!(
-        payload_text(payload.as_ref()),
-        Some("the error view cannot be made")
-    );
+    assert_eq!(payload.text(), Some("the error view cannot be made"));
     assert_eq!(standing(&trees), [(0, held[1]), (1, held[0])]);
     assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
 
@@ -310,8 +303,8 @@ fn a_wake_that_panics_does_not_hide_what_the_error_view_stands_for() {
     let mut trees = Trees::new();
     trees.lay_out_for_a_host_that_fails(&wake_panics);
     trees.declare(vec![failing.clone()]);
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-        .expect_err("the panic of the wake goes on");
+    let _ =
+        flui_foundation::panic::catch(|| trees.build()).expect_err("the panic of the wake goes on");
     records(&mut trees.owner);
     let [error_view] = trees.children(trees.root)[..] else {
         panic!("the error view stands in the place of the child");
@@ -334,7 +327,7 @@ fn a_wake_that_panics_does_not_hide_what_the_error_view_stands_for() {
             assert!(!asked.load(Ordering::Relaxed), "the host cannot wake");
         });
     });
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list.show(&show(1))))
+    let _ = flui_foundation::panic::catch(|| list.show(&show(1)))
         .expect_err("the panic of the wake goes on");
     records(&mut list.owner);
     wake_panics.store(false, Ordering::Relaxed);
@@ -362,9 +355,9 @@ fn an_error_view_of_the_framework_that_fails_gets_no_other() {
         }
         .boxed(),
     ]);
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-        .expect_err("the panic of the wake goes on");
-    assert_eq!(payload_text(payload.as_ref()), Some("the host cannot wake"));
+    let payload =
+        flui_foundation::panic::catch(|| trees.build()).expect_err("the panic of the wake goes on");
+    assert_eq!(payload.text(), Some("the host cannot wake"));
     assert_eq!(trees.children(trees.root), [], "no error view stands");
     assert_eq!(trees.tree.len(), 1);
     assert_eq!(trees.owner.dirty_count(), 1, "the root waits");
@@ -455,8 +448,7 @@ fn a_key_that_cannot_be_hashed_loses_no_child() {
 
         left.set(Some(stops));
         trees.declare([4, 5, 1].map(hashed).to_vec());
-        let stopped =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build())).is_err();
+        let stopped = flui_foundation::panic::catch(|| trees.build()).is_err();
         let left_standing = standing(&trees);
         assert!(left_standing.is_sorted_by(|a, b| a.0 < b.0), "stop {stops}");
         let mounted: usize = left_standing

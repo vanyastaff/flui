@@ -155,11 +155,14 @@ pub(crate) fn each_bar_hears_its_own_edge() {
     let navigation = (SystemBar::Navigation, Some(SystemUiOverlayStyle::Dark));
     let mut sink = ScriptedSink::always_presents();
     chrome.1.set(true);
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         ui_runtime.render_frame(&mut sink);
-    }))
+    })
     .expect_err("the chrome's panic propagates");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"chrome failed"));
+    assert_eq!(
+        payload.payload().downcast_ref::<&str>(),
+        Some(&"chrome failed")
+    );
     assert_eq!(*chrome.0.borrow(), [navigation]);
     for size in [2, 3] {
         writer.write(|ctx| scene.set(ctx, size)).expect("write");
@@ -272,11 +275,14 @@ pub(crate) fn a_panicking_chrome_is_retried_on_the_next_frame() {
     } = styled_runtime();
     chrome.1.set(true);
     let mut sink = ScriptedSink::always_presents();
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         ui_runtime.render_frame(&mut sink);
-    }))
+    })
     .expect_err("the chrome's panic propagates");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"chrome failed"));
+    assert_eq!(
+        payload.payload().downcast_ref::<&str>(),
+        Some(&"chrome failed")
+    );
     assert_eq!(delivered(&chrome), []);
     // An equal style: only the retry can deliver it.
     writer.write(|ctx| scene.set(ctx, 2)).expect("write");
@@ -339,7 +345,6 @@ pub(crate) fn a_queued_frame_announces_the_style_it_was_painted_with() {
 /// system-bar overlay styles and the animation continuation wake have run.
 pub(crate) fn a_hover_panic_still_delivers_overlay_style_and_animation_wake() {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerEvent, PointerKind, make_move_event_for_id};
@@ -425,14 +430,11 @@ pub(crate) fn a_hover_panic_still_delivers_overlay_style_and_animation_wake() {
     // Switch to the Light scene, which mounts the panicking MouseRegion under the stationary mouse.
     panic_on_enter.set(true);
     writer.write(|ctx| scene.set(ctx, 1)).expect("write");
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut sink))
-    }));
+    });
     let payload = outcome.expect_err("hover enter panic still propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("hover enter failed")
-    );
+    assert_eq!(payload.text(), Some("hover enter failed"));
     assert_eq!(
         delivered(&chrome),
         [

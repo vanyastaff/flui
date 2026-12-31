@@ -3,7 +3,6 @@
 //! (ADR-0281 §3).
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_view::Reactive;
@@ -66,22 +65,19 @@ pub(crate) fn a_refused_command_with_a_panicking_destructor_keeps_the_wake_failu
     let sender = ui_runtime.command_sender();
 
     failing.store(true, Ordering::SeqCst);
-    let accepted = catch_unwind(AssertUnwindSafe(|| sender.send_assistive_focus(None)));
+    let accepted = flui_foundation::panic::catch(|| sender.send_assistive_focus(None));
     assert!(accepted.is_err(), "the accepted command's wake fails");
 
     let drops = Arc::new(AtomicUsize::new(0));
     let capture = Bomb(Arc::clone(&drops));
-    let refused = catch_unwind(AssertUnwindSafe(|| {
+    let refused = flui_foundation::panic::catch(|| {
         sender.send_signal_write(signal.detach(), move |_signal, _ctx| {
             let _ = &capture;
         })
-    }));
+    });
 
     let payload = refused.expect_err("the retried wake fails again");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("wake probe")
-    );
+    assert_eq!(payload.text(), Some("wake probe"));
     assert_eq!(
         drops.load(Ordering::SeqCst),
         1,
@@ -139,10 +135,10 @@ pub(crate) fn a_signal_write_with_a_panicking_destructor_keeps_its_first_failure
 
         let outcome = if case == "diagnostics" {
             with_subscriber(PanicsOnTarget("flui.signals"), || {
-                catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()))
+                flui_foundation::panic::catch(|| ui_runtime.drain_commands())
             })
         } else {
-            catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()))
+            flui_foundation::panic::catch(|| ui_runtime.drain_commands())
         };
 
         let payload = outcome.expect_err("the first failure resumes");
@@ -151,11 +147,7 @@ pub(crate) fn a_signal_write_with_a_panicking_destructor_keeps_its_first_failure
             "wake" => "wake probe",
             _ => "callback probe",
         };
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
-            Some(expected),
-            "{case}"
-        );
+        assert_eq!(payload.text(), Some(expected), "{case}");
         assert_eq!(drops.load(Ordering::SeqCst), 1, "{case}: destroyed once");
         assert_eq!(
             tail.peek(&live, |value| *value),
