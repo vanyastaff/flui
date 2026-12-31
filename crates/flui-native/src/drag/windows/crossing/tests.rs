@@ -11,14 +11,15 @@ use std::sync::Arc;
 
 use super::{
     DragContinuation, NativeFormat, actions_of, continue_drag, decode, effect_bits, encode,
-    encode_file_drop, encode_text, identity_descriptor, native_format, offer_representations,
-    os_loop_buttons, transfer_format,
+    encode_text, identity_descriptor, native_format, offer_representations, os_loop_buttons,
+    transfer_format,
 };
 use flui_platform::transfer::data::{
     Mime, TransferActions, TransferError, TransferFormat, TransferPayload,
 };
 use flui_platform::transfer::drag::IDENTITY_ESSENCE;
 
+use crate::drag::file_drop::encode_paths;
 use crate::drag::offers::{PathStyle, TransferUri};
 
 const COPY: TransferActions = TransferActions::COPY;
@@ -218,7 +219,7 @@ fn foreign_allocations_decode_within_their_bounds() {
         ]),
         "{decoded:?}"
     );
-    let wide = encode_file_drop(&[std::path::Path::new(r"C:\c.txt")]);
+    let wide = encode_paths(&[std::path::Path::new(r"C:\c.txt")]);
     assert!(
         decode(
             &NativeFormat::FileDrop,
@@ -339,9 +340,9 @@ fn foreign_bytes() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
         .prop_map(|(paths, is_wide, edits)| {
             let mut bytes = if is_wide {
                 let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
-                encode_file_drop(&paths)
+                encode_paths(&paths)
             } else {
-                let mut bytes = encode_file_drop(&[]);
+                let mut bytes = encode_paths(&[]);
                 bytes.truncate(20);
                 bytes[16] = 0;
                 for path in &paths {
