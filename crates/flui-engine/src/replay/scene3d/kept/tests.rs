@@ -62,6 +62,11 @@ fn keep(
 /// scene's image.
 ///
 /// Red-check: let `KeptImage::shows` answer every scene, and the other scene hits.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        std::ptr::eq(Arc::as_ptr(&self.scene), scene) || *self.scene == *scene
+/// +        true
+/// ```
 #[test]
 fn a_key_collision_misses() {
     let device = device();
@@ -81,6 +86,14 @@ fn a_key_collision_misses() {
 ///
 /// Red-check: drop the look-up of the open frame's admitted images, and the second draw
 /// misses and renders again.
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        self.admitted
+/// -            .iter()
+/// -            .find(|(admitted, image)| admitted == key && image.shows(scene))
+/// -            .map(|(_, image)| image.view.clone())
+/// +        None
+/// ```
 #[test]
 fn a_scene_drawn_twice_in_a_frame_renders_once() {
     let device = device();

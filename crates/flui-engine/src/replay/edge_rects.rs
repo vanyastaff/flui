@@ -315,7 +315,7 @@ impl EdgeRects {
         quad: impl Fn(&I) -> ([f32; 4], [f32; 4], [f32; 4]),
     ) -> Option<()> {
         for (piece, run) in spans_within(runs, range.clone()) {
-            if run.mesh.is_none() {
+            if run.mesh().is_none() {
                 continue;
             }
             let Some(scissor) = self.cut(run.scissor) else {

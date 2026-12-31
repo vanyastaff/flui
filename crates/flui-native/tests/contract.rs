@@ -236,9 +236,9 @@ mod native_windows {
         UI::Input::KeyboardAndMouse::{
             ACTIVATE_KEYBOARD_LAYOUT_FLAGS, ActivateKeyboardLayout, GetCapture, GetKeyState,
             GetKeyboardLayout, GetKeyboardState, HKL, KLF_ACTIVATE, LoadKeyboardLayoutW,
-            ReleaseCapture, SetCapture, SetKeyboardState, ToUnicodeEx, VIRTUAL_KEY, VK_CONTROL,
-            VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU, VK_RBUTTON,
-            VK_RMENU, VK_SHIFT,
+            ReleaseCapture, SetCapture, SetKeyboardState, ToUnicodeEx, VIRTUAL_KEY, VK_CAPITAL,
+            VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MBUTTON, VK_MENU,
+            VK_NUMLOCK, VK_RBUTTON, VK_RMENU, VK_SCROLL, VK_SHIFT,
         },
         UI::WindowsAndMessaging::{
             CWPSTRUCT, CallNextHookEx, DispatchMessageW, GetClientRect, GetQueueStatus, IsIconic,
@@ -390,6 +390,14 @@ mod native_windows {
         (
             "dead_key_survives_a_transient_focus_loss",
             dead_key_survives_a_transient_focus_loss,
+        ),
+        (
+            "a_control_chord_is_named_by_the_layout",
+            a_control_chord_is_named_by_the_layout,
+        ),
+        (
+            "print_screen_is_pressed_and_released",
+            print_screen_is_pressed_and_released,
         ),
         (
             "consumed_alt_space_withdraws_its_system_char",
@@ -1504,8 +1512,13 @@ mod native_windows {
         /// Sets each key down (`true`) or up in this thread's
         /// queue-synchronized state only; the physical (`GetAsyncKeyState`)
         /// state is untouched. Explicit ups keep a case independent of
-        /// whatever the snapshot inherited from real input.
+        /// whatever the snapshot inherited from real input; every lock is off.
         fn with_keys(keys: &[(VIRTUAL_KEY, bool)]) -> Self {
+            Self::with_keys_and_locks(keys, &[])
+        }
+
+        /// [`Self::with_keys`] with `locks` on and every other lock off.
+        fn with_keys_and_locks(keys: &[(VIRTUAL_KEY, bool)], locks: &[VIRTUAL_KEY]) -> Self {
             let mut original = [0; 256];
             // SAFETY: a complete writable snapshot on the current owner thread.
             unsafe { GetKeyboardState(&mut original) }.expect("snapshot thread keyboard state");
@@ -1515,6 +1528,10 @@ mod native_windows {
                 owner_thread: PhantomData,
             };
             let mut state = original;
+            for lock in [VK_CAPITAL, VK_NUMLOCK, VK_SCROLL] {
+                let slot = &mut state[usize::from(lock.0)];
+                *slot = (*slot & !1) | u8::from(locks.contains(&lock));
+            }
             for &(key, down) in keys {
                 let slot = &mut state[usize::from(key.0)];
                 *slot = if down { *slot | 0x80 } else { *slot & !0x80 };
@@ -1589,11 +1606,12 @@ mod native_windows {
             let callback_replacement = Rc::clone(&replacement);
             let callback_replacement_closes = Arc::clone(&replacement_closes);
             window.handler.react_to_input(move |event| {
-                if matches!(event, flui_platform::PlatformInput::Capabilities(_)) {
+                // The mouse of the desktop may stand over the window that opened under it.
+                let Some(key) = event.as_keyboard() else {
                     return flui_platform::DispatchEventResult::default();
-                }
+                };
                 assert_eq!(
-                    event.as_keyboard().expect("native key event").key,
+                    key.key,
                     flui_platform::input::keyboard::Key::Named(
                         flui_platform::input::keyboard::NamedKey::F4
                     )
@@ -2020,6 +2038,103 @@ mod native_windows {
     // arrives here and still reports Dead.
     fn dead_key_survives_a_transient_focus_loss() {
         dead_key_reports_dead(DeadKeyCase::FocusReturnsWhileHeld);
+    }
+
+    /// Print Screen, of which Windows sends the release alone, is a press and
+    /// a release; one a program sends whole is told once.
+    #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
+    fn print_screen_is_pressed_and_released() {
+        use flui_platform::input::keyboard::{Key, KeyPress, KeyState, NamedKey};
+
+        let platform = WindowsPlatform::try_new().expect("native Windows platform");
+        let window = open_shown(&platform);
+        let hwnd = hwnd_of(&window);
+        let told = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = Rc::clone(&told);
+        window.handler.react_to_input(move |event| {
+            if let Some(event) = event.as_keyboard()
+                && event.key == Key::Named(NamedKey::PrintScreen)
+            {
+                observed.borrow_mut().push(event.state);
+            }
+            DispatchEventResult::resolved(true, false)
+        });
+        let once = [KeyState::Down(KeyPress::First), KeyState::Up];
+        for messages in [&[WM_KEYUP][..], &[WM_KEYDOWN, WM_KEYUP]] {
+            for &message in messages {
+                let up = if message == WM_KEYUP { 0b11 << 30 } else { 0 };
+                let key = LPARAM(1 | (0x37 << 16) | (1 << 24) | up);
+                // SAFETY: integer key data for the fixture's own HWND on this
+                // thread's queue.
+                unsafe { PostMessageW(Some(hwnd), message, WPARAM(0x2C), key) }
+                    .expect("queue key message");
+                pump_translated(hwnd);
+            }
+            assert_eq!(*told.borrow(), once, "{messages:x?}");
+            told.borrow_mut().clear();
+        }
+        window.close_now();
+    }
+
+    /// A Control chord on a punctuation key is named by what the thread's
+    /// layout puts on the key: on a German layout the key right of "ü" is "+",
+    /// under Shift "*", and the one right of "l" is "ö". An accent that still waits
+    /// for its letter is no part of the name.
+    #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
+    fn a_control_chord_is_named_by_the_layout() {
+        let platform = WindowsPlatform::try_new().expect("native Windows platform");
+        let window = open_shown(&platform);
+        let hwnd = hwnd_of(&window);
+        let pressed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = Rc::clone(&pressed);
+        window.handler.react_to_input(move |event| {
+            if let Some(event) = event.as_keyboard()
+                && matches!(
+                    event.state,
+                    flui_platform::input::keyboard::KeyState::Down(_)
+                )
+            {
+                observed.borrow_mut().push(event.key.clone());
+            }
+            DispatchEventResult::resolved(true, false)
+        });
+        let _layout = ThreadLayout::activate("00000407");
+        let press = |vk: usize, scan: isize| {
+            let down = LPARAM(1 | (scan << 16));
+            // SAFETY: integer key data for the fixture's own HWND on this
+            // thread's queue.
+            unsafe { PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(vk), down) }
+                .expect("queue key message");
+            pump_translated(hwnd);
+        };
+        for (vk, scan, shift, after_accent, typed) in [
+            (0xBB_usize, 0x1B_isize, false, false, "+"),
+            (0xBB, 0x1B, true, false, "*"),
+            (0xC0, 0x27, false, false, "\u{f6}"),
+            (0x31, 0x02, false, false, "1"),
+            (0xBB, 0x1B, false, true, "+"),
+        ] {
+            // The accent of the dead key right of "ß" waits for a letter.
+            if after_accent {
+                press(0xDD, 0x0D);
+            }
+            let _held = ThreadKeyboardState::with_keys(&[
+                (VK_CONTROL, true),
+                (VK_LCONTROL, true),
+                (VK_SHIFT, shift),
+                (VK_LSHIFT, shift),
+                (VK_MENU, false),
+            ]);
+            press(vk, scan);
+            assert_eq!(
+                pressed.borrow_mut().pop(),
+                Some(flui_platform::input::keyboard::Key::character(typed)),
+                "Ctrl+{typed}"
+            );
+        }
+        // A space takes the accent, so no later key of the thread meets it.
+        press(0x20, 0x39);
+        window.close_now();
     }
 
     #[derive(Clone, Copy)]
@@ -3213,33 +3328,47 @@ mod native_windows {
     /// The thread's queue-synchronized state for the keys a mouse message's
     /// `MK_*` mask reports, as retrieving that message from the queue would
     /// leave it.
-    fn queue_state_for(mask: usize) -> ThreadKeyboardState {
-        ThreadKeyboardState::with_keys(&[
-            (VK_LBUTTON, mask & MK_LBUTTON != 0),
-            (VK_RBUTTON, mask & MK_RBUTTON != 0),
-            (VK_MBUTTON, false),
-            (
-                windows::Win32::UI::Input::KeyboardAndMouse::VK_XBUTTON1,
-                mask & 0x0020 != 0,
-            ),
-            (
-                windows::Win32::UI::Input::KeyboardAndMouse::VK_XBUTTON2,
-                mask & 0x0040 != 0,
-            ),
-            (VK_SHIFT, mask & MK_SHIFT != 0),
-            (VK_LSHIFT, mask & MK_SHIFT != 0),
-        ])
+    fn queue_state_for(mask: usize, locks: &[VIRTUAL_KEY]) -> ThreadKeyboardState {
+        ThreadKeyboardState::with_keys_and_locks(
+            &[
+                (VK_LBUTTON, mask & MK_LBUTTON != 0),
+                (VK_RBUTTON, mask & MK_RBUTTON != 0),
+                (VK_MBUTTON, false),
+                (
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_XBUTTON1,
+                    mask & 0x0020 != 0,
+                ),
+                (
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_XBUTTON2,
+                    mask & 0x0040 != 0,
+                ),
+                (VK_SHIFT, mask & MK_SHIFT != 0),
+                (VK_LSHIFT, mask & MK_SHIFT != 0),
+            ],
+            locks,
+        )
     }
 
     /// Dispatches a mouse message synchronously, with the queue-synchronized
     /// key state its mask reports in place for the dispatch.
     #[expect(unsafe_code, reason = "synchronous mouse dispatch to an owned window")]
-    fn send_mouse(hwnd: HWND, msg: u32, mask: usize, lparam: LPARAM) {
-        let mut state = queue_state_for(mask);
+    fn send_mouse_with_locks(
+        hwnd: HWND,
+        msg: u32,
+        mask: usize,
+        lparam: LPARAM,
+        locks: &[VIRTUAL_KEY],
+    ) {
+        let mut state = queue_state_for(mask, locks);
         // SAFETY: the fixture's live window, on its creating thread; mouse
         // messages carry only integers and dereference no caller memory.
         unsafe { SendMessageW(hwnd, msg, Some(WPARAM(mask)), Some(lparam)) };
         state.restore();
+    }
+
+    /// [`send_mouse_with_locks`] with every lock off.
+    fn send_mouse(hwnd: HWND, msg: u32, mask: usize, lparam: LPARAM) {
+        send_mouse_with_locks(hwnd, msg, mask, lparam, &[]);
     }
 
     #[expect(unsafe_code, reason = "reads the calling thread's mouse capture")]
@@ -3304,7 +3433,7 @@ mod native_windows {
         send_mouse(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, mouse_lparam(10, 10));
         assert_eq!(captured(), hwnd, "a press captures the mouse");
         // The button is still down when the capture moves.
-        let mut held = queue_state_for(MK_LBUTTON);
+        let mut held = queue_state_for(MK_LBUTTON, &[]);
         // SAFETY: the fixture's other live window, on its creating thread.
         unsafe { SetCapture(hwnd_of(&thief)) };
         held.restore();
@@ -3667,7 +3796,7 @@ mod native_windows {
             mouse_lparam(10, 10),
         );
         assert_eq!(captured(), hwnd, "an extended press captures");
-        let mut held = queue_state_for(0x0020);
+        let mut held = queue_state_for(0x0020, &[]);
         // SAFETY: another live window created by this fixture on this thread.
         unsafe { SetCapture(hwnd_of(&thief)) };
         held.restore();
@@ -4396,23 +4525,16 @@ mod native_windows {
                 GetCursorPos, GetForegroundWindow, SetCursorPos, WindowFromPoint,
             },
         };
-        struct Cursor(POINT);
-        impl Drop for Cursor {
-            fn drop(&mut self) {
-                // SAFETY: restore the position captured before this row.
-                let _ = unsafe { SetCursorPos(self.0.x, self.0.y) };
-            }
-        }
         /// One step of the session: the cursor to a client point, or input.
         enum Step {
             Cursor(i32, i32),
             Mouse(MOUSE_EVENT_FLAGS, i32),
             Key(VIRTUAL_KEY, KEYBD_EVENT_FLAGS),
         }
-        let mut original = POINT::default();
-        // SAFETY: an initialized point; nothing is retained.
-        unsafe { GetCursorPos(&raw mut original) }.expect("capture cursor for restoration");
-        let _restore = Cursor(original);
+        // A window that opened under the cursor journals moves before the row listens.
+        let Some(_cursor) = ParkedCursor::try_in_a_corner() else {
+            return;
+        };
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let (delivered, recordings) = record(Backend::Win32, || {
             let (window, _close) = open_pointer_target(&platform)?;
@@ -5658,6 +5780,13 @@ mod native_windows {
 
         send_mouse(hwnd, WM_MOUSEMOVE, MK_SHIFT, mouse_lparam(5, 5));
         send_mouse(hwnd, WM_MOUSEMOVE, 0, mouse_lparam(6, 6));
+        send_mouse_with_locks(
+            hwnd,
+            WM_MOUSEMOVE,
+            0,
+            mouse_lparam(7, 7),
+            &[VK_NUMLOCK, VK_SCROLL],
+        );
 
         let log = events.lock();
         let modifiers: Vec<flui_platform::input::keyboard::Modifiers> = log
@@ -5671,7 +5800,9 @@ mod native_windows {
             modifiers,
             [
                 flui_platform::input::keyboard::Modifiers::SHIFT,
-                flui_platform::input::keyboard::Modifiers::NONE
+                flui_platform::input::keyboard::Modifiers::NONE,
+                flui_platform::input::keyboard::Modifiers::NUM_LOCK
+                    | flui_platform::input::keyboard::Modifiers::SCROLL_LOCK
             ]
         );
         drop(log);

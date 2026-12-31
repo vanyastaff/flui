@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgMatches, Args as _, Command, FromArgMatches, Subcommand};
-use flui_protocol::method::{GROUPS, Method as _, SessionClose};
+use flui_protocol::method::{GROUPS, Method as _, ReferencesShow, SessionClose};
 use serde_json::{Value, json};
 
 use super::explore::Exploring;
@@ -52,7 +52,7 @@ pub(crate) enum Task {
 pub(crate) struct Call {
     pub(super) row: &'static Row,
     pub(super) params: Value,
-    /// Where the PNG goes, for a method that answers with an image and no other.
+    /// Where the PNG goes: of a method that answers with an image, and of one that may, where it is named.
     pub(super) output: Option<PathBuf>,
 }
 
@@ -74,7 +74,7 @@ impl Call {
                 format!("`{}` takes no `{key}`: {takes}\n", row.name),
             ));
         }
-        if row.is_image() != output.is_some() {
+        if row.is_image() != output.is_some() && row.name != ReferencesShow::NAME {
             return Err(if output.is_none() {
                 clap::Error::raw(
                     ErrorKind::MissingRequiredArgument,
@@ -126,11 +126,16 @@ fn written_to(matches: &ArgMatches) -> Option<PathBuf> {
     matches.get_one::<PathBuf>(OUTPUT).cloned()
 }
 
+/// Whether the answer to `row` comes with a picture, always or where there is one.
+fn takes_output(row: &Row) -> bool {
+    row.is_image() || row.name == ReferencesShow::NAME
+}
+
 /// `command`, the method `name`'s, with its flags.
 pub(super) fn with_flags(command: Command, name: &str) -> Command {
     let row = Row::find(name).expect("BUG: a method's command is made from its row");
     // Beside the options every command has, under a heading of their own.
-    let command = if row.is_image() {
+    let command = if takes_output(row) {
         command.arg(output())
     } else {
         command
@@ -284,7 +289,7 @@ impl FromArgMatches for Task {
         let row = members(group)
             .find(|row| command_name(row) == member)
             .expect("BUG: clap admits the group's commands alone");
-        let output = if row.is_image() {
+        let output = if takes_output(row) {
             written_to(matches)
         } else {
             None
@@ -582,6 +587,11 @@ mod tests {
                 &["overlay", "set-debug-overlays", "--damage"],
                 "overlay.set_debug_overlays",
                 json!({ "damage": true, "recorded": false, "layer_bounds": false }),
+            ),
+            (
+                &["audit", "text-scale", "--scales", "1.5", "2"],
+                "audit.text_scale",
+                json!({ "scales": [1.5, 2.0] }),
             ),
             (
                 &["audit", "screen", "--rules", "unnamed", "target_size"],

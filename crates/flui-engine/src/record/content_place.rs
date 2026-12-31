@@ -1,4 +1,4 @@
-//! Draws the composites of layers, filters and path shadows among the draws of the segments around
+//! Draws the composites of layers, filters, path shadows and 3D scenes among the draws of the segments around
 //! them (ADR-0429 §4).
 //!
 //! Such an item reads nothing of the attachment it is composited into, so what it makes, its content, can
@@ -15,20 +15,23 @@ use super::{
         BackdropOp, DrawItem, DrawSegment, FilterOp, Onto, PathShadowOp, PendingOpacityLayer,
         PlacedQuads, SealedSegment, SharedTarget, ShownContent, ShownQuads, ShownShadow,
     },
+    filter_sheet::OpenSheet,
     layer_share::pixels_of,
     shadow_sheet::{self, SheetTile},
+    spatial::SpatialOp,
     stage_geometry::ShadowTile,
 };
 
-/// Puts the layers, filters and path shadows of `items` in the range `held` before the segment that draws their quads, and
+/// Puts the layers, filters, path shadows and 3D scenes of `items` in the range `held` before the segment that draws their quads, and
 /// answers where the range ends then. `tail` is the segment drawn after `items`, and `on` the
 /// attachment. The contents are numbered from `next`.
 ///
 /// The textures of the contents one segment draws are held until it does. They are as many texels as the
 /// attachment has pixels at the most, or those of one content; of shadows the tiles are counted, whose
-/// sheet may leave as many empty ([`lay_out`](super::shadow_sheet::lay_out)). A target that several layers
+/// sheet may leave as many empty ([`lay_out`](super::sheet_layout::lay_out)). A target that several layers
 /// draw in comes beside them where a later segment shows it again: those that waited for a layer when that
 /// segment began, which `layer_share` bounds.
+/// The pictures of the 3D scenes prepared ahead of the walk are held beside them all.
 pub(crate) fn place_contents(
     items: &mut Vec<DrawItem>,
     held: Range<usize>,
@@ -45,7 +48,10 @@ pub(crate) fn place_contents(
         joins
             || matches!(
                 item,
-                DrawItem::OpacityLayer(_) | DrawItem::Filter(_) | DrawItem::PathShadow(_)
+                DrawItem::OpacityLayer(_)
+                    | DrawItem::Filter(_)
+                    | DrawItem::PathShadow(_)
+                    | DrawItem::Spatial(_)
             )
     });
     let joins_the_tail = follows_a_segment && tail.is_some();
@@ -68,6 +74,7 @@ pub(crate) fn place_contents(
         pool,
         next,
         sheet: None,
+        filters: None,
     };
     for (at, item) in (held.start..).zip(part.drain(..)) {
         match item {
@@ -76,11 +83,63 @@ pub(crate) fn place_contents(
             DrawItem::Filter(filter) => order.filter(filter),
             DrawItem::PathShadow(shadow) => order.shadow(shadow),
             DrawItem::Backdrop(pane) => order.pane(pane),
-            other => order.apart(other),
+            DrawItem::Spatial(op) => order.spatial(op),
         }
     }
     order.end(tail);
     pool.moved = part;
+    let end = items.len();
+    items.extend(after);
+    end
+}
+
+/// [`place_contents`] with nothing joined: each content is drawn where it stands, in passes of its own, and shown by
+/// a segment that holds its quads alone.
+#[cfg(all(test, feature = "testing"))]
+pub(crate) fn place_apart(
+    items: &mut Vec<DrawItem>,
+    held: Range<usize>,
+    on: Onto,
+    pool: &mut SegmentPool,
+    next: &mut u32,
+) -> usize {
+    let after = items.split_off(held.end);
+    for mut item in items.split_off(held.start) {
+        let quads = match &item {
+            DrawItem::OpacityLayer(layer) => layer.placed_quads(on),
+            DrawItem::Filter(filter) => filter.placed_quads(on),
+            DrawItem::PathShadow(shadow) => shadow.placed_quads(on),
+            DrawItem::Spatial(op) => op.placed_quads(on),
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) => None,
+        };
+        let Some(quads) = quads else {
+            items.push(item);
+            continue;
+        };
+        let content = ShownContent(*next);
+        *next += 1;
+        match &mut item {
+            DrawItem::OpacityLayer(layer) => layer.shown_as.push(content),
+            DrawItem::Filter(filter) => filter.shown_as = Some(content),
+            DrawItem::PathShadow(shadow) => {
+                shadow.shown_as = Some(ShownShadow {
+                    content,
+                    sheet: content,
+                    output: quads.first().map(|quad| quad.output),
+                });
+            }
+            DrawItem::Spatial(op) => op.shown_as = Some(content),
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) => {}
+        }
+        items.push(item);
+        if quads.is_empty() {
+            continue;
+        }
+        let mut segment = pool.successor(crate::record::budget::RecordingBudget::default_frame());
+        let is_shown = segment.show_contents(&[ShownQuads { content, quads }], false);
+        assert!(is_shown, "an empty segment has room for one content");
+        items.push(DrawItem::Segment(segment.seal_boxed()));
+    }
     let end = items.len();
     items.extend(after);
     end
@@ -142,6 +201,8 @@ struct Order<'a> {
     next: &'a mut u32,
     /// The content of the first path shadow among what the open segment, or the next, draws.
     sheet: Option<ShownContent>,
+    /// The filters among them whose passes the next may share.
+    filters: Option<OpenSheet>,
 }
 
 impl Order<'_> {
@@ -183,7 +244,7 @@ impl Order<'_> {
             return;
         };
         let content = self.number();
-        layer.shown_as = Some(content);
+        layer.shown_as.push(content);
         let is_shared = layer.shared.is_some();
         let is_counted = !quads.is_empty();
         self.content(DrawItem::OpacityLayer(layer), content, quads, held.area());
@@ -226,17 +287,37 @@ impl Order<'_> {
         }
     }
 
+    /// The filters whose pictures are held together share their passes: the
+    /// first of them stands before all that show one.
     fn filter(&mut self, mut filter: Box<FilterOp>) {
         let Some(mut quads) = filter.placed_quads(self.on) else {
             self.apart(DrawItem::Filter(filter));
             return;
         };
-        filter.color_in_its_quad(&mut quads);
+        filter.color_in_its_quad(&mut quads, self.on.past_one);
         let content = self.number();
         filter.shown_as = Some(content);
-        let (width, height) = filter.makes().size();
-        let texels = f64::from(width) * f64::from(height);
-        self.content(DrawItem::Filter(filter), content, quads, texels);
+        let area = |(width, height): (u32, u32)| f64::from(width) * f64::from(height);
+        let texels = area(filter.makes().size());
+        if quads.is_empty() || !filter.takes_a_sheet() {
+            self.content(DrawItem::Filter(filter), content, quads, texels);
+            return;
+        }
+        self.make_room(texels);
+        let attachment = self.on.pixels.size();
+        let joins = (self.filters.as_mut())
+            .is_some_and(|open| open.join(&mut filter, self.items, attachment));
+        let begun = (!joins).then(|| OpenSheet::begin(&mut filter, content));
+        if begun.is_some() {
+            self.filters = None;
+        }
+        let at = self.content(DrawItem::Filter(filter), content, quads, texels);
+        if begun.is_some() {
+            self.filters = begun;
+        }
+        if let Some(open) = &mut self.filters {
+            open.placed(at, &self.items[at]);
+        }
     }
 
     /// The shadows whose textures are held together share their passes: the first of them stands before
@@ -282,6 +363,24 @@ impl Order<'_> {
         }
     }
 
+    /// A 3D scene, or a group of cards, is drawn in passes of its own, and its picture is shown like a layer.
+    /// One that shows no pixel is not drawn, and what its surfaces failed to record goes unreported.
+    fn spatial(&mut self, mut op: SpatialOp) {
+        let Some(quads) = op.placed_quads(self.on) else {
+            self.apart(DrawItem::Spatial(op));
+            return;
+        };
+        if quads.is_empty() {
+            self.pool.recycle_draw_items([DrawItem::Spatial(op)]);
+            return;
+        }
+        let content = self.number();
+        op.shown_as = Some(content);
+        let (width, height) = op.viewport_px;
+        let texels = f64::from(width) * f64::from(height);
+        self.content(DrawItem::Spatial(op), content, quads, texels);
+    }
+
     fn number(&mut self) -> ShownContent {
         let content = ShownContent(*self.next);
         *self.next += 1;
@@ -303,6 +402,7 @@ impl Order<'_> {
     fn hold_none(&mut self) {
         self.count_afresh(0.0);
         self.sheet = None;
+        self.filters = None;
         self.pool.shadow_tiles.clear();
     }
 
@@ -351,8 +451,8 @@ impl Order<'_> {
                 return true;
             }
             self.open = None;
-            // A sheet that goes on holds all its tiles until its last shadow is shown.
-            if self.sheet.is_none() {
+            // A sheet that goes on holds all its tiles until its last content is shown.
+            if self.sheet.is_none() && self.filters.is_none() {
                 self.count_afresh(texels);
             }
         }

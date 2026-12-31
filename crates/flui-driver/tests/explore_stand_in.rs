@@ -22,7 +22,7 @@ use flui_driver::protocol::window::Windows;
 use flui_driver::protocol::wire::{ActionName, Role};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::trace::CodegenOptions;
-use flui_driver::{Driver, InputPath, Window};
+use flui_driver::{Driver, InputPath, TapParams, Window};
 use serde_json::{Value, json};
 
 /// What a press of a button does to the app.
@@ -401,7 +401,7 @@ fn steps_follow_the_window_on_top() {
     let written = explored.found[0].to_test(&options).expect("a test");
     assert!(!written.contains("main_window"), "{written}");
     assert!(
-        written.contains("top_window()?.locate(Locator::identifier(\"break\")).tap()?;")
+        written.contains("top_window()?.act::<method::ElementTap>(TapParams::new(Locator::identifier(\"break\")))?;")
             && written.contains("for window in driver.windows()? {"),
         "{written}"
     );
@@ -679,9 +679,11 @@ fn a_step_that_could_not_be_taken_is_kept_where_it_counts() {
     let options = CodegenOptions::new("it_breaks", "launch()");
     let written = explored.found[0].to_test(&options).expect("a test");
     for line in [
-        "    let _ = driver.top_window()?.locate(Locator::identifier(\"gone\"))\
-         .timeout(std::time::Duration::from_millis(20)).tap();\n",
-        "    driver.top_window()?.locate(Locator::identifier(\"break\")).tap()?;\n",
+        "    let _ = driver.top_window()?.act::<method::ElementTap>\
+         (TapParams::new(Locator::identifier(\"gone\"))\
+         .options(GestureOptions::default().timeout_ms(20)));\n",
+        "    driver.top_window()?.act::<method::ElementTap>\
+         (TapParams::new(Locator::identifier(\"break\")))?;\n",
     ] {
         assert!(written.contains(line), "{line}: {written}");
     }
@@ -705,7 +707,10 @@ fn a_failure_met_while_a_step_waits_in_vain_is_not_its_doing() {
     let options = CodegenOptions::new("it_breaks", "launch()");
     let written = explored.found[0].to_test(&options).expect("a test");
     assert!(
-        written.contains("    let _ = driver.top_window()?.locate(Locator::identifier(\"gone\"))"),
+        written.contains(
+            "    let _ = driver.top_window()?.act::<method::ElementTap>\
+             (TapParams::new(Locator::identifier(\"gone\"))"
+        ),
         "{written}"
     );
 }
@@ -725,7 +730,9 @@ fn a_window_that_closes_as_it_settles_leaves_the_one_below() {
     let within = Duration::from_millis(20);
     let tap = |driver: &mut Driver, name: &str| {
         let button = flui_driver::Locator::identifier(name);
-        let tapped = driver.top_window()?.locate(button).tap();
+        let tapped = driver
+            .top_window()?
+            .act::<method::ElementTap>(TapParams::new(button));
         tapped.map(drop)
     };
     driver.settle(within).expect("one window settles");
@@ -878,6 +885,35 @@ const BREAKS_LATE: Press = |app, name| {
     }
     None
 };
+
+/// A failure met at the first step takes longer to shorten than the search has, and leaves it its time: the
+/// app is started again for a second one.
+#[test]
+fn a_failure_leaves_the_search_its_time() {
+    const LASTING: Duration = Duration::from_millis(400);
+    let agents = RefCell::new(Vec::new());
+    let explored = Explore::new(|| {
+        // The runs that shorten it, and see three times how it fails.
+        if !agents.borrow().is_empty() {
+            std::thread::sleep(LASTING / 2);
+        }
+        let (agent, driver) = start(&["fail"], false, |app, _| {
+            app.failed(1);
+            None
+        })?;
+        agents.borrow_mut().push(agent);
+        Ok(driver)
+    })
+    .mix(TAPS)
+    .patience(Duration::from_millis(20))
+    .failures(2)
+    .lasting(LASTING)
+    .run()
+    .expect("the app is explored");
+    let (_, steps) = only(&explored);
+    assert_eq!(steps.len(), 1, "{explored}");
+    assert!(explored.launches > 1, "{explored}");
+}
 
 /// A failure that only the ninth opening brings is found by the rounds, and shortened as any other.
 #[test]

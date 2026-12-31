@@ -16,8 +16,8 @@
 //! dropped as it is answered, so nothing it would have sent goes out after its answer. The input
 //! it queues carries the deadline, so the act is answered by it whether or not a frame plays the
 //! input ([`UiRuntime::expire_act_input`]), and so does the reading the act owes once its input
-//! played or its semantics action ran ([`UiRuntime::expire_act_reads`]); their deadlines wake the
-//! owner too.
+//! played; the reading a semantics action owes has a deadline of its own, counted from when it ran
+//! ([`UiRuntime::expire_act_reads`]). Their deadlines wake the owner too.
 //!
 //! Every exit answers once and leaves nothing held: performed (the act hands its reply to what
 //! answers it: the injection, or the reading a semantics action owes), refused, timed out, the

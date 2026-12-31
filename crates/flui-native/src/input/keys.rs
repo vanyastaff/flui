@@ -12,11 +12,37 @@
 //! its tests run on every host.
 
 use flui_platform::input::keyboard::{Code, Location};
+#[cfg(any(target_arch = "wasm32", target_os = "ios", test))]
+use flui_platform::input::keyboard::{Key, NamedKey};
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod lost_under_command;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use lost_under_command::{Followed, LostUnderCommand};
 #[cfg(any(native_loop, test))]
 mod pressed_as;
 #[cfg(native_loop)]
 pub(crate) use pressed_as::PressedAs;
+#[doc(hidden)]
+pub mod repeat;
+
+/// Whether `key` is a modifier or a lock, whose own press changes what other
+/// keys mean and ends no other key's hold.
+#[cfg(any(target_arch = "wasm32", target_os = "ios", test))]
+pub(crate) fn is_modifier(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::CapsLock
+                | NamedKey::Control
+                | NamedKey::Fn
+                | NamedKey::Meta
+                | NamedKey::Shift
+        )
+    )
+}
 
 /// One key location: the number W3C UI Events gives it and the codes of the
 /// keys that sit there.
@@ -131,33 +157,8 @@ pub(crate) mod adapter {
     //! are converted here into the owned FLUI contract; pointer input never passes
     //! through upstream event values.
 
-    use flui_platform::input::keyboard::{Code, Modifiers, NamedKey};
+    use flui_platform::input::keyboard::{Code, NamedKey};
     use keyboard_types as upstream;
-
-    pub(crate) fn modifiers(value: upstream::Modifiers) -> Modifiers {
-        use upstream::Modifiers as Up;
-        #[expect(deprecated, reason = "legacy modifier spellings normalize to Meta")]
-        let pairs = [
-            (Up::ALT, Modifiers::ALT),
-            (Up::ALT_GRAPH, Modifiers::ALT_GRAPH),
-            (Up::CAPS_LOCK, Modifiers::CAPS_LOCK),
-            (Up::CONTROL, Modifiers::CONTROL),
-            (Up::FN, Modifiers::FN),
-            (Up::FN_LOCK, Modifiers::FN_LOCK),
-            (Up::META, Modifiers::META),
-            (Up::NUM_LOCK, Modifiers::NUM_LOCK),
-            (Up::SCROLL_LOCK, Modifiers::SCROLL_LOCK),
-            (Up::SHIFT, Modifiers::SHIFT),
-            (Up::SYMBOL, Modifiers::SYMBOL),
-            (Up::SYMBOL_LOCK, Modifiers::SYMBOL_LOCK),
-            (Up::HYPER, Modifiers::META),
-            (Up::SUPER, Modifiers::META),
-        ];
-        pairs
-            .into_iter()
-            .filter(|(from, _)| value.contains(*from))
-            .fold(Modifiers::NONE, |set, (_, to)| set | to)
-    }
 
     pub(crate) fn named_key(value: upstream::NamedKey) -> NamedKey {
         match value.to_string().as_str() {
@@ -195,10 +196,6 @@ pub(crate) mod adapter {
         fn legacy_meta_names_are_meta() {
             assert_eq!(named_key(upstream::NamedKey::Hyper), NamedKey::Meta);
             assert_eq!(named_key(upstream::NamedKey::Super), NamedKey::Meta);
-            assert_eq!(
-                modifiers(upstream::Modifiers::SUPER | upstream::Modifiers::CONTROL),
-                Modifiers::META | Modifiers::CONTROL
-            );
         }
 
         #[test]

@@ -278,29 +278,6 @@ impl Velocity {
         Self::new(self.pixels_per_second * factor)
     }
 
-    /// Calculates the distance traveled over a duration
-    ///
-    /// Useful for predictive rendering and animation.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::time::Duration;
-    ///
-    /// use flui_foundation::geometry::Offset;
-    /// use flui_interaction::gesture::Velocity;
-    ///
-    /// let velocity = Velocity::new(Offset::new(100.0, 0.0));
-    /// let distance = velocity.distance_over_duration(Duration::from_secs(1));
-    /// assert_eq!(distance, Offset::new(100.0, 0.0));
-    /// ```
-    #[must_use]
-    #[inline]
-    pub fn distance_over_duration(&self, duration: Duration) -> Offset<f64> {
-        let seconds = duration.as_secs_f64();
-        self.pixels_per_second * seconds
-    }
-
     /// Returns the horizontal (x) component of velocity
     ///
     /// # Examples

@@ -1,6 +1,7 @@
 //! What a build owner's tree mounted and unmounted: the frame report's counts, and the running
 //! totals that keep every build pass of a frame.
 
+use flui_rendering::layout::Mounted;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -23,10 +24,10 @@ struct Column {
 
 impl RenderView for Column {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFlex;
+    type RenderObject = Mounted<RenderFlex>;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderFlex::column()
+        Mounted::new(RenderFlex::column())
     }
 
     fn update_render_object(

@@ -4,10 +4,12 @@
 use std::path::Path;
 use std::process::Output;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::cli_live_agent::{CounterTarget, counter_project, flui, on_the_desktop};
+use super::cli_live_agent::{
+    CounterTarget, Edits, connect, count, counter_project, flui, launch, on_the_desktop,
+};
 
 /// `flui check` of `project`, built into `target_dir`.
 fn check(project: &Path, target_dir: &Path, args: &[&str]) -> Output {
@@ -51,7 +53,7 @@ fn what_cannot_be_checked_is_refused_before_the_build() {
 }
 
 /// A counter that panics once it counts to three, and whose every build takes 80 ms, is checked. The
-/// report names the presses that break it, the step whose frame ran late with the view that took the
+/// report names the presses that break it, the step whose frame ran late with what took the
 /// time, and the button under the smallest target, and scores each: half the failures part for one
 /// failure, under half the speed part, the screen part less its defect.
 #[test]
@@ -112,6 +114,10 @@ fn a_check_names_the_failure_the_slow_step_and_the_defect() {
     let action = slow["action"].as_str().expect("the step's action");
     assert!(action.contains("Increment"), "{slow}");
     assert_eq!(slow["costliest_view"]["view"], "CounterView", "{slow}");
+    let longest = &slow["longest"];
+    assert_eq!(longest["kind"], "build", "{slow}");
+    let name = longest["name"].as_str().expect("what was built");
+    assert!(name.ends_with("CounterView"), "{slow}");
     let late = slow["late_ms"].as_f64().expect("the late time");
     assert!(late > 50.0, "{slow}");
 
@@ -153,7 +159,8 @@ fn a_check_names_the_failure_the_slow_step_and_the_defect() {
 
 /// What the button of an application keeps each time it is pressed is told with the way there and back and its
 /// size, by the count the check builds in. An application with an allocator of its own is built without it, and
-/// the report says that nobody counts.
+/// the report says that nobody counts. A run with an agent answers its client the same (`app_check`), and says what
+/// is new since the check before.
 #[test]
 fn a_check_tells_what_stays_in_memory() {
     const TEST: &str = "a_check_tells_what_stays_in_memory";
@@ -200,6 +207,30 @@ fn a_check_tells_what_stays_in_memory() {
         .unwrap_or_else(|| panic!("one keeps something: {repeated}"));
     // A round presses it twice.
     assert!((40_000..50_000).contains(&grown), "{repeated}");
+
+    // A run of the app answers a client the same, and says what an edit between two checks changed.
+    let kept = "std::mem::forget(vec![1_u8; 20_000])";
+    std::fs::write(&lib, leaking.replacen(kept, "", 1)).expect("save the counter");
+    let (received, run, started) = launch(&project, "desktop", Edits::Reloaded, &[target.env()]);
+    started.unwrap_or_else(|message| panic!("{message}"));
+    let mut mcp = connect(&project, Some(target.dir()), &received);
+    let mut asked = || {
+        mcp.call("app_check", json!({ "seconds": 15 }))
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+    let clean = asked();
+    assert_eq!(clean["memory"]["earned"], 20, "{clean}");
+    assert!(clean["leaks"].is_null(), "{clean}");
+    assert!(clean["since"].is_null(), "it is the first: {clean}");
+    std::fs::write(&lib, &leaking).expect("save the counter");
+    let worse = asked();
+    let leak = worse["leaks"][0].as_str().expect("the way that keeps");
+    assert!(leak.contains("KiB stay each time"), "{worse}");
+    assert_eq!(worse["since"]["score"], clean["score"], "{worse}");
+    assert_eq!(worse["since"]["is_worse"], true, "{worse}");
+    let tree = mcp.tree().expect("the app of the run goes on");
+    assert_eq!(count(&tree), Some(0), "none of it was done to that app");
+    drop((mcp, run));
 
     let own = "\n#[global_allocator]\nstatic HEAP: std::alloc::System = std::alloc::System;\n";
     let (part, repeated) = memory(leaking + own);

@@ -105,6 +105,12 @@ mod tests {
     ///
     /// Red-check: write a character for each byte (`é` arrives as four
     /// bytes).
+    /// ```diff
+    /// src/http/android/wire.rs
+    /// -    let value = HeaderValue::try_new(value).map_err(|error| broken(&error))?;
+    /// +    let value = value.bytes().map(char::from).collect::<String>();
+    /// +    let value = HeaderValue::try_new(&value).map_err(|error| broken(&error))?;
+    /// ```
     #[test]
     fn a_header_is_its_utf_8_both_ways() {
         let name = || HeaderName::try_new("x-name").expect("a token");

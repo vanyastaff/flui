@@ -5,6 +5,8 @@
 - **Supersedes:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   §1's clause that one Parley layout answers a paragraph's size: the size at a new width comes from sums
   over its shaping, and a layout holds its lines once something reads where they stand
+- **Superseded-by:** [ADR-0627](ADR-0627-the-words-of-a-script-without-spaces-are-told-by-dictionaries-a-feature-brings.md)
+  §2, for §1 only (its exception for a script whose words are looked up in a dictionary)
 - **Superseded-by:** [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
   for §2's clause that a paragraph an ellipsis cuts at the new width is shaped again;
   [ADR-0533](ADR-0533-a-text-on-one-line-is-kept-as-its-glyphs-until-a-narrower-box-asks-of-it.md)
@@ -19,6 +21,8 @@
   (a hidden paragraph is asked for its ink and not drawn),
   [ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)
   (each block of a long text is such a paragraph)
+- **Revised:** 2026-12-30: a line that ends inside a word is added up where an edge there changes no cluster
+  (§1, §2), and a measure of span backgrounds and decorations places no line (§3, §4)
 - **Sources:** `parley` 0.14.0 `src/layout/line_break.rs` (`BreakLines::break_next`,
   `break_next_with_length`, the `Reshaper` each `Layout::break_lines` makes);
   `chenglou/pretext@6ed1edd2` `README.md:32` (`prepare()` measures segments once and `layout()` is "pure
@@ -85,11 +89,19 @@ by how much each cluster moves the pen, in the `f32` Parley adds up.
 
 It is read once per shaping, at the second width that moves the lines. Parley breaks them at the first: a
 paragraph is often measured at one width and laid out at another, and stays there, and reading the table
-costs a copy of the layout and two breakings of it. It is read in that copy, which is then dropped: from a
+costs a copy of the layout and two breakings of it, or three where a line may end inside a word. It is read in that copy, which is then dropped: from a
 layout broken at hard breaks alone, where no edge has been shaped again, and then from one with every word
 on a line of its own, in a box as wide as that word's sum. The table is kept when Parley breaks each word
 off there with clusters as wide, to the bit, as they are among the others. A shaping the cache shares
 keeps one table for every paragraph that holds it, and counts it in the size of what it keeps.
+
+A place inside a word, after a hyphen or a zero-width space or between ideographs, is clean where the clusters around
+an edge there are as wide as they are among the others. That is found once too: Parley breaks the
+text at every place, and the two pieces on either side of each are compared to the bit
+(`LineEnds::find_clean_edges`). The pieces past the next one are for a face that sets a letter by the two before
+it or past it; a rule of a face that reaches farther than that is not seen. A soft hyphen is never clean, since
+a line that ends with one shows a hyphen.
+Ideographs are clean in a face that does not set them closer to each other, so a line of them is added up like any.
 
 No table is made, and Parley breaks the lines at each width, for text
 
@@ -119,9 +131,8 @@ It answers `None`, and Parley breaks the lines at that width, where
 
 - a word is wider than the box and is cut, or all before it on its line has no width: Parley ends no line
   before its pen has moved;
-- a line ends inside a word: after a hyphen, a soft hyphen or a zero-width space, or between
-  ideographs. The cluster at the edge is shaped again on its own there and may come out wider. After a
-  space only the space changes, and it hangs.
+- a line ends inside a word at a place that is not clean (§1): the cluster at the edge is shaped again on its own
+  there and may come out wider. After a space only the space changes, and it hangs.
 
 A paragraph an ellipsis cuts at the new width is shaped again, and a justified one is broken by Parley, since
 its clusters are stretched.
@@ -146,10 +157,10 @@ the layout it owns, once what was painted of the lines before is dropped. It cou
 the count when Parley has placed the last of them, so a panic between the two leaves a paragraph of the new
 width whose places are asked for again. A paragraph in view is read every frame, so it copies its shaping
 once, at the first width of a drag, where a frame moves its lines once (a block of a long text that its box
-aligns is placed when the box is known), and one out of view never does unless a measure reads it: a span
-background or a decoration is drawn from the places of its lines, and a hidden paragraph that has one is
-placed at each width that moves its lines
-([gaps](../gaps.md#text-parley-still-breaks-or-places-at-each-width)).
+aligns is placed when the box is known), and one out of view never does: a measure is told where its glyphs,
+backgrounds and decorations can be without the places of its lines (§4), but for the gradient named there. A block of a
+[`LongTextPainter`](../../crates/flui-painting/src/text_painter/long_text.rs) with a background or a decoration
+is placed by its measure too.
 
 ### §4 The ink of counted lines is a box that holds the painted one
 
@@ -159,6 +170,13 @@ glyph of the shaping inks around its pen and by the whitespace that may hang pas
 less than what a painting inks, and it is more by an em at most, by the whitespace lines end with, and by
 lines at either end that hold no ink. A child is left out only where that box is hidden, and one whose
 box shows is painted and kept by its exact reach, so the scene does not depend on which was asked.
+
+What is drawn beside the glyphs is measured the same way: the backgrounds of spans within the boxes of the lines,
+and their decorations within how far a line of the faces the text is shaped in reaches from a baseline, whatever
+its style (`ParagraphLayout::room_beside_glyphs`). A measure that does read the places, of lines a layout
+already holds, does not count as a read at the next width (`ParagraphLayout::read_once`), unless no box answers for
+it there either: a gradient over a text with an indent, or with white space before a hard break, is placed by its
+own lines, and those are placed at each width as a paragraph in view has them.
 
 ### Consequences
 
@@ -180,7 +198,8 @@ box shows is painted and kept by its exact reach, so the scene does not depend o
 - Bad, because the text of §1 and §2 that Parley breaks costs what it did, out of view as well as in it
   ([gaps](../gaps.md#text-parley-still-breaks-or-places-at-each-width)).
 - Bad, because the second width that moves the lines of a text costs more than Parley's breaking of them: its
-  layout is copied, and broken once whole and once a word a line.
+  layout is copied, and broken once whole, once a word a line and, where a line may end inside a word, once at
+  every place it may.
 - Neutral, because intrinsic widths, the shaping and the caret's rules do not change.
 
 ### Confirmation
@@ -194,17 +213,23 @@ In `flui-painting`, `text_rewrap_contract` and `text_counted_lines_contract`:
   does it for the cases named above and `words_a_line_edge_reshapes_lay_out_what_a_fresh_one_does` for a face
   that widens a letter after a space; `a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_lines`
   counts the widths Parley was asked for the lines of; `a_second_move_reads_where_the_lines_may_end`;
+  `an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley`;
 - §2: `a_text_fits_the_width_it_says_it_has`, for lines of over a thousand clusters whose advances no `f32`
   adds up exactly; `a_width_that_drops_lines_sets_the_ellipsis`;
 - §3: `a_paragraph_nobody_reads_is_laid_out_by_addition` (no allocation, no breaking and no shaping over a
   drag that moves its lines), `lines_read_at_every_width_are_placed_in_one_layout`,
   `what_is_drawn_beside_the_glyphs_moves_with_the_lines`, `placed_lines_stand_where_a_fresh_layout_has_them`;
 - §4: the same tests hold that the box measured contains the box drawn, and by how much;
+  `a_measure_places_no_line_for_what_is_beside_its_glyphs` holds it for the backgrounds and for each style of
+  a decoration in three thicknesses, and that a drag asks the heap for nothing;
+  `a_measure_of_a_gradient_copies_no_layout` holds the one it does read;
 - the size of a painter: `a_painter_holds_its_shaping_behind_a_pointer`;
 - no test holds §3's order against a panic inside Parley, which no input is known to start.
 
 `dashboard_messages_resize_*` in `perf/baseline/` holds the allocations of the drag, and the instructions of the
-run are callgrind's.
+run are callgrind's. `resized_words`, `resized_ideographs` and `resized_links` hold a drag over a page of 1 000
+paragraphs of plain English, of Chinese and of English with a link in each, and that the last two ask the heap
+for less than two allocations a paragraph more than the first over all of its 60 frames.
 
 ## Pros and cons of the options
 
@@ -240,7 +265,7 @@ It stays for the text §1 and §2 leave to Parley.
 
 ### 5. FLUI places the lines itself
 
-- Good, because the cases §2 leaves to Parley (a hyphen, an ideograph) would be FLUI's to settle.
+- Good, because the cases §2 leaves to Parley (a hyphen the face kerns) would be FLUI's to settle.
 - Bad, because bidi reordering, alignment, justification, hanging whitespace and reshaping at an edge would
   each be written a second time, against ADR-0416.
 
@@ -256,4 +281,5 @@ Pretext does this for the browser, which has no API for the lines of a text at a
 segments of a text alone and takes the kerning with a space back by engine profile; the table here is read
 from one shaping of the whole text, so its kerning is in it. Blink and Skia keep the shaping and break again
 at each width; Blink skips the reshape where HarfBuzz marks the edge safe to break, which `harfrust` reports
-and Parley 0.14 does not expose. With it the hyphen and the ideograph of §2 could be added up as well.
+and Parley 0.14 does not expose. The table asks Parley to break the text at each such edge instead, once per
+shaping. The mark would spare it that and the breaking a word a line of §1.

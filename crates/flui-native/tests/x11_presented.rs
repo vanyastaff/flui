@@ -359,6 +359,11 @@ fn a_frame_of_a_window_not_on_the_screen_is_not_reported() {
 /// socket. So a driver that reads all the time comes by none of the window's events.
 ///
 /// Red-check: name the loop's own connection as the target's display.
+/// ```diff linux
+/// src/owner/linux/x11/driver_connection.rs
+/// -let raw = std::ptr::NonNull::new(self.xcb.get_raw_xcb_connection());
+/// +let raw = std::ptr::NonNull::new(self.host.xcb().get_raw_xcb_connection());
+/// ```
 fn a_driver_takes_no_event_of_the_window() {
     let fixture = X11Fixture::open_with("read by a driver", RecordingWindowHandler::new());
     let target = fixture.window.surface_target();
@@ -427,6 +432,12 @@ fn ask_to_resize(fixture: &X11Fixture, value: i64) -> f64 {
 ///
 /// Red-check: count what is on its way after such a frame as its own, and the window manager
 /// goes on with a frame of the old size on the screen.
+/// ```diff linux
+/// src/window/linux/x11/window_presents.rs
+/// -if self.drawn == drawn && (asks || self.turns.newest_sent().is_some()) {
+/// -    return Drawn::NotYet;
+/// -}
+/// ```
 fn a_resize_waits_past_the_frames_from_before_it() {
     let handler = RecordingWindowHandler::new();
     let fixture = X11Fixture::open_with("resized", Rc::clone(&handler));
@@ -747,6 +758,11 @@ impl Drawn {
 ///
 /// Red-check: hold back every frame while the chain is full, and the resized
 /// window and the hidden one each wait a grace out.
+/// ```diff linux
+/// src/window/linux/x11/window_presents.rs
+/// -let chain = self.in_flight.chain().filter(|_| awaits);
+/// +let chain = self.in_flight.chain();
+/// ```
 fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
     let window = Rc::new(Drawn::default());
     let fixture = X11Fixture::open_with("room", Drawn::handler(&window));
@@ -941,6 +957,16 @@ fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
 ///
 /// Red-check: start each frame at once, and thousands of them are drawn; hold those of any
 /// chain, and `Mailbox` draws no more.
+/// ```diff linux
+/// src/window/linux/x11/window_presents.rs
+/// -let held = awaits && self.waits_for_refresh;
+/// +let held = false;
+/// ```
+/// ```diff linux
+/// src/window/linux/x11/window_presents.rs
+/// -let held = awaits && self.waits_for_refresh;
+/// +let held = awaits;
+/// ```
 fn a_window_nobody_completes_presents_of_animates_at_its_display_rate() {
     const RUN: Duration = Duration::from_millis(600);
     let drawn = Rc::new(Cell::new(0_u64));
@@ -987,6 +1013,11 @@ fn a_window_nobody_completes_presents_of_animates_at_its_display_rate() {
 ///
 /// Red-check: arm the deadline whatever the windows wait for, and the loop asks
 /// for it hundreds of times.
+/// ```diff linux
+/// src/owner/linux/x11.rs
+/// -deadline_wake(armed, self.windows.frame_hold())
+/// +armed
+/// ```
 fn a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain() {
     struct QuitAtEnd(PlatformProxy);
     impl Drop for QuitAtEnd {

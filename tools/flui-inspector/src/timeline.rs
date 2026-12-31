@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_driver::protocol::act::JournalSpan;
-use flui_driver::protocol::events::{Event, FrameEvent, FrameWork};
+use flui_driver::protocol::events::{Event, FrameEvent, FrameRaster, FrameWork};
 use flui_driver::protocol::input::JournalEntry;
 use flui_driver::protocol::input_recording::{Disposition, Row};
 use flui_driver::protocol::record::{RecordEvent, Recording, RecordingNumber};
@@ -30,6 +30,13 @@ pub(crate) struct Frame {
     pub(crate) presented: bool,
     /// What it took; `None` where all that was told of it is that it was lost.
     pub(crate) work: Option<FrameWork>,
+    /// What its raster took, where the app's backend counts it.
+    pub(crate) raster: Option<FrameRaster>,
+    /// What it took on the GPU, once a later frame told it; `None` until then, and for good where
+    /// the device times no frames.
+    pub(crate) gpu_us: Option<u64>,
+    /// The bytes of Rust heap the app held after it, in a build that counts them.
+    pub(crate) heap_bytes: Option<u64>,
     /// The inputs that were delivered since the last frame that reached the screen.
     pub(crate) inputs: Vec<JournalEntry>,
     /// How many came before `inputs` and are not kept.
@@ -44,9 +51,20 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    /// Whether it took longer than the display shows a frame.
+    /// Whether it took longer than the display shows a frame: its build, layout and paint did, or
+    /// its raster did by itself.
     pub(crate) fn is_late(&self) -> bool {
-        self.work.and_then(|work| work.is_late()) == Some(true)
+        self.work.and_then(|work| work.is_late()) == Some(true) || self.is_late_in_raster()
+    }
+
+    /// Whether its raster alone took longer than the display shows a frame. The raster may run
+    /// beside the next frame's build, so no sum with the frame's own work is judged.
+    pub(crate) fn is_late_in_raster(&self) -> bool {
+        let period = self.work.and_then(|work| work.period_us);
+        match (self.raster, period) {
+            (Some(raster), Some(period)) => raster_work_us(raster) > period,
+            _ => false,
+        }
     }
 
     /// When it was painted, on the clock the gestures are told on.
@@ -59,6 +77,14 @@ impl Frame {
     pub(crate) fn has_input(&self) -> bool {
         !self.inputs.is_empty() || self.earlier_inputs > 0
     }
+}
+
+/// What `raster` worked: the whole of it without its present, which waits for the display where
+/// the backend's present blocks.
+pub(crate) fn raster_work_us(raster: FrameRaster) -> u64 {
+    raster
+        .took_us
+        .saturating_sub(raster.steps.present_us.unwrap_or(0))
 }
 
 /// What came of one of the gestures that a pointer could have been.
@@ -197,6 +223,23 @@ impl Timeline {
 
     /// Adds the frame `told`, and answers whether that changed the frames.
     fn add_frame(&mut self, told: &FrameEvent) -> bool {
+        // The GPU answers after a frame was told: the time an event brings is an earlier frame's.
+        let is_timed = told.gpu.is_some_and(|gpu| {
+            let place = self
+                .frames
+                .partition_point(|frame| frame.number < gpu.frame);
+            let timed = self.frames.get_mut(place);
+            let timed = timed.filter(|frame| frame.number == gpu.frame);
+            timed.is_some_and(|frame| {
+                Arc::make_mut(frame).gpu_us = Some(gpu.took_us);
+                true
+            })
+        });
+        self.add_told_frame(told) || is_timed
+    }
+
+    /// Adds the frame `told` without what it says of an earlier one.
+    fn add_told_frame(&mut self, told: &FrameEvent) -> bool {
         // One that turned out to have been lost is told a second time, and nothing new of it.
         let place = self
             .frames
@@ -219,6 +262,9 @@ impl Timeline {
             number: told.frame,
             presented: told.presented,
             work: told.work,
+            raster: told.raster,
+            gpu_us: None,
+            heap_bytes: told.heap_bytes,
             earlier_inputs: told
                 .inputs
                 .map_or(0, length)
@@ -286,6 +332,12 @@ impl PartialEq for Strip {
 }
 
 impl Strip {
+    /// How long the display shows a frame, as the last frame that knows it says.
+    pub(crate) fn period_us(&self) -> Option<u64> {
+        let mut last = self.frames.iter().rev();
+        last.find_map(|frame| frame.work?.period_us)
+    }
+
     /// The place of the frame `number`, or of the last one before it.
     pub(crate) fn place_of(&self, number: u64) -> Option<usize> {
         self.frames
@@ -328,7 +380,7 @@ impl PartialEq for ChosenFrame {
 mod tests {
     use std::num::NonZeroU32;
 
-    use flui_driver::protocol::events::{GapEvent, InputEvent};
+    use flui_driver::protocol::events::{FrameGpuTime, GapEvent, InputEvent};
     use flui_driver::protocol::input::{DeviceClass, InputKind};
     use flui_driver::protocol::input_recording::Deadline;
     use flui_driver::protocol::session::Epoch;
@@ -463,5 +515,59 @@ mod tests {
         app.tells_frame(10, 10_000, None);
         let missed: Vec<u64> = app.timeline.frames.iter().map(|told| told.missed).collect();
         assert_eq!(missed, [5, 0]);
+    }
+
+    /// The GPU answers after a frame was told: its time comes with a later frame and is the
+    /// earlier one's. A time for a frame that is not among them changes none.
+    #[test]
+    fn a_gpu_time_that_a_later_frame_brings_is_the_earlier_frames() {
+        let mut app = App::new();
+        app.tells_frame(1, 0, None);
+        app.tells_frame(2, 10_000, None);
+        let mut third = FrameEvent::new(app.window, 3, true);
+        third.gpu = Some(FrameGpuTime::new(1, 700));
+        assert!(app.timeline.hear(&Event::WindowFrame(Box::new(third))));
+        let timed: Vec<Option<u64>> = app.timeline.frames.iter().map(|told| told.gpu_us).collect();
+        assert_eq!(timed, [Some(700), None, None]);
+
+        // The frame is told again, with the time of one the inspector never heard of.
+        let mut again = FrameEvent::new(app.window, 3, true);
+        again.gpu = Some(FrameGpuTime::new(40, 900));
+        assert!(app.timeline.hear(&Event::WindowFrame(Box::new(again))));
+        let timed: Vec<Option<u64>> = app.timeline.frames.iter().map(|told| told.gpu_us).collect();
+        assert_eq!(timed, [Some(700), None, None]);
+
+        // One that brings a time and nothing new of itself still changed the frames.
+        let mut known = FrameEvent::new(app.window, 3, true);
+        known.gpu = Some(FrameGpuTime::new(2, 300));
+        assert!(app.timeline.hear(&Event::WindowFrame(Box::new(known))));
+        assert_eq!(app.timeline.frames[1].gpu_us, Some(300));
+    }
+
+    /// A frame whose build was in time is late where its raster alone took longer than the display
+    /// shows a frame. The present waits for the display, so it is no part of that.
+    #[test]
+    fn a_frame_is_late_where_its_raster_worked_longer_than_a_frame_is_shown() {
+        let mut app = App::new();
+        let mut tells = |number: u64, took_us: u64, present_us: Option<u64>| {
+            let mut frame = FrameEvent::new(app.window, number, true);
+            let mut work = FrameWork::new(number * 20_000, 1_000);
+            work.period_us = Some(16_000);
+            frame.work = Some(work);
+            let mut raster = FrameRaster::new(took_us, 0);
+            raster.steps.present_us = present_us;
+            frame.raster = Some(raster);
+            assert!(app.timeline.hear(&Event::WindowFrame(Box::new(frame))));
+        };
+        tells(1, 16_000, None);
+        tells(2, 16_001, None);
+        tells(3, 30_000, Some(15_000));
+        tells(4, 30_000, Some(13_999));
+        let late = app.timeline.frames.iter();
+        let late = late.map(|told| (told.is_late(), told.is_late_in_raster()));
+        assert_eq!(
+            late.collect::<Vec<_>>(),
+            [(false, false), (true, true), (false, false), (true, true)]
+        );
     }
 }

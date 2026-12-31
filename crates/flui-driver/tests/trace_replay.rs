@@ -8,12 +8,13 @@ use flui_driver::protocol::method::{
 };
 use flui_driver::testing::ScriptedLane;
 use flui_driver::trace::{self, Trace, TraceOptions};
-use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator};
+use flui_driver::{Driver, InputPolicy, Isolation, Launch, Locator, TapParams, method};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{Column, RawButton, Row, Text};
 use serde_json::{Value, json};
 
+use crate::scenarios::element_of;
 use crate::trace::{count, record, rewrite, stepper, tap_once, trace_dir};
 use crate::waits::{holds, is_named};
 
@@ -271,8 +272,7 @@ fn a_replay_tells_the_drivers_own_failures_apart() {
         |driver| {
             let tapped = driver
                 .main_window()?
-                .locate(Locator::identifier("increment"))
-                .tap();
+                .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")));
             assert_eq!(tapped.expect_err("the user interrupts it").code(), None);
             Ok(())
         },
@@ -330,8 +330,7 @@ fn a_trace_names_the_failure_that_ended_a_run_partly_sent() {
         let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
             let tapped = driver
                 .main_window()?
-                .locate(Locator::identifier("increment"))
-                .tap();
+                .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")));
             assert!(tapped.is_err(), "{name}: the run ends early");
             Ok(())
         });
@@ -622,8 +621,7 @@ fn a_replay_reads_a_trace_of_an_older_driver() {
             let mut window = driver.main_window()?;
             window.read()?;
             window
-                .locate(Locator::identifier("increment"))
-                .tap()
+                .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")))
                 .expect_err("the user interrupts it");
             Ok(())
         },
@@ -718,8 +716,12 @@ fn a_replay_compares_no_measure_of_a_perf_span() {
     let dir = trace_dir(&root, "span");
     record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
         let window = driver.main_window()?.id();
-        driver.call_value("perf.start", json!({ "window": window }))?;
+        let asked = json!({ "window": window, "timeline": true });
+        driver.call_value("perf.start", asked)?;
         tap_once(driver)?;
+        driver.call_value("perf.explain", json!({ "window": window }))?;
+        let work = json!({ "window": window, "journal": "work" });
+        driver.call_value("perf.read", work)?;
         driver
             .call_value("perf.stop", json!({ "window": window }))
             .map(drop)
@@ -740,8 +742,16 @@ fn a_replay_compares_no_measure_of_a_perf_span() {
             });
             reports += 1;
         }
+        if let Some(answer) = row.pointer_mut("/result/ok")
+            && let Some(measured) = ["budget_ms", "origin_us"]
+                .iter()
+                .find(|name| answer.get(name).is_some())
+        {
+            *answer = json!({ *measured: 1, "frames": [], "of_another_run": true });
+            reports += 1;
+        }
     });
-    assert_eq!(reports, 1, "the span's stop reports it");
+    assert_eq!(reports, 3, "the span is explained, read and stopped");
     let trace = Trace::open(&dir).expect("it reads");
     let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
     assert!(report.matched(), "{report:?}");
@@ -898,16 +908,16 @@ fn a_replay_finds_an_element_no_answer_named_by_its_locator() {
         let app = |notice: bool| {
             let launch = Launch::headless(move || Noticed { notice, identified });
             let mut driver = Driver::launch(launch).expect("the headless app starts");
-            let mut window = driver.main_window().expect("the main window");
-            let button = window.locate(Locator::named("Increment")).resolve();
-            let button = button.expect("one button").reference();
+            let button = element_of(&mut driver, Locator::named("Increment")).expect("one button");
             (driver, button)
         };
         let dir = trace_dir(&root, name);
         let (mut driver, recorded) = app(false);
         let options = TraceOptions::new(&dir).keep_text(keep_text);
         let trace = record(&mut driver, &dir, options, |driver| {
-            driver.main_window()?.element(recorded).tap()?;
+            driver
+                .main_window()?
+                .act::<method::ElementTap>(TapParams::new(recorded))?;
             holds(driver, is_named(count(), "Count: 1"))
         });
         let (mut driver, now) = app(true);

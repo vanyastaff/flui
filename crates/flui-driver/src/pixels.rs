@@ -6,15 +6,15 @@
 //!   factor, the frame it is of when known, and the backend that produced it.
 //! - **Stable capture.** A comparison captures until two consecutive captures, a frame apart, are
 //!   equal, or its timeout passes ([`Window::capture_stable`]).
-//! - **Masks.** Each [`Mask`] (the elements a locator matches, or a region) is painted
+//! - **Masks.** Each `Mask` (the elements a locator matches, or a region) is painted
 //!   [`MASK_COLOR`] in both images before they are compared, so a clock or a caret does not fail
 //!   a baseline.
 //! - **Metric.** Per-pixel YIQ distance, pixelmatch's ([`metric`]), with a threshold and a budget
 //!   of differing pixels. Anti-aliased pixels count unless the tolerance excuses them: FLUI's own
 //!   rasterizer is under test, and its anti-aliasing is part of what a baseline pins.
-//! - **Baselines** ([`Baselines`]) are PNG files keyed by source, backend and OS. A missing or
-//!   differing one fails and leaves `.new.png` (and `.diff.png`) beside it; an update mode
-//!   rewrites them, never implicitly in CI, and a check that wrote a baseline still fails.
+//! - **Baselines** (`Baselines`, behind `testing`) are PNG files keyed by source, backend and OS, held by the
+//!   one policy of a project's references (`flui_foundation::testing::references`, ADR-0610): `flui test --bless`
+//!   writes them, and one that differs or is missing fails its test and waits for `flui test --review`.
 //! - **Predicates** check one capture without a baseline: a colour at a point, a region equal to
 //!   or different from an earlier capture's, a uniform region, a window stable for N frames.
 //!
@@ -25,21 +25,25 @@
 //! [`Lane::capture_window`]: crate::Lane::capture_window
 //! [`Window::capture_stable`]: crate::Window::capture_stable
 
+// A front end that ships writes no reference: what does is of the tests of an app.
+#[cfg(feature = "testing")]
 mod baseline;
 pub(crate) mod capture;
 pub(crate) mod codec;
 pub mod metric;
-// For the MCP server, whose reader pays for an image by its size.
-#[cfg(feature = "mcp")]
+// For a reader who pays for an image by its size, or has one page for all of them.
+#[cfg(feature = "references")]
 mod shrink;
 
 use std::fmt;
 
-pub use baseline::{BaselineKey, BaselineStatus, Baselines, Comparison, Environment, UpdateMode};
-pub use capture::{BaselineOptions, MAX_STABLE_CAPTURES, MAX_STABLE_FRAMES};
+#[cfg(feature = "testing")]
+pub use baseline::{
+    BaselineKey, BaselineOptions, BaselineStatus, Baselines, Comparison, Environment, Mask,
+};
+pub use capture::{MAX_STABLE_CAPTURES, MAX_STABLE_FRAMES};
 pub use codec::{MAX_DECODED_BYTES, MAX_PNG_FILE_BYTES, encode as encode_png, read as read_png};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
-use flui_protocol::locator::Locator;
 pub use flui_protocol::window::CaptureSource;
 use flui_protocol::window::Screenshot;
 pub use metric::{Difference, Tolerance};
@@ -333,28 +337,6 @@ impl fmt::Display for DeviceRect {
             "{} x {} at ({}, {})",
             self.width, self.height, self.x, self.y
         )
-    }
-}
-
-/// What a comparison paints over before it compares: see the [module docs](self).
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum Mask {
-    /// Every element the locator matches in the captured window, by its bounds.
-    Locator(Locator),
-    /// A region of the window's surface, in logical pixels.
-    Region(LogicalRect),
-}
-
-impl From<Locator> for Mask {
-    fn from(locator: Locator) -> Self {
-        Self::Locator(locator)
-    }
-}
-
-impl From<LogicalRect> for Mask {
-    fn from(region: LogicalRect) -> Self {
-        Self::Region(region)
     }
 }
 

@@ -69,6 +69,7 @@ mod paint;
 pub mod proxy_queries;
 
 pub use hit_test::HitTestContext;
+pub(crate) use intrinsics::{AskChild, Route};
 pub use intrinsics::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, DryLayoutChildRequest,
     DryLayoutChildResponse,

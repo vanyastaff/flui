@@ -439,8 +439,13 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
 /// instance and none that grows (ADR-0434).
 ///
 /// Red-check: copy each instance's bytes through `to_vec()` before writing
-/// them into the region in `prepare_scene3d` and the thousand-cube frame
+/// them into the region in `fill_region` and the thousand-cube frame
 /// allocates a thousand times more than the one-cube frame.
+/// ```diff
+/// src/replay/scene3d/instances.rs
+/// -        region[start(position)..start(position + 1)].copy_from_slice(bytes_of(&instance));
+/// +        region[start(position)..start(position + 1)].copy_from_slice(&bytes_of(&instance).to_vec());
+/// ```
 #[test]
 fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
     use std::sync::Arc;
@@ -807,6 +812,11 @@ fn draw_under_rounded_clips(painter: &mut flui_engine::testing::FramePainter) {
 ///
 /// Red-check: make `RecordTarget::seal` open `Box::new(DrawSegment::with_budget(..))`
 /// in place of `SegmentPool::successor`, and the measured frame allocates.
+/// ```diff
+/// src/record/batches.rs
+/// -        let successor = self.pool.successor(self.segment.budget.clone());
+/// +        let successor = Box::new(DrawSegment::with_budget(self.segment.budget.clone()));
+/// ```
 #[test]
 fn a_warm_frame_that_overflows_the_clip_table_records_without_allocating() {
     let _guard = HEAP_LOCK.lock();
@@ -835,6 +845,11 @@ fn a_warm_frame_that_overflows_the_clip_table_records_without_allocating() {
 /// Red-check: leave `items.drain(..)` out of `FramePainter::render_with_load`'s
 /// `recycle_draw_items` and clear `items` instead, and the measured frame
 /// allocates.
+/// ```diff
+/// src/painter.rs
+/// -        self.segment_pool.recycle_draw_items(items.drain(..));
+/// +        items.clear();
+/// ```
 #[test]
 fn the_frame_after_a_refused_one_records_without_allocating() {
     use flui_foundation::geometry::{Point, Rect};
@@ -897,6 +912,11 @@ fn the_frame_after_a_refused_one_records_without_allocating() {
 ///
 /// Red-check: give `LayerDispatcher::new` a `Vec` of scopes of its own and the
 /// measured walk allocates.
+/// ```diff
+/// src/layers/dispatcher.rs
+///      pub(crate) fn new(painter: &'frame mut FramePainter) -> Self {
+/// +        let _scopes = std::hint::black_box(Vec::<u64>::with_capacity(8));
+/// ```
 #[test]
 fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
     let _guard = HEAP_LOCK.lock();
@@ -1016,16 +1036,30 @@ fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
     painter.finish_frame();
 }
 
-/// A warm slot frame read back from its timestamp ring allocates nothing of
-/// the ring's own, with pass scopes disarmed and with a full entry of them armed: the
-/// ring's entries, its published times and its pass times have their room from
+/// A warm slot frame read back from its timestamp ring allocates nothing while nobody asked for the times of
+/// its passes, and otherwise the one list that is handed over: the
+/// ring's entries, its published times and what it collects pass times in have their room from
 /// the start (ADR-0516, ADR-0328). The no-op backend offers
 /// timestamp queries, so this runs on a host without a GPU.
 ///
-/// Red-check: collect a frame's pass times into a new `Vec` in
-/// `GpuTimestamps::publish_stamps` and the armed step allocates.
+/// Red-check: collect the ticks of the passes in a `Vec` in
+/// `timestamps::pass_times`, or arm the ring for every frame.
+/// ```diff
+/// src/device/timestamps.rs
+/// +    let passes = passes.collect::<Vec<_>>().into_iter();
+///      let mut kept = [("", 0_u64, 0_u64); PASS_PAIRS];
+/// ```
+/// ```diff
+/// src/device/timestamps.rs
+/// -        let armed = self.armed_by_reader || by_viewer;
+/// +        let armed = true;
+/// @@
+/// -        if self.armed_by_reader
+/// -            && let Some(submitted_at) = stamped.submitted_at
+/// +        if let Some(submitted_at) = stamped.submitted_at
+/// ```
 #[test]
-fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
+fn a_warm_timed_frame_allocates_only_the_pass_times_it_was_asked_for() {
     let _guard = HEAP_LOCK.lock();
     use flui_engine::wgpu;
 
@@ -1045,7 +1079,7 @@ fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
         ..Default::default()
     }))
     .expect("a no-op device with timestamp queries");
-    for (armed, passes) in [(false, 1), (true, 128)] {
+    for (armed, passes, lists) in [(false, 128, 0), (true, 128, 1)] {
         let spent = flui_engine::testing::measure_warm_timestamp_readback(
             &device,
             &queue,
@@ -1059,7 +1093,7 @@ fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
         )
         .expect("a device with timestamp queries builds a ring");
         assert_eq!(
-            spent.allocations, 0,
+            spent.allocations, lists,
             "armed: {armed}, {passes} passes: {spent:?}"
         );
     }
@@ -1072,6 +1106,11 @@ fn a_warm_slot_frame_with_the_ring_armed_allocates_nothing_of_its_own() {
 /// Red-check: revert `sort_unstable_by_key` in `graph/compile.rs` to
 /// `sort_by_key`, and the 200 permuted transient intervals allocate merge
 /// scratch on the measured step.
+/// ```diff
+/// src/graph/compile.rs
+/// -            .sort_unstable_by_key(|interval| interval.first_step);
+/// +            .sort_by_key(|interval| interval.first_step);
+/// ```
 #[test]
 fn warm_frame_graph_with_200_transients_allocates_nothing() {
     let _guard = HEAP_LOCK.lock();
@@ -1118,8 +1157,18 @@ fn warm_frame_graph_with_200_transients_allocates_nothing() {
 /// segment, which keeps its room.
 ///
 /// Red-check: build `positions` in `DrawBatcher::fill_past_box` with `Vec`, or
-/// box the fills of `DrawSegment::shader_fills`, and the measured recording
-/// allocates.
+/// box each fill on its way into `DrawSegment::shader_fills`, and the measured
+/// recording allocates.
+/// ```diff
+/// src/record/batches/shader_fills.rs
+/// -        let positions: [[f32; 2]; 16] = std::array::from_fn(|i| [xs[i % 4], ys[i / 4]]);
+/// +        let positions: [[f32; 2]; 16] = Vec::from_iter((0..16).map(|i| [xs[i % 4], ys[i / 4]])).try_into().expect("16");
+/// ```
+/// ```diff
+/// src/record/batches/shader_fills.rs
+/// +        let fill = *std::hint::black_box(Box::new(fill));
+///          segment.shader_fills.push(&mut segment.budget, fill);
+/// ```
 #[test]
 fn warm_clipped_fragment_program_and_fill_past_box_allocate_nothing() {
     let _guard = HEAP_LOCK.lock();
@@ -1258,6 +1307,11 @@ fn warm_clipped_fragment_program_and_fill_past_box_allocate_nothing() {
 ///
 /// Red-check: name each call with a `format!` in `PipelineWarmup::step` and a call on an empty
 /// queue allocates.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+///      pub(crate) fn step(&mut self, budget: web_time::Duration) -> bool {
+/// +        let _named = std::hint::black_box(format!("a warm-up step of {budget:?}"));
+/// ```
 #[test]
 fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
     let _guard = HEAP_LOCK.lock();
@@ -1348,7 +1402,22 @@ fn step_warmup_after_completion_allocates_nothing_and_wakes_on_new_work() {
 /// walk allocates 0 bytes once warmed (ADR-0459 §4, ADR-0328).
 ///
 /// Red-check: clear `OverlayMarks` by replacing its `Vec`s instead of retaining
-/// capacity in `OverlayMarks::clear`, or allocate when `overlays.is_empty()`.
+/// capacity in `OverlayMarks::clear`, or allocate in a hook that is disarmed.
+/// ```diff
+/// src/painter/overlay_marks.rs
+///          self.overlays = DebugOverlays::NONE;
+/// -        self.recorded.clear();
+/// +        self.recorded = Vec::new();
+///          self.recorded_seen.clear();
+/// -        self.layer_bounds.clear();
+/// +        self.layer_bounds = Vec::new();
+/// ```
+/// ```diff
+/// src/painter/overlay_marks.rs
+///          if !self.overlay_marks.collects_layer_bounds() {
+/// +            let _scratch = std::hint::black_box(Vec::<DamageRect>::with_capacity(1));
+///              return;
+/// ```
 #[test]
 fn warm_debug_overlay_mark_collection_allocates_nothing() {
     use std::sync::Arc;
@@ -1749,6 +1818,12 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
 /// Red-check: construct a one-shot `version.subtree_cull(rect)` inside
 /// `walk_scene_with_scratch`, and the 12-boundary scene spills `SmallVec<8>`
 /// onto the heap on every warm walk.
+/// ```diff
+/// src/layers/walk.rs
+/// -    let mut cull =
+/// -        cull.map(|rect| version.subtree_cull_with(rect, std::mem::take(&mut scratch.cull)));
+/// +    let mut cull = cull.map(|rect| version.subtree_cull(rect));
+/// ```
 #[test]
 fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
     let _guard = HEAP_LOCK.lock();

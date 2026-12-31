@@ -1,0 +1,33 @@
+error[E0080]: evaluation panicked: a render object with a `hit_over_child` or a `hit_under_child` hook has no `hit` and no `hit_self` hook: the first two say all of where the node itself is hit
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<SaysItTwice>>::hit_test_raw_with_child_rects::{constant#4}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 (T::HOOKS.hit_over_child.is_none() && T::HOOKS.hit_under_child.is_none())
+  | |                     || (T::HOOKS.hit.is_none() && T::HOOKS.hit_self.is_none()),
+  | |                 "a render object with a `hit_over_child` or a `hit_under_child` hook has no `hit` and \
+  | |                  no `hit_self` hook: the first two say all of where the node itself is hit"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/node.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 (T::HOOKS.hit_over_child.is_none() && T::HOOKS.hit_under_child.is_none())
+  | |                     || (T::HOOKS.hit.is_none() && T::HOOKS.hit_self.is_none()),
+... |
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<SaysItTwice>>::hit_test_raw_with_child_rects`
+  --> tests/compile_fail/parts_say_where_a_node_is_hit.rs:20:49
+   |
+20 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(SaysItTwice {}));
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

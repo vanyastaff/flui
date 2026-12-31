@@ -155,6 +155,27 @@ fn miscovered(what: &str, map: Map, picture: Rect<f64>, pixels: &[[u8; 4]]) -> O
 ///
 /// Red-check: `ImageQuad::drawn` returning `exact` leaves whole pixels at every side; `part` and
 /// `on_outline` answering `ALL` open seams between the parts.
+/// ```diff
+/// src/record/image_quad.rs
+/// -        if smooth == SmoothSides::NONE {
+/// +        if true {
+/// ```
+/// ```diff
+/// src/record/image_quad.rs
+/// -            smooth: self.smooth.and(outline),
+/// +            smooth: SmoothSides::ALL,
+/// ```
+/// ```diff
+/// src/record/image_quad.rs
+/// -            left: part.left() <= whole.left(),
+/// -            top: part.top() <= whole.top(),
+/// -            right: part.right() >= whole.right(),
+/// -            bottom: part.bottom() >= whole.bottom(),
+/// +            left: true,
+/// +            top: true,
+/// +            right: true,
+/// +            bottom: true,
+/// ```
 #[test]
 fn a_picture_between_pixels_covers_its_sides_by_area() {
     let Some(renderer) = renderer_or_skip() else {
@@ -193,7 +214,11 @@ fn a_picture_between_pixels_covers_its_sides_by_area() {
             canvas.draw_image(solid(8, Color::WHITE), PICTURE, None);
         }),
     ];
-    let drawn_in_parts: [(&str, Draw); 2] = [
+    let drawn_in_parts: [(&str, Draw); 3] = [
+        ("past the side of a texture", |canvas| {
+            let strip = Image::from_rgba8(20_000, 2, vec![255; 20_000 * 2 * 4]);
+            canvas.draw_image(strip, PICTURE, None);
+        }),
         ("repeated", |canvas| {
             canvas.draw_image_repeat(solid(7, Color::WHITE), PICTURE, ImageRepeat::Repeat, None);
         }),
@@ -235,6 +260,11 @@ fn a_picture_between_pixels_covers_its_sides_by_area() {
 ///
 /// Red-check: leave `has_smooth_sides` out of `run_needs_portable`, and the device of one source
 /// darkens the sides of `Src`.
+/// ```diff
+/// src/replay/flush/coverage.rs
+/// -                (is_cut || draw.instance.has_smooth_sides()) && needs_portable(device, draw.mode)
+/// +                is_cut && needs_portable(device, draw.mode)
+/// ```
 #[test]
 fn a_side_between_pixels_is_mixed_as_its_mode_mixes_the_rest() {
     const SOURCE: Color = Color::rgba(0, 220, 40, 128);
@@ -329,6 +359,12 @@ fn whole_pixels_where_the_paint_or_the_atlas_asks_for_them() {
 ///
 /// Red-check: keep the grid under a moving matrix that scales, in `Ctm::concat`, and the image that
 /// grows has whole pixels alone.
+/// ```diff
+/// src/record/ctm.rs
+///                 } else {
+///                     self.draw *= *matrix;
+/// -                    self.grid = Grid::Off;
+/// ```
 #[test]
 fn an_image_that_grows_has_smooth_sides_and_one_that_slides_whole_pixels() {
     let Some(renderer) = renderer_or_skip() else {
@@ -363,6 +399,11 @@ fn an_image_that_grows_has_smooth_sides_and_one_that_slides_whole_pixels() {
 /// they are not drawn, since the damage of the picture does not hold them.
 ///
 /// Red-check: leave `in_box` out of `coveredBySides`, and the image reaches three pixels past its box.
+/// ```diff
+/// src/shaders/texture_instanced.wgsl
+/// -    return select(0.0, along.x * along.y, in_box);
+/// +    return along.x * along.y;
+/// ```
 #[test]
 fn a_sharp_corner_ends_where_the_damage_of_its_picture_does() {
     let Some(renderer) = renderer_or_skip() else {

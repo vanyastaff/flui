@@ -9,8 +9,11 @@ use super::{
 use crate::record::command_ir::LayerFilter;
 use flui_foundation::geometry::{Offset, Point, RRect};
 use flui_painting::{
-    paint::{BlendMode, BlurStyle, Clip, ColorMatrix, MaskFilter, Paint, Path},
-    styling::Color,
+    paint::{
+        BlendMode, BlurStyle, Clip, ColorMatrix, Image, ImageShader, MaskFilter, Paint, Path,
+        Shader, TileMode,
+    },
+    styling::{Color, ColorRamp},
 };
 
 const SIZE: (u32, u32) = (200, 140);
@@ -62,6 +65,11 @@ fn both(stage: &mut Stage, record: impl Fn(&mut FramePainter)) -> [Rendered; 2] 
 /// blender.
 ///
 /// Red-check: leave `CopyLevels::order` out of `RunOrder::join`.
+///
+/// ```diff
+/// src/record/run_order.rs
+/// -        self.levels.order(segment);
+/// ```
 #[test]
 fn a_page_of_layers_that_read_it_takes_one_copy() {
     let mut stage = Stage::new(SIZE);
@@ -110,10 +118,147 @@ fn a_page_of_layers_that_read_it_takes_one_copy() {
     }
 }
 
+/// The draw number `at` over `area`, under a mode that reads what is under it: a box, a gradient, a path, an image
+/// or a rounded box.
+fn mixed_draw(painter: &mut FramePainter, at: u32, area: Rect<f64>, mode: BlendMode) {
+    let paint = Paint::fill(Color::rgba(200, 90, 40, 220)).with_blend_mode(mode);
+    match at % 5 {
+        0 => painter.draw_rect(area, &paint),
+        1 => {
+            let across = Shader::LinearGradient {
+                from: Offset::new(area.left(), 0.0),
+                to: Offset::new(area.right(), 0.0),
+                ramp: ColorRamp::from([Color::RED, Color::BLUE]),
+                tile_mode: TileMode::Clamp,
+            };
+            painter.draw_rect(area, &paint.with_shader(across));
+        }
+        2 => {
+            let mut leaf = Path::new();
+            leaf.move_to(area.top_left());
+            leaf.quadratic_bezier_to(area.top_right(), area.bottom_right());
+            leaf.quadratic_bezier_to(area.bottom_left(), area.top_left());
+            leaf.close();
+            painter.draw_path(&leaf, &paint);
+        }
+        3 => {
+            let image = Image::from_rgba8(4, 4, [200, 90, 10, 255, 10, 60, 220, 128].repeat(8));
+            painter.draw_image(&image, area, mode);
+        }
+        _ => painter.draw_rrect(RRect::from_rect_circular(area, 8.0), &paint),
+    }
+}
+
+/// A page of cards that each hold one draw under a mode that reads what is under it costs what a page of layers
+/// under such modes does: a pass for the draws, one for all that lies under them, a copy, and one for the rest.
+///
+/// Red-check: mix the layer of a draw by `SrcOver`.
+///
+/// ```diff
+/// src/painter/layer.rs
+/// -            GroupComposite::new(1.0, mode),
+/// +            GroupComposite::new(1.0, BlendMode::SrcOver),
+/// ```
+#[test]
+fn a_page_of_draws_that_read_it_takes_one_copy() {
+    let mut stage = Stage::new(SIZE);
+    let modes = [
+        BlendMode::Overlay,
+        BlendMode::Luminosity,
+        BlendMode::Darken,
+        BlendMode::SoftLight,
+    ];
+    let page = |painter: &mut FramePainter, in_layers: bool| {
+        painter.draw_rect(PAGE, &Paint::fill(Color::rgb(240, 240, 235)));
+        for at in 0..24 {
+            ground(painter, at);
+            let mode = modes[at as usize % modes.len()];
+            let area = card(at).inflate(-2.4, -3.3);
+            if in_layers {
+                painter.save_layer(None, &Paint::fill(Color::BLACK).with_blend_mode(mode));
+                mixed_draw(painter, at, area, BlendMode::SrcOver);
+                painter.restore_layer();
+            } else {
+                mixed_draw(painter, at, area, mode);
+            }
+        }
+    };
+    let [apart, shared] = both(&mut stage, |painter| page(painter, false));
+    let [layers, _] = both(&mut stage, |painter| page(painter, true));
+    for one in [&apart, &shared] {
+        let (worst, ..) = farthest(&layers.pixels, &one.pixels);
+        assert!(worst <= 1, "{worst} levels off");
+    }
+    let work = shared.work;
+    let costs = (work.render_passes, work.texture_copies);
+    assert_eq!(costs, (3, 1), "{:?} apart", apart.work);
+}
+
+/// A fill by an image shader has one blend source on every device. Under `Multiply` a page of them costs what a page
+/// of layers does: a pass for the fills and one for the page, which mixes them with no copy on a device with two.
+///
+/// Red-check: ask the blend sources of the device alone.
+/// ```diff
+/// src/painter/layer.rs
+/// -let sources = if is_shaded {
+/// +let is_shaded = false;
+/// +let sources = if is_shaded {
+/// ```
+#[test]
+fn shaded_fills_under_multiply_share_the_passes_of_the_page() {
+    let pattern = [
+        [200, 90, 10, 255],
+        [10, 60, 220, 128],
+        [90, 200, 40, 255],
+        [250, 250, 250, 60],
+    ];
+    let image = Image::from_rgba8(2, 2, pattern.concat());
+    let shader = Shader::image(ImageShader::from_image(
+        image,
+        TileMode::Repeat,
+        TileMode::Repeat,
+    ));
+    let fill = Paint::fill(Color::WHITE).with_shader(shader);
+    let page = |painter: &mut FramePainter, in_layers: bool| {
+        painter.draw_rect(PAGE, &Paint::fill(Color::rgb(240, 240, 235)));
+        for at in 0..24 {
+            ground(painter, at);
+            let area = RRect::from_rect_circular(card(at).inflate(-2.4, -3.3), 6.0);
+            let multiply = Paint::fill(Color::BLACK).with_blend_mode(BlendMode::Multiply);
+            if in_layers {
+                painter.save_layer(None, &multiply);
+                painter.draw_rrect(area, &fill);
+                painter.restore_layer();
+            } else {
+                painter.draw_rrect(area, &fill.clone().with_blend_mode(BlendMode::Multiply));
+            }
+        }
+    };
+    for two in [false, true] {
+        let Some(mut stage) = Stage::with_two_blend_sources(two, SIZE) else {
+            continue;
+        };
+        let [_, layers] = both(&mut stage, |painter| page(painter, true));
+        let [_, fills] = both(&mut stage, |painter| page(painter, false));
+        let (worst, ..) = farthest(&layers.pixels, &fills.pixels);
+        assert_eq!(worst, 0, "{worst} levels off");
+        let costs = |work: flui_foundation::GpuWork| (work.render_passes, work.texture_copies);
+        assert_eq!(costs(fills.work), costs(layers.work));
+        let expected = if two { (2, 0) } else { (3, 1) };
+        assert_eq!(costs(fills.work), expected);
+    }
+}
+
 /// Layers that lie on each other each read what the one before left, and what is drawn between two of
 /// them is under the second alone.
 ///
 /// Red-check: have `CopyLevels` give a quad that reads the level of what is under it.
+///
+/// ```diff
+/// src/record/run_order/copy_levels.rs
+/// -            let level = self.raised.level_under(ink) + usize::from(reads);
+/// +            let level = self.raised.level_under(ink);
+/// ```
 #[test]
 fn layers_on_each_other_read_one_another() {
     let mut stage = Stage::new(SIZE);
@@ -200,6 +345,19 @@ fn filters_nested_layers_and_shadows_read_what_is_under_them() {
 ///
 /// Red-check: have `CopyLevels` order such draws by what is under them, as the others, or have
 /// `are_smoothed` answer `false`.
+///
+/// ```diff
+/// src/record/run_order/copy_levels.rs
+/// -        if segment.run_draws_tessellated_edges(&run.kind) {
+/// +        if false && segment.run_draws_tessellated_edges(&run.kind) {
+/// ```
+///
+/// ```diff
+/// src/record/run_order.rs
+/// -    (runs.iter()).any(|run| segment.run_draws_tessellated_edges(&run.kind))
+/// +    let _ = (segment, runs);
+/// +    false
+/// ```
 #[test]
 fn shapes_that_share_an_edge_stay_in_one_pass() {
     let mut stage = Stage::new(SIZE);
@@ -239,6 +397,12 @@ fn shapes_that_share_an_edge_stay_in_one_pass() {
 /// Draws of one run that lie by turns on such a layer and beside it are not drawn one by one.
 ///
 /// Red-check: raise `MAX_PIECES` of `copy_levels` past 40.
+///
+/// ```diff
+/// src/record/run_order/copy_levels.rs
+/// -const MAX_PIECES: usize = 8;
+/// +const MAX_PIECES: usize = 64;
+/// ```
 #[test]
 fn a_run_is_cut_into_few_pieces() {
     let mut stage = Stage::new(SIZE);
@@ -264,6 +428,12 @@ fn a_run_is_cut_into_few_pieces() {
 /// Opaque boxes go on hiding what lies under them on a page with such a layer.
 ///
 /// Red-check: ask `is_drawn_among_occluders` of every run of the segment.
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -            && (runs.iter()).all(|run| is_drawn_among_occluders(device, segment, run));
+/// +            && (segment.runs.iter()).all(|run| is_drawn_among_occluders(device, segment, run));
+/// ```
 #[test]
 fn opaque_boxes_hide_the_page_under_a_layer_that_reads_it() {
     let mut stage = Stage::new(SIZE);

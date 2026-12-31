@@ -15,6 +15,11 @@
 - **Related:** [ADR-0328](ADR-0328-a-frame-s-scratch-memory-comes-from-the-owner-s-frame-arena.md)
   (the pass's scratch memory), [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md) (an
   annotation that joins the control below it)
+- **Revised:** 2026-12-31: §2 keeps the node of a row that an edge of the window cuts and tells its
+  rect anew, asks nothing of the cache's clip about a row that can be scrolled to, and compares what
+  siblings share once; such a row was described again, and each child was compared alone.
+  It also keeps a node that a layout went through and left as it was; a laid-out node was described
+  again with all it holds beside the change.
 - **Sources:** `flutter/flutter@3.50.4`, `packages/flutter/lib/src/rendering/object.dart:6119-6153`,
   `:6222-6237` and `:6471-6479`, `semantics/semantics.dart:2907-2937`, and its issues
   [#189124](https://github.com/flutter/flutter/issues/189124),
@@ -113,11 +118,26 @@ when all of this holds:
 - each clip above it leaves the same of it. On each axis the clip either moved with the subtree or
   covers its reach, then and now; or the clip misses the reach then and now; or it is empty then and
   now. The reach is what meets the clip: the rects below, down to the next clip that narrows this
-  one, and that clip's own rect. A feed's row of cards, wider than the window, thus keeps its nodes;
+  one, and that clip's own rect. A feed's row of cards, wider than the window, thus keeps its nodes.
+  The clip of a scroll cache is not asked about a subtree under a node that can scroll to what is in
+  it, since it takes nothing from one;
 - its nodes are in the arena. A page a modal barrier covered lost them with nothing in it marked.
 
+A subtree that can be scrolled to and that only the paint clip leaves another part of is kept too, when
+all its nodes follow the clips: a node without children, whose merged content has an area inside its
+unclipped rect, under no clip of the subtree's own. The clip then decides nothing of it but its rect and whether
+it is shown. The pass works both out from the unclipped rect the node carries, gives them to the node
+in the arena and records the subtree as it is cut now. The records of what lies inside the subtree stay
+as they were, so each has the rect it was made with, and a node the arena has cut otherwise is cut
+again when such a record is asked. Any other subtree at the edge is walked.
+
+The children that a parent only offsets, and clips nothing of, are all under one transform but for its
+translation, one set of clips and one context. The walk compares those with the record of the first of
+them. The next ones whose records name the same surroundings are asked only whether the clips take
+anything from what they reach, before the move or after it.
+
 A child has a record where its parent has other children. An only child is walked with its parent and
-gets one when either of the two is marked, and keeps it from then on: another mark is likely to
+gets one when either of the two is marked or the parent is laid out, and keeps it from then on: another mark is likely to
 follow, as in an animation, so from its second frame on a slide keeps all it moves with one lookup
 and stops at the node that moved. An only child of more than eight nodes gets none, since its record
 would cost each pass as much as the records of its own children do.
@@ -150,6 +170,18 @@ excluded panel hides a mark from the walk, and the pass that shows the panel aga
 before the change.
 The table is taken out for the time the arena changes, so a panic there leaves none and the next
 pass walks everything, and it is emptied when semantics is turned off or the owner is replaced.
+
+A layout goes through every node between what changed and the nearest box whose size does not depend on it,
+and leaves most of them as they were. While the layouts since the last pass went through at most 64 nodes
+in all (`MOST_LAID_OUT`) and none failed, the pass is told which ones, and a laid-out node is not a marked one:
+it may stand like a node above a mark. It has to form nothing itself and to author no region, and to be as
+it was when a pass last described it (`Arrangement`): at the same rect, with the same children in the same
+order, each where it stood. The place comes from there and not from the record of the child, since a child
+that was kept while it moved has its old one. Each child has to be under the surroundings its own record names
+and either to have kept its layout or to lead to a change itself. An only child of more than eight nodes has
+no record, so the arrangement holds its surroundings too. A pass notes the arrangement of the laid-out nodes
+it describes, so the first change of a label describes the column around it and the next ones do not. A
+laid-out node that forms something is described again, and what it holds is asked in turn.
 
 One tolerance, 2⁻²⁰ of a logical pixel, decides whether two edges meet, whether a clip leaves
 anything of a rect, and whether a node moved. The walk and the table compare with the same one, so
@@ -245,6 +277,16 @@ The runs of the lazy list lie between 68 and 112: the ones above the bar of 90 a
 the frame without semantics took 36 to 41 as well. What the pane adds is its own painting, which a
 scroll beside it repeats with semantics off too.
 
+What the assembly and the publication take of a frame that scrolls rows of three texts by 3 pixels, in
+millions of instructions over four frames, release build, as callgrind counts them
+(`perf_a_row_that_only_moved_costs_the_semantics_walk_no_allocation`), before and after §2 kept the
+rows at the edges and compared what siblings share once:
+
+| Page | Semantics, before | Semantics, now | Whole frames, before | Whole frames, now |
+|---|---|---|---|---|
+| A column of 200 rows | 6.04 | 4.96 | 7.87 | 6.78 |
+| A lazy list | 2.28 | 1.08 | 3.18 | 1.97 |
+
 ### Consequences
 
 - Good, because a scroll costs the rows that cross an edge, plus one lookup for each row the walk
@@ -280,8 +322,8 @@ scroll beside it repeats with semantics off too.
 - `crates/flui-rendering/tests/described_scroll_position.rs` publishes what a layout commits to a scroll
   position in the frame of that layout, and a write although a listener of it panics.
 - `crates/flui-widgets/tests/perf.rs` holds the described and delivered nodes of a scrolled frame of
-  the three pages and of a feed of card rows to a baseline file, and `benches/scroll_frame.rs`
-  measures the times.
+  the three pages and of a feed of card rows to a baseline file, and the heap use of the column and
+  the list, where a row that only moved asks for nothing; `benches/scroll_frame.rs` measures the times.
 - `crates/flui-semantics/tests/moved_content.rs` feeds each incremental update that reshapes the
   tree to `accesskit_consumer::Tree` and compares it with a full one. A handler that registers nodes
   as the AT-SPI adapter does holds exactly the nodes the filter leaves in, after each step of a

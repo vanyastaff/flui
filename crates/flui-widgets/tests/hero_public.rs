@@ -96,8 +96,12 @@ fn seeded() -> NavigatorHandle {
 /// This is the **automatic** path: no controller is attached by hand. A shuttle proves
 /// the Navigator created its own default controller.
 ///
-/// Red-check: delete the `None => { … observers.push(HeroController::new()) }` arm from
-/// `NavigatorState::init_state` — no controller, no shuttle, `max == 0`.
+/// Red-check: install no default controller (no shuttle flies).
+/// ```diff
+/// src/navigator/navigator.rs
+/// -                    if already_manual {
+/// +                    if true {
+/// ```
 pub(crate) fn a_hero_push_flight_runs_and_settles() {
     let vsync = Vsync::new();
     let navigator = seeded();

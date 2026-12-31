@@ -33,7 +33,7 @@
 //! Per ADR-0013, [`FlowDelegate::repaint`] returns an optional `Listenable`
 //! that [`RenderBox::attach`] subscribes to (marking this node needing paint
 //! on notify) and [`RenderBox::detach`] tears down; a delegate swap migrates
-//! the subscription (as `RenderCustomPaint` does).
+//! the subscription.
 //!
 //! # Coordinate mapping
 //!
@@ -100,8 +100,7 @@ impl FlowPresentation {
 /// hit-testing reads what paint presented.
 // NOT `Clone`: holds live per-node lifecycle state (a `LocalRenderInvalidationHandle` bound to
 // its `RenderId` + a repaint-`Listenable` subscription id). Cloning would
-// duplicate an id the clone does not own — move-only, like `RenderCustomPaint`
-// (the ADR-0013 sibling).
+// duplicate an id the clone does not own: move-only.
 #[derive(Debug)]
 pub struct RenderFlow {
     delegate: Rc<dyn FlowDelegate>,
@@ -428,14 +427,14 @@ impl RenderBox for RenderFlow {
     /// `set_clip_behavior` across `Clip::None` is a layer-COUNT change and
     /// stays a structural `PAINT` — the one clip producer whose clip can
     /// appear and disappear.
-    fn paint_effects(&self, size: Size) -> PaintEffects {
+    fn paint_effects(&self, size: Size) -> Option<PaintEffects> {
         if self.clip_behavior == Clip::None {
-            return PaintEffects::NONE;
+            return None;
         }
-        PaintEffects::NONE.with_clip(PaintClip::Rect {
+        Some(PaintEffects::NONE.with_clip(PaintClip::Rect {
             rect: Rect::from_origin_size(Point::ZERO, size),
             behavior: self.clip_behavior,
-        })
+        }))
     }
 
     fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {

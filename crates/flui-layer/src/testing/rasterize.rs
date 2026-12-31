@@ -7,7 +7,7 @@
 //! `HeadlessRenderer`, the kit's `golden` feature draws a held frame through
 //! it, and the facade's `golden` feature hands the one to the other.
 
-use crate::LayerTree;
+use crate::{LayerTree, TrackTime};
 
 /// The adapter a [`Rasterize`] draws on, as its renderer reports it: the
 /// fields a golden record names (ADR-0400 §6).
@@ -44,12 +44,18 @@ pub trait Rasterize {
     /// The adapter the frames are drawn on.
     fn adapter(&self) -> RasterAdapter<'_>;
 
-    /// Draws `tree` into a target of `size` device pixels and returns it as
-    /// tightly packed RGBA8, top row first: `size.0 * size.1 * 4` bytes.
+    /// Draws `tree` into a target of `size` device pixels, its tracks sampled
+    /// at `at`, and returns it as tightly packed RGBA8, top row first:
+    /// `size.0 * size.1 * 4` bytes.
     ///
     /// # Errors
     ///
     /// When the renderer refuses the size or cannot draw or read back the
     /// frame.
-    fn rasterize(&self, tree: &LayerTree, size: (u32, u32)) -> Result<Vec<u8>, RasterizeError>;
+    fn rasterize(
+        &self,
+        tree: &LayerTree,
+        size: (u32, u32),
+        at: TrackTime,
+    ) -> Result<Vec<u8>, RasterizeError>;
 }

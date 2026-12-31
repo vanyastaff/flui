@@ -78,8 +78,8 @@ pub(crate) struct Policy {
     pub(crate) mode: OutputMode,
     /// Quiet / normal / verbose.
     pub(crate) verbosity: Verbosity,
-    /// Whether prompts and hot-keys may be used.
-    pub(crate) interactive: bool,
+    /// Why prompts and hot-keys may not be used, whatever the mode.
+    pub(crate) unattended: Option<Unattended>,
 }
 
 static POLICY: OnceLock<Policy> = OnceLock::new();
@@ -96,11 +96,11 @@ pub(crate) fn install(
     non_interactive: bool,
 ) {
     apply_color(color);
-    let interactive = !non_interactive && environment_allows_interaction();
+    let unattended = unattended_environment().or(non_interactive.then_some(Unattended::Told));
     let _ = POLICY.set(Policy {
         mode,
         verbosity,
-        interactive,
+        unattended,
     });
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn policy() -> Policy {
     POLICY.get().copied().unwrap_or(Policy {
         mode: OutputMode::Human,
         verbosity: Verbosity::Normal,
-        interactive: environment_allows_interaction(),
+        unattended: unattended_environment(),
     })
 }
 
@@ -125,21 +125,64 @@ pub(crate) fn is_quiet() -> bool {
     is_json() || policy().verbosity == Verbosity::Quiet
 }
 
-/// `true` when the CLI may prompt or read hot-keys.
-///
-/// Requires a terminal on stdin and stderr, no `CI` variable (any value,
-/// the convention every CI vendor follows), no `FLUI_NON_INTERACTIVE`, no
-/// `--non-interactive`, and human mode — a JSON consumer is a program.
-pub(crate) fn is_interactive() -> bool {
-    let policy = policy();
-    policy.interactive && policy.mode == OutputMode::Human
+/// Why no one is asked: the words an error says it in, after what is not done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unattended {
+    /// `CI` is set.
+    Ci,
+    /// The user said so.
+    Told,
+    /// The output goes to a program.
+    Json,
+    /// Standard input or standard error is no terminal.
+    NoTerminal,
 }
 
-fn environment_allows_interaction() -> bool {
-    if std::env::var_os("CI").is_some() || std::env::var_os("FLUI_NON_INTERACTIVE").is_some() {
-        return false;
+impl Display for Unattended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ci => "under CI (the variable `CI` is set)",
+            Self::Told => "with `--non-interactive` or the variable `FLUI_NON_INTERACTIVE`",
+            Self::Json => "with `--json`",
+            Self::NoTerminal => "without a terminal",
+        })
     }
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// `true` when the CLI may prompt or read hot-keys: nothing is [`unattended`].
+pub(crate) fn is_interactive() -> bool {
+    unattended().is_none()
+}
+
+/// Why the CLI may not prompt, `None` where it may.
+///
+/// Prompting requires a terminal on stdin and stderr, no `CI` variable (any value,
+/// the convention every CI vendor follows), no `FLUI_NON_INTERACTIVE`, no
+/// `--non-interactive`, and human mode — a JSON consumer is a program.
+pub(crate) fn unattended() -> Option<Unattended> {
+    let policy = policy();
+    let by_mode = (policy.mode == OutputMode::Json).then_some(Unattended::Json);
+    policy.unattended.or(by_mode)
+}
+
+fn unattended_environment() -> Option<Unattended> {
+    unattended_by(
+        |name| std::env::var_os(name).is_some(),
+        || std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+    )
+}
+
+fn unattended_by(
+    is_set: impl Fn(&str) -> bool,
+    is_terminal: impl FnOnce() -> bool,
+) -> Option<Unattended> {
+    if is_set("CI") {
+        Some(Unattended::Ci)
+    } else if is_set("FLUI_NON_INTERACTIVE") {
+        Some(Unattended::Told)
+    } else {
+        (!is_terminal()).then_some(Unattended::NoTerminal)
+    }
 }
 
 /// Resolve `--color` together with the conventional environment switches.
@@ -174,10 +217,30 @@ fn apply_color(choice: ColorChoice) {
 // JSON events
 // ============================================================================
 
-/// `path` as an event holds it: JSON is text, so what is not Unicode in a file's name is `U+FFFD`
+/// `path` as an event holds it, and a line for a person: what is not Unicode in a file's name is `U+FFFD`
 /// there. `json!` of the path itself panics on such a name.
 pub(crate) fn path(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        without_verbatim(&path)
+    } else {
+        path.into_owned()
+    }
+}
+
+/// `path` as a person writes it: without the `\\?\` that Windows puts before a canonical path, where the
+/// rest names the same file without it.
+fn without_verbatim(path: &str) -> String {
+    let Some(rest) = path.strip_prefix(r"\\?\") else {
+        return path.to_owned();
+    };
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return format!(r"\\{share}");
+    }
+    match rest.as_bytes() {
+        [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => rest.to_owned(),
+        _ => path.to_owned(),
+    }
 }
 
 /// Emit one NDJSON event on stdout. A no-op in human mode.
@@ -571,5 +634,39 @@ pub(crate) mod prompt {
                 .default(false)
                 .interact_on_opt(&Term::stderr()),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Unattended, unattended_by, without_verbatim};
+
+    #[test]
+    fn a_canonical_path_of_windows_is_shown_as_one_writes_it() {
+        for (canonical, shown) in [
+            (r"\\?\C:\app\a.png", r"C:\app\a.png"),
+            (r"\\?\UNC\host\share\a.png", r"\\host\share\a.png"),
+            // Without its prefix it names nothing.
+            (r"\\?\Volume{4c1b}\a.png", r"\\?\Volume{4c1b}\a.png"),
+            (r"C:\app\a.png", r"C:\app\a.png"),
+            ("/app/a.png", "/app/a.png"),
+        ] {
+            assert_eq!(without_verbatim(canonical), shown);
+        }
+    }
+
+    #[test]
+    fn a_prompt_is_refused_for_the_reason_there_is() {
+        let by = |set: &'static [&str], is_terminal| {
+            unattended_by(|name| set.contains(&name), || is_terminal)
+        };
+        assert_eq!(by(&[], true), None);
+        assert_eq!(by(&[], false), Some(Unattended::NoTerminal));
+        assert_eq!(by(&["CI"], true), Some(Unattended::Ci));
+        assert_eq!(
+            by(&["CI", "FLUI_NON_INTERACTIVE"], false),
+            Some(Unattended::Ci)
+        );
+        assert_eq!(by(&["FLUI_NON_INTERACTIVE"], true), Some(Unattended::Told));
     }
 }

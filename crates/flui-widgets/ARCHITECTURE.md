@@ -540,6 +540,39 @@ text yet, and report a `None` between two places.
 `a_replaced_text_leaves_its_anchor_no_frame_without_a_place`,
 `a_callback_that_never_settles_is_reported_with_its_anchor`.
 
+### The limits of a text are a scope of their own, apart from its style
+
+**Choice:** `DefaultTextLimits` provides the line limit and the overflow of the `Text`s below, and
+`DefaultTextStyle` the style and the alignment. A scope of limits replaces the one above it whole:
+`new` takes both, and `merge` reads those above and changes one.
+`DefaultTextBreaks` is a third, for the hyphens and the word break (ADR-0631): they follow the languages of an
+application and are said once around it, while limits are set for one toolbar.
+
+**Why:** Flutter's `DefaultTextStyle` holds all four
+(`flutter/flutter@3.50.1 packages/flutter/lib/src/widgets/text.dart:63-73`), and each component that
+styles its texts inserts one, so a limit set for a toolbar or a table ends at the first card, row or
+button in it. A style that read the scope above for what it leaves unset would cost each
+`DefaultTextStyle` a second element, or each `Text` a dependency on every style above it. The text
+pays one more lookup instead, and a subtree that sets limits one element.
+**Test:** `a_text_takes_the_limits_around_it`, `merged_limits_change_what_they_name`,
+flui-material's `limits_reach_the_texts_of_components`.
+
+### A text says that it is cut after the frame, to a handle that counts
+
+**Choice:** `RenderParagraph::is_cut` answers from the committed layout with the judgement
+`content_fit` makes, and a `TextCutListener` hears a change of it inside layout. `TextCut` holds how
+many of the texts given it are cut and queues one write of a signal in the post-frame lane. A text's
+claim is dropped in `dispose` or when a rebuild takes the handle away, which takes the text out of the
+count. It asks the window that reads the answer for a frame, since the text may stand in another.
+
+**Why:** a callback with the layout, as Compose's `onTextLayout`, runs in the middle of the frame,
+where nothing may be written; and a flag each text wrote would hold what the last one said, so a cut
+text that replaces another would show the button gone for a frame. Reading the answer is reading a
+signal, so only what reads it is built again.
+**Test:** `what_is_built_from_a_cut_text_stands_while_it_is_cut`,
+`a_handle_answers_for_the_texts_that_hold_it_now`,
+`a_replaced_text_leaves_no_build_with_another_answer`, `a_text_in_another_window_reports_its_cut`.
+
 ### Controlled catalog inputs
 
 `Slider` and `Disclosure` implement ADR-0124. Input proposes values through
@@ -564,10 +597,11 @@ body remains a separate subtree; indicator direction uses the header allocation.
 ### Activity indicator paint isolation
 
 ActivityIndicator owns a repaint boundary around its animated CustomPaint.
-Its geometry and semantics stay unchanged while each tick updates only its
-boundary's content certificate. `indicator_ticks_preserve_surrounding_paint_content`
-observes a moving arc alongside an unchanged surrounding certificate through
-the mounted widget's submitted layer tree. The keyed permission-migration
+Its geometry and semantics stay unchanged while it moves. The raster side draws
+the arc at each tick and no content changes (ADR-0606). Where the tree paints it,
+under a clock slowed or paused, a tick changes the content version of its own
+boundary alone: `indicator_ticks_preserve_surrounding_paint_content` observes a
+moving arc beside an unchanged surrounding. The keyed permission-migration
 cases also exercise nested isolation across pause, relocation and resumption.
 
 ## Images
@@ -765,7 +799,9 @@ the lifecycle fault boundary retires both owners and a fresh collapse completes.
 `AnimatedContainer` uses the same independent property ownership for alignment,
 insets, Oklab color and both sizes. The color is a `TrackedMotion`, stated as a motion track where the
 raster side can draw it, and staged in one `MotionUpdate` with the others, so a refused motion leaves all of them
-as they were. Its transform has separate normalized motion
+as they were. Its decoration is a `SentMotion`, staged in the same update: a
+`DecorationTrack`, or the tree's where the borders inset the child differently, since the child moves
+with them (`a_container_moves_its_child_with_the_border_that_insets_it`). Its transform has separate normalized motion
 and a concrete `TransformTween` using ADR-0149 decomposition. Changing color
 does not restart size or transform. Matrix replacement guarantees C⁰ continuity;
 numeric components retain C¹ motion. Absent endpoints snap. Non-finite initial
@@ -1044,12 +1080,12 @@ put it on something the widget owns — reached through ADR-0086's lane payload.
   `on_long_press` through these handlers, so they run synchronously in the
   drain, like a raw `Semantics` handler.
 
-**A rebuild with a fresh closure costs no semantics update.** The
-configuration compares handlers with `Rc::ptr_eq`
-(`crates/flui-semantics/src/configuration.rs`). The per-node ticket handler is
+**A rebuild with a fresh closure costs no semantics update.** The routed
+actions compare their one handler by identity (`RoutedActions`,
+`crates/flui-objects/src/proxy/semantics.rs`). The per-node ticket handler is
 minted once, at mount, and reused by every update, which replaces only the
 lane's table under the same ticket; so a closure literal in `build` leaves the
-mounted configuration equal and `set_configuration` answers `NONE`, and the
+declared actions equal and the update marks nothing, and the
 action runs the rebuilt closure
 (`rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_the_new_one`).
 
@@ -1456,6 +1492,15 @@ go to the ends, Enter, Space and a click choose. Choosing closes the menu
 before the command runs, so a panicking command leaves no menu open; the
 panic reaches the caller. Unmounting the area removes its route.
 
+A menu longer than its room scrolls inside its surface (`SingleChildScrollView::part_of_menu`). The
+scroll view takes neither the focus nor a key, so the arrows go from line to line and Space chooses,
+and while the lines fit it is no scroll view to a finger or a screen reader. A scroll that starts
+closes the submenus of that menu, whose lines go away from them; a key that opens the submenu of a
+line out of view brings the line back first. Pinned by `a_menu_longer_than_the_window_scrolls`,
+`a_submenu_of_a_menu_that_scrolls_stands_beside_its_line`, `a_dragged_menu_keeps_its_keys`,
+`a_key_opens_the_submenu_of_a_line_scrolled_out_of_view` and `a_submenu_that_scrolls_stays_open` in
+`tests/submenus.rs`.
+
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
 and down. Its route places it by a `PopupPlacement` (`PopupRoute::anchored`): on a popup of the
@@ -1639,11 +1684,11 @@ reach the row builds every row between the viewport and it (ADR-0265). **Tests:*
 
 ### The focus ring is two bands inside the control, shown only for visible focus
 
-**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) sets
+**Choice:** an interactive control built with `InteractiveNode::focus_ring` (as `InkWell` is) with the control's outline sets
 its `RenderInteractive`'s ring while its node has visible focus (a key, traversal or assistive
 technology moved it), so a pointer press leaves no ring; the `FocusRing` widget draws the same
 bands around any child under a `Focus`. The ring is painted after the child and inside the
-control's box, so a neighbour painted later cannot cover it: an outer band along the edge and an inner band within it, by
+control's box, so a neighbour painted later cannot cover it: an outer band along the outline and an inner band within it, by
 default 2 px black and 3 px white (`FocusRingStyle::BUILT_IN`), so one
 band contrasts with any fill and, alone, covers the area WCAG 2.4.13 asks of a focus indicator (a 2 px band along the edge) on a control of at least 24 by 24 px. The style is inherited from `DefaultFocusRingStyle`; Material's
 `Theme` installs one from `ThemeData::focus_ring` (its `on_surface` outside its `surface`), and
@@ -1682,6 +1727,27 @@ of its own, since the field has both. The keys that move by line are one table
 by platform (`editable_text/line_keys.rs`); what they do is `RenderEditable`'s
 answer, since only the layout knows the lines. The family `many_line_editing`
 (`tests/editable_text_lines.rs`) pins each rule.
+
+### A field brings its caret into view in the page after the frame
+
+**Choice:** the scopes around a field (`RevealTarget`: a scrollable, a collapsing header, a scene)
+are moved by `editable_text/page_reveal.rs` once a frame is laid out, since a field cannot correct
+an ancestor's offset from inside its own layout. It asks for the line of the caret, or the whole
+height of a field of one line, as the field takes the focus from the keyboard or the program, as its
+caret, text or controller changes, and as the page loses room (`RevealTarget::room`), which is how a
+keyboard that a scaffold takes out of the insets is seen. The 20 px above and below the line, as
+Flutter's `EditableText.scrollPadding`, go to the scopes beside the rectangle (`clearance`): a
+scrollable that moves leaves them, a header that shows the line does not expand for them, and there
+are none to the sides, where they would turn the page of a pager.
+
+A scroll takes no room, so the page stays where the user put it: a header answers with its expanded
+extent for what is in it, and gives the body under it what it covers of the body. A contact in the
+field brings nothing into view, and neither does the focus a field takes by a press on its box or its
+padding (`FocusCause::Press`), so no press moves the text from under the finger; room lost meanwhile
+is answered when it lifts, unless the field does not show its caret. The cursor-area loop looks at the room while an input method serves the
+field; a field that takes no edit has no loop, so a page that loses room does not follow it.
+
+**Tests:** `tests/editable_text_page.rs`.
 
 ### Focused document selection uses the normal action chain
 
@@ -1758,10 +1824,11 @@ technology are undone alike, and none of them records anything. A composition is
 it ends, so it is one step, and nothing is undone while one is active. A step keeps what stood at one
 place and what replaced it, found around the selections, so of two equal letters the typed one is
 taken back. The placeholders of the two are in the step with their ids and contents, so an undo puts
-back the one that was there, and a step that holds one joins no other. Letters typed up to the next
-word join into one step, as do characters deleted one after another: each write says how much it put
-in place of how much, so a word put in place of a word joins neither, though one letter tells them
-apart, where the host tells what was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
+back the one that was there, and a step that put one in or deleted one joins no other. Letters typed
+up to the next word join into one step, which holds the selection the first was typed over, as do
+characters deleted one after another: each write says how much it put in place of how much, so a word
+put in place of a word joins neither, though one letter tells them apart, where the host tells what
+was written ([gaps](../../docs/gaps.md#no-text-input-on-mobile-and-the-web)).
 A thousand steps are kept, and about a mebibyte of their text. `set_text`, `set_value` and
 `clear` put another value in the field and begin another history.
 
@@ -1774,11 +1841,29 @@ to a plain model of the controller.
 pause and undoes whatever happened to fall in it; and recording in the key handler, which misses the
 edits of an input method.
 
+### A caret goes to a side of the screen, a selection along the text
+
+Left and Right without Shift move the caret of a field to the side they name, over whatever is
+painted there: on in the text or back in it, by the direction of the word
+(`TextPainter::step_to_side`). By word a step stops where the text turns. An arrow leaves a selection on
+one line at the end painted on that side, and one over several lines at its end in the text; a word key
+goes on from the caret, on Apple platforms from that end. Flutter 3.50.4 steps by offset, so over English
+in a Hebrew line Left goes right; GTK 4 and Firefox move as FLUI does.
+
+With Shift the moving end goes by offset, in a field and in a `SelectionArea` alike: what is selected
+is one stretch of the text, and an end stepped by what is painted makes it jump where the text turns.
+Firefox extends by offset too (`bidi.edit.caret_movement_style` 2). Which side is on in the text is how
+the paragraph of the anchor reads (`TextPainter::reading_direction`): the way of its words and numbers
+where they all read one way, and the application's in one that turns. So English in a right-to-left
+application is selected as English is, and Left and Shift+Left can differ only over text painted against
+its paragraph. The keys to an end of the line follow the paragraph the same way.
+
 ### An Apple field answers the keys of the Cocoa text system
 
 On macOS and iOS a field takes the keys every text field of the system takes: Command with
 an arrow to the ends of the line and of the text, Option+Up and Option+Down by paragraph,
-Command+Backspace to the line's start, Up and Down to the ends of a field of one line,
+Command+Backspace and Command+Delete to the line's start and end, Up and Down to the ends of
+a field of one line,
 and Control with a letter (A, E, F, B, P, N, V, H, D, K, Y, T, O). Option with Left, Right,
 Backspace and Delete goes from word to word over the punctuation between them, to the start of
 one or the end of the next (`flui_painting::text_boundaries::previous_lettered_word_start`,
@@ -1798,8 +1883,9 @@ these keys first.
 ### Clipboard bindings come from `DefaultFocusTraversal`
 
 **Choice:** `DefaultFocusTraversal`, which `app_root` installs above every
-application root, binds the three chords (Cmd on macOS and iOS, Control
-elsewhere — a pure table resolved in each build from
+application root, binds the chords (Cmd with a letter on macOS and iOS, Control
+with a letter, Ctrl+Insert and Shift+Insert
+elsewhere: a pure table resolved in each build from
 `PlatformConvention::of`). The chord resolves at the
 primary focus like the traversal keys: an `EditableText` answers it on its own
 node, and with no text field focused nothing does, so the chord keeps
@@ -2021,7 +2107,7 @@ Raw text-store/IME scalar selection remains exact under ADR-0090.
 **Tests:** `insertion_keeps_the_caret_after_the_joined_combining_cluster`,
 `deleting_a_separator_keeps_the_caret_after_the_joined_flag`.
 
-### Word and grapheme movement use ICU4X (UAX #29), not dictionary segmentation
+### Word and grapheme movement use ICU4X, with the dictionaries the application brings
 
 **Rule:** one Unicode source (ADR-0416 §6): graphemes and words are segmented
 by ICU4X, the data Parley shapes with, and no second segmenter is a dependency.
@@ -2029,7 +2115,7 @@ by ICU4X, the data Parley shapes with, and no second segmenter is a dependency.
 **Choice:** the controller's grapheme steps (arrow keys, Backspace, Delete,
 the selection setters' snap) and keyboard word jumps walk the boundaries in
 `flui_painting::text_boundaries`: ICU4X's grapheme segmenter and its word
-segmenter for non-complex scripts, the data Parley already brings and clusters
+segmenter with the dictionaries of the build, the data Parley already brings and clusters
 the painted text by (ADR-0416 §6). The obscuring mask and the text store's
 obscured ranges count the same clusters. Double-tap word selection
 (`TextPainter::word_boundary`; flui-painting's `ARCHITECTURE.md`, "Carets,
@@ -2044,23 +2130,11 @@ after LF is mandatory for graphemes and words), so a step costs the length of
 its line, not of the buffer; the backward word jump walks forward one line at
 a time and allocates nothing.
 
-**Background:** ICU's word-mode break iterator (the usual backing for Ctrl+Arrow
-word-jump and double-tap word selection) is **dictionary-based**
-for two distinct groups: Thai, Lao, Khmer, and Myanmar (scripts with no
-spaces between words at all, where the Unicode Standard Annex #29
-default algorithm — rule-based, no lexicon — cannot find a linguistically
-correct boundary on its own), and separately Chinese/Japanese, via ICU's
-`cjdict` word-frequency dictionary (these scripts DO have UAX
-#29-recognized character-class boundaries, so the rule-based default
-does not fail outright the way it does for the first group — it just
-segments per character/script-run rather than per linguistic word).
-
-**Why no dictionary.** The dictionary and LSTM data — both the
-Thai/Lao/Khmer/Myanmar lexicons and `cjdict` — are the expensive part,
-megabytes of data, not an algorithm, and Parley's `complex-scripts` feature,
-which would bring them, stays off (ADR-0416 §6). Every script with
-UAX #29-recognized boundaries (Latin, Cyrillic, Greek, Arabic, Hebrew,
-Hangul, and more) already works without it.
+**Words of scripts without spaces.** Thai, Lao, Khmer and Burmese, and apart from them Chinese and
+Japanese, have words no rule of UAX #29 finds. Their dictionaries are megabytes, so an application brings
+them with the features `southeast-asian-words` and `chinese-japanese-words` of `flui`
+([ADR-0627](../../docs/adr/ADR-0627-the-words-of-a-script-without-spaces-are-told-by-dictionaries-a-feature-brings.md)).
+Every other script works without.
 
 **Tests:** `the_editor_steps_the_graphemes_the_painter_snaps_to`
 (`tests/editable_text.rs`, the `text_editing` table) steps the arrow keys and
@@ -2072,18 +2146,10 @@ returns.
 
 **Consequences, named rather than left to be discovered:**
 
-- **Thai/Lao/Khmer/Myanmar word-jump and word-select do not find any
-  linguistically meaningful boundary** — no whitespace and no
-  UAX #29-recognized word-class transition to key on means the segmenter
-  falls back to its rule-based default (effectively per-cluster stops).
-- **Chinese/Japanese word-jump and word-select segment per
-  character/script-run, not per linguistic word** — `"東京"` ("Tokyo",
-  one word to ICU's `cjdict`) splits into `"東"` and `"京"` here, because
-  Han characters have no special UAX #29 word-class merging rule by
-  default (unlike consecutive Katakana, which UAX #29's own `WB13` rule
-  does merge — a script-specific rule already correct here, no dictionary
-  needed for it). A known limitation, not a silent bug.
-  **Unasserted:** no test pins this.
+- **Without its feature a character of such a script is a word**: a word jump and a double tap take one
+  character with its marks (WB999). flui-painting's
+  `a_dictionary_tells_the_words_of_a_script_without_spaces` and
+  `without_a_dictionary_each_character_is_a_word` pin both sides.
 - **Every other script named here — Arabic (clusters-only, see the caveat
   below), Latin with apostrophes, emoji clusters — segments correctly** per
   UAX #29's own rules, which is the ceiling this crate claims for them; no
@@ -2125,7 +2191,7 @@ handlers.
 **Choice:** `EditableTextState::wrap_double_tap_word_select` composes the
 generic `flui_widgets::GestureDetector` as the OUTER parent of
 `install_pointer_handlers`'s `Listener`-based field, not the reverse.
-`Listener` stays arena-free, so plain tap-to-place-caret and
+`Listener` acts before the arena decides, so plain tap-to-place-caret and
 drag-to-select are unaffected by the double-tap
 recognizer's presence next to them. `GestureDetector`'s
 `DoubleTapGestureRecognizer` watches the SAME pointer stream in parallel
@@ -2133,8 +2199,8 @@ recognizer's presence next to them. `GestureDetector`'s
 contact) and its `on_double_tap_down` callback widens the caret `Listener`
 just placed into the enclosing word through
 `RenderEditable::word_range_at_local_offset`, which asks
-its painter's `word_boundary` (see "Word and grapheme movement use ICU4X (UAX
-#29), not dictionary segmentation"). That is ICU4X word segmentation over the
+its painter's `word_boundary` (see "Word and grapheme movement use ICU4X, with the
+dictionaries the application brings"). That is ICU4X word segmentation over the
 same segments Ctrl/Alt+Arrow word-jump walks, and NOT the same function: the
 keyboard path's `next_word_start`/`previous_word_start`
 (`flui_painting::text_boundaries`, the stops a field also publishes) answer a directional
@@ -2143,16 +2209,24 @@ keyboard path's `next_word_start`/`previous_word_start`
 position" with a different one. A double-tap and a keyboard word-jump can
 therefore disagree at the exact boundary between two segments; they are not
 unified behind one primitive.
-`drag_anchor.set(None)` in the same callback stops the plain tap/drag
-handling this composition wraps from clobbering the word selection on
-the second contact's next move before it lifts — near-guaranteed on
-touch, where a finger is essentially never perfectly still between down
-and up.
+The same callback makes the contact go on by word: what the drag selected stays selected
+and grows word by word (`PressUnit`). A finger goes on as a long press of the word does, under
+the magnifier, once it has left the reach of a tap. The clicks after the second are counted in the field
+(`PressRun`), from the one this callback found and by the rule `TapAndDragGestureRecognizer`
+counts by, `GestureSettings::continues_taps`: a third selects a paragraph, or a line on
+Linux, and so on by platform (`PressUnit::of`).
 
-**Why not a text-specific detector.** A specialized gesture-detector subtype
-would also own triple-tap and drag-selection-handle gestures that do not exist;
-building one for a single callback would be premature machinery for what
-`GestureDetector`'s generic API already covers.
+**Why the field counts on.** A press places its caret at once, though an ancestor holds the
+arena, so it goes through `Listener`; `TapAndDragGestureRecognizer` tells of a press only
+when it has won.
+
+**Whose contact a drag is.** `SelectionClaim`, a recognizer on the same `Listener`, joins the
+arena for the field's contact and accepts it once it leaves a tap's reach while it selects
+(`SelectionDrag::takes_its_contact`): a mouse or a pen that drags, a finger that drags on from
+a double tap. A page that scrolls or a `SelectionArea` around the field then lose it. The
+double-tap recognizer cannot do that, since it gives up a contact that moves so far. A finger
+that has not tapped twice claims nothing, so it scrolls the page or the field. A second tap that
+rests until it is a long press goes on as that long press: on iOS it moves the caret.
 
 **Consequences, named rather than left to be discovered:**
 
@@ -2279,13 +2353,15 @@ and from the render tree, by one module for each question:
   text keeps what bounds the part, not bytes alone: the text's own edge, the byte an end stands at,
   or the place beside the nested text that holds the end. The bytes are derived again in the build
   that rewords the text or moves the nested one, before the paragraph reads them. After a frame
-  that let a text in, moved one or reworded one with widgets, the parts are given anew from the
+  that let a text in, moved one, reworded one with widgets or one that has a part or, by a layout, put two in another
+  order, the parts are given anew from the
   order of that frame.
 
 A change that is one of these adds its case to the module that owns the question. A test for "is it
 hidden" in the pointer, the copy or a key, or a byte range kept beside the part, is a second owner.
 
-**Tests:** `selection_area_nested.rs`, `selection_area_input.rs` and `selection_area.rs`.
+**Tests:** `selection_model.rs`, `selection_area_nested.rs`, `selection_area_input.rs`,
+`selection_area_handles.rs`, `selection_area_controller.rs` and `selection_area.rs`.
 
 ## Forms
 
@@ -2711,7 +2787,7 @@ release record (the extents, the mode and the physics it started with) is the on
 the rebuild reads: the rebuilt run keeps the physics, or the snap target (now clamped to
 the new extents), whatever physics or snap policy a rebuild of the scrollable installed
 since. A settle whose target both the old and the new extents hold, with the offset where the run put
-it, is not rebuilt: a rebuilt run stands for a frame. Where layout clamped the offset, or the old
+it, is not rebuilt: it would go the same way, and ask the physics and tell the activity anew. Where layout clamped the offset, or the old
 extents cut the settle short, it is. The values of a run are offsets in the viewport it began in, and
 a pager's offsets are rescaled with its viewport (`ScrollPosition::offset_from_viewport`), so a turn or
 a settle in a window resized meanwhile goes on, page for page, to the page it was going to; in a
@@ -2724,7 +2800,13 @@ correction moves the target with the content, except one at the start; a target 
 the end again once it grows, and what an ancestor took of the steps the run falls short of its target by. A
 correction is told from a move by a clamp by `ScrollPosition::corrected_by_layout`
 (`a_list_that_shrinks_under_an_animation_goes_on_from_its_end`,
-`an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset`). User code the rebuild calls that
+`an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset`). A turn to a page is such a run to the page's
+own offset, which an unpadded pager may be short of, and so is a settle
+(`a_pager_on_its_way_to_the_last_page_goes_on_to_it_as_more_come`). A leaf that rested on a target of its snap
+policy, an end included, and that new extents leave between two settles as a release from rest would; one that a jump
+put elsewhere stays (`ScrollOwner::settle_at_new_extents`,
+`a_pager_at_its_end_comes_to_rest_on_a_page_as_more_come`, `a_pager_put_between_pages_stays_there_as_more_come`).
+User code the rebuild calls that
 moves the offset takes the run over: the obsolete run stops where it is, and a run that code started goes on; a
 position notify from inside the rebuild starts no second one, and a physics that panics
 ends the run, its failure resuming after the owner's bookkeeping. `ClampingScrollPhysics` returns a release from past an edge to it on a
@@ -3267,25 +3349,34 @@ the viewer's friction run covers only the axes it holds, each tick a `SideEffect
 at its boundary (it overshoots there, below): under the default remainder rule the ancestor
 moves on the next contact. Under `WheelScaleGate::CtrlWheel` a plain wheel packet pans as a step of
 the binding's latch, which the viewer starts only when it can move; arrows are a keyboard
-sequence per press whose repeats continue it. Everything the callbacks share lives in one
-`ViewerCore` in the element state, updated by `did_update_view`, so a rebuild between two
-events of a gesture keeps it. The constructor takes `GestureAlternatives`; the viewer
-answers `ZoomIntent` below them, its double tap performs their first command through a
+sequence per press whose repeats continue it. The constructor takes `GestureAlternatives`; the
+viewer answers `ZoomIntent` below them, its double tap performs their first command through a
 handle resolved under its own `Actions`, and its semantics node publishes the scale as a
 numeric range.
 
-Snap-back keeps the in-bounds transform and what shows past it apart: `ViewerCore` holds
+The viewer itself is a few pure functions over a matrix, `MatrixRules`. The gestures are
+`SceneGestures<R: SceneRules>` (`scroll/scene_gestures`), which knows no matrix: the rules say
+where a step leads from a place, how a place looks past its bounds and how large a scene is
+shown, and nothing in them changes while they are asked, so a wheel tick is judged before it is
+claimed (ADR-0613 §2). Everything the callbacks share lives in one
+`MountedScene` in the element state, updated by `did_update_view`, so a rebuild between two
+events of a gesture keeps it. The handlers are wired once for a configuration. A move of the
+scene builds nothing but its semantics node, and that only where the scale changed:
+`RenderAnimatedMatrix` follows the controller, which counts the gestures and the runs of every
+view that move it.
+
+Snap-back keeps the place inside the bounds and what shows past it apart: `MountedScene` holds
 the gesture's unresisted travel past the bounds (pixels per axis, the logarithm of the
-scale) and the overlay it shows (`interactive_viewer/stretch.rs`: travel through
+scale) and the stretch it shows (`scene_gestures/stretch.rs`: travel through
 `d · (1 − 1/(0.55·x/d + 1))` for a pan, `d` the viewport side, and the same curve with half
-an octave as `d` for a scale), and publishes the overlay over the in-bounds transform; a
+an octave as `d` for a scale), and publishes the stretch over the in-bounds place; a
 value written to the controller from outside replaces both. Only a contact pan on an axis
 the viewer already holds stretches, so the first motion at an edge still latches the
-ancestor. A release with an overlay runs a critically damped spring of the overlay's
+ancestor. A release with a stretch runs a critically damped spring of the stretch's
 fraction instead of inertia; a friction run the boundary stops records its velocity on the
 stopped axes and, at the next frame, becomes a spring overshoot out from the bound and back.
 Both are the sequence's last run and end it `Released`; a new contact preempts them and turns
-the overlay back into travel, and every path that is no gesture first collapses it. A pinch
+the stretch back into travel, and every path that is no gesture first collapses it. A pinch
 accumulates in logarithms, so two extreme cumulative native factors cannot overflow their
 ratio.
 
@@ -3536,11 +3627,13 @@ The tests of `tests/tree_sliver.rs` pin these through mounted trees.
 
 `ReorderableList` moves nothing itself. A row's move is a drag-and-drop session
 that stays in the window (`DragReach::Window`), carrying the row's list and its
-model key. Every row is a `DropTarget` that accepts only drags of its own list,
-so the row under the pointer says where a drop lands. The drop reports one
+model key. The list is one `DropTarget` that accepts only drags of its own rows and
+reads from their layout where a drop lands. The drop reports one
 `Reorder` with `to` counted after the item leaves `from`, and the app moves the
 item and rebuilds. Rows are keyed by the model key, so the element, the state
-and the focus follow the item.
+and the focus follow the item. A row alone in its list has no moves, and the menu around
+its content goes; the content is under a `GlobalKey` of the row's own, so its state and a drag
+by its handle stay (`a_row_left_alone_keeps_its_state_and_its_drag`).
 
 The handle drags on the list's axis (`MultiDragAxis`), which makes it the
 innermost same-axis member over the list's scroll, so it wins the contact
@@ -3589,10 +3682,15 @@ While a drag runs, the list shows its rows in a second order: the order of the m
 with the first running drag's item moved to where a drop would put it. That item's row
 stays mounted and laid out as the gap, painted at zero opacity through a wrapper every
 row has, so a row keeps its element and state when it becomes the gap and when it lands.
-A row under the pointer puts the item at its own place in that order, and the rows
-between make room. The row that just moved is not heard again until another row reports,
-because it slides away under a pointer that stays still; a move over the space after the
-last row keeps the gap where it is, and a drop there takes it.
+The gap opens where its middle is nearest the pointer, and the rows between make room.
+Each place is measured where the rows will be, not where a slide paints them now: the
+sliver tells the list which rows it placed and how far each is from its rest
+(`flui_objects::PlacedBand`). A gap's middle depends only on the rows before it, so a point
+of the list is one place wherever the gap is now and however the drag came there, beside a
+longer row and past the last one too. In a list only the distance along it counts. A second
+drag, whose item leaves no gap, is over the row that rests there.
+Rows that leave under a drag leave the gap last at most. `reorder_model.rs` holds a list
+each way and a grid to this with three pointers at once.
 
 Every slide is one FLIP placement (`flui_objects::Placement`, as `SliverAnimatedList`
 uses it): a placement record per item, kept by key across builds, one 250 ms clock for
@@ -3610,6 +3708,8 @@ presentation's frame registry, so under reduced motion the lift, the room, the l
 and a command's slide land on their next frame. A list that unmounts disposes its clocks,
 and the drag's own unmount takes the proxy with it in the same frame. Rows
 `a_dragged_row_lifts_and_the_rows_make_room`,
+`a_drag_goes_back_to_the_row_that_made_room`, `a_drag_over_a_longer_row_keeps_one_place`,
+`a_dragged_row_keeps_its_place_as_rows_leave`,
 `a_dropped_row_lands_from_where_it_was_let_go`,
 `a_cancelled_drag_returns_the_row_to_its_place`, `a_move_command_slides_the_rows`,
 `reduced_motion_moves_the_rows_at_once`, `a_drag_that_does_not_drop_moves_nothing` and
@@ -3986,7 +4086,8 @@ location nobody took.
 
 A mounted `NavigationBlocker<R>` registers with the Router core of the nearest
 `Router<R>` (`src/router/blocker.rs`, `RouterShared::check_blockers`) and leaves
-it in `dispose` or `Drop`. It is asked of every edit but `recheck` while its
+it in `dispose` or `Drop`. It is asked of every edit but `recheck`, and but one that would take
+a last page and takes nothing, while its
 page is current, popups aside,
 and in no hidden subtree, before the guard and before a page is built; an edit it
 blocks answers `RouterError::Blocked` and moves nothing. The predicates and
@@ -4321,7 +4422,7 @@ other navigator places itself in the host list of the page it is built under
 (`navigator/back_root.rs`, `BackStacks`), and both are decided again in
 `did_change_dependencies`. A Back, from the slot, from `BackIntent` or from
 `NavigationOp::Pop`, goes to the slot's root and descends from it: of the
-inner navigators of its top page that no hidden scope covers
+inner navigators of its top page whose pages their Router still holds and that no hidden scope covers
 (`interaction/hidden_scope.rs`, installed by `IndexedStack` over each child,
 by `Offstage` and by `Visibility` with `maintain_size`), the one whose subtree
 holds the focus goes first, then the rest by activation stamp, latest first.
@@ -4891,7 +4992,7 @@ their own, as Flutter's `RichText` reads it in `createRenderObject` and
 direction takes no dependency on it (`a_named_direction_takes_no_dependency_on_the_ambient_one`). They
 take the language of the nearest `Localizations` from the same `Directionality`, or from
 `Localizations` where another `Directionality` stands between (ADR-0574 §2,
-`texts_are_drawn_in_the_language_of_the_locale`). A `RichText` built
+`texts_are_drawn_in_the_language_of_the_locale`), and `CustomPaint` takes it there for its painters. A `RichText` built
 directly reads no `MediaQuery` and lays its spans out at their authored sizes unless it
 is given a sizing, as Flutter's defaults to `TextScaler.noScaling` (`basic.dart:6535`),
 so the ambient direction and language are its only dependencies; `Text` lays out at the `MediaQuery`'s

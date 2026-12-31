@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [dashboard_reclaim_300]
-allocated_bytes = 31532
+allocated_bytes = 32520
 allocations = 4
 builds_run = 0
 damage_full = 0
@@ -12,9 +12,9 @@ elements_mounted = 0
 elements_rebuilt = 0
 elements_unmounted = 0
 frames_produced = 0
-freed_bytes = 132364
+freed_bytes = 121068
 hit_test_nodes_visited = 0
-instructions = 444601
+instructions = 255795
 layers_produced = 0
 layers_reused = 0
 layout_passes = 0

@@ -33,6 +33,7 @@
 //! | `RenderAnimatedClipRRect` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedClipRSuperellipse` | `harness_animated_clip_*` | yes | yes | yes | yes | tick dirty-marking, track |
 //! | `RenderAnimatedMeshGradient` | `harness_animated_mesh_gradient_*` | yes | yes | yes | yes | track, cut at its box |
+//! | `RenderAnimatedMatrix` | `harness_animated_matrix_*` | yes | yes | yes | yes | step patches, refused value, pivot |
 //! | `RenderAnimatedTransform` | `harness_animated_transform_*` | yes | yes | yes | yes | tick dirty-marking, cached sample |
 //! | `RenderAnimatedAlign` | `harness_animated_align_*` | yes | yes | no | yes | tick relayout, refused value |
 //! | `RenderAnimatedSizeFactor` | `harness_animated_size_factor_*` | yes | yes | no | yes | tick relayout, queries, overshoot |
@@ -40,6 +41,7 @@
 //! | `RenderAnimatedDecoratedBox` | `harness_animated_decorated_box_*` | yes | yes | yes | yes | tick repaint, track |
 //! | `RenderPaintAnchor` | `harness_paint_anchor_*`, `harness_skeleton_band_*` | yes | yes | yes | — | anchor offset across a boundary |
 //! | `RenderNativeView` | `harness_native_view_*` | yes | yes | yes | yes | hole over the stand-in, semantics |
+//! | `RenderVideo` | `harness_video_*` | yes | yes | yes | yes | hole of the fitted picture, semantics |
 //! | `RenderOverPopups` | `harness_over_popups_*` | yes | yes | yes | no | over the pages of popups |
 //! | `RenderPopup` | `popup::*` | yes | yes | yes | no | past the window: clips, fades, semantics, regions |
 //! | `RenderSkeleton` | `harness_skeleton_*` | yes | — | yes | — | tick repaint, shared band |
@@ -84,7 +86,6 @@
 //! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
 //! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
 //! | `RenderTheater` | `harness_theater_*` | yes | yes | yes | yes | skip_count, semantics_blocked_count |
-//! | `RenderListBody` | `harness_list_body_*` | yes | yes | — | yes | dry baseline |
 //! | `RenderToolbarItems` | `harness_toolbar_items_*` | yes | yes | yes | yes | split, semantics |
 //! | `RenderToolbarPages` | `harness_toolbar_pages_*` | yes | yes | yes | yes | report, semantics |
 //! | `RenderFlow` | `harness_flow_*` | yes | yes | yes | yes | order, paint transform |
@@ -123,7 +124,7 @@
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderSingleChildViewport` | `harness_single_child_viewport_*` | yes | yes | yes | yes | dry layout, intrinsics, semantics clip, stand-in |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
-//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
+//! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | no | yes | dry layout, intrinsics, baseline, rtl |
 //! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
 //! | `RenderGrid` | `harness_grid_*` | yes | yes | no | yes | intrinsics, dry layout, dry baseline, rtl, errors |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
@@ -177,8 +178,12 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
 mod harness_snapshot;
 
 // The modules of `harness/`, listed in `FAMILY_FILES`.
+#[path = "harness/any_constraints.rs"]
+mod any_constraints;
 #[path = "harness/blend_group.rs"]
 mod blend_group;
+#[path = "harness/cells.rs"]
+mod cells;
 #[path = "harness/child_sized_header.rs"]
 mod child_sized_header;
 #[path = "harness/column_content.rs"]
@@ -199,6 +204,10 @@ mod first_that_fits;
 mod flex_hit;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
+#[path = "harness/flutter_hit_corpus.rs"]
+mod flutter_hit_corpus;
+#[path = "harness/flutter_viewport_corpus.rs"]
+mod flutter_viewport_corpus;
 #[path = "harness/frame_contracts.rs"]
 mod frame_contracts;
 #[path = "harness/grid.rs"]
@@ -265,6 +274,8 @@ mod transform_motion;
 mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
 mod varied_extent;
+#[path = "harness/video.rs"]
+mod video;
 #[path = "harness/wheel.rs"]
 mod wheel;
 #[path = "harness/wrap_overflow.rs"]
@@ -272,7 +283,7 @@ mod wrap_overflow;
 #[path = "harness/wrapper_impacts.rs"]
 mod wrapper_impacts;
 
-use std::{any::Any, cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{any::Any, cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_animation::SharedCurve;
@@ -280,7 +291,9 @@ use flui_animation::{
     Animation, AnimationController, MotionClock, MotionSpec, ProxyAnimation, curves,
 };
 use flui_foundation::geometry::Axis;
-use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, RelativeRect, Size};
+use flui_foundation::geometry::{
+    EdgeInsets, Matrix4, Offset, Point, RRect, Rect, RelativeRect, Size,
+};
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
 use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::pointer::{
@@ -321,7 +334,7 @@ use flui_rendering::{
         assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
         box_node, sliver_node, update_render_object,
     },
-    traits::{RenderBox, TextBaseline},
+    traits::{PaintTransform, RenderBox, TextBaseline},
     view::{OffsetWriteCause, ScrollDirection, ScrollPosition, ViewportOffset},
 };
 use flui_semantics::{
@@ -375,6 +388,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedClipRRect",
     "RenderAnimatedClipRSuperellipse",
     "RenderAnimatedMeshGradient",
+    "RenderAnimatedMatrix",
     "RenderAnimatedTransform",
     "RenderAnimatedAlign",
     "RenderAnimatedSizeFactor",
@@ -382,6 +396,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderAnimatedDecoratedBox",
     "RenderPaintAnchor",
     "RenderNativeView",
+    "RenderVideo",
     "RenderOverPopups",
     "RenderPopup",
     "RenderSkeleton",
@@ -423,7 +438,6 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderFlex",
     "RenderStack",
     "RenderIndexedStack",
-    "RenderListBody",
     "RenderFlow",
     "RenderSpace3d",
     "RenderTable",
@@ -600,6 +614,8 @@ struct RemovalNotifierState {
     fail: Rc<Cell<bool>>,
     before: Rc<Cell<bool>>,
     fail_add: Rc<Cell<bool>>,
+    /// The most listeners it had at once.
+    most: Cell<usize>,
     name: &'static str,
 }
 
@@ -630,6 +646,7 @@ impl RemovalNotifier {
                 fail: Rc::new(Cell::new(fail)),
                 before: Rc::new(Cell::new(false)),
                 fail_add: Rc::new(Cell::new(false)),
+                most: Cell::new(0),
                 name,
             }),
         })
@@ -639,6 +656,9 @@ impl RemovalNotifier {
     /// machinery: the inner channel subscription stays in the source, named
     /// by its slot.
     fn hold(&self, inner: flui_foundation::Subscription) -> flui_foundation::Subscription {
+        self.state
+            .most
+            .set(self.state.most.get().max(self.state.source.len()));
         let slot = {
             let mut held = self.state.held.borrow_mut();
             held.push(Some(inner));
@@ -701,7 +721,7 @@ fn listening_custom_paint(
     background: &Rc<RemovalNotifier>,
     foreground: &Rc<RemovalNotifier>,
 ) -> FrameRun {
-    RenderTester::mount(box_node(RenderCustomPaint::new(
+    RenderTester::mount(box_node(custom_paint(
         Some(Rc::new(ListeningPainter(background.clone(), Color::RED))),
         Some(Rc::new(ListeningPainter(foreground.clone(), Color::GREEN))),
         Size::new(20.0, 20.0),
@@ -770,28 +790,23 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
             let new = RemovalNotifier::new("new", false);
             let painter: Rc<dyn CustomPainter> = Rc::new(ListeningPainter(old.clone(), Color::RED));
             let object = if foreground {
-                RenderCustomPaint::new(None, Some(painter), Size::new(20.0, 20.0))
+                custom_paint(None, Some(painter), Size::new(20.0, 20.0))
             } else {
-                RenderCustomPaint::new(Some(painter), None, Size::new(20.0, 20.0))
+                custom_paint(Some(painter), None, Size::new(20.0, 20.0))
             };
             let mut run = RenderTester::mount(box_node(object))
                 .with_size(Size::new(20.0, 20.0))
                 .run_frame();
             let root = run.root();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-                    run.owner_mut(),
-                    root,
-                    |object| {
-                        let painter = Some(Rc::new(ListeningPainter(new.clone(), Color::BLUE))
-                            as Rc<dyn CustomPainter>);
-                        if foreground {
-                            object.set_foreground_painter(painter)
-                        } else {
-                            object.set_painter(painter)
-                        }
-                    },
-                );
+                let painter: Option<Rc<dyn CustomPainter>> =
+                    Some(Rc::new(ListeningPainter(new.clone(), Color::BLUE)));
+                let (behind, in_front) = if foreground {
+                    (None, painter)
+                } else {
+                    (painter, None)
+                };
+                show_painters(&mut run, root, behind, in_front);
             }));
             assert!(result.is_err(), "removal failure is observable");
             assert_eq!(
@@ -801,7 +816,7 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
             );
             assert!(
                 run.pump().painted,
-                "accepted replacement retains its paint work even though the setter unwinds"
+                "accepted replacement retains its paint work though letting go of the replaced painter unwinds"
             );
             assert!(
                 run.draw_list().colors().contains(&Color::BLUE),
@@ -822,6 +837,27 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
             assert_eq!(new.source.len(), 0);
         }
     }
+}
+
+/// A page that builds again brings another painter over the same listenable. The list of listeners has
+/// room for one in itself, so an update that has two of them there at once allocates.
+///
+/// Red-check: let the replaced painter listen until it is dropped, and two listen at once.
+/// ```diff
+/// src/painter_part.rs
+/// -            replaced.silence(&mut failure);
+/// +            let _ = replaced;
+/// ```
+fn harness_custom_paint_a_replaced_painter_leaves_their_listenable_first() {
+    let shared = RemovalNotifier::new("shared", false);
+    let idle = RemovalNotifier::new("idle", false);
+    let mut run = listening_custom_paint(&shared, &idle);
+    let root = run.root();
+    let next: Rc<dyn CustomPainter> = Rc::new(ListeningPainter(shared.clone(), Color::BLUE));
+    show_painters(&mut run, root, Some(next), None);
+    assert_eq!((shared.source.len(), shared.most.get()), (1, 1));
+    shared.source.notify_listeners();
+    assert!(run.pump().painted, "the painter shown now is listened to");
 }
 
 #[derive(Debug)]
@@ -951,7 +987,7 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
         let old = RemovalNotifier::new("old", false);
         let new = RemovalNotifier::new("new", false);
         let old_faults = Rc::new(PainterFaults::default());
-        let mut run = RenderTester::mount(box_node(RenderCustomPaint::new(
+        let mut run = RenderTester::mount(box_node(custom_paint(
             Some(Rc::new(FaultPainter {
                 source: old.clone(),
                 faults: old_faults.clone(),
@@ -967,18 +1003,13 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
         rejected_faults.comparison.set(Some(comparison));
         let root = run.root();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-                run.owner_mut(),
-                root,
-                |object| {
-                    object.set_painter(Some(Rc::new(FaultPainter {
-                        source: new.clone(),
-                        faults: rejected_faults.clone(),
-                        color: Color::BLUE,
-                        name: "rejected",
-                    })))
-                },
-            );
+            let painter = Rc::new(FaultPainter {
+                source: new.clone(),
+                faults: rejected_faults.clone(),
+                color: Color::BLUE,
+                name: "rejected",
+            });
+            show_painters(&mut run, root, Some(painter), None);
         }));
         let expected = if comparison == ComparisonFailure::Paint {
             "paint comparison"
@@ -992,8 +1023,11 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
             1,
             "the rejected painter is destroyed, not retained"
         );
+        assert!(run.pump().painted, "a failed update is done again");
+        assert!(run.draw_list().colors().contains(&Color::RED));
+        assert!(!run.pump().painted, "and once");
         old.source.notify_listeners();
-        assert!(run.pump().painted);
+        assert!(run.pump().painted, "the kept painter is still heard");
         assert!(run.draw_list().colors().contains(&Color::RED));
         drop(run);
         assert_eq!(
@@ -1009,7 +1043,7 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
         for old_cancellation_fails in [false, true] {
             let old = RemovalNotifier::new("old", old_cancellation_fails);
             let new = RemovalNotifier::new("new", false);
-            let mut run = RenderTester::mount(box_node(RenderCustomPaint::new(
+            let mut run = RenderTester::mount(box_node(custom_paint(
                 Some(Rc::new(ListeningPainter(old, Color::RED))),
                 None,
                 Size::new(20.0, 20.0),
@@ -1026,13 +1060,14 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
                 name: "replacement",
             });
             let root = run.root();
+            let mut next =
+                RenderCustomPaint::new(Some(replacement.clone()), None, Size::new(20.0, 20.0));
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-                    run.owner_mut(),
-                    root,
-                    |object| object.set_painter(Some(replacement.clone())),
-                );
+                update_render_object::<Mounted<RenderCustomPaint>>(run.owner_mut(), root, |node| {
+                    node.update(&mut next)
+                });
             }));
+            // The replaced painter leaves its listenable before the other is asked for its own.
             let expected = if old_cancellation_fails {
                 "old removal"
             } else if register_then_panic {
@@ -1041,17 +1076,14 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
                 "repaint getter"
             };
             assert_eq!(caught_failure(outcome), expected);
+            drop(next);
             assert!(run.pump().painted);
             new.source.notify_listeners();
             assert!(
                 !run.pump().painted,
                 "an unacknowledged registration is revoked before failure escapes"
             );
-            flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-                run.owner_mut(),
-                root,
-                |object| object.set_painter(Some(replacement.clone())),
-            );
+            show_painters(&mut run, root, Some(replacement.clone()), None);
             new.source.notify_listeners();
             assert!(run.pump().painted, "retry installs a working registration");
             new.source.dispose();
@@ -1068,7 +1100,7 @@ fn harness_custom_paint_owner_release_preserves_first_retirement_failure() {
         let foreground = RemovalNotifier::new("foreground", false);
         let a = Rc::new(PainterFaults::default());
         let b = Rc::new(PainterFaults::default());
-        let run = RenderTester::mount(box_node(RenderCustomPaint::new(
+        let run = RenderTester::mount(box_node(custom_paint(
             Some(Rc::new(FaultPainter {
                 source: background.clone(),
                 faults: a.clone(),
@@ -1112,7 +1144,7 @@ fn harness_custom_paint_old_painter_retirement_cannot_erase_the_replacement() {
     let old = RemovalNotifier::new("old", false);
     let new = RemovalNotifier::new("new", false);
     let faults = Rc::new(PainterFaults::default());
-    let mut run = RenderTester::mount(box_node(RenderCustomPaint::new(
+    let mut run = RenderTester::mount(box_node(custom_paint(
         Some(Rc::new(FaultPainter {
             source: old.clone(),
             faults: faults.clone(),
@@ -1127,11 +1159,8 @@ fn harness_custom_paint_old_painter_retirement_cannot_erase_the_replacement() {
     faults.retirement.set(true);
     let root = run.root();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        flui_rendering::testing::update_render_object::<RenderCustomPaint>(
-            run.owner_mut(),
-            root,
-            |object| object.set_painter(Some(Rc::new(ListeningPainter(new.clone(), Color::BLUE)))),
-        );
+        let painter = Rc::new(ListeningPainter(new.clone(), Color::BLUE));
+        show_painters(&mut run, root, Some(painter), None);
     }));
     assert_eq!(caught_failure(result), "old retirement");
     assert_eq!((old.source.len(), new.source.len()), (0, 1));
@@ -1174,6 +1203,28 @@ impl CustomPainter for HarnessPainter {
     fn hit_test(&self, _position: Offset) -> Option<bool> {
         self.hit
     }
+}
+
+fn custom_paint(
+    painter: Option<Rc<dyn CustomPainter>>,
+    foreground: Option<Rc<dyn CustomPainter>>,
+    preferred_size: Size,
+) -> Mounted<RenderCustomPaint> {
+    Mounted::new(RenderCustomPaint::new(painter, foreground, preferred_size))
+}
+
+/// Shows `painter` and `foreground` in the custom paint `id`, and lets go of what they replace once
+/// the tree is no longer borrowed.
+fn show_painters(
+    run: &mut FrameRun,
+    id: flui_foundation::RenderId,
+    painter: Option<Rc<dyn CustomPainter>>,
+    foreground: Option<Rc<dyn CustomPainter>>,
+) {
+    let mut next = RenderCustomPaint::new(painter, foreground, Size::new(20.0, 20.0));
+    update_render_object::<Mounted<RenderCustomPaint>>(run.owner_mut(), id, |node| {
+        node.update(&mut next)
+    });
 }
 
 fn custom_painter(color: Color) -> std::rc::Rc<dyn CustomPainter> {
@@ -1441,7 +1492,7 @@ fn harness_render_error_box_falls_back_to_a_finite_extent_on_an_unbounded_axis()
 
 fn harness_custom_paint_orders_background_child_foreground() {
     let run = RenderTester::mount(
-        box_node(RenderCustomPaint::new(
+        box_node(custom_paint(
             Some(custom_painter(Color::RED)),
             Some(custom_painter(Color::BLUE)),
             Size::ZERO,
@@ -1495,7 +1546,7 @@ fn harness_custom_paint_unbalanced_save_reports_a_paint_panic() {
         }
     }
 
-    let run = RenderTester::mount(box_node(RenderCustomPaint::new(
+    let run = RenderTester::mount(box_node(custom_paint(
         Some(std::rc::Rc::new(UnbalancedSavePainter)),
         None,
         Size::new(10.0, 10.0),
@@ -1655,7 +1706,7 @@ fn harness_interactive_behavior_decides_the_hit_outside_its_child() {
         // Two layers in a stack: a hittable box behind, the control in
         // front with no child to be hit.
         let run = RenderTester::mount(
-            box_node(RenderStack::new())
+            box_node(Mounted::new(RenderStack::new()))
                 .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("behind"))
                 .child(
                     box_node(Mounted::new(RenderInteractive::new(RenderListener::new(
@@ -1783,7 +1834,9 @@ fn harness_interactive_listens_for_the_part_it_has() {
 /// The ring is the last thing painted, inside the box, and only while shown.
 fn harness_interactive_paints_the_focus_ring_over_its_child() {
     let commands = |ring: Option<FocusRingStyle>| {
-        let interactive = Mounted::new(interactive().with_focus_ring(ring));
+        let interactive = Mounted::new(
+            interactive().with_focus_ring(ring.map(|ring| (ring, SurfaceOutline::RECTANGLE))),
+        );
         let run = RenderTester::mount(
             box_node(interactive).child(box_node(RenderColoredBox::blue(40.0, 40.0))),
         )
@@ -1800,10 +1853,39 @@ fn harness_interactive_paints_the_focus_ring_over_its_child() {
     );
 
     let mut shown = Mounted::new(interactive());
-    let mut ringed =
-        || shown.update(&mut interactive().with_focus_ring(Some(FocusRingStyle::BUILT_IN)));
+    let mut ringed = || {
+        shown.update(
+            &mut interactive()
+                .with_focus_ring(Some((FocusRingStyle::BUILT_IN, SurfaceOutline::RECTANGLE))),
+        )
+    };
     assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::PAINT);
     assert_eq!(ringed(), flui_rendering::RenderUpdateImpact::NONE);
+}
+
+/// Both bands of the ring follow the outline the control paints.
+///
+/// Red-check:
+/// ```diff
+/// src/interaction/interactive.rs
+/// -                style.paint_inside(ctx.canvas(), outline.resolve(shown.size), ratio);
+/// +                let _ = outline;
+/// +                let square = SurfaceOutline::RECTANGLE.resolve(shown.size);
+/// +                style.paint_inside(ctx.canvas(), square, ratio);
+/// ```
+fn harness_interactive_ring_follows_the_outline() {
+    let ring = (FocusRingStyle::BUILT_IN, SurfaceOutline::Stadium);
+    let run = RenderTester::mount(
+        box_node(Mounted::new(interactive().with_focus_ring(Some(ring))))
+            .child(box_node(RenderColoredBox::blue(80.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let stadium = SurfaceOutline::Stadium.resolve(Size::new(80.0, 40.0));
+    assert_eq!(
+        shapes_painted(&run)[1..],
+        [(Color::WHITE, stadium), (Color::BLACK, stadium)]
+    );
 }
 
 /// A control that takes presses is cut out of a window's move area while it is shown: not under a
@@ -1818,7 +1900,7 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
                 InputRegionKind::WindowMove,
             )))
             .child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(
                         box_node(Mounted::new(follower))
@@ -1856,11 +1938,11 @@ fn harness_interactive_claims_presses_for_the_input_regions() {
 
 fn harness_interactive_preserves_child_baselines() {
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(Mounted::new(interactive()))
                 .label("interactive")
@@ -2179,6 +2261,13 @@ fn harness_scene3d_view_paints_its_scene_and_is_hit_only_on_a_mesh() {
 /// it under a mesh surface layer (so it is no draw of the window) before the scene, and enters
 /// it where a hit on the bound instance lands on its surface: at `uv * size`, through the
 /// transform the hit entry records. A hit on the scene's background enters nothing.
+///
+/// Red-check: a drag on a copy of the surface goes on over the one from `0.0` to `1.0`
+/// ```diff
+/// /crates/flui-painting/src/scene3d/placement.rs
+/// -        finite((to_viewport * plane * tile).flattened())
+/// +        finite((to_viewport * plane).flattened())
+/// ```
 fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
     use flui_layer::Layer;
     use flui_painting::scene3d::{LayerSurface, MeshSurfaceId, SurfaceContent};
@@ -2308,6 +2397,58 @@ fn harness_scene3d_view_enters_its_child_where_a_hit_lands_on_its_surface() {
             (x - 135.0).abs() < 1e-3 && (y - 90.0).abs() < 1e-3,
             "{at:?} of the child is drawn at (135, 90) and not at ({x}, {y})"
         );
+    }
+
+    {
+        // A child on a surface whose coordinates run past its sides is entered where it shows there.
+        use flui_painting::scene3d::{Mesh3d, MeshInstance3d, PbrMaterial, TextureWrap, Vertex3d};
+        let quad = Mesh3d::quad(2.0, 2.0);
+        let moved = quad.vertices().iter().map(|vertex| {
+            let uv = vertex.uv.map(|at| at + 0.75);
+            Vertex3d::new(vertex.position, vertex.normal, vertex.tangent, uv)
+        });
+        let mesh = Mesh3d::try_new(moved.collect(), quad.indices().to_vec()).expect("a quad");
+        let size = Size::new(200.0, 200.0);
+        let bindings = [SurfaceBinding::new(1, surface)];
+        let far = Matrix4::translation(0.0, 0.0, 1.5) * Matrix4::rotation_y(0.4);
+        for (along_u, along_v, part) in [
+            (TextureWrap::Repeat, TextureWrap::Mirror, [0.25, 0.75]),
+            (TextureWrap::Mirror, TextureWrap::Repeat, [0.75, 0.25]),
+        ] {
+            let material = PbrMaterial::default().wrap(along_u, along_v);
+            let scene =
+                cube_scene().with_instance(MeshInstance3d::new(mesh.clone(), material, far));
+            let at = |x, y| {
+                let hit = RenderScene3dView::pick(&scene, &bindings, Point::new(x, y), size);
+                hit.and_then(|hit| hit.surface_2d_point).expect("the wall")
+            };
+            let run = RenderTester::mount(
+                box_node(RenderScene3dView::new(scene.clone()).surfaces(&bindings))
+                    .child(box_node(RenderColoredBox::red(1.0, 1.0)).label("tile")),
+            )
+            .with_constraints(loose(200.0))
+            .run_frame();
+            let path = run.hit_with_transforms(100.0, 100.0);
+            let entered = path.iter().find(|(id, _)| *id == run.id("tile"));
+            let entered = entered.and_then(|(_, transform)| *transform);
+            let entered = entered.expect("the child is on the hit path");
+            let local = |x, y| {
+                flui_rendering::testing::inspect::localize_hit_point(entered, x, y)
+                    .expect("an invertible transform")
+            };
+            let pressed = local(100.0, 100.0);
+            let (x, y) = (part[0] * surface.width, part[1] * surface.height);
+            assert!(
+                (pressed.dx - x).abs() < 1e-2 && (pressed.dy - y).abs() < 1e-2,
+                "{pressed:?} is not ({x}, {y})"
+            );
+            // The press goes on over the copy it is on as the pointer moves.
+            let (moved, there) = (local(108.0, 94.0), at(108.0, 94.0));
+            assert!(
+                (moved.dx - there.x).abs() < 1e-2 && (moved.dy - there.y).abs() < 1e-2,
+                "{moved:?} is not {there:?}"
+            );
+        }
     }
 
     // The view draws a child within its own box alone, a view of no area shows none, and semantics
@@ -2750,7 +2891,7 @@ fn harness_paragraph_describes_one_run_as_text_and_several_as_runs() {
 /// publishes its laid-out text as runs; the same paragraph not selectable
 /// publishes none (ADR-0214).
 fn harness_paragraph_publishes_runs_only_while_selectable() {
-    use flui_semantics::{SemanticsAnchor, TextRun};
+    use flui_semantics::SemanticsAnchor;
 
     let anchor = SemanticsAnchor::new();
     for (selectable, expected_runs) in [(Some(anchor.clone()), 2_usize), (None, 0)] {
@@ -2770,21 +2911,20 @@ fn harness_paragraph_publishes_runs_only_while_selectable() {
         assert_eq!(
             config
                 .text_content()
-                .map_or(0, |content| content.runs().len()),
+                .map_or(0, flui_semantics::TextContent::run_count),
             expected_runs,
             "one run per line while selectable, none otherwise"
         );
         if let Some(content) = config.text_content() {
-            let lines: Vec<usize> = content.runs().iter().map(TextRun::line).collect();
+            let lines: Vec<usize> = content.runs().map(|run| run.line()).collect();
             assert_eq!(lines, [0, 1], "each run names its line");
             assert!(
                 content
                     .runs()
-                    .iter()
                     .all(|run| run.character_positions()[0] == 0.0),
                 "a run counts its characters from its own edge"
             );
-            let boxes: Vec<_> = content.runs().iter().map(TextRun::rect).collect();
+            let boxes: Vec<_> = content.runs().map(|run| run.rect()).collect();
             assert_eq!((boxes[0].left(), boxes[0].top()), (0.0, 0.0));
             assert!((boxes[1].top() - boxes[0].bottom()).abs() < 0.01);
         }
@@ -2813,11 +2953,7 @@ fn harness_paragraph_cuts_its_runs_at_a_renamed_span() {
             .iter()
             .find_map(|(_, node)| node.config().text_content())
             .expect("the paragraph publishes its text");
-        let bytes: Vec<_> = content
-            .runs()
-            .iter()
-            .map(flui_semantics::TextRun::byte_range)
-            .collect();
+        let bytes: Vec<_> = content.runs().map(|run| run.byte_range()).collect();
         assert_eq!(bytes, [0..4, 4..7], "{before:?}");
     }
 }
@@ -3905,11 +4041,11 @@ impl RenderBox for SizedBaselineProbe {
 /// child sits flush at the cross start.
 fn harness_ignore_baseline_hides_its_child_from_a_baseline_row() {
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(Mounted::new(RenderIgnoreBaseline))
                 .label("ignored")
@@ -4291,7 +4427,7 @@ fn assert_container_matches_stack(spec: ContainerStackCase) {
         container = container.with_decoration(decoration);
     }
     if let Some(transform) = transform {
-        container = container.with_transform(transform);
+        container = container.with_transform(PaintTransform::at_rest(transform));
     }
     let collapsed = RenderTester::mount(box_node(Mounted::new(container)).child(build_child()))
         .with_constraints(constraints)
@@ -4850,7 +4986,7 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
         ("none to a turn", None, Some(turn), false),
     ] {
         let of = |matrix: Option<Matrix4>| match matrix {
-            Some(matrix) => RenderContainer::new().with_transform(matrix),
+            Some(matrix) => RenderContainer::new().with_transform(PaintTransform::at_rest(matrix)),
             None => RenderContainer::new(),
         };
         let impact = Mounted::new(of(from)).update(&mut of(to));
@@ -4863,7 +4999,7 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
     }
     // A transform with no child paints nothing, so it has no layer, and no change brings one.
     let mut childless = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary))
                 .child(box_node(Mounted::new(RenderTransform::new(turn))).label("transform")),
         ),
@@ -4886,9 +5022,9 @@ fn harness_container_transform_change_patches_only_a_kept_layer() {
 /// painted and nothing is hit.
 fn harness_container_singular_transform_paints_and_hits_nothing() {
     let run = RenderTester::mount(
-        box_node(Mounted::new(
-            RenderContainer::new().with_transform(Matrix4::scaling(0.0, 1.0, 1.0)),
-        ))
+        box_node(Mounted::new(RenderContainer::new().with_transform(
+            PaintTransform::at_rest(Matrix4::scaling(0.0, 1.0, 1.0)),
+        )))
         .child(box_node(RenderColoredBox::blue(20.0, 20.0)).label("child")),
     )
     .with_size(Size::new(100.0, 100.0))
@@ -5040,7 +5176,9 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
             ),
             (
                 "RenderContainer",
-                box_node(Mounted::new(RenderContainer::new().with_transform(matrix))),
+                box_node(Mounted::new(
+                    RenderContainer::new().with_transform(PaintTransform::at_rest(matrix)),
+                )),
             ),
             (
                 "RenderFlow",
@@ -5072,7 +5210,7 @@ fn harness_a_transform_of_no_depth_shows_and_hits_its_child() {
 
 fn harness_limited_box_caps_unbounded_width_in_row() {
     let run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderLimitedBox::width(60.0)))
                 .child(box_node(RenderColoredBox::green(200.0, 20.0)).label("child")),
         ),
@@ -5179,7 +5317,7 @@ fn exercise_static_opacity_updates(sliver: bool) {
                 )),
         )
     } else {
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(render)
                 .label("opacity")
                 .child(box_node(RenderColoredBox::red(40.0, 40.0))),
@@ -5439,7 +5577,7 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
     let sigma = Rc::new(animation_from(&controller));
     let stated = |track| RenderAnimatedBlur::new(sigma.clone()).with_track(track);
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(stated(None)))
                     .label("blur")
@@ -5606,7 +5744,7 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             Rc::new(value.animate(Rc::new(controller.clone())));
         let stated = |track, behavior| cut_by(Rc::clone(&value), behavior).with_track(track);
         let mut run = RenderTester::mount(
-            box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderFlex::row())).child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(Mounted::new(stated(None, Clip::AntiAlias)))
                         .label("clip")
@@ -5801,7 +5939,7 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
     };
     let mount = |motion: InkMotion, bounded: bool| {
         let wave = Wave { motion, bounded };
-        let object = RenderCustomPaint::new(Some(Rc::new(wave)), None, Size::new(20.0, 20.0));
+        let object = custom_paint(Some(Rc::new(wave)), None, Size::new(20.0, 20.0));
         RenderTester::mount(box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)))
             .with_constraints(loose(200.0))
             .run_frame()
@@ -5880,9 +6018,9 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 ///
 /// Red-check: leave the report out of a paint, and the tint stays.
 /// ```diff
-/// src/proxy/custom_paint.rs
-/// -            CustomPaintContext::paint_with(ctx, background.as_ref(), self.settled);
-/// +            CustomPaintContext::paint_with(ctx, background.as_ref(), None);
+/// src/painter_part.rs
+/// -            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled, language);
+/// +            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), None, language);
 /// ```
 /// Red-check: take the save and the restore out of `CustomPaintContext::draw_apart`, and the ink
 /// after the settled one stands at 5.
@@ -5899,17 +6037,9 @@ fn harness_custom_paint_moves_ink_by_the_tracks_of_a_motion() {
 /// ```
 /// Red-check: leave out the mark a panic would lose, and the painters are not painted again.
 /// ```diff
-/// src/proxy/custom_paint.rs
-///          let impact = flui_rendering::RenderUpdateImpact::PAINT;
-///          let mut failure = FirstPanic::new();
-///          for painter in [&self.painter, &self.foreground_painter]
-///              .into_iter()
-///              .flatten()
-///          {
-///              failure.contain(|| painter.motion_settled(at));
-///          }
-/// -        if failure.is_held()
-/// +        if false
+/// /crates/flui-rendering/src/layout/mounted.rs
+/// -        if sampling.failure.is_held() {
+/// +        if false {
 /// ```
 fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     use flui_layer::testing::inspect::tints_at;
@@ -5917,11 +6047,12 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
 
     const INK: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
 
+    type Told = Rc<std::cell::RefCell<Vec<TrackTime>>>;
     #[derive(Debug)]
     struct Lamp {
         track: ColorTrack,
         bounded: bool,
-        told: Rc<std::cell::RefCell<Vec<TrackTime>>>,
+        told: Told,
         fails: bool,
     }
     impl CustomPainter for Lamp {
@@ -5957,20 +6088,23 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
     };
     let dims = ColorTrack::new([way(1.0, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)]);
     let (half, end) = (start.saturating_add(whole / 2), start.saturating_add(whole));
+    let lamp = |bounded, fails, told: &Told| {
+        Rc::new(Lamp {
+            track: dims.clone(),
+            bounded,
+            told: Rc::clone(told),
+            fails,
+        })
+    };
     let mount = |bounded: bool, fails: bool| {
-        let told = Rc::default();
-        let lamp = |fails| {
-            Rc::new(Lamp {
-                track: dims.clone(),
-                bounded,
-                told: Rc::clone(&told),
-                fails,
-            })
-        };
-        let object =
-            RenderCustomPaint::new(Some(lamp(fails)), Some(lamp(false)), Size::new(20.0, 20.0));
+        let told = Told::default();
+        let object = custom_paint(
+            Some(lamp(bounded, fails, &told)),
+            Some(lamp(bounded, false, &told)),
+            Size::new(20.0, 20.0),
+        );
         let run = RenderTester::mount(
-            box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object)),
+            box_node(Mounted::new(RenderRepaintBoundary)).child(box_node(object).label("lamps")),
         )
         .with_constraints(loose(200.0))
         .run_frame();
@@ -6004,6 +6138,23 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
         assert_eq!(tints(&run), [], "the colour alone");
         assert_eq!(ink(&run), beside(Color::BLACK));
         assert_eq!(run.owner_mut().settle_tracks(end), 0, "told once");
+
+        // A painter in its place takes the report over, and its track is not stated again.
+        let root = run.id("lamps");
+        show_painters(&mut run, root, Some(lamp(false, false, &told)), None);
+        assert!(run.pump().painted);
+        assert_eq!(tints(&run), [], "at rest behind the new painter");
+        // So does one that comes where there was none.
+        for painter in [None, Some(lamp(false, false, &told))] {
+            show_painters(
+                &mut run,
+                root,
+                painter.map(|painter| painter as Rc<dyn CustomPainter>),
+                None,
+            );
+            assert!(run.pump().painted);
+        }
+        assert_eq!(tints(&run), [], "at rest where no painter was");
     }
 
     let (run, _) = mount(true, false);
@@ -6038,7 +6189,7 @@ fn harness_container_states_the_track_of_its_colour() {
         ColorTrack::new([way(from, 0.0), way(0.0, 0.0), way(0.0, 0.0), way(1.0, 1.0)])
     };
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(
                     RenderContainer::new().with_color(Color::BLACK),
@@ -6129,7 +6280,7 @@ fn harness_animated_backdrop_blur_states_its_sample_and_its_track() {
             .with_group(group.cloned())
     };
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(stated(None, None)))
                     .label("glass")
@@ -6541,7 +6692,7 @@ fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
             box_node(fading(animation_from(&controller), false)).child(content)
         };
         let mut run = RenderTester::mount(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(box_node(RenderColoredBox::green(10.0, 10.0)).label("other"))
                 .child(box_node(Mounted::new(RenderRepaintBoundary)).child(opacity)),
         )
@@ -6627,7 +6778,7 @@ fn animated_scale(controller: &AnimationController) -> FrameRun {
     // A boundary below the root: its retained capture is what a layer update
     // patches.
     RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
                     Rc::new(animation_from(controller)),
@@ -6710,7 +6861,7 @@ fn harness_animated_transform_tick_dirty_marking() {
         std::rc::Rc::new(slide.clone()) as std::rc::Rc<dyn Animation<f64>>,
     )) as std::rc::Rc<dyn Animation<TranslationFraction>>);
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderAnimatedTransform::<Sliding>::new(
                     Rc::new(offset),
@@ -6774,7 +6925,7 @@ fn harness_animated_transform_translates_by_logical_pixels() {
         std::rc::Rc::new(controller.clone()) as std::rc::Rc<dyn Animation<f64>>,
     )) as std::rc::Rc<dyn Animation<Offset>>);
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary)).child(
                 box_node(Mounted::new(RenderAnimatedTransform::<Shifting>::new(
                     Rc::new(offset),
@@ -7506,13 +7657,14 @@ impl flui_animation::Animatable for CappedAt {
 /// The phase the skeleton at the root of `run` shows.
 fn skeleton_phase(run: &FrameRun) -> f64 {
     run.owner()
-        .render_object::<RenderSkeleton>(run.root())
+        .render_object::<Mounted<RenderSkeleton>>(run.root())
         .expect("the root is a skeleton")
+        .configuration()
         .phase()
 }
 
-/// A sample published while its wake unwinds stays owed: the next
-/// notification, even of the same sample, requests delivery again.
+/// A tick whose wake unwinds stays owed: the next
+/// notification, even of the same phase, asks for a frame again.
 fn harness_skeleton_retries_a_delivery_whose_wake_failed() {
     let controller = ticking_controller(100, 0.0);
     let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
@@ -7520,7 +7672,7 @@ fn harness_skeleton_retries_a_delivery_whose_wake_failed() {
         CappedAt(0.5),
         parent,
     )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
+    let mut run = RenderTester::mount(box_node(skeleton(BONE, None, factor)))
         .with_constraints(loose(200.0))
         .run_frame();
     let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -7661,109 +7813,9 @@ fn harness_oversized_child_keeps_centre_and_right_alignment() {
     }
 }
 
-/// Maps progress through `t`, except that progress above `0.5` yields NaN,
-/// a factor the owner refuses.
-#[derive(Debug, Clone, Copy)]
-struct RefusedAboveHalf;
-
-impl flui_animation::Animatable for RefusedAboveHalf {
-    type Value = f64;
-
-    fn transform(&self, t: f64) -> f64 {
-        if t > 0.5 { f64::NAN } else { t }
-    }
-}
-
-/// A refused reading must not strand an accepted sample whose wake failed:
-/// the notification that carries it still retries the owed delivery.
-fn harness_skeleton_retries_a_failed_delivery_on_a_refused_reading() {
-    let controller = ticking_controller(100, 0.0);
-    let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
-    let factor = ProxyAnimation::new(std::rc::Rc::new(flui_animation::Animatable::animate(
-        RefusedAboveHalf,
-        parent,
-    )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
-        .with_constraints(loose(200.0))
-        .run_frame();
-    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = Arc::clone(&wakes);
-    run.owner_mut().set_on_need_visual_update(move || {
-        assert_ne!(
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-            0,
-            "the first wake fails"
-        );
-    });
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        controller.set_value(0.4).expect("no build is running");
-    }));
-    assert!(failed.is_err(), "the authored wake failure propagates");
-    controller.set_value(0.9).expect("no build is running");
-    assert_eq!(
-        wakes.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "the refused reading still retries the delivery its failed wake owes"
-    );
-    run.pump();
-    assert_eq!(skeleton_phase(&run), 0.4);
-}
-
-/// Maps progress through `t`, except that progress above `0.5` panics: a
-/// user animation whose read fails.
-#[derive(Debug, Clone, Copy)]
-struct PanicsAboveHalf;
-
-impl flui_animation::Animatable for PanicsAboveHalf {
-    type Value = f64;
-
-    fn transform(&self, t: f64) -> f64 {
-        assert!(t <= 0.5, "the animation read fails");
-        t
-    }
-}
-
-/// A notification whose animation read unwinds still retries the delivery an
-/// earlier failed wake owes, before reading.
-fn harness_skeleton_retries_a_failed_delivery_before_a_failing_read() {
-    let controller = ticking_controller(100, 0.0);
-    let parent: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
-    let factor = ProxyAnimation::new(std::rc::Rc::new(flui_animation::Animatable::animate(
-        PanicsAboveHalf,
-        parent,
-    )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
-        .with_constraints(loose(200.0))
-        .run_frame();
-    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = Arc::clone(&wakes);
-    run.owner_mut().set_on_need_visual_update(move || {
-        assert_ne!(
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-            0,
-            "the first wake fails"
-        );
-    });
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        controller.set_value(0.4).expect("no build is running");
-    }));
-    assert!(failed.is_err(), "the authored wake failure propagates");
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        controller.set_value(0.9).expect("no build is running");
-    }));
-    assert!(failed.is_err(), "the failing animation read propagates");
-    assert_eq!(
-        wakes.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "the owed delivery is retried before the read that unwinds"
-    );
-    run.pump();
-    assert_eq!(skeleton_phase(&run), 0.4);
-}
-
-/// A wake that succeeds and notifies the animation again with the same sample
-/// leaves nothing owed: later notifications of that sample request no frames.
-fn harness_skeleton_settles_after_a_same_sample_reentry() {
+/// A wake that ticks the animation again asks for no second frame, and a frame that reads the phase it
+/// shows already paints nothing.
+fn harness_skeleton_repaints_nothing_for_a_tick_of_the_same_phase() {
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
         static NOTIFIED: std::cell::RefCell<Option<AnimationController>> =
@@ -7775,7 +7827,7 @@ fn harness_skeleton_settles_after_a_same_sample_reentry() {
         CappedAt(0.5),
         parent,
     )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
+    let mut run = RenderTester::mount(box_node(skeleton(BONE, None, factor)))
         .with_constraints(loose(200.0))
         .run_frame();
     NOTIFIED.with(|slot| *slot.borrow_mut() = Some(controller.clone()));
@@ -7795,9 +7847,13 @@ fn harness_skeleton_settles_after_a_same_sample_reentry() {
     NOTIFIED.with(|slot| slot.borrow_mut().take());
     assert_eq!(
         wakes.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the settled sample requests no further frame"
+        2,
+        "one for each tick no wake made"
     );
+    run.pump();
+    assert_eq!(skeleton_phase(&run), 0.5);
+    controller.set_value(0.9).expect("no build is running");
+    assert!(!run.pump().painted);
 }
 
 /// A wake that notifies the animation again with the same sample while the
@@ -7815,7 +7871,7 @@ fn harness_skeleton_does_not_retry_a_delivery_already_running() {
         CappedAt(0.5),
         parent,
     )) as std::rc::Rc<dyn Animation<f64>>);
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
+    let mut run = RenderTester::mount(box_node(skeleton(BONE, None, factor)))
         .with_constraints(loose(200.0))
         .run_frame();
     TOGGLED.with(|slot| *slot.borrow_mut() = Some(controller.clone()));
@@ -7863,7 +7919,7 @@ fn harness_skeleton_nested_publication_rides_the_running_request() {
     let factor = ProxyAnimation::new(
         std::rc::Rc::new(controller.clone()) as std::rc::Rc<dyn Animation<f64>>
     );
-    let mut run = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, factor)))
+    let mut run = RenderTester::mount(box_node(skeleton(BONE, None, factor)))
         .with_constraints(loose(200.0))
         .run_frame();
     REENTERED.with(|slot| *slot.borrow_mut() = Some(controller.clone()));
@@ -8167,7 +8223,10 @@ fn harness_animated_decorated_box_states_its_track_until_it_settles() {
         let tree = run.layer_tree().expect("a painted frame");
         tree.iter()
             .filter_map(|(_, node)| match node.layer() {
-                Layer::DecorationMotion(layer) => Some(layer.track().clone()),
+                Layer::PictureMotion(layer) => match layer.picture() {
+                    flui_layer::MovingPicture::Decoration(moving) => Some(moving.track().clone()),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -8246,6 +8305,15 @@ fn held<T: Clone + 'static>(value: T) -> ProxyAnimation<T> {
     )
 }
 
+/// A placeholder whose band is where `phase` says.
+fn skeleton(
+    base: Color,
+    band: Option<ShimmerBand>,
+    phase: ProxyAnimation<f64>,
+) -> Mounted<RenderSkeleton> {
+    Mounted::new(RenderSkeleton::new(base, band, Rc::new(phase)))
+}
+
 /// Every rounded rectangle painted in the frame, in paint order, with the
 /// `from`/`to` points of its linear gradient (`None` for a flat fill).
 fn rrect_fills(run: &FrameRun) -> Vec<(Color, Option<(Offset, Offset)>)> {
@@ -8291,7 +8359,7 @@ fn harness_paint_anchor_passes_layout_hits_and_splits_a_layer() {
 /// gradients differ by exactly their offset.
 fn harness_skeleton_band_spans_its_paint_anchor() {
     let band = ShimmerBand::new(HIGHLIGHT);
-    let bone = || box_node(RenderSkeleton::new(BONE, Some(band), held(0.5)));
+    let bone = || box_node(skeleton(BONE, Some(band), held(0.5)));
     let sized = || {
         box_node(Mounted::new(RenderConstrainedBox::new(
             BoxConstraints::tight(Size::new(50.0, 20.0)),
@@ -8299,7 +8367,7 @@ fn harness_skeleton_band_spans_its_paint_anchor() {
     };
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderPaintAnchor)).child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(sized().child(bone()))
                 .child(box_node(RenderSizedBox::new(Some(30.0), Some(20.0))))
                 .child(sized().child(box_node(Mounted::new(RenderRepaintBoundary)).child(bone()))),
@@ -8326,7 +8394,7 @@ fn harness_skeleton_band_draws_at_the_base_alpha_once() {
     use flui_painting::DrawOp;
     let translucent = Color::rgba(200, 200, 200, 128);
     let run = RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(box_node(
-        RenderSkeleton::new(translucent, Some(ShimmerBand::new(HIGHLIGHT)), held(0.5)),
+        skeleton(translucent, Some(ShimmerBand::new(HIGHLIGHT)), held(0.5)),
     )))
     .with_size(Size::new(200.0, 20.0))
     .run_frame();
@@ -8356,7 +8424,7 @@ fn harness_skeleton_band_draws_at_the_base_alpha_once() {
 
 /// Without an anchor above it, or without a band, a skeleton is flat.
 fn harness_skeleton_paints_flat_without_anchor_or_band() {
-    let alone = RenderTester::mount(box_node(RenderSkeleton::new(
+    let alone = RenderTester::mount(box_node(skeleton(
         BONE,
         Some(ShimmerBand::new(HIGHLIGHT)),
         held(0.5),
@@ -8366,11 +8434,7 @@ fn harness_skeleton_paints_flat_without_anchor_or_band() {
     assert_eq!(rrect_fills(&alone), vec![(BONE, None)]);
 
     let still = RenderTester::mount(
-        box_node(Mounted::new(RenderPaintAnchor)).child(box_node(RenderSkeleton::new(
-            BONE,
-            None,
-            held(0.5),
-        ))),
+        box_node(Mounted::new(RenderPaintAnchor)).child(box_node(skeleton(BONE, None, held(0.5)))),
     )
     .with_size(Size::new(40.0, 10.0))
     .run_frame();
@@ -8380,10 +8444,10 @@ fn harness_skeleton_paints_flat_without_anchor_or_band() {
 /// The width factor takes its share of a bounded width; an unbounded width
 /// collapses to the minimum. Corners clamp to half the shorter side.
 fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
-    let mut skeleton = RenderSkeleton::new(BONE, None, held(0.0));
-    let _ = skeleton.set_width_factor(0.5);
-    let _ = skeleton.set_corner_radius(f64::INFINITY);
-    let run = RenderTester::mount(box_node(skeleton))
+    let bone = RenderSkeleton::new(BONE, None, Rc::new(held(0.0)))
+        .with_width_factor(0.5)
+        .with_corner_radius(f64::INFINITY);
+    let run = RenderTester::mount(box_node(Mounted::new(bone)))
         .with_constraints(BoxConstraints::new(0.0, 200.0, 0.0, 12.0))
         .run_frame();
     assert_eq!(run.box_geometry(run.root()), Size::new(100.0, 12.0));
@@ -8408,7 +8472,7 @@ fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
         .expect("the skeleton paints a rounded rectangle");
     assert_eq!(rrect.top_left.x, 6.0, "half the 12 px height");
 
-    let unbounded = RenderTester::mount(box_node(RenderSkeleton::new(BONE, None, held(0.0))))
+    let unbounded = RenderTester::mount(box_node(skeleton(BONE, None, held(0.0))))
         .with_constraints(BoxConstraints::new(0.0, f64::INFINITY, 0.0, 12.0))
         .run_layout();
     assert_eq!(
@@ -8421,7 +8485,7 @@ fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
 fn harness_skeleton_tick_repaints_without_layout() {
     let controller = ticking_controller(100, 0.25);
     let mut run = RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(box_node(
-        RenderSkeleton::new(
+        skeleton(
             BONE,
             Some(ShimmerBand::new(HIGHLIGHT)),
             animation_from(&controller),
@@ -8443,7 +8507,7 @@ fn harness_skeleton_tick_repaints_without_layout() {
 /// that time paints: the same gradient at the same place, over all of the skeleton's shape and
 /// nothing past it, in each direction. Without an anchor it is flat.
 ///
-/// Red-check: paint the band at `self.phase()`, over the shape alone or with no clip, or answer the
+/// Red-check: paint the band at the phase, over the shape alone or with no clip, or answer the
 /// way of `LeftToRight` for each direction in `ShimmerBand::travel`.
 /// ```diff
 /// src/proxy/skeleton.rs
@@ -8475,11 +8539,12 @@ fn harness_skeleton_sweep_shows_what_the_phase_paints() {
     let track = RepeatTrack::try_new(start, round, 0.0, 1.0).expect("a track");
     let mount = |direction, sweep: Option<RepeatTrack>, phase: f64| {
         let band = ShimmerBand::new(HIGHLIGHT).with_direction(direction);
-        let mut bone = RenderSkeleton::new(BONE, Some(band), held(phase));
-        let _ = bone.set_corner_radius(4.0);
-        let _ = bone.set_sweep(sweep);
+        let bone = RenderSkeleton::new(BONE, Some(band), Rc::new(held(phase)))
+            .with_corner_radius(4.0)
+            .with_sweep(sweep);
         let padding = EdgeInsets::new(10.0, 90.0, 10.0, 60.0);
-        let placed = box_node(Mounted::new(RenderPadding::new(padding))).child(box_node(bone));
+        let placed =
+            box_node(Mounted::new(RenderPadding::new(padding))).child(box_node(Mounted::new(bone)));
         RenderTester::mount(box_node(Mounted::new(RenderPaintAnchor)).child(placed))
             .with_size(Size::new(200.0, 40.0))
             .run_frame()
@@ -8526,9 +8591,9 @@ fn harness_skeleton_sweep_shows_what_the_phase_paints() {
         }
     }
 
-    let mut alone = RenderSkeleton::new(BONE, Some(ShimmerBand::new(HIGHLIGHT)), held(0.5));
-    let _ = alone.set_sweep(Some(track));
-    let alone = RenderTester::mount(box_node(alone))
+    let band = Some(ShimmerBand::new(HIGHLIGHT));
+    let alone = RenderSkeleton::new(BONE, band, Rc::new(held(0.5))).with_sweep(Some(track));
+    let alone = RenderTester::mount(box_node(Mounted::new(alone)))
         .with_size(Size::new(40.0, 10.0))
         .run_frame();
     assert_eq!(rrect_fills(&alone), [(BONE, None)]);
@@ -8821,9 +8886,9 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
             regions: regions.clone(),
         });
         let object = if foreground {
-            RenderCustomPaint::new(None, Some(painter), Size::new(40.0, 40.0))
+            custom_paint(None, Some(painter), Size::new(40.0, 40.0))
         } else {
-            RenderCustomPaint::new(Some(painter), None, Size::new(40.0, 40.0))
+            custom_paint(Some(painter), None, Size::new(40.0, 40.0))
         };
         let mut run = RenderTester::mount(box_node(object))
             .with_size(Size::new(40.0, 40.0))
@@ -8891,12 +8956,12 @@ fn harness_custom_paint_region_barriers_follow_painter_placement_and_updates() {
             regions: regions.clone(),
         });
         let object = if foreground {
-            RenderCustomPaint::new(None, Some(painter), Size::new(40.0, 40.0))
+            custom_paint(None, Some(painter), Size::new(40.0, 40.0))
         } else {
-            RenderCustomPaint::new(Some(painter), None, Size::new(40.0, 40.0))
+            custom_paint(Some(painter), None, Size::new(40.0, 40.0))
         };
         let mut run = RenderTester::mount(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(annotation("earlier sibling"))
                 .child(box_node(object).child(annotation("render child")))
                 .child(annotation("later sibling")),
@@ -9090,7 +9155,7 @@ fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callback
         let invalid = Rc::new(Cell::new(false));
         let dropped = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
         let parent_dropped = Arc::new(AtomicUsize::new(0));
-        let paint = box_node(RenderCustomPaint::new(
+        let paint = box_node(custom_paint(
             Some(Rc::new(CapturingRegionPainter {
                 invalid: invalid.clone(),
                 dropped: dropped.clone(),
@@ -9160,7 +9225,7 @@ fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_pha
     use std::sync::atomic::{AtomicUsize, Ordering};
     let invalid = Rc::new(Cell::new(false));
     let dropped = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
-    let paint = box_node(RenderCustomPaint::new(
+    let paint = box_node(custom_paint(
         Some(Rc::new(CapturingRegionPainter {
             invalid: invalid.clone(),
             dropped: dropped.clone(),
@@ -9243,7 +9308,7 @@ fn harness_accepted_semantics_drafts_retire_filtered_callbacks() {
         (true, true, [1, 1]),
     ] {
         let dropped = [Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0))];
-        let paint = box_node(RenderCustomPaint::new(
+        let paint = box_node(custom_paint(
             Some(Rc::new(CapturingRegionPainter {
                 invalid: Rc::new(Cell::new(true)),
                 dropped: dropped.clone(),
@@ -9313,19 +9378,15 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
             5.0, 0.0, 0.0, 10.0,
         ))))
         .child(
-            box_node(RenderCustomPaint::new(
-                Some(background),
-                Some(foreground),
-                Size::ZERO,
-            ))
-            .label("paint")
-            .child(
-                annotated(
-                    RenderSemanticsAnnotations::from_configuration(labelled("real child"))
-                        .with_container(true),
-                )
-                .child(box_node(RenderSizedBox::fixed(40.0, 20.0))),
-            ),
+            box_node(custom_paint(Some(background), Some(foreground), Size::ZERO))
+                .label("paint")
+                .child(
+                    annotated(
+                        RenderSemanticsAnnotations::from_configuration(labelled("real child"))
+                            .with_container(true),
+                    )
+                    .child(box_node(RenderSizedBox::fixed(40.0, 20.0))),
+                ),
         ),
     )
     .with_constraints(loose(100.0))
@@ -9433,11 +9494,7 @@ fn harness_custom_paint_regions_obey_merge_exclude_and_action_blocking() {
             regions: Rc::new(std::cell::RefCell::new(vec![region])),
             size: Rc::new(Cell::new(Size::ZERO)),
         });
-        let child = box_node(RenderCustomPaint::new(
-            Some(painter),
-            None,
-            Size::new(40.0, 20.0),
-        ));
+        let child = box_node(custom_paint(Some(painter), None, Size::new(40.0, 20.0)));
         let spec = match policy {
             "merge" => box_node(Mounted::new(RenderMergeSemantics::default())).child(child),
             "exclude" => box_node(Mounted::new(RenderExcludeSemantics::new(true))).child(child),
@@ -9475,11 +9532,11 @@ fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
             )]))
         })
         .collect();
-    let mut spec = box_node(RenderFlex::row());
+    let mut spec = box_node(Mounted::new(RenderFlex::row()));
     for (index, regions) in lists.iter().enumerate() {
         spec = spec.child(
             annotated(RenderSemanticsAnnotations::default().with_container(true)).child(
-                box_node(RenderCustomPaint::new(
+                box_node(custom_paint(
                     Some(Rc::new(RegionPainter {
                         regions: regions.clone(),
                         size: Rc::new(Cell::new(Size::ZERO)),
@@ -9558,12 +9615,7 @@ fn harness_custom_paint_regions_project_clip_and_rebind_owner() {
     });
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(
-            box_node(RenderCustomPaint::new(
-                Some(painter),
-                None,
-                Size::new(10.0, 10.0),
-            ))
-            .label("paint"),
+            box_node(custom_paint(Some(painter), None, Size::new(10.0, 10.0))).label("paint"),
         ),
     )
     .with_constraints(loose(100.0))
@@ -9687,7 +9739,7 @@ fn harness_merge_semantics_collapses_descendant_boundaries() {
         box_node(Mounted::new(RenderMergeSemantics::default()))
             .label("merge")
             .child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     .child(annotated(RenderSemanticsAnnotations::from_configuration(
                         alpha,
                     )))
@@ -10307,6 +10359,56 @@ fn harness_leader_layer_always_pushes_layer_even_with_zero_children() {
     );
 }
 
+/// A child is painted where it is laid out with a leader around it, and a follower's child at the
+/// leader, however far from the origin of its own content the follower stands. A follower in what
+/// another one shows is on its own leader.
+fn harness_leader_and_follower_children_are_painted_in_their_places() {
+    let (link, inner) = (LayerLink::new(), LayerLink::new());
+    let run = RenderTester::mount(
+        box_node(Mounted::new(RenderStack::new()))
+            .child(
+                box_node(Mounted::new(RenderPadding::all(20.0))).child(
+                    box_node(Mounted::new(RenderLeaderLayer::new(link)))
+                        .child(box_node(RenderColoredBox::red(30.0, 30.0))),
+                ),
+            )
+            .child(
+                box_node(Mounted::new(RenderPadding::all(120.0)))
+                    .child(box_node(Mounted::new(RenderLeaderLayer::new(inner)))),
+            )
+            .child(
+                box_node(Mounted::new(RenderPadding::all(70.0))).child(
+                    box_node(Mounted::new(RenderFollowerLayer::new(link))).child(
+                        box_node(Mounted::new(RenderStack::new()))
+                            .child(box_node(RenderColoredBox::red(10.0, 10.0)))
+                            .child(
+                                box_node(Mounted::new(RenderPadding::all(5.0))).child(
+                                    box_node(Mounted::new(RenderFollowerLayer::new(inner)))
+                                        .child(box_node(RenderColoredBox::red(6.0, 6.0))),
+                                ),
+                            ),
+                    ),
+                ),
+            ),
+    )
+    .with_constraints(loose(300.0))
+    .run_frame();
+    let painted: Vec<Rect> = run
+        .draw_list()
+        .rects()
+        .into_iter()
+        .map(|(place, _)| place)
+        .collect();
+    assert_eq!(
+        painted,
+        [
+            Rect::from_ltwh(20.0, 20.0, 30.0, 30.0),
+            Rect::from_ltwh(20.0, 20.0, 10.0, 10.0),
+            Rect::from_ltwh(120.0, 120.0, 6.0, 6.0),
+        ]
+    );
+}
+
 /// a leader+follower pair under two DIFFERENT
 /// `Stack`-positioned `RenderRepaintBoundary` branches — the
 /// cross-repaint-boundary case that motivated the whole render-time
@@ -10370,9 +10472,13 @@ fn harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundari
                 ),
         );
 
-    let run = RenderTester::mount(box_node(RenderStack::new()).child(branch_a).child(branch_b))
-        .with_size(Size::new(300.0, 300.0))
-        .run_frame();
+    let run = RenderTester::mount(
+        box_node(Mounted::new(RenderStack::new()))
+            .child(branch_a)
+            .child(branch_b),
+    )
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
 
     // (a) A hit at the follower's RESOLVED on-screen position — the
     // leader's absolute anchor at `branch_a`'s Stack offset (50,60), well
@@ -10443,7 +10549,7 @@ fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
     );
 
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(scaled)
             .child(follower_overlay(RenderFollowerLayer::new(link))),
     )
@@ -10462,10 +10568,9 @@ fn harness_follower_layer_hit_tests_under_a_scaled_leader() {
     );
 }
 
-/// A follower laid out 10 px into its repaint boundary paints that offset
-/// inside its leader's scale, so under a scale of 2 its 10x10 child covers
-/// x = 20-40; hit-testing maps the same way. Applying the follower transform
-/// after subtracting the layout offset would hit-test x = 10-30 instead.
+/// A follower laid out 10 px into its repaint boundary goes to its leader
+/// whole, so under a scale of 2 its 10x10 child covers x = 0-20, and is hit
+/// there: the 10 px are no part of the way to the leader.
 fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
     let link = LayerLink::new();
     let scaled = box_node(Mounted::new(RenderTransform::new(Matrix4::scaling(
@@ -10499,12 +10604,16 @@ fn harness_follower_layer_hit_tests_where_its_offset_content_paints() {
             ),
         );
 
-    let run = RenderTester::mount(box_node(RenderStack::new()).child(scaled).child(overlay))
-        .with_size(Size::new(300.0, 300.0))
-        .run_frame();
+    let run = RenderTester::mount(
+        box_node(Mounted::new(RenderStack::new()))
+            .child(scaled)
+            .child(overlay),
+    )
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
 
-    assert_eq!(run.hit_first(35.0, 5.0), Some(run.id("follower_child")));
-    assert_eq!(run.hit_first(15.0, 5.0), None);
+    assert_eq!(run.hit_first(15.0, 5.0), Some(run.id("follower_child")));
+    assert_eq!(run.hit_first(25.0, 5.0), None);
 }
 
 /// A mounted follower of a name takes the link of the newest leader that claims it: a claim that is
@@ -10603,9 +10712,13 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
                 .child(box_node(Mounted::new(RenderLeaderLayer::new(link))).label("leader")),
             );
 
-        let run = RenderTester::mount(box_node(RenderStack::new()).child(viewport).child(
-            follower_overlay(RenderFollowerLayer::new(link).with_leader_clip(leader_clip)),
-        ))
+        let run = RenderTester::mount(
+            box_node(Mounted::new(RenderStack::new()))
+                .child(viewport)
+                .child(follower_overlay(
+                    RenderFollowerLayer::new(link).with_leader_clip(leader_clip),
+                )),
+        )
         .with_size(Size::new(300.0, 300.0))
         .run_frame();
 
@@ -10616,9 +10729,57 @@ fn harness_follower_layer_hides_with_a_clipped_leader() {
         );
     }
 }
+
+/// An anchor of no size makes the mask around it a box whose clip holds nothing. The leader in it is
+/// recorded all the same, and a follower that escapes the clip stands at it.
+///
+/// Red-check:
+/// ```diff
+/// /crates/flui-rendering/src/layout/node.rs
+/// -                Some(clip) if clip.is_empty() && self.laid().is_some() => {}
+/// +                Some(clip) if clip.is_empty() => {}
+/// ```
+fn harness_a_leader_in_a_mask_of_no_size_still_leads() {
+    let link = LayerLink::new();
+    let anchor = box_node(Mounted::new(RenderMask))
+        .with_stack_parent_data(
+            StackParentData::new()
+                .with_top(50.0)
+                .with_left(50.0)
+                .with_width(0.0)
+                .with_height(0.0),
+        )
+        .child(box_node(Mounted::new(RenderLeaderLayer::new(link))));
+
+    let run = RenderTester::mount(
+        box_node(Mounted::new(RenderStack::new()))
+            .child(anchor)
+            .child(follower_overlay(
+                RenderFollowerLayer::new(link)
+                    .with_leader_clip(LeaderClip::Escape)
+                    .with_show_when_unlinked(false),
+            )),
+    )
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
+
+    assert_eq!(run.hit_first(60.0, 60.0), Some(run.id("follower_child")));
+}
+
 // ============================================================================
 // RenderPhysicalModel / RenderPhysicalShape
 // ============================================================================
+
+/// Hands the node `id` its next configuration, and answers what that marks.
+fn reconfigure<T: Render>(
+    run: &mut FrameRun,
+    id: flui_foundation::RenderId,
+    mut next: T,
+) -> flui_rendering::RenderUpdateImpact {
+    run.owner_mut()
+        .update_render_object::<Mounted<T>>(id, |node| node.update(&mut next))
+        .expect("the node holds a configuration of this type")
+}
 
 /// A white surface with rounded corners, whose fill no child's rectangle is taken for.
 fn rounded_surface() -> RenderPhysicalModel {
@@ -10629,7 +10790,7 @@ fn rounded_surface() -> RenderPhysicalModel {
 
 fn harness_physical_model_elevation_casts_shadow_before_fill_and_child() {
     let run = RenderTester::mount(
-        box_node(rounded_surface().with_elevation(4.0))
+        box_node(Mounted::new(rounded_surface().with_elevation(4.0)))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -10668,28 +10829,28 @@ fn harness_physical_model_without_child_paints_its_surface() {
         [
             (
                 "rectangle model",
-                box_node(
+                box_node(Mounted::new(
                     RenderPhysicalModel::new(Color::WHITE)
                         .with_elevation(6.0)
                         .with_clip_behavior(clip),
-                ),
+                )),
             ),
             (
                 "circle model",
-                box_node(
+                box_node(Mounted::new(
                     RenderPhysicalModel::new(Color::WHITE)
                         .with_elevation(6.0)
                         .with_outline(SurfaceOutline::Oval)
                         .with_clip_behavior(clip),
-                ),
+                )),
             ),
             (
                 "shape",
-                box_node(
+                box_node(Mounted::new(
                     RenderPhysicalShape::new(Color::WHITE)
                         .with_elevation(6.0)
                         .with_clip_behavior(clip),
-                ),
+                )),
             ),
         ]
     };
@@ -10782,11 +10943,11 @@ fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
         (SurfaceOutline::Oval, false),
     ] {
         let run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderPhysicalModel::new(Color::WHITE)
                     .with_outline(outline)
                     .with_clip_behavior(Clip::AntiAlias),
-            )
+            ))
             .child(box_node(RenderSizedBox::new(Some(40.0), Some(40.0)))),
         )
         .with_size(Size::new(40.0, 40.0))
@@ -10821,6 +10982,112 @@ fn harness_physical_model_draws_each_outline_as_the_simplest_shape() {
     }
 }
 
+/// The shapes a frame fills: rounded rectangles, and the ring of a line, in the order painted.
+fn shapes_painted(run: &FrameRun) -> Vec<(Color, RRect)> {
+    let commands = run.draw_list();
+    commands
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { rect, paint } => Some((paint.color, RRect::from_rect(*rect))),
+            DrawOp::RRect { rrect, paint } => Some((paint.color, *command.payload(*rrect))),
+            DrawOp::DRRect { rrects, paint } => Some((paint.color, command.payload(*rrects).outer)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The side of a surface is painted along its outline between the fill and the child, and one that shows nothing records
+/// nothing. A side read from a source is painted anew when the source changes, with no layout.
+///
+/// Red-check:
+/// ```diff
+/// src/proxy/surface_paint.rs
+/// -            self.side.listenable(),
+/// ```
+fn harness_physical_model_paints_its_side_along_its_outline() {
+    let line = |color| BorderSide::new(color, 2.0, BorderStyle::Solid);
+    let side = one_value(line(Color::RED));
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(
+            RenderPhysicalModel::new(Color::WHITE)
+                .with_outline(SurfaceOutline::Stadium)
+                .with_side(live(&side)),
+        ))
+        .child(box_node(RenderColoredBox::blue(80.0, 40.0))),
+    )
+    .with_constraints(loose(200.0))
+    .run_frame();
+    let stadium = SurfaceOutline::Stadium.resolve(Size::new(80.0, 40.0));
+    let child = RRect::from_rect(stadium.rect);
+    let shown = |color| {
+        vec![
+            (Color::WHITE, stadium),
+            (color, stadium),
+            (Color::BLUE, child),
+        ]
+    };
+    assert_eq!(shapes_painted(&run), shown(Color::RED));
+
+    set(&side, line(Color::GREEN));
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 1);
+    run.pump();
+    assert_eq!(shapes_painted(&run), shown(Color::GREEN));
+
+    for hidden in [BorderSide::NONE, line(Color::TRANSPARENT)] {
+        set(&side, hidden);
+        run.pump();
+        assert_eq!(
+            shapes_painted(&run),
+            [(Color::WHITE, stadium), (Color::BLUE, child)],
+            "{hidden:?}"
+        );
+    }
+}
+
+/// No clip of the child cuts a line that reaches out of the outline, and the fill stays under it. A line within the outline
+/// joins the fill inside the layer.
+///
+/// Red-check:
+/// ```diff
+/// src/proxy/physical_model.rs
+/// -        has_child && node.clip_behavior == Clip::AntiAliasWithSaveLayer && !reaches_out;
+/// +        has_child && node.clip_behavior == Clip::AntiAliasWithSaveLayer;
+/// ```
+fn harness_physical_model_clip_leaves_a_side_outside_whole() {
+    for (align, clip, outside) in [
+        (0.0, Clip::AntiAliasWithSaveLayer, false),
+        (0.5, Clip::AntiAliasWithSaveLayer, true),
+        (1.0, Clip::AntiAliasWithSaveLayer, true),
+        (1.0, Clip::AntiAlias, true),
+    ] {
+        let side = BorderSide::new(Color::RED, 2.0, BorderStyle::Solid).with_stroke_align(align);
+        let run = RenderTester::mount(
+            box_node(Mounted::new(
+                RenderPhysicalModel::new(Color::WHITE)
+                    .with_outline(SurfaceOutline::Stadium)
+                    .with_clip_behavior(clip)
+                    .with_side(side),
+            ))
+            .child(box_node(RenderColoredBox::blue(80.0, 40.0))),
+        )
+        .with_constraints(loose(200.0))
+        .run_frame();
+        let commands = run.draw_list();
+        let line = commands
+            .iter()
+            .position(|command| matches!(command.op, DrawOp::DRRect { .. }))
+            .expect("the line is painted");
+        let filled = commands
+            .iter()
+            .position(|command| matches!(&command.op, DrawOp::RRect { paint, .. } if paint.color == Color::WHITE));
+        assert_eq!(
+            filled.is_some_and(|fill| fill < line),
+            outside,
+            "{align} {clip:?}"
+        );
+    }
+}
+
 /// A raised surface whose shadow is transparent records no shadow, however its color channels are
 /// set, and still paints its fill; a shadow barely there is recorded.
 fn harness_physical_model_transparent_shadow_records_nothing() {
@@ -10829,11 +11096,11 @@ fn harness_physical_model_transparent_shadow_records_nothing() {
         (Color::rgba(255, 0, 0, 0), 0),
         (Color::rgba(255, 0, 0, 1), 1),
     ] {
-        let run = RenderTester::mount(box_node(
+        let run = RenderTester::mount(box_node(Mounted::new(
             rounded_surface()
                 .with_elevation(4.0)
                 .with_shadow_color(shadow),
-        ))
+        )))
         .with_size(Size::new(96.0, 64.0))
         .run_frame();
         let commands = run.draw_list();
@@ -10859,21 +11126,21 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         assert_eq!(built.elevation(), 0.0, "built with {requested}");
 
         let mut run = RenderTester::mount(
-            box_node(rounded_surface().with_elevation(4.0))
+            box_node(Mounted::new(rounded_surface().with_elevation(4.0)))
                 .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_constraints(loose(200.0))
         .run_frame();
         let root = run.root();
-        flui_rendering::testing::update_render_object::<RenderPhysicalModel>(
-            run.owner_mut(),
-            root,
-            |node| {
-                let impact = node.set_elevation(requested);
-                assert_eq!(node.elevation(), 0.0, "set to {requested}");
-                impact
-            },
-        );
+        let next = rounded_surface().with_elevation(requested);
+        let _ = reconfigure(&mut run, root, next);
+        let painted = run
+            .owner()
+            .render_object::<Mounted<RenderPhysicalModel>>(root)
+            .expect("one physical model")
+            .configuration()
+            .elevation();
+        assert_eq!(painted, 0.0, "set to {requested}");
         run.pump();
 
         let commands = run.draw_list();
@@ -10892,8 +11159,10 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         // what its owner wrote, and the model paints no shadow for it.
         let source = one_value(4.0);
         let mut run = RenderTester::mount(
-            box_node(RenderPhysicalShape::new(Color::WHITE).with_elevation(live(&source)))
-                .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+            box_node(Mounted::new(
+                RenderPhysicalShape::new(Color::WHITE).with_elevation(live(&source)),
+            ))
+            .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_constraints(loose(200.0))
         .run_frame();
@@ -10907,10 +11176,10 @@ fn harness_physical_model_unusable_elevation_casts_no_shadow() {
         run.pump();
         let commands = run.draw_list();
         assert_eq!(
-            flui_rendering::testing::RenderReads::read::<RenderPhysicalShape, f64>(
+            flui_rendering::testing::RenderReads::read::<Mounted<RenderPhysicalShape>, f64>(
                 &run,
                 run.root(),
-                RenderPhysicalShape::elevation,
+                |shape| shape.configuration().elevation(),
             )
             .expect("one physical shape"),
             0.0,
@@ -10946,11 +11215,11 @@ fn live_shape(
     elevation: &Rc<OneValue<f64>>,
 ) -> FrameRun {
     RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderPhysicalShape::new(live(color))
                 .with_shadow_color(live(shadow))
                 .with_elevation(live(elevation)),
-        )
+        ))
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -11009,12 +11278,11 @@ fn harness_physical_shape_live_values_repaint_without_layout() {
 /// shadow color and elevation one record holds is one listener of it, and
 /// a change of the record repaints all three with one mark.
 ///
-/// Red-check: subscribe each live value's source in its own slot, and the
-/// record holds three listeners.
+/// Red-check: subscribe each live value for itself, and the record holds three listeners.
 /// ```diff
-/// src/paint_subscriptions.rs
-/// -    (!shared).then_some(source)
-/// +    (!shared || true).then_some(source)
+/// src/proxy/surface_paint.rs
+/// -                    .any(|earlier| Rc::ptr_eq(earlier, source))
+/// +                    .any(|earlier| Rc::ptr_eq(earlier, source) && false)
 /// ```
 fn harness_physical_shape_values_of_one_source_subscribe_once() {
     let blue = Color::rgb(0, 0, 255);
@@ -11029,11 +11297,11 @@ fn harness_physical_shape_values_of_one_source_subscribe_once() {
         (),
     );
     let mut run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderPhysicalShape::new(PaintValue::live(Rc::clone(&surface), FILL))
                 .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
                 .with_elevation(PaintValue::live(Rc::clone(&surface), ELEVATION)),
-        )
+        ))
         .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
@@ -11071,54 +11339,74 @@ fn harness_physical_shape_values_of_one_source_subscribe_once() {
     // The fill takes a fixed color: the record still feeds the other two,
     // so its subscription stays.
     let root = run.root();
-    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-        run.owner_mut(),
-        root,
-        |node| node.set_color(Color::WHITE),
-    );
+    let fixed_fill = RenderPhysicalShape::new(Color::WHITE)
+        .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
+        .with_elevation(PaintValue::live(Rc::clone(&surface), ELEVATION));
+    let _ = reconfigure(&mut run, root, fixed_fill);
     assert_eq!(
         surface.listeners(),
         1,
         "the values left on the source keep its subscription"
     );
-    // The shadow color and the elevation take fixed values too: nothing
-    // reads the record, so its subscription goes.
-    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-        run.owner_mut(),
-        root,
-        |node| node.set_shadow_color(Color::BLACK) | node.set_elevation(1.0),
+    // A fill of another source beside them: each source is subscribed once, and marks.
+    let fill = one_value(green);
+    let of_two = RenderPhysicalShape::new(live(&fill))
+        .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
+        .with_elevation(PaintValue::live(Rc::clone(&surface), ELEVATION));
+    let _ = reconfigure(&mut run, root, of_two);
+    assert_eq!([fill.listeners(), surface.listeners()], [1, 1]);
+    run.pump();
+    set(&fill, blue);
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 1, "the fill's");
+    let _: bool = surface.write(
+        SurfacePaint {
+            fill: Color::WHITE,
+            shadow: Color::BLACK,
+            elevation: 3.0,
+        }
+        .record(),
     );
-    assert_eq!(surface.listeners(), 0, "a source nothing reads is let go");
+    assert_eq!(run.owner_mut().drain_pending_dirty(), 1, "the others'");
+    // The values take fixed ones: nothing reads the sources, so their subscriptions go.
+    let fixed = RenderPhysicalShape::new(Color::WHITE).with_elevation(1.0);
+    let _ = reconfigure(&mut run, root, fixed);
+    assert_eq!(
+        [fill.listeners(), surface.listeners()],
+        [0, 0],
+        "a source nothing reads is let go"
+    );
 }
 
 /// A shape detached while it stays alive, as a relocation under a
-/// `GlobalKey` detaches it, withdraws every live value's subscription; a
-/// setter given another source while it is detached subscribes nothing,
+/// `GlobalKey` detaches it, withdraws every live value's subscription; an
+/// update that brings another source while it is detached subscribes nothing,
 /// and attaching it back subscribes each source it holds once.
 ///
-/// Red-check: leave the subscriptions in place in `RenderPhysicalClip::detach`, and each source
-/// keeps its listener.
+/// Red-check: leave the subscriptions in place at the unmount, and each source keeps its listener.
 /// ```diff
-/// src/proxy/physical_model.rs
-/// -        self.subscriptions.detach(&mut failure);
+/// /crates/flui-rendering/src/layout/mounted.rs
+/// -            .visit_watched(&mut |field| field.silence(&mut failure));
+/// +            .visit_watched(&mut |_| {});
 /// ```
-/// Red-check: keep the handle in `PaintSubscriptions::detach`, and the setter subscribes the new
-/// source while the shape is detached.
+/// Red-check: keep the handle at the unmount, and the update subscribes the new source while the
+/// shape is detached.
 /// ```diff
-/// src/paint_subscriptions.rs
-/// -        self.handle = None;
+/// /crates/flui-rendering/src/layout/mounted.rs
+/// -        if let Some(node) = self.node.take()
+/// +        if let Some(node) = self.node.clone()
 /// ```
-/// Red-check: attach with the handle of the first attachment, which no setter uses in between, and
-/// the owner drops the marks.
+/// Red-check: mount with the handle of the first mount, which no update uses in between, and the
+/// owner drops the marks.
 /// ```diff
-/// src/paint_subscriptions.rs
-/// -        self.handle = Some(handle);
-/// +        self.handle.get_or_insert(handle);
+/// /crates/flui-rendering/src/layout/mounted.rs
+/// -        self.listen(impact, failure)
+/// +        impact
 /// @@
-/// -        self.handle = None;
+/// -        self.node = Some(node);
+/// +        let _ = self.node.get_or_insert(node);
 /// @@
-/// -            if let Some(source) = now {
-/// +            if let Some(source) = now.filter(|_| false) {
+/// -        if let Some(node) = self.node.take()
+/// +        if let Some(node) = self.node.clone()
 /// ```
 fn harness_physical_shape_detached_live_values_mark_nothing() {
     let color = one_value(Color::WHITE);
@@ -11161,11 +11449,10 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
     );
 
     let fresh = one_value(Color::rgb(20, 20, 20));
-    flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-        run.owner_mut(),
-        root,
-        |node| node.set_color(live(&fresh)),
-    );
+    let of_fresh = RenderPhysicalShape::new(live(&fresh))
+        .with_shadow_color(live(&shadow))
+        .with_elevation(live(&elevation));
+    let _ = reconfigure(&mut run, root, of_fresh);
     assert_eq!(
         [Rc::strong_count(&color), fresh.listeners()],
         [1, 0],
@@ -11190,44 +11477,34 @@ fn harness_physical_shape_detached_live_values_mark_nothing() {
     );
 }
 
-/// A setter given the source field the shape already reads changes
-/// nothing; one given another source closes the old subscription and
-/// subscribes the new one once.
+/// An update that brings the source field the shape already reads changes nothing; one that brings
+/// another source lets the old one go and subscribes the new one once.
 ///
-/// Red-check: subscribe the new source and leave the old subscription
-/// open, or subscribe it twice, and the sources' listeners show it.
+/// Red-check: take every surface for the one shown, or subscribe a source twice, and the sources'
+/// listeners show it.
 /// ```diff
-/// src/paint_subscriptions.rs
-/// -            failure.contain(|| subscription.detach());
-/// +            std::mem::forget(subscription);
+/// src/proxy/surface_paint.rs
+/// -        self == other
+/// +        self == other || true
 /// ```
 /// ```diff
-/// src/paint_subscriptions.rs
-///              if let Some(source) = now {
-/// +                std::mem::forget(source.listen(Rc::new(|| {})));
-///                  self.subscribe(slot, source, failure);
+/// src/proxy/surface_paint.rs
+/// -            source.listen(Rc::new(move || {
+/// +            source.listen(Rc::new(|| {})).forget();
+/// +            source.listen(Rc::new(move || {
 /// ```
 fn harness_physical_shape_swapped_live_value_resubscribes_once() {
     let first = one_value(Color::WHITE);
     let second = one_value(Color::BLACK);
     let mut run = RenderTester::mount(
-        box_node(RenderPhysicalShape::new(live(&first)))
+        box_node(Mounted::new(RenderPhysicalShape::new(live(&first))))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
     )
     .with_constraints(loose(200.0))
     .run_frame();
     let root = run.root();
     let set = |run: &mut FrameRun, source: &Rc<OneValue<Color>>| {
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-            run.owner_mut(),
-            root,
-            |node| {
-                impact = node.set_color(live(source));
-                impact
-            },
-        );
-        impact
+        reconfigure(run, root, RenderPhysicalShape::new(live(source)))
     };
     assert_eq!(first.listeners(), 1, "the shape subscribes its source");
     assert!(
@@ -11293,8 +11570,10 @@ fn harness_physical_shape_hit_test_triangular_clipper() {
             })
             .expect("register triangle path target");
         RenderTester::mount(
-            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)))
-                .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("child")),
+            box_node(Mounted::new(
+                RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)),
+            ))
+            .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("child")),
         )
         .with_size(Size::new(100.0, 100.0))
         .run_layout()
@@ -11331,7 +11610,9 @@ fn harness_clip_path_function_runs_once_for_the_hits_of_a_size() {
             )))
         }),
         ("RenderPhysicalShape", |target| {
-            box_node(RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)))
+            box_node(Mounted::new(
+                RenderPhysicalShape::new(Color::WHITE).with_path_clip(PathClip::new(target)),
+            ))
         }),
     ];
     for (name, build) in outlined {
@@ -11404,11 +11685,11 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
             .expect("register half-width path target");
         for initial in [Clip::None, Clip::HardEdge, Clip::AntiAliasWithSaveLayer] {
             let mut run = RenderTester::mount(
-                box_node(
+                box_node(Mounted::new(
                     RenderPhysicalShape::new(Color::WHITE)
                         .with_path_clip(PathClip::new(target.clone()))
                         .with_clip_behavior(initial),
-                )
+                ))
                 .child(
                     annotated(
                         RenderSemanticsAnnotations::from_configuration(labelled("Surface child"))
@@ -11428,11 +11709,10 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
                 Clip::None,
             ] {
                 let root = run.root();
-                flui_rendering::testing::update_render_object::<RenderPhysicalShape>(
-                    run.owner_mut(),
-                    root,
-                    |node| node.set_clip_behavior(clip),
-                );
+                let clipped = RenderPhysicalShape::new(Color::WHITE)
+                    .with_path_clip(PathClip::new(target.clone()))
+                    .with_clip_behavior(clip);
+                let _ = reconfigure(&mut run, root, clipped);
                 run.pump();
                 let owner = run.owner().semantics_owner().expect("semantics enabled");
                 let (_, node) = owner
@@ -11570,7 +11850,7 @@ fn harness_flex_vertical_direction_positions_and_reports_baselines() {
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
-                        box_node(flex)
+                        box_node(Mounted::new(flex))
                             .child(
                                 box_node(SizedBaselineProbe {
                                     box_size: Size::new(20.0, 10.0),
@@ -11608,26 +11888,27 @@ fn harness_flex_vertical_direction_positions_and_reports_baselines() {
     }
 }
 
-/// A child baseline that overflows once offset to the child's finite position
-/// is no baseline of the flex, live or dry, so a baseline-aligned sibling
-/// keeps a finite placement.
-fn harness_flex_drops_an_overflowing_child_baseline() {
+/// A child baseline that overflows once offset to the child's finite position is the
+/// largest finite one, live and dry, so a baseline-aligned sibling keeps a finite placement.
+fn harness_flex_holds_an_overflowing_child_baseline_finite() {
     let tall = BoxConstraints::tight(Size::new(100.0, f64::MAX));
     let mut run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(Mounted::new(RenderConstrainedBox::new(tall)))
                 .label("candidate")
                 .child(
-                    box_node(RenderFlex::row().with_cross_axis_alignment(CrossAxisAlignment::End))
-                        .child(box_node(SizedBaselineProbe {
-                            box_size: Size::new(20.0, 10.0),
-                            alphabetic_offset: Some(f64::MAX),
-                        })),
+                    box_node(Mounted::new(
+                        RenderFlex::row().with_cross_axis_alignment(CrossAxisAlignment::End),
+                    ))
+                    .child(box_node(SizedBaselineProbe {
+                        box_size: Size::new(20.0, 10.0),
+                        alphabetic_offset: Some(f64::MAX),
+                    })),
                 ),
         )
         .child(
@@ -11649,13 +11930,13 @@ fn harness_flex_drops_an_overflowing_child_baseline() {
             BoxConstraints::loose(Size::new(200.0, f64::MAX)),
             TextBaseline::Alphabetic
         ),
-        None
+        Some(f64::MAX)
     );
 }
 
 fn harness_flex_row_positions_children_on_main_axis() {
     let run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("a"))
             .child(box_node(RenderColoredBox::green(50.0, 20.0)).label("b")),
     )
@@ -11690,7 +11971,7 @@ fn harness_stack_intrinsic_sizing_ignores_positioned_overlays() {
         ),
     ] {
         for width in [true, false] {
-            let stack = box_node(RenderStack::new())
+            let stack = box_node(Mounted::new(RenderStack::new()))
                 .label("stack")
                 .child(box_node(RenderSizedBox::new(Some(20.0), Some(30.0))))
                 .child(
@@ -11723,7 +12004,7 @@ fn harness_stack_intrinsic_sizing_ignores_positioned_overlays() {
 
 fn harness_stack_positioned_child_layout_and_hit_test() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(60.0, 60.0)).label("base"))
             .child(
                 box_node(RenderColoredBox::green(20.0, 20.0))
@@ -11814,9 +12095,13 @@ fn harness_stack_resolves_directional_insets_against_its_text_direction() {
                 )
                 .label("badge");
             let stack = if indexed {
-                box_node(RenderIndexedStack::new().with_text_direction(direction))
+                box_node(Mounted::new(RenderIndexedStack::of(
+                    RenderStack::new().with_text_direction(direction),
+                )))
             } else {
-                box_node(RenderStack::new().with_text_direction(direction))
+                box_node(Mounted::new(
+                    RenderStack::new().with_text_direction(direction),
+                ))
             };
             let run = RenderTester::mount(stack.child(child))
                 .with_size(Size::new(100.0, 100.0))
@@ -11876,22 +12161,24 @@ fn harness_stack_baselines_include_positioned_and_aligned_children() {
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
-                        box_node(RenderStack::new().with_alignment(Alignment::BOTTOM_RIGHT))
-                            .child(
-                                box_node(SizedBaselineProbe {
-                                    box_size: Size::new(50.0, 20.0),
-                                    alphabetic_offset: Some(15.0),
-                                })
-                                .label("first"),
-                            )
-                            .child(
-                                box_node(SizedBaselineProbe {
-                                    box_size: size,
-                                    alphabetic_offset: Some(baseline),
-                                })
-                                .with_stack_parent_data(parent_data)
-                                .label("second"),
-                            ),
+                        box_node(Mounted::new(
+                            RenderStack::new().with_alignment(Alignment::BOTTOM_RIGHT),
+                        ))
+                        .child(
+                            box_node(SizedBaselineProbe {
+                                box_size: Size::new(50.0, 20.0),
+                                alphabetic_offset: Some(15.0),
+                            })
+                            .label("first"),
+                        )
+                        .child(
+                            box_node(SizedBaselineProbe {
+                                box_size: size,
+                                alphabetic_offset: Some(baseline),
+                            })
+                            .with_stack_parent_data(parent_data)
+                            .label("second"),
+                        ),
                     ),
             ),
         )
@@ -11926,7 +12213,7 @@ fn harness_stack_baselines_include_positioned_and_aligned_children() {
 
 fn harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child() {
     let run = RenderTester::mount(
-        box_node(RenderIndexedStack::new().with_index(Some(1)))
+        box_node(Mounted::new(RenderIndexedStack::new().with_index(Some(1))))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("bottom"))
             .child(box_node(RenderColoredBox::green(80.0, 60.0)).label("selected"))
             .child(box_node(RenderColoredBox::blue(30.0, 30.0)).label("hidden_top")),
@@ -11954,36 +12241,6 @@ fn harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_chil
         &run.render_snapshot(),
         "RenderIndexedStack",
         &["fit", "clip_behavior", "index"],
-    );
-}
-
-fn harness_list_body_vertical_down_stretches_cross_axis_and_hits_children() {
-    let constraints = BoxConstraints::new(0.0, 100.0, 0.0, f64::INFINITY);
-    let run = RenderTester::mount(
-        box_node(RenderListBody::new())
-            .child(box_node(RenderSizedBox::fixed(20.0, 10.0)).label("first"))
-            .child(box_node(RenderSizedBox::fixed(30.0, 20.0)).label("second")),
-    )
-    .with_constraints(constraints)
-    .run_frame();
-
-    assert_eq!(
-        run.box_geometry(run.root()),
-        Size::new(100.0, 30.0),
-        "vertical ListBody must take the bounded cross-axis width and summed child heights",
-    );
-    assert_eq!(
-        run.box_geometry(run.id("first")),
-        Size::new(100.0, 10.0),
-        "children are tight to the cross-axis width",
-    );
-    assert_eq!(run.offset(run.id("first")), Offset::ZERO);
-    assert_eq!(run.offset(run.id("second")), Offset::new(0.0, 10.0));
-    assert_eq!(run.hit_first(5.0, 15.0), Some(run.id("second")));
-    assert_descendant_properties(
-        &run.render_snapshot(),
-        "RenderListBody",
-        &["axis_direction"],
     );
 }
 
@@ -12341,7 +12598,7 @@ fn harness_visibility_reports_effective_semantics_changes() {
 
 fn harness_absorb_pointer_blocks_child_hits() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderAbsorbPointer::new(true)))
@@ -12359,7 +12616,7 @@ fn harness_absorb_pointer_blocks_child_hits() {
 
 fn harness_ignore_pointer_lets_hits_pass_to_sibling_below() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderIgnorePointer::new(true)))
@@ -12443,7 +12700,7 @@ fn harness_pointer_blockers_withhold_the_actions_of_their_subtree() {
 /// through to what is painted below, while the centre reaches the child.
 fn harness_content_shape_oval_rejects_the_corners_of_its_box() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderContentShape::new(HitShape::Oval)))
@@ -12487,7 +12744,7 @@ fn harness_content_shape_leaves_its_far_edge_to_the_next_box() {
 /// still leaves the shape itself on the path, blocking what is below.
 fn harness_content_shape_rounded_rect_is_the_hit_area() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(100.0, 100.0)).label("below"))
             .child(
                 box_node(Mounted::new(RenderContentShape::new(HitShape::RoundedRect(
@@ -12512,7 +12769,7 @@ fn harness_content_shape_rounded_rect_is_the_hit_area() {
 /// child; beyond the area the hit falls to what is below.
 fn harness_hit_slop_extends_the_child_hit_area() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("base"))
             .child(
                 box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::all(10.0), 0.0)))
@@ -12539,7 +12796,7 @@ fn harness_hit_slop_extends_the_child_hit_area() {
 /// changing its layout size.
 fn harness_hit_slop_min_target_centres_on_the_child() {
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("base"))
             .child(
                 box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::ZERO, 44.0)))
@@ -12565,7 +12822,7 @@ fn harness_input_regions() {
     use flui_rendering::input_regions::{InputRegion, InputRegionKind};
     let exclusion = InputRegionKind::SystemGestureExclusion;
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 200.0)).label("base"))
             .child(
                 box_node(Mounted::new(RenderInputRegion::new(exclusion)))
@@ -12684,7 +12941,7 @@ fn harness_input_regions_cut_press_takers_out_of_a_move_area() {
         InputRegionKind::WindowMove,
     )))
     .child(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::red(200.0, 32.0)))
             .child(listener(true).with_stack_parent_data(at(10.0, 6.0)))
             .child(listener(false).with_stack_parent_data(at(40.0, 6.0)))
@@ -12712,7 +12969,7 @@ fn harness_input_regions_cut_press_takers_out_of_a_move_area() {
             ),
     );
     let run = RenderTester::mount(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(bar)
             .child(listener(true).with_stack_parent_data(at(10.0, 100.0))),
     )
@@ -12752,7 +13009,7 @@ fn harness_press_pass_through_disabled_cuts_out_again() {
     let listener = RenderListener::new(HitTestBehavior::DeferToChild).with_claims_presses(true);
     let pass_through = Mounted::new(RenderPressPassThrough::new(false));
     let run = RenderTester::mount(
-        box_node(RenderStack::new()).child(
+        box_node(Mounted::new(RenderStack::new())).child(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
             )))
@@ -12803,7 +13060,7 @@ fn harness_input_regions_give_back_presses_no_press_taker_receives() {
         box_node(Mounted::new(listener)).child(child)
     };
     let button_with_handle = claiming(
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(box_node(RenderColoredBox::green(40.0, 20.0)))
             .child(
                 box_node(Mounted::new(RenderPressPassThrough::new(true)))
@@ -12815,12 +13072,12 @@ fn harness_input_regions_give_back_presses_no_press_taker_receives() {
         .child(claiming(box_node(RenderColoredBox::green(20.0, 20.0))))
         .label("ignore");
     let mut run = RenderTester::mount(
-        box_node(RenderStack::new()).child(
+        box_node(Mounted::new(RenderStack::new())).child(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
             )))
             .child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(button_with_handle.with_stack_parent_data(at(10.0, 6.0)))
                     .child(ignored.with_stack_parent_data(at(100.0, 6.0))),
@@ -12891,12 +13148,12 @@ fn harness_input_regions_cut_routed_links_out_of_a_move_area() {
     let text =
         TextSpan::new("drag ").with_child(TextSpan::new("link").with_link("https://flui.dev"));
     let mut run = RenderTester::mount(
-        box_node(RenderStack::new()).child(
+        box_node(Mounted::new(RenderStack::new())).child(
             box_node(Mounted::new(RenderInputRegion::new(
                 InputRegionKind::WindowMove,
             )))
             .child(
-                box_node(RenderStack::new())
+                box_node(Mounted::new(RenderStack::new()))
                     .child(box_node(RenderColoredBox::red(200.0, 32.0)))
                     .child(
                         box_node(RenderParagraph::new(text, TextDirection::Ltr))
@@ -12970,9 +13227,13 @@ fn harness_input_regions_follow_a_follower_to_its_resolved_position() {
             ),
         );
 
-    let run = RenderTester::mount(box_node(RenderStack::new()).child(leader).child(follower))
-        .with_size(Size::new(300.0, 300.0))
-        .run_frame();
+    let run = RenderTester::mount(
+        box_node(Mounted::new(RenderStack::new()))
+            .child(leader)
+            .child(follower),
+    )
+    .with_size(Size::new(300.0, 300.0))
+    .run_frame();
 
     assert_eq!(
         run.owner().input_regions(),
@@ -13945,8 +14206,9 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
     .run_frame();
     let (a, b) = (run.id("a"), run.id("b"));
 
+    let band = Rc::new(PlacedBand::new());
     slots[1].displace(Offset::new(30.0, 20.0), 1);
-    let pushed = Placement::new(clock, motion, Rc::clone(&slots), 1);
+    let pushed = Placement::new(clock, motion, Rc::clone(&slots), 1).band(Rc::clone(&band));
     run.update::<RenderSliverList>(run.id("list"), |list| {
         let _ = list.set_placement(Some(&pushed));
     });
@@ -13964,9 +14226,13 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
     driver.tick_at(Duration::from_millis(50));
     run.pump();
     assert_eq!(run.offset(b), Offset::new(15.0, 58.0), "half way home");
+    let away = [(0, Offset::ZERO), (1, Offset::new(15.0, 10.0))];
+    assert_eq!([band.get(0), band.get(1)], away.map(Some), "off its rest");
+    assert_eq!(band.get(2), None, "two are laid out");
     driver.tick_at(Duration::from_millis(100));
     run.pump();
     assert_eq!(run.offset(b), Offset::new(0.0, 48.0), "home");
+    assert_eq!(band.get(1), Some((1, Offset::ZERO)), "at rest");
 
     // A push for a generation already applied lands at once.
     slots[0].displace(Offset::new(0.0, 40.0), 1);
@@ -13979,6 +14245,41 @@ fn harness_sliver_list_placement_displace_slides_an_item_home() {
         Offset::new(0.0, 0.0),
         "no armed pass carries it"
     );
+}
+
+/// What the band says of a child is in the sliver's own space where the list runs against it too.
+fn harness_sliver_list_placement_band_reads_right_in_a_reversed_list() {
+    let (clock, driver, motion) = placement_clock();
+    let slots: Rc<[Rc<PlacementSlot>]> = placement_slots(2).into();
+    let band = Rc::new(PlacedBand::new());
+    let placement = |generation| {
+        let slots = Rc::clone(&slots);
+        Placement::new(clock.clone(), motion.clone(), slots, generation).band(Rc::clone(&band))
+    };
+    let mut list = RenderSliverList::new(2, 48.0);
+    let _ = list.set_placement(Some(&placement(0)));
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::new(AxisDirection::RightToLeft)).child(
+            sliver_node(list)
+                .label("list")
+                .child(seeded(box_node(RenderColoredBox::red(48.0, 300.0)), "a", 0))
+                .child(seeded(box_node(RenderColoredBox::red(48.0, 300.0)), "b", 1)),
+        ),
+    )
+    .with_size(Size::new(400.0, 300.0))
+    .run_frame();
+    let rest = run.offset(run.id("b"));
+
+    slots[1].displace(Offset::new(30.0, 20.0), 1);
+    run.update::<RenderSliverList>(run.id("list"), |list| {
+        let _ = list.set_placement(Some(&placement(1)));
+    });
+    run.pump();
+    driver.tick_at(Duration::from_millis(50));
+    run.pump();
+    let shown = run.offset(run.id("b"));
+    assert_eq!(shown, Offset::new(rest.dx + 15.0, 10.0), "half way home");
+    assert_eq!(band.get(1), Some((1, Offset::new(15.0, 10.0))));
 }
 
 fn harness_sliver_offstage_hidden_reports_zero_geometry() {
@@ -14123,9 +14424,10 @@ fn harness_viewport_is_a_repaint_boundary() {
         |count: usize| shrink_wrapping_viewport(fixed_extent_list(20.0, rows(count)));
     let single_child = |count: usize| {
         box_node(RenderSingleChildViewport::new(AxisDirection::TopToBottom)).child(
-            rows(count)
-                .into_iter()
-                .fold(box_node(RenderFlex::column()), TreeNode::child),
+            rows(count).into_iter().fold(
+                box_node(Mounted::new(RenderFlex::column())),
+                TreeNode::child,
+            ),
         )
     };
     let viewports: [(&str, &dyn Fn(usize) -> TreeNode); 3] = [
@@ -14136,7 +14438,7 @@ fn harness_viewport_is_a_repaint_boundary() {
     for (kind, viewport) in viewports {
         let repainted_beside = |rows: usize| {
             let mut run = RenderTester::mount(
-                box_node(RenderFlex::column())
+                box_node(Mounted::new(RenderFlex::column()))
                     .child(box_node(RenderColoredBox::green(300.0, 10.0)).label("beside"))
                     .child(
                         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -14985,11 +15287,11 @@ fn harness_single_child_layouts_preserve_live_and_dry_baselines() {
     let mut failures = Vec::new();
     for &(name, wrap, expected) in cases {
         let mut run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderFlex::row()
                     .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                     .with_text_baseline(TextBaseline::Alphabetic),
-            )
+            ))
             .child(
                 wrap(box_node(SizedBaselineProbe {
                     box_size: Size::new(40.0, 50.0),
@@ -15032,11 +15334,11 @@ fn harness_wrap_describes_its_reading_and_vertical_directions() {
         (VerticalDirection::Down, TextDirection::Ltr, "Down", "Ltr"),
     ] {
         let run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_vertical_direction(vertical)
                     .with_text_direction(text),
-            )
+            ))
             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
         )
         .with_size(Size::new(100.0, 100.0))
@@ -15099,7 +15401,7 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
                 box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
                     .label("candidate")
                     .child(
-                        box_node(wrap)
+                        box_node(Mounted::new(wrap))
                             .child(box_node(SizedBaselineProbe {
                                 box_size: sizes[0],
                                 alphabetic_offset: Some(baselines[0]),
@@ -15127,21 +15429,22 @@ fn harness_wrap_reports_its_highest_positioned_baseline() {
     }
 }
 
-fn harness_positioned_baselines_refuse_unrepresentable_sums() {
+/// A line whose distance from the top is past what an `f64` holds is at the largest distance there is, and
+/// no box answers an infinite one.
+fn harness_positioned_baselines_answer_no_infinite_sum() {
     let constraints = BoxConstraints::tight(Size::new(100.0, f64::MAX));
-    let mut failures = Vec::new();
+    let stack = || RenderStack::new().with_alignment(Alignment::BOTTOM_LEFT);
     for (name, candidate) in [
         (
             "wrap",
-            box_node(RenderWrap::new().with_run_alignment(WrapAlignment::End)),
+            box_node(Mounted::new(
+                RenderWrap::new().with_run_alignment(WrapAlignment::End),
+            )),
         ),
-        (
-            "stack",
-            box_node(RenderStack::new().with_alignment(Alignment::BOTTOM_LEFT)),
-        ),
+        ("stack", box_node(Mounted::new(stack()))),
         (
             "indexed stack",
-            box_node(RenderIndexedStack::new().with_alignment(Alignment::BOTTOM_LEFT)),
+            box_node(Mounted::new(RenderIndexedStack::of(stack()))),
         ),
     ] {
         let mut run = RenderTester::mount(candidate.child(box_node(SizedBaselineProbe {
@@ -15152,18 +15455,9 @@ fn harness_positioned_baselines_refuse_unrepresentable_sums() {
         .run_layout();
         let root = run.root();
         let answer = run.dry_baseline(root, constraints, TextBaseline::Alphabetic);
-        if answer.is_some() {
-            failures.push((name, answer));
-        }
-        assert!(
-            run.box_geometry(root).is_finite(),
-            "{name}: committed geometry"
-        );
+        assert_eq!(answer, Some(f64::MAX), "{name}");
+        assert!(run.box_geometry(root).is_finite(), "{name}");
     }
-    assert!(
-        failures.is_empty(),
-        "unrepresentable baseline sum must be absent: {failures:?}"
-    );
 }
 
 fn harness_theater_baselines_follow_only_onstage_children() {
@@ -15249,11 +15543,11 @@ fn harness_deep_proxy_nesting_preserves_live_baselines() {
         child = box_node(Mounted::new(RenderOpacity::opaque())).child(child);
     }
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(child)
         .child(
             box_node(SizedBaselineProbe {
@@ -15271,11 +15565,11 @@ fn harness_deep_proxy_nesting_preserves_live_baselines() {
 fn harness_mouse_region_preserves_child_baselines() {
     let constraints = loose(200.0);
     let mut run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
             box_node(Mounted::new(RenderMouseRegion::new()))
                 .label("region")
@@ -15332,9 +15626,8 @@ fn harness_skeleton_dry_layout_matches_its_width_factor() {
         BoxConstraints::tight(Size::new(80.0, 70.0)),
         BoxConstraints::new(20.0, f64::INFINITY, 15.0, f64::INFINITY),
     ] {
-        let mut skeleton = RenderSkeleton::new(BONE, None, held(0.0));
-        let _ = skeleton.set_width_factor(0.5);
-        let mut run = RenderTester::mount(box_node(skeleton))
+        let bone = RenderSkeleton::new(BONE, None, Rc::new(held(0.0))).with_width_factor(0.5);
+        let mut run = RenderTester::mount(box_node(Mounted::new(bone)))
             .with_constraints(constraints)
             .run_frame();
         let root = run.root();
@@ -15357,11 +15650,11 @@ fn harness_wrap_intrinsics_include_required_spacing() {
             ),
         };
         let mut run = RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_direction(direction)
                     .with_spacing(7.0),
-            )
+            ))
             .child(box_node(RenderSizedBox::fixed(first.width, first.height)))
             .child(box_node(RenderSizedBox::fixed(second.width, second.height))),
         )
@@ -15384,13 +15677,13 @@ fn harness_wrap_intrinsics_include_required_spacing() {
 fn harness_custom_paint_preserves_child_baselines() {
     let constraints = loose(200.0);
     let mut run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(
-            box_node(RenderCustomPaint::new(None, None, Size::ZERO))
+            box_node(custom_paint(None, None, Size::ZERO))
                 .label("paint")
                 .child(box_node(SizedBaselineProbe {
                     box_size: Size::new(100.0, 50.0),
@@ -15428,7 +15721,7 @@ fn harness_render_wrap_wraps_to_second_run() {
     // This assertion FAILS if wrapping is not implemented — without wrapping,
     // c would be placed at main=80 instead of starting a new run at cross=40.
     let run = RenderTester::mount(
-        box_node(RenderWrap::new())
+        box_node(Mounted::new(RenderWrap::new()))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("a"))
             .child(box_node(RenderColoredBox::green(40.0, 40.0)).label("b"))
             .child(box_node(RenderColoredBox::blue(40.0, 40.0)).label("c")),
@@ -15561,7 +15854,7 @@ fn harness_dry_layout_child_intrinsic_channel_matches_standalone_query() {
             captured: Rc::clone(&captured),
         })
         .child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .label("flex")
                 .child(box_node(RenderColoredBox::red(50.0, 30.0)))
                 .child(box_node(RenderColoredBox::red(50.0, 30.0))),
@@ -16244,19 +16537,16 @@ fn table_tight_width_loose_height(width: f64, max_height: f64) -> BoxConstraints
     BoxConstraints::new(width, width, 0.0, max_height)
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "`RenderTable::with_column_widths` takes the std map its column indices are authored in"
-)]
 fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // 2 columns: Fixed(50) + Flex(1.0, the default) under a tight 200px
     // width -> column widths resolve to [50, 150] (pass 2 grows the flex
     // column to fill the 150px remainder). Row heights are each row's
     // tallest cell: row 0 = max(20, 30) = 30; row 1 = max(15, 10) = 15.
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2).with_column_widths(HashMap::from([(0, TrackSize::Fixed(50.0))])),
-        )
+        box_node(Mounted::new(RenderTable::new([
+            TrackSize::Fixed(50.0),
+            TrackSize::Flex(1.0),
+        ])))
         .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("a"))
         .child(box_node(RenderColoredBox::green(150.0, 30.0)).label("b"))
         .child(box_node(RenderColoredBox::blue(50.0, 15.0)).label("c"))
@@ -16286,7 +16576,7 @@ fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     assert_descendant_properties(
         &run.render_snapshot(),
         "RenderTable",
-        &["column_count", "default_vertical_alignment"],
+        &["column_count", "vertical_alignment"],
     );
 }
 
@@ -16296,11 +16586,11 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
     // no `horizontal_inside` line since there's only 1 row).
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2)
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
                 .with_row_decorations(vec![Some(BoxDecoration::with_color(Color::RED))])
                 .with_border(Some(border)),
-        )
+        ))
         .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("a"))
         .child(box_node(RenderColoredBox::green(20.0, 10.0)).label("b")),
     )
@@ -16337,44 +16627,43 @@ fn harness_table_paints_row_decoration_then_children_then_border_in_order() {
 
 /// A border and a row decoration take no room: changing them repaints and lays nothing out.
 fn harness_table_paints_a_new_border_and_decoration_without_a_layout() {
-    let mut table = RenderTable::new(2);
+    let table = || RenderTable::new([TrackSize::Flex(1.0)]);
     let border = TableBorder::all(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
-    let decorations = vec![Some(BoxDecoration::with_color(Color::RED))];
-
-    assert_eq!(
-        table.set_border(Some(border)),
-        flui_rendering::RenderUpdateImpact::PAINT
-    );
-    assert_eq!(
-        table.set_row_decorations(decorations),
-        RenderUpdateImpact::PAINT
-    );
+    let red = BoxDecoration::with_color(Color::RED);
+    for mut next in [
+        table().with_border(Some(border)),
+        table().with_row_decorations(vec![Some(red)]),
+        table().with_rows_around(true, false),
+        table().with_rows_around(false, true),
+    ] {
+        let impact = Mounted::new(table()).update(&mut next);
+        assert_eq!(impact, RenderUpdateImpact::PAINT, "{next:?}");
+    }
 }
 
 /// A row of a larger table is a node of its own under any parent, and so is each of its cells.
 fn harness_table_with_a_row_index_is_a_row_of_nodes() {
-    let mut config = SemanticsConfiguration::new();
-    RenderBox::describe_semantics_configuration(&RenderTable::new(1), &mut config);
-    assert!(!config.is_semantics_boundary());
-
-    let mut row = RenderTable::new(1);
+    let row = |index| RenderTable::new([TrackSize::Flex(1.0)]).with_row_index(index);
     let third = std::num::NonZeroUsize::new(3);
-    assert_eq!(
-        row.set_row_index(third),
-        flui_rendering::RenderUpdateImpact::SEMANTICS
-    );
-    assert_eq!(
-        row.set_row_index(third),
-        flui_rendering::RenderUpdateImpact::NONE
-    );
-    RenderBox::describe_semantics_configuration(&row, &mut config);
+    let told = |row: &Mounted<RenderTable>| {
+        let mut config = SemanticsConfiguration::new();
+        flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::describe_semantics_configuration(row, &mut config);
+        config
+    };
+    let mut shown = Mounted::new(row(None));
+    assert!(!told(&shown).is_semantics_boundary());
+
+    let impact = shown.update(&mut row(third));
+    assert_eq!(impact, RenderUpdateImpact::SEMANTICS);
+    assert_eq!(shown.update(&mut row(third)), RenderUpdateImpact::NONE);
+    let config = told(&shown);
     assert_eq!(config.role(), SemanticsRole::Row);
     assert_eq!(config.row_index(), third);
     assert!(config.is_semantics_boundary() && config.explicit_child_nodes());
 
-    assert_eq!(row.set_row_index(None), RenderUpdateImpact::SEMANTICS);
-    let mut config = SemanticsConfiguration::new();
-    RenderBox::describe_semantics_configuration(&row, &mut config);
+    let impact = shown.update(&mut row(None));
+    assert_eq!(impact, RenderUpdateImpact::SEMANTICS);
+    let config = told(&shown);
     assert_eq!(config.row_index(), None);
     assert!(!config.is_semantics_boundary());
 }
@@ -16454,17 +16743,11 @@ fn harness_table_draws_the_line_it_shares_with_another() {
         (false, true, &[10.0, 20.0]),
         (true, true, &[0.0, 10.0, 20.0]),
     ] {
-        let mut table = RenderTable::new(1).with_border(Some(border));
-        let changes = [
-            (table.set_line_above(above), above),
-            (table.set_line_below(below), below),
-        ];
-        for (impact, changed) in changes {
-            assert_eq!(impact.needs_paint(), changed);
-            assert!(!impact.needs_layout());
-        }
+        let table = RenderTable::new([TrackSize::Flex(1.0)])
+            .with_border(Some(border))
+            .with_rows_around(above, below);
         let run = RenderTester::mount(
-            box_node(table)
+            box_node(Mounted::new(table))
                 .child(box_node(RenderColoredBox::green(20.0, 10.0)))
                 .child(box_node(RenderColoredBox::green(20.0, 10.0))),
         )
@@ -16558,31 +16841,32 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
     // "tall"). "short" (baseline 10) must be pushed down by 30 - 10 = 20 so
     // its own baseline coincides with "tall"'s at y=30 from the row top.
     let run = RenderTester::mount(
-        box_node(RenderTable::new(2).with_text_baseline(Some(TextBaseline::Alphabetic)))
-            .child(
-                box_node(Mounted::new(RenderBaseline::new(
-                    TextBaseline::Alphabetic,
-                    30.0,
-                )))
-                .child(box_node(RenderColoredBox::red(20.0, 10.0)))
-                .with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
-                )
-                .label("tall"),
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
+                .with_text_baseline(Some(TextBaseline::Alphabetic)),
+        ))
+        .child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                30.0,
+            )))
+            .child(box_node(RenderColoredBox::red(20.0, 10.0)))
+            .with_table_parent_data(
+                TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
             )
-            .child(
-                box_node(Mounted::new(RenderBaseline::new(
-                    TextBaseline::Alphabetic,
-                    10.0,
-                )))
-                .child(box_node(RenderColoredBox::green(20.0, 5.0)))
-                .with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
-                )
-                .label("short"),
-            ),
+            .label("tall"),
+        )
+        .child(
+            box_node(Mounted::new(RenderBaseline::new(
+                TextBaseline::Alphabetic,
+                10.0,
+            )))
+            .child(box_node(RenderColoredBox::green(20.0, 5.0)))
+            .with_table_parent_data(
+                TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
+            )
+            .label("short"),
+        ),
     )
     .with_constraints(loose(200.0))
     .run_frame();
@@ -17355,6 +17639,102 @@ fn harness_viewport_subscribes_while_it_is_bound() {
         assert_eq!(held(&next), 0, "{kind:?}: an offset given while unbound");
         kind.rebind(&mut run, Some(handle));
         assert_eq!(held(&next), 1, "{kind:?}: the offset it is bound with");
+    }
+}
+
+/// A viewport holds its scroll in one transform layer, so what it scrolls stands still in that
+/// layer: a scroll within a row changes the layer and paints the rows its two edges cut, where the
+/// window shows seven. The layer starts over before the places in it lose their precision, and it
+/// moves on through a start the content is dragged past (ADR-0622 §2).
+///
+/// Red-check: let the layer hold the whole offset.
+/// ```diff
+/// src/sliver/viewport/core.rs
+/// -    let along = scroll_offset % MOVED_SPACE_EXTENT;
+/// +    let along = scroll_offset;
+/// ```
+fn harness_viewport_holds_its_scroll_in_one_layer() {
+    use flui_layer::testing::inspect::transform_matrices;
+    use flui_rendering::view::OffsetWriteCause;
+
+    const ROW: f64 = 50.0;
+    let rows = || (0..200).map(|_| box_node(RenderColoredBox::red(ROW, ROW)));
+    for kind in ViewportKind::ALL {
+        for (axis, cross, back) in [
+            (
+                AxisDirection::TopToBottom,
+                AxisDirection::LeftToRight,
+                (0.0, -1.0),
+            ),
+            (
+                AxisDirection::BottomToTop,
+                AxisDirection::LeftToRight,
+                (0.0, 1.0),
+            ),
+            (
+                AxisDirection::LeftToRight,
+                AxisDirection::TopToBottom,
+                (-1.0, 0.0),
+            ),
+            (
+                AxisDirection::RightToLeft,
+                AxisDirection::TopToBottom,
+                (1.0, 0.0),
+            ),
+        ] {
+            let (position, writer) = ScrollPosition::with_writer(0.0);
+            let tree = match kind {
+                ViewportKind::Filling => {
+                    box_node(RenderViewport::with_offset(axis, cross, position))
+                        .child(fixed_extent_list(ROW, rows().collect()))
+                }
+                ViewportKind::ShrinkWrapping => box_node(
+                    RenderShrinkWrappingViewport::with_offset(axis, cross, position),
+                )
+                .child(fixed_extent_list(ROW, rows().collect())),
+                ViewportKind::SingleChild => {
+                    let line = if back.0 == 0.0 {
+                        RenderFlex::column()
+                    } else {
+                        RenderFlex::row()
+                    };
+                    box_node(RenderSingleChildViewport::with_offset(axis, position))
+                        .child(rows().fold(box_node(Mounted::new(line)), TreeNode::child))
+                }
+            };
+            let mut run = RenderTester::mount(tree)
+                .with_size(Size::new(300.0, 300.0))
+                .run_frame();
+            let mut scroll = |to: f64| {
+                writer.set_pixels(to, OffsetWriteCause::Ballistic);
+                let before = run.owner().counters().nodes_painted;
+                run.pump();
+                let painted = run.owner().counters().nodes_painted - before;
+                let layers = run.layer_tree().expect("a frame that paints");
+                let moves: Vec<_> = transform_matrices(layers)
+                    .iter()
+                    .map(flui_foundation::geometry::Matrix4::translation_component)
+                    .collect();
+                (moves, painted)
+            };
+            for (to, held) in [
+                (10.0, 10.0),
+                (8010.0, 8010.0),
+                (8210.0, 18.0),
+                (8020.0, 8020.0),
+                (-10.0, -10.0),
+            ] {
+                let (moves, _) = scroll(to);
+                let expected = (back.0 * held, back.1 * held, 0.0);
+                assert_eq!(moves, [expected], "{kind:?}, {axis:?}, scrolled to {to}");
+            }
+            for start in [0.0, 8010.0] {
+                let _ = scroll(start);
+                let (_, painted) = scroll(start + 10.0);
+                // The viewport, the line of rows, and the row at each edge.
+                assert_eq!(painted, 4, "{kind:?}, {axis:?}, from {start}");
+            }
+        }
     }
 }
 
@@ -18291,6 +18671,7 @@ macro_rules! family_files {
 /// (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
     blend_group,
+    cells,
     child_sized_header,
     column_content,
     configuration,
@@ -18301,6 +18682,8 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     first_that_fits,
     flex_hit,
     flutter_corpus,
+    flutter_hit_corpus,
+    flutter_viewport_corpus,
     frame_contracts,
     grid,
     icon,
@@ -18311,6 +18694,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     lazy_demand,
     live_paint,
     native_view,
+    video,
     mesh_gradient,
     one_child_boxes,
     overflow_bar,
@@ -18318,6 +18702,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     pointer_areas,
     popup,
     predictions,
+    any_constraints,
     shown,
     single_child_viewport,
     sliver_clip,
@@ -19587,10 +19972,10 @@ fn harness_sliver_main_axis_group_composes_scroll_extents_and_places_children() 
 /// pass and with `Fill` in the position pass.
 fn harness_table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it() {
     let run = RenderTester::mount(
-        box_node(
-            RenderTable::new(2)
-                .with_default_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight),
-        )
+        box_node(Mounted::new(
+            RenderTable::new(vec![TrackSize::Flex(1.0); 2])
+                .with_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight),
+        ))
         .child(box_node(RenderColoredBox::red(100.0, 40.0)).label("short"))
         .child(box_node(RenderColoredBox::green(100.0, 90.0)).label("tall")),
     )
@@ -19841,7 +20226,7 @@ fn harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced() {
 
 /// A right-to-left `Row` lays its children out from the right.
 ///
-/// `RenderFlex::flip_main_axis` is consulted only by a horizontal flex, and
+/// The text direction turns only a horizontal flex, and
 /// until now nothing in this crate set `TextDirection::Rtl` at all — the whole
 /// suite passes with the flip hard-coded to `false`, so the behaviour lived
 /// entirely on widget-level coverage one layer up. This pins it where it is
@@ -19849,11 +20234,11 @@ fn harness_theater_semantics_blocked_entries_stay_laid_out_but_unannounced() {
 fn harness_flex_row_rtl_lays_children_out_from_the_right() {
     let row = |direction| {
         RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderFlex::row()
                     .with_main_axis_alignment(MainAxisAlignment::Start)
                     .with_text_direction(direction),
-            )
+            ))
             .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("first"))
             .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("second")),
         )
@@ -19906,11 +20291,11 @@ fn harness_flex_row_rtl_lays_children_out_from_the_right() {
 fn harness_wrap_horizontal_rtl_packs_its_run_against_the_right_edge() {
     let wrap = |direction| {
         RenderTester::mount(
-            box_node(
+            box_node(Mounted::new(
                 RenderWrap::new()
                     .with_direction(Axis::Horizontal)
                     .with_text_direction(direction),
-            )
+            ))
             .child(box_node(RenderColoredBox::red(40.0, 20.0)).label("narrow"))
             .child(box_node(RenderColoredBox::red(80.0, 20.0)).label("wide")),
         )
@@ -20108,8 +20493,8 @@ fn family_alignment() {
         "alignment",
         &[
             (
-                "positioned_baselines_refuse_unrepresentable_sums",
-                harness_positioned_baselines_refuse_unrepresentable_sums,
+                "positioned_baselines_answer_no_infinite_sum",
+                harness_positioned_baselines_answer_no_infinite_sum,
             ),
             (
                 "wrap_reports_its_highest_positioned_baseline",
@@ -20452,6 +20837,10 @@ fn family_text_and_image() {
                 editable_lines::harness_editable_lines_keep_the_selection_inside_a_shorter_text,
             ),
             (
+                "editable_lines_publish_what_a_new_field_would",
+                editable_lines::harness_editable_lines_publish_what_a_new_field_would,
+            ),
+            (
                 "editable_lines_paint_what_is_in_view",
                 editable_lines::harness_editable_lines_paint_what_is_in_view,
             ),
@@ -20527,6 +20916,14 @@ fn family_clips_and_effects() {
             (
                 "animated_transform_states_its_motion",
                 transform_motion::harness_animated_transform_states_its_motion,
+            ),
+            (
+                "animated_matrix_is_shown_as_the_animation_goes",
+                transform_motion::harness_animated_matrix_is_shown_as_the_animation_goes,
+            ),
+            (
+                "animated_matrix_pivots_about_its_alignment",
+                transform_motion::harness_animated_matrix_pivots_about_its_alignment,
             ),
             (
                 "an_animated_transforms_track_follows_its_node",
@@ -20637,8 +21034,8 @@ fn family_clips_and_effects() {
                 harness_skeleton_retries_a_delivery_whose_wake_failed,
             ),
             (
-                "skeleton_settles_after_a_same_sample_reentry",
-                harness_skeleton_settles_after_a_same_sample_reentry,
+                "skeleton_repaints_nothing_for_a_tick_of_the_same_phase",
+                harness_skeleton_repaints_nothing_for_a_tick_of_the_same_phase,
             ),
             (
                 "skeleton_does_not_retry_a_delivery_already_running",
@@ -20655,14 +21052,6 @@ fn family_clips_and_effects() {
             (
                 "nested_extreme_alignments_keep_paint_and_semantics_finite",
                 harness_nested_extreme_alignments_keep_paint_and_semantics_finite,
-            ),
-            (
-                "skeleton_retries_a_failed_delivery_before_a_failing_read",
-                harness_skeleton_retries_a_failed_delivery_before_a_failing_read,
-            ),
-            (
-                "skeleton_retries_a_failed_delivery_on_a_refused_reading",
-                harness_skeleton_retries_a_failed_delivery_on_a_refused_reading,
             ),
             (
                 "skeleton_nested_publication_rides_the_running_request",
@@ -20711,6 +21100,14 @@ fn family_clips_and_effects() {
             (
                 "physical_model_unusable_elevation_casts_no_shadow",
                 harness_physical_model_unusable_elevation_casts_no_shadow,
+            ),
+            (
+                "physical_model_paints_its_side_along_its_outline",
+                harness_physical_model_paints_its_side_along_its_outline,
+            ),
+            (
+                "physical_model_clip_leaves_a_side_outside_whole",
+                harness_physical_model_clip_leaves_a_side_outside_whole,
             ),
             (
                 "physical_model_transparent_shadow_records_nothing",
@@ -20762,6 +21159,10 @@ fn family_layer_links() {
                 harness_leader_layer_always_pushes_layer_even_with_zero_children,
             ),
             (
+                "leader_and_follower_children_are_painted_in_their_places",
+                harness_leader_and_follower_children_are_painted_in_their_places,
+            ),
+            (
                 "follower_layer_hit_tests_at_resolved_position_across_repaint_boundaries",
                 harness_follower_layer_hit_tests_at_resolved_position_across_repaint_boundaries,
             ),
@@ -20780,6 +21181,10 @@ fn family_layer_links() {
             (
                 "follower_layer_hides_with_a_clipped_leader",
                 harness_follower_layer_hides_with_a_clipped_leader,
+            ),
+            (
+                "a_leader_in_a_mask_of_no_size_still_leads",
+                harness_a_leader_in_a_mask_of_no_size_still_leads,
             ),
             (
                 "follower_layer_hit_tests_where_its_offset_content_paints",
@@ -20993,6 +21398,10 @@ fn family_pointer() {
                 harness_interactive_listens_for_the_part_it_has,
             ),
             (
+                "interactive_ring_follows_the_outline",
+                harness_interactive_ring_follows_the_outline,
+            ),
+            (
                 "interactive_paints_the_focus_ring_over_its_child",
                 harness_interactive_paints_the_focus_ring_over_its_child,
             ),
@@ -21099,8 +21508,8 @@ fn family_multi_child() {
                 harness_flex_vertical_direction_positions_and_reports_baselines,
             ),
             (
-                "flex_drops_an_overflowing_child_baseline",
-                harness_flex_drops_an_overflowing_child_baseline,
+                "flex_holds_an_overflowing_child_baseline_finite",
+                harness_flex_holds_an_overflowing_child_baseline_finite,
             ),
             (
                 "flex_row_rtl_lays_children_out_from_the_right",
@@ -21121,10 +21530,6 @@ fn family_multi_child() {
             (
                 "indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child",
                 harness_indexed_stack_sizes_like_stack_but_only_paints_and_hits_selected_child,
-            ),
-            (
-                "list_body_vertical_down_stretches_cross_axis_and_hits_children",
-                harness_list_body_vertical_down_stretches_cross_axis_and_hits_children,
             ),
             (
                 "theater_skips_leading_children_in_layout_paint_and_hit_test",
@@ -21249,7 +21654,7 @@ fn family_layout_geometry() {
             ("aspect_ratio_solves_its_size_from_the_constraints", layout_geometry::harness_aspect_ratio_solves_its_size_from_the_constraints),
             ("padding_insets_its_child_per_edge", layout_geometry::harness_padding_insets_its_child_per_edge),
             ("transform_and_fractional_translation_move_only_paint", layout_geometry::harness_transform_and_fractional_translation_move_only_paint),
-            ("list_body_stacks_its_children_along_each_direction", layout_geometry::harness_list_body_stacks_its_children_along_each_direction),
+            ("flex_as_a_list_stacks_its_children_along_each_direction", layout_geometry::harness_flex_as_a_list_stacks_its_children_along_each_direction),
             ("flow_sizes_constrains_and_paints_by_its_delegate", layout_geometry::harness_flow_sizes_constrains_and_paints_by_its_delegate),
             ("table_resolves_each_column_width_kind", layout_geometry::harness_table_resolves_each_column_width_kind),
             ("table_shrinks_columns_to_their_minimums_and_stacks_rows", layout_geometry::harness_table_shrinks_columns_to_their_minimums_and_stacks_rows),
@@ -21263,6 +21668,8 @@ fn family_layout_geometry() {
             ("baseline_moves_its_child_baseline_to_the_offset", layout_geometry::harness_baseline_moves_its_child_baseline_to_the_offset),
             ("custom_single_child_layout_feeds_its_delegate_what_it_measured", layout_geometry::harness_custom_single_child_layout_feeds_its_delegate_what_it_measured),
             ("custom_multi_child_layout_reaches_children_by_id_in_any_order", layout_geometry::harness_custom_multi_child_layout_reaches_children_by_id_in_any_order),
+            ("custom_multi_child_layout_keeps_its_ids_between_layouts", layout_geometry::harness_custom_multi_child_layout_keeps_its_ids_between_layouts),
+            ("custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id", layout_geometry::harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id),
         ],
     );
 }
@@ -21287,6 +21694,10 @@ fn family_item_effect() {
             (
                 "item_effect_leaves_a_stuck_header_in_place_over_its_rows",
                 item_effect::harness_item_effect_leaves_a_stuck_header_in_place_over_its_rows,
+            ),
+            (
+                "item_effect_states_the_box_of_a_tilted_item",
+                item_effect::harness_item_effect_states_the_box_of_a_tilted_item,
             ),
             (
                 "item_effect_leaves_the_scroll_extent_unchanged",
@@ -21616,6 +22027,10 @@ fn family_child_sized_header() {
         "child_sized_header",
         &[
             (
+                "a_header_at_the_edge_is_painted_once_while_the_content_scrolls",
+                child_sized_header::harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls,
+            ),
+            (
                 "pinned_header_takes_its_extent_from_its_child",
                 child_sized_header::harness_pinned_header_takes_its_extent_from_its_child,
             ),
@@ -21874,6 +22289,27 @@ fn family_native_view() {
 }
 
 #[test]
+fn family_video() {
+    run_family(
+        "video",
+        &[
+            (
+                "video_has_the_proportion_of_its_picture",
+                video::harness_video_has_the_proportion_of_its_picture,
+            ),
+            (
+                "video_puts_its_picture_where_the_fit_says",
+                video::harness_video_puts_its_picture_where_the_fit_says,
+            ),
+            (
+                "video_hides_its_stand_in_as_it_is_seen",
+                video::harness_video_hides_its_stand_in_as_it_is_seen,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_overflow_bar() {
     run_family(
         "overflow_bar",
@@ -21883,8 +22319,8 @@ fn family_overflow_bar() {
                 overflow_bar::harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit,
             ),
             (
-                "overflow_bar_intrinsic_heights_decide_by_intrinsic_widths",
-                overflow_bar::harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths,
+                "overflow_bar_is_as_high_in_its_content_as_in_a_layout",
+                overflow_bar::harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout,
             ),
             (
                 "overflow_bar_orders_its_column_by_direction",
@@ -21897,14 +22333,6 @@ fn family_overflow_bar() {
             (
                 "overflow_bar_reports_its_highest_baseline",
                 overflow_bar::harness_overflow_bar_reports_its_highest_baseline,
-            ),
-            (
-                "overflow_bar_reports_no_baseline_after_a_layout_that_fails",
-                overflow_bar::harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails,
-            ),
-            (
-                "overflow_bar_relays_out_only_for_a_changed_configuration",
-                overflow_bar::harness_overflow_bar_relays_out_only_for_a_changed_configuration,
             ),
             (
                 "overflow_bar_describes_its_configuration",
@@ -22042,8 +22470,8 @@ fn family_grid() {
                 grid::harness_grid_of_flex_tracks_under_an_unbounded_axis_is_a_layout_error,
             ),
             (
-                "grid_setters_report_what_they_change",
-                grid::harness_grid_setters_report_what_they_change,
+                "grid_marks_what_a_change_of_its_configuration_needs",
+                grid::harness_grid_marks_what_a_change_of_its_configuration_needs,
             ),
             (
                 "grid_describes_its_tracks_alignment_and_direction",
@@ -22138,6 +22566,14 @@ fn family_varied_extent() {
                 "sliver_list_records_each_child_at_its_own_extent",
                 varied_extent::harness_sliver_list_records_each_child_at_its_own_extent,
             ),
+            (
+                "sliver_list_keeps_its_estimate_over_rows_it_has_measured",
+                varied_extent::harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured,
+            ),
+            (
+                "sliver_list_counts_a_row_the_widened_band_measured",
+                varied_extent::harness_sliver_list_counts_a_row_the_widened_band_measured,
+            ),
         ],
     );
 }
@@ -22147,6 +22583,10 @@ fn family_sticky_rows() {
     run_family(
         "sticky_rows",
         &[
+            (
+                "sticky_row_is_painted_once_while_the_rows_scroll",
+                sticky_rows::harness_sticky_row_is_painted_once_while_the_rows_scroll,
+            ),
             (
                 "sticky_row_stays_at_the_leading_edge_within_its_section",
                 sticky_rows::harness_sticky_row_stays_at_the_leading_edge_within_its_section,
@@ -22186,6 +22626,10 @@ fn family_sticky_rows() {
             (
                 "a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset",
                 sticky_rows::harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_offset,
+            ),
+            (
+                "a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place",
+                sticky_rows::harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place,
             ),
         ],
     );
@@ -22521,6 +22965,14 @@ fn family_paragraph_overflow() {
                 paragraph_overflow::harness_paragraph_tells_the_links_its_box_shows,
             ),
             (
+                "paragraph_is_cut_by_what_leaves_some_of_it_out",
+                paragraph_overflow::harness_paragraph_is_cut_by_what_leaves_some_of_it_out,
+            ),
+            (
+                "paragraph_tells_whether_it_is_cut",
+                paragraph_overflow::harness_paragraph_tells_whether_it_is_cut,
+            ),
+            (
                 "paragraph_shows_its_carets_in_its_box",
                 paragraph_overflow::harness_paragraph_shows_its_carets_in_its_box,
             ),
@@ -22623,8 +23075,8 @@ fn family_wrap_overflow() {
                 wrap_overflow::harness_wrap_keeps_its_split_over_a_stand_in,
             ),
             (
-                "wrap_shows_nothing_after_a_layout_that_fails",
-                wrap_overflow::harness_wrap_shows_nothing_after_a_layout_that_fails,
+                "wrap_keeps_what_it_showed_after_a_layout_that_fails",
+                wrap_overflow::harness_wrap_keeps_what_it_showed_after_a_layout_that_fails,
             ),
         ],
     );
@@ -22718,6 +23170,14 @@ fn family_wrap_flow_table() {
             (
                 "table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it",
                 harness_table_intrinsic_height_measures_the_row_then_stretches_every_cell_to_it,
+            ),
+            (
+                "a_cell_that_failed_is_hit_where_it_lies",
+                cells::harness_a_cell_that_failed_is_hit_where_it_lies,
+            ),
+            (
+                "a_table_asked_for_its_width_asks_for_no_height",
+                cells::harness_a_table_asked_for_its_width_asks_for_no_height,
             ),
         ],
     );
@@ -22825,6 +23285,7 @@ fn family_sliver_lists() {
         ("sliver_list_placement_slides_moved_children_into_place", harness_sliver_list_placement_slides_moved_children_into_place),
         ("sliver_grid_placement_slides_tiles_between_cells", harness_sliver_grid_placement_slides_tiles_between_cells),
         ("sliver_list_placement_displace_slides_an_item_home", harness_sliver_list_placement_displace_slides_an_item_home),
+        ("sliver_list_placement_band_reads_right_in_a_reversed_list", harness_sliver_list_placement_band_reads_right_in_a_reversed_list),
         ("sliver_main_axis_group_composes_scroll_extents_and_places_children", harness_sliver_main_axis_group_composes_scroll_extents_and_places_children),
         ("sliver_cross_axis_group_allocates_tracks_in_both_physical_axes", harness_sliver_cross_axis_group_allocates_tracks_in_both_physical_axes),
         ("sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent", harness_sliver_cross_axis_group_refuses_unrepresentable_tracks_and_missing_content_extent),
@@ -22866,6 +23327,10 @@ fn family_viewport() {
             (
                 "viewport_lays_out_at_a_whole_device_pixel_of_its_offset",
                 harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset,
+            ),
+            (
+                "viewport_holds_its_scroll_in_one_layer",
+                harness_viewport_holds_its_scroll_in_one_layer,
             ),
             (
                 "viewport_subscribes_while_it_is_bound",
@@ -22945,6 +23410,10 @@ fn family_single_child_viewport() {
                 single_child_viewport::harness_single_child_viewport_publishes_what_its_cache_reaches,
             ),
             (
+                "single_child_viewport_wraps_its_child_before_it_scrolls",
+                single_child_viewport::harness_single_child_viewport_wraps_its_child_before_it_scrolls,
+            ),
+            (
                 "single_child_viewport_describes_its_configuration",
                 single_child_viewport::harness_single_child_viewport_describes_its_configuration,
             ),
@@ -22988,6 +23457,10 @@ fn family_recovery() {
             (
                 "custom_paint_owner_release_preserves_first_retirement_failure",
                 harness_custom_paint_owner_release_preserves_first_retirement_failure,
+            ),
+            (
+                "custom_paint_a_replaced_painter_leaves_their_listenable_first",
+                harness_custom_paint_a_replaced_painter_leaves_their_listenable_first,
             ),
             (
                 "custom_paint_failed_replacement_commits_new_painter_and_revokes_old_relay",
@@ -23159,10 +23632,97 @@ fn viewports_over_different_offsets_report_different_kind_arguments() {
     assert_eq!(arguments(&position).len(), 1);
 }
 
+/// The painter in front is asked first and says nothing by missing, the child next, and the painter
+/// behind last, which says nothing by being hit; the one that is hit says the cursor.
+#[test]
+fn a_custom_paint_is_hit_by_its_painters_around_its_child() {
+    use flui_interaction::{events::CursorIcon, pointer::CursorRequest};
+    use flui_rendering::{protocol::BoxProtocol, traits::RenderObject};
+
+    #[derive(Debug)]
+    struct Pointed(Option<bool>, CursorIcon);
+    impl CustomPainter for Pointed {
+        fn paint(&self, _: &mut CustomPaintContext<'_>) {}
+        fn should_repaint(&self, _: &dyn CustomPainter) -> bool {
+            false
+        }
+        fn hit_test(&self, _: Offset) -> Option<bool> {
+            self.0
+        }
+        fn mouse_cursor(&self, _: Offset) -> CursorRequest {
+            CursorRequest::Show(self.1.into())
+        }
+    }
+    let hit = |behind: Option<bool>, in_front: Option<bool>, child_is_hit: bool| {
+        let node = custom_paint(
+            Some(Rc::new(Pointed(behind, CursorIcon::Grab))),
+            Some(Rc::new(Pointed(in_front, CursorIcon::Text))),
+            Size::ZERO,
+        );
+        let node: &dyn RenderObject<BoxProtocol> = &node;
+        let size = Size::new(20.0, 20.0);
+        let outcome =
+            node.hit_test_raw(Offset::new(5.0, 5.0), 1, size, &mut |_, _, _| child_is_hit);
+        (outcome.blocks_below, outcome.cursor)
+    };
+    let show = |icon: CursorIcon| Some(CursorRequest::Show(icon.into()));
+    assert_eq!(hit(None, None, false), (true, show(CursorIcon::Grab)));
+    assert_eq!(hit(None, None, true), (true, None));
+    assert_eq!(hit(None, Some(true), true), (true, show(CursorIcon::Text)));
+    assert_eq!(hit(Some(false), None, false), (false, None));
+}
+
+/// A painter is asked for its listenable once, whatever it answers, until another takes its place or
+/// the box leaves the tree.
+#[test]
+fn a_painter_is_asked_for_its_listenable_once() {
+    #[derive(Debug)]
+    struct Asked(Rc<Cell<usize>>);
+    impl CustomPainter for Asked {
+        fn paint(&self, _: &mut CustomPaintContext<'_>) {}
+        fn should_repaint(&self, _: &dyn CustomPainter) -> bool {
+            false
+        }
+        fn repaint(&self) -> Option<Rc<dyn flui_foundation::Listenable>> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+    let asked = Rc::new(Cell::new(0));
+    let painter: Rc<dyn CustomPainter> = Rc::new(Asked(Rc::clone(&asked)));
+    let node = custom_paint(Some(Rc::clone(&painter)), None, Size::new(20.0, 20.0));
+    let mut run = RenderTester::mount(box_node(node)).run_frame();
+    let root = run.root();
+    assert_eq!(asked.get(), 1);
+    show_painters(&mut run, root, Some(Rc::clone(&painter)), None);
+    assert_eq!(asked.get(), 1, "the same painter");
+    show_painters(
+        &mut run,
+        root,
+        Some(Rc::new(Asked(Rc::clone(&asked)))),
+        None,
+    );
+    assert_eq!(asked.get(), 2, "another");
+}
+
+/// Without a child the box answers a question about its content by its preferred size, and by nothing
+/// along an axis where that is all the room there is.
+#[test]
+fn a_custom_paint_without_a_child_has_its_preferred_size_as_content() {
+    let node = custom_paint(None, None, Size::new(f64::INFINITY, 30.0));
+    let mut run = RenderTester::mount(box_node(node))
+        .with_constraints(loose(200.0))
+        .run_layout();
+    let root = run.root();
+    assert_eq!(run.box_geometry(root), Size::new(200.0, 30.0));
+    assert_eq!(run.max_intrinsic_width(root, 90.0), 0.0);
+    assert_eq!(run.min_intrinsic_height(root, 90.0), 30.0);
+}
+
 /// An infinite preferred extent clamps at layout; the description still says infinity.
 #[test]
 fn an_unbounded_preferred_size_is_described_as_infinite() {
-    let run = RenderTester::mount(box_node(RenderCustomPaint::new(
+    let run = RenderTester::mount(box_node(custom_paint(
         None,
         None,
         Size::new(f64::INFINITY, 30.0),
@@ -23332,24 +23892,19 @@ fn render_flow_caches_semantics_replay_and_releases_painted_borrow_in_hit_test()
 }
 
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "RenderTable::with_column_widths takes std HashMap"
-)]
-fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() {
+fn render_table_relayout_allocates_only_its_lines_and_handles_infinite_flex_tracks() {
     let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
     let last_layout = Rc::clone(&meter.layout);
 
-    let mut table = box_node(
-        RenderTable::new(4)
-            .with_column_widths(HashMap::from([
-                (0, TrackSize::Fixed(40.0)),
-                (1, TrackSize::Flex(1.0)),
-                (2, TrackSize::Flex(2.0)),
-                (3, TrackSize::Fraction(0.2)),
-            ]))
-            .with_text_baseline(Some(TextBaseline::Alphabetic)),
-    )
+    let mut table = box_node(Mounted::new(
+        RenderTable::new([
+            TrackSize::Fixed(40.0),
+            TrackSize::Flex(1.0),
+            TrackSize::Flex(2.0),
+            TrackSize::Fraction(0.2),
+        ])
+        .with_text_baseline(Some(TextBaseline::Alphabetic)),
+    ))
     .label("table");
     for row in 0..12 {
         for col in 0..4 {
@@ -23359,8 +23914,7 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
             ));
             let child = if col == 1 {
                 child.with_table_parent_data(
-                    TableCellParentData::zero()
-                        .with_alignment(TableCellVerticalAlignment::Baseline),
+                    TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Baseline),
                 )
             } else {
                 child
@@ -23380,17 +23934,20 @@ fn render_table_relayout_allocates_zero_heap_and_handles_infinite_flex_tracks() 
         .set_root_constraints(Some(table_tight_width_loose_height(360.0, 800.0)));
     run.pump_frames(1);
     let counts = last_layout.get();
+    // The edges of 12 rows are more than a node holds in itself, and a layout leaves its value whole or
+    // not at all, so it writes no block that the last one left.
     assert_eq!(
-        counts.allocations, 0,
-        "steady-state RenderTable::perform_layout over 12x4 cells must allocate 0 heap blocks, got {counts:?}"
+        (counts.allocations, counts.allocated_bytes),
+        (1, 13 * size_of::<f64>() as u64),
+        "a table of 12x4 cells laid out again allocates its rows' edges: {counts:?}"
     );
 
     // An `Intrinsic { flex: Some(1.0) }` column whose cell reports an infinite max intrinsic width
     // and finite min intrinsic width under a finite table width must shrink cleanly without `inf - inf = NaN`.
     let inf_table = RenderTester::mount(
-        box_node(RenderTable::new(2).with_column_widths(HashMap::from([
-            (0, TrackSize::Intrinsic { flex: Some(1.0) }),
-            (1, TrackSize::Fixed(50.0)),
+        box_node(Mounted::new(RenderTable::new([
+            TrackSize::Intrinsic { flex: Some(1.0) },
+            TrackSize::Fixed(50.0),
         ])))
         .child(box_node(RenderTestBox::new(40.0, f64::INFINITY, 20.0, 20.0)).label("inf_cell"))
         .child(box_node(RenderColoredBox::blue(50.0, 20.0)).label("fixed_cell")),
@@ -23515,64 +24072,7 @@ fn a_paragraph_without_links_or_a_selection_keeps_nothing_for_them() {
 }
 
 #[test]
-fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_zero_heap() {
-    // 1. Horizontal `LeftToRight` and reverse-vertical `BottomToTop` actual baselines must agree
-    //    with `compute_dry_baseline`.
-    for (direction, root_constraints, dry_constraints, first_base, second_base, expected) in [
-        (
-            AxisDirection::LeftToRight,
-            BoxConstraints::new(0.0, f64::INFINITY, 0.0, 200.0),
-            BoxConstraints::new(0.0, f64::INFINITY, 40.0, 40.0),
-            30.0,
-            12.0,
-            12.0,
-        ),
-        (
-            AxisDirection::BottomToTop,
-            BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
-            BoxConstraints::new(60.0, 60.0, 0.0, f64::INFINITY),
-            10.0,
-            18.0,
-            18.0,
-        ),
-    ] {
-        let mut run = RenderTester::mount(
-            box_node(Mounted::new(RenderBaseline::new(
-                TextBaseline::Alphabetic,
-                100.0,
-            )))
-            .child(
-                box_node(Mounted::new(RenderConstrainedBox::new(dry_constraints)))
-                    .label("constrained")
-                    .child(
-                        box_node(RenderListBody::with_axis_direction(direction))
-                            .label("body")
-                            .child(box_node(SizedBaselineProbe {
-                                box_size: Size::new(25.0, 40.0),
-                                alphabetic_offset: Some(first_base),
-                            }))
-                            .child(box_node(SizedBaselineProbe {
-                                box_size: Size::new(25.0, 40.0),
-                                alphabetic_offset: Some(second_base),
-                            })),
-                    ),
-            ),
-        )
-        .with_constraints(root_constraints)
-        .run_frame();
-        let constrained = run.id("constrained");
-        let body = run.id("body");
-        let live = 100.0 - run.offset(constrained).dy;
-        let dry = run.dry_baseline(body, dry_constraints, TextBaseline::Alphabetic);
-        assert_eq!(
-            (live, dry),
-            (expected, Some(expected)),
-            "direction={direction:?}: live baseline ({live}) must match dry baseline ({dry:?})"
-        );
-    }
-
-    // 2. Steady-state constraint-changing relayout of `RenderListBody`, `RenderStack`, and
-    //    `RenderWrap` allocates 0 heap blocks.
+fn relayouts_of_boxes_of_several_children_allocate_zero_heap() {
     let assert_zero_steady_relayout = |name: &str,
                                        subject: TreeNode,
                                        c1: BoxConstraints,
@@ -23594,13 +24094,16 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
         );
     };
 
-    let mut list_body = box_node(RenderListBody::with_axis_direction(
-        AxisDirection::BottomToTop,
+    // A column at 200, a row from 220 on.
+    let mut bar = box_node(Mounted::new(RenderOverflowBar::new().with_spacing(4.0)));
+    for _ in 0..8 {
+        bar = bar.child(box_node(RenderSizedBox::fixed(24.0, 12.0)));
+    }
+    let mut stack = box_node(Mounted::new(RenderStack::new()));
+    let mut wrap = box_node(Mounted::new(
+        RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0),
     ));
-    let mut stack = box_node(RenderStack::new());
-    let mut wrap = box_node(RenderWrap::new().with_spacing(4.0).with_run_spacing(4.0));
     for idx in 0..16 {
-        list_body = list_body.child(box_node(RenderSizedBox::fixed(30.0, 12.0)));
         let stack_child = box_node(RenderSizedBox::fixed(30.0, 20.0));
         let stack_child = if idx % 2 == 1 {
             stack_child.with_stack_parent_data(StackParentData::new().with_left(4.0).with_top(4.0))
@@ -23611,11 +24114,11 @@ fn render_list_body_actual_baseline_matches_dry_baseline_and_layouts_allocate_ze
         wrap = wrap.child(box_node(RenderSizedBox::fixed(32.0, 16.0)));
     }
     assert_zero_steady_relayout(
-        "RenderListBody(BottomToTop, 16)",
-        list_body,
-        BoxConstraints::new(0.0, 200.0, 0.0, f64::INFINITY),
-        BoxConstraints::new(0.0, 220.0, 0.0, f64::INFINITY),
-        BoxConstraints::new(0.0, 240.0, 0.0, f64::INFINITY),
+        "RenderOverflowBar(8)",
+        bar,
+        BoxConstraints::new(0.0, 200.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 220.0, 0.0, 400.0),
+        BoxConstraints::new(0.0, 240.0, 0.0, 400.0),
     );
     assert_zero_steady_relayout(
         "RenderStack(16)",
@@ -23766,6 +24269,14 @@ fn family_space_3d() {
                 space_3d::harness_space_3d_draws_its_planes_from_the_farthest_and_hits_the_nearest,
             ),
             (
+                "space_3d_has_the_highest_baseline_of_its_planes",
+                space_3d::harness_space_3d_has_the_highest_baseline_of_its_planes,
+            ),
+            (
+                "space_3d_states_the_box_of_each_plane",
+                space_3d::harness_space_3d_states_the_box_of_each_plane,
+            ),
+            (
                 "space_3d_draws_a_wide_plane_behind_a_narrow_one_first",
                 space_3d::harness_space_3d_draws_a_wide_plane_behind_a_narrow_one_first,
             ),
@@ -23784,6 +24295,10 @@ fn family_space_3d() {
             (
                 "space_3d_stands_a_plane_with_no_place_in_the_middle",
                 space_3d::harness_space_3d_stands_a_plane_with_no_place_in_the_middle,
+            ),
+            (
+                "space_3d_shows_each_of_two_that_cross_where_it_is_nearer",
+                space_3d::harness_space_3d_shows_each_of_two_that_cross_where_it_is_nearer,
             ),
         ],
     );

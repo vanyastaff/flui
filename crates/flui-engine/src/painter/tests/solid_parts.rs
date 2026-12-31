@@ -76,6 +76,20 @@ fn stack(painter: &mut FramePainter) {
 ///
 /// Red-check: leave the corners out of `solid_part`, and the pixels past an arc take its colour;
 /// give a part its box's own depth, and two stand at one.
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -const CORNER: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+/// +const CORNER: f32 = 0.0;
+/// ```
+///
+/// ```diff
+/// src/replay/flush/early_z/layout.rs
+///  if let Some(bounds) = solid {
+/// -let depth = self.depths.nearer();
+/// -self.add_opaque(bounds, rect, depth);
+/// +self.add_opaque(bounds, rect, depth_z);
+/// ```
 #[test]
 fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
     let (hidden, depths) = render(false, stack);
@@ -97,12 +111,11 @@ fn a_solid_part_hides_what_is_under_it_and_changes_no_pixel() {
             && depths.windows(2).all(|pair| pair[1].0 < pair[0].0),
         "each stands before the last and within the target: {depths:?}"
     );
-    let differing: Vec<_> = (0..SIZE * SIZE)
-        .map(|at| (at % SIZE, at / SIZE))
-        .filter(|&(x, y)| {
-            let at = ((y * SIZE + x) * 4) as usize;
-            hidden[at..at + 4] != ordered[at..at + 4]
-        })
+    // The two routes cover an arc by shaders of their own, which a card may round a level apart.
+    let differing: Vec<_> = std::iter::zip(hidden.as_chunks::<4>().0, ordered.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (one, other))| std::iter::zip(*one, *other).any(|(a, b)| a.abs_diff(*b) > 1))
+        .map(|(at, (one, other))| (at as u32 % SIZE, at as u32 / SIZE, *one, *other))
         .collect();
     assert!(
         differing.is_empty(),

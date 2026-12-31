@@ -295,7 +295,14 @@ pub fn explicit_app_brightness_applies_to_live_contrast_colors() {
 /// The app publishes its authored theme, so a nested `MediaQuery` that turns
 /// the platform dark resolves the theme dark below it while the subtree
 /// beside it, under the outer light media, stays light. Red-check: publish
-/// the theme the app resolved in its own context.
+/// the theme with the brightness the app resolved in its own context.
+/// ```diff
+/// src/app.rs
+/// -        CupertinoTheme::new(theme, WindowBackground::new(background, app))
+/// +        let mut published = theme;
+/// +        published.brightness = Some(resolved.brightness);
+/// +        CupertinoTheme::new(published, WindowBackground::new(background, app))
+/// ```
 pub fn a_nested_media_query_resolves_the_app_theme_below_it() {
     use flui_sdk::widgets::Column;
 
@@ -331,8 +338,13 @@ pub fn a_nested_media_query_resolves_the_app_theme_below_it() {
 /// The window a `CupertinoApp` is presented in clears to its theme's resolved
 /// scaffold background, so a dark theme shows no white frame (ADR-0469 §1).
 ///
-/// Red-check: hand `WindowBackground` no colour in `CupertinoApp::build` and
-/// the frame clears to white.
+/// Red-check: hand `WindowBackground` no colour in `CupertinoApp::build` (the
+/// frame clears to white).
+/// ```diff
+/// src/app.rs
+/// -        let background = OpaqueColor::try_new(resolved.scaffold_background_color).ok();
+/// +        let background: Option<OpaqueColor> = None;
+/// ```
 pub fn the_window_clears_to_the_scaffold_background() {
     use flui_layer::SceneBackground;
     use flui_sdk::painting::styling::OpaqueColor;

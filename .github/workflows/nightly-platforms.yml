@@ -170,11 +170,16 @@ jobs:
       # compiler guards (group `trybuild`) run on Linux in ci.yml. On macOS a
       # bare test process cannot own an AppKit run loop: `FLUI_HEADLESS`
       # routes the platform to the headless one, the backend's own unit tests
-      # still run, and the window-loop tests keep their macOS `ignore`.
+      # still run, and the window-loop tests keep their macOS `ignore`. The
+      # system's report of a test that aborts is a window over the middle of the
+      # screen, where the steps below press.
       - name: cargo nextest run -p flui-native (default, then all features)
         env:
           FLUI_HEADLESS: ${{ matrix.os == 'macos-latest' && '1' || '' }}
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            defaults write com.apple.CrashReporter DialogType none
+          fi
           status=0
           for features in "" --all-features; do
             echo "::group::cargo nextest run -p flui-native $features"
@@ -198,7 +203,7 @@ jobs:
           FLUI_REQUIRE_INPUT_DESKTOP: "1"
         run: >-
           cargo nextest run -p flui-native --locked --all-features --no-fail-fast
-          -E 'test(=contract::test_window_lifecycle_contract) | test(/^windows_foreground::/) | test(/^windows_test_desktop::/) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows)'
+          -E 'test(=contract::test_window_lifecycle_contract) | test(/^windows_foreground::/) | test(/^windows_test_desktop::/) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows) | test(=windows_native_views::win32_a_visual_sets_the_cursor)'
 
       # On macOS the AppKit activation case needs a second application to take
       # the front from the run's; where none could, it said it could not
@@ -248,6 +253,30 @@ jobs:
         if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         run: cargo nextest run -p flui-system --locked --features testing --no-fail-fast
 
+      # The engines of web pages, over real ones: Edge's WebView2 runtime, which the runner's image
+      # has, and `WKWebView`. No Linux job compiles them.
+      - name: cargo nextest run -p flui-webview
+        if: ${{ !cancelled() }}
+        run: cargo nextest run -p flui-webview --locked --no-fail-fast
+
+      # The players of videos, over real ones: AVFoundation, and Media Foundation, which an edition
+      # of Windows for servers has as a feature to add. The picture is read from the screen, on
+      # Windows from the desktop that takes input.
+      - name: Media Foundation
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        shell: powershell
+        run: |
+          $added = Install-WindowsFeature Server-Media-Foundation
+          $added | Format-List Success, RestartNeeded, ExitCode
+          if (-not $added.Success) { exit 1 }
+
+      - name: cargo nextest run -p flui-video
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: cargo nextest run -p flui-video --locked --no-fail-fast --success-output final
+
       # What a build tool started, after the tool exits and after its build is
       # cancelled: the cancellation case is Windows' kill-on-close job, which
       # no Linux job compiles. With it the image manifest replaced while the
@@ -292,9 +321,10 @@ jobs:
           tool: cargo-nextest@0.9
 
       # The suites ci.yml's `GPU_SUITES` names, selected here by package: a suite added there is
-      # added here. `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows runner has
-      # no GPU, so Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's
-      # `warp` profile gives its tests their time.
+      # added here, but for `window_present::`, which needs an X server (Linux).
+      # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows runner has no GPU, so
+      # Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's `warp`
+      # profile gives its tests their time.
       - name: GPU readbacks on ${{ matrix.gpu }}
         # Below the job's: a step past its limit fails, a job past its own is cancelled.
         timeout-minutes: 130
@@ -303,14 +333,27 @@ jobs:
           WGPU_BACKEND: ${{ matrix.gpu }}
           NEXTEST_PROFILE: ${{ matrix.profile }}
           NEXTEST_TEST_THREADS: ${{ matrix.threads }}
+          GOLDEN_IMAGES: ${{ runner.temp }}/golden-images
         run: |
           status=0
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
+            --locked --no-fail-fast || status=1
+          # The goldens, drawn on lavapipe, held to look alike here (docs/testing.md, "Engine goldens").
+          FLUI_READBACK_DUMP_DIR="$GOLDEN_IMAGES" cargo nextest run -p flui-engine --features testing --test golden \
             --locked --no-fail-fast || status=1
           cargo nextest run -p flui --no-default-features --run-ignored all \
             --test facade_it -E 'test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast \
             || status=1
           exit "$status"
+
+      # The actual, expected and diff images of a golden that does not look alike.
+      - name: Upload golden images on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golden-images-${{ matrix.gpu }}
+          path: ${{ runner.temp }}/golden-images
+          if-no-files-found: ignore
 
   # The desktop scenarios, beside the suites rather than after them: on Windows they take about 80
   # minutes, most of it building.

@@ -12,10 +12,11 @@ use flui_foundation::geometry::{
 use flui_layer::{
     BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
     ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentBuilder, CubicBezier,
-    CubicBezierTrack, DamageRegion, DecorationMotionLayer, DecorationTrack, Effect, FullReason,
-    ImageFilterLayer, LayerClip, LayerFilter, LensTrack, MeshMotionLayer, MeshTrack, MotionTrack,
-    OpacityLayer, RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring,
-    SpringTrack, SurfaceKey, TrackTime, TransformLayer, TransformTrack,
+    CubicBezierTrack, DamageRegion, DecorationTrack, Effect, FullReason, ImageFilterLayer,
+    LayerClip, LayerFilter, LensTrack, LineFigure, LineTrack, LitLine, LitPart, MeshMotionLayer,
+    MeshTrack, MotionTrack, OpacityLayer, PhaseKeys, PhaseLeg, PictureMotionLayer, RepeatTrack,
+    RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack,
+    SurfaceKey, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::paint::{
     BlendMode, Clip, FilterLength, GlassLens, ImageFilter, Paint, TileMode,
@@ -229,23 +230,24 @@ fn draw(capture: &mut RetainedCapture, scene: &Scene, damage: DamageRegion, at: 
 }
 
 /// Asserts that the picture drawn tick by tick is the full frame's at `at`, and answers it.
+#[track_caller]
 fn alike(ticked: &RetainedCapture, whole: &RetainedCapture, at: u64) -> Vec<u8> {
     let (part, full) = (
         ticked.read_rgba().expect("readback"),
         whole.read_rgba().expect("readback"),
     );
-    let unlike = part
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(full.as_chunks::<4>().0)
-        .position(|(part, full)| part != full)
-        .map(|at| {
-            let pixel = |bytes: &[u8]| bytes.as_chunks::<4>().0[at];
-            let (x, y) = (at % SIDE as usize, at / SIDE as usize);
-            (x, y, pixel(&part), pixel(&full))
-        });
-    assert_eq!(unlike, None, "at {at} ms: a pixel unlike the full frame's");
+    let unlike: Vec<_> = std::iter::zip(part.as_chunks::<4>().0, full.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (part, full))| part != full)
+        .map(|(at, (part, full))| (at % SIDE as usize, at / SIDE as usize, part, full))
+        .collect();
+    assert!(
+        unlike.is_empty(),
+        "at {at} ms, drawn by {:?}: {} pixels unlike the full frame's, of which {:?}",
+        ticked.last_plan(),
+        unlike.len(),
+        &unlike[..12.min(unlike.len())]
+    );
     part
 }
 
@@ -253,9 +255,26 @@ fn alike(ticked: &RetainedCapture, whole: &RetainedCapture, at: u64) -> Vec<u8> 
 /// partial frame, and its picture is the one a full frame draws at that time. A tick at rest
 /// after that owes nothing.
 ///
-/// Red-check: leave out the call of `include_tracks` in `complete_damage`, and the first tick is
-/// skipped; have it keep the time of the first frame, or damage one of the two places, and a
-/// card stays where it was.
+/// Red-check: leave out the call of `include_tracks`, and the first tick is
+/// skipped; count every tick from a time that never moves on, or damage a slide
+/// only where it stands now, and a card stays where it was.
+/// ```diff
+/// src/frame/protocol.rs
+/// -        self.include_tracks(scene, size, at);
+/// ```
+/// ```diff
+/// src/frame/protocol.rs
+/// -        let from = std::mem::replace(&mut self.tracks_at, at);
+/// +        let from = self.tracks_at;
+///          if self.damage.owes_full() {
+///              return;
+///          }
+///          let moved = scene
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/scene/footprint.rs
+/// -                footprints.add(before.entry_reach(key, entry));
+/// ```
 #[test]
 fn a_tick_over_the_retained_image_draws_what_a_full_frame_does() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -317,8 +336,13 @@ fn a_tick_over_the_retained_image_draws_what_a_full_frame_does() {
 /// Scales and turns ticked a refresh apart to rest, through a scale of nothing on the way: each
 /// tick is a partial frame whose picture is the one a full frame draws at that time.
 ///
-/// Red-check: leave the point of `Sweep::Around` or `Sweep::Toward` out of its bound, or take
-/// `loose` away, and a pixel of an earlier place stays.
+/// Red-check: damage a moving scale or turn where it rests instead of where it
+/// stands at the time, and a pixel of an earlier place stays.
+/// ```diff
+/// /crates/flui-layer/src/scene/geometry/links.rs
+/// -            (None, Some(transform.sample(at).0))
+/// +            (None, None)
+/// ```
 #[test]
 fn a_tick_of_a_scale_or_a_turn_draws_what_a_full_frame_does() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -390,9 +414,13 @@ fn tick_to_rest(places: usize, write: impl Fn(&mut ContentBuilder, &mut SceneWri
 
 /// A blur that clears and one that sets in.
 ///
-/// Red-check: read `filter()` in place of `filter_at` where the dispatcher enters the layer and
-/// nothing moves; damage what the blur of the later tick reaches alone, and the halo of the
-/// earlier one stays.
+/// Red-check: read `filter()` in place of `filter_at` where the dispatcher enters
+/// the layer, and nothing moves.
+/// ```diff
+/// src/layers/dispatcher/layer_scope.rs
+/// -        let filter = layer.filter_at(self.track_time());
+/// +        let filter = layer.filter();
+/// ```
 #[test]
 fn a_tick_of_a_blur_draws_what_a_full_frame_does() {
     tick_to_rest(2, |content, writer| {
@@ -449,9 +477,19 @@ fn inked(writer: &mut SceneWriter<'_>, color: Color, word: bool) -> Arc<Chunk> {
 /// A colour that moves, over a ground and to nothing, in ink that takes no target of its own: each tick
 /// is the frame that draws the same ink in the colour of that time, to the pixel.
 ///
-/// Red-check: read `color_filter()` in place of `color_filter_at` where the dispatcher enters the
-/// layer, and nothing moves; leave the ink its own colour in `fade` (`painter/opacity_elision.rs`), and it
-/// is white.
+/// Red-check: read `color_filter()` in place of `color_filter_at` where the
+/// dispatcher enters the layer, and nothing moves; leave the ink its own colour in
+/// `fade`, and it is white.
+/// ```diff
+/// src/layers/dispatcher/layer_scope.rs
+/// -                let filter = layer.color_filter_at(self.track_time());
+/// +                let filter = layer.color_filter();
+/// ```
+/// ```diff
+/// src/painter/opacity_elision.rs
+/// -        Some([r, g, b, tint]) => [r, g, b, a * tint * opacity],
+/// +        Some([_, _, _, tint]) => [r, g, b, a * tint * opacity],
+/// ```
 #[test]
 fn a_tick_of_a_colour_draws_its_ink_in_that_colour() {
     for (from, to) in [
@@ -508,7 +546,13 @@ fn a_tick_of_a_colour_draws_its_ink_in_that_colour() {
 /// A disc that grows and sets in or lets go under a round clip, as an ink wave does: each tick is one
 /// rectangle no larger than the clip, and takes no target of its own.
 ///
-/// Red-check: open the clip outside the fades, and the disc takes a target.
+/// Red-check: never fold a fade into the ink under it, and the disc takes a
+/// target.
+/// ```diff
+/// src/painter/opacity_elision.rs
+/// -    if composite.is_isolated()
+/// +    if true
+/// ```
 #[test]
 fn a_tick_of_a_wave_takes_no_target() {
     let shape = RRect::from_rect_circular(Rect::from_xywh(100.0, 100.0, 160.0, 60.0), 30.0);
@@ -563,8 +607,13 @@ fn a_tick_of_a_wave_takes_no_target() {
 /// A pane of glass over bars that clears or frosts, alone in its scene, one at the edge of the
 /// surface.
 ///
-/// Red-check: read `filter()` in place of `filter_at` where the walk records the backdrop, and
-/// nothing moves.
+/// Red-check: read `filter()` in place of `filter_at` where the walk records the
+/// backdrop, and nothing moves.
+/// ```diff
+/// src/layers/recorder.rs
+/// -                let (filter, lens) = (layer.filter_at(at), layer.lens_at(at));
+/// +                let (filter, lens) = (layer.filter(), layer.lens_at(at));
+/// ```
 #[test]
 fn a_tick_of_glass_draws_what_a_full_frame_does() {
     for (from, to, x) in [(6.0, 0.0, 300.0), (0.0, 6.0, 0.0)] {
@@ -585,7 +634,19 @@ fn a_tick_of_glass_draws_what_a_full_frame_does() {
 /// A pane whose corners, bevel and light move, over a blur that stands still and over one that moves
 /// and settles before it.
 ///
-/// Red-check: leave the lens out of `BackdropFilterLayer::moves_between`, or show `rest` in `lens_at`.
+/// Red-check: leave the lens out of `BackdropFilterLayer::moves_between`, or show
+/// it at rest in `lens_at`.
+/// ```diff
+/// /crates/flui-layer/src/layer/backdrop_filter.rs
+/// -        (self.lens.as_ref()).is_some_and(|lens| lens.moves_between(from, to))
+/// -            || self.filter_at(from) != self.filter_at(to)
+/// +        self.filter_at(from) != self.filter_at(to)
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/layer/backdrop_filter.rs
+/// -        Some(self.lens.as_ref()?.mix_at(at).over(self.bounds))
+/// +        Some(self.lens.as_ref()?.mix_at(TrackTime::REST).over(self.bounds))
+/// ```
 #[test]
 fn a_tick_of_a_lens_draws_what_a_full_frame_does() {
     let still = GlassLens::new(4.0).bevel(FilterLength::new(4.0));
@@ -678,9 +739,26 @@ fn turned() -> Matrix4 {
 /// come under a pixel, and of one a map stretches as it turns, where the renderer changes how it
 /// cuts the clip on the way and every edge with it.
 ///
-/// Red-check: read the shape at rest where the dispatcher enters the layer, and nothing moves; take
-/// the smaller radius in `difference`, and the corner of the earlier tick stays; damage the
-/// corners whatever the map, and the sides of the turned card stay.
+/// Red-check: read the shape at rest where the dispatcher enters the layer, and
+/// nothing moves; take the smaller radius in `difference`, and the corner of the
+/// earlier tick stays; damage the corners whatever the map, and the sides of the
+/// turned card stay.
+/// ```diff
+/// src/layers/dispatcher/layer_scope.rs
+/// -                    let shape = layer.clip_rrect_at(self.track_time());
+/// +                    let shape = layer.clip_rrect_at(flui_layer::TrackTime::REST);
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/track/clip.rs
+/// -    let widest = |corner: usize| ones[corner].max(others[corner]);
+/// +    let widest = |corner: usize| ones[corner].min(others[corner]);
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/scene/footprint.rs
+///      let Some(scale) = scale else {
+/// -        return false;
+/// +        return true;
+/// ```
 #[test]
 fn a_tick_of_corners_draws_what_a_full_frame_does() {
     let page = Rect::from_xywh(10.0, 10.0, 980.0, 980.0);
@@ -701,8 +779,19 @@ fn a_tick_of_corners_draws_what_a_full_frame_does() {
 /// four; a row that opens downwards; a square box under a map that turns it; one that comes out of
 /// nothing. Their edges stand between the pixels.
 ///
-/// Red-check: leave the radius out of the depth of a strip in `difference`, and an arc of an earlier
-/// tick stays; let `beside` take a pixel more, and a line of the page stays between two strips.
+/// Red-check: leave the radius out of the depth of a strip in `difference`, and an
+/// arc of an earlier tick stays; let `beside` take a pixel more, and a line of the
+/// page stays between two strips.
+/// ```diff
+/// /crates/flui-layer/src/track/clip.rs
+/// -            (from - to).abs() + widest(corners[0]).max(widest(corners[1]))
+/// +            (from - to).abs()
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/scene/footprint.rs
+/// -    const MARGINS: f64 = 2.0 * DamageRect::AA_MARGIN as f64;
+/// +    const MARGINS: f64 = 2.0 * DamageRect::AA_MARGIN as f64 + 1.0;
+/// ```
 #[test]
 fn a_tick_of_sides_draws_what_a_full_frame_does() {
     let page = Rect::from_xywh(10.3, 10.6, 980.2, 979.7);
@@ -730,8 +819,18 @@ fn a_tick_of_sides_draws_what_a_full_frame_does() {
 /// to a pill, whose corners fill the side that is left; and a row that opens into a card of its own
 /// shape, above it and below it.
 ///
-/// Red-check: let radii that fill a side pass `cut_alike`, and the upper corners of the pill stay
-/// from the tick before; leave `hold_clip_links` out, and those of the card stay as a mask cut them.
+/// Red-check: let radii that fill a side pass `cut_alike`, and the upper corners
+/// of the pill stay from the tick before; leave the hold on a moving clip's links
+/// out, and those of the card stay as a mask cut them.
+/// ```diff
+/// /crates/flui-layer/src/scene/footprint.rs
+/// -        taken == 0.0 || taken + 1.0 / scale <= side
+/// +        true
+/// ```
+/// ```diff
+/// src/record/state_stack.rs
+/// -        self.clip_moves = true;
+/// ```
 #[test]
 fn a_tick_of_sides_holds_the_corners_that_stand() {
     let page = Rect::from_xywh(10.3, 10.6, 780.2, 779.7);
@@ -764,8 +863,22 @@ fn a_tick_of_sides_holds_the_corners_that_stand() {
 /// Boxes whose decoration moves: a fill that becomes a gradient under a border and a shadow, on its
 /// way back from a change of mind, and one that goes to nothing at all.
 ///
-/// Red-check: record the decoration at rest in place of the one at the tick, and nothing moves; bound
-/// the layer by its box, and what is left of the shadow of the tick before stays.
+/// Red-check: record the decoration at rest in place of the one at the tick, and
+/// nothing moves; bound the layer by its box, and what is left of the shadow of
+/// the tick before stays.
+/// ```diff
+/// src/layers/recorder.rs
+/// -                self.record_list(site, &layer.picture_at(at));
+/// +                self.record_list(site, &layer.picture_at(flui_layer::TrackTime::REST));
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/layer/picture_motion.rs
+/// -        drawn.fold(self.rect.expand(border).union(&shadow), |reach, bounds| {
+/// -            reach.union(&bounds)
+/// -        })
+/// +        let _ = (drawn, border, shadow);
+/// +        self.rect
+/// ```
 #[test]
 fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
     let plain = BoxDecoration::with_color(Color::WHITE);
@@ -805,7 +918,7 @@ fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
     let ratio = DevicePixelRatio::ONE;
     let moving = |content: &mut ContentBuilder, writer: &mut SceneWriter<'_>| {
         for (owner, (track, rect)) in (1..).zip(&boxes) {
-            let layer = DecorationMotionLayer::new(track.clone(), *rect, ratio);
+            let layer = PictureMotionLayer::decoration(track.clone(), *rect, ratio);
             let reach = layer.reach();
             content.push_effect(Effect::from(layer), RenderId::new(owner), 0);
             content.chunk(fill(10 + owner, writer, reach, Color::TRANSPARENT));
@@ -852,11 +965,77 @@ fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
     }
 }
 
+/// A bar with a gap at both ends in a line, between pixels, and the arc of a spinner, its ends round.
+///
+/// Red-check: record the line at phase 0 in place of the one at the tick, and nothing moves; bound the
+/// layer by the middle of the line, and the outer half of the tick before stays.
+/// ```diff
+/// src/layers/recorder.rs
+/// -                self.record_list(site, &layer.picture_at(at));
+/// +                self.record_list(site, &layer.picture_at(flui_layer::TrackTime::REST));
+/// ```
+/// ```diff
+/// /crates/flui-layer/src/track/line.rs
+/// -                let side = 2.0 * (radius + half);
+/// +                let half = 0.0;
+/// +                let side = 2.0 * (radius + half);
+/// ```
+#[test]
+fn a_tick_of_a_line_draws_what_a_full_frame_does() {
+    let keys =
+        |start, legs: &[PhaseLeg]| PhaseKeys::try_new(start, legs.iter().copied()).expect("keys");
+    let to = |until, value| PhaseLeg::to(until, value, CubicBezier::EASE);
+    let part = LitPart::new(
+        keys(0.1, &[to(1.0, 0.7)]),
+        keys(0.15, &[to(0.8, 0.9), PhaseLeg::rest(1.0)]),
+    );
+    let level = LineFigure::Level {
+        y: 7.3,
+        from: 160.4,
+        to: 0.0,
+    };
+    let bar = LitLine::try_new(level, 9.5, Color::GREEN, [part.clone()])
+        .and_then(|bar| bar.try_with_rest(Color::BLUE, 6.0))
+        .expect("a bar");
+    let circle = LineFigure::Circle {
+        center: Point::new(40.0, 40.0),
+        radius: 30.0,
+        angle: -1.0,
+    };
+    let turn = keys(0.0, &[]).try_with_even(1.0).expect("a turn");
+    let arc = LitLine::try_new(circle, 9.0, Color::WHITE, [part])
+        .expect("an arc")
+        .shifted(turn);
+    let round = RepeatTrack::try_new(START, Duration::from_millis(400), 0.0, 1.0).expect("a round");
+    let lines = [
+        (bar, Offset::new(150.3, 100.6)),
+        (arc, Offset::new(700.0, 800.4)),
+    ];
+    tick_to_rest(2, |content, writer| {
+        for (owner, (line, at)) in (1..).zip(&lines) {
+            let layer =
+                PictureMotionLayer::line(LineTrack::new(line.clone(), round)).translated(*at);
+            let reach = layer.reach();
+            content.push_effect(Effect::from(layer), RenderId::new(owner), 0);
+            content.chunk(fill(10 + owner, writer, reach, Color::TRANSPARENT));
+            content.pop_effect();
+        }
+    });
+}
+
 /// Two boxes of a mesh gradient, one of whose points goes across and whose colours turn over, one
 /// on its way back from a change of mind.
 ///
-/// Red-check: draw the mesh a command names where a layer moves it, or keep the recording of a
-/// chunk under such a layer, and nothing moves.
+/// Red-check: draw the mesh a command names where a layer moves it, or keep the
+/// recording of a chunk under such a layer, and nothing moves.
+/// ```diff
+/// src/layers/dispatcher/commands.rs
+/// -        let mesh = moving.as_ref().unwrap_or(mesh);
+/// ```
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -            || self.moving_mesh().is_some()
+/// ```
 #[test]
 fn a_tick_of_a_mesh_draws_what_a_full_frame_does() {
     let mesh = |color, x| {
@@ -874,9 +1053,7 @@ fn a_tick_of_a_mesh_draws_what_a_full_frame_does() {
     ];
     let gradient = |owner, writer: &mut SceneWriter<'_>, mesh: &MeshGradient, rect| {
         let mut canvas = Canvas::new();
-        canvas.with_clip_rect(rect, |canvas| {
-            canvas.draw_mesh_gradient(mesh, rect, &Paint::fill(Color::WHITE));
-        });
+        canvas.draw_mesh_gradient(mesh, rect, &Paint::fill(Color::WHITE));
         Arc::new(Chunk::new(
             RenderId::new(owner),
             0,

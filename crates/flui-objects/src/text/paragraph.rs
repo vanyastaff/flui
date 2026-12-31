@@ -23,10 +23,12 @@
 //! painted, hit or published. Its nodes are read among the regions of the text, at its character
 //! (ADR-0452 §6).
 
+mod cut;
 mod inline_children;
 mod interaction;
 mod links;
 
+pub use cut::TextCutListener;
 pub use links::{ShownLinksListener, TextLinkFocus, TextLinkKey, TextLinkRoute};
 
 use flui_foundation::ShortSort as _;
@@ -42,6 +44,7 @@ use flui_painting::text_boundaries;
 use flui_painting::typography::{
     Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
     TextBox, TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
+    WordBreak,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -58,7 +61,7 @@ use flui_rendering::{
     },
     parent_data::BoxParentData,
     pipeline::{LocalRenderInvalidationHandle, LocalRenderNode},
-    traits::{ContentFit, RenderBox, TextBaseline, UnfitPart, UnfitText},
+    traits::{ContentFit, RenderBox, TextBaseline},
 };
 use flui_semantics::{SemanticsAnchor, SemanticsConfiguration, SemanticsRegions, TextContent};
 
@@ -70,7 +73,7 @@ use crate::text::inline_children::{
     boxes_of_widths, child_constraints, dry_boxes, lay_out_children,
 };
 use crate::text::live_color::LiveColor;
-use crate::text::runs::{LaidLines, text_runs};
+use crate::text::runs::text_block;
 
 use interaction::Interaction;
 use links::{Ambient, Cuts, ShownGlyphs, SpanRuns, has_words};
@@ -375,18 +378,10 @@ impl RenderParagraph {
         if !self.painter.has_layout() {
             return None;
         }
-        let laid = LaidLines {
+        let described = text_block(
             text,
-            lines: self.painter.line_layouts(),
-            start: 0,
-            first_line: 0,
-        };
-        let mut runs = Vec::new();
-        let described = text_runs(
-            &mut runs,
-            laid,
+            self.painter.line_layouts(),
             self.painter.text_direction().unwrap_or(TextDirection::Ltr),
-            Offset::ZERO,
             |start, line| {
                 let caret = self
                     .painter
@@ -400,7 +395,7 @@ impl RenderParagraph {
             },
             cuts,
         );
-        match described.and_then(|()| TextContent::try_new(runs)) {
+        match described.and_then(|block| TextContent::of_blocks([(block, Offset::ZERO)])) {
             Ok(content) => Some(content),
             Err(error) => {
                 tracing::error!(%error, "BUG: a paragraph's layout described a run the semantics model refuses");
@@ -633,10 +628,17 @@ impl RenderParagraph {
         self
     }
 
-    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one (builder form).
+    /// Sets which words a line may end inside of, and whether it shows a hyphen there (builder form).
     #[must_use]
     pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
         self.painter.set_hyphens(hyphens);
+        self
+    }
+
+    /// Sets inside which words of East Asian scripts a line may end (builder form).
+    #[must_use]
+    pub fn with_word_break(mut self, word_break: WordBreak) -> Self {
+        self.painter.set_word_break(word_break);
         self
     }
 
@@ -807,7 +809,8 @@ impl RenderParagraph {
     /// Sets what the text does with what its box cannot show.
     ///
     /// Between `Visible` and `Clip` the text keeps its layout. The links and the inline children
-    /// the box then shows may be others: layout is what tells a [`ShownLinksListener`].
+    /// the box then shows may be others: layout is what tells a [`ShownLinksListener`],
+    /// and a [`TextCutListener`] whether the text is cut.
     pub fn set_overflow(&mut self, overflow: TextOverflow) -> flui_rendering::RenderUpdateImpact {
         let invalidation = self.painter.set_overflow(overflow);
         let mut impact = text_invalidation_impact(invalidation, true);
@@ -823,12 +826,20 @@ impl RenderParagraph {
         {
             impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
         }
+        if self.interaction().cut_listener.is_some() {
+            impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
+        }
         impact
     }
 
-    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one.
+    /// Sets which words a line may end inside of, and whether it shows a hyphen there.
     pub fn set_hyphens(&mut self, hyphens: Hyphens) -> flui_rendering::RenderUpdateImpact {
         text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
+    }
+
+    /// Sets inside which words of East Asian scripts a line may end.
+    pub fn set_word_break(&mut self, word_break: WordBreak) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_word_break(word_break), true)
     }
 
     /// Sets which lines stand in from the side they start at, and how far.
@@ -1005,6 +1016,7 @@ impl Inspect for RenderParagraph {
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         out.field("hyphens", &self.painter.hyphens());
+        out.field("word_break", &self.painter.word_break());
         out.field("indent", &self.painter.indent());
         out.field("indent_em", &self.painter.indent().em());
         // The plain text lets a test find a paragraph by its content without walking the
@@ -1207,54 +1219,12 @@ impl RenderBox for RenderParagraph {
         let size = constraints.constrain(self.painter.size());
         self.leaders_moved();
         self.publish_shown_links(size);
+        self.publish_cut(size);
         Ok(size)
     }
 
-    /// A text whose lines stand past the box, or past the most it may keep, has no room, unless an
-    /// ellipsis stands for the rest: then whoever reads it sees that there is more.
-    ///
-    /// A line may lose a tenth of its height below and still be shown: the room under a line's
-    /// glyphs is its leading and the empty part of its descent, so a style of 16.8 px lines in a
-    /// row 16 px high loses nothing anyone reads.
     fn content_fit(&self, size: Size) -> ContentFit {
-        /// The part of a line's height it may lose.
-        const EMPTY_BELOW: f64 = 0.1;
-        /// How far past a side a line may stand, in logical pixels: less than anyone sees.
-        const BESIDE: f64 = 0.5;
-        if !self.painter.has_layout() {
-            return ContentFit::AwaitsLayout;
-        }
-        let drops_lines =
-            self.painter.did_exceed_max_lines() && !self.painter.overflow().is_ellipsis();
-        if !drops_lines && !self.painter.overflows(size) {
-            return ContentFit::Unjudged;
-        }
-        let mut lines = Rect::ZERO;
-        let mut loses_a_line = false;
-        for line in self.painter.line_metrics() {
-            let bottom = line.baseline + line.descent;
-            lines.min.x = lines.min.x.min(line.left);
-            lines.max.x = lines.max.x.max(line.left + line.width);
-            lines.max.y = lines.max.y.max(bottom);
-            loses_a_line |= bottom - size.height > line.height * EMPTY_BELOW;
-        }
-        let stands_past_a_side = lines.min.x < -BESIDE || lines.max.x > size.width + BESIDE;
-        if !drops_lines && !loses_a_line && !stands_past_a_side {
-            return ContentFit::Unjudged;
-        }
-        let text = self.plain_text();
-        if text.trim().is_empty() {
-            return ContentFit::Unjudged;
-        }
-        let spills = loses_a_line || stands_past_a_side;
-        let rest = if spills && self.keeps_within(size).is_none() {
-            UnfitPart::PaintedPast
-        } else if drops_lines {
-            UnfitPart::LeftOut
-        } else {
-            UnfitPart::Clipped
-        };
-        ContentFit::Text(UnfitText::new(text, lines.size(), rest))
+        self.fit(size)
     }
 
     fn compute_dry_layout(
@@ -1518,14 +1488,9 @@ impl RenderBox for RenderParagraph {
         if !is_in_parts || !self.painter.has_layout() {
             return SemanticsRegions::default();
         }
-        let run_ranges: Vec<std::ops::Range<usize>> =
-            self.selectable_runs().map_or_default(|content| {
-                content
-                    .runs()
-                    .iter()
-                    .map(flui_semantics::TextRun::byte_range)
-                    .collect()
-            });
+        let run_ranges: Vec<std::ops::Range<usize>> = self
+            .selectable_runs()
+            .map_or_default(|content| content.runs().map(|run| run.byte_range()).collect());
         let regions = interaction.runs.semantics_regions(
             &self.shown_glyphs(size),
             &interaction.link_routes,

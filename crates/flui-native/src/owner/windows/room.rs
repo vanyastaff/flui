@@ -543,6 +543,11 @@ mod tests {
     /// nothing, while another chain starts over. Red-check: start over at each
     /// handle, and the frame that resized its window forgets the room it took,
     /// so the next one waits its grace out.
+    /// ```diff windows
+    /// src/owner/windows/room.rs
+    /// -            if unsafe { CompareObjectHandles(handle(new), handle(old)) }.as_bool() {
+    /// +            if false {
+    /// ```
     #[test]
     fn a_resized_chain_keeps_what_was_taken_of_it() {
         let room = SwapChainRoom::default();
@@ -575,6 +580,10 @@ mod tests {
     ///
     /// Red-check: leave the mark of the frame's start, and every frame after a resize starts
     /// as early as if it took the wait too.
+    /// ```diff windows
+    /// src/owner/windows/room.rs
+    /// -        kept.count.turns.frame_is_held_back();
+    /// ```
     #[test]
     fn a_frame_that_waits_for_its_size_is_not_measured() {
         let room = SwapChainRoom::default();
@@ -624,6 +633,10 @@ mod tests {
     ///
     /// Red-check: forget it with the chain, and a frame on a new one is presented by the
     /// refreshes of whichever display the desktop counts.
+    /// ```diff windows
+    /// src/owner/windows/room.rs
+    /// -            display_refreshed: kept.display_refreshed,
+    /// ```
     #[test]
     fn a_new_chain_is_shown_on_the_display_of_the_one_before() {
         let room = SwapChainRoom::default();
@@ -656,6 +669,10 @@ mod tests {
     /// has one in it at a time. One that went and came back is another chain.
     /// Red-check: keep the count as it was, and the second frame starts with the
     /// first still in the chain.
+    /// ```diff windows
+    /// src/owner/windows/room.rs
+    /// -                kept.count.holds_fewer(before.saturating_sub(latency));
+    /// ```
     #[test]
     fn a_chain_set_to_hold_fewer_presents_gives_no_more_room_than_that() {
         let room = SwapChainRoom::default();
@@ -683,6 +700,14 @@ mod tests {
     /// comes after.
     /// Red-check: count the present alone, and the seventeenth has no room to
     /// give back.
+    /// ```diff windows
+    /// src/owner/windows/room.rs
+    ///          count.presents(frame, now, || {
+    /// -            signal
+    /// -                .as_deref()
+    /// -                .is_some_and(|signal| takes_room(signal).unwrap_or(false))
+    /// +            false
+    /// ```
     #[test]
     fn a_present_nobody_waited_for_takes_its_room() {
         let room = SwapChainRoom::default();
@@ -734,6 +759,11 @@ mod tests {
     /// Whether a chain is empty goes by how many presents it holds now, and one
     /// that gives no signal is, for nobody can wait for it.
     /// Red-check: ask for room instead, and a chain of two is empty with one in it.
+    /// ```diff windows
+    /// src/owner/windows/room.rs
+    /// -                let empty = count.is_empty(holds, take);
+    /// +                let empty = count.has_room(take);
+    /// ```
     #[test]
     fn a_chain_is_empty_by_the_depth_it_has() {
         let room = SwapChainRoom::default();
@@ -757,6 +787,15 @@ mod tests {
     /// A chain whose display was silent is not waited for at the next step, and is
     /// again once it answered, or once it is another chain.
     /// Red-check: keep the count of the steps to skip at either.
+    /// ```diff windows
+    /// src/owner/windows/room.rs
+    /// -            self.0.lock().shown = ShownWait::default();
+    /// ```
+    /// ```diff windows
+    /// src/owner/windows/room.rs
+    ///              before_size: kept.before_size,
+    /// +            shown: std::mem::take(&mut kept.shown),
+    /// ```
     #[test]
     fn a_display_that_answers_is_waited_for_again() {
         let (room, chain) = (SwapChainRoom::default(), StandInChain::new(Balanced));

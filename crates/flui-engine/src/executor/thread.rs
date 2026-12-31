@@ -580,9 +580,27 @@ mod tests {
     /// The raster thread waits for an idle release as long as the executor's clock says is
     /// left, waits no time once it is due, and stops waiting for it once the turn released.
     ///
-    /// Red-check: with `idle_due_in` measured from the draw instead of the clock's reading the
-    /// wait does not shrink as time passes; with the release left owed the last wait is zero
-    /// and the thread turns in a loop.
+    /// Red-check: with the wait measured from the draw instead of the clock's reading it does not shrink
+    /// as time passes.
+    /// ```diff
+    /// src/executor/thread.rs
+    /// -    let due = executor.idle_release_at()?;
+    /// -    let mut caught = FirstPanic::new();
+    /// -    let now = caught.contain(|| executor.clock.now());
+    /// -    *owed |= hand_over(caught, shared);
+    /// -    Some(due.saturating_duration_since(now?))
+    /// +    let due = executor.idle_release_at().map(|_| super::idle::IDLE_RECLAIM_AFTER)?;
+    /// +    let mut caught = FirstPanic::new();
+    /// +    let now = caught.contain(|| executor.clock.now());
+    /// +    *owed |= hand_over(caught, shared);
+    /// +    let _ = now?;
+    /// +    Some(due)
+    /// ```
+    /// Red-check: with the release left owed the last wait is zero and the thread turns in a loop.
+    /// ```diff
+    /// src/executor/idle.rs
+    /// -            *self = Self::Released;
+    /// ```
     #[test]
     fn the_thread_waits_for_the_idle_release_by_the_executors_clock() {
         let clock = ManualClock::new();

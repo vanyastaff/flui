@@ -2,11 +2,16 @@
 //! and what the run says of them.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use console::style;
+use flui_driver::references;
 use serde::Serialize;
+use serde_json::json;
 
+use super::programs::{Program, Project};
+use super::review::counted;
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::runner::CargoCommand;
 use crate::ui;
@@ -37,19 +42,67 @@ pub(crate) enum GoldenPolicy {
 pub(super) struct Goldens {
     policy: GoldenPolicy,
     log: tempfile::NamedTempFile,
+    /// Where what differs waits for a review.
+    store: PathBuf,
+}
+
+/// The log of one test's process, beside that of its run: what the test could not verify is told of the test.
+#[derive(Debug)]
+pub(super) struct TestLog {
+    of_the_run: PathBuf,
+    its_own: tempfile::NamedTempFile,
+}
+
+impl TestLog {
+    /// Has `command`, a process of `program`, write in a log of its own; `None` where the run keeps none, or no
+    /// file can be made: the process writes in that of the run then, and is told of with the others.
+    pub(super) fn of(program: &Program, command: &mut std::process::Command) -> Option<Self> {
+        let of_the_run = PathBuf::from(program.variable(LOG)?);
+        let its_own = tempfile::Builder::new()
+            .prefix("goldens-")
+            .tempfile_in(of_the_run.parent()?)
+            .ok()?;
+        command.env(LOG, its_own.path());
+        Some(Self {
+            of_the_run,
+            its_own,
+        })
+    }
+
+    /// Adds what the process wrote to the log of the run, in one write, and gives it back.
+    pub(super) fn end(self) -> String {
+        let said = std::fs::read(self.its_own.path()).unwrap_or_default();
+        if !said.is_empty() {
+            let added = (std::fs::OpenOptions::new().append(true))
+                .open(&self.of_the_run)
+                .and_then(|mut log| log.write_all(&said));
+            if let Err(error) = added {
+                ui::debug(format!("the goldens of a test are not counted: {error}"));
+            }
+        }
+        String::from_utf8_lossy(&said).into_owned()
+    }
+}
+
+/// The references that `log`, that of a test's process, says the test could not verify, from `directory`
+/// where they are in it.
+pub(super) fn unverified(log: &str, directory: &Path) -> Vec<PathBuf> {
+    Told::of(log, directory).unverified
 }
 
 /// What the goldens of a run came to.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 struct Told {
     matching: usize,
+    /// Drawn on another adapter than their references, and like them.
+    alike: usize,
     blessed: Vec<PathBuf>,
     differing: Vec<PathBuf>,
     unverified: Vec<PathBuf>,
 }
 
 impl Goldens {
-    /// Kept in `directory`, which is made.
+    /// Kept in cargo's `directory`, which is made, as what differs is.
     ///
     /// # Errors
     ///
@@ -62,7 +115,11 @@ impl Goldens {
                     .tempfile_in(directory)
             })
             .context("failed to create a file for the goldens")?;
-        Ok(Self { policy, log })
+        Ok(Self {
+            policy,
+            log,
+            store: references::store(directory),
+        })
     }
 
     /// `cargo`, whose tests hold their frames as the policy says.
@@ -71,7 +128,8 @@ impl Goldens {
             .into_iter()
             .filter(|(variable, _)| std::env::var_os(variable).is_none())
             .fold(cargo, |cargo, (variable, value)| cargo.env(variable, value))
-            .env(LOG, self.log.path());
+            .env(LOG, self.log.path())
+            .env(references::VARIABLE, &self.store);
         match self.policy {
             GoldenPolicy::Verified => cargo,
             GoldenPolicy::Required => cargo.env(POLICY, "required"),
@@ -79,46 +137,55 @@ impl Goldens {
         }
     }
 
-    /// Says what the goldens came to, their paths from `directory`. Where no test held one, only a
-    /// run that `passed` says so, to the user who asked for them.
+    /// Says what the goldens of `project` came to, and what waits for a review, whichever run left it.
+    /// Where no test held one, only a run that `passed` says so, to the user who asked for them.
     ///
     /// # Errors
     ///
     /// What the tests wrote cannot be read.
-    pub(super) fn report(&self, directory: &Path, passed: bool) -> CliResult<()> {
+    pub(super) fn report(&self, project: &Project, passed: bool) -> CliResult<()> {
+        let waiting = self.waiting(project);
         let log = std::fs::read_to_string(self.log.path())
             .map_err(|error| CliError::command_failed(format!("the goldens: {error}"), None))?;
-        let told = Told::of(&log, directory);
-        if told == Told::default() {
-            if passed && self.policy != GoldenPolicy::Verified {
-                let _ = ui::warning(
-                    "No test held a golden or a layout. `t.settle().golden(&goldens!(), \"name\")` holds a \
-                     golden, with the feature `golden` of flui, and \
-                     `t.settle().expect_layout(\"tests/layouts/name.jsonl\")` a layout",
-                );
-            }
-            return Ok(());
-        }
-        ui::emit("test.goldens", &told);
-        let _ = ui::info(told.line());
-        let groups = [
-            ("taken", &told.blessed),
-            ("differs", &told.differing),
-            ("not verified", &told.unverified),
-        ];
-        for (what, paths) in groups {
-            for path in paths {
-                let _ = ui::info(format!("  {what}: {}", style(path.display()).cyan()));
-            }
-        }
-        if !told.unverified.is_empty() {
-            let _ = ui::info(
-                "  This machine has not the adapter that `goldens.toml` beside a picture names. \
-                 To take the pictures on this machine instead, delete that file and run \
-                 `flui test --bless`",
+        let told = Told::of(&log, project.directory());
+        if told != Told::default() {
+            told.say();
+        } else if passed && self.policy != GoldenPolicy::Verified {
+            let _ = ui::warning(
+                "No test holds a result to a reference. `t.settle().golden(&goldens!(), \"name\")` holds a \
+                 golden, with the feature `golden` of flui, and \
+                 `t.settle().expect_layout(\"tests/layouts/name.jsonl\")` a layout",
             );
         }
+        if waiting > 0 {
+            let review = "flui test --review";
+            ui::emit(
+                "test.waiting",
+                &json!({ "changes": waiting, "review": review }),
+            );
+            let _ = ui::info(format!("{}: {review}", counted(waiting)));
+        }
         Ok(())
+    }
+
+    /// How many changes wait for the files of `project`, once what no one can want is cleared. A store that
+    /// cannot be read costs the run this line, not its end.
+    fn waiting(&self, project: &Project) -> usize {
+        if !self.store.exists() {
+            return 0;
+        }
+        let waiting = references::Pending::try_of(project.target_directory(), project.root())
+            .and_then(|pending| {
+                pending.clear()?;
+                Ok(pending.changes()?.waiting.len())
+            });
+        waiting.unwrap_or_else(|error| {
+            let _ = ui::warning(format!(
+                "What waits in {} cannot be told: {error}",
+                ui::path(&self.store)
+            ));
+            0
+        })
     }
 }
 
@@ -137,6 +204,7 @@ impl Told {
             let path = path.strip_prefix(directory).unwrap_or(path).to_owned();
             match outcome {
                 "matches" | "unchanged" => told.matching += 1,
+                "alike" => told.alike += 1,
                 "blessed" => told.blessed.push(path),
                 "differs" => told.differing.push(path),
                 // A word of a later flui is not one that verified the frame.
@@ -146,10 +214,33 @@ impl Told {
         told
     }
 
+    fn say(&self) {
+        ui::emit("test.goldens", self);
+        let _ = ui::info(self.line());
+        let groups = [
+            ("taken", &self.blessed),
+            ("differs", &self.differing),
+            ("not verified", &self.unverified),
+        ];
+        for (what, paths) in groups {
+            for path in paths {
+                let _ = ui::info(format!("  {what}: {}", style(path.display()).cyan()));
+            }
+        }
+        if !self.unverified.is_empty() {
+            let _ = ui::info(
+                "  This machine has not the adapter that `goldens.toml` beside a picture names. \
+                 To take the pictures on this machine instead, delete that file and run \
+                 `flui test --bless`",
+            );
+        }
+    }
+
     /// `Goldens: 3 match, 1 differs`, with no word of what there is none of.
     fn line(&self) -> String {
         let counts = [
             (self.matching, "match", "matches"),
+            (self.alike, "look alike", "looks alike"),
             (self.blessed.len(), "taken", "taken"),
             (self.differing.len(), "differ", "differs"),
             (self.unverified.len(), "not verified", "not verified"),
@@ -173,6 +264,7 @@ mod tests {
                    differs\t/app/tests/goldens/b.png\n\
                    blessed\t/app/tests/goldens/c.png\n\
                    unverified\t/other/d.png\n\
+                   alike\t/app/tests/goldens/f.png\n\
                    unchanged\t/app/tests/goldens/b.png\n\
                    differs\t/app/tests/goldens/e.png\n";
         let told = Told::of(log, Path::new("/app"));
@@ -180,6 +272,7 @@ mod tests {
             told,
             Told {
                 matching: 2,
+                alike: 1,
                 blessed: vec!["tests/goldens/c.png".into()],
                 differing: vec!["tests/goldens/e.png".into()],
                 unverified: vec!["/other/d.png".into()],
@@ -187,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             told.line(),
-            "Goldens: 2 match, 1 taken, 1 differs, 1 not verified"
+            "Goldens: 2 match, 1 looks alike, 1 taken, 1 differs, 1 not verified"
         );
     }
 }

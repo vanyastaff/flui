@@ -8,10 +8,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Axis, Offset, Point, Rect, Size};
 use flui_objects::{
     AspectRatioFactor, RenderAlign, RenderAspectRatio, RenderColoredBox, RenderConstrainedBox,
-    RenderFlex, RenderPadding, RenderSemanticsAnnotations, RenderSingleChildViewport,
+    RenderFlex, RenderPadding, RenderSemanticsAnnotations, RenderSingleChildViewport, RenderWrap,
 };
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
@@ -481,7 +481,7 @@ pub(super) fn harness_single_child_viewport_publishes_what_its_cache_reaches() {
         )
         .child(box_node(RenderColoredBox::red(100.0, 100.0)))
     };
-    let mut rows = box_node(RenderFlex::column());
+    let mut rows = box_node(Mounted::new(RenderFlex::column()));
     for label in ["at 0", "at 100", "at 200", "at 300", "at 400", "at 500"] {
         rows = rows.child(row(label));
     }
@@ -514,4 +514,124 @@ pub(super) fn harness_single_child_viewport_describes_its_configuration() {
     let direction = node.field("axis_direction").expect("described");
     assert_eq!(direction.value.to_string(), "LeftToRight");
     assert_eq!(node.kind_args, [std::any::type_name::<ScrollPosition>()]);
+}
+
+/// A child that wraps first is laid out in the room of the viewport, and in its least extent where
+/// the room is less by more than a rounding: only then is there something to scroll. Its dry layout
+/// and intrinsic extents say the same, on either axis, and a viewport told so while it is mounted
+/// lays it out again.
+///
+/// Red-check: give the child no bound along the scroll axis; give it the room alone, which cuts it
+/// at the edge; let a rounding scroll; ask its extent across the axis with no bound; mark no layout.
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -                (min, if is_too_narrow { least } else { max })
+/// +                (min, f64::INFINITY)
+/// ```
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -                (min, if is_too_narrow { least } else { max })
+/// +                (min, max)
+/// ```
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -                let is_too_narrow = least > max + FIT_TOLERANCE;
+/// +                let is_too_narrow = least > max;
+/// ```
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -            Axis::Horizontal if !self.wraps_first => Ok(f64::INFINITY),
+/// +            Axis::Horizontal => Ok(f64::INFINITY),
+/// ```
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -            Axis::Vertical if !self.wraps_first => Ok(f64::INFINITY),
+/// +            Axis::Vertical => Ok(f64::INFINITY),
+/// ```
+/// ```diff
+/// src/sliver/viewport/single_child.rs
+/// -        self.wraps_first = wraps_first;
+/// -        RenderUpdateImpact::LAYOUT
+/// +        self.wraps_first = wraps_first;
+/// +        RenderUpdateImpact::NONE
+/// ```
+pub(super) fn harness_single_child_viewport_wraps_its_child_before_it_scrolls() {
+    use AxisDirection::{LeftToRight, RightToLeft, TopToBottom};
+    /// `along` the axis of `direction` and `across` it.
+    fn sized(direction: AxisDirection, along: f64, across: f64) -> Size {
+        match direction {
+            LeftToRight | RightToLeft => Size::new(along, across),
+            _ => Size::new(across, along),
+        }
+    }
+    // Four boxes 40 along the axis and 10 across it wrap into runs: 160 at the longest, 40 at the
+    // least.
+    let cases = [
+        ("fits in a run", 200.0, (160.0, 10.0), (160.0, 10.0), 0.0),
+        ("wraps", 90.0, (80.0, 20.0), (80.0, 20.0), 0.0),
+        ("at its least", 30.0, (30.0, 40.0), (40.0, 40.0), 10.0),
+        (
+            "narrower by a rounding",
+            40.0 - 1e-9,
+            (40.0 - 1e-9, 40.0),
+            (40.0 - 1e-9, 40.0),
+            0.0,
+        ),
+        (
+            "without a bound",
+            f64::INFINITY,
+            (160.0, 10.0),
+            (160.0, 10.0),
+            0.0,
+        ),
+    ];
+    for direction in [LeftToRight, RightToLeft, TopToBottom] {
+        for (what, room, size, content, left_to_scroll) in cases {
+            let what = format!("{direction:?}: {what}");
+            let axis = direction.axis();
+            let mut runs =
+                box_node(Mounted::new(RenderWrap::new().with_direction(axis))).label("content");
+            for _ in 0..4 {
+                let one = sized(direction, 40.0, 10.0);
+                runs = runs.child(box_node(RenderColoredBox::red(one.width, one.height)));
+            }
+            let position = ScrollPosition::fixed(0.0);
+            let most = sized(direction, room, f64::INFINITY);
+            let constraints = BoxConstraints::new(0.0, most.width, 0.0, most.height);
+            let mut run = RenderTester::mount(viewport(direction, &position, runs))
+                .with_constraints(constraints)
+                .run_frame();
+            let root = run.root();
+            update_render_object::<RenderSingleChildViewport>(run.owner_mut(), root, |viewport| {
+                viewport.set_wraps_first(true)
+            });
+            run.pump();
+            let size = sized(direction, size.0, size.1);
+            assert_eq!(run.box_geometry(root), size, "{what}");
+            assert_eq!(
+                run.box_geometry(run.id("content")),
+                sized(direction, content.0, content.1),
+                "{what}: the content"
+            );
+            assert_eq!(position.max_scroll_extent(), left_to_scroll, "{what}");
+            assert_eq!(run.dry_layout(root, constraints), size, "{what}: dry");
+            let across = if axis == Axis::Horizontal {
+                [
+                    run.min_intrinsic_height(root, room),
+                    run.max_intrinsic_height(root, room),
+                ]
+            } else {
+                [
+                    run.min_intrinsic_width(root, room),
+                    run.max_intrinsic_width(root, room),
+                ]
+            };
+            let expected = if axis == Axis::Horizontal {
+                size.height
+            } else {
+                size.width
+            };
+            assert_eq!(across, [expected; 2], "{what}: across the axis");
+        }
+    }
 }

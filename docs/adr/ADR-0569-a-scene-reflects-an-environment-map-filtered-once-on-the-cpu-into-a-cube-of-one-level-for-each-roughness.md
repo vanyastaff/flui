@@ -73,8 +73,9 @@ impl EnvironmentMap {
 impl EnvironmentLight3d { pub fn from_map(map: EnvironmentMap, intensity: f32) -> Self }
 ```
 
-The filter runs in `try_from_equirect`, on the thread that calls it: 84 ms for a panorama 512 pixels
-wide, 0.27 s for 1024 and 0.53 s for 4096, on one core of the build container in the release profile.
+The filter runs in `try_from_equirect`, on the thread that calls it: 51 ms for a panorama 512 pixels
+wide, 0.12 s for 1024 and 0.29 s for 4096, on one core of the build container (the bench
+`scene3d_prepare` of `flui-painting`).
 Its documentation sends it to a worker. `Mesh3d` has the same shape: an identity, a content hash and
 shared bytes, so a scene that holds one stays cheap to clone and compare.
 

@@ -283,7 +283,7 @@ fn draws_compactly(device: &wgpu::Device, segment: &DrawSegment, runs: &[Recorde
 fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
     segment
         .gradient_spans(run)
-        .all(|(_, span)| span.blend == BlendMode::SrcOver && span.mesh.is_none())
+        .all(|(_, span)| span.blend == BlendMode::SrcOver && span.mesh().is_none())
 }
 
 /// Whether the pass draws `recorded`, by its own instances or by a twin of the ordered pass's
@@ -313,7 +313,7 @@ fn is_drawn_among_occluders(
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
             segment
                 .gradient_spans(run)
-                .all(|(_, span)| span.mesh.is_none())
+                .all(|(_, span)| span.mesh().is_none())
         }
         DrawRun::Tess(_)
         | DrawRun::ResidentMesh(_)
@@ -584,10 +584,10 @@ impl GpuReplay {
         load: wgpu::LoadOp<wgpu::Color>,
     ) {
         let size = ctx.viewport_size;
-        let pass = ctx
-            .encoder
-            .begin_occluder_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Ordered Geometry Runs (Early-Z)"),
+        let pass = ctx.encoder.begin_occluder_pass(
+            "Ordered Geometry Runs (Early-Z)",
+            &wgpu::RenderPassDescriptor {
+                label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target.view,
                     resolve_target: None,
@@ -608,7 +608,8 @@ impl GpuReplay {
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
-            });
+            },
+        );
         let mut open = OpenPass {
             pass,
             size,
@@ -802,6 +803,11 @@ mod tests {
     /// small: at a corner of one radius it leaves out under a pixel past the square in the arc.
     ///
     /// Red-check: halve `CORNER`, and a pixel past an arc is in the part.
+    /// ```diff
+    /// src/replay/flush/early_z.rs
+    /// -    const CORNER: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+    /// +    const CORNER: f32 = 0.5 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    /// ```
     #[test]
     fn a_solid_part_holds_whole_pixels_alone() {
         let radii = [

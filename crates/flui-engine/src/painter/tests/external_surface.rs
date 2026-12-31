@@ -552,6 +552,18 @@ fn a_failed_frame_lets_its_surface_go() {
 ///
 /// Red-check: read the luma of `texture_yuv.wgsl` at `in.uv`, or the chroma where the luma is read, and
 /// the crop shows the red beside it.
+///
+/// ```diff
+/// src/shaders/texture_yuv.wgsl
+/// -let luma = textureSampleGrad(texture_view, texture_sampler, at, uv_dx, uv_dy).r;
+/// +let luma = textureSampleGrad(texture_view, texture_sampler, in.uv, uv_dx, uv_dy).r;
+/// ```
+///
+/// ```diff
+/// src/shaders/texture_yuv.wgsl
+/// -let chroma = textureSampleGrad(chroma_view, texture_sampler, chroma_at, uv_dx, uv_dy).rg;
+/// +let chroma = textureSampleGrad(chroma_view, texture_sampler, at, uv_dx, uv_dy).rg;
+/// ```
 #[test]
 fn a_turned_surface_has_smooth_sides() {
     let (device, queue) = test_device_and_queue();

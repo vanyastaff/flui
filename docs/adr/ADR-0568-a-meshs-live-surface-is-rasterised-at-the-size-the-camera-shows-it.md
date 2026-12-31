@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-30, for a material that says what its texture shows past its sides (ADR-0609)
 - **Supersedes:** [ADR-0438](ADR-0438-a-meshs-live-surface-is-a-layer-subtree-recorded-under-its-id-and-entered-by-the-raycasts-uv.md)
   §3 only in the size of a surface's offscreen, which was its bounds at the device scale
 - **Related:** [ADR-0543](ADR-0543-a-3d-cards-picture-is-rasterised-for-the-part-the-camera-shows-at-the-density-it-shows-it.md)
@@ -64,7 +65,7 @@ The density of an axis is the most logical pixels of the view that a unit along 
 triangles of the instance that are not culled. Each stands for the box around its texture coordinates on its
 own plane, cut by the view volume before any divide. A face of a quad or of a cube holds the whole surface,
 so its density is exact; a triangle of a curved mesh counts a little more of its plane than it covers.
-Coordinates past the surface count too, since the sampler repeats it there. Of a mesh of more than 256
+Coordinates past the surface count too, since a material may repeat it there (ADR-0609). Of a mesh of more than 256
 triangles so many are looked at, spread over it, since the neighbours of a dense mesh are shown alike.
 
 The zoom is the density in the steps of ADR-0543 §2, a power of the fourth root of two, and one at least: a

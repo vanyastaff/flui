@@ -8,8 +8,10 @@
 //! [`install_into`] writes them into a fontique collection: per script, the
 //! script's list, then the common list, then the family the collection's
 //! sans-serif generic names; the emoji generic is the platform's colour
-//! emoji faces, then the common list. There is no walk over every other
-//! face, so a character no listed family covers shapes as `.notdef`
+//! emoji faces, then the common list. The families an application registered
+//! ([`RegisteredFaces`]) end the Han fallback, and its colour ones stand
+//! before the common list in the emoji generic. There is no walk over every
+//! other face, so a character none of these covers shapes as `.notdef`
 //! (flui-painting `ARCHITECTURE.md`, mapping decision 17).
 
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -18,6 +20,7 @@ use parley::fontique::{Collection, FallbackKey, FamilyId, Language, Script};
 
 pub(crate) use super::fallback_tables::Han;
 use super::fallback_tables::{self, Platform};
+use super::registered_faces::RegisteredFaces;
 use super::system_fallback::{FaceRef, SystemFallback};
 use crate::typography::TextLanguage;
 
@@ -121,7 +124,7 @@ impl FallbackChain {
 }
 
 /// The script of Han characters.
-const HANI: Script = Script::from_bytes(*b"Hani");
+pub(super) const HANI: Script = Script::from_bytes(*b"Hani");
 
 /// Every script fontique names, and the Common, Inherited and Unknown
 /// scripts: the keys a collection's fallbacks are set under.
@@ -320,7 +323,7 @@ fn canonical(path: &std::path::Path) -> std::path::PathBuf {
 
 /// Whether `font` has colour glyph tables. A face that cannot be read
 /// answers no.
-fn has_colour_tables(font: &parley::fontique::FontInfo) -> bool {
+pub(super) fn has_colour_tables(font: &parley::fontique::FontInfo) -> bool {
     let Some(blob) = font.load(None) else {
         return false;
     };
@@ -341,12 +344,13 @@ fn has_colour_tables(font: &parley::fontique::FontInfo) -> bool {
 /// own list (ADR-0574 §3).
 ///
 /// Only families the collection holds are written, in that order, each
-/// once. The trailing sans-serif family is fontique's last resort, so
-/// a glyph no listed family has still reaches the face the collection's
-/// sans-serif generic names rather than `.notdef` (a host whose common list
-/// is empty, as on Android, falls back there alone). Every list is replaced,
-/// an empty one too, so an answer that names fewer faces than the one before
-/// it withdraws the rest.
+/// once. The trailing sans-serif family gives a glyph no listed family has the
+/// face the collection's sans-serif generic names (a host whose common list
+/// is empty, as on Android, falls back there alone). The families of
+/// `registered` follow it in the default Han list, which fontique walks after
+/// every other, and its colour ones follow the chain's emoji faces. Every
+/// list is replaced, an empty one too, so an answer that names fewer faces
+/// than the one before it withdraws the rest.
 ///
 /// Returns whether any list it wrote differs from the one the collection
 /// had; a list equal to the one already there is not written again.
@@ -354,6 +358,7 @@ pub(crate) fn install_into(
     chain: &FallbackChain,
     host: &HostOrder,
     collection: &mut Collection,
+    registered: &RegisteredFaces,
 ) -> bool {
     use parley::fontique::GenericFamily;
 
@@ -369,7 +374,7 @@ pub(crate) fn install_into(
             host.script(script).to_vec(),
         );
         extend_once(&mut families, common.iter().chain(&sans_serif));
-        changed |= set_fallbacks(collection, FallbackKey::new(script, None), &families);
+        changed |= registered.set_default(collection, script, &families);
         for tag in language_lists(script) {
             let faces = (script == HANI).then(|| chain.faces_of(tag)).flatten();
             let of_language = faces.map(|(han, faces)| {
@@ -382,16 +387,8 @@ pub(crate) fn install_into(
             changed |= set_fallbacks(collection, (script, *tag).into(), list);
         }
     }
-    let mut emoji = held(collection, chain.emoji(), host.emoji.clone());
-    extend_once(&mut emoji, &common);
-    if !collection
-        .generic_families(GenericFamily::Emoji)
-        .eq(emoji.iter().copied())
-    {
-        collection.set_generic_families(GenericFamily::Emoji, emoji.into_iter());
-        changed = true;
-    }
-    changed
+    let emoji = held(collection, chain.emoji(), host.emoji.clone());
+    registered.set_emoji(collection, emoji, common) || changed
 }
 
 /// Makes `families` the fallback of `script` in every language, and returns whether some list
@@ -412,7 +409,11 @@ pub(crate) fn set_script_fallbacks(
     changed
 }
 
-fn set_fallbacks(collection: &mut Collection, key: FallbackKey, families: &[FamilyId]) -> bool {
+pub(super) fn set_fallbacks(
+    collection: &mut Collection,
+    key: FallbackKey,
+    families: &[FamilyId],
+) -> bool {
     if collection
         .fallback_families(key)
         .eq(families.iter().copied())
@@ -499,7 +500,10 @@ fn says_no_place(language: &Language) -> bool {
 }
 
 /// `families` with those of `more` it lacks, in order.
-fn extend_once<'a>(families: &mut Vec<FamilyId>, more: impl IntoIterator<Item = &'a FamilyId>) {
+pub(super) fn extend_once<'a>(
+    families: &mut Vec<FamilyId>,
+    more: impl IntoIterator<Item = &'a FamilyId>,
+) {
     for id in more {
         if !families.contains(id) {
             families.push(*id);
@@ -529,11 +533,17 @@ mod tests {
     };
 
     use super::super::fallback_tables::Platform;
+    use super::super::registered_faces::RegisteredFaces;
     use super::{FallbackChain, HostOrder, fontique_scripts, install_into, language_lists};
 
     const ROBOTO: &[u8] = include_bytes!("../../assets/fonts/Roboto-Regular.ttf");
     const MATERIAL_ICONS: &[u8] = include_bytes!("../../assets/fonts/MaterialIcons-Regular.ttf");
     const CUPERTINO_ICONS: &[u8] = include_bytes!("../../assets/fonts/CupertinoIcons.ttf");
+
+    /// [`install_into`] a collection no application registered a face on.
+    fn install(chain: &FallbackChain, host: &HostOrder, collection: &mut Collection) -> bool {
+        install_into(chain, host, collection, &RegisteredFaces::default())
+    }
 
     /// Han gets Material Icons, then Roboto (also in the common list);
     /// every other script gets nothing of its own; the common list starts
@@ -575,7 +585,7 @@ mod tests {
     #[test]
     fn fontique_fallbacks_follow_the_chain_in_order() {
         let mut collection = fixture_collection();
-        install_into(&fixture(), &HostOrder::default(), &mut collection);
+        install(&fixture(), &HostOrder::default(), &mut collection);
 
         let han: Vec<_> = collection
             .fallback_families(FallbackKey::new(Script::from_bytes(*b"Hani"), None))
@@ -606,7 +616,7 @@ mod tests {
         let mut collection = fixture_collection();
         let icons = ids(&mut collection, &["Material Icons"]);
         collection.set_generic_families(GenericFamily::SansSerif, icons.into_iter());
-        install_into(&chain, &HostOrder::default(), &mut collection);
+        install(&chain, &HostOrder::default(), &mut collection);
 
         for tag in ["Latn", "Hani"] {
             let families: Vec<_> = collection
@@ -647,7 +657,7 @@ mod tests {
         ];
         for (name, emoji_faces, expected) in cases {
             let mut collection = fixture_collection();
-            install_into(
+            install(
                 &fixture().with_emoji(emoji_faces),
                 &HostOrder::default(),
                 &mut collection,
@@ -830,7 +840,7 @@ mod tests {
             .with_emoji(vec![family("FLUI Decoy Emoji")])
             .with_common(vec![family("FLUI Decoy Emoji"), family("Material Icons")]);
         let order = resolve(&system, &mut collection);
-        install_into(&fixture(), &order, &mut collection);
+        install(&fixture(), &order, &mut collection);
 
         let mut fallbacks = |script: &str| -> Vec<FamilyId> {
             collection
@@ -893,7 +903,7 @@ mod tests {
             )
             .with_common(vec![family("FLUI Decoy Emoji"), family("Material Icons")]);
         let order = resolve(&system, &mut collection);
-        install_into(&fixture(), &order, &mut collection);
+        install(&fixture(), &order, &mut collection);
 
         let hani: Vec<FamilyId> = collection
             .fallback_families(FallbackKey::new(Script::from_bytes(*b"Hani"), None))
@@ -970,7 +980,7 @@ mod tests {
                 scripts: vec![(Script::from_bytes(*b"Arab"), ids(&mut collection, host))],
                 ..HostOrder::default()
             };
-            install_into(&fixture(), &order, &mut collection);
+            install(&fixture(), &order, &mut collection);
             for (script, language) in [(b"Arab", "fa"), (b"Deva", "mr"), (b"Hebr", "yi")] {
                 let of_script = faces_for(&mut collection, script, "");
                 assert!(!of_script.is_empty(), "{language}");
@@ -1013,7 +1023,7 @@ mod tests {
                 .map(|tag| faces_for(collection, b"Hani", tag))
         };
 
-        assert!(install_into(&chain(Some(Han::Sc)), &host, &mut collection));
+        assert!(install(&chain(Some(Han::Sc)), &host, &mut collection));
         let hosts = ["Material Icons", "Roboto"].map(str::to_owned).to_vec();
         let of_hong_kong = ["CupertinoIcons", "Material Icons", "Roboto"]
             .map(str::to_owned)
@@ -1035,11 +1045,11 @@ mod tests {
             ]
         );
         assert!(
-            !install_into(&chain(Some(Han::Sc)), &host, &mut collection),
+            !install(&chain(Some(Han::Sc)), &host, &mut collection),
             "the same lists again change nothing"
         );
 
-        assert!(install_into(&chain(Some(Han::Jp)), &host, &mut collection));
+        assert!(install(&chain(Some(Han::Jp)), &host, &mut collection));
         assert_eq!(
             read(&mut collection),
             [

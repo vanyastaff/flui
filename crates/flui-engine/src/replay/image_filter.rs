@@ -2,30 +2,40 @@
 //!
 //! The filter's content draws into its input transient, each pass of its
 //! chain reads the texture the pass before it wrote and writes the next, and
-//! the last is composited into the attachment the item draws into. Every
+//! a segment shows what the last wrote. Every
 //! texture is a transient the frame lowering declared and bound before
 //! replay, so a filter acquires nothing and returns nothing to the pool: its
 //! textures alias with every other offscreen stage of the frame.
 
-use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec, filter_chain as chain};
+use super::{GpuReplay, ReplayContext, filter_chain as chain};
 use crate::{
     device::RenderTarget,
     error::Result,
     graph::PassTarget,
     record::blur_plan::MAX_PASSES,
-    record::command_ir::{ChainStep, FilterOp, ImageFilterPass},
+    record::command_ir::{ChainStep, DrawItem, FilterFrame, FilterOp, GroupClip, ImageFilterPass},
+    record::filter_sheet::{SharedPasses, SharesPasses, SheetInput},
     resources::GpuResources,
 };
 
 impl GpuReplay {
-    /// Replays `op` onto `target`, an attachment of `ctx.viewport_size`: its
-    /// content into the input, its chain, and the composite of the result.
+    /// Replays the filter `op`, the first of `items`: its content into the input, and its chain, whose
+    /// result a segment shows. One that shares its passes draws those of all, or none where an earlier
+    /// filter did.
     pub(crate) fn replay_filter(
         &mut self,
         op: &FilterOp,
+        items: &[DrawItem],
         ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
     ) -> Result<()> {
+        let Some(content) = op.shown_as else {
+            return Err(GroupClip::refusal(op.composite_clip.as_ref()));
+        };
+        match op.shares_passes() {
+            SharesPasses::No => {}
+            SharesPasses::First => return self.replay_sheet(op, items, ctx),
+            SharesPasses::DrawnBefore => return Ok(()),
+        }
         // Admission refuses a frame past the device's texture limit before
         // the frame graph's textures are read; the lowering declares no stage
         // for such a filter.
@@ -33,44 +43,19 @@ impl GpuReplay {
         admit_foreground_filter(ctx.device, ctx.resources, op.fb_dim, &op.passes, &steps)?;
         let frame_graph = ctx.replay_resources.frame_graph();
         let input = frame_graph.target(frame_graph.filter(op.stage).0);
-        self.render_filter_input(op, &input, ctx)?;
-        let Some(output) = self.apply_image_filter_passes(op, &steps, input, ctx) else {
+        let frame = FilterFrame {
+            origin: op.fb_origin,
+            dim: op.fb_dim,
+        };
+        self.render_filter_input(op, frame, &input, ctx)?;
+        if !self.apply_image_filter_passes(op, &steps, input, ctx) {
             // A program filter pass failed closed (missing slot image or
             // pipeline failure): draw nothing for the content it covers
             // (ADR-0467 §3).
-            if let Some(content) = op.shown_as {
-                ctx.replay_resources.frame_graph_mut().withhold(content);
-            }
-            return Ok(());
-        };
-
-        if op.shown_as.is_some() {
+            ctx.replay_resources.frame_graph_mut().withhold(content);
             return Ok(());
         }
 
-        let dst_rect = op.output_support;
-        let holds = op.makes().map();
-        self.composite_group_texture(
-            &output.view,
-            GroupCompositeSpec {
-                bounds: dst_rect,
-                uv: holds.uv(dst_rect),
-                foreground_sampling: if holds.is_reduced() {
-                    wgpu::FilterMode::Linear
-                } else {
-                    wgpu::FilterMode::Nearest
-                },
-                opacity: 1.0,
-                tint: [1.0; 3],
-                mode: flui_painting::paint::BlendMode::SrcOver,
-                clip: op.composite_clip.as_ref(),
-                scissor: None,
-                foreground_is_coverage: false,
-                never_clamps: false,
-            },
-            ctx,
-            target,
-        )?;
         tracing::trace!(
             source_support = ?op.source_support,
             input_support = ?op.input_support,
@@ -78,23 +63,61 @@ impl GpuReplay {
             fb_origin = ?op.fb_origin,
             fb_dim = ?op.fb_dim,
             pass_count = op.passes.len(),
-            "GpuReplay: image filter composited"
+            "GpuReplay: image filter drawn"
         );
         Ok(())
     }
 
-    /// Replay the filter's content in its bounded root-space working domain
+    /// Draws the passes of the filters that share those of `op`, the first of `items`: what they read, then
+    /// every pass, all in it at once.
+    fn replay_sheet(
+        &mut self,
+        op: &FilterOp,
+        items: &[DrawItem],
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<()> {
+        let Some(SharedPasses { sheet, members, .. }) = op.shared else {
+            panic!("BUG: a filter that shares passes says with which");
+        };
+        let filters = || {
+            (items.iter())
+                .filter_map(move |item| match item {
+                    DrawItem::Filter(op) if op.shared.as_ref()?.sheet == sheet => Some(&**op),
+                    _ => None,
+                })
+                .take(members as usize)
+        };
+        for op in filters() {
+            let steps = op.steps().map_err(crate::error::Error::from)?;
+            admit_foreground_filter(ctx.device, ctx.resources, op.fb_dim, &op.passes, &steps)?;
+        }
+        let holders = filters().filter_map(|op| match &op.shared.as_ref()?.input {
+            SheetInput::Holds { frame, .. } => Some((op, *frame)),
+            SheetInput::Of(_) => None,
+        });
+        for (at, (holder, frame)) in holders.enumerate() {
+            let graph = ctx.replay_resources.frame_graph();
+            let input = graph.target(graph.sheet(op.stage).inputs[at]);
+            self.render_filter_input(holder, frame, &input, ctx)?;
+        }
+        let (graph, mut steps) = ctx.filter_steps();
+        steps.apply_sheet(graph, op.stage);
+        Ok(())
+    }
+
+    /// Replay the content `op` draws, in its bounded root-space working domain `frame`,
     /// into `input`. Each target binding is immutable, so nested effects can
     /// change the attachment without changing bindings already captured by
     /// encoded work. Restores CPU state on refusal.
     fn render_filter_input(
         &mut self,
         op: &FilterOp,
+        frame: FilterFrame,
         input: &PassTarget,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<()> {
         self.filter_attachment_depth += 1;
-        let result = self.over_attachment(op.fb_origin, op.fb_dim, ctx, |replay, ctx| {
+        let result = self.over_attachment(frame.origin, frame.dim, ctx, |replay, ctx| {
             replay.render_items_to_offscreen(
                 &op.items,
                 &op.input,
@@ -108,7 +131,7 @@ impl GpuReplay {
 
     /// Applies `op`'s passes to `input` left to right, each over the frames
     /// `steps` gives it and into the targets the frame graph bound to it, and
-    /// returns the last target; `None` when a program pass failed closed.
+    /// answers whether it did: not when a program pass failed closed.
     ///
     /// Each pass is encoded by `replay::filter_chain::apply`, which a backdrop's
     /// chain shares.
@@ -118,7 +141,7 @@ impl GpuReplay {
         steps: &[ChainStep],
         input: PassTarget,
         ctx: &mut ReplayContext<'_>,
-    ) -> Option<PassTarget> {
+    ) -> bool {
         let mut acc = input;
         for (idx, (pass, step)) in op.passes.iter().zip(steps).enumerate() {
             let targets: smallvec::SmallVec<[PassTarget; MAX_PASSES]> = {
@@ -129,7 +152,7 @@ impl GpuReplay {
                     .map(|&step| ctx.replay_resources.frame_graph().target(step))
                     .collect()
             };
-            chain::apply(
+            let applied = chain::apply(
                 chain::Pass {
                     filter: pass,
                     step: *step,
@@ -141,12 +164,15 @@ impl GpuReplay {
                     ctx: ctx.reborrow(),
                     viewport_bind_group: &self.viewport_bind_group,
                 },
-            )?;
+            );
+            if applied.is_none() {
+                return false;
+            }
             if let Some(last) = targets.into_iter().last() {
                 acc = last;
             }
         }
-        Some(acc)
+        true
     }
 }
 

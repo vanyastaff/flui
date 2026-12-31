@@ -432,15 +432,17 @@ impl Frame {
             // them: it is a superset of what the composite writes, and can only
             // repaint more.
             let mut clipped = true;
+            let mut past = 0.0;
             let extent = match layer {
                 Layer::Picture(picture) => {
                     // A texture draw's pixels come from a texture its
                     // producer replaces behind the same id: the picture's
                     // identity does not vouch for them.
+                    past = picture.picture().physical_reach();
                     if let Some(rect) = picture
                         .picture()
                         .volatile_extent()
-                        .and_then(|extent| place(extent, &ctx, full, true))
+                        .and_then(|extent| place(extent, past, &ctx, full, true))
                     {
                         self.volatile = Some(join(self.volatile, rect));
                     }
@@ -483,13 +485,13 @@ impl Frame {
             {
                 let input = match extent {
                     DamageExtent::Unbounded => allowed(ctx.clip, full),
-                    DamageExtent::Bounded(_) => landed(extent, &ctx.transform)
+                    DamageExtent::Bounded(_) => landed(extent, past, &ctx.transform)
                         .filter(Rect::is_finite)
                         .unwrap_or(full),
                 };
                 filters[filter].input = Some(join(filters[filter].input, input));
             }
-            if let Some(rect) = extent.and_then(|extent| place(extent, &ctx, full, clipped)) {
+            if let Some(rect) = extent.and_then(|extent| place(extent, past, &ctx, full, clipped)) {
                 if let Some(record) = ctx.owner.and_then(|owner| self.boundaries.get_mut(&owner)) {
                     record.region = Some(join(record.region, rect));
                 }
@@ -698,17 +700,24 @@ fn allowed(clip: Option<Rect<f64>>, full: Rect<f64>) -> Rect<f64> {
     clip.map_or(full, |clip| clip.intersect(&full).unwrap_or(Rect::ZERO))
 }
 
-/// The rect of the surface `extent` reaches under `transform`, the pixels that show the cut it may
-/// be at an edge of included ([`ToSurface::turned`]). `None` where it bounds none.
-fn landed(extent: DamageExtent, transform: &Matrix4) -> Option<Rect<f64>> {
+/// The rect of the surface `extent` reaches under `transform` and `past` physical pixels
+/// ([`DisplayList::physical_reach`](flui_painting::DisplayList::physical_reach)) more, the pixels that
+/// show the cut it may be at an edge of included ([`ToSurface::turned`]). `None` where it bounds none.
+fn landed(extent: DamageExtent, past: f64, transform: &Matrix4) -> Option<Rect<f64>> {
     let rect = extent.transformed(transform).covering_rect()?;
-    Some(rect.expand(ToSurface::of(transform).turned(0.0)))
+    Some(rect.expand(ToSurface::of(transform).turned(0.0) + past))
 }
 
-/// `extent` in surface pixels under `ctx`, clipped to the surface and, when
+/// `extent` and `past` pixels more in surface pixels under `ctx`, clipped to the surface and, when
 /// `clipped`, to the clips above it; `None` when nothing of it is on the
 /// surface.
-fn place(extent: DamageExtent, ctx: &Ctx, full: Rect<f64>, clipped: bool) -> Option<Rect<f64>> {
+fn place(
+    extent: DamageExtent,
+    past: f64,
+    ctx: &Ctx,
+    full: Rect<f64>,
+    clipped: bool,
+) -> Option<Rect<f64>> {
     let clip = if clipped { ctx.clip } else { None };
     let rect = match (ctx.reach, extent) {
         (Reach::Within(bound), _) if clipped => bound.unwrap_or(full),
@@ -717,7 +726,7 @@ fn place(extent: DamageExtent, ctx: &Ctx, full: Rect<f64>, clipped: bool) -> Opt
         (Reach::Exact, DamageExtent::Bounded(_)) => {
             // The walk marked a projective transform `Within` above, so the
             // mapped extent is bounded here.
-            let mapped = landed(extent, &ctx.transform).unwrap_or(full);
+            let mapped = landed(extent, past, &ctx.transform).unwrap_or(full);
             // A non-finite transform maps to nothing measurable; the whole
             // surface is the only answer that cannot fall short.
             if mapped.is_finite() {
@@ -751,8 +760,9 @@ fn is_effect(layer: &Layer) -> bool {
             | Layer::ClipSuperellipse(_)
             | Layer::Opacity(_)
             | Layer::ColorFilter(_)
+            | Layer::Crossing(_)
             | Layer::MeshMotion(_)
-            | Layer::DecorationMotion(_)
+            | Layer::PictureMotion(_)
             | Layer::ImageFilter(_)
             | Layer::ShaderMask(_)
             | Layer::BackdropFilter(_)

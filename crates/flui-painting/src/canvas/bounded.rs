@@ -20,6 +20,7 @@ struct Bounded<'canvas> {
     transform_refusal: Option<TransformRefusal>,
     clip: ClipBox,
     reached: Option<DamageExtent>,
+    of_screen_width: Option<DamageExtent>,
     moves_with_start: bool,
     drawn_blind: bool,
 }
@@ -36,6 +37,7 @@ impl<'canvas> Bounded<'canvas> {
             transform_refusal: canvas.transform_refusal,
             clip: canvas.clip,
             reached: canvas.display_list.damage,
+            of_screen_width: canvas.display_list.of_screen_width,
             moves_with_start: canvas.moves_with_start.get(),
             drawn_blind: canvas.drawn_blind.get(),
             canvas,
@@ -68,6 +70,7 @@ impl Drop for Bounded<'_> {
         canvas.clip = self.clip;
         let list = &mut canvas.display_list;
         list.damage = self.reached;
+        list.of_screen_width = self.of_screen_width;
         if list.len() > self.first {
             list.note_extent(&canvas.transform, canvas.clip, self.bound);
         }
@@ -89,7 +92,9 @@ impl Canvas {
     ///
     /// `bounds` is stated in the space the canvas draws in now and holds every pixel `draw`
     /// changes: half the width of a stroke, its miters and its caps, the offset and the
-    /// [reach](crate::BlurSigma::reach) of a shadow. It need not hold the pixel an antialiased
+    /// [reach](crate::BlurSigma::reach) of a shadow. A line whose width is one of the screen
+    /// ([`LineWidth::Physical`](crate::LineWidth::Physical)) is wider here the farther the drawing is
+    /// shown from, so its bound holds it at the smallest scale there is to be. It need not hold the pixel an antialiased
     /// edge shares, nor what a clip on this canvas hides, made before the call or in `draw`. A clip
     /// the canvas does not know of (a clipping widget above the painter, a clip scope of its paint
     /// context) does not count, so a fill of the whole canvas needs a clip of its own. A wider

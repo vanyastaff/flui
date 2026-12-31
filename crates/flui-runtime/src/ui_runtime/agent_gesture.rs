@@ -34,12 +34,12 @@ use flui_platform::input::pointer::PointerKind;
 use flui_protocol::input::gestures::{self, Aim, Defaults, GestureError};
 use flui_protocol::method::{self, Method};
 use flui_protocol::{
-    act::ActOutcome, act::ActionRequest, act::ActionabilityCheck, act::ActionabilityParams,
-    act::EffectKind, geometry::LogicalPoint, input::Direction, input::DragParams,
-    input::GestureOptions, input::InputPath, input::LongPressParams, input::PinchParams,
-    input::PointerButton, input::PointerDevice, input::ScrollIntoViewParams, input::SwipeParams,
-    input::TapParams, locator::Locator, locator::Target, snapshot::Snapshot, tree::ElementRef,
-    tree::WindowId, wire::ActionName,
+    act::ActOutcome, act::ActParams, act::ActionRequest, act::ActionabilityCheck,
+    act::ActionabilityParams, act::EffectKind, geometry::LogicalPoint, input::Direction,
+    input::DragParams, input::GestureOptions, input::InputPath, input::LongPressParams,
+    input::PinchParams, input::PointerButton, input::PointerDevice, input::ScrollIntoViewParams,
+    input::SwipeParams, input::TapParams, locator::Locator, locator::Target, snapshot::Snapshot,
+    tree::ElementRef, tree::WindowId, wire::ActionName,
 };
 
 use super::agent::{
@@ -115,9 +115,7 @@ pub(super) fn readiness(ctx: &mut AttemptContext<'_>, aimed: &Aimed, checks: Che
         Aimed::Element(element) => (*element, false),
         Aimed::Locator(locator) => match agent::resolve(ctx.state, ctx.window, locator) {
             Ok(element) => (ElementRef::new(ctx.window, element), true),
-            Err(error @ (AgentError::NoMatch | AgentError::NoTreeYet | AgentError::Malformed)) => {
-                return Readiness::NotYet(error);
-            }
+            Err(error) if awaits_a_frame(&error) => return Readiness::NotYet(error),
             Err(error) => return Readiness::Failed(error),
         },
     };
@@ -179,6 +177,27 @@ pub(super) fn readiness(ctx: &mut AttemptContext<'_>, aimed: &Aimed, checks: Che
         .or_else(|| region.map(|region| region.center()))
         .map(|point| Aim::new(point, region));
     Readiness::Ready(Some(element), aim)
+}
+
+/// The element `aimed` names in `ctx`'s window now, asked nothing but whether the tree has it.
+fn named(ctx: &AttemptContext<'_>, aimed: &Aimed) -> Readiness {
+    match aimed {
+        Aimed::Point(at) => Readiness::Ready(None, Some(Aim::new(*at, None))),
+        Aimed::Element(element) => Readiness::Ready(Some(*element), None),
+        Aimed::Locator(locator) => match agent::resolve(ctx.state, ctx.window, locator) {
+            Ok(element) => Readiness::Ready(Some(ElementRef::new(ctx.window, element)), None),
+            Err(error) if awaits_a_frame(&error) => Readiness::NotYet(error),
+            Err(error) => Readiness::Failed(error),
+        },
+    }
+}
+
+/// Whether a locator that did not resolve for `error` may resolve in the tree of a later frame.
+const fn awaits_a_frame(error: &AgentError) -> bool {
+    matches!(
+        error,
+        AgentError::NoMatch | AgentError::NoTreeYet | AgentError::Malformed
+    )
 }
 
 /// Why an act that needs a point has none: its element shows no visible part.
@@ -331,8 +350,8 @@ fn window_defaults(settings: &WindowGestures, composed: &Composed) -> Result<Def
 pub(super) enum Perform {
     /// Pointer input composed from where it lands, and whose held input it plays through.
     Input(Composed, InputThrough),
-    /// A semantics action on the element.
-    Semantic(ActionName),
+    /// What is asked of the element through its semantics.
+    Semantic(Box<ActParams>),
 }
 
 /// A gesture held until its targets are ready.
@@ -353,7 +372,12 @@ impl GestureAct {
         ctx: &mut AttemptContext<'_>,
         reply: &ReplySender<ActOutcome>,
     ) -> Attempt {
-        let (element, aim) = match readiness(ctx, &self.target, self.checks) {
+        // An assistive technology acts on what the tree names, wherever it stands on the screen.
+        let standing = match (&self.perform, self.checks) {
+            (Perform::Semantic(_), Checks::Attached) => named(ctx, &self.target),
+            _ => readiness(ctx, &self.target, self.checks),
+        };
+        let (element, aim) = match standing {
             Readiness::Ready(element, aim) => (element, aim),
             Readiness::NotYet(why) => return not_yet(ctx, reply, why),
             Readiness::Failed(error) => return answer(reply, Err(error)),
@@ -369,11 +393,11 @@ impl GestureAct {
         };
         let snapshot = self.snapshot;
         match &self.perform {
-            Perform::Semantic(action) => {
+            Perform::Semantic(asked) => {
                 let Some(element) = element else {
                     return answer(reply, Err(names_no_element()));
                 };
-                semantic_act(ctx, reply, element, *action, snapshot)
+                semantic_act(ctx, reply, element, asked, snapshot)
             }
             Perform::Input(composed, through) => {
                 // Pointer input needs a point to land on.
@@ -449,41 +473,60 @@ fn inject(
     Attempt::Done
 }
 
-/// Run `action` on `element` through the path an assistive technology's action takes, and
+/// How long a window that draws has for the frame that takes an action's reading, before the action
+/// is answered without it. Far past a frame of any display: it is for a window hidden meanwhile.
+const FRAME_COMES_WITHIN: Duration = Duration::from_secs(1);
+
+/// Do on `element` what `asked` says through the path an assistive technology's action takes, and
 /// answer `reply` with what it ran, once the reading it owes is taken.
 fn semantic_act(
     ctx: &mut AttemptContext<'_>,
     reply: &ReplySender<ActOutcome>,
     element: ElementRef,
-    action: ActionName,
+    asked: &ActParams,
     snapshot: Snapshot,
 ) -> Attempt {
     ctx.if_panics.set(AgentError::ResolvePanicked {
         element: element.element,
     });
-    let request = ActionRequest::new(element.element, action);
+    let issued = match asked.target {
+        Target::Element(element) => agent::was_issued(ctx.state, element.element),
+        // The element comes from the tree the action runs on.
+        _ => true,
+    };
+    let request = asked.clone().request(element.element);
     match agent::act(
         ctx.state,
         ctx.window,
         &request,
         snapshot,
-        true,
+        issued,
         ctx.if_panics,
     ) {
         Ok(Served::Answered(outcome)) => answer(reply, Ok(outcome)),
         Ok(Served::Reading(owed)) => {
-            // The reading is owed once the effect settled, by the act's deadline; the reply
-            // waits with it.
+            // The reading is owed once the effect settled; the reply waits with it. The action
+            // has run, so the time left to find its element says nothing of this wait. A window that
+            // draws no frame answers without the reading at once. One that draws takes it at its
+            // next frame, which an owner turn may come before (on iOS every wake is one), and
+            // answers without it only if it stops drawing.
+            let answer_by = if ctx.runtime.draws_agent_frames(ctx.state) {
+                ctx.now.checked_add(FRAME_COMES_WITHIN).unwrap_or(ctx.now)
+            } else {
+                ctx.now
+            };
             ctx.runtime.park_act_read(
                 ctx.state,
                 owed,
                 ctx.lease,
-                Some(ctx.deadline),
+                Some(answer_by),
                 reply.clone(),
                 ctx.caught,
             );
             Attempt::Done
         }
+        // A window that was just opened has its tree at its first frame.
+        Err(error @ AgentError::NoTreeYet) => not_yet(ctx, reply, error),
         Err(error) => answer(reply, Err(error)),
     }
 }
@@ -681,7 +724,9 @@ impl Serve for method::ElementTap {
             Err(error) => return Answer::Now(Err(error)),
         };
         let perform = match invoke {
-            Some(action) if semantic => Perform::Semantic(action),
+            Some(action) if semantic => {
+                Perform::Semantic(Box::new(ActParams::new(params.target.clone(), action)))
+            }
             _ => Perform::Input(Composed::Tap(params.button), ctx.held.through()),
         };
         hold_gesture(
@@ -818,13 +863,39 @@ impl Serve for method::ElementScrollIntoView {
         if let Err(error) = takes_semantic_path(&params.options, Forms::Semantic) {
             return Answer::Now(Err(error));
         }
+        let shown = ActParams::new(params.target.clone(), ActionName::ScrollIntoView);
         hold_gesture(
             ctx,
             Asked {
                 target: &params.target,
                 to: None,
                 options: &params.options,
-                perform: Perform::Semantic(ActionName::ScrollIntoView),
+                perform: Perform::Semantic(Box::new(shown)),
+                checks: Checks::Attached,
+            },
+        )
+    }
+}
+
+impl Serve for method::ElementPerformAction {
+    type Hold = hold::Nothing;
+
+    records_its_element!();
+
+    /// What an assistive technology asks of an element, once the tree has it: it need not be actionable.
+    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: ActParams) -> Answer<ActOutcome> {
+        if matches!(params.target, Target::Point { .. }) {
+            return Answer::Now(Err(names_no_element()));
+        }
+        let mut options = GestureOptions::default().snapshot(params.snapshot);
+        options.timeout_ms = params.timeout_ms;
+        hold_gesture(
+            ctx,
+            Asked {
+                target: &params.target.clone(),
+                to: None,
+                options: &options,
+                perform: Perform::Semantic(Box::new(params)),
                 checks: Checks::Attached,
             },
         )

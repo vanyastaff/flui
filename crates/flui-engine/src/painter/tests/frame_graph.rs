@@ -23,6 +23,7 @@ use crate::{
     record::{
         ink::PixelBox,
         layer_share::{share_all, share_targets},
+        resample::ResampleFilter,
     },
     replay::items::PartialRectRun,
 };
@@ -86,6 +87,7 @@ pub(super) fn lowered_onto(
             crate::record::command_ir::Onto {
                 pixels: PixelBox::of_size(size),
                 sources: painter.blends,
+                past_one: false,
             },
             &mut painter.segment_pool,
         );
@@ -94,7 +96,8 @@ pub(super) fn lowered_onto(
             .partial_rects
             .iter_mut()
             .map(PartialRectRun::shared_part);
-        share_targets(&mut items, rects, painter.blends, &mut painter.segment_pool);
+        let of = (painter.blends, false);
+        share_targets(&mut items, rects, of, &mut painter.segment_pool);
     }
     lower_onto(size, &mut painter, &mut items);
     (painter, items)
@@ -118,7 +121,23 @@ pub(super) fn lower_onto(size: (u32, u32), painter: &mut FramePainter, items: &m
 
 /// A filter of [`chain`] over a rectangle at `origin`.
 fn chained_rect(painter: &mut FramePainter, origin: f64) {
-    painter.save_layer_with_image_filter(chain());
+    filtered_rect(painter, origin, chain());
+}
+
+/// [`chained_rect`] seen through a map at the end, which has it draw its passes by itself.
+fn mapped_rect(painter: &mut FramePainter, origin: f64) {
+    let ImageFilterSpec::Chain(mut passes) = chain() else {
+        panic!("a chain of passes");
+    };
+    passes.push(ImageFilterPass::Resample {
+        map: glam::DAffine2::IDENTITY,
+        filter: ResampleFilter::Linear,
+    });
+    filtered_rect(painter, origin, ImageFilterSpec::Chain(passes));
+}
+
+fn filtered_rect(painter: &mut FramePainter, origin: f64, filter: ImageFilterSpec) {
+    painter.save_layer_with_image_filter(filter);
     painter.draw_rect(
         Rect::from_xywh(origin, origin, 24.0, 24.0),
         &Paint::fill(Color::rgba(200, 40, 40, 255)),
@@ -131,8 +150,8 @@ fn chained_rect(painter: &mut FramePainter, origin: f64) {
 /// rectangle.
 fn lowered_painter() -> (FramePainter, Vec<DrawItem>) {
     lowered(|painter| {
-        chained_rect(painter, 16.0);
-        chained_rect(painter, 56.0);
+        mapped_rect(painter, 16.0);
+        mapped_rect(painter, 56.0);
         painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
             sigma_x: 2.0,
             sigma_y: 2.0,
@@ -197,8 +216,8 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
     };
     assert_eq!(
         steps_of(first).len(),
-        6,
-        "input, two blur, one matrix and two morphology steps"
+        7,
+        "input, two blur, one matrix and two morphology steps, and a map"
     );
     let mut beside = slots_of(second);
     beside.sort_unstable();
@@ -331,16 +350,26 @@ fn whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes() {
     assert!(bound * 2 < declared, "{bound} of {declared} bytes");
     one.release_frame_graph_for_test();
 
+    // Two that draw their passes by themselves, through a map at the end.
+    let (mut apart, items) = lowered(|painter| mapped_rect(painter, 16.0));
+    let [DrawItem::Filter(filter), DrawItem::Segment(_)] = items.as_slice() else {
+        panic!("one filter recorded");
+    };
+    let steps = filter.steps().expect("the chain has frames");
+    let shown = steps.last().expect("a chain of passes").output.dim;
+    let shown = 4 * u64::from(shown.0) * u64::from(shown.1);
+    let (declared, bound) = transient_bytes(apart.replay_resources.frame_graph().graph());
+    apart.release_frame_graph_for_test();
     let (mut two, _items) = lowered(|painter| {
-        chained_rect(painter, 16.0);
-        chained_rect(painter, 56.0);
+        mapped_rect(painter, 16.0);
+        mapped_rect(painter, 56.0);
     });
     let (two_declared, two_bound) = transient_bytes(two.replay_resources.frame_graph().graph());
     eprintln!("two chains: {two_declared} bytes declared, {two_bound} bytes bound");
     assert_eq!(two_declared, 2 * declared);
     assert_eq!(
         two_bound,
-        bound + frame,
+        bound + shown,
         "the second chain draws into the first one's slots, but for the texture held for the segment"
     );
     two.release_frame_graph_for_test();
@@ -373,23 +402,32 @@ fn nested_layers(painter: &mut FramePainter, origin: f64) {
     painter.restore_layer();
 }
 
-/// Every layer's content and filter chain, nested layers included, and an
-/// advanced shape's foreground are transients of the frame graph: a second
+/// Every layer's content, that of nested layers included, and the
+/// layer of a draw that reads what is under it are transients of the frame graph: a second
 /// sibling layer of one size draws into the first one's slots, a nested
 /// layer composites into its parent's content while that stays bound, and
-/// the blend composite reads the foreground.
+/// the segment that mixes the draw reads its layer. A pane of glass between them ends the life of
+/// the first layer.
 #[test]
-fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
+fn layers_and_a_draw_that_reads_them_lower_onto_one_aliased_graph() {
     let (mut painter, items) = lowered(|painter| {
         nested_layers(painter, 16.0);
-        // What reads the first layer has it composited before the second draws.
+        // A pane reads the first layer, which is composited for it before the second draws.
+        let glass = ImageFilter::blur(FilterLength::new(2.0));
+        let area = Rect::from_xywh(2.0, 2.0, 80.0, 80.0);
+        painter
+            .record_backdrop_filter(area, &glass, BlendMode::SrcOver, None, None)
+            .expect("the backdrop records");
+        // It lies on the first, so they share no target.
+        nested_layers(painter, 30.0);
+        // The segment that mixes this one draws what is under it as well.
         painter.draw_rect(
-            Rect::from_xywh(90.0, 90.0, 20.0, 20.0),
+            Rect::from_xywh(18.0, 18.0, 20.0, 20.0),
             &Paint::fill(Color::rgba(40, 40, 200, 255))
                 .with_anti_alias(false)
                 .with_shader(flui_painting::paint::Shader::LinearGradient {
-                    from: flui_foundation::geometry::Offset::new(90.0, 0.0),
-                    to: flui_foundation::geometry::Offset::new(110.0, 0.0),
+                    from: flui_foundation::geometry::Offset::new(18.0, 0.0),
+                    to: flui_foundation::geometry::Offset::new(38.0, 0.0),
                     ramp: flui_painting::styling::ColorRamp::from([
                         Color::rgba(40, 40, 200, 255),
                         Color::rgba(200, 200, 40, 255),
@@ -398,7 +436,6 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
                 })
                 .with_blend_mode(BlendMode::Darken),
         );
-        nested_layers(painter, 56.0);
     });
     let frame = painter.replay_resources.frame_graph();
     let graph = frame.graph();
@@ -406,23 +443,20 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
     let [
         DrawItem::OpacityLayer(first),
         DrawItem::Segment(_),
-        DrawItem::AdvancedShape(shape),
+        DrawItem::Backdrop(_),
         DrawItem::OpacityLayer(second),
+        DrawItem::OpacityLayer(shape),
         DrawItem::Segment(_),
     ] = items.as_slice()
     else {
         panic!(
-            "two layers and an advanced shape recorded, got {:?}",
+            "two layers and one of a draw recorded, got {:?}",
             items.iter().map(item_kind).collect::<Vec<_>>()
         );
     };
     let steps_of = |layer: &crate::record::command_ir::PendingOpacityLayer| {
         let inner = nested_layer(layer);
-        let (outer_content, outer_filters) = frame.layer(layer.stage);
-        let (inner_content, inner_filters) = frame.layer(inner.stage);
-        assert!(outer_filters.is_empty(), "the opacity layer has no filter");
-        assert_eq!(inner_filters.len(), 1, "the gamma filter is one step");
-        [outer_content, inner_content, inner_filters[0]]
+        [layer, inner].map(|layer| frame.layer(layer.stage))
     };
     let slots_of =
         |layer| steps_of(layer).map(|step| interval(schedule, step.texture()).physical_slot);
@@ -432,15 +466,13 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
         "the second sibling layer draws into the first one's slots"
     );
 
-    let [outer, inner, gamma] = steps_of(first).map(|step| interval(schedule, step.texture()));
-    for nested in [inner, gamma] {
-        assert!(
-            outer.first_step < nested.first_step && nested.last_step < outer.last_step,
-            "the parent's content {outer:?} stays bound across the nested layer {nested:?}"
-        );
-        assert_ne!(outer.physical_slot, nested.physical_slot);
-    }
-    let [outer_content, _, gamma_step] = steps_of(first);
+    let [outer, nested] = steps_of(first).map(|step| interval(schedule, step.texture()));
+    assert!(
+        outer.first_step < nested.first_step && nested.last_step < outer.last_step,
+        "the parent's content {outer:?} stays bound across the nested layer {nested:?}"
+    );
+    assert_ne!(outer.physical_slot, nested.physical_slot);
+    let [outer_content, inner_content] = steps_of(first);
     let reader_of = |texture: TextureHandle| {
         (0..graph.pass_count())
             .map(|index| {
@@ -452,14 +484,14 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
             .expect("a composite reads the stage's last texture")
     };
     assert!(
-        reader_of(gamma_step.texture())
+        reader_of(inner_content.texture())
             .color_writes
             .iter()
             .any(|write| write.target == outer_content.texture()),
-        "the nested layer composites its filtered content into its parent's content"
+        "the nested layer composites its content into its parent's content"
     );
 
-    let foreground = frame.foreground(shape.stage);
+    let foreground = frame.layer(shape.stage);
     let composite = reader_of(foreground.texture());
     let (textures, _) = graph.textures_and_schedule();
     assert!(
@@ -470,62 +502,11 @@ fn layers_and_advanced_shape_foregrounds_lower_onto_one_aliased_graph() {
         "the blend composite writes the frame's attachment"
     );
     let written = assert_stored_only_for_later_readers(graph);
-    assert_eq!(written, 7, "two layers of three textures and a foreground");
-    painter.release_frame_graph_for_test();
-}
-
-/// A layer's filter chain fuses up to `MAX_FUSED_COLOR_FILTERS` stages into
-/// one pass, and multi-chunk chains ping-pong on the frame graph in two slots.
-#[test]
-fn a_layer_filter_chain_binds_two_textures_of_its_size() {
-    let (device, queue) = crate::tests::support::test_device_and_queue("Layer filter chain");
-    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIZE, SIZE));
-    let pool = painter.resources.layer_texture_pool_mut();
-
-    // 3 filters (<= MAX_FUSED_COLOR_FILTERS) collapse into a single fused pass.
-    let mut frame = crate::graph::FrameGraph::default();
-    let mut builder = frame.begin(FORMAT, 8192);
-    let attachment = builder.import_attachment("Frame Attachment");
-    let content = builder.filter_input((40, 40));
-    let filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        LayerFilter::ColorMatrix(ColorMatrix::identity()),
-        LayerFilter::Mode {
-            color: [1.0, 0.0, 0.0, 0.5],
-            blend_mode: BlendMode::Multiply,
-        },
-        LayerFilter::Gamma(GammaDirection::LinearToSrgb),
-    ];
-    let stage = builder.layer_chain(content, &filters, (40, 40), attachment);
-    frame.finish(pool).expect("the fused layer chain compiles");
-    let (_, steps) = frame.layer(Some(stage));
-    assert_eq!(steps.len(), 1, "3 filters must fuse into 1 pass");
-    assert_stored_only_for_later_readers(frame.graph());
-    frame.release();
-
-    // 17 filters (> 2 * MAX_FUSED_COLOR_FILTERS) emit 3 fused passes that
-    // ping-pong four textures of one size in two physical slots.
-    let mut frame = crate::graph::FrameGraph::default();
-    let mut builder = frame.begin(FORMAT, 8192);
-    let attachment = builder.import_attachment("Frame Attachment");
-    let content = builder.filter_input((40, 40));
-    let mut long_filters: crate::record::command_ir::LayerFilterChain = smallvec::SmallVec::new();
-    for _ in 0..17 {
-        long_filters.push(LayerFilter::ColorMatrix(ColorMatrix::identity()));
-    }
-    let stage = builder.layer_chain(content, &long_filters, (40, 40), attachment);
-    frame
-        .finish(pool)
-        .expect("the chunked layer chain compiles");
-    let (_, steps) = frame.layer(Some(stage));
-    assert_eq!(steps.len(), 3);
-    let (declared, bound) = transient_bytes(frame.graph());
     assert_eq!(
-        bound * 2,
-        declared,
-        "four textures of one size in two slots"
+        written, 8,
+        "two layers of two textures, the three of the pane and the layer of the draw"
     );
-    assert_stored_only_for_later_readers(frame.graph());
-    frame.release();
+    painter.release_frame_graph_for_test();
 }
 
 /// The one layer `layer` holds.
@@ -547,7 +528,6 @@ fn item_kind(item: &DrawItem) -> &'static str {
         DrawItem::Backdrop(_) => "Backdrop",
         DrawItem::Segment(_) => "Segment",
         DrawItem::OpacityLayer(_) => "OpacityLayer",
-        DrawItem::AdvancedShape(_) => "AdvancedShape",
         DrawItem::PathShadow(_) => "PathShadow",
         DrawItem::Filter(_) => "Filter",
         DrawItem::Spatial(_) => "Spatial",
@@ -632,7 +612,7 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
         textures[copied(0).0 as usize].kind,
         TextureBacking::Imported { exported: true }
     ));
-    let (layer_content, _) = frame.layer(layer.stage);
+    let layer_content = frame.layer(layer.stage);
     assert_eq!(copied(1), layer_content.texture());
     assert_stored_only_for_later_readers(graph);
     painter.release_frame_graph_for_test();
@@ -654,7 +634,7 @@ fn runs_beneath(segment: &DrawSegment) -> Vec<u32> {
 fn shown_runs(frame: &FrameGraph, items: &[DrawItem]) -> Vec<u32> {
     let shown = items.iter().flat_map(|item| match item {
         DrawItem::Backdrop(op) => {
-            let shown = op.stage.and_then(|stage| frame.backdrop(stage).1);
+            let shown = op.stage.and_then(|stage| frame.backdrop(stage).2);
             Vec::from_iter(shown.map(|shown| shown.run))
         }
         DrawItem::Segment(segment) => runs_beneath(segment),
@@ -808,8 +788,8 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
         "the filter's frame is the lone chain's"
     );
 
-    let (content, _) = frame.layer(layer.stage);
-    let (runs, _) = frame.backdrop(backdrop.stage.expect("a lowered read"));
+    let content = frame.layer(layer.stage);
+    let (runs, ..) = frame.backdrop(backdrop.stage.expect("a lowered read"));
     let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(runs.start));
     let backdrop_bytes = std::iter::once(copy)
         .chain(effect.iter().copied())
@@ -950,8 +930,8 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
             panic!("expected one filtered OpacityLayer for {filter:?}");
         };
         assert_eq!(layer.bounds, Rect::from_xywh(100.0, 200.0, 24.0, 24.0));
-        // Content target (24x24) + filtered target (24x24).
-        assert_eq!(filter_declared, 2 * ICON_4K_TRANSIENT_BYTES);
+        // The content (24x24), which the quad that shows it filters.
+        assert_eq!(filter_declared, ICON_4K_TRANSIENT_BYTES);
         p.release_frame_graph_for_test();
     }
 
@@ -963,9 +943,10 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
         lut_bytes[i * 4 + 3] = i as u8;
     }
     let transparent_preserving_lut = ColorLut::try_from_1d_rgba8(lut_bytes).expect("valid 1D LUT");
-    for img_filter in [
-        ImageFilter::ColorAdjust(ColorAdjustment::Brightness(FilterAmount::new(0.1))),
-        ImageFilter::ColorLut(transparent_preserving_lut),
+    let brighter = ColorAdjustment::Brightness(FilterAmount::new(0.1));
+    for (img_filter, targets) in [
+        (ImageFilter::ColorAdjust(brighter), 1),
+        (ImageFilter::ColorLut(transparent_preserving_lut), 2),
     ] {
         let mut tree = LayerTree::new(Layer::from(ImageFilterLayer::new(img_filter.clone())));
         tree.push_child(
@@ -975,7 +956,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
         let (mut p, _, (img_declared, _)) = lower_4k_scene(&Scene::new(tree), None);
         assert_eq!(
             img_declared,
-            2 * ICON_4K_TRANSIENT_BYTES,
+            targets * ICON_4K_TRANSIENT_BYTES,
             "transparent-preserving {img_filter:?} must size transients to 24x24"
         );
         p.release_frame_graph_for_test();
@@ -1001,7 +982,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
             panic!("expected one filtered OpacityLayer for {modifying:?}");
         };
         assert_eq!(layer.bounds, Rect::from_xywh(0.0, 0.0, 3840.0, 2160.0));
-        assert_eq!(mod_declared, 2 * FULL_4K_TRANSIENT_BYTES);
+        assert_eq!(mod_declared, FULL_4K_TRANSIENT_BYTES);
         p.release_frame_graph_for_test();
     }
 }
@@ -1111,6 +1092,13 @@ fn blur_and_composed_filters_in_partial_frame_size_input_from_output_preimage() 
 /// Red-check: remove `replay_resources.release_frame_graph(...)` on the
 /// `prepared_ahead` error exit of `GpuReplay::submit` and `bound_count()`
 /// stays non-zero after the failed submit.
+///
+/// ```diff
+/// src/replay.rs
+/// -            replay_resources.release_frame_graph();
+///              crate::replay::scene3d::join_scenes_ahead(ahead, encoder, replay_resources);
+///              return Err(error);
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
@@ -1119,12 +1107,14 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
     use flui_foundation::geometry::Matrix4;
     use flui_painting::{
         SpatialPlacement,
-        scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+        scene3d::{
+            Camera3d, LayerSurface, Mesh3d, MeshInstance3d, MeshSurfaceId, PbrMaterial, Scene3d,
+        },
     };
 
     let (device, queue) = crate::tests::support::test_device_and_queue("Early-exit graph release");
-    // Enough prepared objects for the viewport binding, too few for the 3D
-    // scene's preparation so `prepare_scenes_ahead` fails after `lower_frame`.
+    // Enough prepared objects for the viewport binding, too few for the filter that the surface of
+    // the 3D scene holds: `prepare_scenes_ahead` draws that surface, after `lower_frame`.
     let domain = crate::device::domain::DeviceDomain::with_limits(
         Arc::clone(&device),
         Arc::clone(&queue),
@@ -1148,14 +1138,24 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
     // 1. An image filter so `lower_frame` binds physical transients on `FrameGraph`.
     chained_rect(&mut painter, 16.0);
 
-    // 2. A 3D scene so `prepare_scenes_ahead` runs and fails on the object limit.
+    // 2. A 3D scene over a surface that holds a filter of its own.
+    let id = MeshSurfaceId::mint();
+    let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+    let surface = flui_layer::MeshSurfaceLayer::new(id, bounds, bounds);
+    assert!(painter.begin_mesh_surface(&surface), "the surface opens");
+    chained_rect(&mut painter, 16.0);
+    painter.end_mesh_surface();
     let camera =
         Camera3d::orthographic([0.0, 0.0, 2.0], [0.0, 0.0, 0.0], 1.0).with_clip_planes(0.1, 10.0);
-    let scene = Arc::new(Scene3d::new(camera).with_instance(MeshInstance3d::new(
-        Mesh3d::quad(1.0, 1.0),
-        PbrMaterial::from_color(Color::RED, 0.5),
-        Matrix4::IDENTITY,
-    )));
+    let scene = Arc::new(
+        Scene3d::new(camera)
+            .with_instance(MeshInstance3d::new(
+                Mesh3d::quad(1.0, 1.0),
+                PbrMaterial::from_color(Color::RED, 0.5),
+                Matrix4::IDENTITY,
+            ))
+            .with_layer_surface(0, LayerSurface::new(id, bounds.size())),
+    );
     let placement = SpatialPlacement::Scene3d(scene);
     crate::painter::scene3d::record_spatial_draw(
         &mut painter,
@@ -1163,6 +1163,7 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
         &placement,
         |_, _| {},
     );
+    painter.end_mesh_surfaces();
 
     let err = painter
         .render_to_view(&view, &mut encoder)

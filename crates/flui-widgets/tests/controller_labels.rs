@@ -8,21 +8,23 @@ use std::time::Duration;
 use flui_animation::Vsync;
 use flui_foundation::geometry::{Angle, EdgeInsets};
 use flui_painting::Alignment;
-use flui_painting::styling::Color;
+use flui_painting::styling::{BoxDecoration, Color};
 use flui_view::environment::VsyncScope;
 use flui_view::{BoxedView, View, ViewExt};
 use flui_widgets::{
     ActivityIndicator, Alternative, AnimatedAlign, AnimatedContainer, AnimatedOpacity,
     AnimatedPadding, AnimatedRotation, AnimatedSize, Center, ColoredBox, ControlSpec,
     DismissDirection, Dismissible, GestureAlternatives, InteractiveViewer, MotionBuilder,
-    RefreshIndicator, RefreshIntent, SizedBox,
+    RefreshIndicator, RefreshIntent, Semantics, SizedBox,
 };
 use tracing::Subscriber;
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::prelude::*;
 
-use crate::common::{lay_out_animated, loose};
+use flui_foundation::geometry::Size;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 
 /// The `label` of every `animation_controller` span opened while recording.
 struct Labels(Arc<CrossThreadMutex<Vec<String>>>);
@@ -65,9 +67,10 @@ fn labels(view: impl FnOnce(Vsync) -> BoxedView, size: f64) -> Vec<String> {
     let captured = Arc::new(CrossThreadMutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(Labels(Arc::clone(&captured)));
     tracing::subscriber::with_default(subscriber, || {
-        let vsync = Vsync::new();
-        let mut laid = lay_out_animated(view(vsync.clone()), loose(size), vsync);
-        laid.pump_for(Duration::ZERO);
+        let view = Constrain::loose(Size::new(size, size)).child(view(Vsync::new()));
+        let mut t = Tester::mount(view);
+        t.pump();
+        t.finish();
     });
     captured.lock().clone()
 }
@@ -163,12 +166,14 @@ fn implicit_properties() {
                     .padding(EdgeInsets::all(2.0))
                     .margin(EdgeInsets::all(2.0))
                     .alignment(Alignment::CENTER)
-                    .color(Color::rgb(1, 2, 3)),
+                    .color(Color::rgb(1, 2, 3))
+                    .decoration(BoxDecoration::with_color(Color::RED)),
             )
         },
         &[
             "AnimatedContainer.alignment",
             "AnimatedContainer.color",
+            "AnimatedContainer.decoration",
             "AnimatedContainer.height",
             "AnimatedContainer.margin",
             "AnimatedContainer.padding",
@@ -182,10 +187,10 @@ fn interactive_viewer() {
         |vsync| {
             scoped(
                 vsync,
-                InteractiveViewer::new(
+                Semantics::new().label("Map").child(InteractiveViewer::new(
                     crate::common::viewer_alternatives(),
                     SizedBox::new(300.0, 300.0),
-                ),
+                )),
             )
         },
         300.0,

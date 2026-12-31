@@ -334,6 +334,6 @@ knowledge_base:
       - files: "docs/agents/render.md"
         applyTo: "crates/flui-rendering/**,crates/flui-objects/**,crates/flui-layer/**,crates/flui-painting/**,crates/flui-engine/**,**/*.wgsl"
       - files: "docs/agents/hosts.md"
-        applyTo: "crates/flui-native/**,crates/flui-platform/**,crates/flui-system/**,crates/flui-app/**,crates/flui-runtime/**"
+        applyTo: "crates/flui-native/**,crates/flui-platform/**,crates/flui-system/**,crates/flui-webview/**,crates/flui-video/**,crates/flui-app/**,crates/flui-runtime/**"
       - files: "docs/agents/tooling.md"
         applyTo: ".github/**,.cargo/**,.config/**,.claude/**,tools/**,**/Cargo.toml,*.toml,perf/size.toml,.coderabbit.yaml,AGENTS.md,CLAUDE.md,REVIEW.md,docs/agents/**"

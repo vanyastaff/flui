@@ -111,6 +111,26 @@ fn in_elliptical_corner(shape: &RRect, local: glam::DVec2) -> bool {
 /// pixels between that circle and the ellipse take the circle's coverage; with
 /// `draw_path` sending elliptical corners to the path route, its row records
 /// no `EllipticalRectInstance`.
+///
+/// ```diff
+/// src/record/batches/corners.rs
+/// -        let circular = radii
+/// -            .into_iter()
+/// -            .all(|radius| radius.x == radius.y && radius.x <= widest);
+/// +        let circular = true;
+///          if circular {
+/// -            Self::Circular(radii.map(|radius| radius.x as f32))
+/// +            Self::Circular(radii.map(|radius| radius.x.max(radius.y).min(widest) as f32))
+/// ```
+///
+/// ```diff
+/// src/painter/draw.rs
+/// -                Some(PathShape::RRect(rrect)) => return self.draw_rrect(rrect, paint),
+/// +                Some(PathShape::RRect(rrect)) if rrect.top_left.x == rrect.top_left.y => {
+/// +                    return self.draw_rrect(rrect, paint);
+/// +                }
+/// +                Some(PathShape::RRect(_)) => {}
+/// ```
 #[test]
 fn elliptical_corners_are_ellipse_quarters_under_any_affine() {
     let four = [
@@ -525,18 +545,21 @@ fn elliptical_clip_rrect_uses_sdf_slot_and_clips_to_ellipses() {
         for clip in [Clip::AntiAlias, Clip::HardEdge] {
             let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
             {
-                let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
+                let _clear = encoder.begin_render_pass(
+                    "Test Pass",
+                    &wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    },
+                );
             }
             painter.begin_frame().expect("frame begins");
             let passes_before = painter.replay.early_z_passes();

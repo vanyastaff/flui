@@ -216,9 +216,11 @@ fn only_these_rows_change_the_app() {
     assert_eq!(
         changing,
         [
+            "app.check",
             "app.explore",
             "app.launch",
             "app.reload",
+            "audit.text_scale",
             "clock.set",
             "dialog.answer",
             "dialog.answer_path",
@@ -235,9 +237,12 @@ fn only_these_rows_change_the_app() {
             "element.swipe",
             "element.tap",
             "element.type_text",
+            "emulation.set_preferences",
             "input.inject",
             "input.perform_actions",
             "input.release_actions",
+            "references.accept",
+            "references.refuse",
             "session.attach",
             "session.close",
         ]
@@ -247,9 +252,20 @@ fn only_these_rows_change_the_app() {
         .filter(|row| row.effect == MethodEffect::Destructive)
         .map(|row| row.name)
         .collect();
-    // A reload may replace the process, losing its state, as closing the session ends it. An exploration does
+    // A reload may replace the process, losing its state, as closing the session ends it. An exploration and a check do
     // whatever the application's own buttons do to what it keeps.
-    assert_eq!(destructive, ["app.explore", "app.reload", "session.close"]);
+    // A change that is taken replaces a file of the project, and one that is refused is gone.
+    assert_eq!(
+        destructive,
+        [
+            "app.check",
+            "app.explore",
+            "app.reload",
+            "references.accept",
+            "references.refuse",
+            "session.close"
+        ]
+    );
 }
 
 /// A name `BREAKING` respelled is a method under the last name its chain of respellings reaches,
@@ -510,8 +526,14 @@ fn every_gesture_is_a_window_method_held_for_its_act_timeout_and_its_play() {
         driver_composed,
         [
             "app.launch",
+            "audit.text_scale",
             "input.perform_actions",
             "perf.expect",
+            "perf.explain",
+            "references.accept",
+            "references.list",
+            "references.refuse",
+            "references.show",
             "session.attach",
             "session.capabilities",
             "session.close",

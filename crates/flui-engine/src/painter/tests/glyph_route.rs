@@ -128,6 +128,28 @@ fn each_run_takes_the_route_its_transform_and_size_give_it() {
 ///
 /// Red-check: enter every surface unresampled in `begin_mesh_surface`, forget the one around it, or
 /// have `Ctm::concat_resampled` keep the grid under a pure translation.
+///
+/// ```diff
+/// src/painter/mesh_surface.rs
+/// -        self.state.enter_offscreen(&to_texels, is_zoomed);
+/// +        self.state.enter_offscreen(&to_texels, false);
+/// ```
+///
+/// ```diff
+/// src/painter/mesh_surface.rs
+/// -        let is_zoomed = layer.zoom() != [1.0; 2]
+/// -            || (self.mesh_surfaces.open.last()).is_some_and(|around| around.is_zoomed);
+/// +        let is_zoomed = layer.zoom() != [1.0; 2];
+/// ```
+///
+/// ```diff
+/// src/record/ctm.rs
+///          self.draw *= *to_texels;
+/// -        self.grid = Grid::Off;
+/// +        if to_texels.x_axis.x != 1.0 || to_texels.y_axis.y != 1.0 {
+/// +            self.grid = Grid::Off;
+/// +        }
+/// ```
 #[test]
 fn text_of_a_magnified_surface_is_a_distance_field() {
     use flui_layer::MeshSurfaceLayer;
@@ -205,6 +227,20 @@ fn a_field_glyph_outside_the_scissor_records_no_instance() {
 ///
 /// Red-check: let `InkReach::add` keep the smaller reach, or `Shown::of` map the scissor by the
 /// transform instead of its inverse.
+///
+/// ```diff
+/// /crates/flui-painting/src/display_list/ink_box.rs
+/// -        self.above = self.above.max(up(baseline - top));
+/// -        self.below = self.below.max(up(bottom - baseline));
+/// +        self.above = self.above.min(up(baseline - top));
+/// +        self.below = self.below.min(up(bottom - baseline));
+/// ```
+///
+/// ```diff
+/// src/record/batches/text.rs
+/// -        let shown = mapped_bounds(to_device.inverse(), cull.inflate(padding, padding));
+/// +        let shown = mapped_bounds(to_device, cull.inflate(padding, padding));
+/// ```
 #[test]
 fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
     use crate::record::batches::{field_quad_bounds, outside_scissor};
@@ -297,6 +333,12 @@ fn a_cut_paragraph_records_every_glyph_the_scissor_shows() {
 /// A letter keeps a colour of a wide gamut (ADR-0470), its channels outside `0.0..=1.0` with it.
 ///
 /// Red-check: let `GlyphInstance::set_color` take every colour for a narrow one.
+///
+/// ```diff
+/// src/record/glyph_quad.rs
+/// -        let is_narrow = color.iter().all(|channel| (0.0..=1.0).contains(channel));
+/// +        let is_narrow = true;
+/// ```
 #[test]
 fn a_letter_keeps_a_colour_of_a_wide_gamut() {
     let wide = Color::display_p3(1.0, 0.0, 0.0, 0.5);

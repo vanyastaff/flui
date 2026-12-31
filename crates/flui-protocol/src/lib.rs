@@ -34,6 +34,7 @@
 //! - [`wait`]: the [`Condition`](wait::Condition)s a wait holds out for and its [`WaitOutcome`](wait::WaitOutcome);
 //! - [`events`]: the [`Event`](events::Event)s a subscriber streams;
 //! - [`dialog`]: what a window asks a person, and a driver's answer;
+//! - [`emulation`]: the preferences a client sets for a window in the place of the host's;
 //! - [`clock`] and [`overlay`]: `clock.set`'s animation clock and the build status `overlay.show_build_status` and the frame overlays `overlay.set_debug_overlays` draw over a window;
 //! - [`log`]: the [`LogEntry`](log::LogEntry)s for the failures a window contained, in its bounded
 //!   journal (`window.log`) and as `window.log_entry_added` events;
@@ -53,6 +54,8 @@
 //!   alike on every host, and, behind the `testing` feature, `testing::ScriptedPipe`, a stream
 //!   that answers from a script for tests of it (ADR-0243);
 //! - [`error`]: the fixed [`ErrorCode`](error::ErrorCode)s, [`Retry`](error::Retry) and the [`ErrorObject`](error::ErrorObject) that carries them;
+//! - [`check`]: `app.check`, which that tool serves too: an exploration that also measures, and answers one
+//!   [`CheckReport`](check::CheckReport) with a score;
 //! - [`explore`]: `app.explore`, which the tool that started the app serves at its own endpoint: the
 //!   application is built, started afresh and used as somebody would who tries everything, and an
 //!   [`ExploreReport`](explore::ExploreReport) says what went wrong;
@@ -68,6 +71,8 @@
 //!   error, which outlive the process and its own endpoint;
 //! - [`record`]: `recording.start` and `recording.stop`, a driver's recording of a window's UI runtime
 //!   in the input recording's format, sent to it row by row as `recording.row` events;
+//! - [`references`]: `references.*`, the files that a run of the tests would change, which the
+//!   driver serves with no app;
 //! - [`reload`]: `app.reload`, which the tool that started the app serves at its own endpoint:
 //!   a rebuild applied at a [`ReloadTier`](reload::ReloadTier) and its [`ReloadReport`](reload::ReloadReport),
 //!   and the [`ProcessOutcome`](reload::ProcessOutcome) of each build the app loaded, which its
@@ -99,9 +104,11 @@ pub mod act;
 pub mod app;
 pub mod arguments;
 pub mod audit;
+pub mod check;
 pub mod client;
 pub mod clock;
 pub mod dialog;
+pub mod emulation;
 pub mod endpoint;
 pub mod envelope;
 pub mod error;
@@ -122,6 +129,7 @@ pub mod overlay;
 pub mod perf;
 pub mod process;
 pub mod record;
+pub mod references;
 pub mod reload;
 pub mod report;
 pub mod semantics;
@@ -129,6 +137,7 @@ pub mod session;
 pub mod snapshot;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod timeline;
 pub mod trail;
 pub mod tree;
 pub mod verdict;

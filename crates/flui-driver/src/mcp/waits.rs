@@ -10,7 +10,7 @@ use std::time::Instant;
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 
 use super::calls::{CameTo, Made, Turn};
-use super::session::{self, Answer};
+use super::session::{self, Answer, Picture};
 use super::{Event, result, streams};
 use crate::Driver;
 
@@ -25,7 +25,7 @@ pub(super) struct Waits {
 }
 
 impl Waits {
-    /// The waits that tell `events` as the app is asked, and what they came to.
+    /// The waits that tell `events` as each is queued, and what they came to.
     pub(super) fn new(events: SyncSender<Event>) -> Self {
         let (ends, ended) = mpsc::channel();
         Self {
@@ -82,15 +82,18 @@ impl Drop for End {
     }
 }
 
-/// Waits, and tells `events` as the app is asked and what it came to.
+/// Waits, and tells `events` once the app queued the wait for its window, so what the calls after it do
+/// comes after it, and what it came to.
 fn wait(turn: Turn, mut connection: Driver, events: &SyncSender<Event>) {
     let Turn { ticket, mut call } = turn;
     let run = connection.hello().epoch.mark();
     let ask = |connection: &mut Driver, params| {
         let params = session::with_a_window(connection, run, call.row, params)?;
-        // A server that is gone lets no call go on.
-        let _ = events.send(Event::Asked(ticket));
-        connection.call_with_payload(call.row.name, params)
+        let events = events.clone();
+        connection.call_telling_queued(call.row.name, params, move || {
+            // A server that is gone lets no call go on.
+            let _ = events.send(Event::Queued(ticket));
+        })
     };
     let answered = call.arguments.for_run(Some(run)).map(|params| {
         connection.interruptible(&call.interrupt, |connection| ask(connection, params))
@@ -102,6 +105,7 @@ fn wait(turn: Turn, mut connection: Driver, events: &SyncSender<Event>) {
         Err(refusal) => result(Err(refusal)),
         Ok(Ok((value, image))) => {
             let run = Some(run);
+            let image = image.map(Picture::Screenshot);
             result(Ok(Answer { value, image, run }))
         }
         Ok(Err(error)) if call.goes_again && session::has_lost_the_app(&error) => {

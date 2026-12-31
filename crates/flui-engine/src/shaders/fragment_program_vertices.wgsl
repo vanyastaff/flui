@@ -6,10 +6,9 @@
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec2<f32>,
-    @location(1) local_pos: vec2<f32>,
-    @location(2) uv: vec2<f32>,
+    @location(1) uv: vec2<f32>,
     // Premultiplied.
-    @location(3) vertex_color: vec4<f32>,
+    @location(2) vertex_color: vec4<f32>,
 }
 
 @vertex
@@ -43,6 +42,6 @@ fn withVertexColor(in: VertexOutput, color: vec4<f32>) -> vec4<f32> {
 }
 
 // Triangles are their own coverage.
-fn shapeCoverage(in: VertexOutput, centered: vec2<f32>, derivatives: ScreenDerivatives) -> f32 {
+fn shapeCoverage(in: VertexOutput) -> f32 {
     return 1.0;
 }

@@ -231,7 +231,15 @@ impl DoubleTapGestureRecognizer {
                 entry.resolve(GestureDisposition::Rejected);
             });
             keep_first(&mut first, candidate, "double tap first rejection");
-            let candidate = caught(|| entry.release());
+            // A recognizer that is cancelled lets go in the middle of what cancels it, such as a tree
+            // that is going away with the other contenders: the end of its hold settles nothing yet.
+            let candidate = caught(|| {
+                if cancelled {
+                    entry.release_deferred();
+                } else {
+                    entry.release();
+                }
+            });
             keep_first(&mut first, candidate, "double tap hold release");
         }
         let candidate = caught(|| {
@@ -382,6 +390,9 @@ impl GestureRecognizer for DoubleTapGestureRecognizer {
     fn takes_down(&self, down: PointerDispatch<'_>) -> Option<super::recognizer::DownTake> {
         (is_primary_down(down.local) && down.local.position().is_some())
             .then_some(super::recognizer::DownTake::Press)
+    }
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        flui_foundation::PointerGestures::DOUBLE_TAP
     }
     fn add_pointer(&self, dispatch: PointerDispatch<'_>) {
         if self.takes_down(dispatch).is_none() {

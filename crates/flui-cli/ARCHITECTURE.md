@@ -776,7 +776,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   refuses leaves its connection ended when the page's end follows in the same
   events, and closes it otherwise; closing a connection the page already ended
   does nothing there. `flui mcp` does not change. The relay and
-  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`, `app.process`, `app.explore`) poll their
+  `flui run`'s own endpoint (`agent::supervisor`, `app.reload`, `app.process`, `app.explore`, `app.check`) poll their
   clients through `flui_protocol::endpoint::PolledStream` (`agent::listener::polled`),
   the one rule the app's agent and the driver read and write a local endpoint
   by on Windows as on Unix. The WebSocket is
@@ -787,7 +787,7 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   ([its `ARCHITECTURE.md`](../flui-driver/ARCHITECTURE.md)); the command turns its flags
   into the `Grant` of what a model may call and is the server's `Host`: it reads the
   session file at every connection, because the app moves when `flui run` restarts it, and
-  asks the run for `app.reload`, `app.process` and `app.explore` (`agent::run`, which `flui drive`
+  asks the run for `app.reload`, `app.process`, `app.explore` and `app.check` (`agent::run`, which `flui drive`
   shares). With `--traces` it says on stderr where the trace of a closed connection is, which
   `flui drive trace` reads as it does a drive session's.
 - **Drive.** `flui drive <group> <member>` (`commands::drive`) makes one call and exits.
@@ -883,6 +883,10 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   feature for it (`commands::run::built_app::Heap`), and is made again without it where the
   compiler says the application has a global allocator of its own.
   `commands::check::against` keeps a report and reads one back; what is new fails the check there.
+  `app.check` is the same search, asked of a run (`commands::check::served`): its answer is
+  `flui_protocol::check::CheckReport`, made from the report, and the run holds each check against the last
+  that was asked for alike and was not worse than its own measure (`served::Baselines`). `agent::explorer` makes one check or
+  exploration at a time and refuses another as `busy`.
 - **Perf.** `flui perf record` (`commands::perf::record`) and `flui perf views`
   (`commands::perf::views`) connect as an observer too, start a `perf.start` span on
   the window, and ask `perf.stop` once their standard input gives a line or ends
@@ -1080,6 +1084,17 @@ error, comes before the cases it heads. A line the report does not recognise is 
 `--verbose`. Cargo's own end decides whether such a run failed: where the failed tests of the
 report do not account for it, the last 64 KiB of those lines are shown.
 
+### `flui test --review` takes the bytes it showed
+
+What differs from a reference waits in `<target>/flui-pending`, which a run names to its tests
+(ADR-0610). `flui_driver::references` reads that store, compares, takes, refuses and drops, and draws the
+page of `--page`; this crate has no reader of its own. `commands/test/review.rs` shows and asks, over any
+reader and writer, so its tests need no terminal. `flui drive references` and the host of `flui mcp` hand the
+rows of the protocol the store of the project in the working directory (`commands::test::pending_of`), and
+neither connects to anything for them. That nothing is taken under `CI` is the driver's rule, whoever
+asks. `commands/test/goldens.rs` counts what waits at the end of a run, whether a test of it held a
+reference or not, and drops no change for that no test of it did (ADR-0610 §4).
+
 ### Interactivity is decided once, up front
 
 `ui::is_interactive()` requires a terminal on stdin and stderr and none of
@@ -1087,6 +1102,8 @@ report do not account for it, the last 64 KiB of those lines are shown.
 would prompt (the `create` wizard) or read hot-keys (`run`) consults it and
 fails with `CliError::NonInteractive` (exit 7) and a hint instead of blocking.
 A CI job that forgot the project name gets a one-line fix, not a hung runner.
+`flui test --review` lists what it would have asked of, says by `ui::unattended()` why it did not ask, and
+exits 1.
 
 ### Exit codes are a contract
 
@@ -1149,7 +1166,9 @@ under `script-src 'self'; style-src 'self'`: it links `flui.css` and loads
 `[web] base_href` as its `<base href>`, a checked `BaseHref` (absolute, plain
 segments, no escape: it cannot name another site), states `[web] description`
 and `[web] theme_color` escaped for their context, and asks for
-`viewport-fit=cover`, which the host's safe area needs. The manifest a build
+`viewport-fit=cover`, which the host's safe area needs, and for
+`<meta name="text-scale" content="scale">`, which gives the host the system's text
+scale and turns off the page zoom Chromium on Windows applies in its place. The manifest a build
 writes for a project that keeps none and the one `flui platform add web`
 scaffolds come from one renderer (`web_page::manifest`), which writes JSON
 through `serde_json`.

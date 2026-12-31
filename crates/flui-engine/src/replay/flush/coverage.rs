@@ -59,13 +59,12 @@ pub(super) fn run_needs_portable(
         // (`PipelineKey::for_tiles`).
         DrawRun::PathTiles(_) => false,
         DrawRun::ShaderFill(_) => segment.fill_pass(&run.kind) == Some(FillPass::Own),
-        // All gradient shaders apply SDF edge AA, including zero-radius
-        // rectangles. Neither corner radii nor the clip chain can rule out
-        // partial coverage; Paint::anti_alias is not carried by gradient
-        // instances.
+        // The shader smooths the edge of every other box, one with square corners too: neither corner
+        // radii nor the clip chain rules out partial coverage, and `Paint::anti_alias` is not carried
+        // by gradient instances.
         gradient => segment
             .gradient_spans(gradient)
-            .any(|(_, span)| needs_portable(device, span.blend)),
+            .any(|(_, span)| span.covers_in_part(run) && needs_portable(device, span.blend)),
     }
 }
 
@@ -272,7 +271,7 @@ pub(super) fn isolation_pass<'a>(
         })
     });
     let descriptor = wgpu::RenderPassDescriptor {
-        label: Some("Isolate paint and geometric coverage"),
+        label: None,
         color_attachments: &color_attachments,
         depth_stencil_attachment: attachments.depth.as_ref().map(|view| {
             wgpu::RenderPassDepthStencilAttachment {
@@ -288,14 +287,15 @@ pub(super) fn isolation_pass<'a>(
         occlusion_query_set: None,
         multiview_mask: None,
     };
+    let label = "Isolate paint and geometric coverage";
     let depth_use = DepthUse::from_present(attachments.depth.is_some());
     let mut pass = if attachments.multisampled.is_some() {
         // Each caller draws in the pass, so it never resolves without a draw.
-        encoder.begin_multisample_pass(&descriptor, None, depth_use)
+        encoder.begin_multisample_pass(label, &descriptor, None, depth_use)
     } else if depth_use == DepthUse::Strokes {
-        encoder.begin_stroke_depth_pass(&descriptor)
+        encoder.begin_stroke_depth_pass(label, &descriptor)
     } else {
-        encoder.begin_render_pass(&descriptor)
+        encoder.begin_render_pass(label, &descriptor)
     };
     pass.step_single_coverage(
         PassDepth::single_coverage(pass.depth_use()),
@@ -653,7 +653,7 @@ impl GpuReplay {
                     target,
                     &crop,
                     run.blend,
-                    TessellatedEdges::from_present(run.mesh.is_some()),
+                    TessellatedEdges::from_present(run.mesh().is_some()),
                     run.single_coverage,
                     |device, pipelines, pass| {
                         let (samples, depth) = (pass.samples(), pass.depth_use());
@@ -681,12 +681,12 @@ impl GpuReplay {
         run: &GradientRun,
         mesh: Option<&MeshBuffers>,
     ) -> std::ops::Range<u32> {
-        if let Some(range) = &run.mesh {
+        if let Some(range) = run.mesh() {
             mesh.expect("BUG: a segment with a mesh run uploads its gradient mesh")
                 .bind(pass);
             return range.clone();
         }
         self.quads.bind(pass);
-        self.quads.of_box()
+        self.quads.of_gradient(&run.form)
     }
 }

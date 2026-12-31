@@ -83,6 +83,23 @@ fn fills() -> Vec<(&'static str, Fill)> {
 /// Red-check: answer `BlendKey::of_mode` from `BlendKey::of_draw`, or ask `FillOutput::unclipped` of no fill in
 /// `output_of`, and the clip builds no pipeline; leave `is_unclipped` as it is in `name_slots` and the clip that
 /// cuts nothing builds one.
+///
+/// ```diff
+/// src/pipelines/variants.rs
+/// -        if mode == BlendMode::SrcOver && matches!(form, ClipForm::Unclipped | ClipForm::Scissor) {
+/// +        if false && mode == BlendMode::SrcOver && matches!(form, ClipForm::Unclipped | ClipForm::Scissor) {
+/// ```
+///
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -    if fill.is_unclipped {
+/// +    if false {
+/// ```
+///
+/// ```diff
+/// src/record/command_ir/clip_slots.rs
+/// -                fill.is_unclipped = name.slot.is_none();
+/// ```
 #[test]
 fn a_fill_nothing_cuts_shows_what_the_same_under_a_clip_does() {
     for (name, fill) in fills() {

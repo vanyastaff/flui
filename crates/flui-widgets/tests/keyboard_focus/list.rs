@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use flui_interaction::focus::{FocusCause, KeyEventResult};
 use flui_platform::input::keyboard::{Key, KeyPress, KeyState, NamedKey};
+use flui_protocol::inspect::InspectLevel;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_view::ViewExt;
 use flui_widgets::{
@@ -15,9 +16,14 @@ use flui_widgets::{
 };
 
 use super::{press, tab};
-use crate::common::{LaidOut, lay_out, tight};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 const ROW: f64 = 40.0;
+
+/// `content` in a window of 300 by 400.
+fn window(content: Column) -> Tester {
+    Tester::mount_in(content, TestWindow::new(WindowSpec::new(300, 400)))
+}
 
 /// A button labelled `label`, one row tall.
 fn button(label: String) -> flui_view::BoxedView {
@@ -29,11 +35,7 @@ fn button(label: String) -> flui_view::BoxedView {
 /// A `before` button, a list of `count` buttons in a 200 px
 /// scrollable, and an `after` button; and how many arrow keys the list's
 /// parent received.
-fn list_app(
-    count: usize,
-    scroll: &ScrollController,
-    focusable: bool,
-) -> (LaidOut, Rc<Cell<usize>>) {
+fn list_app(count: usize, scroll: &ScrollController, focusable: bool) -> (Tester, Rc<Cell<usize>>) {
     let outer = Rc::new(Cell::new(0));
     let arrows = Rc::clone(&outer);
     let list = ListView::builder(count, ROW, move |index| {
@@ -55,50 +57,55 @@ fn list_app(
             }
             KeyEventResult::Ignored
         });
-    let mut app = lay_out(
-        Column::new(vec![
-            button("before".to_owned()),
-            SizedBox::new(300.0, 200.0).child(parent).boxed(),
-            button("after".to_owned()),
-            Expanded::new(SizedBox::new(300.0, 0.0)).boxed(),
-        ]),
-        tight(300.0, 400.0),
-    );
-    app.enable_semantics();
+    let mut app = window(Column::new(vec![
+        button("before".to_owned()),
+        SizedBox::new(300.0, 200.0).child(parent).boxed(),
+        button("after".to_owned()),
+        Expanded::new(SizedBox::new(300.0, 0.0)).boxed(),
+    ]));
     settle(&mut app);
     (app, outer)
 }
 
-fn settle(app: &mut LaidOut) {
+/// How many rows the list of [`list_app`] has built, on the screen or off it.
+fn rows_built(app: &mut Tester) -> usize {
+    let widgets = app.inspect_widget_tree(InspectLevel::Summary);
+    assert!(!widgets.truncated, "the whole tree is read");
+    let buttons = widgets.nodes.iter().filter(|node| node.kind == "RawButton");
+    buttons.count() - ["before", "after"].len()
+}
+
+fn settle(app: &mut Tester) {
     for _ in 0..4 {
         app.pump();
     }
 }
 
 /// The label of the node the accessibility tree reports focused.
-fn focused(app: &LaidOut) -> Option<String> {
-    let tree = app.a11y_tree().expect("semantics enabled");
+fn focused(app: &mut Tester) -> Option<String> {
+    let tree = app.platform().accessibility_tree();
     tree.focus()
         .and_then(|node| node.label().map(ToOwned::to_owned))
 }
 
-fn key(app: &mut LaidOut, named: NamedKey) -> bool {
-    let manager = app.focus_manager();
-    let handled = app.enter_owner_scope(|| press(&manager, &Key::Named(named)));
+fn key(app: &mut Tester, named: NamedKey) -> bool {
+    let handled = press(app, &Key::Named(named));
     settle(app);
     handled
 }
 
-fn tab_once(app: &mut LaidOut) {
-    let manager = app.focus_manager();
-    let _ = app.enter_owner_scope(|| tab(&manager));
+fn tab_once(app: &mut Tester) {
+    let _ = tab(app);
     settle(app);
 }
 
 /// Which way the focus came to where it is: what a row that is entered at an end of its own, a
 /// native view, asks.
-fn came(app: &LaidOut) -> Option<FocusCause> {
-    app.focus_manager().primary_focus()?.focus_cause()
+fn came(app: &mut Tester) -> Option<FocusCause> {
+    app.platform()
+        .focus_manager()
+        .primary_focus()?
+        .focus_cause()
 }
 
 /// Tab stops once at the list, on its first row; the arrows, Page Down, End
@@ -109,37 +116,37 @@ pub(crate) fn list_keyboard_navigation() {
     let (mut app, outer) = list_app(10_000, &scroll, true);
 
     tab_once(&mut app);
-    assert_eq!(focused(&app).as_deref(), Some("before"));
+    assert_eq!(focused(&mut app).as_deref(), Some("before"));
     tab_once(&mut app);
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row0"),
         "Tab enters on the first row"
     );
 
     assert!(key(&mut app, NamedKey::ArrowDown));
-    assert_eq!(focused(&app).as_deref(), Some("row1"));
-    assert_eq!(came(&app), Some(FocusCause::Traversal));
+    assert_eq!(focused(&mut app).as_deref(), Some("row1"));
+    assert_eq!(came(&mut app), Some(FocusCause::Traversal));
     assert!(key(&mut app, NamedKey::ArrowUp));
-    assert_eq!(focused(&app).as_deref(), Some("row0"));
-    assert_eq!(came(&app), Some(FocusCause::TraversalBack));
+    assert_eq!(focused(&mut app).as_deref(), Some("row0"));
+    assert_eq!(came(&mut app), Some(FocusCause::TraversalBack));
     assert!(key(&mut app, NamedKey::ArrowUp));
     assert_eq!(
         outer.get(),
         0,
         "the first row keeps its up arrow: focus does not leave the list by direction"
     );
-    assert_eq!(focused(&app).as_deref(), Some("row0"));
+    assert_eq!(focused(&mut app).as_deref(), Some("row0"));
 
     // Five rows fit; Page Down first goes to the last fully visible one,
     // not a page past the focused row.
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert!(key(&mut app, NamedKey::ArrowDown));
-    assert_eq!(focused(&app).as_deref(), Some("row2"));
+    assert_eq!(focused(&mut app).as_deref(), Some("row2"));
     assert!(key(&mut app, NamedKey::PageDown));
-    assert_eq!(focused(&app).as_deref(), Some("row4"));
+    assert_eq!(focused(&mut app).as_deref(), Some("row4"));
     assert!(key(&mut app, NamedKey::PageDown));
-    let paged = focused(&app);
+    let paged = focused(&mut app);
     assert!(
         matches!(paged.as_deref(), Some("row8")),
         "a second Page Down moves a page past the edge; got {paged:?}"
@@ -151,31 +158,30 @@ pub(crate) fn list_keyboard_navigation() {
     let baseline_scroll = ScrollController::new();
     let (mut baseline, _) = list_app(10_000, &baseline_scroll, false);
 
-    let manager = app.focus_manager();
-    let _ = app.enter_owner_scope(|| super::down(&manager, &Key::Named(NamedKey::PageDown)));
+    let _ = super::down(&mut app, &Key::Named(NamedKey::PageDown));
     app.pump();
     for _ in 0..30 {
         let repeat = super::key(
             KeyState::Down(KeyPress::AutoRepeat),
             Key::Named(NamedKey::PageDown),
         );
-        let _ = app.enter_owner_scope(|| manager.dispatch_key_event(&repeat));
+        let _ = app.platform().key(repeat);
         app.pump();
-        let built = app.count_elements_by_view_type::<RawButton>() - 2;
+        let built = rows_built(&mut app);
         baseline_scroll
             .jump_to(scroll.pixels())
             .expect("no build is running");
         baseline.pump();
         baseline.pump();
-        let bound = baseline.count_elements_by_view_type::<RawButton>() - 2 + 1;
+        let bound = rows_built(&mut baseline) + 1;
         assert!(
             built <= bound,
             "{built} rows built; the pointer-scrolled list builds {bound} with the pinned row"
         );
     }
-    super::up(&manager, &Key::Named(NamedKey::PageDown));
+    super::up(&mut app, &Key::Named(NamedKey::PageDown));
     settle(&mut app);
-    let held = focused(&app).expect("a row holds focus");
+    let held = focused(&mut app).expect("a row holds focus");
     let reached: usize = held
         .strip_prefix("row")
         .and_then(|index| index.parse().ok())
@@ -184,39 +190,41 @@ pub(crate) fn list_keyboard_navigation() {
 
     assert!(key(&mut app, NamedKey::End));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row9999"),
         "End builds and focuses the last row"
     );
-    assert_eq!(came(&app), Some(FocusCause::Traversal), "built for it");
+    assert_eq!(came(&mut app), Some(FocusCause::Traversal), "built for it");
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert_eq!(outer.get(), 0, "the last row keeps its down arrow");
     assert!(key(&mut app, NamedKey::Home));
-    assert_eq!(focused(&app).as_deref(), Some("row0"));
-    assert_eq!(came(&app), Some(FocusCause::TraversalBack), "built for it");
+    assert_eq!(focused(&mut app).as_deref(), Some("row0"));
+    assert_eq!(
+        came(&mut app),
+        Some(FocusCause::TraversalBack),
+        "built for it"
+    );
 
     assert!(key(&mut app, NamedKey::ArrowDown));
     tab_once(&mut app);
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("after"),
         "Tab leaves after one stop"
     );
-    let manager = app.focus_manager();
-    let shift_tab = app.enter_owner_scope(|| {
-        super::chord(
-            &manager,
-            &Key::Named(NamedKey::Tab),
-            flui_platform::input::keyboard::Modifiers::SHIFT,
-        )
-    });
+    let shift_tab = super::chord(
+        &mut app,
+        &Key::Named(NamedKey::Tab),
+        flui_platform::input::keyboard::Modifiers::SHIFT,
+    );
     assert!(shift_tab);
     settle(&mut app);
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row1"),
         "Shift+Tab returns to the row the list remembers"
     );
+    app.finish();
 }
 
 /// The focused row stays focused, built and announced while the pointer
@@ -227,7 +235,7 @@ pub(crate) fn focused_row_is_pinned_while_scrolled_away() {
     tab_once(&mut app);
     tab_once(&mut app);
     assert!(key(&mut app, NamedKey::ArrowDown));
-    assert_eq!(focused(&app).as_deref(), Some("row1"));
+    assert_eq!(focused(&mut app).as_deref(), Some("row1"));
 
     scroll.jump_to(200_000.0).expect("no build is running");
     settle(&mut app);
@@ -237,17 +245,18 @@ pub(crate) fn focused_row_is_pinned_while_scrolled_away() {
         "the pointer's scroll stands: nothing scrolls the focused row back into view"
     );
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row1"),
         "the scrolled-away row keeps focus and its node"
     );
 
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row2"),
         "the arrow moves from the focused row, not from the viewport"
     );
+    app.finish();
 }
 
 /// A list that scrolls to reach a row it has not built moves through its
@@ -265,24 +274,20 @@ pub(crate) fn reaching_an_unbuilt_row_scrolls_through_the_nested_scroll_chain() 
     .controller(scroll.clone())
     .focusable(true)
     .semantics_label("Notes");
-    let mut app = lay_out(
-        Column::new(vec![
-            SizedBox::new(300.0, 200.0)
-                .child(NestedScroll::new(probe.connection(), list))
-                .boxed(),
-            Expanded::new(SizedBox::new(300.0, 0.0)).boxed(),
-        ]),
-        tight(300.0, 400.0),
-    );
-    app.enable_semantics();
+    let mut app = window(Column::new(vec![
+        SizedBox::new(300.0, 200.0)
+            .child(NestedScroll::new(probe.connection(), list))
+            .boxed(),
+        Expanded::new(SizedBox::new(300.0, 0.0)).boxed(),
+    ]));
     settle(&mut app);
     tab_once(&mut app);
-    assert_eq!(focused(&app).as_deref(), Some("row0"));
+    assert_eq!(focused(&mut app).as_deref(), Some("row0"));
     let _ = probe.take();
 
     assert!(key(&mut app, NamedKey::End));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row9999"),
         "End builds and focuses the last row"
     );
@@ -305,26 +310,23 @@ pub(crate) fn reaching_an_unbuilt_row_scrolls_through_the_nested_scroll_chain() 
         "the move is a sequence of its own: {:?}",
         probe.seen()
     );
+    app.finish();
 }
 
 /// The `before` and `after` buttons around an empty focusable list.
-fn empty_app() -> LaidOut {
+fn empty_app() -> Tester {
     let scroll = ScrollController::new();
     let list = ListView::builder(0, ROW, |_| None)
         .controller(scroll)
         .focusable(true)
         .semantics_label("Notes")
         .empty_label("No notes");
-    let mut app = lay_out(
-        Column::new(vec![
-            button("before".to_owned()),
-            SizedBox::new(300.0, 200.0).child(list).boxed(),
-            button("after".to_owned()),
-            Expanded::new(SizedBox::new(300.0, 0.0)).boxed(),
-        ]),
-        tight(300.0, 400.0),
-    );
-    app.enable_semantics();
+    let mut app = window(Column::new(vec![
+        button("before".to_owned()),
+        SizedBox::new(300.0, 200.0).child(list).boxed(),
+        button("after".to_owned()),
+        Expanded::new(SizedBox::new(300.0, 0.0)).boxed(),
+    ]));
     settle(&mut app);
     app
 }
@@ -335,9 +337,10 @@ pub(crate) fn an_empty_list_is_a_tab_stop_with_its_empty_label() {
     let mut app = empty_app();
     tab_once(&mut app);
     tab_once(&mut app);
-    assert_eq!(focused(&app).as_deref(), Some("No notes"));
+    assert_eq!(focused(&mut app).as_deref(), Some("No notes"));
     tab_once(&mut app);
-    assert_eq!(focused(&app).as_deref(), Some("after"));
+    assert_eq!(focused(&mut app).as_deref(), Some("after"));
+    app.finish();
 }
 
 /// The list's name is on its list node, with no separate label node beside
@@ -346,8 +349,8 @@ pub(crate) fn the_list_node_carries_the_list_name() {
     use flui_testing::a11y::Role;
 
     let scroll = ScrollController::new();
-    let (app, _) = list_app(10_000, &scroll, true);
-    let tree = app.a11y_tree().expect("semantics enabled");
+    let (mut app, _) = list_app(10_000, &scroll, true);
+    let tree = app.platform().accessibility_tree();
     let named: Vec<Role> = tree
         .nodes()
         .filter(|node| node.label() == Some("Notes"))
@@ -358,7 +361,7 @@ pub(crate) fn the_list_node_carries_the_list_name() {
     let mut empty = empty_app();
     tab_once(&mut empty);
     tab_once(&mut empty);
-    let tree = empty.a11y_tree().expect("semantics enabled");
+    let tree = empty.platform().accessibility_tree();
     let focus = tree.focus().expect("the empty list holds focus");
     assert_eq!(
         (focus.role(), focus.label()),
@@ -372,12 +375,14 @@ pub(crate) fn the_list_node_carries_the_list_name() {
         tree.describe()
     );
     assert_eq!(tree.find_all(Role::List).len(), 1, "{}", tree.describe());
+    app.finish();
+    empty.finish();
 }
 
 /// `before`, a 200 px scrollable `CustomScrollView` of a `header` button, a
 /// focusable sliver list of `count` buttons, then `after`; and how many
 /// arrow keys the scroll view's parent received.
-fn sliver_app(count: usize, scroll: &ScrollController) -> (LaidOut, Rc<Cell<usize>>) {
+fn sliver_app(count: usize, scroll: &ScrollController) -> (Tester, Rc<Cell<usize>>) {
     let outer = Rc::new(Cell::new(0));
     let arrows = Rc::clone(&outer);
     let rows = SliverList::new(
@@ -403,16 +408,12 @@ fn sliver_app(count: usize, scroll: &ScrollController) -> (LaidOut, Rc<Cell<usiz
             }
             KeyEventResult::Ignored
         });
-    let mut app = lay_out(
-        Column::new(vec![
-            button("before".to_owned()),
-            SizedBox::new(300.0, 200.0).child(parent).boxed(),
-            button("after".to_owned()),
-            Expanded::new(SizedBox::new(300.0, 0.0)).boxed(),
-        ]),
-        tight(300.0, 400.0),
-    );
-    app.enable_semantics();
+    let mut app = window(Column::new(vec![
+        button("before".to_owned()),
+        SizedBox::new(300.0, 200.0).child(parent).boxed(),
+        button("after".to_owned()),
+        Expanded::new(SizedBox::new(300.0, 0.0)).boxed(),
+    ]));
     settle(&mut app);
     (app, outer)
 }
@@ -427,65 +428,63 @@ pub(crate) fn sliver_keyboard_navigation() {
 
     tab_once(&mut app);
     tab_once(&mut app);
-    assert_eq!(focused(&app).as_deref(), Some("header"));
+    assert_eq!(focused(&mut app).as_deref(), Some("header"));
     tab_once(&mut app);
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row0"),
         "Tab enters the sliver on its first row"
     );
 
     assert!(key(&mut app, NamedKey::ArrowDown));
-    assert_eq!(focused(&app).as_deref(), Some("row1"));
+    assert_eq!(focused(&mut app).as_deref(), Some("row1"));
     assert!(key(&mut app, NamedKey::ArrowUp));
     assert!(key(&mut app, NamedKey::ArrowUp));
     assert_eq!(
-        (focused(&app).as_deref(), outer.get()),
+        (focused(&mut app).as_deref(), outer.get()),
         (Some("row0"), 0),
         "the first row keeps its up arrow: focus does not go to the header"
     );
 
     // The header takes 40 px, so four rows fit wholly under it.
     assert!(key(&mut app, NamedKey::PageDown));
-    assert_eq!(focused(&app).as_deref(), Some("row3"));
+    assert_eq!(focused(&mut app).as_deref(), Some("row3"));
 
     assert!(key(&mut app, NamedKey::End));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row999"),
         "End scrolls the last row into the band and focuses it"
     );
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert_eq!(
-        (focused(&app).as_deref(), outer.get()),
+        (focused(&mut app).as_deref(), outer.get()),
         (Some("row999"), 0),
         "the last row keeps its down arrow"
     );
     assert!(key(&mut app, NamedKey::Home));
-    assert_eq!(focused(&app).as_deref(), Some("row0"));
+    assert_eq!(focused(&mut app).as_deref(), Some("row0"));
 
     assert!(key(&mut app, NamedKey::ArrowDown));
     tab_once(&mut app);
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("after"),
         "Tab leaves the sliver after one stop"
     );
-    let manager = app.focus_manager();
-    let shift_tab = app.enter_owner_scope(|| {
-        super::chord(
-            &manager,
-            &Key::Named(NamedKey::Tab),
-            flui_platform::input::keyboard::Modifiers::SHIFT,
-        )
-    });
+    let shift_tab = super::chord(
+        &mut app,
+        &Key::Named(NamedKey::Tab),
+        flui_platform::input::keyboard::Modifiers::SHIFT,
+    );
     assert!(shift_tab);
     settle(&mut app);
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("row1"),
         "Shift+Tab returns to the row the sliver remembers"
     );
+    app.finish();
 }
 
 /// A tile 90 px square labelled `label`.
@@ -497,7 +496,7 @@ fn tile(label: String) -> flui_view::BoxedView {
 
 /// A focusable three-column grid of `count` tiles in a 270 px scrollable
 /// after a `before` button.
-fn grid_app(count: usize) -> LaidOut {
+fn grid_app(count: usize) -> Tester {
     let grid = GridView::builder(
         SliverGridDelegateWithFixedCrossAxisCount::new(3),
         count,
@@ -505,15 +504,11 @@ fn grid_app(count: usize) -> LaidOut {
     )
     .controller(ScrollController::new())
     .focusable(true);
-    let mut app = lay_out(
-        Column::new(vec![
-            button("before".to_owned()),
-            SizedBox::new(270.0, 270.0).child(grid).boxed(),
-            Expanded::new(SizedBox::new(270.0, 0.0)).boxed(),
-        ]),
-        tight(270.0, 400.0),
-    );
-    app.enable_semantics();
+    let mut app = window(Column::new(vec![
+        button("before".to_owned()),
+        SizedBox::new(270.0, 270.0).child(grid).boxed(),
+        Expanded::new(SizedBox::new(270.0, 0.0)).boxed(),
+    ]));
     settle(&mut app);
     app
 }
@@ -526,52 +521,53 @@ pub(crate) fn grid_keyboard_navigation() {
     let mut app = grid_app(3_001);
     tab_once(&mut app);
     tab_once(&mut app);
-    assert_eq!(focused(&app).as_deref(), Some("tile0"));
+    assert_eq!(focused(&mut app).as_deref(), Some("tile0"));
 
     assert!(key(&mut app, NamedKey::ArrowRight));
-    assert_eq!(focused(&app).as_deref(), Some("tile1"));
+    assert_eq!(focused(&mut app).as_deref(), Some("tile1"));
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("tile4"),
         "Down moves a row of three"
     );
     assert!(key(&mut app, NamedKey::ArrowRight));
     assert!(key(&mut app, NamedKey::ArrowRight));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("tile5"),
         "Right stops at the row's edge"
     );
     assert!(key(&mut app, NamedKey::ArrowUp));
     assert!(key(&mut app, NamedKey::ArrowUp));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("tile2"),
         "Up stops at the top row"
     );
     assert!(key(&mut app, NamedKey::ArrowLeft));
-    assert_eq!(focused(&app).as_deref(), Some("tile1"));
+    assert_eq!(focused(&mut app).as_deref(), Some("tile1"));
 
     // Three rows fit: Page Down goes to the last visible row, same column.
     assert!(key(&mut app, NamedKey::PageDown));
-    assert_eq!(focused(&app).as_deref(), Some("tile7"));
+    assert_eq!(focused(&mut app).as_deref(), Some("tile7"));
 
     assert!(key(&mut app, NamedKey::End));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("tile3000"),
         "End scrolls the last tile into the band and focuses it"
     );
     assert!(key(&mut app, NamedKey::ArrowUp));
     assert!(key(&mut app, NamedKey::ArrowRight));
-    assert_eq!(focused(&app).as_deref(), Some("tile2998"));
+    assert_eq!(focused(&mut app).as_deref(), Some("tile2998"));
     assert!(key(&mut app, NamedKey::ArrowDown));
     assert_eq!(
-        focused(&app).as_deref(),
+        focused(&mut app).as_deref(),
         Some("tile3000"),
         "a column past the short last row lands on its last tile"
     );
     assert!(key(&mut app, NamedKey::ArrowDown));
-    assert_eq!(focused(&app).as_deref(), Some("tile3000"));
+    assert_eq!(focused(&mut app).as_deref(), Some("tile3000"));
+    app.finish();
 }

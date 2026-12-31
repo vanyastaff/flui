@@ -6,12 +6,15 @@ use flui_platform::{
         Code, ImeComposition, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
     },
 };
+use flui_protocol::geometry::LogicalPoint;
+use flui_semantics::NumericRange;
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_widgets::{
     Actions, CallbackAction, CallbackShortcuts, Focus, Intent, Shortcuts, SingleActivator,
 };
-use flui_widgets::{EditableText, SizedBox, TextEditingController};
+use flui_widgets::{EditableText, Semantics, SizedBox, Slider, TextEditingController};
 use std::{cell::Cell, rc::Rc};
 
 struct Command;
@@ -79,6 +82,19 @@ impl Fixture {
             .with_modifiers(modifiers),
         ));
     }
+}
+
+/// A slider at 25 of 0 to 100, by tens, which has the focus from a press where its thumb is, and
+/// tells `on_changed` what it is asked to be.
+fn pressed_slider(on_changed: impl Fn(f64) + 'static) -> Tester {
+    let range = NumericRange::try_new(25.0, 0.0, 100.0, 10.0).expect("valid range");
+    let slider = Slider::new(range).on_changed(move |_, value| on_changed(value));
+    let mut t = Tester::mount_in(
+        Semantics::new().label("Volume").child(slider),
+        TestWindow::new(WindowSpec::new(100, 32)),
+    );
+    t.perform(&tap_at(LogicalPoint::new(25.0, 16.0)));
+    t
 }
 
 pub(crate) fn explicit_altgraph_character_reaches_text_instead_of_a_command() {
@@ -248,10 +264,7 @@ pub(crate) fn locks_release_repeat_and_next_operation_preserve_existing_behavior
 }
 
 pub(crate) fn lock_states_do_not_disable_slider_navigation() {
-    use crate::common::{lay_out, tight};
     use flui_platform::input::keyboard::NamedKey;
-    use flui_semantics::NumericRange;
-    use flui_widgets::Slider;
     use std::cell::RefCell;
     let mut failures = Vec::new();
     for locks in [
@@ -266,15 +279,9 @@ pub(crate) fn lock_states_do_not_disable_slider_navigation() {
     ] {
         let proposals = Rc::new(RefCell::new(Vec::new()));
         let observed = Rc::clone(&proposals);
-        let laid = lay_out(
-            Slider::new(NumericRange::try_new(25.0, 0.0, 100.0, 10.0).expect("valid range"))
-                .on_changed(move |_, value| observed.borrow_mut().push(value)),
-            tight(100.0, 32.0),
-        );
-        laid.dispatch_pointer_down(25.0, 16.0);
-        laid.dispatch_pointer_up(25.0, 16.0);
+        let mut t = pressed_slider(move |value| observed.borrow_mut().push(value));
         assert!(
-            laid.focus_manager().primary_focus().is_some(),
+            t.platform().focus_manager().primary_focus().is_some(),
             "actual pointer focus"
         );
         proposals.borrow_mut().clear();
@@ -285,12 +292,13 @@ pub(crate) fn lock_states_do_not_disable_slider_navigation() {
             EventTime::from_nanos(1),
         )
         .with_modifiers(locks);
-        let handled = laid.focus_manager().dispatch_key_event(&event).is_handled();
+        let handled = t.platform().key(event);
         let values = proposals.borrow().clone();
         eprintln!("slider {locks:?}: handled={handled}, proposals={values:?}");
         if !handled || values != [35.0] {
             failures.push((locks, handled, values));
         }
+        t.finish();
     }
     assert!(
         failures.is_empty(),
@@ -575,7 +583,6 @@ pub(crate) fn altgraph_word_aliases_preserve_character_movement() {
 }
 
 pub(crate) fn source_composition_preserves_editing_and_submit() {
-    use crate::common::harness::mount;
     for key in [
         Key::character("का"),
         Key::Named(NamedKey::Backspace),
@@ -591,13 +598,12 @@ pub(crate) fn source_composition_preserves_editing_and_submit() {
         let node = FocusNode::with_debug_label("source composition field");
         let submitted = Rc::new(Cell::new(0));
         let observed = Rc::clone(&submitted);
-        let harness = mount(
+        let mut t = Tester::mount(
             EditableText::new(controller.clone(), Rc::clone(&node))
                 .semantic_label("Field")
                 .on_submitted(move |_, _| observed.set(observed.get() + 1)),
         );
         let _ = node.request_focus();
-        let manager = harness.focus_manager();
         let event = KeyEvent::new(
             KeyState::Down(KeyPress::First),
             key.clone(),
@@ -606,36 +612,33 @@ pub(crate) fn source_composition_preserves_editing_and_submit() {
         )
         .with_composition(ImeComposition::Active);
         assert!(
-            !manager.dispatch_key_event(&event).is_handled(),
+            !t.platform().key(event),
             "native composition default for {key:?}"
         );
         assert_eq!(controller.text(), "seed", "{key:?}");
         assert_eq!(controller.selection(), 2..2, "{key:?}");
         assert_eq!(submitted.get(), 0, "{key:?}");
-        assert!(
-            manager
-                .dispatch_key_event(&KeyEvent::new(
-                    KeyState::Down(KeyPress::First),
-                    Key::character("z"),
-                    Code::KeyZ,
-                    EventTime::from_nanos(2)
-                ))
-                .is_handled()
-        );
+        assert!(t.platform().key(KeyEvent::new(
+            KeyState::Down(KeyPress::First),
+            Key::character("z"),
+            Code::KeyZ,
+            EventTime::from_nanos(2)
+        )));
         assert_eq!(controller.text(), "sezed", "healthy next input for {key:?}");
+        t.finish();
     }
     // A source flag does not replace the field's independently owned IME range.
     let controller = TextEditingController::new();
     let node = FocusNode::with_debug_label("controller-owned composition");
-    let harness = crate::common::harness::mount_with_ime(EditableText::new(
-        controller.clone(),
-        Rc::clone(&node),
-    ));
+    let mut t = Tester::mount(
+        EditableText::new(controller.clone(), Rc::clone(&node)).semantic_label("Field"),
+    );
     let _ = node.request_focus();
-    harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-        text: "ni".into(),
-        cursor: Some((0, 2)),
-    });
+    t.platform()
+        .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+            text: "ni".into(),
+            cursor: Some((0, 2)),
+        }));
     assert_eq!(controller.composing_range(), Some(0..2));
     let event = KeyEvent::new(
         KeyState::Down(KeyPress::First),
@@ -644,36 +647,29 @@ pub(crate) fn source_composition_preserves_editing_and_submit() {
         EventTime::from_nanos(1),
     )
     .with_composition(ImeComposition::Inactive);
-    assert!(
-        harness
-            .focus_manager()
-            .dispatch_key_event(&event)
-            .is_handled()
-    );
+    assert!(t.platform().key(event.clone()));
     assert_eq!(controller.text(), "ni");
     assert_eq!(
         controller.composing_range(),
         Some(0..2),
         "Inactive source cannot cancel controller composition"
     );
-    harness.dispatch_ime(&flui_platform::ImeEvent::Commit("你".into()));
+    t.platform()
+        .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Commit(
+            "你".into(),
+        )));
     assert_eq!(controller.text(), "你");
     assert!(!controller.is_composing());
-    assert!(
-        harness
-            .focus_manager()
-            .dispatch_key_event(&event)
-            .is_handled()
-    );
+    assert!(t.platform().key(event));
     assert_eq!(
         controller.text(),
         "你x",
         "normal typing resumes after real commit"
     );
+    t.finish();
 }
 
 pub(crate) fn source_composition_leaves_traversal_and_activation_unclaimed() {
-    use crate::common::harness::mount;
     use flui_widgets::{ActivateIntent, Row};
     for key in [
         Key::Named(NamedKey::Tab),
@@ -684,7 +680,7 @@ pub(crate) fn source_composition_leaves_traversal_and_activation_unclaimed() {
         let right = FocusNode::with_debug_label("source composition right");
         let activations = Rc::new(Cell::new(0));
         let observed = Rc::clone(&activations);
-        let harness = mount(
+        let mut t = Tester::mount(
             Actions::new(Row::new((
                 Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&left)),
                 Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&right)),
@@ -694,7 +690,6 @@ pub(crate) fn source_composition_leaves_traversal_and_activation_unclaimed() {
             })),
         );
         let _ = left.request_focus();
-        let manager = harness.focus_manager();
         let event = KeyEvent::new(
             KeyState::Down(KeyPress::First),
             key.clone(),
@@ -702,9 +697,8 @@ pub(crate) fn source_composition_leaves_traversal_and_activation_unclaimed() {
             EventTime::from_nanos(1),
         );
         assert!(
-            !manager
-                .dispatch_key_event(&event.clone().with_composition(ImeComposition::Active))
-                .is_handled(),
+            !t.platform()
+                .key(event.clone().with_composition(ImeComposition::Active)),
             "native default for {key:?}"
         );
         assert!(
@@ -713,28 +707,24 @@ pub(crate) fn source_composition_leaves_traversal_and_activation_unclaimed() {
         );
         assert_eq!(activations.get(), 0, "composition cannot activate: {key:?}");
         // Space activates on its release, so the healthy press is both halves.
-        let pressed = manager.dispatch_key_event(&event).is_handled();
-        let released = manager
-            .dispatch_key_event(&KeyEvent::new(
-                KeyState::Up,
-                key.clone(),
-                Code::Unidentified,
-                EventTime::from_nanos(2),
-            ))
-            .is_handled();
+        let pressed = t.platform().key(event);
+        let released = t.platform().key(KeyEvent::new(
+            KeyState::Up,
+            key.clone(),
+            Code::Unidentified,
+            EventTime::from_nanos(2),
+        ));
         assert!(pressed || released, "healthy next key: {key:?}");
         if key == Key::Named(NamedKey::Tab) {
             assert!(right.has_primary_focus());
         } else {
             assert_eq!(activations.get(), 1);
         }
+        t.finish();
     }
 }
 
 pub(crate) fn slider_glyph_and_composition_policy() {
-    use crate::common::{lay_out, tight};
-    use flui_semantics::NumericRange;
-    use flui_widgets::Slider;
     use std::cell::RefCell;
     let aliases = Modifiers::ALT_GRAPH | Modifiers::CONTROL | Modifiers::ALT;
     for (key, modifiers, composition, expected) in [
@@ -789,15 +779,8 @@ pub(crate) fn slider_glyph_and_composition_policy() {
     ] {
         let proposals = Rc::new(RefCell::new(Vec::new()));
         let observed = Rc::clone(&proposals);
-        let laid = lay_out(
-            Slider::new(NumericRange::try_new(25.0, 0.0, 100.0, 10.0).expect("valid range"))
-                .on_changed(move |_, value| observed.borrow_mut().push(value)),
-            tight(100.0, 32.0),
-        );
-        laid.dispatch_pointer_down(25.0, 16.0);
-        laid.dispatch_pointer_up(25.0, 16.0);
+        let mut t = pressed_slider(move |value| observed.borrow_mut().push(value));
         proposals.borrow_mut().clear();
-        let manager = laid.focus_manager();
         let event = KeyEvent::new(
             KeyState::Down(KeyPress::First),
             key.clone(),
@@ -807,7 +790,7 @@ pub(crate) fn slider_glyph_and_composition_policy() {
         .with_modifiers(modifiers)
         .with_composition(composition);
         assert_eq!(
-            manager.dispatch_key_event(&event).is_handled(),
+            t.platform().key(event),
             expected.is_some(),
             "{key:?}, {modifiers:?}, {composition:?}"
         );
@@ -815,31 +798,24 @@ pub(crate) fn slider_glyph_and_composition_policy() {
             &*proposals.borrow(),
             &expected.into_iter().collect::<Vec<_>>()
         );
-        assert!(
-            !manager
-                .dispatch_key_event(&KeyEvent::new(
-                    KeyState::Up,
-                    Key::Named(NamedKey::ArrowRight),
-                    Code::ArrowRight,
-                    EventTime::from_nanos(2)
-                ))
-                .is_handled()
-        );
-        assert!(
-            manager
-                .dispatch_key_event(&KeyEvent::new(
-                    KeyState::Down(KeyPress::First),
-                    Key::Named(NamedKey::ArrowRight),
-                    Code::ArrowRight,
-                    EventTime::from_nanos(3)
-                ))
-                .is_handled()
-        );
+        assert!(!t.platform().key(KeyEvent::new(
+            KeyState::Up,
+            Key::Named(NamedKey::ArrowRight),
+            Code::ArrowRight,
+            EventTime::from_nanos(2)
+        )));
+        assert!(t.platform().key(KeyEvent::new(
+            KeyState::Down(KeyPress::First),
+            Key::Named(NamedKey::ArrowRight),
+            Code::ArrowRight,
+            EventTime::from_nanos(3)
+        )));
         assert_eq!(
             proposals.borrow().last(),
             Some(&35.0),
             "healthy next slider key"
         );
+        t.finish();
     }
 }
 

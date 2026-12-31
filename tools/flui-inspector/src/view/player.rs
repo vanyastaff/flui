@@ -10,6 +10,7 @@ use flui::scheduler::TaskToken;
 
 use super::film_pane::FilmPane;
 use super::picture_pane::PicturePane;
+use super::skin::Toggle;
 use super::step_pane::StepPane;
 use super::steps_pane::StepsPane;
 use super::tree_pane::TreePane;
@@ -157,24 +158,24 @@ impl StatelessView for Bar {
         let place = deck.place.get(ctx);
         let sides = [Side::Before, Side::After].map(|side| {
             let deck = deck.clone();
-            FilterChip::new(Text::new(side.name()))
+            Toggle::new(Text::new(side.name()))
                 .identifier(side.name().to_lowercase())
                 .selected(side == place.side)
                 .on_selected(move |ctx, _| deck.turn(ctx, side))
         });
         let elements = deck.elements;
         let listed = [("Steps", false), ("Elements", true)].map(|(name, lists)| {
-            FilterChip::new(Text::new(name))
+            Toggle::new(Text::new(name))
                 .identifier(name.to_lowercase())
                 .selected(lists == elements.get(ctx))
                 .on_selected(move |ctx, _| elements.set(ctx, lists))
         });
         let reads = deck.reads;
-        let reads = FilterChip::new(Text::new("Readings"))
+        let reads = Toggle::new(Text::new("Readings"))
             .identifier("reads")
             .selected(reads.get(ctx))
             .on_selected(move |ctx, listed| reads.set(ctx, listed));
-        let group = |chips: Vec<FilterChip>| {
+        let group = |chips: Vec<Toggle>| {
             Row::new(chips)
                 .spacing(6.0)
                 .main_axis_size(MainAxisSize::Min)

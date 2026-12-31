@@ -933,7 +933,7 @@ pub(super) fn harness_paragraph_reads_the_children_of_a_silenced_text() {
             .tree()
             .iter()
             .filter_map(|(_, node)| node.config().text_content())
-            .map(|content| content.runs().len())
+            .map(flui_semantics::TextContent::run_count)
             .sum();
         assert_eq!(published > 0, is_published, "{name}");
     }

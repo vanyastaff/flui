@@ -1,6 +1,7 @@
 //! [`CustomMultiChildLayout`] and [`LayoutId`] — delegate multi-child layout
 //! to a [`MultiChildLayoutDelegate`].
 
+use std::borrow::Cow;
 use std::fmt;
 use std::rc::Rc;
 
@@ -17,15 +18,15 @@ use crate::support::generic_render_view_element;
 /// Metadata for identifying one child inside a [`CustomMultiChildLayout`].
 #[derive(Clone, Debug)]
 pub struct LayoutId {
-    id: String,
+    id: Cow<'static, str>,
     child: BoxedView,
     site: CreationSite,
 }
 
 impl LayoutId {
-    /// Marks `child` with a layout identifier.
+    /// Marks `child` with a layout identifier. A constant one is not copied.
     #[track_caller]
-    pub fn new(id: impl Into<String>, child: impl IntoView) -> Self {
+    pub fn new(id: impl Into<Cow<'static, str>>, child: impl IntoView) -> Self {
         Self {
             id: id.into(),
             child: child.into_view().boxed(),
@@ -55,7 +56,7 @@ impl ParentDataView for LayoutId {
         &self,
         parent_data: &mut Self::ParentData,
     ) -> flui_rendering::RenderUpdateImpact {
-        if parent_data.id.as_deref() == Some(self.id.as_str()) {
+        if parent_data.id.as_ref() == Some(&self.id) {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         parent_data.id = Some(self.id.clone());

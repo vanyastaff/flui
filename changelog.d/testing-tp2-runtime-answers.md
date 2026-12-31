@@ -104,8 +104,7 @@
 - The driver chooses a gesture's path once, from the call's `via`, the session's policy and the
   lane, and a gesture the app's agent serves goes to it carrying that path as its `via`, required
   when the policy requires it; a call that prefers `os` with no lane falls back to synthetic and is
-  the agent's. This holds for the driver's `Window`, `Element` and `ElementLocator` handles and for
-  `element.scroll_until`.
+  the agent's. This holds for the driver's `Window` and for `element.scroll_until`.
 - `input.inject` plays `flui_protocol::input::plan`'s timeline: its bounds and refusals are the
   plan's, each step of a move is one event stamped at its planned instant, and a move that names no
   duration lasts a step (16 ms).

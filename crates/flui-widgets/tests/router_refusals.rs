@@ -11,13 +11,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::matcher::{exists, gone};
-use flui_testing::scenario::{Tester, find};
+use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_widgets::__test_access::NavigatorHandle;
 use flui_widgets::prelude::*;
 use flui_widgets::{
     BlockerCause, BlockerDecision, Guard, NavigationBlocker, Nested, Outlet, PageHandle,
-    PopOutcome, PopScope, PopupRoute, Recheck, Restore, RouterError,
+    PageTransitions, ParallaxPageTransition, PopOutcome, PopScope, PopupRoute, Recheck, Restore,
+    RouterError,
 };
 
 #[derive(Routable, Debug, Clone, PartialEq)]
@@ -199,8 +201,22 @@ fn a_page_leaves_with_the_go_its_blocker_let_through() {
     t.finish();
 }
 
-/// `/draft`, whose blocker blocks every edit, and what it was asked about.
+/// `/`, `/draft`, whose blocker blocks every edit, and what it was asked about.
 fn unsaved(guard: impl Fn() -> bool + 'static) -> (Tester, Rc<Page>) {
+    unsaved_in(vec![AppRoute::Home, AppRoute::Draft], move |to| {
+        if *to == AppRoute::Draft && !guard() {
+            Guard::Refuse
+        } else {
+            Guard::Allow
+        }
+    })
+}
+
+/// [`unsaved`] with `/draft` somewhere in `stack`.
+fn unsaved_in(
+    stack: Vec<AppRoute>,
+    guard: impl Fn(&AppRoute) -> Guard<AppRoute> + 'static,
+) -> (Tester, Rc<Page>) {
     let page = Rc::new(Page::default());
     let shown = Rc::clone(&page);
     let router = Router::new(
@@ -220,15 +236,10 @@ fn unsaved(guard: impl Fn() -> bool + 'static) -> (Tester, Rc<Page>) {
                 .boxed()
         },
     )
-    .restore(Restore::new(vec![AppRoute::Home, AppRoute::Draft]))
-    .guard(move |change| {
-        if *change.to() == AppRoute::Draft && !guard() {
-            Guard::Refuse
-        } else {
-            Guard::Allow
-        }
-    });
-    let mut t = Tester::mount(router);
+    .restore(Restore::new(stack))
+    .guard(move |change| guard(change.to()));
+    let transitions = PageTransitions::new(router).page(Rc::new(ParallaxPageTransition::new()));
+    let mut t = Tester::mount(transitions);
     t.settle();
     (t, page)
 }
@@ -271,6 +282,52 @@ fn a_recheck_takes_a_page_its_blocker_would_hold() {
     assert_eq!(router.stack(), [AppRoute::Home]);
     assert!(page.asked.borrow().is_empty());
     t.expect(&find::text("Draft"), gone());
+    t.finish();
+}
+
+/// Where the guard sends the Router from what a `recheck` took off, no blocker
+/// is asked either: a page with unsaved work that comes on top would hold the
+/// Router back from the page to sign in on.
+#[test]
+fn a_rechecks_redirect_asks_no_blocker() {
+    let signed_in = Rc::new(Cell::new(true));
+    let session = Rc::clone(&signed_in);
+    let stack = vec![AppRoute::Home, AppRoute::Draft, AppRoute::Sent];
+    let (mut t, page) = unsaved_in(stack, move |to| match to {
+        AppRoute::Sent if !session.get() => Guard::Redirect(AppRoute::Home),
+        _ => Guard::Allow,
+    });
+    t.settle();
+    let router = page.router.take().expect("the page read its router");
+    signed_in.set(false);
+
+    assert_eq!(router.recheck(), Ok(Recheck::Redirected));
+    t.settle();
+
+    assert_eq!(router.stack(), [AppRoute::Home]);
+    assert!(page.asked.borrow().is_empty());
+    t.finish();
+}
+
+/// The last page of a Router stays whatever is asked of it, so its blocker does
+/// not hear of an edit that takes nothing.
+#[test]
+fn the_blocker_of_the_last_page_hears_of_no_edit() {
+    let (mut t, page) = unsaved_in(vec![AppRoute::Draft], |_| Guard::Allow);
+    let own = page.handle.take().expect("the page has a handle");
+    let router = page.router.take().expect("the page read its router");
+
+    assert_eq!(own.dismiss(), Ok(false));
+    assert_eq!(router.pop(), Ok(false));
+    let finger = HeldPointer::touch();
+    let at = |x| LogicalPoint::new(x, 150.0);
+    finger.press(&mut t, at(4.0));
+    finger.sweep(&mut t, &[at(120.0), at(260.0), at(520.0)]);
+    finger.release(&mut t);
+    t.settle();
+
+    assert!(page.asked.borrow().is_empty());
+    assert_eq!(router.stack(), [AppRoute::Draft]);
     t.finish();
 }
 

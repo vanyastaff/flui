@@ -7,9 +7,6 @@
 //! them; a move lasts one input step ([`STEP`]) before its frame, and the waits after a move
 //! count that step in. Each well holds a label, as an application's well shows content a reader
 //! can speak.
-//!
-//! One test stays on the widget harness: a well without a frame clock, which the scenario
-//! tester's window always installs.
 
 use std::time::Duration;
 
@@ -23,6 +20,7 @@ use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{Alignment, DrawOp, TrackTime};
 use flui_sdk::platform::{MotionPreference, SystemPreferences};
+use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -31,8 +29,6 @@ use flui_sdk::widgets::{
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
-
-use crate::common::{lay_out, tight};
 
 const WIDTH: f64 = 100.0;
 const HEIGHT: f64 = 40.0;
@@ -392,7 +388,9 @@ pub fn reduced_motion_paints_the_state_layer_without_a_wave() {
 /// A press near the shared edge of two adjacent wells paints nothing inside
 /// the other well: the wave is clipped to its own well.
 pub fn a_wave_never_paints_inside_the_adjacent_well() {
-    let row = Row::new(vec![well().into_view().boxed(), well().into_view().boxed()]);
+    let beside = SizedBox::new(WIDTH, HEIGHT).child(Text::new("Beside"));
+    let beside = InkWell::new().child(beside).on_tap(|_| {});
+    let row = Row::new(vec![well().into_view().boxed(), beside.into_view().boxed()]);
     let mut t = mount_wide(tinted(row), 2 * WIDTH as u32);
     down(&mut t, WIDTH - 5.0, HEIGHT / 2.0);
     t.pump_for(ms(100));
@@ -679,34 +677,16 @@ pub fn a_primary_release_under_another_button_ends_the_press() {
 
 /// Without a frame clock a wave cannot grow, so a press shows on the state
 /// layer, as under reduced motion.
-///
-/// Stays on the widget harness: its subject is a well under a detached `VsyncScope`, and the
-/// scenario tester's window installs its own frame clock, which a test does not wrap.
 pub fn a_well_without_a_frame_clock_shows_the_pressed_layer() {
-    let mut laid = lay_out(VsyncScope::detached(tinted(well())), tight(WIDTH, HEIGHT));
-    laid.pump_for(ms(16));
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.tick();
-    laid.pump_for(ms(16));
-    let layers: Vec<f64> = laid
-        .draw_ops()
-        .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::RRect { paint, .. } if paint.color.with_opacity(1.0) == TINT => {
-                Some(f64::from(paint.color.opacity()))
-            }
-            _ => None,
-        })
-        .collect();
-    let waves = laid
-        .draw_ops()
-        .into_iter()
-        .filter(|command| matches!(command.op, DrawOp::Circle { .. }))
-        .count();
-    assert_eq!(waves, 0, "no wave without a clock");
-    assert_eq!(layers.len(), 1, "one state layer: {layers:?}");
-    assert_close(layers[0], 0.10, "pressed state-layer alpha");
-    laid.dispatch_pointer_up(50.0, 20.0);
+    let mut t = mount(VsyncScope::detached(tinted(well())));
+    down(&mut t, 50.0, 20.0);
+    t.pump();
+    assert_eq!(waves(&mut t), [], "no wave without a clock");
+    let shown = layers(&mut t);
+    assert_eq!(shown.len(), 1, "one state layer: {shown:?}");
+    assert_close(shown[0], 0.10, "pressed state-layer alpha");
+    lift(&mut t);
+    t.finish();
 }
 
 /// Once a hover and a press have settled, the well records exactly what it
@@ -750,8 +730,9 @@ pub fn a_settled_well_detaches_its_painter() {
 pub fn a_hover_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let painted = |t: &mut Tester| {
-        let painters =
-            (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+        let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+            node.configuration().painter().is_some()
+        });
         painters.into_iter().any(|(_, painted)| painted)
     };
     assert!(!painted(&mut t));
@@ -780,6 +761,13 @@ pub fn a_hover_fades_with_no_frame_of_the_tree() {
 
 /// A press grows its wave, holds it at its last radius and fades it at the release, each with no
 /// frame from the tree on the way; the painter comes off once the fade ends.
+///
+/// Red-check: a wave that has grown is told so while it fades
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/paint/settled_tracks.rs
+/// -            if rests && !was_shown() && !hears_later() {
+/// +            if rests && !was_shown() {
+/// ```
 pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let still = |t: &mut Tester| {
@@ -818,7 +806,9 @@ pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
 
     t.pump_for(ms(100));
     t.pump_for(ms(16));
-    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+        node.configuration().painter().is_some()
+    });
     assert!(
         painters.iter().all(|(_, painted)| !painted),
         "the painter came off"
@@ -846,7 +836,9 @@ pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
 
 /// Whether a painter is attached.
 fn attached(t: &mut Tester) -> bool {
-    let painters = (t.frame()).read_all::<RenderCustomPaint, bool>(|node| node.painter().is_some());
+    let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+        node.configuration().painter().is_some()
+    });
     painters.into_iter().any(|(_, painted)| painted)
 }
 
@@ -996,7 +988,17 @@ pub fn a_state_of_another_colour_is_entered_in_its_own_time() {
 
 /// A hover is entered in its own time after a stronger state that showed nothing.
 ///
-/// Red-check: remember the states whose colour is none, and the hover is on its way at 40 ms.
+/// Red-check: remember the states whose colour is none, and the hover that follows one is on
+/// its way at 40 ms.
+/// ```diff
+/// src/ripple.rs
+/// -                self.layer_states_shown.set(if target.is_transparent() {
+/// -                    WidgetStates::default()
+/// -                } else {
+/// -                    effective
+/// -                });
+/// +                self.layer_states_shown.set(effective);
+/// ```
 pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
     let hovered = Color::BLUE.with_opacity(0.1);
     let states = WidgetStatesController::default();
@@ -1016,6 +1018,14 @@ pub fn a_hover_after_a_state_that_shows_nothing_is_entered_in_its_own_time() {
     states.update(WidgetState::Hovered, true);
     t.pump_for(ms(40));
     assert_eq!(resting(&mut t), Some(hovered));
+    // And again while the layer still fades out, before the well lets it go.
+    states.update(WidgetState::Dragged, true);
+    states.update(WidgetState::Hovered, false);
+    t.pump_for(ms(40));
+    states.update(WidgetState::Dragged, false);
+    states.update(WidgetState::Hovered, true);
+    t.pump_for(ms(40));
+    assert_eq!(resting(&mut t), Some(hovered), "entered during the fade");
     t.finish();
 }
 

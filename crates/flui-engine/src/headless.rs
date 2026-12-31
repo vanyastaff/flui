@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 
-use flui_layer::LayerTree;
+use flui_layer::{LayerTree, TrackTime};
 
 use crate::{
     device::readback::drain,
@@ -48,7 +48,7 @@ pub struct HeadlessRenderer {
     capture: RefCell<Capture>,
     /// The adapter the device was made on, read once: it never changes, and
     /// a read during a capture would otherwise find `capture` borrowed.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     adapter: wgpu::AdapterInfo,
 }
 
@@ -118,7 +118,7 @@ impl HeadlessRenderer {
 
     fn over(mut context: GpuContext) -> Self {
         context.expect_captures(CAPTURE_FORMAT);
-        #[cfg(feature = "testing")]
+        #[cfg(any(test, feature = "testing"))]
         let adapter = context.adapter_info();
         Self {
             capture: RefCell::new(Capture {
@@ -129,7 +129,7 @@ impl HeadlessRenderer {
                 last_slot: None,
                 mint: SlotMint::default(),
             }),
-            #[cfg(feature = "testing")]
+            #[cfg(any(test, feature = "testing"))]
             adapter,
         }
     }
@@ -154,7 +154,7 @@ impl HeadlessRenderer {
     /// when the readback's copy does not finish in time; otherwise [`Error`]
     /// when the render pass fails.
     pub fn render_scene(&self, scene: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
-        self.render_content(scene, size)
+        self.render_content(scene, size, TrackTime::REST)
     }
 
     /// [`render_scene`](Self::render_scene) for a tree the caller keeps, made
@@ -166,13 +166,14 @@ impl HeadlessRenderer {
         self.render_content(
             &flui_layer::Scene::from_version(flui_layer::SceneVersion::from_tree(tree)),
             size,
+            TrackTime::REST,
         )
     }
 
     /// The adapter this renderer draws on, as wgpu reports it: its name and
     /// driver info are how a golden names the one adapter its references
     /// were drawn on (ADR-0400 §6).
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter
@@ -282,7 +283,7 @@ impl HeadlessRenderer {
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active.
     #[cfg(feature = "testing")]
-    pub(crate) fn take_pass_times(&self) -> Result<Vec<crate::device::timestamps::PassTime>> {
+    pub(crate) fn take_pass_times(&self) -> Result<Vec<flui_foundation::GpuPassTime>> {
         let mut capture = self
             .capture
             .try_borrow_mut()
@@ -290,7 +291,8 @@ impl HeadlessRenderer {
         let Some(slot) = capture.last_slot else {
             return Ok(Vec::new());
         };
-        Ok(capture.context.take_pass_times(slot).1)
+        let times = capture.context.take_pass_times(slot);
+        Ok(times.map_or_else(Vec::new, |times| times.passes))
     }
 
     /// Borrows the underlying [`GpuContext`] and [`SlotMint`] for
@@ -345,7 +347,7 @@ impl HeadlessRenderer {
             {
                 *last_slot = Some(slot);
             }
-            context.render_slot(slot, scene)?;
+            context.render_slot(slot, scene, TrackTime::REST)?;
             let raw = context.read_slot_bytes(slot, 8)?;
             let mut out = Vec::with_capacity(raw.len() / 8);
             for px in raw.as_chunks::<8>().0 {
@@ -364,7 +366,12 @@ impl HeadlessRenderer {
         Ok(pixels)
     }
 
-    fn render_content(&self, content: &flui_layer::Scene, size: (u32, u32)) -> Result<Vec<u8>> {
+    fn render_content(
+        &self,
+        content: &flui_layer::Scene,
+        size: (u32, u32),
+        at: TrackTime,
+    ) -> Result<Vec<u8>> {
         let mut capture = self
             .capture
             .try_borrow_mut()
@@ -392,7 +399,7 @@ impl HeadlessRenderer {
             {
                 *last_slot = Some(slot);
             }
-            context.render_slot(slot, content)?;
+            context.render_slot(slot, content, at)?;
             context.read_slot(slot)
         })();
         // A capture is synchronous, so it returns once its work has retired,
@@ -426,8 +433,10 @@ impl flui_layer::testing::Rasterize for HeadlessRenderer {
         &self,
         tree: &LayerTree,
         size: (u32, u32),
+        at: TrackTime,
     ) -> std::result::Result<Vec<u8>, flui_layer::testing::RasterizeError> {
-        Ok(self.render_layer_tree(tree, size)?)
+        let version = flui_layer::SceneVersion::from_tree(tree);
+        Ok(self.render_content(&flui_layer::Scene::from_version(version), size, at)?)
     }
 }
 

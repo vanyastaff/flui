@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::json;
 
 use super::TestOptions;
+use super::goldens;
 use super::harness_args::HarnessArgs;
 use super::harness_report::{Case, Failure, HarnessReport, Outcome, Reported, Totals};
 use super::instrumentation::Instrumentation;
@@ -507,6 +508,7 @@ impl<'a> Run<'a> {
             reason: None,
             duration_ms: Some(super::millis(ran.took)),
             attempts: (ran.attempts > 1).then_some(ran.attempts),
+            unverified: goldens::unverified(&ran.goldens, self.project.directory()),
         };
         if case.outcome == Outcome::Passed && self.args.shows_passed_output {
             self.narration.output(&case, &ran.printed.text);
@@ -581,6 +583,7 @@ impl<'a> Run<'a> {
                         reason: reasons.remove(name).flatten(),
                         duration_ms: None,
                         attempts: None,
+                        unverified: Vec::new(),
                     }));
                 }
             }

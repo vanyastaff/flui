@@ -429,7 +429,9 @@ fn matrix_mesh() {
 
 #[test]
 fn matrix_image() {
-    let image = test_sprite_image();
+    // Of an odd side: drawn over an even count of pixels, no pixel's centre falls between two of
+    // its texels, where each card takes the one it likes.
+    let image = test_sprite_image::<17>();
     let white = Paint::fill(Color::WHITE);
     let paints = [
         (

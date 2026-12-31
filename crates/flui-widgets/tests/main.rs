@@ -38,10 +38,12 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod motion_tracks;
 mod nested_scroll;
+mod no_alternative;
 mod phone_screen;
 mod pointer_vocabulary;
 mod random_trees;
 mod refresh_indicator;
+mod reorder_model;
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
@@ -92,6 +94,8 @@ mod blend_group;
 mod block_semantics;
 #[path = "branches.rs"]
 mod branches;
+#[path = "branches_model.rs"]
+mod branches_model;
 #[path = "carousel.rs"]
 mod carousel;
 #[path = "child_form.rs"]
@@ -126,12 +130,19 @@ mod directionality_dependency;
 mod dismissible;
 #[path = "drag_and_drop.rs"]
 mod drag_and_drop;
+mod drag_model;
 #[path = "editable_text.rs"]
 mod editable_text;
 #[path = "editable_text_apple_keys.rs"]
 mod editable_text_apple_keys;
+#[path = "editable_text_clicks.rs"]
+mod editable_text_clicks;
 #[path = "editable_text_clipboard.rs"]
 mod editable_text_clipboard;
+#[path = "editable_text_composing.rs"]
+mod editable_text_composing;
+#[path = "editable_text_directions.rs"]
+mod editable_text_directions;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -142,6 +153,8 @@ mod editable_text_handles;
 mod editable_text_history;
 #[path = "editable_text_lines.rs"]
 mod editable_text_lines;
+#[path = "editable_text_page.rs"]
+mod editable_text_page;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -158,6 +171,8 @@ mod editing_value;
 mod equal_views;
 #[path = "field_chips.rs"]
 mod field_chips;
+#[path = "field_model.rs"]
+mod field_model;
 #[path = "filtered.rs"]
 mod filtered;
 #[path = "first_click.rs"]
@@ -178,6 +193,8 @@ mod geometry_observer;
 mod gesture_detector;
 #[path = "gesture_detector_advanced.rs"]
 mod gesture_detector_advanced;
+#[path = "gesture_model.rs"]
+mod gesture_model;
 #[path = "grid.rs"]
 mod grid;
 mod haptics;
@@ -219,6 +236,8 @@ mod lazy_grid;
 #[path = "lazy_list.rs"]
 mod lazy_list;
 mod lazy_window_cap;
+#[path = "list_model.rs"]
+mod list_model;
 #[path = "list_wheel.rs"]
 mod list_wheel;
 #[path = "listenable_relays.rs"]
@@ -283,8 +302,12 @@ mod page_route;
 mod page_transitions;
 #[path = "page_view.rs"]
 mod page_view;
+#[path = "page_view_changes.rs"]
+mod page_view_changes;
 #[path = "page_view_events.rs"]
 mod page_view_events;
+#[path = "pages_model.rs"]
+mod pages_model;
 #[path = "parent_data_ancestry.rs"]
 mod parent_data_ancestry;
 #[path = "particles.rs"]
@@ -301,6 +324,8 @@ mod routable_derive;
 #[path = "router.rs"]
 mod router;
 mod router_guard;
+#[path = "router_model.rs"]
+mod router_model;
 #[path = "router_nextgen.rs"]
 mod router_nextgen;
 mod router_refusals;
@@ -309,6 +334,8 @@ mod run_depth;
 mod run_popups;
 #[path = "scene3d_view.rs"]
 mod scene3d_view;
+#[path = "scene_gestures.rs"]
+mod scene_gestures;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
 #[path = "scroll.rs"]
@@ -337,6 +364,8 @@ mod selection_area_handles;
 )]
 #[path = "selection_area_input.rs"]
 mod selection_area_input;
+#[path = "selection_area_keys.rs"]
+mod selection_area_keys;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -351,6 +380,8 @@ mod selection_area_nested;
 )]
 #[path = "selection_menu.rs"]
 mod selection_menu;
+#[path = "selection_model.rs"]
+mod selection_model;
 #[path = "selection_toolbar_placement.rs"]
 mod selection_toolbar_placement;
 #[expect(
@@ -416,6 +447,7 @@ mod tap_region;
 #[path = "text.rs"]
 mod text;
 mod text_anchor;
+mod text_cut;
 #[path = "text_field.rs"]
 mod text_field;
 #[path = "text_field_widget.rs"]
@@ -446,10 +478,14 @@ mod unchanged_child;
 mod url_owner;
 #[path = "varied_extent_list.rs"]
 mod varied_extent_list;
+#[path = "video.rs"]
+mod video;
 #[path = "visibility.rs"]
 mod visibility;
 #[path = "visibility_observer.rs"]
 mod visibility_observer;
+#[path = "web_page.rs"]
+mod web_page;
 #[path = "widgets_app.rs"]
 mod widgets_app;
 #[path = "widgets_app_router.rs"]

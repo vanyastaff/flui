@@ -75,6 +75,9 @@ pub trait WidgetsLocalizations: Any + fmt::Debug {
     /// (Flutter 3.50.1's `MaterialLocalizations.backButtonTooltip`, which both
     /// read, "Back" in English).
     fn back_button_label(&self) -> &'static str;
+    /// Label of the button that opens a page's drawer (Flutter 3.50.4's
+    /// `MaterialLocalizations.openAppDrawerTooltip`).
+    fn open_navigation_menu_label(&self) -> &'static str;
     /// Tooltip and accessible name of the button that deletes the item it sits
     /// in, such as a chip's delete button (Flutter 3.50.1's
     /// `MaterialLocalizations.deleteButtonTooltip` in
@@ -188,6 +191,9 @@ impl WidgetsLocalizations for DefaultWidgetsLocalizations {
     }
     fn back_button_label(&self) -> &'static str {
         "Back"
+    }
+    fn open_navigation_menu_label(&self) -> &'static str {
+        "Open navigation menu"
     }
     fn delete_button_tooltip(&self) -> &'static str {
         "Delete"

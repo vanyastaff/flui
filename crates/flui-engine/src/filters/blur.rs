@@ -12,9 +12,8 @@ use flui_painting::paint::{BlurAxis, LineStep, TileMode};
 pub(crate) use pipeline::BlurPipeline;
 
 use crate::{
-    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
-    graph::PassTarget,
-    record::blur_plan::{ALL_TAPS, BlurPass, BlurPlan, BlurStep, NEAR_TAPS, Texels, line_taps},
+    filters::sheet::{Between, StepDraw},
+    record::blur_plan::{ALL_TAPS, BlurPass, BlurPlan, BlurStep, NEAR_TAPS, line_taps},
     resources::uniform_pool::UniformPool,
 };
 
@@ -209,92 +208,87 @@ impl<'a> Drawn<'a> {
     }
 }
 
-/// The GPU borrows one blur's passes encode through.
-pub(crate) struct BlurEncoder<'a> {
-    pub(crate) pipeline: &'a BlurPipeline,
-    pub(crate) uniform_pool: &'a mut UniformPool,
-    pub(crate) device: &'a wgpu::Device,
-    pub(crate) encoder: &'a mut crate::device::encoder::FrameEncoder,
+/// What the shader reads for pass `index` of `plan`, drawn as `drawn`. Where it is `shared`, no read
+/// leaves its own part of the source.
+fn uniforms(
+    plan: &BlurPlan,
+    index: usize,
+    drawn: &Drawn<'_>,
+    shared: Option<Between>,
+) -> blur::BlurUniforms {
+    let pass = &plan.passes()[index];
+    let (scale, mut origin) = pass.target.onto(pass.source);
+    let (width, height) = pass.source.size();
+    let interior_of = |[left, top, right, bottom]: [f32; 4]| {
+        let reach = drawn.reach;
+        [
+            left + 0.5 + reach[0],
+            top + 0.5 + reach[1],
+            right - 0.5 - reach[0],
+            bottom - 0.5 - reach[1],
+        ]
+    };
+    // Only the first pass reads the input, whose content the tile mode extends. The rest find every
+    // place on their source, past whose edge its last texel stands for all beyond it: the sampler
+    // clamps to the edge of a texture, and the shader to that of a part of one.
+    let mut content = plan.content();
+    let mut tile_mode = plan.tile_mode();
+    let size = shared.map_or((width, height), |shared| shared.source_size);
+    if let Some(shared) = shared {
+        let [across, down] = shared.source_at.map(|at| at as f32);
+        if index == 0 {
+            let [left, top, right, bottom] = content;
+            content = [left + across, top + down, right + across, bottom + down];
+        } else {
+            content = [across, down, across + width as f32, down + height as f32];
+            tile_mode = TileMode::Clamp;
+        }
+        for axis in 0..2 {
+            origin[axis] +=
+                shared.source_at[axis] as f32 - shared.target_at[axis] as f32 * scale[axis];
+        }
+    }
+    let interior = if index == 0 || shared.is_some() {
+        interior_of(content)
+    } else {
+        [f32::MIN, f32::MIN, f32::MAX, f32::MAX]
+    };
+    blur::BlurUniforms::new(
+        scale,
+        origin,
+        content,
+        interior,
+        [1.0 / size.0 as f32, 1.0 / size.1 as f32],
+        drawn.direction,
+        encode_tile_mode(tile_mode),
+        u32::from(drawn.kernel.is_far),
+        drawn.kernel.centre,
+        0.0,
+        drawn
+            .kernel
+            .taps
+            .map(|[offset, weight]| [offset, weight, 0.0, 0.0]),
+    )
 }
 
-/// Encodes the passes of `plan` over `source` into `targets`, one a pass in
-/// its order, and returns what the last one holds.
-pub(crate) fn apply_blur(
+/// Pass `index` of `plan`, where its textures are shared `between` tiles.
+pub(super) fn draw<'a>(
     plan: &BlurPlan,
-    source: &wgpu::TextureView,
-    targets: &[PassTarget],
-    gpu: BlurEncoder<'_>,
-) -> Texels {
-    assert_eq!(
-        targets.len(),
-        plan.passes().len(),
-        "BUG: a blur's caller binds one target per pass of its plan"
-    );
-    let BlurEncoder {
-        pipeline,
-        uniform_pool,
-        device,
-        encoder,
-    } = gpu;
-    uniform_pool.begin_batch();
-    let mut read = source;
-    for (index, (pass, target)) in plan.passes().iter().zip(targets).enumerate() {
-        let drawn = Drawn::of(pass, plan, pipeline);
-        let (scale, origin) = pass.target.onto(pass.source);
-        // Only the first pass reads the input, whose content the tile mode
-        // extends; the rest find every place on their source.
-        let interior = if index == 0 {
-            let reach = drawn.reach;
-            let [left, top, right, bottom] = plan.content();
-            [
-                left + 0.5 + reach[0],
-                top + 0.5 + reach[1],
-                right - 0.5 - reach[0],
-                bottom - 0.5 - reach[1],
-            ]
-        } else {
-            [f32::MIN, f32::MIN, f32::MAX, f32::MAX]
-        };
-        let (width, height) = pass.source.size();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "a texture's side is far under 2^24 texels"
-        )]
-        let texel = [1.0 / width as f32, 1.0 / height as f32];
-        let uniform = blur::BlurUniforms::new(
-            scale,
-            origin,
-            plan.content(),
-            interior,
-            texel,
-            drawn.direction,
-            encode_tile_mode(plan.tile_mode()),
-            u32::from(drawn.kernel.is_far),
-            drawn.kernel.centre,
-            0.0,
-            drawn
-                .kernel
-                .taps
-                .map(|[offset, weight]| [offset, weight, 0.0, 0.0]),
-        );
-        encode_single_source_filter(
-            SingleSourceFilterPass {
-                label: drawn.label,
-                pipeline: drawn.pipeline,
-                bind_group_layout: &pipeline.bind_group_layout,
-                sampler: &pipeline.sampler,
-                uniform_bytes: cast_slice(&[uniform]),
-                source: read,
-                target,
-            },
-            uniform_pool,
-            device,
-            encoder,
-        );
-        read = &target.view;
+    index: usize,
+    between: Option<Between>,
+    pipeline: &'a BlurPipeline,
+    uniform_pool: &mut UniformPool,
+) -> StepDraw<'a> {
+    let drawn = Drawn::of(&plan.passes()[index], plan, pipeline);
+    let uniforms = uniforms(plan, index, &drawn, between);
+    StepDraw {
+        label: drawn.label,
+        pipeline: drawn.pipeline,
+        layout: &pipeline.bind_group_layout,
+        uniforms: uniform_pool.alloc(cast_slice(&[uniforms])),
+        sampler: Some(&pipeline.sampler),
+        lookup: None,
     }
-    uniform_pool.end_batch();
-    plan.result()
 }
 
 #[cfg(test)]

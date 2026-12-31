@@ -8,7 +8,7 @@
 //! registers beside the window's own: it answers the input messages and the
 //! precision touchpad's hit test and pacing timer, and keeps each window's
 //! input (`InputWindow`: its message clock, pointer registry, touchpad
-//! viewport, hover, modifiers and the keys a keystroke leaves behind) in
+//! viewport, hover and the keys a keystroke leaves behind) in
 //! itself, keyed by the window's identity, from the class's announcement of
 //! the window to its destruction. The steps of the window's own procedure the
 //! input follows (its size, focus, paint and DPI, the modal size-and-move
@@ -61,6 +61,10 @@ use windows::Win32::{
     },
 };
 
+#[cfg(windows)]
+use self::native_views::OfAView;
+#[cfg(windows)]
+use self::raw::Origin;
 use crate::input::assembly::NativeContact;
 #[cfg(windows)]
 use crate::input::assembly::{Assembled, ContactRegistry, NativeSurface};
@@ -77,13 +81,6 @@ use crate::owner::{window_delivery::WindowDelivery, windows::AppHooks};
 use flui_foundation::PopupId;
 #[cfg(windows)]
 use flui_foundation::geometry::{DevicePixelRatio, Point};
-#[cfg(windows)]
-use flui_platform::input::keyboard::Modifiers;
-
-#[cfg(windows)]
-use self::native_views::OfAView;
-#[cfg(windows)]
-use self::raw::Origin;
 #[cfg(windows)]
 use keystroke_queue::{
     drain_dead_char, drain_translated_chars, restore_translated_sys_chars,
@@ -199,8 +196,6 @@ struct InputWindow {
     /// What its pointer messages are read into. Taken out while one is read:
     /// a message that arrives meanwhile reads into buffers of its own.
     pointer_reads: Cell<raw::pointer::PointerReads>,
-    /// The keyboard modifiers its last key message carried.
-    modifiers: Cell<Modifiers>,
     /// Its pointer contacts and devices.
     registry: RefCell<ContactRegistry>,
     /// The precision touchpad's DirectManipulation viewport; empty when it
@@ -217,6 +212,10 @@ struct InputWindow {
     pressed_as: RefCell<crate::input::keys::PressedAs<(u16, bool)>>,
     /// The presses of its keys, which no window system names.
     key_presses: RefCell<crate::input::presses::Presses<()>>,
+    /// Whether the Print Screen key is down by a `WM_KEYDOWN`: Windows sends one
+    /// only for a key a program sends, and for the key itself its `WM_KEYUP`
+    /// alone (`raw::print_screen_press`).
+    print_screen_down: Cell<bool>,
     /// Physical keys held down whose press an input method took
     /// (`VK_PROCESSKEY`): their release is no key either.
     keys_taken_by_input_method: RefCell<raw::HeldKeys>,
@@ -259,11 +258,11 @@ impl InputWindow {
             hovered: Cell::new(false),
             caption_hover: Cell::new(None),
             pointer_reads: Cell::default(),
-            modifiers: Cell::new(Modifiers::NONE),
             touchpad: direct_manipulation::TouchpadSlot::default(),
             pending_high_surrogate: Cell::new(None),
             pressed_as: RefCell::default(),
             key_presses: RefCell::default(),
+            print_screen_down: Cell::new(false),
             keys_taken_by_input_method: RefCell::default(),
             popups: RefCell::default(),
             gone: Cell::new(false),
@@ -805,9 +804,6 @@ impl InputWindows {
                         // other messages.
                         let time = ctx.message_clock.message_time();
 
-                        // Track modifiers.
-                        ctx.modifiers.set(raw::message_modifiers());
-
                         // A key the input method took is its composition,
                         // not a key: nothing is dispatched for it, and no
                         // character is drained, so what a legacy input
@@ -823,6 +819,9 @@ impl InputWindows {
                         // released where its release went unseen.
                         taken.release(key.scan_code, key.extended);
                         drop(taken);
+                        if self::keys::is_print_screen(key.vk) {
+                            ctx.print_screen_down.set(true);
+                        }
 
                         // Merge the fully-translated character(s) for this
                         // keystroke into the keydown. The message loop runs
@@ -907,8 +906,6 @@ impl InputWindows {
                 WM_KEYUP | WM_SYSKEYUP => {
                     if let Some(ctx) = ctx {
                         let time = ctx.message_clock.message_time();
-                        // Track modifiers.
-                        ctx.modifiers.set(raw::message_modifiers());
 
                         // The release of a key whose press the input method
                         // took is no key either, under `VK_PROCESSKEY` or its
@@ -922,6 +919,20 @@ impl InputWindows {
                             .release(key.scan_code, key.extended);
                         if taken {
                             return Some(DefWindowProcW(hwnd, msg, wparam, lparam));
+                        }
+
+                        if self::keys::is_print_screen(key.vk)
+                            && !ctx.print_screen_down.replace(false)
+                        {
+                            let press = ctx.settle_pressed_as(
+                                key.scan_code,
+                                key.extended,
+                                raw::print_screen_press(key, time),
+                            );
+                            ctx.delivery.dispatch_input(press);
+                            if !ctx.is_current() {
+                                return Some(LRESULT(0));
+                            }
                         }
 
                         use raw::key_up_event;
@@ -1484,6 +1495,7 @@ impl InputWindow {
         // The touchpad first: its manipulation ends through the registry.
         self.cancel_touchpad(hwnd);
         self.key_presses.borrow_mut().keyboard_left(|()| true);
+        self.print_screen_down.set(false);
         let time = EventTime::from_nanos(self.message_clock.message_time());
         let cancels =
             self.registry

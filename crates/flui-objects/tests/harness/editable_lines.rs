@@ -24,7 +24,7 @@ use flui_rendering::testing::{
     update_render_object,
 };
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset};
-use flui_semantics::MAX_RUN_CHARACTERS;
+use flui_semantics::{MAX_RUN_CHARACTERS, PlacedTextBlock, PlacedTextRun, TextContent};
 
 /// How far two `f32` line boxes may stand apart.
 const EPS: f64 = 1e-2;
@@ -698,9 +698,9 @@ pub(super) fn harness_editable_lines_publish_each_line_where_it_is_painted() {
         .find_map(|(_, node)| node.config().text_content())
         .expect("the field publishes its text");
     let lines: Vec<&str> = text.split('\n').collect();
-    assert_eq!(content.runs().len(), lines.len());
+    assert_eq!(content.run_count(), lines.len());
     let mut start = 0;
-    for (index, (published, words)) in content.runs().iter().zip(&lines).enumerate() {
+    for (index, (published, words)) in content.runs().zip(&lines).enumerate() {
         let end = start + words.len();
         let painted = read(&widths, |editable| {
             editable.local_rect_for_range(start..end)
@@ -767,10 +767,149 @@ pub(super) fn harness_editable_lines_cut_a_long_line_into_runs() {
             .expect("the field publishes its text");
         let runs: Vec<_> = content
             .runs()
-            .iter()
             .map(|run| (run.line(), run.byte_range()))
             .collect();
         assert_eq!(runs, expected);
+    }
+}
+
+/// The text the field publishes: a change that keeps lines keeps what was said of them.
+fn published(run: &FrameRun) -> TextContent {
+    let owner = run.owner().semantics_owner().expect("semantics enabled");
+    let mut nodes = owner.tree().iter();
+    nodes
+        .find_map(|(_, node)| node.config().text_content().cloned())
+        .expect("the field publishes its text")
+}
+
+/// The runs of a field that was changed are those of a field made as it is now, whichever of its
+/// blocks kept theirs: an edit keeps all but the blocks it lays out again, and a width that wraps
+/// their lines elsewhere, another caret, alignment or direction keeps none.
+pub(super) fn harness_editable_lines_publish_what_a_new_field_would() {
+    type Change = Box<dyn FnOnce(&mut RenderEditable) -> RenderUpdateImpact>;
+    /// How many of the published blocks are not ones published before.
+    #[derive(Clone, Copy, Debug)]
+    enum New {
+        One,
+        AtMostOne,
+        All,
+    }
+    let mounted = |field: RenderEditable, width: f64| {
+        let mut run = RenderTester::mount(box_node(field))
+            .with_constraints(BoxConstraints::loose(Size::new(width, f64::INFINITY)))
+            .with_semantics_enabled()
+            .run_frame();
+        run.pump();
+        run
+    };
+    // An empty line among the others, whose run is as large as the caret.
+    let text = format!("{}\n\n{}", numbered(150), numbered(150));
+    let of = |text: &str| field(text, FieldLines::many(..));
+    let becomes = |text: &str| -> Change {
+        let text = text.to_owned();
+        Box::new(move |field| field.set_text(&text, &[], &TextStyle::default()))
+    };
+    let edited = text.replacen("line 140", "line forty", 1);
+    let cut = text.replacen("line 20\n", "", 1);
+    let mut cases: Vec<(String, Change, RenderEditable, f64, New)> = vec![
+        (
+            "a word typed".to_owned(),
+            becomes(&edited),
+            of(&edited),
+            WIDE,
+            New::One,
+        ),
+        (
+            "a line cut".to_owned(),
+            becomes(&cut),
+            of(&cut),
+            WIDE,
+            New::One,
+        ),
+        (
+            "a width that wraps every line".to_owned(),
+            Box::new(|_| RenderUpdateImpact::NONE),
+            of(&text),
+            30.0,
+            New::All,
+        ),
+        (
+            "a wider and taller caret".to_owned(),
+            Box::new(|field| field.set_caret_size(5.0, 30.0)),
+            of(&text).with_caret_width(5.0).with_caret_height(30.0),
+            WIDE,
+            New::All,
+        ),
+        (
+            "lines moved to the end".to_owned(),
+            Box::new(|field| field.set_text_align(TextAlign::End)),
+            of(&text).with_text_align(TextAlign::End),
+            WIDE,
+            New::All,
+        ),
+        (
+            "the other direction".to_owned(),
+            Box::new(|field| field.set_text_direction(TextDirection::Rtl)),
+            RenderEditable::new(text.as_str(), TextStyle::default(), TextDirection::Rtl)
+                .with_caret_height(None)
+                .with_lines(FieldLines::many(..), None),
+            WIDE,
+            New::All,
+        ),
+    ];
+    // Wherever the text is cut after a break, its last block has the line the break opens.
+    let ends = text.match_indices('\n').map(|(at, _)| at + 1);
+    for end in ends.skip(100).take(33) {
+        let short = &text[..end];
+        let name = format!("the text cut at byte {end}");
+        cases.push((name, becomes(short), of(short), WIDE, New::AtMostOne));
+    }
+    for (name, change, made, width, expected) in cases {
+        let mut run = mounted(of(&text), WIDE);
+        let before = published(&run);
+        let root = run.root();
+        run.owner_mut()
+            .set_root_constraints(Some(BoxConstraints::loose(Size::new(width, f64::INFINITY))));
+        update_render_object::<RenderEditable>(run.owner_mut(), root, change);
+        run.pump();
+        let after = published(&run);
+        let made = published(&mounted(made, width));
+        assert_eq!(after.run_count(), made.run_count(), "{name}");
+        for (told, new) in after.runs().zip(made.runs()) {
+            let read = |run: &PlacedTextRun<'_>| {
+                let place = (run.line(), run.byte_range(), run.direction());
+                let within = (
+                    run.character_positions().to_vec(),
+                    run.word_starts().to_vec(),
+                );
+                (run.text().to_owned(), place, within)
+            };
+            assert_eq!(read(&told), read(&new), "{name}");
+            // The blocks of the two are cut elsewhere, and a line's place in its block is an `f32`.
+            let (told, new) = (told.rect(), new.rect());
+            for (told, new) in [
+                (told.left(), new.left()),
+                (told.top(), new.top()),
+                (told.right(), new.right()),
+                (told.bottom(), new.bottom()),
+            ] {
+                assert!((told - new).abs() < EPS, "{name}: {told}, {new}");
+            }
+        }
+        let blocks = after.blocks();
+        let kept =
+            |at: &&PlacedTextBlock| before.blocks().iter().any(|was| was.block().is(at.block()));
+        let new = blocks.len() - blocks.iter().filter(kept).count();
+        assert!(blocks.len() > 2, "{name}: {} blocks", blocks.len());
+        let as_expected = match expected {
+            New::One => new == 1,
+            New::AtMostOne => new <= 1,
+            New::All => new == blocks.len(),
+        };
+        assert!(
+            as_expected,
+            "{name}: {new} new blocks, expected {expected:?}"
+        );
     }
 }
 

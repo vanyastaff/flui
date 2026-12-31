@@ -45,7 +45,8 @@ type Configure = Rc<dyn Fn(SliverTable) -> SliverTable>;
 ///
 /// The columns, the cells and the look are [`DataTable`](crate::DataTable)'s, with these differences:
 ///
-/// - A row is 48 logical pixels tall, or as tall as the style says, and the text of a cell or of a
+/// - A row is 48 logical pixels tall, or as tall as the style says, and the table is not scrolled
+///   sideways: the text of a cell or of a
 ///   heading that is too narrow for it ends in an ellipsis. Where the style lets a row be taller
 ///   than its least height, it is as tall as its tallest cell. A row that would have no height is
 ///   48 logical pixels tall.
@@ -287,9 +288,11 @@ impl StatelessView for SliverDataTable {
         // The two are there without a decoration too: one that comes or goes keeps the rows.
         let decoration = style.decoration.clone().unwrap_or_default();
         let (behind, border) = around_the_heading(decoration);
-        DecoratedSliver::new(border)
-            .foreground()
-            .child(DecoratedSliver::new(behind).child(table))
+        look.limited(
+            DecoratedSliver::new(border)
+                .foreground()
+                .child(DecoratedSliver::new(behind).child(table)),
+        )
     }
 }
 

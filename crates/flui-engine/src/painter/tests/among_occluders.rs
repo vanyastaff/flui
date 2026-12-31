@@ -1,8 +1,10 @@
 //! The pass whose occluders hide what lies beneath them takes every kind of draw that has a
 //! twin for it (ADR-0427 §3), and shows what the ordered pass shows.
 
+use std::iter::zip;
+
 use super::{clip_frames::Stage, *};
-use crate::tests::support::shaped_paragraph;
+use crate::tests::support::shaped_and_filled;
 use flui_foundation::geometry::{Offset, Point, RRect, Radius};
 use flui_painting::{
     BlurSigma, BoxShadowSide, FontCollection, ShapedParagraph,
@@ -28,14 +30,16 @@ fn fill(red: u8, green: u8, blue: u8) -> Paint {
 
 /// The texture of an application, which [`Stage::lend`] fills.
 const TEXTURE: TextureId = TextureId::new(10);
+/// Its two texels, the second translucent.
+const HALF_SEEN: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 120];
 
-fn styled(text: &str, style: TextStyle) -> Arc<ShapedParagraph> {
+fn styled(text: &str, style: TextStyle) -> (Arc<ShapedParagraph>, flui_painting::GlyphFill) {
     let text = TextSpan::styled(text.to_owned(), style.with_font_size(20.0));
-    shaped_paragraph(&FontCollection::new(), text)
+    shaped_and_filled(&FontCollection::new(), text)
 }
 
 fn words(text: &str) -> Arc<ShapedParagraph> {
-    styled(text, TextStyle::new())
+    styled(text, TextStyle::new()).0
 }
 
 /// A page and a card on it, which hide what is painted before them.
@@ -79,7 +83,7 @@ fn kinds() -> Vec<(&'static str, Draw)> {
     let masked = opaque.clone();
     let text = words("Turned");
     let gradient = LinearGradient::horizontal([Color::RED, Color::BLUE]);
-    let shaded_text = styled("Shaded", TextStyle::new().with_gradient(gradient));
+    let (shaded_text, shade) = styled("Shaded", TextStyle::new().with_gradient(gradient));
     let elliptical = RRect::from_rect_and_corners(
         area,
         Radius::elliptical(30.0, 10.0),
@@ -114,7 +118,7 @@ fn kinds() -> Vec<(&'static str, Draw)> {
         (
             "text in a gradient",
             Box::new(move |painter| {
-                painter.draw_paragraph(&shaded_text, Point::new(0.0, 0.0), Color::BLACK);
+                painter.draw_paragraph(&shaded_text, Point::ZERO, shade.clone());
             }),
         ),
         (
@@ -237,10 +241,12 @@ fn around_the_card(painter: &mut FramePainter, text: &Arc<ShapedParagraph>, draw
     painter.draw_paragraph(text, Point::new(120.0, 120.0), Color::WHITE);
 }
 
+/// Holds two frames of a page to a level a channel: the shaders of the two passes state one coverage
+/// in terms of their own, and Metal and WARP round it apart at an edge.
 fn assert_same(what: &str, shared: &[u8], ordered: &[u8]) {
-    let differing: Vec<_> = std::iter::zip(shared.as_chunks::<4>().0, ordered.as_chunks::<4>().0)
+    let differing: Vec<_> = zip(shared.as_chunks::<4>().0, ordered.as_chunks::<4>().0)
         .enumerate()
-        .filter(|(_, (one, other))| one != other)
+        .filter(|(_, (one, other))| zip(*one, *other).any(|(a, b)| a.abs_diff(*b) > 1))
         .map(|(at, (one, other))| (at as u32 % SIZE.0, at as u32 / SIZE.0, *one, *other))
         .collect();
     assert!(
@@ -255,12 +261,18 @@ fn assert_same(what: &str, shared: &[u8], ordered: &[u8]) {
 /// leaves the pixels the ordered pass leaves.
 ///
 /// Red-check: draw the ordinary steps at depth 0, and what lies beneath the card shows on it.
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -                    open.pass.set_viewport_at(size, draws.depth);
+/// +                    open.pass.set_viewport_at(size, 0.0);
+/// ```
 #[test]
 fn every_kind_beside_a_card_is_drawn_in_its_pass_and_changes_no_pixel() {
     let text = words("On the card");
     for (what, draw) in kinds() {
         let mut stage = Stage::new(SIZE);
-        stage.lend(TEXTURE);
+        stage.lend(TEXTURE, HALF_SEEN);
         let shared = stage
             .frame(|painter| around_the_card(painter, &text, &draw))
             .expect("the frame renders");
@@ -282,7 +294,7 @@ fn the_kinds_follow_each_other_in_one_pass() {
         }
     };
     let mut stage = Stage::new(SIZE);
-    stage.lend(TEXTURE);
+    stage.lend(TEXTURE, HALF_SEEN);
     let shared = stage.frame(all).expect("the frame renders");
     assert_eq!(shared.early_z_passes, 1);
     let ordered = stage.in_order(all);
@@ -358,6 +370,14 @@ fn boxes(painter: &mut FramePainter, rows: u32) {
 ///
 /// Red-check: give the rectangles of the rest their depths after its own, and each hides
 /// the turned box that lies on it.
+///
+/// ```diff
+/// src/replay/flush/early_z/layout.rs
+/// -                self.add_occluders(rest.clone());
+/// -                self.add_ordinary(run, rest);
+/// +                self.add_ordinary(run, rest.clone());
+/// +                self.add_occluders(rest);
+/// ```
 #[test]
 fn boxes_of_two_kinds_in_turn_are_one_draw_and_change_no_pixel() {
     let picture = Image::from_rgba8(8, 8, [30, 140, 90, 255].repeat(64));
@@ -399,12 +419,24 @@ fn boxes_of_two_kinds_in_turn_are_one_draw_and_change_no_pixel() {
 ///
 /// Red-check: bind the clip of the first run for every other, and what a mask cuts is whole; keep
 /// what a compact step bound for the ordinary one after it, and wgpu refuses the pass.
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -                root = root_of(run);
+/// -                open.pass.set_bind_group(0, root, &[]);
+/// ```
+///
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -                    if replayed.take().is_some() {
+/// +                    if replayed.is_some() {
+/// ```
 #[test]
 fn draws_at_random_among_cards_change_no_pixel() {
     let kinds = kinds();
     let text = words("Letters");
     let mut stage = Stage::new(SIZE);
-    stage.lend(TEXTURE);
+    stage.lend(TEXTURE, HALF_SEEN);
     for seed in 0..12_u32 {
         let picture = |painter: &mut FramePainter| {
             let mut state = seed.wrapping_mul(0x9E37_79B9) | 1;

@@ -368,6 +368,21 @@ fn gaussians(kernel: BlurKernel) -> SmallVec<[(BlurStep, [u32; 2]); MAX_GAUSSIAN
 }
 
 impl BlurPlan {
+    /// The plan of `pass` over `step`, where it is a blur.
+    pub(crate) fn of(pass: &ImageFilterPass, step: &ChainStep, limit: u32) -> Option<Self> {
+        let ImageFilterPass::Blur {
+            sigma_x,
+            sigma_y,
+            correlation,
+            tile_mode,
+        } = pass
+        else {
+            return None;
+        };
+        let kernel = blur_kernel([*sigma_x, *sigma_y], *correlation);
+        Some(Self::new(kernel, *tile_mode, step, limit))
+    }
+
     /// Plans a blur by `kernel` over `step`, in textures of at most `limit` texels
     /// a side.
     pub(crate) fn new(

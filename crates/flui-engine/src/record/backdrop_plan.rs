@@ -598,11 +598,14 @@ mod tests {
             output_bounds: Rect::from_xywh(0.0, 0.0, f64::from(size.0), f64::from(size.1)),
             layer_clip_bounds: None,
             chain: chain.iter().cloned().collect(),
+            coloring: None,
             blend: flui_painting::paint::BlendMode::SrcOver,
             lens: None,
             group: None,
+            is_group_given: false,
             region_pass: 0,
             ends_a_rect: false,
+            read: None,
             stage: None,
         };
         let attachment = Attachment {

@@ -24,9 +24,11 @@ Each crate's manifest declares a tier, its kind and its order (`[package.metadat
 
 ```
 tier pkg ── flui-material [1], flui-cupertino [2], flui-devtools [3],
-        │    flui-hot-reload [4], flui-system [5]
+        │    flui-hot-reload [4], flui-system [5], flui-webview [6],
+        │    flui-video [7]
         │    (official packages on the SDK: material, cupertino,
-        │     devtools; flui-system is the capability crate)
+        │     devtools; flui-system, flui-webview and flui-video
+        │     are the capability crates)
         │
 tier H  ── flui-native [1], flui-app [2], flui-driver [3], flui-cli [4],
         │    flui [5], flui-embed [6]
@@ -108,7 +110,7 @@ A `RenderBox` declares its child count as an associated type, `type Arity`, draw
 | `Optional` | 0 or 1 | — |
 | `Single` (`Exact<1>`) | exactly 1 | `RenderCustomSingleChildLayoutBox` |
 | `Exact<N>`, `AtLeast<N>`, `Range<MIN, MAX>` | a fixed count, a minimum, a range | — |
-| `Variable` | 0..n | `RenderFlex`, `RenderFlow`, `RenderListBody` |
+| `Variable` | 0..n | `RenderFlex`, `RenderStack`, `RenderFlow` |
 
 ```rust
 impl RenderBox for RenderCustomSingleChildLayoutBox {

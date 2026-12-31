@@ -136,6 +136,10 @@ pub trait MountedNativeView: 'static {
     /// The keyboard comes to the view, from this side of it.
     fn focus(&mut self, _from: FocusSide) {}
 
+    /// The keyboard went back to the window's own content, whose call this is. A view that was
+    /// not there yet when the keyboard came is not to take it any more.
+    fn unfocus(&mut self) {}
+
     /// What the user does over the view, or began in it, on a system that finds FLUI's window there
     /// and not the view (Windows). The system gets the answer; `None` leaves it to the system's own
     /// handling, and the turn of a wheel to the page.

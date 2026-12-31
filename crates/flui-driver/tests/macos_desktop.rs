@@ -24,9 +24,12 @@ use flui_driver::protocol::report::Report;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::protocol::wire::Role;
 use flui_driver::steps::OsEvent;
-use flui_driver::{Driver, Error, InputPath, InputPolicy, Launch, Locator, Scenario, WindowSpec};
+use flui_driver::{
+    Driver, Error, InputPath, InputPolicy, Launch, Locator, Scenario, TapParams, WindowSpec, method,
+};
 
 use crate::scenarios;
+use crate::scenarios::{facts_of, point_of};
 use crate::trees::find;
 use crate::waits::{shows, started};
 use flui_testing::scenario::matcher::name;
@@ -407,14 +410,10 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     let mut driver =
         session("controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
     started(&mut driver, Locator::identifier("like"));
+    let pad = facts_of(&mut driver, Locator::identifier("pad")).expect("the pad is shown");
     let mut window = driver.main_window().expect("a window");
-    let pad = window
-        .locate(Locator::identifier("pad"))
-        .resolve()
-        .and_then(|mut pad| pad.actionability())
-        .expect("the pad is shown");
     // The app is brought to the front by an act of its own, so that the press comes at once.
-    let tapped = window.locate(Locator::identifier("pad")).tap();
+    let tapped = window.act::<method::ElementTap>(TapParams::new(Locator::identifier("pad")));
     tapped.expect("the pad takes a press");
     let before = window.journal().expect("the journal").last;
     // Well after the press, and well before the lane would release it.
@@ -492,13 +491,8 @@ fn keys_and_presses_sent_back_to_back_all_arrive_in_order() {
     let mut driver =
         session("controls", &dir).with_input_policy(InputPolicy::require(InputPath::Os));
     started(&mut driver, Locator::identifier("like"));
+    let pad = point_of(&mut driver, "pad").expect("the pad is in plain view");
     let mut window = driver.main_window().expect("a window");
-    let pad = window
-        .locate(Locator::identifier("pad"))
-        .resolve()
-        .and_then(|mut pad| pad.actionability())
-        .expect("the pad is shown");
-    let pad = pad.point.expect("in plain view");
     for round in 0..20 {
         let before = window.journal().expect("the journal").last;
         let performed = window.perform(repeat_then_press(pad));

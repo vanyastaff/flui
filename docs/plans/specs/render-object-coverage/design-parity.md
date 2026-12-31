@@ -208,13 +208,13 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   `SliverClipGeometry` is a sealed trait of the sliver module, not built on `ClipShape` of
   `proxy/clip.rs`, since `proxy` imports `sliver` and the modules import one way (ADR-0081 §5):
   a sliver clip needs the shape built over a rectangle from its corners, its bounds, a copy moved
-  to new bounds, the extent that may slide under an overlap, its containment and its paint clip.
-  `Arity = Single`, `ParentData = SliverPhysicalParentData`. `ClipOverlapBehavior {
+  to new bounds, the extent that may slide under an overlap and its paint clip.
+  `Children = Through<Kept>` (ADR-0521 §3). `ClipOverlapBehavior {
   None, FollowEdge, PreserveShape }` (`#[non_exhaustive]`) beside it; the default is
   `FollowEdge`, as in Flutter. The generic root joins the three the export guard already
   excludes.
-- **Layout.** Pass-through (W3), then the clip is committed as the object's shown answer,
-  `ShownClip` ([design.md](design.md), "The shown answer"), whose keeper runs the shared row: the
+- **Layout.** Pass-through (W3), whose constraints and geometry the node keeps; the hook
+  `clip_in_paint` answers from them ([design.md](design.md), "The shown answer"): the
   shape built over `MaxPaintRect`, with its leading edge moved to the overlap origin when the
   behaviour is not `None`. With `flexible = max(0, inside_extent - max_scroll_obstruction_extent)`,
   the origin is `flexible - scroll_offset` clamped to `-flexible ..= max(0, overlap)`; Flutter's
@@ -225,15 +225,15 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   rounded clip, the extent between its corners at the radii as drawn (`RRect::normalized`),
   which is what makes the corners slide instead of being sheared. A negative radius is a square
   corner. The moved shape keeps its radii under both. For a rectangle the two behave alike. A
-  shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) is kept
+  shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) is taken
   as no shape: nothing is shown while the behaviour clips, and the child is shown whole at
   `Clip::None`. The behaviour tests of R3 are the contract.
-- **Paint.** `ctx.with_clip` around `paint_child`, from the committed shape at the object's clip
+- **Paint.** `ctx.with_clip` around `paint_child`, from that shape at the object's clip
   behaviour; nothing when the clip is empty, and the child unclipped at `Clip::None`.
-- **Hit test.** A point outside the committed shape is rejected before the child is asked (the
+- **Hit test.** A point outside the shape is rejected before the child is asked (the
   rounded shape's containment, not its bounding rectangle), inclusive on every edge until
   ADR-0098 §3 is built.
-- **Semantics, regions.** `describe_approximate_paint_clip` returns the committed shape's
+- **Semantics, regions.** `describe_approximate_paint_clip` returns the shape's
   bounding rectangle, none at `Clip::None`, and the seam's rule for an authored clip follows
   ([design.md](design.md), "Which clip hook").
 - **Seams between neighbours.** R3's readback rows draw two clipped slivers of one colour and
@@ -256,9 +256,9 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 
 - **Shape.** `RenderDecoratedSliver` (`sliver/sliver_decorated.rs`) with a `BoxDecoration` and a
   `DecorationPosition`, which moves from `proxy/decorated_box.rs` to a module of its own
-  (`decoration_position.rs`) since `proxy` imports `sliver` (ADR-0081 §5). Pass-through layout
-  keeps the `MaxPaintRect` of the pass, and paint calls `decoration.paint(ctx.canvas(), rect,
-  DecorationPaintOptions::default())` over it, before or after the child. Hit testing and
+  (`decoration_position.rs`) since `proxy` imports `sliver` (ADR-0081 §5). The node keeps the
+  pass-through layout, and paint calls `decoration.paint(ctx.canvas(), rect,
+  DecorationPaintOptions::default())` over its `MaxPaintRect`, before or after the child. Hit testing and
   semantics are the child's. No `anti_alias`: `RenderDecoratedBox` keeps it for `ColoredBox`,
   which has no sliver form, so no widget would set it.
 - **Why `MaxPaintRect` and not the paint extent.** The rectangle starts at minus the scroll
@@ -298,10 +298,8 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   constraints loosened, as Flutter's are, so no child is wider than the bar may be; if their
   widths plus spacing fit the maximum width they form a row aligned by the
   main-axis alignment, otherwise a column with `overflow_spacing`, `overflow_alignment` and a
-  vertical direction. The intrinsic heights decide the branch by a row of the children's maximum
-  intrinsic widths, each bounded by the width (an intrinsics query has no child dry layout, so a
-  child that breaks narrower than that bound can make them answer the column where the layout
-  takes the row), and the dry layout is the layout without placement. The baseline is the
+  vertical direction. A question about the size, the content or the line runs the same body, so it
+  takes the form the layout takes. The baseline is the
   highest child baseline where the child is placed, in the layout and the dry baseline alike,
   and a negative or non-finite spacing is taken as 0, so no two children overlap. Widget
   `OverflowBar`.

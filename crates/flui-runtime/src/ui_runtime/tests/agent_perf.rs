@@ -12,6 +12,7 @@ use flui_protocol::method;
 use flui_protocol::perf::{BuildCause, CauseCount, FramePhase, PerfReport, PerfStartParams};
 use flui_protocol::session::ClientRole;
 use flui_protocol::session::WindowParams;
+use flui_protocol::timeline::{TimelineJournal, TimelineParams};
 use flui_protocol::wire::ActionName;
 use flui_scheduler::{FramePhaseDurations, FrameTimes, PresentOutcome};
 use flui_view::dev_agent::{AgentWindow, WindowLease};
@@ -350,6 +351,28 @@ fn a_report_names_the_period_its_frames_were_judged_against() {
     let report = stop(&ui_runtime, &lease).expect("the span reports");
     assert_eq!(report.refresh_period_ms, Some(10.0), "{report:#?}");
     assert_eq!(report.dropped, Some(1), "the 15 ms frame: {report:#?}");
+}
+
+/// A read of the time line tells the period of the display the window is on, so its reader knows what a
+/// frame may take while the span runs.
+#[test]
+fn a_read_of_the_time_line_tells_the_display_of_the_moment() {
+    let (ui_runtime, window, _sink) = shown();
+    let lease = lease_on(&ui_runtime, &window);
+    let mut asked = PerfStartParams::new(lease.window());
+    asked.timeline = Some(true);
+    start_with(&ui_runtime, &lease, asked).expect("the span starts");
+    let period = || {
+        let asked = TimelineParams::new(lease.window(), TimelineJournal::Frames);
+        let reply = lease.call::<method::PerfRead>(asked);
+        let told = answer(&ui_runtime, reply.expect("the inbox has room"));
+        told.expect("the span has a time line").period_us
+    };
+    assert_eq!(period(), None, "no display is known");
+    for ms in [10, 20] {
+        on_display(&ui_runtime, Duration::from_millis(ms));
+        assert_eq!(period(), Some(ms * 1000));
+    }
 }
 
 /// Each call out of order has its answer: a stop with no span and a second start through the

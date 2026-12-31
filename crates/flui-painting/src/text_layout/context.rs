@@ -292,6 +292,7 @@ mod tests {
                 wrap: TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                word_break: crate::typography::WordBreak::Normal,
                 indent: crate::typography::TextIndent::None,
                 max_height: None,
             })

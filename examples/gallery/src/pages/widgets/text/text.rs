@@ -2,9 +2,10 @@ use flui::foundation::TextDirection;
 use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
     BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextIndent,
-    TextOverflow, TextSpan, TextStyle, TextWrap,
+    TextLanguage, TextOverflow, TextSpan, TextStyle, TextWrap, WordBreak,
 };
 use flui::prelude::*;
+use flui::widgets::TextCut;
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
@@ -89,6 +90,47 @@ impl ViewState<Linked> for Opened {
         )
         .on_link(move |ctx, _link| opened.update(ctx, |count| *count += 1));
         Column::new((link, Text::new(format!("Opened {count} times")))).spacing(8.0)
+    }
+}
+
+/// A text of two lines at most, with a link that shows the rest while there is one, and the two
+/// lines again after it.
+#[derive(Clone, StatefulView)]
+struct ReadMore {
+    text: &'static str,
+}
+
+struct ReadMoreState {
+    cut: TextCut,
+    is_open: Signal<bool>,
+}
+
+impl StatefulView for ReadMore {
+    type State = ReadMoreState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        ReadMoreState {
+            cut: TextCut::new(ctx),
+            is_open: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<ReadMore> for ReadMoreState {
+    fn build(&self, view: &ReadMore, ctx: &dyn BuildContext) -> impl IntoView {
+        let (switch, is_open) = (self.is_open, self.is_open.get(ctx));
+        let text = Text::new(view.text)
+            .max_lines(if is_open { 0 } else { 2 })
+            .overflow(TextOverflow::Ellipsis)
+            .report_cut(&self.cut);
+        let mut column = vec![text.boxed()];
+        if is_open || self.cut.is_cut(ctx) {
+            let label = if is_open { "Show less" } else { "Show more" };
+            let link = TextSpan::new(label).with_link("app://more");
+            let link = Text::rich(link).on_link(move |ctx, _link| switch.set(ctx, !is_open));
+            column.push(link.boxed());
+        }
+        Column::new(column).cross_axis_alignment(CrossAxisAlignment::Start)
     }
 }
 
@@ -209,6 +251,44 @@ pub(super) const PAGE: Page = Page {
             },
         },
         Story {
+            name: "A word that breaks where its language says",
+            build: || {
+                let language: TextLanguage = "en".parse().expect("a tag");
+                let english = TextStyle::new().with_language(language);
+                stage::cases(
+                    70.0,
+                    &[
+                        ("Hyphens::Manual", Hyphens::Manual),
+                        ("Hyphens::Auto", Hyphens::Auto),
+                    ],
+                    |hyphens| {
+                        Text::new("international")
+                            .style(english.clone())
+                            .hyphens(hyphens)
+                            .boxed()
+                    },
+                )
+            },
+        },
+        Story {
+            name: "Korean and Chinese, by characters and by words",
+            build: || {
+                stage::cases(
+                    110.0,
+                    &[
+                        ("WordBreak::Normal", WordBreak::Normal),
+                        ("WordBreak::KeepHangul", WordBreak::KeepHangul),
+                        ("WordBreak::KeepAll", WordBreak::KeepAll),
+                    ],
+                    |word_break| {
+                        Text::new("대한민국의 국어는 한국어이다\n文字處理的 基本單位是字")
+                            .word_break(word_break)
+                            .boxed()
+                    },
+                )
+            },
+        },
+        Story {
             name: "As many lines as a box 48 high holds",
             build: || {
                 stage::cases(
@@ -253,6 +333,16 @@ pub(super) const PAGE: Page = Page {
                     TextSpan::new("O, "),
                     shifted("raised", BaselineShift::Em(0.25)),
                 ])))
+            },
+        },
+        Story {
+            name: "A link that shows the rest, only under the text that is cut",
+            build: || {
+                stage::cases(
+                    160.0,
+                    &[("Cut", PARAGRAPH), ("Whole", "Two words")],
+                    |text| ReadMore { text }.boxed(),
+                )
             },
         },
         Story {

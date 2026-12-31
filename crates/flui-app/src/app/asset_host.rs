@@ -76,6 +76,14 @@ mod tests {
     /// by one authority.
     ///
     /// Red-check: resolve the package on every acquisition.
+    /// ```diff
+    /// src/app/asset_host.rs
+    /// -        self.0
+    /// -            .borrow_mut()
+    /// -            .get_or_insert_with(package_assets)
+    /// -            .clone()
+    /// +        self.0.borrow().clone().unwrap_or_else(package_assets)
+    /// ```
     #[test]
     fn every_handle_of_a_run_reads_one_source() {
         let slot = AssetSlot::default();

@@ -1,6 +1,7 @@
 //! An element with a `GlobalKey` that moves while more of the tree changes: the subtree it stood in
 //! leaves, a layout builds what claims it, or the queue still holds what stands under it.
 
+use flui_rendering::layout::Mounted;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
@@ -309,16 +310,16 @@ struct Laid(Vec<BoxedView>);
 
 impl RenderView for Laid {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFlex;
+    type RenderObject = Mounted<RenderFlex>;
 
-    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> RenderFlex {
-        RenderFlex::column()
+    fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Mounted<RenderFlex> {
+        Mounted::new(RenderFlex::column())
     }
 
     fn update_render_object(
         &self,
         _ctx: &RenderObjectContext<'_>,
-        _render_object: &mut RenderFlex,
+        _render_object: &mut Mounted<RenderFlex>,
     ) -> RenderUpdateImpact {
         RenderUpdateImpact::NONE
     }

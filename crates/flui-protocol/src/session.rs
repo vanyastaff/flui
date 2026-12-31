@@ -1,6 +1,7 @@
 //! The session around the calls: the `hello` that opens a connection, launching or attaching
 //! to an app, what the target can do, and its windows (ADR-0238 §2, §5).
 
+use crate::emulation::EmulatedPreferences;
 use crate::events::SubscriptionNumber;
 use crate::geometry::{LogicalInsets, LogicalPoint, LogicalSize};
 use crate::input::{InputPath, InputPolicy, PointerDevice};
@@ -682,6 +683,12 @@ pub struct WindowHolds {
     pub build_status: bool,
     /// Whether the lease answers the window's dialogs in the system's place (`dialog.set_answerer`).
     pub dialogs: bool,
+    /// The preferences the lease set for the window (`emulation.set_preferences`), `None` for none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub emulated: Option<EmulatedPreferences>,
 }
 
 impl WindowHolds {
@@ -700,6 +707,7 @@ impl WindowHolds {
             subscriptions: Vec::new(),
             build_status: false,
             dialogs: false,
+            emulated: None,
         }
     }
 }

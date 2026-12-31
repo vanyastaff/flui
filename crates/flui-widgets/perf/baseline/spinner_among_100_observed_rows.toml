@@ -5,4 +5,5 @@
 [spinner_among_100_observed_rows]
 allocated_bytes = 0
 allocations = 0
+instructions = 2503043
 reallocations = 0

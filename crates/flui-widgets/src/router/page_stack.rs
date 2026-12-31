@@ -112,6 +112,38 @@ impl<R: Routable> RouterShared<R> {
             .collect()
     }
 
+    /// The popups that belong to the page `route`, bottom to top, with the outer navigator, which
+    /// holds them: those over the page itself, and over the shell of a run whose last entry it
+    /// shows (ADR-0443 §2).
+    fn popups_of(&self, route: RouteId) -> Vec<(NavigatorHandle, RouteId)> {
+        let outer = self.navigator().ok();
+        let page = self.places_of(route).and_then(|places| {
+            let stack = self.stack.borrow();
+            let shown = stack.get(*places.end())?.page_at(0);
+            let above = stack.get(places.end() + 1);
+            let last = above.is_none_or(|above| above.page_at(0) != shown);
+            let pages = self.pages.borrow();
+            let page = pages.iter().find(|(_, held)| last && **held == shown);
+            page.map(|(&page, _)| page)
+        });
+        let Some((outer, page)) = outer.zip(page) else {
+            return Vec::new();
+        };
+        let popups = self.popups_over(&outer, page).into_iter();
+        popups.map(|popup| (outer.clone(), popup)).collect()
+    }
+
+    /// The popups on `navigator` over its page `route` and under the next one, bottom to top.
+    pub(super) fn popups_over(&self, navigator: &NavigatorHandle, route: RouteId) -> Vec<RouteId> {
+        let pages = self.pages.borrow();
+        let routes = navigator.present_route_ids().into_iter();
+        routes
+            .skip_while(|id| *id != route)
+            .skip(1)
+            .take_while(|id| !pages.contains_key(id))
+            .collect()
+    }
+
     /// The place of the top entry.
     fn top_place(&self) -> Option<usize> {
         self.stack.borrow().len().checked_sub(1)
@@ -341,7 +373,7 @@ impl<R: Routable> PageStack for RouterShared<R> {
         if !self.owns(route) {
             return Ok(false);
         }
-        let (_, check_route) = self.dismiss_target(navigator, route);
+        let (check_navigator, check_route) = self.dismiss_target(navigator, route);
         if let Some(asked) = result.as_ref().map(AnyResult::result_type)
             && let Some(declared) = self.result_type(check_route)
         {
@@ -353,7 +385,9 @@ impl<R: Routable> PageStack for RouterShared<R> {
             }
         }
         let mut first = FirstPanic::new();
-        let blocked = self.blocks_navigator_pop_into(Some(check_route), &mut first);
+        // A last page stays, whatever its blocker would say: it is not asked.
+        let blocked = !check_navigator.keeps_last_page(check_route)
+            && self.blocks_navigator_pop_into(Some(check_route), &mut first);
         if blocked || first.is_held() {
             first.retire(result.take());
             first.resume();
@@ -368,10 +402,15 @@ impl<R: Routable> PageStack for RouterShared<R> {
         let _suppress = self.suppress_nav_blockers();
         let _told = self.announce_on_exit();
         let inside = self.pages_inside(target_route);
+        let over = self.popups_of(target_route);
         let removed = first
             .contain(|| target_nav.take_off(target_route, result.take()))
             .unwrap_or_default();
         if removed || !self.owns(target_route) {
+            // They go with their page (ADR-0330 §2), the top one first.
+            for (outer, popup) in over.into_iter().rev() {
+                first.contain(|| outer.take_off(popup, None));
+            }
             for (inner, page) in inside {
                 first.contain(|| {
                     let _ = inner.take_off(page, None);

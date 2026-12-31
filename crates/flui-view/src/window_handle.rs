@@ -133,6 +133,13 @@ pub struct WindowHandle {
     states: WeakObservation<WindowState>,
 }
 
+/// Two are equal where they are of the same window.
+impl PartialEq for WindowHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.shared.ptr_eq(&other.shared)
+    }
+}
+
 impl std::fmt::Debug for WindowHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WindowHandle").finish_non_exhaustive()
@@ -377,7 +384,8 @@ impl WindowHandle {
     /// that cannot show it clears to instead. White until set.
     ///
     /// A fact of the window's frames, not a command to the window: it takes
-    /// effect on every platform and never reaches the window system.
+    /// effect on every platform. The system bars of a phone draw the icons that are seen on it, until
+    /// the content asks for others with an `AnnotatedRegion`.
     ///
     /// # Errors
     /// [`WindowClosed`] once the window has closed.

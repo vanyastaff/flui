@@ -1,6 +1,6 @@
 //! Frame production: draw, paint, commit, render and frame telemetry.
 
-use super::{EpochDisposition, FramePaintOutcome, UiRuntime};
+use super::{EpochDisposition, FrameFact, FramePaintOutcome, UiRuntime};
 use crate::epoch::FrameCommitState;
 use crate::frame_failure::{FrameFailureKind, SegmentPhase};
 use crate::held_input::HeldPointerReplay;
@@ -163,6 +163,7 @@ impl UiRuntime {
             // transactionality of mid-segment mutations.
             // Read before the build: a move the build itself makes is shown by the next frame.
             let focus_at_start = presentation.focus_manager().transitions();
+            presentation.tell_time_line(FrameFact::SegmentBegan);
             let attempt = catch(|| {
                 // A subscriber that panics here fails the segment, which is contained below.
                 let _segment = presentation_span(presentation.id()).entered();
@@ -242,7 +243,7 @@ impl UiRuntime {
 
             let result = match attempt {
                 Ok(Ok(outcome)) => {
-                    super::text_preparation::finish(presentation);
+                    super::text_preparation::finish_laid_out(presentation);
                     // A terminal clean result resets only after every
                     // contained report from this attempt was delivered. A
                     // painted scene is not through yet: its sink's verdict
@@ -349,7 +350,11 @@ impl UiRuntime {
             // is what makes this per-pump: a presentation whose segment does
             // NOT run some later pump sees `None` here, not this pump's
             // stale value.
-            presentation.set_last_segment_span(segment_start, presentation.clock().now());
+            let segment_end = presentation.clock().now();
+            presentation.set_last_segment_span(segment_start, segment_end);
+            // The owners ran, whatever came of it: the time line closes what they wrote as one
+            // segment (ADR-0603 §2).
+            presentation.tell_time_line(FrameFact::SegmentEnded);
             // Latch "first frame confirmed sent" only for an unconditional
             // `Produce` that did not error, and not for `ProduceWithheld`: a withheld
             // result was never sent, by construction, so confirming it as
@@ -797,6 +802,7 @@ impl UiRuntime {
 
         // Phase 4: apply the patch and publish the version.
         presentation.enter_segment_phase(SegmentPhase::Scene);
+        presentation.tell_time_line(FrameFact::SceneBegan);
         let produced = scene.apply(target);
         let outcome = match produced {
             crate::presentation_scene::Produced::Applied { version, released } => {
@@ -824,6 +830,7 @@ impl UiRuntime {
                 FramePaintOutcome::Errored { retry }
             }
         };
+        presentation.tell_time_line(FrameFact::SceneEnded);
         phases.lap(FramePhase::Paint);
         Ok(outcome)
     }
@@ -1027,7 +1034,7 @@ impl UiRuntime {
                     let sample = frame_time
                         .checked_sub(flui_interaction::pointer::DEFAULT_RESAMPLE_LOOKBACK)
                         .unwrap_or(frame_time);
-                    if let Some(next) = sample.checked_add(gestures.sampling_clock().period()) {
+                    if let Some(next) = sample.checked_add(gestures.sample_period()) {
                         gestures
                             .flush_pending_moves_at(sample, next)
                             .expect("BUG: positive sampling period creates an advancing window");
@@ -1138,11 +1145,13 @@ impl UiRuntime {
                 producer.carry_lost_content(&mut publication, epoch);
                 producer.carry_debug_overlays(epoch);
                 sink.set_debug_overlays(producer.debug_overlays());
+                sink.keep_frame_timings(producer.times_frames());
                 // The raster side samples the frame's tracks from the frame's time on, and
                 // the events that follow are hit-tested at the same ticks (ADR-0439 §3).
                 publication.cadence =
                     self.state_track_cadence(producer, &publication.scene, frame_time, epoch);
                 submitted = Some((epoch, sink.submit(epoch, publication)));
+                producer.tell_time_line(FrameFact::Submitted(epoch));
             });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
                 (Some(submitted), Ok(())) => submitted,
@@ -1689,6 +1698,7 @@ impl UiRuntime {
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
             memory_pass_attachments_bytes = held(MemoryHolderKind::PassAttachments),
+            memory_line_meshes_bytes = held(MemoryHolderKind::LineMeshes),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),
@@ -1763,11 +1773,21 @@ impl UiRuntime {
         times.clear();
         caught.contain(|| sink.take_gpu_times(&mut times));
         for time in times.drain(..) {
+            presentation.tell_agents_of_gpu_time(time.epoch, time.gpu);
             if let Some(snapshot) = presentation.clock().record_gpu_time(time.epoch, time.gpu) {
                 caught.contain(|| Self::emit_frame_gpu_time(&snapshot));
             }
         }
         self.gpu_times.set(times);
+        // The steps and passes the sink timed, while a perf span holds a time line (ADR-0603 §3).
+        // The sink serves this presentation alone, so each set is filed with its own window.
+        if presentation.times_frames() {
+            let mut timings = Vec::new();
+            caught.contain(|| sink.take_frame_timings(&mut timings));
+            for timing in timings {
+                presentation.tell_time_line(FrameFact::Timed(timing));
+            }
+        }
         caught
     }
 

@@ -814,6 +814,8 @@ pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
     let at = scene.along(width_of("alpha be"));
     scene.secondary_click(at);
     assert_eq!(scene.popup(), strings(&EDITING));
+    // A menu closes when its commands are built again, as `FLUI_TEST_RECOMPUTE` has them be.
+    scene.key("Escape");
     scene.t.finish();
 }
 
@@ -878,6 +880,39 @@ pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
     assert_eq!(quiet.toolbar(), Vec::<String>::new());
     assert_eq!(quiet.followers(), 0, "nothing follows the caret");
     quiet.t.finish();
+}
+
+/// A long press where no word is, in an empty field or past the text, leaves a
+/// caret and offers what applies there, so an empty field can be pasted into.
+///
+/// Red-check: count only a caret press as one that leaves a caret.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -.is_some_and(|(selection, _, _)| selection.is_empty());
+/// +.is_none();
+/// ```
+pub(crate) fn a_word_long_press_in_an_empty_field_offers_paste() {
+    for handle in [CaretHandle::NEVER, CaretHandle::on_tap()] {
+        let mut scene = Scene::with(
+            |field| {
+                field
+                    .caret_handle(handle)
+                    .long_press(LongPressSelection::Word)
+                    .menu_policy(SelectionMenuPolicy::ALWAYS)
+            },
+            None,
+        );
+        scene.parts.controller.clear();
+        let at = scene.along(40.0);
+        scene.long_press(at);
+        assert_eq!(scene.parts.controller.selection(), 0..0);
+        assert!(
+            scene.toolbar().contains(&"Paste".to_owned()),
+            "{handle:?}: {:?}",
+            scene.toolbar()
+        );
+        scene.t.finish();
+    }
 }
 
 /// Where the toolbar stands against the line of a selection: its bottom
@@ -997,9 +1032,9 @@ impl Scene {
         (*stands, LogicalPoint::new(rect.center().x, rect.center().y))
     }
 
-    /// Whether the mark stands [`TOOLBAR_GAP`] off the edge of the toolbar's
-    /// strip on the side it names, both as the frame drew them: the placement
-    /// drawn is the one the toolbar was drawn at.
+    /// Whether the mark stands off the edge of the toolbar's strip on the side it
+    /// names, [`TOOLBAR_GAP`] over the line and [`TOOLBAR_BELOW_GAP`] under it, both as
+    /// the frame drew them: the placement drawn is the one the toolbar was drawn at.
     fn assert_mark_beside_toolbar(&mut self, what: &str) {
         let strip = self
             .t
@@ -1012,27 +1047,25 @@ impl Scene {
             .expect("the plain toolbar draws its strip first");
         let bar = LogicalRect::new(strip.left(), strip.top(), strip.width(), strip.height());
         let (side, at) = self.mark();
-        let off = match side {
-            Stands::Over => at.y - (bar.y + bar.height),
-            Stands::Under => bar.y - at.y,
+        let (off, gap) = match side {
+            Stands::Over => (at.y - (bar.y + bar.height), TOOLBAR_GAP),
+            Stands::Under => (bar.y - at.y, TOOLBAR_BELOW_GAP),
         };
         assert!(
-            (off - TOOLBAR_GAP).abs() < 0.5,
-            "{what}: the mark stands {TOOLBAR_GAP} {side:?} the toolbar: {at:?}, \
+            (off - gap).abs() < 0.5,
+            "{what}: the mark stands {gap} {side:?} the toolbar: {at:?}, \
              toolbar {bar:?}"
         );
     }
 
     /// Whether the mark is from the side `stands` at the middle of the
     /// selection `middle` along the line: on the line's top from over it,
-    /// under the end's handle from under it.
+    /// on its bottom from under it.
     fn assert_marked(&mut self, stands: Stands, middle: f64, what: &str) {
         let line = self.editable();
         let y = match stands {
             Stands::Over => line.y,
-            Stands::Under => {
-                line.y + self.parts.line_height.get() + TOOLBAR_BELOW_GAP - TOOLBAR_GAP
-            }
+            Stands::Under => line.y + self.parts.line_height.get(),
         };
         let (side, at) = self.mark();
         assert!(
@@ -1055,8 +1088,8 @@ impl Scene {
 /// the selected word to the left).
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
-/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
-/// +        Point::new(over.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// -        Point::new(under.dx, under.dy + HANDLE_ROOM),
+/// +        Point::new(over.dx, under.dy + HANDLE_ROOM),
 /// ```
 /// Red-check: place it in the whole overlay (the second row stands over the
 /// line, in the safe area).
@@ -1069,7 +1102,7 @@ impl Scene {
 /// the line).
 /// ```diff
 /// src/text/selection_menu/toolbar.rs
-/// -        Point::new(under.dx, under.dy + TOOLBAR_BELOW_GAP - TOOLBAR_GAP),
+/// -        Point::new(under.dx, under.dy + HANDLE_ROOM),
 /// +        Point::new(under.dx, under.dy),
 /// ```
 /// Red-check: shrink it to the roomier side (the third row's toolbar is
@@ -1411,9 +1444,9 @@ pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
 /// the selection collapses it, and Cut and Copy are missing).
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -                    handles.menu().secondary_down(position, resolve(position));
-/// -                    return;
-/// +                    handles.menu().secondary_down(position, resolve(position));
+/// -            self.handles.menu().secondary_down(position, at);
+/// -            return;
+/// +            self.handles.menu().secondary_down(position, at);
 /// ```
 pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
     let mut scene = HarnessScene::plain();

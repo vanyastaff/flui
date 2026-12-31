@@ -84,7 +84,14 @@ pub(crate) trait Wire {
 /// Waits for the answer to `call`, sent over `wire` as request `id`, until `until`, or a moment
 /// past its caller's own end of waiting. An app that did not answer by then reads the withdrawal
 /// behind the request, so one that was stopped does not run, as it goes on, what nobody waits for.
-pub(crate) fn answer(wire: &mut impl Wire, id: u64, call: &Call, until: Instant) -> Result<Reply> {
+pub(crate) fn answer(
+    wire: &mut impl Wire,
+    id: u64,
+    call: &mut Call,
+    until: Instant,
+) -> Result<Reply> {
+    let mut queued = call.queued.take();
+    let call = &*call;
     let mut patience = Patience::with(call, until);
     let mut awaited = PendingReply::answer_to(id);
     let mut is_withdrawn = false;
@@ -96,6 +103,11 @@ pub(crate) fn answer(wire: &mut impl Wire, id: u64, call: &Call, until: Instant)
         match wire.receive(patience.next_look()) {
             Ok(Some(frame)) => match awaited.hear(frame)? {
                 Heard::Answer(answer) => return answer,
+                Heard::Queued => {
+                    if let Some(queued) = queued.take() {
+                        queued.tell();
+                    }
+                }
                 Heard::Event(event) => wire.keep(event),
                 Heard::Hello(_) => {
                     return Err(Error::Protocol {
@@ -147,7 +159,7 @@ mod tests {
         }
 
         /// What request 7, `call`, comes to; how long that took.
-        fn fail(&mut self, call: &Call) -> (Error, Duration) {
+        fn fail(&mut self, call: &mut Call) -> (Error, Duration) {
             let until = self.begun + call.longest();
             let failed = answer(self, 7, call, until).expect_err("no answer came");
             (failed, self.begun.elapsed())
@@ -201,6 +213,7 @@ mod tests {
             budget,
             interrupts,
             outlasts_interrupts: false,
+            queued: None,
         }
     }
 
@@ -216,9 +229,9 @@ mod tests {
     /// Fails if the caller, or the end of its moment, is looked at only while nothing comes.
     #[test]
     fn a_stream_of_events_does_not_hide_an_interrupt() {
-        let call = act(MAX_WAIT, vec![Interrupt::new(), raised()]);
+        let mut call = act(MAX_WAIT, vec![Interrupt::new(), raised()]);
         let mut wire = NeverAnswers::new(true);
-        let (failed, took) = wire.fail(&call);
+        let (failed, took) = wire.fail(&mut call);
         assert!(took < MAX_WAIT / 2, "{took:?}");
         assert!(wire.kept > 0, "the events are the caller's");
         assert!(wire.withdrawn_once(&failed) < WITHDRAWN, "it was let go");
@@ -229,9 +242,9 @@ mod tests {
     #[test]
     fn a_budget_that_ends_withdraws_the_call() {
         for sends_events in [false, true] {
-            let call = act(Duration::from_millis(50), Vec::new());
+            let mut call = act(Duration::from_millis(50), Vec::new());
             let mut wire = NeverAnswers::new(sends_events);
-            let (failed, took) = wire.fail(&call);
+            let (failed, took) = wire.fail(&mut call);
             assert!(took < WITHDRAWN, "{took:?}");
             assert!(wire.withdrawn_once(&failed) >= call.budget);
         }
@@ -244,7 +257,7 @@ mod tests {
         let mut call = act(MAX_WAIT, vec![raised()]);
         call.outlasts_interrupts = true;
         let mut wire = NeverAnswers::new(false);
-        let (failed, took) = wire.fail(&call);
+        let (failed, took) = wire.fail(&mut call);
         assert!(took < MAX_WAIT / 2, "{took:?}");
         assert!(wire.withdrawn_once(&failed) >= WITHDRAWN);
     }

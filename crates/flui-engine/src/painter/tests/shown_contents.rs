@@ -37,7 +37,11 @@ fn bubble(area: Rect<f64>) -> Path {
     path
 }
 
-fn blurred(painter: &mut FramePainter, sigma: f64, draw: impl FnOnce(&mut FramePainter)) {
+pub(super) fn blurred(
+    painter: &mut FramePainter,
+    sigma: f64,
+    draw: impl FnOnce(&mut FramePainter),
+) {
     painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
         sigma_x: sigma as f32,
         sigma_y: sigma as f32,
@@ -49,7 +53,11 @@ fn blurred(painter: &mut FramePainter, sigma: f64, draw: impl FnOnce(&mut FrameP
 }
 
 /// One frame by the route that composites each content on its own, or by the other.
-fn frame(stage: &mut Stage, apart: bool, draw: impl FnOnce(&mut FramePainter)) -> Rendered {
+pub(super) fn frame(
+    stage: &mut Stage,
+    apart: bool,
+    draw: impl FnOnce(&mut FramePainter),
+) -> Rendered {
     let drawn = stage.frame(|painter| {
         let graph = painter.replay_resources.frame_graph_mut();
         graph.keeps_composites_apart = apart;
@@ -63,6 +71,25 @@ fn frame(stage: &mut Stage, apart: bool, draw: impl FnOnce(&mut FramePainter)) -
 ///
 /// Red-check: let a blur read past its tile (`coverageOf` of `path_shadow.wgsl`), leave the scissor of
 /// the mask pass out (`ShadowPasses::draw_sheet`), or drop `SheetTile::at` from `TexelMap::uv`.
+///
+/// ```diff
+/// src/shaders/effects/path_shadow.wgsl
+/// -if (any(at < tile.xy) || any(at >= tile.xy + tile.zw)) {
+/// -return 0.0;
+/// -}
+/// ```
+///
+/// ```diff
+/// src/replay/path_shadow.rs
+///  if let Some(rect) = TexelRect::try_new(left, top, width, height) {
+/// -pass.set_scissor(rect);
+/// ```
+///
+/// ```diff
+/// src/record/texel_map.rs
+/// -let texel = (edge - self.corner[axis]) / self.texel[axis] + f64::from(self.first[axis]);
+/// +let texel = (edge - self.corner[axis]) / self.texel[axis];
+/// ```
 #[test]
 fn contents_shown_by_a_segment_look_as_on_their_own() {
     const SIZE: (u32, u32) = (160, 120);
@@ -257,8 +284,8 @@ fn shadows_of_many_texels_take_a_sheet_after_another() {
     );
 }
 
-/// A page of path shadows costs the three passes of one, and the page; each blurred card costs its content, a
-/// halving and two Gaussians, for the page's draw enlarges what they leave.
+/// A page of path shadows costs the three passes of one, and the page, and one of blurred cards the content, a
+/// halving and two Gaussians of one, for the page's draw enlarges what they leave.
 #[test]
 fn a_page_of_contents_costs_one_pass_of_the_page() {
     let mut stage = Stage::new(WINDOW);
@@ -282,7 +309,7 @@ fn a_page_of_contents_costs_one_pass_of_the_page() {
         });
         drawn.work.render_passes
     };
-    assert_eq!(blurs(24), 24 * 4 + 1);
+    assert_eq!(blurs(24), 4 + 1);
 }
 
 /// A blur holds the texels it leaves, a quarter of the pixels it shows, until its segment draws it: four
@@ -296,7 +323,9 @@ fn a_blur_is_held_as_the_texels_it_leaves() {
             blurred(painter, 6.0, |painter| label(painter, area));
         }
     });
-    assert_eq!(drawn.work.render_passes, 4 * 4 + 1);
+    // Two of them are blurred at once, what they hold being most of the window: an input each and three
+    // passes for both.
+    assert_eq!(drawn.work.render_passes, 2 * (2 + 3) + 1);
 }
 
 /// The last segment of a frame shows contents of each kind from one texture each: the shadows from
@@ -329,8 +358,13 @@ fn shadows_of_a_segment_name_one_texture() {
 /// Shadows that one tile serves look as those of their own do, in their own colours: beside each other,
 /// at parts of a pixel, and cut by the window or a clip, where a tile is smaller and serves its like.
 ///
-/// Red-check: give `SheetTile::shown_as` the corner of the tile it shows, or the segment the colour of the
-/// shadow the tile was drawn for.
+/// Red-check: give `SheetTile::shown_as` the corner of the tile it shows.
+///
+/// ```diff
+/// src/record/shadow_sheet.rs
+/// -corner: tile.corner,
+/// +corner: self.tile.corner,
+/// ```
 #[test]
 fn shadows_of_one_tile_look_as_on_their_own() {
     let draw = |painter: &mut FramePainter| {
@@ -363,7 +397,13 @@ fn shadows_of_one_tile_look_as_on_their_own() {
 /// The tiles held together are no more texels than the window has pixels, where a segment has no room
 /// for the clip of the next shadow as well.
 ///
-/// Red-check: count the tile of that shadow alone in `Order::content`.
+/// Red-check: count the tile of that shadow alone in `Order::is_shown_by_the_open`.
+///
+/// ```diff
+/// src/record/content_place.rs
+/// -if self.sheet.is_none() && self.filters.is_none() {
+/// +if self.filters.is_none() {
+/// ```
 #[test]
 fn shadows_past_the_table_of_clips_are_counted_with_their_sheet() {
     let (mut painter, items) = lowered_onto(WINDOW, |painter| {
@@ -422,39 +462,105 @@ fn a_shadow_out_of_sight_builds_nothing() {
     assert!(builds_with(&mut stage, 20.0) > 0, "one that shows needs it");
 }
 
-/// A blurred path under every mode, on a device with one blend source and with two, looks as one
-/// composited by a pass of its own: what a blur leaves is coverage, which not every mode takes as the
-/// alpha of a colour.
+/// What covers a part of a pixel, the blur of a shadow or the smooth clip of a layer, chooses between what is there and
+/// the mixture, under every mode and on a device with one blend source and with two: over an opaque ground, a
+/// translucent one and none. What `Color::blend` answers is the mixture.
 ///
-/// Red-check: leave `coverage_must_not_fold` out of `PathShadowOp::placed_quads`.
+/// Red-check: take the alpha of a shadow for that of its colour, on the host or in the shader, or mix by another
+/// formula.
+/// ```diff
+/// src/record/command_ir/external.rs
+/// -let is_coverage = is_coverage && coverage_must_not_fold(blend);
+/// +let is_coverage = is_coverage && false;
+/// ```
+/// ```diff
+/// src/shaders/texture_reading.wgsl
+/// -if (in.far.z != 0.0) {
+/// +if (in.far.z > 1.0) {
+/// ```
+/// ```diff
+/// src/shaders/texture_reading.wgsl
+/// -return mix(beneath, mixed, imageCoverage(in, in.position.xy));
+/// +return mix(beneath, mixed, step(0.5, imageCoverage(in, in.position.xy)));
+/// ```
 #[test]
-fn a_blurred_path_looks_alike_under_every_mode() {
+fn what_covers_a_part_of_a_pixel_mixes_that_part_under_every_mode() {
+    let source = Color::rgba(200, 90, 40, 210);
+    // From the left: opaque, translucent and nothing at all.
+    let grounds = [
+        Color::rgb(90, 160, 220),
+        Color::rgba(20, 180, 50, 120),
+        Color::TRANSPARENT,
+    ];
+    let band = (f64::from(SIZE.0) / 3.0).floor();
+    let shape = bubble(Rect::from_xywh(20.0, 14.0, 116.0, 80.0));
+    let shadow = |painter: &mut FramePainter, color: Color, mode: BlendMode| {
+        let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a finite sigma");
+        let paint = Paint::fill(color).with_mask_filter(blur);
+        painter.draw_path(&shape, &paint.with_blend_mode(mode));
+    };
+    let cut_layer = |painter: &mut FramePainter, color: Color, mode: BlendMode| {
+        let whole = Rect::from_xywh(0.0, 0.0, f64::from(SIZE.0), f64::from(SIZE.1));
+        painter.save();
+        let within = crate::record::clip_chain::ClipOp::Intersect;
+        painter.clip_path_operation(&shape, Clip::AntiAlias, within);
+        let paint = Paint::fill(Color::BLACK).with_blend_mode(mode);
+        painter.save_layer(Some(whole), &paint);
+        painter.draw_rect(whole, &Paint::fill(color));
+        painter.restore_layer();
+        painter.restore();
+    };
+    type Draws<'a> = &'a dyn Fn(&mut FramePainter, Color, BlendMode);
+    let contents: [(&str, Draws<'_>); 2] = [("a shadow", &shadow), ("a cut layer", &cut_layer)];
     for two in [false, true] {
         let Some(mut stage) = Stage::with_two_blend_sources(two, SIZE) else {
             continue;
         };
-        for &mode in flui_painting::testing::EVERY_BLEND_MODE {
-            let mut frame = |apart: bool| {
-                let drawn = stage.frame(|painter| {
-                    painter
-                        .replay_resources
-                        .frame_graph_mut()
-                        .keeps_composites_apart = apart;
-                    let ground = Rect::from_xywh(0.0, 0.0, 44.0, 60.0);
-                    painter.draw_rect(ground, &Paint::fill(Color::rgb(90, 160, 220)));
-                    let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a finite sigma");
-                    let paint = Paint::fill(Color::rgba(200, 90, 40, 210))
-                        .with_mask_filter(blur)
-                        .with_blend_mode(mode);
-                    painter.draw_path(&bubble(Rect::from_xywh(20.0, 14.0, 44.0, 30.0)), &paint);
+        for (kind, draw) in contents {
+            let covered = frame(&mut stage, false, |painter| {
+                draw(painter, Color::WHITE, BlendMode::SrcOver);
+            });
+            let parts: Vec<f32> = (covered.pixels.chunks(4))
+                .map(|pixel| f32::from(pixel[0]) / 255.0)
+                .collect();
+            assert!(parts.iter().any(|part| (0.3..0.7).contains(part)), "{kind}");
+            for &mode in flui_painting::testing::EVERY_BLEND_MODE {
+                let mixtures = grounds.map(|ground| {
+                    [ground, source.blend(ground, mode)].map(|color| {
+                        let [red, green, blue, alpha] = color.to_rgba_f32_array();
+                        [red * alpha, green * alpha, blue * alpha, alpha]
+                    })
                 });
-                drawn.expect("the frame renders").pixels
-            };
-            let worst = farthest(&frame(true), &frame(false));
-            assert!(
-                worst.0 <= 1,
-                "{mode:?}, two sources {two}: {worst:?} levels off, x, y"
-            );
+                let drawn = frame(&mut stage, false, |painter| {
+                    for (at, ground) in (0_u32..).zip(grounds) {
+                        let left = f64::from(at) * band;
+                        let area = Rect::from_xywh(left, 0.0, band + 2.0, f64::from(SIZE.1));
+                        let paint = Paint::fill(ground).with_blend_mode(BlendMode::Src);
+                        painter.draw_rect(area, &paint);
+                    }
+                    draw(painter, source, mode);
+                });
+                // The colour of a shadow is kept in eight bits, and these two divide by it.
+                let bound = match mode {
+                    BlendMode::ColorBurn | BlendMode::ColorDodge => 4.5,
+                    _ => 2.0,
+                };
+                for (at, (pixel, part)) in drawn.pixels.chunks(4).zip(&parts).enumerate() {
+                    let (x, y) = (at % SIZE.0 as usize, at / SIZE.0 as usize);
+                    let [beneath, mixed] = mixtures[(x / band as usize).min(2)];
+                    for channel in 0..4 {
+                        let expected =
+                            255.0 * (beneath[channel] * (1.0 - part) + mixed[channel] * part);
+                        let off = (f32::from(pixel[channel]) - expected).abs();
+                        assert!(
+                            off <= bound,
+                            "{kind} under {mode:?}, two sources {two}: channel {channel} at {x}, {y} \
+                             is {}, not {expected}",
+                            pixel[channel]
+                        );
+                    }
+                }
+            }
         }
     }
 }

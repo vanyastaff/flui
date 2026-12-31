@@ -37,13 +37,13 @@ const SURFACE: (u32, u32) = (200, 200);
 /// coloured so a wrong alpha is a visible difference rather than a structural
 /// one.
 fn mount(opacity: f64) -> (PipelineOwner, flui_foundation::RenderId) {
-    let content = box_node(RenderFlex::row())
+    let content = box_node(Mounted::new(RenderFlex::row()))
         .children((0..4).map(|_| box_node(RenderColoredBox::red(40.0, 40.0))));
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(Mounted::new(RenderOpacity::new(opacity)))
@@ -152,13 +152,13 @@ fn the_update_path_and_a_repaint_produce_the_same_pixels() {
 /// every mutation through `PAINT` instead of the `COMPOSITED_LAYER_UPDATE`
 /// path this file exists to prove pixel-identical to a repaint.
 fn mount_transform(seed: Matrix4) -> (PipelineOwner, flui_foundation::RenderId) {
-    let content = box_node(RenderFlex::row())
+    let content = box_node(Mounted::new(RenderFlex::row()))
         .children((0..4).map(|_| box_node(RenderColoredBox::red(40.0, 40.0))));
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(Mounted::new(RenderTransform::new(seed)))
@@ -278,7 +278,7 @@ fn mount_clip_rrect(radius: f64) -> (PipelineOwner, flui_foundation::RenderId) {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, registry) = tree::mount(
         &mut owner,
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary)).child(
                     box_node(Mounted::new(RenderPadding::all(20.0))).child(
@@ -683,7 +683,7 @@ fn group_opacity_retains_fractional_alpha_until_composition() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row()).child(
+            box_node(Mounted::new(RenderFlex::row())).child(
                 box_node(Mounted::new(RenderOpacity::new(alpha))).child(box_node(
                     RenderColoredBox::new([0.0, 0.0, 0.0, 1.0], Size::new(16.0, 16.0)),
                 )),
@@ -793,11 +793,11 @@ fn decoration_filters_read_the_interpolated_colour_and_keep_batch_identity() {
     let image = Image::from_rgba8(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]);
     let (root, _) = tree::mount(
         &mut owner,
-        box_node(RenderCustomPaint::new(
+        box_node(Mounted::new(RenderCustomPaint::new(
             Some(Rc::new(FilterPainter(image))),
             None,
             Size::new(16.0, 16.0),
-        )),
+        ))),
     );
     owner.set_root_id(Some(root));
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(16.0, 16.0))));
@@ -890,11 +890,11 @@ fn decoration_filter_precision(filter: fn(f32) -> flui_painting::paint::ColorFil
             let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
             let (root, _) = tree::mount(
                 &mut owner,
-                box_node(RenderCustomPaint::new(
+                box_node(Mounted::new(RenderCustomPaint::new(
                     Some(Rc::new(ImagePainter(BoxDecoration::with_image(image)))),
                     None,
                     Size::new(16.0, 16.0),
-                )),
+                ))),
             );
             owner.set_root_id(Some(root));
             owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(16.0, 16.0))));

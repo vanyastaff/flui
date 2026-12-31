@@ -579,6 +579,16 @@ mod tests {
     /// Red-check: leave the tree in the window as its layers are dropped (`Work::Close`), and the
     /// window refuses the one after it; answer `show` before the thread did, and a handle of a
     /// file counts as shown.
+    /// ```diff windows
+    /// src/window/windows/layers.rs
+    /// -                let closed = stage.close();
+    /// +                let closed = Ok(());
+    /// ```
+    /// ```diff windows
+    /// src/window/windows/layers.rs
+    /// -        asked.is_ok() && shown.recv().unwrap_or(false)
+    /// +        asked.is_ok()
+    /// ```
     #[test]
     fn a_window_is_composed_of_the_layers_of_one_tree() {
         let platform = crate::WindowsPlatform::try_new().expect("platform");

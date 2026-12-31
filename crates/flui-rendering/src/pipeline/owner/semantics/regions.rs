@@ -13,6 +13,7 @@ use crate::{error::SemanticsError, storage::RenderTree};
 use super::super::paint_poison::PaintPoison;
 use super::BuiltSemanticsNode;
 use super::kept::{KeptSubtrees, SubtreeRecord};
+use super::laid_out::Arrangement;
 use super::marks::{MarkedPaths, Standing};
 use super::text_runs::TextRunIdentities;
 
@@ -87,6 +88,8 @@ pub(super) struct AssemblyRegions<'f> {
     /// The records this pass made of the children it walked.
     pub(super) staged: FrameVec<'f, (RenderId, SubtreeRecord)>,
     pub(super) standing: Standing<'f>,
+    /// How the nodes a layout went through that say nothing of themselves held their children.
+    pub(super) arranged: FrameVec<'f, (RenderId, Arrangement)>,
     /// How many render nodes this pass described.
     pub(super) described: usize,
     /// The pass kept a subtree it has to see into, or one whose nodes are gone: it walks again.
@@ -116,6 +119,7 @@ impl<'f> AssemblyRegions<'f> {
             hit_rects: FxHashMap::default(),
             staged: Vec::new_in(built),
             standing: Standing::new(built),
+            arranged: Vec::new_in(built),
             described: 0,
             kept_too_much: false,
             kept_subtrees: 0,
@@ -132,6 +136,7 @@ impl<'f> AssemblyRegions<'f> {
         self.hit_rects.clear();
         self.staged.clear();
         self.standing.clear();
+        self.arranged.clear();
         self.described = 0;
         self.kept_too_much = false;
         self.kept_subtrees = 0;

@@ -371,7 +371,8 @@ impl<C: Routable> Outlet<C> {
 - **Popups inside an Outlet.** A popup a page of a run opens (`PageHandle::push_popup`) is held by
   the outer Router's navigator, above the shell, so its barrier covers the window as Flutter's
   `showDialog` covers it by default (`useRootNavigator = true`, `material/dialog.dart:1628`). It
-  belongs to the entry that opened it: a Back pops it before that entry, and every Router edit
+  belongs to the entry on top as it opens: a Back pops it before that entry, a dismissal of that entry
+  takes it, and every Router edit
   pops the popups above the outer navigator's top page, and above that of each `Outlet` over the
   innermost one, before it moves an entry
   (`dismiss_popups`), whichever level made the edit. A page under a popup is not current
@@ -501,9 +502,11 @@ enum TabRoute {
   entry below holds is its next choice, the topmost of several: its shell, the one on the screen,
   stays with what is parked in it, whatever else
   the edit takes away. So `go("/search")` over `[/about, /]` and a replacement of a page over the
-  tabs both switch the tabs that were there. The entry's own branch comes back only when the edit
-  names its root last: a location with the page at `/` under it, `/about` say, shows that page
-  alone, and what was parked for its branch gives way.
+  tabs both switch the tabs that were there, and their shell keeps its page and its slots: what is
+  under it is replaced there (`a_go_that_takes_the_page_under_the_tabs_keeps_their_pages`,
+  `a_go_that_puts_another_page_under_the_tabs_keeps_their_pages`). The entry's own branch comes
+  back only when the edit names its root last: a location with the page at `/` under it, `/about`
+  say, shows that page alone, and what was parked for its branch gives way.
 - **Owner and bound.** The Router's state holds the parked runs, `parked: Vec<Parked<R>>`, each
   under the `RunKey` of its branched run, which a switch keeps since the shell stays, and the index
   of its branch. Of `BRANCHES` branches, the variants of the child type, one is active, and an
@@ -535,6 +538,8 @@ enum TabRoute {
   that run, parked or not; none of a slot not shown is current. A parked run is never on the flat
   stack, so Back never reaches it, and its handle answers `NotCurrent` (§2). The entries a
   `recheck` cuts from a parked run take their pages with them at once, without an exit transition.
+  A page popped before its slot goes out of sight ends its exit after the frame that hides the
+  slot, since the ticker of that exit stands still (`a_page_popped_as_its_branch_is_hidden_leaves`).
   A `PopScope` in a slot's shell is asked and told of the pops of its branch alone, though its page
   is the one around `Branches` (`a_scope_of_a_shell_answers_for_its_own_branch`).
 - **A branch whose prefix has parameters** may hold two runs on the stack, `/user/7` under
@@ -744,7 +749,8 @@ NavigationRefused::RedirectLoop(Vec<RoutePath>)
 - **`recheck` never keeps a refused entry.** It is the whole Router's, from a run's handle too, a
   covered one included. The guard runs over the flat stack bottom to top and
   stops at the first entry it does not admit. That entry and every entry above it leave in one
-  edit, committed before any other user code runs, whatever comes next, and their pending results resolve to `None`. A `Refuse` leaves the
+  edit, committed before any other user code runs, whatever comes next, and their pending results resolve to `None`. The
+  popups of the page that is then on top go too, as in a `go`. A `Refuse` leaves the
   stack cut there (`Recheck::Cut`). A `Redirect(target)` then goes to `target` from the cut stack,
   as a `go`: admitted, it answers `Recheck::Redirected`; refused or looping, the cut stack stays as
   it is (`Recheck::Cut`) and the refusal is logged with its chain. When the first entry not
@@ -1051,6 +1057,7 @@ pub enum PopOutcome { Popped, Refused }
   `recheck_goes_where_the_first_entry_is_redirected`,
   `a_recheck_takes_the_pages_that_left_off_the_screen`,
   `a_recheck_cut_takes_the_popup_of_the_page_that_leaves`,
+  `a_recheck_cut_takes_the_popup_of_the_page_it_comes_down_to`,
   `a_page_that_fails_as_it_leaves_leaves_no_refused_page_behind`,
   `a_popup_that_fails_as_a_recheck_dismisses_it_keeps_no_refused_entry`,
   `a_guard_that_fails_after_a_recheck_cut_leaves_the_cut_stack`,

@@ -3,12 +3,13 @@
 //!
 //! # Consumption contract
 //!
-//! The ambient style merges **under** the run's own style, and `text_align`,
-//! `max_lines` and `overflow` fall back to the ambient values when the run sets none.
+//! The ambient style merges **under** the run's own style, and `text_align`
+//! falls back to the ambient one when the run sets none. The line limit and the overflow are
+//! [`DefaultTextLimits`](crate::DefaultTextLimits)'s, which this style does not reset.
 //!
 //! # Not implemented
 //!
-//! * Soft wrap and hyphens: `Text::wrap` and `Text::hyphens` are the run's own. Text width basis and text height behavior: `Text` has
+//! * Soft wrap: `Text::wrap` is the run's own. Text width basis and text height behavior: `Text` has
 //!   no counterpart properties yet; they join when it grows them.
 //! * An inheritance opt-out: the properties of a `TextStyle` are all optional and unset
 //!   ones always inherit via `merge`, so a run that wants no inheritance
@@ -19,7 +20,7 @@ use std::rc::Rc;
 use flui_foundation::CreationSite;
 use flui_painting::PaintValue;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextAlign, TextOverflow, TextStyle};
+use flui_painting::typography::{TextAlign, TextStyle};
 use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
 
@@ -27,8 +28,8 @@ use flui_view::prelude::*;
 /// set their own.
 ///
 /// A run's own [`style`](crate::Text::style) is merged **over** this one, field
-/// by field; [`text_align`](Self::text_align), [`max_lines`](Self::max_lines) and [`overflow`](Self::overflow)
-/// apply only when the run sets none. Without an enclosing `DefaultTextStyle`,
+/// by field; [`text_align`](Self::text_align)
+/// applies only when the run sets none. Without an enclosing `DefaultTextStyle`,
 /// `Text` behaves as if this were empty.
 ///
 /// # Examples
@@ -55,8 +56,6 @@ pub(crate) struct AmbientText {
     /// The colour of a run whose style names no fill, read at paint.
     pub(crate) live_color: Option<Rc<PaintValue<Color>>>,
     pub(crate) text_align: Option<TextAlign>,
-    pub(crate) max_lines: Option<u32>,
-    pub(crate) overflow: Option<TextOverflow>,
 }
 
 impl DefaultTextStyle {
@@ -73,8 +72,8 @@ impl DefaultTextStyle {
         }
     }
 
-    /// Provide the enclosing scope's style with `style` merged over it, and that scope's alignment, line
-    /// cap and overflow, to every descendant `Text` under `child`: what `style` leaves unset stays as it
+    /// Provide the enclosing scope's style with `style` merged over it, and that scope's
+    /// alignment, to every descendant `Text` under `child`: what `style` leaves unset stays as it
     /// is above, as Flutter's `DefaultTextStyle.merge` does
     /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/widgets/text.dart:111`).
     ///
@@ -109,23 +108,6 @@ impl DefaultTextStyle {
     #[must_use]
     pub fn text_align(mut self, text_align: TextAlign) -> Self {
         self.ambient.text_align = Some(text_align);
-        self
-    }
-
-    /// The line cap for descendant runs that set none.
-    #[must_use]
-    pub fn max_lines(mut self, max_lines: u32) -> Self {
-        self.ambient.max_lines = Some(max_lines);
-        self
-    }
-
-    /// What descendant runs that set none do with what their box cannot show.
-    ///
-    /// A `DefaultTextStyle` inside this one that names no overflow unsets it, as it does the
-    /// alignment and the line limit: a Material `ListTile` or `Card` below is such a point.
-    #[must_use]
-    pub fn overflow(mut self, overflow: TextOverflow) -> Self {
-        self.ambient.overflow = Some(overflow);
         self
     }
 

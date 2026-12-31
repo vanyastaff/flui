@@ -137,8 +137,8 @@ impl PipelineOwner {
     }
 
     /// The distance from the top of box `id` to its first baseline of `baseline` kind after
-    /// its layout, as its parent's layout reads it: through every box that forwards its baseline
-    /// to its only child.
+    /// its layout, as its parent's layout reads it: through every box whose line is that of a child
+    /// or the highest of several ([`LineOwner`](crate::traits::LineOwner)).
     ///
     /// # Errors
     ///

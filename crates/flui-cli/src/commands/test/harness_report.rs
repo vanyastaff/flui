@@ -5,6 +5,8 @@
 //! stdout is read merged with cargo's stderr in the order they were written, which is what ties a
 //! test to its target: cargo names the target on stderr before it starts it.
 
+use std::path::PathBuf;
+
 use serde::Serialize;
 
 use super::output_tail::{Printed, Tail};
@@ -85,6 +87,9 @@ pub(super) struct Case {
     /// How many times it ran, when not once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) attempts: Option<u32>,
+    /// The references it holds something against that this machine could not verify, whatever it ended with.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) unverified: Vec<PathBuf>,
 }
 
 /// What a failed test printed.
@@ -233,6 +238,7 @@ impl HarnessReport {
             reason: reason.map(str::to_owned),
             duration_ms: None,
             attempts: None,
+            unverified: Vec::new(),
         }
     }
 }
@@ -334,6 +340,7 @@ mod tests {
             reason: None,
             duration_ms: None,
             attempts: None,
+            unverified: Vec::new(),
         }
     }
 

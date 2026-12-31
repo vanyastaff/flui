@@ -63,7 +63,8 @@
 - **Revised:** 2026-12-28: a child of the editable keeps its place in the text as its offset, and
   its readers take the scroll off (§5, step 4); the field hands its text with the placeholders'
   offsets and builds no spans, and what a chip's child keeps through an undo is stated by frame
-  (§11)
+  (§11). 2026-12-30: an end that a key takes to an end of the line is one in the text with no
+  host (§6)
 - **Sources:** `flutter/flutter@fd84ba6d` (3.50.4; `paragraph.dart`, `editable.dart`, `text.dart`,
   `text_painter.dart`, `widget_span.dart` and `editable_text.dart` are under
   `packages/flutter/lib/src/` in `rendering/`, `painting/` and `widgets/`),
@@ -111,7 +112,7 @@ position in it. The span types name a placeholder, and nothing lays one out:
 | The editable scrolls its text inside its own layout and clips it to its box | `text_width_constraints` (`editable.rs:778`), `scroll_x` written in `perform_layout` alone (`:997` to `:1001`), the clip in `paint` (`:1134`) |
 | A render object's regions are read before all of its children or after all of them, whether or not the children are presented | `SemanticsRegions` (`crates/flui-semantics/src/regions.rs:56`); the walk appends the first list (`crates/flui-rendering/src/pipeline/owner/semantics.rs:958`), each child's fragments in slot order under `presents_children` (`:971`, the test at `:773`), then the second list (`:1084`) |
 | A non-link paragraph publishes one label, and one that routes links reads by regions keyed in three spaces | `describe_semantics_configuration` (`paragraph.rs:1226`), `semantics_regions` (`:1183`); `RegionIdentity` (`crates/flui-objects/src/text/paragraph/links.rs:505`) |
-| Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `ShownClip` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
+| Three records hold what a layout showed, and a test finds every type that keeps one | `OverflowClip`, `SliverParts` and `InlineParts` (`crates/flui-objects/src/shown.rs:1`); `RECORD_TYPES` and `every_keeper_of_a_shown_record_runs_the_shared_row` (`crates/flui-objects/tests/harness/shown.rs:3791`, `:3972`) |
 | The workspace is on Parley 0.14.0 | `Cargo.toml:584` |
 
 Flutter gives a span a widget (`WidgetSpan`) and lays its render object out inside the
@@ -687,10 +688,10 @@ change is written, and ADR-0521 §8 moves that family:
   coordinates (ADR-0521 §3). Nothing else records what was shown. A question about the size
   runs the same body, in which `Kid::layout` asks the child and commits nothing.
 - **In the form of `main`** (`RenderBox`, `paragraph.rs:949`, `editable.rs:951`) the objects
-  take `Arity = Variable`, and what the pass decided is a fourth record of the `shown` module
-  (`crates/flui-objects/src/shown.rs:1`), since none of the three it holds fits: `OverflowClip`
-  is one flag for a whole box (`shown.rs:127`), `SliverParts` begins from sliver constraints
-  (`:451`, `:476`), and `ShownClip` is one child under one shape.
+  take `Arity = Variable`, and what the pass decided is a record of its own in the `shown` module
+  (`crates/flui-objects/src/shown.rs:1`), since neither of the other two fits: `OverflowClip`
+  is one flag for a whole box (`shown.rs:127`), and `SliverParts` begins from sliver constraints
+  (`:451`, `:476`).
 
 ```rust
 // crates/flui-objects/src/shown.rs
@@ -983,8 +984,9 @@ pub(super) struct ScopeData {
   highlight in the frame it is shown in. An end that stands at a byte stays at that byte, in a text
   with widgets as in one without. An empty text between the ends has a part too, so the words it is
   given are highlighted as they are copied. Where a change can alter which texts lie between the
-  ends, as when a text joins the area, a chip moves, or the words of a text with chips change, the
-  parts are given anew after the frame, from the order of that frame.
+  ends, as when a text joins the area, a layout puts two texts in another order, a chip moves, or the
+  words of a text with chips or of one that has a part change, the parts are given anew after the
+  frame, from the order of that frame.
 - **`joined`** writes the parts of the presented texts in that order: a line break between two texts
   that have no host, a nested text's part at its placeholder with nothing before or after it, one
   space between two texts that one placeholder of a presented text presents, and no placeholder's
@@ -1004,8 +1006,8 @@ pub(super) struct ScopeData {
   From an end in a text that is not presented the step goes on in the same way, to the next text
   presented at that placeholder or to the side of it.
   Crossing between two texts with no host is the step
-  of `main` (`:745`, `:756`). Home, End and the line steps (`line_edge`, `:796`, `line_step`,
-  `:818`) read the lines of the text with no host: a moving end in a nested text is taken
+  of `main` (`:745`, `:756`). A key to an end of the line and the line steps (`line_edge`, `line_step`)
+  read the lines of the text with no host: a moving end in a nested text is taken
   from its placeholder there.
 - **A text that leaves.** A nested text that leaves while it holds an end hands the end on
   as any text does (`settle_selection`, `selection_area/mod.rs`): to the edge of what stays

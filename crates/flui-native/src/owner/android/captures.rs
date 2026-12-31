@@ -148,9 +148,26 @@ mod tests {
     /// answered, by the flag or by a refusal, which is then what the window
     /// says of itself until it asks for nothing.
     ///
-    /// Red-check: let a frame through while a request is on its way, hold it for
-    /// ever after a refusal, or take the answer to an earlier request for the
-    /// newest one's.
+    /// Red-check: let a frame through while a request is on its way.
+    /// ```diff
+    /// src/owner/android/captures.rs
+    /// -        self.0.lock().awaited.is_none()
+    /// +        true
+    /// ```
+    /// Or hold it for ever after a refusal.
+    /// ```diff
+    /// src/owner/android/captures.rs
+    /// -            exclusion.awaited = None;
+    /// +            exclusion.awaited = exclusion.awaited.filter(|_| !written);
+    ///              exclusion.refuse(!written);
+    /// ```
+    /// Or take the answer to an earlier request for the newest one's.
+    /// ```diff
+    /// src/owner/android/captures.rs
+    /// -        if write.nth != exclusion.asked {
+    /// -            return;
+    /// -        }
+    /// ```
     #[test]
     fn a_window_is_drawn_once_captures_leave_it_out() {
         let captures = CaptureExclusion::default();
@@ -186,8 +203,24 @@ mod tests {
     /// again.
     ///
     /// Red-check: clear it for a window that never asked (the Activity's own
-    /// theme set it), leave it to the next window, or take a failed write for
-    /// one that cleared it.
+    /// theme set it).
+    /// ```diff
+    /// src/owner/android/captures.rs
+    /// -        exclusion.ours.then(|| {
+    /// +        true.then(|| {
+    /// ```
+    /// Or leave a flag that was set to the next window.
+    /// ```diff
+    /// src/owner/android/captures.rs
+    /// -        exclusion.ours.then(|| {
+    /// +        excluded.then(|| {
+    /// ```
+    /// Or take a failed write for one that cleared it.
+    /// ```diff
+    /// src/owner/android/captures.rs
+    /// -        } else if written {
+    /// +        } else {
+    /// ```
     #[test]
     fn a_window_clears_only_what_a_window_asked_for() {
         let captures = CaptureExclusion::default();
@@ -206,8 +239,18 @@ mod tests {
     /// A window whose flag the main thread never sets is drawn after a while, and
     /// says that captures see it, until the flag is set after all.
     ///
-    /// Red-check: wait for the answer alone, or anew each time the window asks,
-    /// and it stays black.
+    /// Red-check: wait for the answer alone, and it stays black.
+    /// ```diff
+    /// src/owner/android/captures.rs
+    /// -        let is_overdue = exclusion.awaited.take_if(overdue).is_some();
+    /// +        let is_overdue = false;
+    /// ```
+    /// Or wait anew each time the window asks.
+    /// ```diff
+    /// src/owner/android/captures.rs
+    /// -            exclusion.awaited.get_or_insert(now);
+    /// +            exclusion.awaited = Some(now);
+    /// ```
     #[test]
     fn a_window_waits_for_its_flag_only_so_long() {
         let captures = CaptureExclusion::default();

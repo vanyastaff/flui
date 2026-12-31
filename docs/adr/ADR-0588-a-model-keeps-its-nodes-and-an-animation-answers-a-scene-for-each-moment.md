@@ -2,6 +2,10 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-30 (§4: an animation moves the weights of morph targets,
+  [ADR-0600](ADR-0600-a-mesh-has-other-shapes-as-the-vertices-they-move-and-an-instance-says-how-much-of-each.md);
+  Consequences: two animations mix,
+  [ADR-0601](ADR-0601-a-moment-of-a-model-is-a-pose-and-two-poses-of-it-mix.md))
 - **Related:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   (what a scene is drawn from),
   [ADR-0435](ADR-0435-a-scene3d-shades-eight-punctual-lights-in-one-forward-loop-and-its-environment-as-sh9-radiance-through-a-precomputed-dfg-table.md)
@@ -73,9 +77,10 @@ direction of its last light is dark, and a light carried past an `f32` does not 
 ### §4 A file is refused for what glTF does not allow
 
 Times that do not rise, values that fit no interpolation, a rotation of no length, two channels for one
-property and a channel for a node placed by a matrix refuse the `Model3d`. The vectors that all
+property and one that moves, turns or scales a node placed by a matrix refuse the `Model3d`. The vectors that all
 animations of a file hold together are bounded (4 194 304), since many channels may name one accessor. The
-`weights` of morph targets and the pointers of `KHR_animation_pointer` move nothing, and their keys count
+`weights` of the morph targets a node shows are a channel beside those of its place (ADR-0600). The pointers
+of `KHR_animation_pointer` move nothing, and their keys count
 for the duration.
 
 ### Consequences
@@ -87,8 +92,7 @@ for the duration.
 - Bad, because each frame of an animation is a frame of the UI thread: a build, a scene and its record. A
   moment is a pure function of the model and the time, which is what option 3 would sample, so it may be
   added under the same types.
-- Bad, because two animations are not mixed. A cross-fade needs a pose between the time and the scene,
-  with weights for each property.
+- Good, because a pose stands between the time and the scene, so two animations of a model mix (ADR-0601).
 - Good, because a skin asks nothing more of it: the pose of its joints is the places of their nodes (ADR-0592).
 - Neutral, because every scene has a new identity, as each change of a scene has.
 

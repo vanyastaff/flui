@@ -3,6 +3,8 @@
 
 mod anchor;
 mod animated_default_text_style;
+mod default_text_breaks;
+mod default_text_limits;
 mod default_text_style;
 mod edit_history;
 mod editing_text;
@@ -17,6 +19,7 @@ mod selection_menu;
 mod selection_style;
 mod spelling;
 mod text;
+mod text_cut;
 
 mod controller;
 mod editable_text;
@@ -28,6 +31,9 @@ pub use anchor::{
 };
 pub use animated_default_text_style::AnimatedDefaultTextStyle;
 pub use controller::TextEditingController;
+pub use default_text_breaks::DefaultTextBreaks;
+pub(crate) use default_text_breaks::TextBreaks;
+pub use default_text_limits::DefaultTextLimits;
 pub(crate) use default_text_style::AmbientText;
 pub use default_text_style::DefaultTextStyle;
 pub use editable_text::{
@@ -59,4 +65,5 @@ pub(crate) use selection_menu::{
 };
 pub use selection_style::{DefaultSelectionStyle, SelectionStyle};
 pub use text::Text;
+pub use text_cut::TextCut;
 pub use text_field::{RawTextField, RawTextFieldState};

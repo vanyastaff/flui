@@ -10,7 +10,7 @@ use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::report::Report;
 use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::trace::{self, Trace, TraceOptions};
-use flui_driver::{Driver, Isolation, Locator};
+use flui_driver::{Driver, Isolation, Locator, PressKeysParams, method};
 use serde_json::json;
 
 use crate::trace::{counter, flat_screen, record, trace_dir};
@@ -108,8 +108,10 @@ fn a_key_that_types_a_character_is_redacted_and_a_named_key_is_kept() {
             // A chord the app refuses is a command of the trace all the same.
             let _ = driver
                 .main_window()?
-                .locate(Locator::identifier("increment"))
-                .press_keys(&[chord, "Escape"]);
+                .act::<method::ElementPressKeys>(PressKeysParams::on(
+                    Locator::identifier("increment"),
+                    [chord, "Escape"],
+                ));
         }
         let down = |key: &str| KeyAction::Down { key: key.into() };
         driver

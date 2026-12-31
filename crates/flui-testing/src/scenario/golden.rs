@@ -3,6 +3,7 @@
 
 use std::panic::Location;
 
+use flui_layer::{LayerTree, TrackTime};
 use flui_painting::pixels::GoldenFrame;
 
 use super::{Headless, Settled, Target, TestError};
@@ -15,7 +16,8 @@ where
     /// Holds the frame against the reference named `name` in `goldens`: exactly, on the adapter
     /// its `goldens.toml` names, once. A frame drawn on another adapter, or with no renderer,
     /// is not verified: the test goes on and says so on its standard error, and fails instead
-    /// when the run requires goldens (`FLUI_REQUIRE_GOLDENS`). `FLUI_BLESS` writes the frame as
+    /// when the frame does not look like its reference and the record has a `[likeness]` table
+    /// (ADR-0598), or when the run requires goldens (`FLUI_REQUIRE_GOLDENS`). `FLUI_BLESS` writes the frame as
     /// the reference, on the named adapter only.
     ///
     /// # Panics
@@ -29,6 +31,7 @@ where
         // A frame the run did not verify, or wrote, is said where the test's output is read.
         match &held {
             Held::Skipped(report) => eprintln!("golden not verified: {report}"),
+            Held::Alike(report) => eprintln!("{report}"),
             Held::Blessed(path) => eprintln!("{name}: blessed {}", path.display()),
             _ => {}
         }
@@ -40,7 +43,8 @@ where
     /// # Errors
     ///
     /// [`TestError::Golden`] when the name is not 1 to 96 bytes of `[a-z0-9_]`, the window has
-    /// presented no frame, the frame differs from its reference or cannot be drawn, or the run
+    /// presented no frame, the frame differs from its reference, or on another adapter does not look
+    /// like it as the record's `[likeness]` asks, it cannot be drawn, or the run
     /// cannot verify it and requires goldens or blesses. The name and the frame are checked
     /// before the renderer is, so a host without a GPU refuses what one with a GPU refuses.
     #[track_caller]
@@ -70,7 +74,7 @@ where
 
     fn drawn_and_held(&self, goldens: &Goldens, name: &str) -> Result<Held, String> {
         GoldenFrame::check_name(name).map_err(|error| error.to_string())?;
-        let (tree, size) = self
+        let (tree, size, at) = self
             .held_frame()
             .map_err(|reason| format!("{name}: {reason}"))?;
         let renderer = match goldens.renderer_for(name) {
@@ -78,7 +82,7 @@ where
             Err(held) => return held.map_err(|failure| failure.to_string()),
         };
         let rgba = renderer
-            .rasterize(tree, size)
+            .rasterize(tree, size, at)
             .map_err(|error| format!("{name}: the frame does not draw: {error}"))?;
         goldens
             .hold(name, renderer.adapter(), size, &rgba)
@@ -105,16 +109,17 @@ where
     /// When the window has presented no frame, the test has ended, or the renderer refuses the
     /// size or fails to draw.
     pub fn try_screenshot(&self, renderer: &dyn Rasterize) -> Result<Screenshot, String> {
-        let (tree, size) = self.held_frame()?;
+        let (tree, size, at) = self.held_frame()?;
         let rgba = renderer
-            .rasterize(tree, size)
+            .rasterize(tree, size, at)
             .map_err(|error| error.to_string())?;
         Ok(Screenshot::new(size, rgba))
     }
 
-    /// The layer tree the window presented last and the size in device pixels of the surface
-    /// it was presented into, which its device-pixel-ratio layer was painted for.
-    fn held_frame(&self) -> Result<(&flui_layer::LayerTree, (u32, u32)), String> {
+    /// The layer tree the window presented last, the size in device pixels of the surface it was
+    /// presented into, which its device-pixel-ratio layer was painted for, and the time the
+    /// raster side draws its tracks at now.
+    fn held_frame(&self) -> Result<(&LayerTree, (u32, u32), TrackTime), String> {
         let host = self
             .held()
             .connection()
@@ -124,6 +129,7 @@ where
         let tree = sink
             .layer_tree()
             .ok_or("the window has presented no frame")?;
-        Ok((tree, sink.device_size()))
+        let at = host.shown_at().unwrap_or(TrackTime::REST);
+        Ok((tree, sink.device_size(), at))
     }
 }

@@ -931,7 +931,7 @@ impl Action<DirectionalFocusIntent> for DirectionalFocusAction {
 
 /// Copy or cut the focused field's selection, or the focused draggable item.
 /// [`DefaultFocusTraversal`](super::shortcuts::DefaultFocusTraversal)
-/// binds Ctrl+C/Ctrl+X (Cmd on Apple platforms); an `EditableText` answers it
+/// binds Ctrl+C, Ctrl+X and Ctrl+Insert (Cmd+C and Cmd+X on Apple platforms); an `EditableText` answers it
 /// on its own focus node, and a [`Draggable`](crate::Draggable) by holding its
 /// items for a paste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -949,7 +949,7 @@ impl Intent for CopySelectionTextIntent {}
 
 /// Paste the clipboard's text over the focused field's selection, or the
 /// held drag into the focused [`DropTarget`](crate::DropTarget); bound to
-/// Ctrl+V (Cmd+V on Apple platforms).
+/// Ctrl+V and Shift+Insert (Cmd+V on Apple platforms).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PasteTextIntent;
 impl Intent for PasteTextIntent {}
@@ -995,6 +995,13 @@ pub(crate) enum AppleTextKey {
     /// A line break goes after the caret.
     OpenLine,
 }
+
+/// Shift+Delete outside macOS and iOS, which only a text field takes for a cut: elsewhere it is
+/// a file list's "delete for good", never [`CopySelectionTextIntent::Cut`]. A field takes the key
+/// itself; the intent is for a menu bar, which hears the key first.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CutInFieldIntent;
+impl Intent for CutInFieldIntent {}
 
 /// A Control chord of the Cocoa text system, which the focused field answers.
 /// Bound on macOS and iOS by [`DefaultFocusTraversal`](super::shortcuts::DefaultFocusTraversal).

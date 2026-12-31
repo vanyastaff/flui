@@ -35,7 +35,7 @@ use std::rc::Rc;
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::EdgeInsets;
-use flui_interaction::focus::FocusNode;
+use flui_interaction::focus::{FocusCause, FocusNode};
 use flui_objects::AnchoredText;
 use flui_painting::styling::Color;
 use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration};
@@ -384,7 +384,7 @@ impl ViewState<RawTextField> for RawTextFieldState {
         let focus_node = Rc::clone(&self.focus_node);
         Listener::new()
             .on_pointer_down(move |_ctx, _dispatch| {
-                let _ = focus_node.request_focus();
+                let _ = focus_node.request_focus_with(FocusCause::Press);
             })
             .child(decorated)
     }

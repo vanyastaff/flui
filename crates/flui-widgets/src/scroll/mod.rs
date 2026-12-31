@@ -17,10 +17,10 @@ mod carousel;
 #[cfg(test)]
 pub(crate) use anchored_drag::anchor_keys;
 #[cfg(test)]
-pub(crate) use interactive_viewer::zoom_keys;
-#[cfg(test)]
 #[cfg(test)]
 pub(crate) use refresh_indicator::refresh_keys;
+#[cfg(test)]
+pub(crate) use scene_gestures::zoom_keys;
 mod animated_list;
 mod collapsing_header;
 mod config;
@@ -41,6 +41,7 @@ mod page_view;
 mod pinned_header_sliver;
 mod refresh_indicator;
 mod row_place;
+pub(crate) mod scene_gestures;
 mod scroll_activity;
 mod scroll_behavior;
 mod scroll_controller;
@@ -100,7 +101,6 @@ pub use grid_view::GridView;
 pub use header_frame::{HeaderFrame, HeaderFrameState, HeaderLayout};
 pub use interactive_viewer::{
     InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, InteractiveViewer,
-    InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
 };
 pub use list_view::ListView;
 pub use list_wheel::{ListWheelController, ListWheelScrollView, ListWheelScrollViewState};
@@ -118,6 +118,7 @@ pub use refresh_indicator::{
     RefreshController, RefreshIndicator, RefreshIndicatorPhase, RefreshIndicatorState,
     RefreshIndicatorStyle, RefreshIntent,
 };
+pub use scene_gestures::{PanAxis, PanIntent, WheelScaleGate, ZoomIntent};
 pub use scroll_behavior::{
     DefaultScrollBehavior, ScrollBehavior, ScrollBehaviorDetails, ScrollConfiguration,
     ScrollableDetails,

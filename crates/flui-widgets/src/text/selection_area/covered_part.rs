@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use flui_foundation::TextEdit;
+use flui_painting::text_boundaries;
 use flui_semantics::SemanticsAnchor;
 
 use super::order::CHARACTER;
@@ -67,10 +68,10 @@ impl CoveredPart {
         self.bytes = moved(self.bytes.start)..moved(self.bytes.end);
     }
 
-    /// Derives the bytes for a text of `length` bytes in which `standing` finds the placeholder of
+    /// Derives the bytes for `text`, in which `standing` finds the placeholder of
     /// a nested text. One that is not found is on its way out of the text: the bytes stay beside
     /// where it was.
-    fn settle(&mut self, length: usize, standing: impl Fn(&SemanticsAnchor) -> Option<usize>) {
+    fn settle(&mut self, text: &str, standing: impl Fn(&SemanticsAnchor) -> Option<usize>) {
         let start = match &self.from {
             Bound::Edge => 0,
             Bound::At(byte) => *byte,
@@ -79,12 +80,13 @@ impl CoveredPart {
             }
         };
         let end = match &self.to {
-            Bound::Edge => length,
+            Bound::Edge => text.len(),
             Bound::At(byte) => *byte,
             Bound::Beside(nested) => standing(nested).unwrap_or(self.bytes.end),
         };
-        let start = start.min(length);
-        self.bytes = start..end.min(length).max(start);
+        // An end stands before the character it splits now, as it does for a copy.
+        let start = text_boundaries::grapheme_floor(text, start);
+        self.bytes = start..text_boundaries::grapheme_floor(text, end).max(start);
     }
 }
 
@@ -99,7 +101,7 @@ impl SelectionRegistry {
         let before = part.bytes();
         let entries = self.entries.borrow();
         let placeholders = entry.placeholders.borrow();
-        part.settle(entry.text.borrow().len(), |nested| {
+        part.settle(&entry.text.borrow(), |nested| {
             let nested = entries.iter().find(|entry| entry.anchor == *nested)?;
             let host = nested.host.borrow();
             let host = host.as_ref().filter(|host| host.text == entry.anchor)?;

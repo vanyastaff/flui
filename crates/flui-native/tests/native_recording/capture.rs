@@ -120,10 +120,22 @@ pub fn shape(recording: &NativeRecording) -> Vec<String> {
             | Row::Gap { .. } => {}
         }
     }
-    super::transcript(&device.replay().expect("a registry's recording replays"))
-        .iter()
-        .map(|line| without_times(line))
-        .collect()
+    let mut lines: Vec<String> =
+        super::transcript(&device.replay().expect("a registry's recording replays"))
+            .iter()
+            .map(|line| without_times(line))
+            .collect();
+    // The system says that a device went when it notices, before or after the next one came:
+    // devices that come and go with nothing between them are put in one order.
+    for run in lines.chunk_by_mut(|one, next| is_of_a_device(one) && is_of_a_device(next)) {
+        run.sort_unstable();
+    }
+    lines
+}
+
+/// Whether `line` says that a device came or went.
+fn is_of_a_device(line: &str) -> bool {
+    line.starts_with("device")
 }
 
 /// `line` with every ` t=<nanoseconds>` written ` t=_`.
@@ -437,6 +449,11 @@ pub fn a_scroll_is_recorded_with_the_place_its_event_names() {
 ///
 /// Red-check: mint the press of a key from `ContactRegistry::presses`, and the second click of the
 /// replay is named by the id the key took.
+/// ```diff
+/// src/input/assembly/registry.rs
+/// -self.key_presses.next().ok()
+/// +self.presses.next().ok()
+/// ```
 pub fn a_key_between_two_clicks_leaves_the_replay_their_names() {
     let presses = |events: &[PlatformInput]| -> Vec<_> {
         let pointers = events.iter().filter_map(PlatformInput::as_pointer);
