@@ -23,6 +23,7 @@ use crate::{
     record::{
         ink::PixelBox,
         layer_share::{share_all, share_targets},
+        resample::ResampleFilter,
     },
     replay::items::PartialRectRun,
 };
@@ -118,7 +119,23 @@ pub(super) fn lower_onto(size: (u32, u32), painter: &mut FramePainter, items: &m
 
 /// A filter of [`chain`] over a rectangle at `origin`.
 fn chained_rect(painter: &mut FramePainter, origin: f64) {
-    painter.save_layer_with_image_filter(chain());
+    filtered_rect(painter, origin, chain());
+}
+
+/// [`chained_rect`] seen through a map at the end, which has it draw its passes by itself.
+fn mapped_rect(painter: &mut FramePainter, origin: f64) {
+    let ImageFilterSpec::Chain(mut passes) = chain() else {
+        panic!("a chain of passes");
+    };
+    passes.push(ImageFilterPass::Resample {
+        map: glam::DAffine2::IDENTITY,
+        filter: ResampleFilter::Linear,
+    });
+    filtered_rect(painter, origin, ImageFilterSpec::Chain(passes));
+}
+
+fn filtered_rect(painter: &mut FramePainter, origin: f64, filter: ImageFilterSpec) {
+    painter.save_layer_with_image_filter(filter);
     painter.draw_rect(
         Rect::from_xywh(origin, origin, 24.0, 24.0),
         &Paint::fill(Color::rgba(200, 40, 40, 255)),
@@ -131,8 +148,8 @@ fn chained_rect(painter: &mut FramePainter, origin: f64) {
 /// rectangle.
 fn lowered_painter() -> (FramePainter, Vec<DrawItem>) {
     lowered(|painter| {
-        chained_rect(painter, 16.0);
-        chained_rect(painter, 56.0);
+        mapped_rect(painter, 16.0);
+        mapped_rect(painter, 56.0);
         painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
             sigma_x: 2.0,
             sigma_y: 2.0,
@@ -197,8 +214,8 @@ fn a_frame_lowers_every_filter_and_shadow_onto_one_aliased_graph() {
     };
     assert_eq!(
         steps_of(first).len(),
-        6,
-        "input, two blur, one matrix and two morphology steps"
+        7,
+        "input, two blur, one matrix and two morphology steps, and a map"
     );
     let mut beside = slots_of(second);
     beside.sort_unstable();
@@ -331,16 +348,26 @@ fn whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes() {
     assert!(bound * 2 < declared, "{bound} of {declared} bytes");
     one.release_frame_graph_for_test();
 
+    // Two that draw their passes by themselves, through a map at the end.
+    let (mut apart, items) = lowered(|painter| mapped_rect(painter, 16.0));
+    let [DrawItem::Filter(filter), DrawItem::Segment(_)] = items.as_slice() else {
+        panic!("one filter recorded");
+    };
+    let steps = filter.steps().expect("the chain has frames");
+    let shown = steps.last().expect("a chain of passes").output.dim;
+    let shown = 4 * u64::from(shown.0) * u64::from(shown.1);
+    let (declared, bound) = transient_bytes(apart.replay_resources.frame_graph().graph());
+    apart.release_frame_graph_for_test();
     let (mut two, _items) = lowered(|painter| {
-        chained_rect(painter, 16.0);
-        chained_rect(painter, 56.0);
+        mapped_rect(painter, 16.0);
+        mapped_rect(painter, 56.0);
     });
     let (two_declared, two_bound) = transient_bytes(two.replay_resources.frame_graph().graph());
     eprintln!("two chains: {two_declared} bytes declared, {two_bound} bytes bound");
     assert_eq!(two_declared, 2 * declared);
     assert_eq!(
         two_bound,
-        bound + frame,
+        bound + shown,
         "the second chain draws into the first one's slots, but for the texture held for the segment"
     );
     two.release_frame_graph_for_test();

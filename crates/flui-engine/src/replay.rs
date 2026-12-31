@@ -37,6 +37,8 @@ use crate::error::Result;
 
 use crate::{
     device::RenderTarget,
+    filters::sheet::StepEncoder,
+    graph::FrameGraph,
     pixel_space::AttachmentOrigin,
     record::command_ir::DrawItem,
     record::instancing::{InstanceBatch, TextureInstance},
@@ -82,6 +84,20 @@ impl ReplayContext<'_> {
             encoder: self.encoder,
             partial_rect: self.partial_rect.as_deref_mut(),
         }
+    }
+
+    /// The frame graph, and what encodes the passes of the filters it lowered.
+    pub(crate) fn filter_steps(&mut self) -> (&FrameGraph, StepEncoder<'_>) {
+        let (graph, luts) = self.replay_resources.graph_and_luts();
+        let steps = StepEncoder {
+            filters: self.pipelines.filters(self.device),
+            luts,
+            uniform_pool: self.resources.uniform_pool_mut(),
+            device: self.device,
+            queue: self.queue,
+            encoder: self.encoder,
+        };
+        (graph, steps)
     }
 
     /// The context of another attachment, of `size` texels.

@@ -163,7 +163,7 @@ fn cut_outs_that_meet_at_an_edge_leave_no_gap() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    if !crate::replay::scene3d::cutouts::names_samples(&renderer.adapter_info()) {
+    if !crate::replay::scene3d::cutouts::names_samples(renderer.adapter_info()) {
         // Its device picks the samples.
         return;
     }
@@ -248,7 +248,7 @@ fn a_cut_out_and_a_solid_edge_leave_no_gap() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    if !crate::replay::scene3d::cutouts::names_samples(&renderer.adapter_info()) {
+    if !crate::replay::scene3d::cutouts::names_samples(renderer.adapter_info()) {
         return;
     }
     for slope in LEANS {

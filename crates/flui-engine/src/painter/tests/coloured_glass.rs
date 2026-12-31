@@ -230,3 +230,52 @@ fn panes_of_24_matrices_read_one_copy() {
     let work = frame.expect("the frame renders").work;
     assert_eq!(work.render_passes, 2);
 }
+
+/// Panes apart from each other, whose filters are of different kinds, share the passes of the longest and look
+/// as each does alone in its frame.
+#[test]
+fn panes_of_unlike_filters_share_their_passes() {
+    let window = (640, 480);
+    let mut stage = Stage::new(window);
+    let radius = FilterLength::new(3.0);
+    let filters = [
+        ImageFilter::blur(FilterLength::new(2.0)),
+        ImageFilter::dilate(radius),
+        ImageFilter::erode(radius),
+        ImageFilter::Compose(vec![
+            ImageFilter::matrix(vivid()),
+            ImageFilter::erode(radius),
+        ]),
+    ];
+    let place = |at: usize| Rect::from_xywh(at as f64 * 150.0 + 20.0, 30.0, 90.0, 100.0);
+    let mut shown = |panes: &[usize]| {
+        let frame = stage.frame(|painter| {
+            ground(painter, window);
+            for &at in panes {
+                pane(painter, place(at), &filters[at], BlendMode::SrcOver);
+            }
+        });
+        frame.expect("the frame renders")
+    };
+    let together = shown(&[0, 1, 2, 3]);
+    assert_eq!(together.work.render_passes, 5);
+    for at in 0..4 {
+        let alone = shown(&[at]);
+        let area = place(at);
+        for y in area.top() as usize..area.bottom() as usize {
+            for x in area.left() as usize..area.right() as usize {
+                let texel = (y * window.0 as usize + x) * 4;
+                let texel = texel..texel + 4;
+                let (one, other) = (&alone.pixels[texel.clone()], &together.pixels[texel]);
+                let apart = one
+                    .iter()
+                    .zip(other)
+                    .map(|(one, other)| one.abs_diff(*other));
+                assert!(
+                    apart.max() <= Some(1),
+                    "filter {at} at {x}, {y}: {one:?}, {other:?}"
+                );
+            }
+        }
+    }
+}

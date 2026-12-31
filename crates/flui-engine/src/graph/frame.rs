@@ -38,22 +38,22 @@ use crate::{
     record::{
         backdrop_plan as backdrop,
         backdrop_share::SharedRuns,
-        blur_plan::{BlurPlan, MAX_PASSES, Texels},
+        blur_plan::{MAX_PASSES, Texels},
         clip_chain::pixels_centred_in,
         command_ir::{
             BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame, FilterOp,
             ImageFilterPass, LayerFilterChain, PendingOpacityLayer, SealedSegment, ShownBackdrop,
-            ShownContent, blur_kernel,
+            ShownContent,
         },
         filter_sheet::{
-            FilterTile, PassPlace, SharedPasses, SharesPasses, SheetInput, TilePlan, filters_of,
+            FilterTile, PassPlace, SharedPasses, SharesPasses, SheetInput, StepPlans, filters_of,
         },
         ink::PixelBox,
-        morph_plan::MorphPlan,
         shadow_sheet::{self, SheetTile},
         sheet_layout,
         spatial::IsolatedSurface,
         stage_geometry::{ShadowTile, fused_pass_count, tight_attachment_bounds},
+        step_plan::{StepPasses, StepPlan},
         texel_map::TexelMap,
     },
     resources::texture_pool::TexturePool,
@@ -167,8 +167,8 @@ enum StagePlan {
         /// The runs whose backdrop this read captures: its group's in the
         /// attachment, on the first of them.
         makes: Range<u32>,
-        /// The passes that blur the first of them together, where they share.
-        blurs: Option<StageId>,
+        /// The passes that filter the first of them together, where they share.
+        sheet: Option<StageId>,
         /// What the read shows, when it writes.
         shows: Option<ShownBackdrop>,
     },
@@ -262,16 +262,16 @@ pub(crate) struct BackdropRun {
     /// The frame's steps the chain writes, in order.
     effect: Range<u32>,
     /// The root pixels its last texture holds, once replay encoded it, or from the lowering on where it shares
-    /// its blur.
+    /// its passes.
     pub(crate) holds: Option<TexelMap>,
-    /// The texture of its blur, where it is drawn with those of others (`FrameGraphBuilder::capture`).
-    blurred: Option<Step>,
+    /// The texture of its last pass, where its passes are drawn with those of others (`FrameGraphBuilder::capture`).
+    tiled: Option<Step>,
 }
 
 impl BackdropRun {
-    /// Whether its blur is drawn by passes it shares with others.
-    pub(crate) fn shares_its_blur(&self) -> bool {
-        self.blurred.is_some()
+    /// Whether its passes are drawn with those of others.
+    pub(crate) fn shares_its_passes(&self) -> bool {
+        self.tiled.is_some()
     }
 }
 
@@ -579,13 +579,13 @@ impl FrameGraph {
     ) -> (Range<u32>, Option<StageId>, Option<ShownBackdrop>) {
         let StagePlan::Backdrop {
             makes,
-            blurs,
+            sheet,
             shows,
         } = self.plan(Some(stage))
         else {
             panic!("BUG: a backdrop op's stage is a backdrop plan");
         };
-        (makes.clone(), *blurs, *shows)
+        (makes.clone(), *sheet, *shows)
     }
 
     /// Lends the frame's runs of backdrop chains to replay, which gives them back by
@@ -616,7 +616,7 @@ impl FrameGraph {
 
     /// The step that writes the last texture of `run`.
     fn filtered(&self, run: &BackdropRun) -> Step {
-        run.blurred.unwrap_or_else(|| {
+        run.tiled.unwrap_or_else(|| {
             let (copy, effect) = self.backdrop_steps(run);
             effect.last().copied().unwrap_or(copy)
         })
@@ -904,18 +904,18 @@ impl FrameGraphBuilder<'_> {
             let (width, height) = run.draw.copy.dim;
             let texels = f64::from(width) * f64::from(height);
             let joins = texels <= room
-                && lone_blur(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+                && shared_steps(&op_of(run.item).chain, &run.draw, max_extent).is_some();
             room -= if joins { texels } else { 0.0 };
             joins
         });
         let shares = if shares > 1 { shares } else { 0 };
-        let mut blurs = None;
+        let mut sheet = None;
         runs.settle(made, |run| {
             let at = self.frame.backdrops.len() - made as usize;
             let chain = &op_of(run.item).chain;
             self.run(chain, run.draw, context.attachment, at < shares);
             if at + 1 == shares {
-                blurs = Some(self.blurred_runs(made as usize, shares));
+                sheet = Some(self.runs_of_a_sheet(made as usize, shares));
             }
         });
         let mut makes = made..self.frame.backdrops.len() as u32;
@@ -928,7 +928,7 @@ impl FrameGraphBuilder<'_> {
             let makes = std::mem::replace(&mut makes, 0..0);
             let stage = self.push_plan(StagePlan::Backdrop {
                 makes,
-                blurs: blurs.take(),
+                sheet: sheet.take(),
                 shows,
             });
             if let DrawItem::Backdrop(op) = &mut items[item] {
@@ -940,20 +940,19 @@ impl FrameGraphBuilder<'_> {
         self.frame.members = members;
     }
 
-    /// Declares the copies of the first `count` of the runs `made..` and the passes of their blurs, which
+    /// Declares the copies of the first `count` of the runs `made..` and the passes of their chains, which
     /// they share, and answers the stage of these.
-    fn blurred_runs(&mut self, made: usize, count: usize) -> StageId {
+    fn runs_of_a_sheet(&mut self, made: usize, count: usize) -> StageId {
         let mut layout = self.frame.sheet_layouts.pop().unwrap_or_default();
         for run in &self.frame.backdrops[made..made + count] {
-            let plan = lone_blur(&run.chain, &run.draw, self.frame.max_extent);
-            let plan = plan.expect("BUG: a run that shares its passes is one blur");
-            layout.holds.push(plan.result().map());
-            let plan = TilePlan::Blur(plan);
+            let plans = shared_steps(&run.chain, &run.draw, self.frame.max_extent)
+                .expect("BUG: a run that shares its passes has plans");
+            layout.holds.push(plans.makes().map());
             layout.tiles.push(FilterTile {
                 input: layout.inputs.len() as u32,
                 input_at: [0; 2],
-                places: plan.places(),
-                plan,
+                places: plans.places(),
+                plans,
             });
             layout.inputs.push(run.copy);
         }
@@ -961,7 +960,7 @@ impl FrameGraphBuilder<'_> {
         layout.reads.clear();
         let runs = &mut self.frame.backdrops[made..made + count];
         for (run, (step, holds)) in runs.iter_mut().zip(layout.made.drain(..)) {
-            run.blurred = Some(step);
+            run.tiled = Some(step);
             run.holds = Some(holds);
         }
         self.frame.sheet_layouts.push(layout);
@@ -969,7 +968,7 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// Declares the copy of what `draw` reads of `attachment` and the targets
-    /// of the steps of `chain` over it, but for a run that `shares` its passes ([`Self::blurred_runs`]).
+    /// of the steps of `chain` over it, but for a run that `shares` its passes ([`Self::runs_of_a_sheet`]).
     fn run(
         &mut self,
         chain: &[ImageFilterPass],
@@ -1001,7 +1000,7 @@ impl FrameGraphBuilder<'_> {
             copy: Step { pass, texture },
             effect: first..self.frame.steps.len() as u32,
             holds: None,
-            blurred: None,
+            tiled: None,
         });
     }
 
@@ -1172,7 +1171,7 @@ impl FrameGraphBuilder<'_> {
                 layout.holders.push((holder, frame.origin));
             }
             // Replay refuses the frame where one has no plan.
-            let Some(plan) = op.tile_plan(max_extent) else {
+            let Some(plans) = op.step_plans(max_extent) else {
                 continue;
             };
             let input = (layout.holders.iter())
@@ -1188,8 +1187,8 @@ impl FrameGraphBuilder<'_> {
                     from(op.fb_origin.x, origin.x),
                     from(op.fb_origin.y, origin.y),
                 ],
-                places: plan.places(),
-                plan,
+                places: plans.places(),
+                plans,
             });
             layout.contents.push(content);
             layout.holds.push(op.makes().map());
@@ -1519,56 +1518,25 @@ fn backdrop_op(items: &[DrawItem], at: usize) -> Option<&BackdropOp> {
     }
 }
 
-/// The blur of a run of a backdrop, where that is all its `chain` does and it reads the attachment.
-fn lone_blur(
+/// The passes of a run of a backdrop, where its `chain` may share them and it reads the attachment.
+fn shared_steps(
     chain: &[ImageFilterPass],
     draw: &backdrop::Draw,
     max_extent: u32,
-) -> Option<BlurPlan> {
-    let ([blur], [step], Some(_)) = (chain, draw.steps.as_slice(), draw.read) else {
-        return None;
-    };
-    BlurPlan::of(blur, step, max_extent)
+) -> Option<StepPlans> {
+    draw.read?;
+    StepPlans::of(chain, &draw.steps, max_extent)
 }
 
-/// The size of each texture `pass` writes over `step`, in order: a blur's
-/// passes and a morphology's, a colour step's one, a resample's one over
-/// the frame it writes, none for an identity. The lowering declares these
-/// and replay binds them in the same order; the match has no `_` arm, so a
-/// new pass kind declares its targets here.
+/// The size of each texture `pass` writes over `step`, in order. The lowering declares these and replay
+/// binds them in the same order.
 pub(crate) fn pass_target_sizes(
     pass: &ImageFilterPass,
     step: &ChainStep,
     max_extent: u32,
 ) -> SmallVec<[(u32, u32); MAX_PASSES]> {
-    match pass {
-        ImageFilterPass::Blur {
-            sigma_x,
-            sigma_y,
-            correlation,
-            tile_mode,
-        } => BlurPlan::new(
-            blur_kernel([*sigma_x, *sigma_y], *correlation),
-            *tile_mode,
-            step,
-            max_extent,
-        )
-        .passes()
-        .iter()
-        .map(|pass| pass.target.size())
-        .collect(),
-        ImageFilterPass::Morph { radius, .. } => MorphPlan::new(*radius)
-            .passes()
-            .iter()
-            .map(|_| step.input.dim)
-            .collect(),
-        ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Program(_) => {
-            smallvec![step.input.dim]
-        }
-        ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
-            smallvec![step.output.dim]
-        }
-    }
+    StepPlan::of(pass, step, max_extent)
+        .map_or_else(|| smallvec![step.input.dim], |plan| plan.sizes())
 }
 
 /// What a filter chain's steps ask of a frame: the one model a layer
@@ -1602,41 +1570,27 @@ pub(crate) fn chain_cost<'a>(
         // Refuses a length no shader arithmetic holds.
         pass.support_radius()?;
         let (work, subpasses) = match pass {
-            ImageFilterPass::Blur {
-                sigma_x,
-                sigma_y,
-                correlation,
-                tile_mode,
-            } => {
-                let plan = BlurPlan::new(
-                    blur_kernel([*sigma_x, *sigma_y], *correlation),
-                    *tile_mode,
-                    step,
-                    max_extent,
-                );
-                (plan.fetches().ok_or_else(overflow)?, plan.passes().len())
+            ImageFilterPass::Program(_) => (Some(read), 1),
+            ImageFilterPass::Resample { filter, .. } => (filter.fetches(written), 1),
+            ImageFilterPass::Projective(projective) => {
+                let samples = projective.samples(step.output);
+                (projective.filter.fetches(samples), 1)
             }
-            ImageFilterPass::Morph { radius, .. } => {
-                let plan = MorphPlan::new(*radius);
-                (
-                    read.checked_mul(plan.samples()).ok_or_else(overflow)?,
-                    plan.passes().len(),
-                )
+            ImageFilterPass::Blur { .. }
+            | ImageFilterPass::Morph { .. }
+            | ImageFilterPass::ColorMatrix(_)
+            | ImageFilterPass::Lut(_) => {
+                let plan = StepPlan::of(pass, step, max_extent)
+                    .expect("BUG: only a fragment program has no plan");
+                let fetches = match &plan.passes {
+                    StepPasses::Blur(blur) => blur.fetches(),
+                    StepPasses::Morph(morph) => read.checked_mul(morph.plan.samples()),
+                    _ => Some(read),
+                };
+                (fetches, plan.len())
             }
-            ImageFilterPass::ColorMatrix(_)
-            | ImageFilterPass::Lut(_)
-            | ImageFilterPass::Program(_) => (read, 1),
-            ImageFilterPass::Resample { filter, .. } => {
-                (filter.fetches(written).ok_or_else(overflow)?, 1)
-            }
-            ImageFilterPass::Projective(projective) => (
-                projective
-                    .filter
-                    .fetches(projective.samples(step.output))
-                    .ok_or_else(overflow)?,
-                1,
-            ),
         };
+        let work = work.ok_or_else(overflow)?;
         total = ChainCost {
             work: total.work.checked_add(work).ok_or_else(overflow)?,
             subpasses: total

@@ -47,6 +47,7 @@ pub(crate) mod sheet_layout;
 pub(crate) mod spatial;
 pub(crate) mod stage_geometry;
 pub(crate) mod state_stack;
+pub(crate) mod step_plan;
 mod tallied_map;
 mod tessellator;
 pub(crate) mod texel_map;

@@ -16,9 +16,11 @@ use crate::{
     graph::PassTarget,
     pixel_space::AttachmentOrigin,
     record::command_ir::{
-        DrawItem, DrawSegment, GroupClip, Hides, LayerFilterChain, PendingOpacityLayer,
+        DrawItem, DrawSegment, FilterFrame, GroupClip, Hides, LayerFilterChain, PendingOpacityLayer,
     },
-    record::{layer_share::pixels_of, stage_geometry::tight_attachment_bounds},
+    record::{
+        layer_share::pixels_of, stage_geometry::tight_attachment_bounds, step_plan::StepPlan,
+    },
 };
 
 impl GpuReplay {
@@ -132,7 +134,11 @@ impl GpuReplay {
                 ))?;
         }
 
-        fold_layer_filter_chain(&layer.filters, layer.stage, content, ctx);
+        let frame = FilterFrame {
+            origin: tight_origin,
+            dim: tight_dim,
+        };
+        fold_layer_filter_chain(&layer.filters, frame, layer.stage, content, ctx);
         self.withhold_unmasked(layer, held, ctx);
         Ok(())
     }
@@ -178,33 +184,22 @@ impl GpuReplay {
 /// two textures of the layer's size beside the content.
 fn fold_layer_filter_chain(
     filters: &LayerFilterChain,
+    frame: FilterFrame,
     stage: Option<crate::graph::frame::StageId>,
     content: PassTarget,
     ctx: &mut ReplayContext<'_>,
 ) {
-    let ReplayContext {
-        device,
-        pipelines,
-        resources,
-        replay_resources,
-        encoder,
-        ..
-    } = ctx.reborrow();
     let mut acc = content;
     for (index, chunk) in filters
         .chunks(crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS)
         .enumerate()
     {
-        let frame_graph = replay_resources.frame_graph();
-        let next = frame_graph.target(frame_graph.layer(stage).1[index]);
-        crate::filters::color_chain::apply_color_chain(
-            chunk,
+        let (graph, mut steps) = ctx.filter_steps();
+        let next = graph.target(graph.layer(stage).1[index]);
+        steps.apply(
+            &StepPlan::color(chunk.iter().copied().collect(), frame),
             &acc.view,
-            &next,
-            pipelines.filters(device).color_chain(),
-            resources.uniform_pool_mut(),
-            device,
-            encoder,
+            std::slice::from_ref(&next),
         );
         acc = next;
     }
