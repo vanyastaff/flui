@@ -15,6 +15,8 @@ pub struct SemanticsAssembly {
     /// built. One beside nodes it described only to come below them is not counted: it is not
     /// looked at.
     pub kept: usize,
+    /// How many of those it took together with the ones beside them.
+    pub kept_in_runs: usize,
     /// Part of the tree is the last pass's.
     pub(super) passed_over: bool,
 }
@@ -30,13 +32,14 @@ impl SemanticsAssembly {
             built += 1;
             pending.extend(node.children.iter().filter_map(|child| match child {
                 SemanticsChild::Built(child) => Some(&**child),
-                SemanticsChild::Kept(_) => None,
+                SemanticsChild::Kept(_) | SemanticsChild::Run(_) => None,
             }));
         }
         Self {
             described: regions.described,
             built,
             kept: regions.kept_subtrees,
+            kept_in_runs: regions.kept_in_runs,
             passed_over: regions.kept_subtrees > 0 || !regions.standing.nodes.is_empty(),
         }
     }
