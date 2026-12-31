@@ -249,14 +249,10 @@ struct Reader {
 
 impl Reader {
     fn of(ctx: &dyn BuildContext) -> Self {
-        MediaQuery::depend_on_fields(
-            ctx,
-            MediaQueryData::FIELD_REGIONAL_FORMATS | MediaQueryData::FIELD_PREFERRED_LOCALES,
-            |data| Self {
-                formats: data.regional_formats,
-                preferred: data.preferred_locales.clone(),
-            },
-        )
+        MediaQuery::depend_on_fields(ctx, |fields| Self {
+            formats: *fields.get(MediaQueryData::FIELD_REGIONAL_FORMATS),
+            preferred: fields.get(MediaQueryData::FIELD_PREFERRED_LOCALES).clone(),
+        })
         .unwrap_or_default()
     }
 
