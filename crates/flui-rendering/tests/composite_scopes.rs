@@ -188,6 +188,8 @@ fn boundary_at(places: &Places) -> Stage {
         .child(faded.child(strips.next()))
         .child(leader.child(strips.next()))
         .child(follower.child(strips.next()));
+    // A boundary of its own, so that a layer update has a content to patch.
+    let row = box_node(Mounted::new(RenderRepaintBoundary)).child(row);
     Stage::of(box_node(Window::new()).label("window").child(row), strips)
 }
 
@@ -271,7 +273,13 @@ fn a_boundary_painted_twice_stands_at_its_last_place_that_shows() {
         for alpha in [0.25, 0.5] {
             let faded = stage.labels.get("faded").expect("labelled");
             restate(stage, faded, stated(PaintOpacity::new(alpha)));
+            let before = stage.owner.counters();
             let seen = composites(stage);
+            let walked = stage.owner.counters().since(before).nodes_painted;
+            assert_eq!(
+                walked, 0,
+                "{painted:?}: the group's layer is updated where it stands"
+            );
             let own = GroupComposite::new(alpha, BlendMode::SrcOver);
             let count = seen.iter().filter(|&&group| group == own).count();
             let scopes = painted.iter().filter(|&&(_, scope)| scope == alpha).count();
