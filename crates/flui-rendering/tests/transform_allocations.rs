@@ -966,6 +966,64 @@ fn a_warm_repaint_past_boxes_that_draw_nothing_allocates_nothing() {
     assert_eq!((spent.allocations, spent.reallocations), (0, 0));
 }
 
+/// The first repaint after a page is built looks through none of what the page's paint left: every
+/// child of it shows. The look asks for room, so a page of many rows would cost more than one of few.
+///
+/// Red-check: look as soon as there is anything to look through.
+/// ```diff
+/// src/pipeline/owner/paint/stretches.rs
+/// -        self.next_drop = self.next_drop.max(2 * added);
+/// +        let _ = added;
+/// ```
+#[test]
+fn the_first_repaint_beside_500_built_rows_costs_the_same_beside_eight_rows() {
+    use flui_objects::RenderFlex;
+
+    let first_repaint_beside = |rows: u32| {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderFlex::column())));
+        let mut boundary = || {
+            owner
+                .insert_child_render_object::<BoxProtocol>(
+                    root,
+                    Box::new(Mounted::new(RenderRepaintBoundary)),
+                )
+                .expect("the root is in the tree")
+        };
+        let (caret, page) = (boundary(), boundary());
+        owner
+            .insert_child_render_object(caret, Box::new(RenderColoredBox::red(2.0, 10.0)))
+            .expect("the boundary is in the tree");
+        let column = owner
+            .insert_child_render_object::<BoxProtocol>(
+                page,
+                Box::new(Mounted::new(RenderFlex::column())),
+            )
+            .expect("the boundary is in the tree");
+        for _ in 0..rows {
+            owner
+                .insert_child_render_object(column, Box::new(RenderColoredBox::red(10.0, 0.01)))
+                .expect("the column is in the tree");
+        }
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+        let mut scene = SceneHost::new();
+        let mut frame = |owner: &mut PipelineOwner| {
+            let (frame, _) = scene.apply(owner, PipelineOwner::run_frame);
+            frame.expect("the frame paints");
+            scene.shown();
+        };
+        frame(&mut owner);
+        owner.mark_needs_paint(caret);
+        let (spent, ()) = HeapCounts::during(|| frame(&mut owner));
+        (
+            spent.allocations,
+            spent.reallocations,
+            spent.allocated_bytes,
+        )
+    };
+    assert_eq!(first_repaint_beside(500), first_repaint_beside(8));
+}
+
 /// A page scrolled from end to end keeps what the paints left of about the rows that show. A row that
 /// scrolls out takes what was kept of the boxes inside it along, though they stay in the tree and no
 /// walk comes to them.
