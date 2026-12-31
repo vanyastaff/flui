@@ -814,7 +814,16 @@ fn register(
                 let allowed = allowed_of(&data.effect_allowed(), carries_files);
                 let position = drag_position(&event);
                 let (input, id) = if let Some((id, _)) = hover.get() {
-                    if !transfer.is_live(id) {
+                    if transfer.is_live(id) {
+                        (
+                            DragDropEvent::Moved {
+                                id,
+                                allowed,
+                                position,
+                            },
+                            id,
+                        )
+                    } else {
                         if event.type_() == "dragover" {
                             data.set_drop_effect("none");
                             answer(&event, flui_platform::DispatchEventResult::default());
@@ -827,15 +836,6 @@ fn register(
                                 offer,
                                 allowed,
                                 position: Some(position),
-                            },
-                            id,
-                        )
-                    } else {
-                        (
-                            DragDropEvent::Moved {
-                                id,
-                                allowed,
-                                position,
                             },
                             id,
                         )
