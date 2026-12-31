@@ -62,6 +62,18 @@ fn furthest(one: &[u8], other: &[u8]) -> u8 {
 ///
 /// Red-check: give `SrcAtop` its product for a translucent colour, or `DstOut` the alpha and not
 /// what is left of it.
+///
+/// ```diff
+/// src/record/image_source.rs
+/// -BlendMode::SrcAtop if alpha == 1.0 => (true, source),
+/// +BlendMode::SrcAtop => (true, source),
+/// ```
+///
+/// ```diff
+/// src/record/image_source.rs
+/// -BlendMode::DstOut => (false, [1.0 - alpha; 4]),
+/// +BlendMode::DstOut => (false, [alpha; 4]),
+/// ```
 #[test]
 fn a_filter_a_draw_carries_shows_what_the_uniforms_arithmetic_does() {
     let image = picture();
@@ -89,6 +101,12 @@ fn a_filter_a_draw_carries_shows_what_the_uniforms_arithmetic_does() {
 /// does by the mode that names the two the other way round.
 ///
 /// Red-check: fold a sprite's mode as a filter's, its operands not swapped.
+///
+/// ```diff
+/// src/record/image_source.rs
+/// -operands_swapped(mode).and_then(|mode| {
+/// +Some(mode).and_then(|mode| {
+/// ```
 #[test]
 fn a_sprites_colour_is_blended_beneath_its_image() {
     let image = picture();
@@ -136,6 +154,16 @@ fn a_sprites_colour_is_blended_beneath_its_image() {
 ///
 /// Red-check: leave `SrcIn` out of `Product::of_destination`, or `next.filter == first.filter`
 /// out of a batch of images.
+///
+/// ```diff
+/// src/record/image_source.rs
+/// -BlendMode::SrcIn => (true, source),
+/// ```
+///
+/// ```diff
+/// src/replay/flush.rs
+/// -&& next.filter == first.filter
+/// ```
 #[test]
 fn a_row_of_filtered_icons_is_drawn_in_the_pages_pass() {
     let image = picture();
@@ -171,6 +199,19 @@ fn a_row_of_filtered_icons_is_drawn_in_the_pages_pass() {
 /// are held to 0.0 to 1.0 by a filter as they are by the uniform's arithmetic.
 ///
 /// Red-check: fold a filter over such a picture (`LoadedImage::past_one`), or one of such a colour.
+///
+/// ```diff
+/// src/record/batches/images.rs
+/// -past_one: cached.range.is_some() || crate::shaders::is_extended_range(texture.format()),
+/// +past_one: false,
+/// ```
+///
+/// ```diff
+/// src/record/image_source.rs
+/// -if !color.iter().all(|channel| (0.0..=1.0).contains(channel)) {
+/// -return None;
+/// -}
+/// ```
 #[test]
 fn a_filter_holds_what_lies_past_the_range_of_the_target() {
     // 1.5, -0.25, 0.5 and 1.0 in half floats.

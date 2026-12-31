@@ -51,8 +51,20 @@ fn run_after(payload: &[u8], compiler: Compiler) -> Bytecode {
 /// What one run compiled the next one has, and compiles nothing; a run that compiled nothing
 /// has nothing to save.
 ///
-/// Red-check: leave the code out of `Payload::push`, or drop `left` in `Bytecode::code`, and
-/// the second run compiles.
+/// Red-check: leave the code out of `Payload::push` and the payload does not read back; drop
+/// `left` in `Bytecode::code` and the second run compiles.
+/// ```diff
+/// src/device/bytecode.rs
+/// -        self.0.extend_from_slice(bytes);
+/// ```
+/// ```diff
+/// src/device/bytecode.rs
+/// -        let code = match self.left(key) {
+/// -            Some(code) => code,
+/// -            None => self.compiled(key, hlsl).map_err(LeftToWgpu::NotCompiled)?,
+/// -        };
+/// +        let code = self.compiled(key, hlsl).map_err(LeftToWgpu::NotCompiled)?;
+/// ```
 #[test]
 fn a_run_finds_the_bytecode_of_the_one_before() {
     let payload = payload_of(&["one", "another"]);
@@ -66,6 +78,11 @@ fn a_run_finds_the_bytecode_of_the_one_before() {
 ///
 /// Red-check: leave a field out of `Key::of` and the stage that differs in it alone is
 /// answered with the first one's bytes.
+/// ```diff
+/// src/device/bytecode.rs
+/// -        for text in [profile, entry_point] {
+/// +        for text in [profile] {
+/// ```
 #[test]
 fn a_stage_that_differs_in_anything_has_bytecode_of_its_own() {
     let first = stage("text");
@@ -97,6 +114,18 @@ fn a_stage_that_differs_in_anything_has_bytecode_of_its_own() {
 ///
 /// Red-check: compile before the place is taken in `Bytecode::code` and the count is more
 /// than one.
+/// ```diff
+/// src/device/bytecode.rs
+/// -        let (code, found) = kept.compiled.get_or_build(key, || {
+/// -            (kept.compiler.compile)(hlsl)
+/// -                .map(Code::new)
+/// -                .map_err(Arc::from)
+/// -        });
+/// +        let early = (kept.compiler.compile)(hlsl);
+/// +        let (code, found) = kept.compiled.get_or_build(key, || {
+/// +            early.map(Code::new).map_err(Arc::from)
+/// +        });
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn threads_that_ask_for_one_stage_compile_it_once() {
@@ -123,6 +152,17 @@ fn threads_that_ask_for_one_stage_compile_it_once() {
 ///
 /// Red-check: save the refused code and the next run has it; leave `unsaved` as it is in
 /// `Bytecode::refuse` and the last run saves nothing.
+/// ```diff
+/// src/device/bytecode.rs
+/// -            *idle_runs <= MAX_IDLE_RUNS && code.refused.get().is_none()
+/// +            *idle_runs <= MAX_IDLE_RUNS
+/// ```
+/// ```diff
+/// src/device/bytecode.rs
+///              let _ = code.refused.set(Arc::clone(reason));
+///          }
+/// -        self.save_again();
+/// ```
 #[test]
 fn what_is_refused_is_not_used_again_nor_saved() {
     let refuse = |run: &Bytecode| {
@@ -155,7 +195,17 @@ fn what_is_refused_is_not_used_again_nor_saved() {
 /// unused through [`MAX_IDLE_RUNS`] of them; one that is asked for again starts anew.
 ///
 /// Red-check: save what is left without counting and the first shader never goes; count in
-/// `Bytecode::from_payload` and a run that saves nothing ages it.
+/// `Bytecode::from_payload` too and it goes while runs still ask for it.
+/// ```diff
+/// src/device/bytecode.rs
+/// -                left.idle_runs.saturating_add(1)
+/// +                left.idle_runs
+/// ```
+/// ```diff
+/// src/device/bytecode.rs
+/// -                    idle_runs: *idle_runs,
+/// +                    idle_runs: idle_runs.saturating_add(1),
+/// ```
 #[test]
 fn bytecode_no_run_uses_goes_after_a_while() {
     let mut payload = payload_of(&["old", "used"]);
@@ -183,8 +233,15 @@ fn bytecode_no_run_uses_goes_after_a_while() {
 /// Bytecode used after a save of the same run, which had it down as passed by, is saved again as
 /// used: however often an application is updated, what every run draws with stays.
 ///
-/// Red-check: leave `save_again` out of `Bytecode::left` and the shader is gone after
-/// [`MAX_IDLE_RUNS`] runs.
+/// Red-check: leave `save_again` out of `Bytecode::left` and what is saved still has the
+/// shader as passed by.
+/// ```diff
+/// src/device/bytecode.rs
+/// -        if before == InThisRun::SavedAsIdle {
+/// -            self.save_again();
+/// -        }
+/// +        let _ = before;
+/// ```
 #[test]
 fn bytecode_used_after_a_save_does_not_age() {
     let mut payload = payload_of(&["used late"]);
@@ -209,6 +266,19 @@ fn bytecode_used_after_a_save_does_not_age() {
 ///
 /// Red-check: take the entry out of the table in `Bytecode::left` and put it back when the lock
 /// was let go, and a payload written in between lacks it.
+/// ```diff
+/// src/device/bytecode.rs
+/// -        let left = table.get_mut(&key)?;
+/// -        let before = std::mem::replace(&mut left.now, InThisRun::Used);
+/// -        let code = Arc::clone(&left.code);
+/// -        drop(table);
+/// +        let mut left = table.remove(&key)?;
+/// +        drop(table);
+/// +        let before = std::mem::replace(&mut left.now, InThisRun::Used);
+/// +        let code = Arc::clone(&left.code);
+/// +        std::thread::sleep(std::time::Duration::from_micros(50));
+/// +        self.0.left.lock().insert(key, left);
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_payload_written_beside_other_threads_lacks_nothing() {
@@ -238,6 +308,11 @@ fn a_payload_written_beside_other_threads_lacks_nothing() {
 /// is one with an entry of no bytecode.
 ///
 /// Red-check: take the length of an entry on trust and the slice panics.
+/// ```diff
+/// src/device/bytecode.rs
+/// -            let (bytes, after) = after.split_at_checked(len).ok_or(Malformed)?;
+/// +            let (bytes, after) = after.split_at(len);
+/// ```
 #[test]
 fn a_payload_cut_short_is_refused() {
     let payload = payload_of(&["one"]);

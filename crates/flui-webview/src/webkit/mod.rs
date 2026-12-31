@@ -42,6 +42,7 @@ use crate::orders::Orders;
 use delegate::Delegate;
 use going::{Began, Going, Of, Question};
 use view::{Container, WKWebView};
+use words::TEXT;
 
 /// The name a page speaks to the application by: `webkit.messageHandlers.flui`.
 const CHANNEL: &str = "flui";
@@ -500,9 +501,6 @@ impl EnginePage for WebKitPage {
         self.0.web.take_keyboard(from);
     }
 }
-
-/// What `WebKit` calls the address of a text it was handed.
-const TEXT: &str = "about:blank";
 
 /// Whether `uri` is of a text, or of a place in it.
 fn is_a_text(uri: &str) -> bool {

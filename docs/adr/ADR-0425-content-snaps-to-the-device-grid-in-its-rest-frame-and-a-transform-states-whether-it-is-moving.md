@@ -9,7 +9,9 @@
   unit of the content, and no boundary keeps a factor
 - **Date:** 2026-12-08
 - **Revised:** 2026-12-28: §3, a chunk's fraction stands on a lattice; §6, an offset at an end stays there, and a range
-  that moves the place an attempt was laid out at asks for one more
+  that moves the place an attempt was laid out at asks for one more;
+  2026-12-30: §2, the motion of a viewer is told by its controller; §6, a viewport holds its scroll in one layer
+  (ADR-0622) and lays out at the offset that layer holds
 - **Supersedes:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md) §6 for the tie of a
   content edge, where to snap, the animated layer, text, what layout snaps and the inner edge of a
   border, and §5 for `snap_device_edges` only; [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
@@ -311,7 +313,7 @@ rest. `PartialEq` on the layer compares the motion with the matrix. `OffsetLayer
 | `SlideTransition`, `ScaleTransition`, `RotationTransition` and what is built from them: `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation`, `Animate`'s effects (`motion/animate.rs:520-528`), symbol effects (`icon/symbol_effect.rs:732-737`), the parallax page transition (`navigator/parallax_transition.rs:217-221`), Material's fade-forwards, zoom and fade-through pages and the settling run of its drawer (`crates/flui-material/src/page_transitions.rs:266-302`, `:379`; `drawer.rs:953`); the anchored drag (`scroll/anchored_drag.rs:1249`) | `RenderAnimatedTransform` | `moving` while its source's `is_animating()` is true, `at_rest` otherwise, read with the value |
 | Material's shared-axis page (`page_transitions.rs:335-347`), the reorderable lift (`crates/flui-widgets/src/reorderable/session.rs:684-700`) | a `Transform` rebuilt per tick | `Transform::motion(Motion::when(…))` from the animations the builder listens to: the route's two, the lift's |
 | `AnimatedContainer` (`animated/animated_container.rs:285-289`) | a `Container` rebuilt per tick | `Container::transform_motion(Motion::when(progress.is_animating()))` |
-| `InteractiveViewer` (`scroll/interactive_viewer/state.rs:474`) | a `Transform` rebuilt per change | `Transform::motion`, from a held gesture or a live fling: state of the viewer's own, so it builds on a notifier of its own (below) |
+| `InteractiveViewer` (`scroll/interactive_viewer.rs`, over `scroll/scene_gestures/controller.rs`) | a `RenderAnimatedMatrix` | the animation of the place: moving while a gesture or a run of any view moves the controller |
 | A gesture that writes a controller with `set_value`: the drawer's drag (`drawer.rs:679`), the back swipe (`back_gesture.rs:125`) | `RenderAnimatedTransform` | `at_rest` on every frame of the drag, because the write ends the run (`controller.rs:974`); the run that settles the panel after the release is `moving`. The gesture's owner stating the hold is a later change |
 | any other `Transform`, a `Container`'s transform with no statement, `RotatedBox`, `FittedBox`, the caret's offset (`crates/flui-objects/src/text/paragraph.rs:268`, `editable.rs:429`), `RenderFlow` and any other caller of `PaintContext::with_transform` | `RenderTransform`, `RenderContainer` or a transform scope | `at_rest` |
 | the flexible space bar's title (`crates/flui-material/src/flexible_space_bar.rs:277`) | a `Transform` rebuilt as its bar collapses | `at_rest`: its scale follows a scroll offset, which is layout (§6) |
@@ -352,8 +354,8 @@ impl RenderTransform {
     pub fn with_motion(self, motion: Motion) -> Self;
 }
 impl RenderContainer {
-    /// The same statement for the container's transform.
-    pub fn with_transform_motion(self, motion: Motion) -> Self;
+    /// The transform with the same statement in it.
+    pub fn with_transform(self, transform: impl Into<Arc<PaintTransform>>) -> Self;
 }
 // flui-widgets
 impl Transform { pub fn motion(self, motion: Motion) -> Self; }
@@ -433,11 +435,9 @@ of its place, and a frozen moving scale is antialiased, as `main` draws every sc
 predicate of a `Transform::motion` reads an `Animation`, the builder listens to that animation
 and the rule above delivers the run's end with nothing to subscribe to. When it reads state of
 the view's own, the view owns a notifier, fires it wherever that state changes, and builds on
-it. The viewer is the case in the repository: neither a release at zero speed nor the end of a
-fling writes the controller it builds on. Its state gains a `ChangeNotifier` that relays the
-controller's listenable, as `AnimatedContainer` and a modal route relay theirs, and that the
-core fires at a gesture's start and end, at a fling's start and in `FocalRun::finish`
-(`fling.rs:333`).
+it. Neither a release at zero speed nor the end of a fling writes the place an interactive viewer
+is looked at from, so its controller counts what moves it and tells of the first mover and of the
+last (`scene_gestures/controller.rs`); a render object follows it, and nothing is built.
 
 ### §3 The engine holds the grid in one value with the transform
 
@@ -618,8 +618,8 @@ snaps in the moving frame. Three rules hold on every row:
 | Rounded rectangle and rounded superellipse fill | an instance (`:300`, `:455-509`) | `fit_edges` on the bounds; radii as recorded, clamped to the fitted size | the corner curves |
 | Ring of two concentric shapes (`DrawOp::DRRect`, how a uniform border is painted) | the tessellator (`draw_drrect`, `:991`) | `fit_ring` on the two shapes' bounds; the tessellator takes the fitted shapes | corner curves; a ring whose inner shape leaves its outer one |
 | Band of a border whose sides differ (`DrawOp::Border`, ADR-0561) | an `EllipticalRectInstance` (`record_border`, `elliptical_rings.rs`) | `fit_ring` on the outer edge and the hole; `fit_edges` on the outer edge of a band without a hole | corner curves; the band about a circle of one colour, which stands where the circle does |
-| Stroke of a rectangle or a rounded rectangle | the tessellator (`:266-290`) | `fit_ring` on the outer and inner bounds of the ink; a dash or a bevel of a rectangle is stroked about the middle of the fitted ink, at its width | the shape of a join; a hairline stroke; a dash or a bevel whose sides fit to different widths or that leaves no hole, and one of a rounded rectangle; a stroke of any other path |
-| Line | undashed, solid and `SrcOver`: an oriented quad (`try_draw_sdf_line`, `paths.rs:46-51`, `:555`, built by `with_affine_transform` at `:693`); any other: the tessellator | parallel to an axis, with butt or square caps: the ink rectangle through `fit_edges`, drawn as a rectangle instance in the solid case. A hairline (width 0) is the one device row or column that holds its centre line | an oblique line; round caps |
+| Stroke of a rectangle or a rounded rectangle | the tessellator (`:266-290`) | `fit_ring` on the outer and inner bounds of the ink; a dash or a bevel of a rectangle, and a dash of a rounded one, is stroked about the middle of the fitted ink, at its width | the shape of a join; a hairline stroke; a dash or a bevel whose sides fit to different widths or that leaves no hole, and a bevel of a rounded rectangle; a stroke of any other path |
+| Line | undashed, solid and `SrcOver`: an oriented quad (`try_draw_sdf_line`, `paths.rs:46-51`, `:555`, built by `with_affine_transform` at `:693`); any other: the tessellator | parallel to an axis, with butt or square caps, or dashed: the ink rectangle through `fit_edges`, drawn as a rectangle instance in the solid case, and with its dashes stretched as it is otherwise (ADR-0629). A hairline (width 0) is the one device row or column that holds its centre line | an oblique line; round caps of a line without dashes |
 | Gradient or other shader fill | the fill's carrier | `fit_edges` on the geometry; shader coordinates keep the unfitted local mapping, so stops do not move when the box snaps | |
 | Image, image region, texture | a quad (`ImageQuad`, `images.rs:76-83`) | `fit_edges` on the destination; the source maps onto the fitted destination, so an image at one texel per pixel is sampled at texel centres | |
 | Repeated image | one quad for each tile (`images.rs:344-368`) | `fit_edges` on the destination and on each tile, so two tiles share the edge between them | |
@@ -629,7 +629,7 @@ snaps in the moving frame. Three rules hold on every row:
 | Rounded and superellipse clip | a clip link, and a per-draw slot where the slot is the shape | `fit_edges` on the shape's bounds; `fit_cover` for the scissor in front of it (`clip_rect_enclosing`, `:477-479`) | corner curves |
 | Bounds of a backdrop filter | a clip link of its composite | `fit_edges`, as the fill that tints the panel: the link is hard, so at a tie its first column would be one before the fill's | |
 | Bounds of a saved layer (`DrawOp::SaveLayer`) | a clip link of its composite and the region it composites over | `fit_edges` for both, as a backdrop's | |
-| Path clip bounds, blur and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; `replay/composite.rs:270`; `filters/advanced_blend.rs:121`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
+| Path clip bounds, blur and filter bounds, offscreen targets | a scissor or a target's rectangle | `fit_cover`. A site that already holds a device rectangle and has no stack keeps `geometry::cover`, the same floor and ceiling: `layers/compositor.rs:269`, `:280`; `replay.rs:864`; damage in `flui-layer` (`scene/geometry.rs:440`) | |
 | Outer shadow of a box without a blur (`DrawOp::BoxShadow`) | the rounded rectangle fill's carrier | as that fill, at the shadow's offset. A `BoxShape::Circle` records its sharp shadow as the circle it is, drawn where it stands as the circle over it is | the corner curves |
 | Shadow or blur with a sigma above zero | its bounds | `fit_cover` | the blurred shape |
 | Inset shadow | an instance clipped to the box's silhouette (`draw_box_shadow`, `paths.rs`) | `fit_edges` on the silhouette's bounds, so it is cut where the box's fill ends | the blurred shape; the silhouette of a circle in one colour, which the command says (`EdgePlacement::AsRecorded`), as its fill is not fitted |
@@ -739,14 +739,16 @@ rows can differ by a pixel while they scroll.
 the same position by the same rule, against the extent the box has in that layout, since the box
 is measured before it is placed.
 
-The other place is a transform: layout keeps the exact offset and the viewport's content
-translation snaps. WebRender snaps there, in its spatial tree, before the offset enters a
-transform (`snap_offset` and `set_scroll_offsets`, `spatial_node.rs:231-276`), and Firefox has
-an open bug that asks whether its alignment in layout is still needed beside it
-([bug 1774315](https://bugzilla.mozilla.org/show_bug.cgi?id=1774315)). That place does not
-exist here: a viewport has no content translation, since each sliver is laid out from the
-offset and painted where layout put it, and layout is the one reader of the offset on the
-frame path. A viewport that gains a retained scroll translation moves the snap onto it.
+The other place is a transform: layout keeps the exact offset and the translation the scene holds
+is snapped. WebRender snaps there, in its spatial tree, before the offset enters a transform
+(`snap_offset` and `set_scroll_offsets`, `spatial_node.rs:231-276`), and Firefox has an open bug
+that asks whether its alignment in layout is still needed beside it
+([bug 1774315](https://bugzilla.mozilla.org/show_bug.cgi?id=1774315)). A viewport holds its scroll
+in one layer ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)),
+and the snap stays in layout all the same: slivers are laid out from the offset, so layout is its
+one reader on the frame path, and the layer holds the offset that layout used. Snapped in the layer
+alone, a sliver would answer hits, semantics and pinned edges for a place up to half a device pixel
+from the one it is drawn at.
 
 ### §7 When motion starts and ends
 
@@ -869,7 +871,7 @@ below. Each change's tests are the rows of "Targets" with its name and its list 
   listeners are notified).
 - **The statement change** builds the rest of §2: `Motion`, `TransformLayer`,
   `PaintTransform` and their exports, the sample, `PaintTransform::needs_layer` and its callers,
-  every driver's statement, the viewer's notifier. The engine reads a layer's matrix and not
+  every driver's statement, the motion of the viewer's controller. The engine reads a layer's matrix and not
   yet its motion, so no pixel moves; a moving translation of `RenderTransform` and
   `RenderContainer` becomes a layer. It rewrites `crates/flui-objects/ARCHITECTURE.md:596-617`
   and `crates/flui-rendering/ARCHITECTURE.md:713-720` (the translation rule §2 narrows).

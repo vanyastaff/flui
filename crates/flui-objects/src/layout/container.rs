@@ -48,7 +48,7 @@ use flui_rendering::layout::{
     BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, One, Pose, Reading, Render, RenderConfig, Room, Stated,
 };
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::{Motion, PaintTransform};
+use flui_rendering::traits::PaintTransform;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use crate::decoration_paint::paint_decoration;
@@ -111,30 +111,20 @@ pub struct RenderContainer {
     /// Ordered, 0 or more and rounded.
     #[affects(layout)]
     additional_constraints: Option<BoxConstraints>,
+    /// Shared with the view that states it: a [`PaintTransform`] inline would add 136 bytes to every
+    /// container, and most have none.
     #[affects(by = view_change)]
-    view: ShownThrough,
+    transform: Option<Arc<PaintTransform>>,
 }
 
-/// The matrix the container is shown through and whether it is under way, which decide together
-/// whether a layer carries it.
-#[derive(Debug, Clone, Default)]
-struct ShownThrough {
-    /// Shared with the view that states it: a [`Matrix4`] inline would add 128 bytes to every
-    /// container, and most have no transform.
-    matrix: Option<Arc<Matrix4>>,
-    motion: Motion,
-}
-
-impl ShownThrough {
-    fn transform(&self) -> Option<PaintTransform> {
-        let matrix = self.matrix.as_deref()?;
-        Some(PaintTransform::new(*matrix, self.motion))
-    }
-}
-
-fn view_change(shown: &ShownThrough, next: &ShownThrough) -> RenderUpdateImpact {
-    let is_moved = shown.matrix != next.matrix;
-    let pose = |view: &ShownThrough| view.transform().map(Pose::from);
+#[expect(clippy::ref_option, reason = "the derive lends the field as it is")]
+fn view_change(
+    shown: &Option<Arc<PaintTransform>>,
+    next: &Option<Arc<PaintTransform>>,
+) -> RenderUpdateImpact {
+    let [shown, next] = [shown, next].map(Option::as_deref);
+    let is_moved = shown.map(PaintTransform::matrix) != next.map(PaintTransform::matrix);
+    let pose = |transform: Option<&PaintTransform>| transform.copied().map(Pose::from);
     transform_change(pose(shown).as_ref(), pose(next).as_ref(), is_moved)
 }
 
@@ -267,18 +257,11 @@ impl RenderContainer {
         self
     }
 
-    /// The same shown through the matrix `transform`, its margin included.
+    /// The same shown through `transform`, its margin included. Whether a run or a gesture is
+    /// changing it is a part of the value (ADR-0425 §2).
     #[must_use]
-    pub fn with_transform(mut self, transform: impl Into<Arc<Matrix4>>) -> Self {
-        self.view.matrix = Some(transform.into());
-        self
-    }
-
-    /// The same with what is changing the transform: a run or a gesture, or nothing
-    /// ([`Motion::AtRest`], the default; ADR-0425 §2).
-    #[must_use]
-    pub const fn with_transform_motion(mut self, motion: Motion) -> Self {
-        self.view.motion = motion;
+    pub fn with_transform(mut self, transform: impl Into<Arc<PaintTransform>>) -> Self {
+        self.transform = Some(transform.into());
         self
     }
 
@@ -335,7 +318,7 @@ impl RenderContainer {
     /// The matrix the container is shown through, if any.
     #[must_use]
     pub fn transform(&self) -> Option<Matrix4> {
-        self.view.matrix.as_deref().copied()
+        self.transform.as_deref().map(|shown| *shown.matrix())
     }
 
     /// The area inside the margin of a container of `size`: the box of the `DecoratedBox` and the
@@ -394,7 +377,7 @@ impl Inspect for RenderContainer {
             out.value("decoration", Value::Debug(Untyped::new(decoration)));
         }
         out.field("hasConstraints", &self.additional_constraints.is_some());
-        out.field("hasTransform", &self.view.matrix.is_some());
+        out.field("hasTransform", &self.transform.is_some());
     }
 }
 
@@ -402,7 +385,7 @@ impl Render for RenderContainer {
     type Children = One<BoxProtocol, Kept>;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .transform(|shown| shown.node.view.transform().map(Pose::from))
+        .transform(|shown| shown.node.transform.as_deref().copied().map(Pose::from))
         // The order of the stack, where `DecoratedBox` encloses `ColoredBox`, which encloses the
         // content.
         .paint(|shown, ctx| {
@@ -566,6 +549,6 @@ mod tests {
     #[test]
     fn a_container_without_a_transform_carries_no_matrix() {
         let size = size_of::<RenderContainer>();
-        assert!(size <= 320, "a RenderContainer takes {size} bytes");
+        assert!(size <= 200, "a RenderContainer takes {size} bytes");
     }
 }

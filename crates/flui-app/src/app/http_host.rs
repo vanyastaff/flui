@@ -8,61 +8,137 @@
 //! a lane that shuts down under an exchange ends it. The caller's future only
 //! waits on a channel: it needs no runtime of its own, and an embedder's
 //! executors send as the host's own lanes do. Dropping it, or the response's
-//! body, abandons the exchange.
+//! body, abandons the exchange. The renewal of a kept answer that went first
+//! is no caller's: it holds no slot, and ends by the limits of its request
+//! (ADR-0612 §3).
 
+use std::cell::OnceCell;
 use std::sync::{Arc, Weak};
 
+use flui_foundation::AppId;
 use flui_platform::Unsupported;
 use flui_platform::capability::{CapabilityProvider, ProviderContext};
-use flui_platform::http::{Http, HttpCapability};
+use flui_platform::http::{HeaderValue, Http, HttpCapability};
 use flui_runtime::execution::ExecutionServices;
 
 use super::capability::ExecutionSlot;
 
+/// The run's kept answers, filled when the run starts and one for all its
+/// clients: every window's runtime has a client of its own.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type KeptAnswersSlot =
+    std::rc::Rc<std::cell::RefCell<Option<Arc<flui_native::http::KeptAnswers>>>>;
+
+/// The run's kept answers in `folder`, `limit` bytes at most (ADR-0612).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn kept_answers(
+    folder: flui_native::storage::CacheFolder,
+    limit: u64,
+) -> Arc<flui_native::http::KeptAnswers> {
+    Arc::new(flui_native::http::KeptAnswers::new(limit, move || {
+        Some(folder.path()?.join(KEPT_ANSWERS))
+    }))
+}
+
+/// The folder of the kept answers in the application's folder for what may be
+/// lost.
+#[cfg(not(target_arch = "wasm32"))]
+const KEPT_ANSWERS: &str = "http";
+
 /// The built-in HTTP provider over the run's lanes.
 pub(crate) struct HostHttp {
     slot: ExecutionSlot,
-    /// The host's own stack, one authority per run: the page's `fetch`,
-    /// Android's `HttpURLConnection`, WinHTTP, `NSURLSession` or `ureq`.
-    system: Http,
+    #[cfg(not(target_arch = "wasm32"))]
+    kept: KeptAnswersSlot,
+    /// The host's own stack, one authority for every client this provider
+    /// hands out: the page's `fetch`,
+    /// Android's `HttpURLConnection`, WinHTTP, `NSURLSession` or `ureq`. Made
+    /// for the first who asks, when the run has filled its slots.
+    system: OnceCell<Http>,
 }
 
 impl HostHttp {
-    pub(crate) fn new(slot: ExecutionSlot) -> Self {
+    pub(crate) fn new(
+        slot: ExecutionSlot,
+        #[cfg(not(target_arch = "wasm32"))] kept: KeptAnswersSlot,
+    ) -> Self {
         Self {
             slot,
-            #[cfg(target_arch = "wasm32")]
-            system: Http::new(Arc::new(flui_native::http::FetchClient::new())),
-            #[cfg(target_os = "android")]
-            system: Http::new(Arc::new(flui_native::http::UrlConnectionClient::new())),
-            #[cfg(target_os = "windows")]
-            system: Http::new(Arc::new(flui_native::http::WinHttpClient::new())),
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            system: Http::new(Arc::new(flui_native::http::UrlSessionClient::new())),
+            #[cfg(not(target_arch = "wasm32"))]
+            kept,
+            system: OnceCell::new(),
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[expect(clippy::unused_self, reason = "a browser keeps the answers itself")]
+    fn system(&self) -> Http {
+        Http::new(Arc::new(flui_native::http::FetchClient::new()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn system(&self) -> Http {
+        let client = {
             #[cfg(not(any(
-                target_arch = "wasm32",
                 target_os = "android",
                 target_os = "windows",
                 target_os = "macos",
                 target_os = "ios"
             )))]
-            system: Http::new(Arc::new(flui_native::http::UreqClient::new())),
-        }
+            use flui_native::http::UreqClient as Client;
+            #[cfg(target_os = "android")]
+            use flui_native::http::UrlConnectionClient as Client;
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            use flui_native::http::UrlSessionClient as Client;
+            #[cfg(target_os = "windows")]
+            use flui_native::http::WinHttpClient as Client;
+
+            let kept = self.kept.borrow().clone();
+            kept.map_or_else(Client::new, Client::keeping)
+        };
+        Http::new(Arc::new(client))
     }
 
     /// The client this provider hands out over `services`.
-    fn http(&self, services: Weak<ExecutionServices>) -> Http {
-        Http::new(Arc::new(held::LaneHeld::new(services, self.system.clone())))
+    fn http(&self, services: Weak<ExecutionServices>, name: Option<HeaderValue>) -> Http {
+        let system = self.system.get_or_init(|| self.system()).clone();
+        Http::new(Arc::new(held::LaneHeld::new(services, system, name)))
     }
 }
 
+/// Who asks, for the `User-Agent` of a request that names none: a server run by volunteers
+/// refuses a client that does not say (ADR-0613 §6). It is the id of the application, which no
+/// other has; one that declares none says its name, which is `FLUI App` until it is given, if a
+/// header takes a letter of it. It has no version: a server that answers `Vary: User-Agent` would
+/// have each release begin with nothing kept.
+///
+/// The page's own stays on the web: another is a header the server has to permit first.
+fn user_agent(name: Option<&str>, id: Option<&str>) -> Option<HeaderValue> {
+    if cfg!(target_arch = "wasm32") {
+        return None;
+    }
+    let product = if let Some(id) = id {
+        id.to_owned()
+    } else {
+        let words = name?.split(|c: char| !(c.is_ascii_alphanumeric() || "._".contains(c)));
+        let said = words.filter(|word| word.contains(|c: char| c.is_ascii_alphanumeric()));
+        said.collect::<Vec<_>>().join("-")
+    };
+    if !product.contains(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    HeaderValue::try_new(product).ok()
+}
+
 impl CapabilityProvider<HttpCapability> for HostHttp {
-    fn provide(&self, _ctx: &ProviderContext<'_>) -> Result<Http, Unsupported> {
+    fn provide(&self, ctx: &ProviderContext<'_>) -> Result<Http, Unsupported> {
         let services = self.slot.borrow().clone().ok_or_else(|| {
             // Before the host installs a UI runtime it has no lanes.
             Unsupported::of::<HttpCapability>(flui_platform::UnsupportedReason::Unavailable)
         })?;
-        Ok(self.http(services))
+        let (name, id) = (ctx.app_name(), ctx.app_id());
+        let user_agent = user_agent(name.as_deref(), id.as_ref().map(AppId::as_str));
+        Ok(self.http(services, user_agent))
     }
 }
 
@@ -78,8 +154,8 @@ mod held {
 
     use flui_platform::executor::SpawnError;
     use flui_platform::http::{
-        BodySource, Http, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest,
-        HttpResponse, ResponseBody,
+        BodySource, HeaderName, HeaderValue, Http, HttpAuthority, HttpClient, HttpError,
+        HttpFuture, HttpRequest, HttpResponse, ResponseBody,
     };
     use flui_runtime::execution::ExecutionServices;
     use tokio::sync::oneshot;
@@ -89,17 +165,32 @@ mod held {
     pub(super) struct LaneHeld {
         services: Weak<ExecutionServices>,
         client: Http,
+        /// Says who asks, on a request that does not.
+        user_agent: Option<HeaderValue>,
     }
 
     impl LaneHeld {
-        pub(super) fn new(services: Weak<ExecutionServices>, client: Http) -> Self {
-            Self { services, client }
+        pub(super) fn new(
+            services: Weak<ExecutionServices>,
+            client: Http,
+            user_agent: Option<HeaderValue>,
+        ) -> Self {
+            Self {
+                services,
+                client,
+                user_agent,
+            }
         }
     }
 
     impl HttpClient for LaneHeld {
         fn authority(&self) -> HttpAuthority {
             self.client.authority()
+        }
+
+        // No slot: it reads no network, and a run that ends does not undo it.
+        fn forget_kept(&self) -> HttpFuture<()> {
+            self.client.forget_kept()
         }
 
         fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
@@ -115,6 +206,13 @@ mod held {
             })) {
                 return refused(reason);
             }
+            let request = match &self.user_agent {
+                Some(who) if request.headers.get("user-agent").is_none() => {
+                    let name = HeaderName::try_new("user-agent").expect("BUG: a header's name");
+                    request.header(name, who.clone())
+                }
+                _ => request,
+            };
             let mut head = self.client.send(request);
             Box::pin(async move {
                 let mut release = release;
@@ -210,7 +308,8 @@ mod tests {
 
     /// An `Http` over `services`, as the built-in provider hands it out.
     fn http_over(services: &Arc<ExecutionServices>) -> Http {
-        HostHttp::new(ExecutionSlot::default()).http(Arc::downgrade(services))
+        HostHttp::new(ExecutionSlot::default(), KeptAnswersSlot::default())
+            .http(Arc::downgrade(services), None)
     }
 
     /// A loopback server that answers each connection's request with
@@ -390,6 +489,62 @@ mod tests {
         );
     }
 
+    /// A request says which application asks, unless it says who asks itself.
+    ///
+    /// Red-check: every request goes out as it came:
+    ///
+    /// ```diff
+    /// src/app/http_host.rs
+    /// -                Some(who) if request.headers.get("user-agent").is_none() => {
+    /// +                Some(who) if false && request.headers.get("user-agent").is_none() => {
+    /// ```
+    #[test]
+    fn a_request_says_which_application_asks() {
+        use flui_platform::http::HeaderName;
+        use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
+
+        for (name, id, says) in [
+            (Some("Shops of Paris"), None, Some("Shops-of-Paris")),
+            (Some("Bö (beta)"), None, Some("B-beta")),
+            // Every application that says its title alone has this name.
+            (
+                Some("FLUI App"),
+                Some("org.example.shops"),
+                Some("org.example.shops"),
+            ),
+            (Some("Карты 2"), None, None),
+            (Some("Магазины."), None, None),
+            (None, None, None),
+        ] {
+            let says = says.map(|says| HeaderValue::try_new(says).expect("a value"));
+            assert_eq!(user_agent(name, id), says, "{name:?} {id:?}");
+        }
+
+        let scripted = ScriptedHttp::new();
+        let url = "https://example.test/tile";
+        scripted.respond(url, ScriptedResponse::ok(b"abc".to_vec()));
+        let services = Arc::new(ExecutionServices::with_defaults());
+        let http = Http::new(Arc::new(held::LaneHeld::new(
+            Arc::downgrade(&services),
+            scripted.handle(),
+            user_agent(Some("Shops"), None),
+        )));
+        let name = HeaderName::try_new("User-Agent").expect("a name");
+        let own = HeaderValue::try_new("Own/1").expect("a value");
+        let _ = block_on(http.send(get(url)));
+        let _ = block_on(http.send(get(url).header(name, own)));
+        let said: Vec<_> = (scripted.requests().iter())
+            .map(|request| {
+                let said = request
+                    .headers
+                    .get("user-agent")
+                    .expect("a request that says");
+                said.to_str().expect("in letters").to_owned()
+            })
+            .collect();
+        assert_eq!(said, ["Shops", "Own/1"]);
+    }
+
     /// The web's exchanges each hold a slot of the IO lane from the request
     /// until the body ends, fails or is dropped, so a full lane refuses the
     /// next request as it refuses any work, and a stopped lane refuses all.
@@ -417,6 +572,7 @@ mod tests {
         let http = Http::new(Arc::new(held::LaneHeld::new(
             Arc::downgrade(&services),
             scripted.handle(),
+            None,
         )));
         assert_eq!(http.authority(), scripted.handle().authority());
         let saturated = || {
@@ -430,6 +586,8 @@ mod tests {
             block_on(http.send(get("https://example.test/a"))).expect("the scripted response");
         embedder.run_until_idle();
         assert!(saturated(), "an answered body holds the lane's one slot");
+        assert_eq!(block_on(http.forget_kept()), Ok(()));
+        assert_eq!(scripted.forgettings(), 1, "and forgetting takes none");
         drop(response);
         embedder.run_until_idle();
         assert!(!saturated(), "a dropped body gives its slot back");

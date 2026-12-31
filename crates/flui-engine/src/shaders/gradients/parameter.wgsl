@@ -77,7 +77,9 @@ fn radialParameter(p: vec2<f32>, center: vec2<f32>, radius: f32, focal: vec4<f32
 // full rotated turns and sectors straddling +X remain continuous.
 fn sweepParameter(offset: vec2<f32>, angles: vec2<f32>) -> f32 {
     let two_pi = 6.28318530718;
-    let raw_angle = atan2(offset.y, offset.x);
+    // The centre has no angle, and Direct3D answers NaN for it: the pixel would be lost. It is the +X one.
+    let is_centre = all(offset == vec2<f32>(0.0));
+    let raw_angle = atan2(offset.y, select(offset.x, 1.0, is_centre));
     var angle = select(raw_angle, raw_angle + two_pi, raw_angle < 0.0);
     let start_angle = angles.x;
     let end_angle = angles.y;

@@ -12,7 +12,7 @@ use flui_rendering::lazy::IndexBand;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
-use super::tests::{Request, build_at, child_at, in_service};
+use super::tests::{Request, build_at, child_at, in_service, serve};
 use super::{KeyLookup, LazyChildren, ServiceScope};
 use crate::view::{RenderView, View, ViewExt};
 use crate::{BoxedView, owner::BuildOwner, tree::ElementTree};
@@ -511,7 +511,7 @@ fn the_eviction_spares_a_child_held_during_the_reconcile() {
         &mut fx.tree,
         &mut fx.owner,
         &request,
-        LazyChildren::serve,
+        serve,
     );
     assert!(worked, "the unheld child outside the region is evicted");
     assert_eq!(

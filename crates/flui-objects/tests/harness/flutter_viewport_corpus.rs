@@ -17,12 +17,14 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Axis, Offset, Rect, Size};
+use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{
     HeaderFrameRecord, ItemExtentDelegate, ItemExtentDimensions, RenderConstrainedBox,
-    RenderPinnedHeaderSliver, RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup,
-    RenderSliverFillRemaining, RenderSliverFillRemainingWithScrollable, RenderSliverFillViewport,
-    RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, RenderSliverMainAxisGroup,
-    RenderSliverPadding, RenderSliverToBoxAdapter, RenderSliverVariedExtentList, RenderViewport,
+    RenderListener, RenderPinnedHeaderSliver, RenderSliverConstrainedCrossAxis,
+    RenderSliverCrossAxisGroup, RenderSliverFillRemaining, RenderSliverFillRemainingWithScrollable,
+    RenderSliverFillViewport, RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
+    RenderSliverMainAxisGroup, RenderSliverPadding, RenderSliverToBoxAdapter,
+    RenderSliverVariedExtentList, RenderViewport,
 };
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::{
@@ -42,12 +44,16 @@ use super::flutter_corpus::{
     assert_names_each_case_once, assert_parts_only_where_it_says, cases, edges, maybe, number,
     slots, text,
 };
+use super::flutter_hit_corpus::{OtherLayouts, assert_hits_as_flutter_does, path_of};
 
 /// The cases, as the generator reads them.
 const CASES: &str = include_str!("../fixtures/flutter-3.50.4/viewports.json");
 
 /// Where the generator writes Flutter's answers, below the crate's directory.
 const ANSWERS: &str = "tests/fixtures/flutter-3.50.4/viewport_layout.json";
+
+/// Where the generator writes what a grid of points hits, below the crate's directory.
+const HITS: &str = "tests/fixtures/flutter-3.50.4/viewport_hits.json";
 
 /// The fewest cases the corpus holds, a floor on the count.
 const FEWEST: usize = 38;
@@ -69,12 +75,15 @@ impl ItemExtentDelegate for Extents {
     }
 }
 
-/// A box `extent` long on `axis`, or as long as it is let, and as wide as it is let.
+/// A box `extent` long on `axis`, or as long as it is let, and as wide as it is let, that takes every
+/// point in it.
 fn extent_box(extent: Option<f64>, axis: Axis) -> TreeNode {
-    box_node(Mounted::new(RenderConstrainedBox::new(match axis {
+    let sized = RenderConstrainedBox::new(match axis {
         Axis::Horizontal => BoxConstraints::tight_for(extent, None),
         Axis::Vertical => BoxConstraints::tight_for(None, extent),
-    })))
+    });
+    box_node(Mounted::new(RenderListener::new(HitTestBehavior::Opaque)))
+        .child(box_node(Mounted::new(sized)))
 }
 
 /// The box a sliver of one box holds.
@@ -295,8 +304,15 @@ impl Rows<'_> {
     }
 }
 
-/// FLUI's answers for `case`.
-fn lay_out(case: &Value) -> Vec<Vec<f64>> {
+/// The slivers of a case.
+fn slivers(case: &Value) -> &[Value] {
+    case["slivers"]
+        .as_array()
+        .expect("a case lists its slivers")
+}
+
+/// `case`, laid out.
+fn mount(case: &Value) -> LayoutRun {
     let direction = match text(case, "direction") {
         "up" => AxisDirection::BottomToTop,
         "down" => AxisDirection::TopToBottom,
@@ -312,9 +328,7 @@ fn lay_out(case: &Value) -> Vec<Vec<f64>> {
             (Axis::Horizontal, AxisDirection::TopToBottom)
         }
     };
-    let slivers = case["slivers"]
-        .as_array()
-        .expect("a case lists its slivers");
+    let slivers = slivers(case);
     let mut viewport = RenderViewport::with_offset(
         direction,
         across,
@@ -323,11 +337,15 @@ fn lay_out(case: &Value) -> Vec<Vec<f64>> {
     if case.get("center").is_some() {
         let _changed = viewport.set_center(Some(count(case, "center")));
     }
-    let run = RenderTester::mount(
-        box_node(viewport).children(slivers.iter().map(|node| sliver(node, axis))),
-    )
-    .with_constraints(BoxConstraints::tight(SCREEN))
-    .run_layout();
+    RenderTester::mount(box_node(viewport).children(slivers.iter().map(|node| sliver(node, axis))))
+        .with_constraints(BoxConstraints::tight(SCREEN))
+        .run_layout()
+}
+
+/// FLUI's answers for `case`.
+fn lay_out(case: &Value) -> Vec<Vec<f64>> {
+    let run = mount(case);
+    let slivers = slivers(case);
     let ids = run.owner().render_tree().children(run.root()).to_vec();
     assert_eq!(ids.len(), slivers.len(), "a render object for each sliver");
     let mut rows = Rows {
@@ -350,4 +368,76 @@ fn every_viewport_of_the_corpus_lays_out_as_flutter_does() {
     let asked: Value = serde_json::from_str(CASES).expect("viewports.json is JSON");
     assert_names_each_case_once(cases(&asked), FEWEST);
     assert_parts_only_where_it_says(&asked, ANSWERS, lay_out);
+}
+
+/// The boxes of a case that a point may find: the place of the sliver or of its one box in the
+/// order the case lists them, and the index of an item or -1.
+#[derive(Default)]
+struct Boxes {
+    placed: usize,
+    boxes: Vec<(flui_foundation::RenderId, [f64; 2])>,
+}
+
+impl Boxes {
+    /// The place of the next node.
+    fn next(&mut self) -> f64 {
+        self.placed += 1;
+        (self.placed - 1) as f64
+    }
+
+    /// Adds what sliver `id`, built from `node`, holds.
+    fn push_sliver(&mut self, run: &LayoutRun, id: flui_foundation::RenderId, node: &Value) {
+        let place = self.next();
+        let children = run.owner().render_tree().children(id).to_vec();
+        if holds_items(node) {
+            for (index, &child) in children.iter().enumerate() {
+                self.boxes.push((child, [place, index as f64]));
+            }
+        } else if node.get("extent").is_some() {
+            let place = self.next();
+            self.boxes.push((children[0], [place, -1.0]));
+        } else if let Some(child) = node.get("child") {
+            self.push_sliver(run, children[0], child);
+        } else {
+            for (&child, slot) in children.iter().zip(slots(node)) {
+                let shares = slot.get("kind").is_none() && slot.get("maxExtent").is_none();
+                self.push_sliver(run, child, if shares { &slot["child"] } else { slot });
+            }
+        }
+    }
+}
+
+/// `case` laid out, asked for each point: the boxes of its slivers the point finds, each with its
+/// place, its index and the point as the box sees it.
+fn hits(case: &Value) -> impl Fn([f64; 2]) -> Vec<Vec<f64>> + use<> {
+    let run = mount(case);
+    let mut boxes = Boxes::default();
+    let ids = run.owner().render_tree().children(run.root()).to_vec();
+    for (id, node) in ids.into_iter().zip(slivers(case)) {
+        boxes.push_sliver(&run, id, node);
+    }
+    move |point| {
+        path_of(run.owner(), point)
+            .into_iter()
+            .filter_map(|(id, seen)| {
+                let (_, [place, index]) = boxes.boxes.iter().find(|(placed, _)| *placed == id)?;
+                Some(vec![*place, *index, seen.x, seen.y])
+            })
+            .collect()
+    }
+}
+
+/// Every point of a grid over every viewport of the corpus finds the box Flutter 3.50.4 finds
+/// there, at the same point of the box, where Flutter lays the case out as FLUI does and hits a box
+/// where it paints it.
+///
+/// Fails naming each case and point that differ.
+#[test]
+fn every_point_of_a_viewport_hits_what_it_hits_in_flutter() {
+    let asked: Value = serde_json::from_str(CASES).expect("viewports.json is JSON");
+    let compared = assert_hits_as_flutter_does(&asked, HITS, OtherLayouts::Skipped, hits);
+    assert!(
+        compared >= 1000,
+        "{compared} points compared, at least 1000"
+    );
 }

@@ -5,19 +5,12 @@
 use flui_foundation::geometry::Rect;
 
 use crate::{
-    filters::{
-        blur::{BlurEncoder, apply_blur},
-        color_matrix::apply_color_matrix,
-        lut::{LutGpuEnv, apply_lut},
-        morphology::apply_morphology,
-        program::apply_program_filter,
-        resample::apply_resample,
-    },
+    filters::program::apply_program_filter,
     graph::PassTarget,
     record::{
-        blur_plan::{BlurPlan, Texels},
-        command_ir::{ChainStep, ImageFilterPass, blur_kernel},
-        morph_plan::MorphPlan,
+        blur_plan::Texels,
+        command_ir::{ChainStep, ImageFilterPass},
+        step_plan::StepPlan,
     },
     replay::ReplayContext,
 };
@@ -45,8 +38,7 @@ pub(crate) struct Gpu<'a> {
 }
 
 /// Encodes `pass` and returns the texels its last target holds, `None` if a
-/// program pass failed closed (ADR-0467 §3). The match has no `_` arm: a new
-/// pass kind fails to compile until it has an encoding.
+/// program pass failed closed (ADR-0467 §3).
 pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
     let Pass {
         filter,
@@ -55,159 +47,37 @@ pub(crate) fn apply(pass: Pass<'_>, gpu: Gpu<'_>) -> Option<Texels> {
         content_bounds,
         targets,
     } = pass;
-    let ChainStep {
-        support,
-        input,
-        output,
-        ..
-    } = step;
     let Gpu {
-        ctx:
-            ReplayContext {
-                pipelines,
-                resources,
-                replay_resources,
-                device,
-                queue,
-                encoder,
-                ..
-            },
+        mut ctx,
         viewport_bind_group,
     } = gpu;
-    // A resample reads transparency past its support's filter reach, in
-    // texels of its source.
-    let decal = |reach: f64| {
-        if support.is_empty() {
-            Rect::ZERO
-        } else {
-            let (x, y) = (input.origin.x as f64, input.origin.y as f64);
-            Rect::from_ltrb(
-                support.left() - x - reach,
-                support.top() - y - reach,
-                support.right() - x + reach,
-                support.bottom() - y + reach,
-            )
-        }
-    };
-    let origins = (
-        glam::DVec2::new(input.origin.x as f64, input.origin.y as f64),
-        glam::DVec2::new(output.origin.x as f64, output.origin.y as f64),
-    );
-    match filter {
-        ImageFilterPass::Morph { radius, op } => {
-            apply_morphology(
-                &MorphPlan::new(*radius),
-                *op,
-                source,
-                support,
-                input,
-                pipelines.filters(device).morphology(),
-                targets,
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            );
-        }
-        ImageFilterPass::Blur {
-            sigma_x,
-            sigma_y,
-            correlation,
-            tile_mode,
-        } => {
-            let uniform_pool = resources.uniform_pool_mut();
-            let plan = BlurPlan::new(
-                blur_kernel([*sigma_x, *sigma_y], *correlation),
-                *tile_mode,
-                &step,
-                device.limits().max_texture_dimension_2d,
-            );
-            return Some(apply_blur(
-                &plan,
-                source,
-                targets,
-                BlurEncoder {
-                    pipeline: pipelines.filters(device).blur(),
-                    uniform_pool,
-                    device,
-                    encoder,
-                },
-            ));
-        }
-        ImageFilterPass::Lut(lut) => {
-            apply_lut(
-                lut,
-                source,
-                &targets[0],
-                pipelines.filters(device).lut(),
-                LutGpuEnv {
-                    luts: replay_resources.luts_mut(),
-                    resources,
-                    device,
-                    queue,
-                    encoder,
-                },
-            );
-        }
-        ImageFilterPass::ColorMatrix(matrix) => {
-            apply_color_matrix(
-                matrix,
-                source,
-                &targets[0],
-                pipelines.filters(device).color_matrix(),
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            );
-        }
-        ImageFilterPass::Projective(pass) => {
-            apply_resample(
-                pass.map.texel_map(origins.0, origins.1),
-                pass.filter,
-                source,
-                input.dim,
-                decal(pass.filter.reach()),
-                &targets[0],
-                pipelines.filters(device).resample(),
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            );
-        }
-        ImageFilterPass::Resample { map, filter } => {
-            let texel_map = glam::DAffine2::from_translation(-origins.0)
-                * *map
-                * glam::DAffine2::from_translation(origins.1);
-            apply_resample(
-                glam::DMat3::from(texel_map),
-                *filter,
-                source,
-                input.dim,
-                decal(filter.reach()),
-                &targets[0],
-                pipelines.filters(device).resample(),
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-            );
-        }
-        ImageFilterPass::Program(pass) => {
-            if !apply_program_filter(
-                pass,
-                source,
-                support,
-                content_bounds,
-                input,
-                output,
-                &targets[0],
-                pipelines.fragment_programs_on(device),
-                resources,
-                device,
-                encoder,
-                viewport_bind_group,
-            ) {
-                return None;
-            }
-        }
+    if let ImageFilterPass::Program(program) = filter {
+        let ReplayContext {
+            pipelines,
+            resources,
+            device,
+            encoder,
+            ..
+        } = ctx;
+        let is_drawn = apply_program_filter(
+            program,
+            source,
+            step.support,
+            content_bounds,
+            step.input,
+            step.output,
+            &targets[0],
+            pipelines.fragment_programs_on(device),
+            resources,
+            device,
+            encoder,
+            viewport_bind_group,
+        );
+        return is_drawn.then(|| Texels::of(step.output));
     }
-    Some(Texels::of(output))
+    let limit = ctx.device.limits().max_texture_dimension_2d;
+    let plan =
+        StepPlan::of(filter, &step, limit).expect("BUG: only a fragment program has no plan");
+    ctx.filter_steps().1.apply(&plan, source, targets);
+    Some(plan.makes)
 }

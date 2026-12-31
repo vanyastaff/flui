@@ -17,7 +17,7 @@
 |---|---|---|
 | Публичные модули `flui-testing` одним плоским списком | 26 | `crates/flui-testing/src/lib.rs` |
 | Способы смонтировать дерево и управлять им внутри `flui-testing` | 4: `HeadlessHost` (122 публичных метода), `LaidOut` (113), `Harness` (37), `Tester` (73) | `src/host.rs`, `src/widgets.rs`, `src/widgets/harness.rs`, `src/tester.rs` |
-| Сценарные API для автора | 2: `Tester` с `Expectation` и `flui_driver::{Window, ElementLocator, expect}` с `Expect` | `crates/flui-testing/src/tester.rs`, `crates/flui-driver/src/{window,expect}.rs` |
+| Сценарные API для автора | 2: `Tester` с `Expectation` и `flui_driver::Window` | `crates/flui-testing/src/tester.rs`, `crates/flui-driver/src/window.rs` |
 | Семейства поиска | 3: `find` (локаторы протокола), `a11y::A11yQuery`, `LaidOut::find_by_render_type` и `find_text` | `src/find.rs`, `src/a11y.rs`, `src/widgets.rs` |
 | Словари ввода | 4: `dispatch_pointer_*`, `replay::PointerScript`, глаголы `Tester`, воспроизведение `recording` | там же |
 | Файлы, которые зовут `lay_out*` | около 197 | `crates/*/tests`, `packages/*/tests` |

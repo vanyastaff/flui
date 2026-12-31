@@ -2,7 +2,7 @@ error[E0080]: evaluation panicked: a render object with a `transform` hook has n
  --> $RUST/core/src/panic.rs
   |
   |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Presents>>::hit_test_raw::{constant#2}` failed here
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Presents>>::hit_test_raw_with_child_rects::{constant#2}` failed here
   |
  ::: src/layout/node.rs
   |
@@ -27,7 +27,7 @@ note: erroneous constant encountered
   | |         }
   | |_________^
 
-note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Presents>>::hit_test_raw`
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Presents>>::hit_test_raw_with_child_rects`
   --> tests/compile_fail/a_box_shown_through_a_matrix.rs:28:49
    |
 28 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Presents {}));

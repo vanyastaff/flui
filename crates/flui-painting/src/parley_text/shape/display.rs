@@ -6,7 +6,6 @@ use parley::{Alignment, FontData, Glyph, Layout};
 use smallvec::SmallVec;
 
 use super::cutting::PAST_THE_BOX;
-use super::hyphen::Hyphen;
 use super::kept_line::{KeptLine, KeptRun};
 use super::{ParagraphLayout, SpanEnds, Unpainted};
 use crate::display_list::{FontBlob, FontFace, InkBox, InkReach, OwnFill, RunData};
@@ -200,7 +199,7 @@ impl ParagraphLayout {
             painting.reserve(self.kept_lines(self.parley_lines()), fills.changes());
         }
         // What becomes of each glyph of a line, in the order its runs come in.
-        let mut placed: SmallVec<[Option<Placed>; LABEL_GLYPHS]> = SmallVec::new();
+        let mut placed: PlacedGlyphs = SmallVec::new();
         for shown in self.shown_lines() {
             let (start, baseline) = shown.line.origin();
             let down = shown.baseline - baseline;
@@ -262,6 +261,7 @@ impl ParagraphLayout {
             coords: painting.coords,
             fills: fills.placed(self),
             spans,
+            turns: None,
         }
     }
 }
@@ -273,25 +273,42 @@ pub(super) struct Placed {
     pub(super) across: f32,
     /// Its span's fill; `None` for the paragraph's.
     pub(super) fill: Option<OwnFill>,
-    /// The hyphen drawn in its place.
-    pub(super) hyphen: Option<Hyphen>,
+    /// The hyphen drawn with it.
+    pub(super) hyphen: Option<ShownHyphen>,
+}
+
+/// The hyphen of a line, by the glyph its last cluster ends with.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ShownHyphen {
+    /// This glyph is drawn in the place of that one.
+    InPlace(u16),
+    /// This one is drawn beside it, at `x` in the paragraph's box, on the baseline of the run.
+    Past { glyph: u16, x: f32 },
 }
 
 impl Placed {
-    /// What is drawn for `glyph`.
-    pub(super) fn shown(&self, glyph: Glyph) -> Glyph {
-        match self.hyphen {
-            Some(hyphen) => Glyph {
-                id: u32::from(hyphen.glyph),
-                ..glyph
-            },
-            None => glyph,
-        }
+    /// What is drawn for `glyph` of a run on `baseline`, each with how far it is moved across.
+    pub(super) fn shown(self, glyph: Glyph, baseline: f32) -> impl Iterator<Item = (Glyph, f32)> {
+        let (id, past) = match self.hyphen {
+            None => (glyph.id, None),
+            Some(ShownHyphen::InPlace(hyphen)) => (u32::from(hyphen), None),
+            Some(ShownHyphen::Past { glyph: hyphen, x }) => {
+                let past = Glyph {
+                    id: u32::from(hyphen),
+                    x,
+                    y: baseline,
+                    ..glyph
+                };
+                (glyph.id, Some((past, 0.0)))
+            }
+        };
+        std::iter::once((Glyph { id, ..glyph }, self.across)).chain(past)
     }
 }
 
-/// How many glyphs of a line are worked out off the heap: a label's.
-pub(super) const LABEL_GLYPHS: usize = 64;
+/// What becomes of each glyph of a line, in the order its runs come in; `None` for a hidden one. Off
+/// the heap for as many as a label has.
+pub(super) type PlacedGlyphs = SmallVec<[Option<Placed>; 64]>;
 
 impl Shaping {
     /// How far any glyph of the shaping inks from its pen across, or from the end of its cluster where
@@ -370,10 +387,8 @@ impl Painting {
             .filter_map(|(glyph, placed)| Some((glyph, (*placed)?)))
             .peekable();
         while let Some(&(_, Placed { fill, .. })) = glyphs.peek() {
-            let stretch = std::iter::from_fn(|| {
-                let (glyph, placed) = glyphs.next_if(|(_, placed)| placed.fill == fill)?;
-                Some((placed.shown(glyph), placed.across))
-            });
+            let stretch = std::iter::from_fn(|| glyphs.next_if(|(_, placed)| placed.fill == fill))
+                .flat_map(|(glyph, placed)| placed.shown(glyph, glyph_run.baseline()));
             self.collect(glyph_run, down, fill, stretch);
         }
         count
@@ -537,10 +552,7 @@ pub(super) fn synthesis_of(
         }
         _ => 0,
     };
-    Synthesis {
-        embolden_weight,
-        skew_degrees,
-    }
+    Synthesis::new(embolden_weight, skew_degrees)
 }
 
 /// A glyph id past `u16` has no raster key; the glyph is skipped. A sound face holds
@@ -566,10 +578,14 @@ pub(super) struct FaceTraits {
 
 impl FaceTraits {
     pub(super) fn of(font: &FontData) -> Self {
+        Self::read(font.data.data(), font.index)
+    }
+
+    fn read(font: &[u8], index: u32) -> Self {
         use skrifa::MetadataProvider;
         use skrifa::raw::TableProvider;
 
-        let Ok(face) = skrifa::FontRef::from_index(font.data.data(), font.index) else {
+        let Ok(face) = skrifa::FontRef::from_index(font, index) else {
             return Self {
                 em_bounds: None,
                 weight: None,
@@ -671,6 +687,21 @@ fn ink_of<'l>(
     ink.finish()
 }
 
+/// The box any glyph of `face` inks within around its pen, set at `size` in `synthesis`; `None`
+/// where the face gives no bounds.
+pub(crate) fn ink_around_a_pen(
+    face: &FontFace,
+    size: f32,
+    synthesis: Synthesis,
+) -> Option<Rect<f64>> {
+    let traits = FaceTraits::read((**face.blob().bytes()).as_ref(), face.key().index);
+    let mut pen = Pens::NONE;
+    pen.add(0.0, 0.0);
+    let mut ink = InkBounds::default();
+    ink.add(traits.em_bounds, pen, size, synthesis);
+    ink.rect
+}
+
 /// The union of every glyph's ink box, relative to the paragraph's origin.
 #[derive(Default)]
 struct InkBounds {
@@ -722,7 +753,8 @@ impl InkBounds {
         // skewed too.
         let slant = f64::from(skew_slant(synthesis.skew_degrees))
             * (y_max.abs().max(y_min.abs()) * logical_size + bold);
-        let margin = f64::from(GLYPH_INK_MARGIN) + 0.05 * logical_size + bold;
+        let halo = f64::from(synthesis.halo_width(size));
+        let margin = f64::from(GLYPH_INK_MARGIN) + 0.05 * logical_size + bold + halo;
         let rect = Rect::from_ltrb(
             f64::from(pens.min_x) + x_min * logical_size - slant - margin,
             f64::from(pens.min_y) - y_max * logical_size - margin,

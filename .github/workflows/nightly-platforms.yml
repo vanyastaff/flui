@@ -170,11 +170,16 @@ jobs:
       # compiler guards (group `trybuild`) run on Linux in ci.yml. On macOS a
       # bare test process cannot own an AppKit run loop: `FLUI_HEADLESS`
       # routes the platform to the headless one, the backend's own unit tests
-      # still run, and the window-loop tests keep their macOS `ignore`.
+      # still run, and the window-loop tests keep their macOS `ignore`. The
+      # system's report of a test that aborts is a window over the middle of the
+      # screen, where the steps below press.
       - name: cargo nextest run -p flui-native (default, then all features)
         env:
           FLUI_HEADLESS: ${{ matrix.os == 'macos-latest' && '1' || '' }}
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            defaults write com.apple.CrashReporter DialogType none
+          fi
           status=0
           for features in "" --all-features; do
             echo "::group::cargo nextest run -p flui-native $features"
@@ -254,6 +259,24 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo nextest run -p flui-webview --locked --no-fail-fast
 
+      # The players of videos, over real ones: AVFoundation, and Media Foundation, which an edition
+      # of Windows for servers has as a feature to add. The picture is read from the screen, on
+      # Windows from the desktop that takes input.
+      - name: Media Foundation
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        shell: powershell
+        run: |
+          $added = Install-WindowsFeature Server-Media-Foundation
+          $added | Format-List Success, RestartNeeded, ExitCode
+          if (-not $added.Success) { exit 1 }
+
+      - name: cargo nextest run -p flui-video
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_TEST_VISIBLE_DESKTOP: "1"
+          FLUI_REQUIRE_INPUT_DESKTOP: "1"
+        run: cargo nextest run -p flui-video --locked --no-fail-fast --success-output final
+
       # What a build tool started, after the tool exits and after its build is
       # cancelled: the cancellation case is Windows' kill-on-close job, which
       # no Linux job compiles. With it the image manifest replaced while the
@@ -298,9 +321,10 @@ jobs:
           tool: cargo-nextest@0.9
 
       # The suites ci.yml's `GPU_SUITES` names, selected here by package: a suite added there is
-      # added here. `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows runner has
-      # no GPU, so Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's
-      # `warp` profile gives its tests their time.
+      # added here, but for `window_present::`, which needs an X server (Linux).
+      # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows runner has no GPU, so
+      # Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's `warp`
+      # profile gives its tests their time.
       - name: GPU readbacks on ${{ matrix.gpu }}
         # Below the job's: a step past its limit fails, a job past its own is cancelled.
         timeout-minutes: 130

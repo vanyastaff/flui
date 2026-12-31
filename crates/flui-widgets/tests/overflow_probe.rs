@@ -48,7 +48,7 @@ fn indexed_stack(left: f64) -> (LaidOut, RenderId) {
 }
 
 fn wrap(height: f64) -> (LaidOut, RenderId) {
-    let view = Wrap::new((SizedBox::new(50.0, height),));
+    let view = Wrap::new((SizedBox::new(50.0, height),)).clip_behavior(Clip::HardEdge);
     mounted(lay_out(view, tight(100.0, 100.0)), false)
 }
 

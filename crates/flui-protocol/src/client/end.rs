@@ -63,7 +63,8 @@ impl Default for EndChecks {
 impl EndChecks {
     /// The rules every test's last frame is held to: a control has a name and can be reached, by the
     /// keyboard too, in the order the screen is read, content has its room, a cut text says that it is
-    /// cut, the label of a control stands in the middle of its height, and a gesture has another way (ADR-0596).
+    /// cut, the label of a control stands in the middle of its height, a gesture has another way (ADR-0596), two
+    /// controls side by side do not share a name nor cover each other, and what lines up does so whole.
     /// Each is as a rule a defect on any platform and in any theme, so a test that leaves one on its screen
     /// on purpose says so ([`EndChecks::expect_finding`]).
     pub const RULES: &'static [AuditRule] = &[
@@ -75,6 +76,9 @@ impl EndChecks {
         AuditRule::FocusOrder,
         AuditRule::OffCentre,
         AuditRule::NoAlternative,
+        AuditRule::SameName,
+        AuditRule::Covered,
+        AuditRule::NearMiss,
     ];
 
     /// No check: the connection only releases what it holds.
@@ -242,6 +246,13 @@ impl EndChecks {
         unpassed.extend(report.not_checked.iter().map(|skipped| {
             UnpassedCheck::cannot_verify(
                 format!("audit {:?}", skipped.rule),
+                skipped.reason.clone(),
+                None,
+            )
+        }));
+        unpassed.extend(report.text_scales_not_checked.iter().map(|skipped| {
+            UnpassedCheck::cannot_verify(
+                format!("audit at text scale {}", skipped.scale),
                 skipped.reason.clone(),
                 None,
             )

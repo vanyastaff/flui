@@ -288,6 +288,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )))
         .child(leaf())
     }),
+    ("RenderAnimatedMatrix", || {
+        box_node(Mounted::new(RenderAnimatedMatrix::new(Rc::new(held(
+            Matrix4::scaling(1.5, 1.5, 1.0),
+        )))))
+        .child(leaf())
+    }),
     ("RenderAnimatedTransform", || {
         box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
             Rc::new(held(1.5)),
@@ -538,7 +544,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderFlex", || {
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(leaf())
             .child(leaf())
             .child(leaf())
@@ -554,12 +560,6 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderIndexedStack::new().with_index(Some(1))))
             .child(leaf())
             .child(leaf())
-    }),
-    ("RenderListBody", || {
-        in_viewport(
-            sliver_node(RenderSliverToBoxAdapter::new())
-                .child(box_node(RenderListBody::new()).child(leaf()).child(leaf())),
-        )
     }),
     ("RenderFlow", || {
         box_node(RenderFlow::new(Rc::new(super::StepFlowDelegate {
@@ -577,19 +577,22 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
     }),
     ("RenderTable", || {
-        box_node(RenderTable::new(2))
-            .child(leaf())
-            .child(leaf())
-            .child(leaf())
-            .child(leaf())
+        box_node(Mounted::new(RenderTable::new(vec![
+            TrackSize::Flex(1.0);
+            2
+        ])))
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
     }),
     ("RenderGrid", || {
         // Two content columns of 50: the grid fits the larger window and overflows the smaller.
-        box_node(
+        box_node(Mounted::new(
             RenderGrid::new()
                 .with_columns(vec![TrackSize::Intrinsic { flex: None }; 2])
                 .with_column_gap(4.0),
-        )
+        ))
         .child(leaf())
         .child(leaf())
         .child(leaf())
@@ -601,7 +604,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderOverflowBar", || {
         // Three children wider than the small window, so the row overflows into a column there.
-        box_node(RenderOverflowBar::new().with_spacing(4.0))
+        box_node(Mounted::new(RenderOverflowBar::new().with_spacing(4.0)))
             .child(leaf())
             .child(leaf())
             .child(leaf())
@@ -791,7 +794,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderWrap", || {
-        box_node(RenderWrap::new().with_run_spacing(10.0))
+        box_node(Mounted::new(RenderWrap::new().with_run_spacing(10.0)))
             .child(leaf())
             .child(leaf())
             .child(leaf())
@@ -965,7 +968,6 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
     ("RenderSingleChildViewport", "scroll_offset", "0"),
     ("RenderWrap", "has_visual_overflow", "false"),
-    ("RenderWrap", "shown", "3"),
     ("RenderAnimatedSize", "state", "Start"),
     (
         "RenderSliverFloatingPersistentHeader",
@@ -1096,7 +1098,7 @@ fn led() -> TreeNode {
     let _ = paragraph.set_leaders(&ends());
     let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
     let _ = editable.set_leaders(&ends());
-    box_node(RenderFlex::column())
+    box_node(Mounted::new(RenderFlex::column()))
         .child(box_node(paragraph))
         .child(box_node(editable))
 }

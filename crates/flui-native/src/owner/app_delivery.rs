@@ -44,6 +44,7 @@ use static_assertions::assert_not_impl_any;
 
 use super::call_point::{Called, Failure, HandlerSlot, call, retire};
 use super::{OwnerHooks, OwnerPlatform};
+use crate::RefusedLinks;
 use crate::error::BootstrapError;
 use crate::platform::{AppHandler, ExitAnswer, Platform, QuitAnswer};
 
@@ -615,6 +616,32 @@ impl AppDelivery {
             }
             Err(Some(Report::Opened(opened))) => Err(opened),
             Err(_) => unreachable!("BUG: only a full queue refuses an opened report"),
+        }
+    }
+
+    /// The links of `opened` the application does not open
+    /// ([`AppHandler::refused_links`]), asked as a launch is answered, while
+    /// another report is being handled too. `None` when the application
+    /// cannot say or panics, which leaves the launch to its own process;
+    /// with no handler to ask, none is refused.
+    #[cfg_attr(
+        not(any(all(windows, feature = "single-instance"), linux_host)),
+        expect(
+            dead_code,
+            reason = "only the hosts that keep one instance answer a launch"
+        )
+    )]
+    pub(crate) fn refused_links(&self, opened: &Opened) -> Option<RefusedLinks> {
+        if opened.urls.is_empty() {
+            return Some(RefusedLinks::default());
+        }
+        match self.ask(|handler, owner| handler.refused_links(owner, opened)) {
+            Called::Returned(refused) => refused,
+            Called::Panicked(failure) => {
+                failure.contain("the application's answer to a launch's links");
+                None
+            }
+            Called::Vacant => Some(RefusedLinks::default()),
         }
     }
 

@@ -30,7 +30,7 @@ platform. How it is built (crates, wire types, lanes) is the design's business.
 1. writes one Rust test that finds a button by its role and name, presses it and waits until the
    counter reads 1. The same function runs headless in CI on a virtual clock through
    `flui_testing::Headless`, and against the real app on Windows, macOS, Linux, an Android device,
-   the iOS Simulator and Chrome through `flui_driver::Device`, with no change but the connection;
+   the iOS Simulator and Chrome through `flui_driver::Driver`, with no change but the connection;
 2. chooses how input arrives: a semantics action, framework-level synthetic input or real OS
    input. Then reads from the result which path the input actually took and whether the app
    observed it;
@@ -94,7 +94,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   `flui_protocol::client::Connection`. The target kinds are headless (in-process,
   `flui_testing::Headless`; not a lane of `flui-driver`), Windows, macOS, Linux X11, Linux
   Wayland, Android device or emulator over `adb`, iOS Simulator and Chrome (each a
-  `flui_driver::Device`). Code written against one target compiles and runs against any other.
+  `flui_driver::Driver`). Code written against one target compiles and runs against any other.
 - **R2.** The driver launches an example or binary on any target (build, install, start) and can
   also attach to one already running. A launched target is ended when its session ends, including
   when the driver panics or is killed.
@@ -216,10 +216,9 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   id and source.
 - **R22.** Baseline comparison captures until two consecutive frames match. It masks regions by
   locator, compares with a per-pixel YIQ threshold plus a pixel-count or ratio budget, and keys
-  baselines by backend and OS. On failure it writes `.new` and `.diff` images. The update modes are
-  `none` (the default), `missing` (create absent baselines only), `changed` (rewrite failing ones)
-  and `all`, the same set Playwright uses. None of them runs implicitly in CI. A missing baseline
-  is a failure, never a pass, and a run that only created baselines still fails. Every comparison
+  baselines by backend and OS. A baseline is a reference of the project as a golden is: one policy says whether a run
+  writes it (`flui test --bless`) or holds to it, and what differs waits for a review (ADR-0610). A missing baseline
+  is a failure, never a pass, and a test that fails writes nothing into the repository. Every comparison
   records the renderer (adapter and backend), the font set and the scale factor, because
   environment drift is the main flake source Argos and Playwright document.
 - **R23.** Baseline-free predicates: colour at a point within tolerance, region differs from or
@@ -343,8 +342,8 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 ### Accessibility audit
 
 - **R38.** `audit.screen` is a driver method and a standard scenario. It checks:
-  - every interactive node has a name; siblings do not share a name or identical bounds unless the
-    app waives it (ATF's duplicate-text and duplicate-clickable-bounds checks);
+  - every interactive node has a name; no control is read right after another of the same role, name and
+    description, and none lies under others that leave no room to press it (ADR-0238 §10);
   - focus order visits every focusable node once, in reading order (direction-aware), with no
     cycles and no unreachable node;
   - interactive targets meet the target platform's minimum: 48×48 dp on Android, 44×44 pt on iOS,
@@ -403,8 +402,8 @@ of guessing from pixels.
   the measured numbers ("label is 6.0 px right of centre").
 - **R41.** **`audit.screen`** lints a window without assertions written in advance. It reports:
   - the text of a control a little above or below the middle of the box drawn around it;
-  - near-miss alignment: sibling edges, centres or baselines that differ by more than the tolerance
-    (0.5 px, shared with R40) and by at most 4 px;
+  - near-miss alignment: a neighbour off a line two others share, an edge, a centre or a baseline, by more
+    than the tolerance (0.5 px, shared with R40) and by at most 4 px;
   - text clipped or left out with no ellipsis, and content past the box that holds it;
   - content outside the window or the safe area;
   - text contrast below WCAG 2.2 AA: 4.5, or 3 for large text. Large text is 24 logical px, or
@@ -422,9 +421,9 @@ of guessing from pixels.
   `suppressed` with its reason, never dropped. The thresholds are configurable per app, and an app
   can waive a finding on a node by identifier and rule, with a reason.
 - **R41a.** **`audit.text_scale`** re-lays out a window at larger text scales (default 1.0, 1.5
-  and 2.0, and the platform's largest accessibility size) and reports text that becomes clipped or
-  left out, and content that no longer fits. Apple's `dynamicType`/`textClipped` audits and Android's
-  font-scale checks sample a screen; FLUI does it with exact geometry at every scale.
+  and 2.0) and reports text that becomes clipped or left out, and content that no longer fits, each
+  defect once with the smallest scale that shows it, or with none where a smaller one was not judged whole (ADR-0605 §3). Apple's `dynamicType`/`textClipped`
+  audits and Android's font-scale checks sample a screen; FLUI does it with exact geometry at every scale.
 - **R41b.** The planted-defect fixtures of the layout rules are published as a **benchmark**: each
   defect with its corrected twin, plus a `cargo xtask` harness that runs FLUI's lint over them. Its
   documentation reports what a screenshot-only check catches on the same set, so the claim that
@@ -450,11 +449,10 @@ of guessing from pixels.
 
 ### Coverage of the parity matrix
 
-- **R45.** Every row of `docs/platform-parity.md` that a driver can exercise has a named
-  scenario. A ✅ cell cites the scenario, the report's date and the host it ran on. A
-  `cargo xtask parity` gate fails when a ✅ cell cites no scenario, or a scenario that does not
-  exist. `flui drive report --parity` prints the rows a run proved, ready to paste. Each
-  `docs/gaps.md` entry names the scenario that will close it, or says why none can.
+- **R45.** Every row of `docs/platform-parity.md` that a run can exercise names the test that holds
+  it, or says why none can. The names stand in `crates/flui-native/platform-parity.toml`, from which the
+  table is rendered, and tests of `flui-native` refuse a name that is not one test of the sources
+  (ADR-0610 §5). A named test that did not run on its host in the night fails the night.
 
 ### Self-contained by construction
 
@@ -479,20 +477,19 @@ needs none of them. Everything comes in the box.
   command that installs it, never a silent download. The driver opens no network
   connection beyond loopback and the `adb` forward.
 - **R48.** What paid services sell is built in:
-  - **Visual and layout review:** `flui drive baselines review` and the inspector's review view list
-    every changed, new and missing baseline (pixel and layout file). Each shows expected,
-    actual and diff side by side with the numeric layout diff, and is accepted or rejected per item,
-    writing the baseline files. This is Chromatic's and Percy's review loop, local and in git.
-  - **Reports for people and CI:** a static HTML report per run (checks, findings, captures,
-    crops, perf charts, trace link) that opens from disk with no server, plus JUnit XML
-    for any CI and SARIF for audit findings, so code hosts show them inline.
-  - **Devices:** local emulators and simulators are created, booted and wiped by the driver, so a
-    matrix runs on one machine. The management code moves from `flui-cli`'s `emulators` command
-    into the driver's Android and iOS lanes, and `flui emulators` calls it there. A device cloud is never
-    required; one reachable over `adb` is just another Android target.
-  - **Trace viewing:** in the inspector and in the HTML report, never a hosted viewer.
-  - **Flake triage:** `--repeat N` and `--retain-on-failure` with a per-check pass rate in the
-    report, so a flaky check is visible and is never retried into a pass.
+  - **Visual and layout review:** `flui test --review` shows every reference a run found to differ
+    or to be new, but for the first golden of a crate, whose `goldens.toml` a bless writes, with its numbers and
+    the files of before, after and difference, and each is
+    accepted or refused alone, which writes the reference or leaves it (ADR-0610). `--page` writes the pictures
+    side by side as one HTML file, and a model has the same by the rows `references.*` (ADR-0610 §6, §7). This is
+    Chromatic's and Percy's review loop, local and in git.
+  - **Reports for CI:** JUnit XML of a test run for any CI (`flui test --junit`), and the exit code and
+    `--min-score` of a check.
+  - **Devices:** local emulators and simulators are listed and started by `flui emulators`. A device
+    cloud is never required; one reachable over `adb` is just another Android target.
+  - **Trace viewing:** in the inspector, never a hosted viewer.
+  - **Flake triage:** `flui test --retries` runs a failed test again and names one that then passes, in the
+    summary and in the JUnit file, so a flaky check is visible and is never retried into a silent pass.
 - **R49.** Licences: everything the driver and inspector link passes `deny.toml`, so a user can ship
   and modify them under FLUI's own terms.
 
@@ -552,7 +549,7 @@ and each idea was accepted or rejected there with a reason.
   observer and time stays on spans; the driver joins them by element id.
 - **R54.** **Creation sites.** A debug-only `CreationSite` moves from `flui-animation` to
   `flui-foundation`. It is zero-sized in release and filled by `#[track_caller]` constructors.
-  Elements copy it at mount, and the inspector, findings (SARIF locations), errors and traces show
+  Elements copy it at mount, and the inspector, findings, errors and traces show
   `file:line:col`. Struct-literal construction gets no site; the inspector then shows the line the
   view's type is written on, which the derive records.
 - **R55.** **Errors with tree context.** A `TreeError<E>` wrapper carries an ancestor path (kind
@@ -648,11 +645,11 @@ and each idea was accepted or rejected there with a reason.
   near-miss alignment (R40–R43).
 - **D19.** No verdict without evidence: reports list what ran and what did not, and MCP's
   `audit_screen` is a core tool (R44).
-- **D20.** The driver proves the parity matrix: ✅ cells cite scenario runs, and a gate checks
-  them (R45).
+- **D20.** The parity matrix is held by tests: its cells name them, and `flui-native` checks the names
+  (R45).
 
 - **D21 (owner, 2026-10-18).** Self-contained: the library provides everything a user needs to
-  test, check and improve an app, with no paid or third-party service. Review, reports, devices
+  test, check and improve an app, with no paid or third-party service. Review, reports
   and trace viewing are built in, and no check depends on an AI model (R46–R49).
 
 - **D22 (owner, 2026-10-18).** `Diagnosticable` is replaced by a typed `Inspect` model.
@@ -700,7 +697,6 @@ corrected three draft errors:
 
 It also added, from shipped tools:
 - finding outcomes (`needs_review`, `suppressed`) and a text-scale audit (R41, R41a);
-- Playwright's update modes (R22);
 - dropped and janky frames reported apart, with INP's phases and iteration rules (R37, R37a);
 - token budgets and narrowing hints for agents (R15, R16, R28a);
 - Windows isolation candidates that must pass a spike (R14b);

@@ -131,10 +131,11 @@ pub(crate) fn what_a_bounded_drawing_reads_does_not_unbound_its_row() {
             painted.push(stage.owner.counters().since(before).nodes_painted);
         }
         let (window, shown, hidden) = (1, 3, 2);
+        // The scroll moves every row, and the frame after it finds them where they were.
         let expected = if bounded {
-            [window + shown; 2]
+            [window + shown, window]
         } else {
-            [window + shown + hidden; 2]
+            [window + shown + hidden, window + 1]
         };
         assert_eq!(painted, expected, "bounded: {bounded}");
     }

@@ -13,7 +13,7 @@
 //! Objects are grouped into seven domain families:
 //!
 //! - `layout` — sizing, padding, alignment, baseline, aspect ratio, flex, wrap, overflow bar,
-//!   first that fits, flow, list body, stack, indexed stack, theater, table, grid, transform,
+//!   first that fits, flow, stack, indexed stack, theater, table, grid, transform,
 //!   fractional translation, fitted box, intrinsics, overflow and limits, rotation, custom layout
 //!   delegates, layout builder, container, toolbar items
 //! - `proxy` — paint-effect and annotation proxies (opacity, clips, decoration, color, custom
@@ -69,12 +69,11 @@ pub use layout::{
     RenderContainer, RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox,
     RenderFirstThatFits, RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
     RenderFractionallySizedBox, RenderGrid, RenderIndexedStack, RenderIntrinsicHeight,
-    RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar,
-    RenderPadding, RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderSpace3d,
-    RenderStack, RenderTable, RenderTheater, RenderToolbarItems, RenderToolbarPages,
-    RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput,
-    SliverConstraintsCell, SliverLayoutDimensions, ToolbarDivider, ToolbarItemsSplit,
-    ToolbarPagesReport, WrapSplit,
+    RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox, RenderOverflowBar, RenderPadding,
+    RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderSpace3d, RenderStack,
+    RenderTable, RenderTheater, RenderToolbarItems, RenderToolbarPages, RenderTransform,
+    RenderWrap, SizeMotion, SizeMotionHandle, SliverBuildInput, SliverConstraintsCell,
+    SliverLayoutDimensions, ToolbarDivider, ToolbarItemsSplit, ToolbarPagesReport, WrapSplit,
 };
 pub use layout::{
     BackFace, ColumnContent, CrossAxisAlignment, FitAxes, FlexDirection, GridParentData,
@@ -91,11 +90,11 @@ pub use proxy::{
     AnimatedClipShape, ClipShape, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, InsetClip, LinkClaim,
     LinkClaims, Movement, OvalClip, PathClip, RRectClip, RSuperellipseClip, RectClip,
     RenderAnimatedBackdropBlur, RenderAnimatedBlur, RenderAnimatedClip, RenderAnimatedClipRRect,
-    RenderAnimatedClipRSuperellipse, RenderAnimatedDecoratedBox, RenderAnimatedMeshGradient,
-    RenderAnimatedOpacity, RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter,
-    RenderBlendGroup, RenderClip, RenderClipOval, RenderClipPath, RenderClipRRect,
-    RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered, RenderColoredBox,
-    RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
+    RenderAnimatedClipRSuperellipse, RenderAnimatedDecoratedBox, RenderAnimatedMatrix,
+    RenderAnimatedMeshGradient, RenderAnimatedOpacity, RenderAnimatedTransform,
+    RenderAnnotatedRegion, RenderBackdropFilter, RenderBlendGroup, RenderClip, RenderClipOval,
+    RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect, RenderColorFiltered,
+    RenderColoredBox, RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
     RenderIgnoreBaseline, RenderImageFiltered, RenderLeaderLayer, RenderMask, RenderMeshGradient,
     RenderNativeView, RenderOpacity, RenderOverPopups, RenderPaintAnchor, RenderPhysicalModel,
     RenderPhysicalShape, RenderPopup, RenderRepaintBoundary, RenderSemanticsAnnotations,
@@ -165,7 +164,7 @@ pub use sliver::{
     FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,
     RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
-pub use sliver::{Placement, PlacementSlot};
+pub use sliver::{PlacedBand, Placement, PlacementSlot};
 pub use sliver::{
     RenderSliverWheel, WheelConfig, WheelDiameterRatio, WheelGeometry, WheelItemExtent,
     WheelMagnification, WheelOffAxisFraction, WheelOpacity, WheelParameterError, WheelPerspective,

@@ -7,6 +7,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_foundation::panic::Obligation;
+use flui_rendering::layout::{Decides, Verdict};
 
 /// How the last measured layout of a `RenderWrap` split its children: how many leading children
 /// it shows and how many after them it hides. The overflow indicator, when the wrap has one, is
@@ -14,22 +15,18 @@ use flui_foundation::panic::Obligation;
 ///
 /// A layout of the wrap is its only writer, and only a layout whose runs read no stand-in for a
 /// child's size writes it. The widget that labels the indicator installs a wake with
-/// [`set_wake`](Self::set_wake) when it is created. The wake runs inside layout, after the record
-/// holds the new split and before the wrap writes what it shows, its overflow answer and the
-/// room for its indicator, with no borrow of the record held, so it records state and schedules
-/// work and does not change the tree; a wake that panics fails the layout, which leaves the wrap
-/// showing nothing and the record holding the new split. It runs when the split a
-/// layout writes differs from the one written before it, in either number, and a layout that
-/// writes the same split runs it only to deliver a change still owed: a change written while no
-/// wake is installed, or one whose wake panicked, is delivered by the next measured layout. A
-/// wrap the panic poisoned is laid out again once it or a node below it is marked.
+/// [`set_wake`](Self::set_wake) when it is created. The wake runs once a frame, after its layout,
+/// when the record holds the new split and nobody holds a borrow of it. It runs when either number
+/// differs from the one before, and otherwise only to deliver a change still owed: one written while
+/// no wake was installed, or one whose wake panicked. After a panic the next frame lays the wrap out
+/// again, and what the layout placed stays shown until then.
 #[derive(Clone, Default)]
 pub struct WrapSplit {
     inner: Rc<SplitState>,
 }
 
 #[derive(Default)]
-struct SplitState {
+pub(super) struct SplitState {
     /// The shown count and the hidden count of the last measured layout.
     counts: Cell<Option<(usize, usize)>>,
     /// A change not yet delivered to a wake that returned.
@@ -64,18 +61,34 @@ impl WrapSplit {
         drop(replaced);
     }
 
-    /// Writes what a measured layout decided and runs the wake if a change is owed.
-    pub(crate) fn commit(&self, shown: usize, hidden: usize) {
-        if self.inner.counts.replace(Some((shown, hidden))) != Some((shown, hidden)) {
-            self.inner.owed.set(true);
+    /// Who a layout tells what it decided.
+    pub(super) const fn record(&self) -> &Rc<SplitState> {
+        &self.inner
+    }
+}
+
+/// Two are equal where they share a record.
+impl PartialEq for WrapSplit {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+/// How many children a layout shows and how many it hides.
+impl Decides<(usize, usize)> for SplitState {
+    fn decide(&self, asked: (usize, usize)) -> Verdict {
+        if self.counts.replace(Some(asked)) != Some(asked) {
+            self.owed.set(true);
         }
-        let Some(wake) = self.inner.wake.borrow().clone() else {
-            return;
-        };
-        if let Some(delivery) = Obligation::take(&self.inner.owed) {
+        // Lent to nobody while it runs, since it is user code.
+        let wake = self.wake.borrow().clone();
+        if let Some(wake) = wake
+            && let Some(delivery) = Obligation::take(&self.owed)
+        {
             wake();
             delivery.discharge();
         }
+        Verdict::Taken
     }
 }
 

@@ -334,7 +334,7 @@ impl DrawSegment {
         ] {
             spans.extend_unbounded(more.iter().map(|span| GradientRun {
                 start: span.start + base as u32,
-                mesh: (span.mesh.as_ref()).map(|mesh| mesh.start + indices..mesh.end + indices),
+                form: span.form.after_indices(indices),
                 ..span.clone()
             }));
         }

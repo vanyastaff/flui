@@ -2,7 +2,7 @@ use flui::foundation::TextDirection;
 use flui::painting::styling::LinearGradient;
 use flui::painting::typography::{
     BaselineShift, FontStyle, FontWeight, Hyphens, TextAlign, TextDecoration, TextIndent,
-    TextOverflow, TextSpan, TextStyle, TextWrap,
+    TextLanguage, TextOverflow, TextSpan, TextStyle, TextWrap, WordBreak,
 };
 use flui::prelude::*;
 use flui::widgets::TextCut;
@@ -247,6 +247,44 @@ pub(super) const PAGE: Page = Page {
                         ("Hyphens::Hidden", Hyphens::Hidden),
                     ],
                     |hyphens| Text::new("inter\u{ad}national").hyphens(hyphens).boxed(),
+                )
+            },
+        },
+        Story {
+            name: "A word that breaks where its language says",
+            build: || {
+                let language: TextLanguage = "en".parse().expect("a tag");
+                let english = TextStyle::new().with_language(language);
+                stage::cases(
+                    70.0,
+                    &[
+                        ("Hyphens::Manual", Hyphens::Manual),
+                        ("Hyphens::Auto", Hyphens::Auto),
+                    ],
+                    |hyphens| {
+                        Text::new("international")
+                            .style(english.clone())
+                            .hyphens(hyphens)
+                            .boxed()
+                    },
+                )
+            },
+        },
+        Story {
+            name: "Korean and Chinese, by characters and by words",
+            build: || {
+                stage::cases(
+                    110.0,
+                    &[
+                        ("WordBreak::Normal", WordBreak::Normal),
+                        ("WordBreak::KeepHangul", WordBreak::KeepHangul),
+                        ("WordBreak::KeepAll", WordBreak::KeepAll),
+                    ],
+                    |word_break| {
+                        Text::new("대한민국의 국어는 한국어이다\n文字處理的 基本單位是字")
+                            .word_break(word_break)
+                            .boxed()
+                    },
                 )
             },
         },

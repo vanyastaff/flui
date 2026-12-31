@@ -114,6 +114,11 @@ fn draw(capture: &mut RetainedCapture, scene: &Scene) {
 ///
 /// Red-check: let `SlotReport::of` report a lent scene as `Managed` and
 /// the next frame reports no build.
+/// ```diff
+/// src/frame/painter_reports.rs
+/// -            SlotFrame::Lent => Self::Withheld,
+/// +            SlotFrame::Lent => Self::Committed(recorded.copied().unwrap_or_default()),
+/// ```
 #[test]
 fn a_lent_scenes_pipeline_builds_reach_the_next_report() {
     let Some((mut capture, plain)) = warm_capture() else {
@@ -143,9 +148,16 @@ fn a_lent_scenes_pipeline_builds_reach_the_next_report() {
 ///
 /// Red-check: in `PainterReports::report`, report `totals` instead of
 /// `totals.since(reported)`, or leave `reported` where it was, and the
-/// second report counts the first's builds again; count only the work since
-/// the last gather (not since the last report) and the lent scene's builds
-/// are missing from the report after it.
+/// second report counts the first's builds again.
+/// ```diff
+/// src/frame/painter_reports.rs
+/// -        let since = self.totals.since(self.reported);
+/// +        let since = self.totals;
+/// ```
+/// ```diff
+/// src/frame/painter_reports.rs
+/// -        self.reported = self.totals;
+/// ```
 #[test]
 fn consecutive_reports_count_each_build_and_eviction_once() {
     let Some((mut capture, plain)) = warm_capture() else {
@@ -221,8 +233,12 @@ fn consecutive_reports_count_each_build_and_eviction_once() {
 /// does, after the same reconfigure.
 ///
 /// Red-check: make `FrameProtocol::run` replace the frame's counters
-/// instead of adding to them, or open the frame in `plan` (which the second
-/// pass calls again), and the frame reports one pass.
+/// instead of adding to them, and the frame reports one pass.
+/// ```diff
+/// src/frame/protocol.rs
+/// -        *self.counters.get_or_insert_default() += recorded;
+/// +        self.counters = Some(recorded);
+/// ```
 #[test]
 fn a_frame_presented_twice_reports_both_passes() {
     let Some((mut capture, plain)) = warm_capture() else {
@@ -258,6 +274,11 @@ fn a_frame_presented_twice_reports_both_passes() {
 ///
 /// Red-check: let `PresentOutcome::delivers_counters` answer `true` for
 /// `NotShown` and the next report counts no build.
+/// ```diff
+/// src/frame/outcome.rs
+/// -        matches!(self, Self::Presented | Self::NoDamage)
+/// +        matches!(self, Self::Presented | Self::NoDamage | Self::NotShown)
+/// ```
 #[test]
 fn a_frame_not_shown_after_its_first_pass_leaves_its_work_to_the_next_report() {
     let Some((mut capture, plain)) = warm_capture() else {
@@ -293,6 +314,11 @@ fn a_frame_not_shown_after_its_first_pass_leaves_its_work_to_the_next_report() {
 ///
 /// Red-check: let `SlotReport::of` map a delivered frame with no committed
 /// pass to `Committed` and the skipped frame reports the eviction.
+/// ```diff
+/// src/frame/painter_reports.rs
+/// -                recorded.map_or(Self::Empty, |recorded| Self::Committed(*recorded))
+/// +                Self::Committed(recorded.copied().unwrap_or_default())
+/// ```
 #[test]
 fn a_skipped_frame_leaves_the_painters_work_to_the_next_report() {
     use flui_foundation::memory::MemoryPressureLevel;

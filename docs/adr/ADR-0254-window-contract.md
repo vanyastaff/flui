@@ -380,7 +380,8 @@ replaces the registrations `Platform` has today for application-level events and
 (`on_quit`, `on_reopen`, `on_session_end`, `on_host_notice`, `set_exit_policy_hook`,
 `set_wake_deadline_hook`) and the one-shot `PlatformReadyCallback`: one required method per
 obligation (`ready` with the `OwnerPlatform`, quit requested, reopened, opened, session end with its
-answer, host notice, and the two queries `exit_policy(&OwnerPlatform) -> ExitAnswer` and
+answer, host notice, and the queries `refused_links`, asked of a later launch (ADR-0339 §7),
+`exit_policy(&OwnerPlatform) -> ExitAnswer` and
 `wake_deadline(&OwnerPlatform) -> Option<Instant>`), each receiving `&OwnerPlatform` where the
 platform exists. `ExitAnswer` is `End`, `KeepRunning` or `HostDecides`; `HostDecides` leaves the
 exit to the host's own default, as with no handler bound (the Win32, AppKit, X11 and Wayland hosts
@@ -406,7 +407,8 @@ route is; what `ready` leaves is reported first after it, on every exit.
 one instance of the application per user session, named by its reverse-DNS app id. The first
 process owns the name; a later one hands it what its own launch opens, with the activation token
 its launcher gave it (Linux) or its right to the foreground (Windows), and ends once the first has
-taken the launch (`HostStart::Forwarded`, and `Application::run` returns `Ok(())`). A launch the
+taken the launch (`HostStart::Forwarded`, and `Application::run` returns `Ok(())`), or as a failure
+where the application does not open a link of it (`HostStart::Refused`, ADR-0339 §7). A launch the
 first refuses or does not take within fifteen seconds of reaching it (it holds sixteen waiting
 already, it ends first, or its loop is busy) is handed back and never delivered there, and the
 later process, which waits longer, runs as an instance of its own, as does a launch carrying more

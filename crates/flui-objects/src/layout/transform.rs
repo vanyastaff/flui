@@ -70,11 +70,15 @@ impl ShownThrough {
             .alignment
             .map_or(Offset::ZERO, |alignment| alignment.along_size(size));
         let pivot = aligned + self.origin.unwrap_or(Offset::ZERO);
-        let matrix = Matrix4::translation(pivot.dx, pivot.dy, 0.0)
-            * *self.matrix
-            * Matrix4::translation(-pivot.dx, -pivot.dy, 0.0);
-        PaintTransform::new(matrix, self.motion)
+        PaintTransform::new(about_pivot(*self.matrix, pivot), self.motion)
     }
+}
+
+/// `matrix` taken about `pivot`.
+pub(crate) fn about_pivot(matrix: Matrix4, pivot: Offset) -> Matrix4 {
+    Matrix4::translation(pivot.dx, pivot.dy, 0.0)
+        * matrix
+        * Matrix4::translation(-pivot.dx, -pivot.dy, 0.0)
 }
 
 fn view_change(shown: &ShownThrough, next: &ShownThrough) -> RenderUpdateImpact {

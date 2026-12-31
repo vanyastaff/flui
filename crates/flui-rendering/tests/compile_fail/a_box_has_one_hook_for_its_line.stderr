@@ -1,0 +1,32 @@
+error[E0080]: evaluation panicked: a render object with a `kept_line` hook has no `line` hook: its line is what the layout left
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::BoxProtocol> for flui_rendering::layout::Mounted<Ruled>>::hit_test_raw_with_child_rects::{constant#5}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 T::HOOKS.line.is_none() || T::HOOKS.kept_line.is_none(),
+  | |                 "a render object with a `kept_line` hook has no `line` hook: its line is what the \
+  | |                  layout left"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/node.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 T::HOOKS.line.is_none() || T::HOOKS.kept_line.is_none(),
+  | |                 "a render object with a `kept_line` hook has no `line` hook: its line is what the \
+  | |                  layout left"
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Ruled>>::hit_test_raw_with_child_rects`
+  --> tests/compile_fail/a_box_has_one_hook_for_its_line.rs:29:49
+   |
+29 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Ruled {}));
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

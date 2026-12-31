@@ -6,6 +6,7 @@ use std::sync::Arc;
 use flui_assets::ImageSource;
 use flui_painting::paint::Image as PixelImage;
 use flui_painting::paint::{DecodedImage, ImageRequest};
+use flui_platform::http::Keep;
 
 use super::cache_key::ImageCacheKey;
 use super::provider::{ImageProvider, ImageProviderError, ImageServices, Resolving};
@@ -22,11 +23,19 @@ use super::provider::{ImageProvider, ImageProviderError, ImageServices, Resolvin
 /// because two clients can be answered different images at an otherwise
 /// identical URL.
 ///
+/// Outside a browser the encoded picture lies on the user's disk too, as long
+/// as its server lets one keep it, and the next start shows it at once: up to a
+/// week out of date, while a newer one is fetched for the time after. For a person's
+/// picture say [`keep(Keep::Never)`](Self::keep), or remove them all with
+/// [`Http::forget_kept`](flui_platform::http::Http::forget_kept) as the person
+/// signs out.
+///
 /// Prefer [`Image::network`](crate::Image::network) as the ergonomic
 /// constructor.
 #[derive(Debug, Clone)]
 pub struct NetworkImage {
     url: Arc<str>,
+    keep: Keep,
 }
 
 impl NetworkImage {
@@ -35,7 +44,17 @@ impl NetworkImage {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: Arc::from(url.into()),
+            keep: Keep::OldFirst,
         }
+    }
+
+    /// Say whether the host may keep the encoded picture on its disk;
+    /// [`Keep::OldFirst`] unless said. The decoded one is the image cache's
+    /// either way.
+    #[must_use]
+    pub fn keep(mut self, keep: Keep) -> Self {
+        self.keep = keep;
+        self
     }
 
     /// The URL this provider fetches.
@@ -73,7 +92,8 @@ impl ImageProvider for NetworkImage {
             let url = self.url.to_string();
             return Box::pin(async move { Err(ImageProviderError::HttpUnavailable { url }) });
         };
-        services.load(&ImageSource::network(Arc::clone(&self.url), http), request)
+        let source = ImageSource::network(Arc::clone(&self.url), http).keep(self.keep);
+        services.load(&source, request)
     }
 
     /// The cache's decoded image for this URL as `services`' client

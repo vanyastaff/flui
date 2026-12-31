@@ -12,8 +12,8 @@ use red_checks::{Earlier, Part, Sources, Tree};
 /// Breaks the code as each test's `Red-check:` diff says, and tells which tests do not notice.
 #[derive(Debug, Parser)]
 struct Options {
-    /// Only the breaks whose package, file or function has this in its name.
-    filter: Option<String>,
+    /// Only the breaks whose package, file or function has one of these in its name.
+    filters: Vec<String>,
     /// Only the breaks written or changed since the branch left this commit.
     #[arg(long, value_name = "COMMIT")]
     since: Option<String>,
@@ -50,11 +50,8 @@ fn main() -> Result<ExitCode> {
                 named.site.file.display(),
                 named.site.function
             );
-            if options
-                .filter
-                .as_ref()
-                .is_some_and(|filter| !label.contains(filter))
-            {
+            let is_named = |filter: &String| label.contains(filter.as_str());
+            if !options.filters.is_empty() && !options.filters.iter().any(is_named) {
                 continue;
             }
             if earlier
@@ -106,6 +103,18 @@ fn main() -> Result<ExitCode> {
             Some(tree) => tree,
             none => none.insert(Tree::of_checkout(root)?),
         };
+        let breaks: Vec<_> = (chosen.iter())
+            .map(|(_, named, test)| (named, test.as_str()))
+            .collect();
+        let alone = tree.judge_together(&sources.package, &breaks, |place, verdict| {
+            println!("{}: {verdict}", chosen[place].0);
+            proofs += 1;
+        })?;
+        if alone.is_empty() {
+            continue;
+        }
+        println!("{} of {} alone", alone.len(), chosen.len());
+        let chosen: Vec<_> = alone.iter().map(|&place| &chosen[place]).collect();
         let mut tests: Vec<&str> = chosen.iter().map(|(.., test)| test.as_str()).collect();
         tests.sort_unstable();
         tests.dedup();
@@ -121,6 +130,7 @@ fn main() -> Result<ExitCode> {
                 proofs += 1;
             } else {
                 faults += 1;
+                println!("{named}");
             }
         }
     }

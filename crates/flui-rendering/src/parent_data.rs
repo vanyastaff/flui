@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! ParentData (trait)
-//! ├── BoxParentData                     offset only (Wrap, ListBody, single-child)
+//! ├── BoxParentData                     offset only (Wrap, single-child)
 //! ├── FlexParentData                    Row, Column
 //! ├── StackParentData                   Stack, Positioned
 //! ├── MultiChildLayoutParentData        CustomMultiChildLayout

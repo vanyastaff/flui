@@ -47,6 +47,9 @@ use crate::scroll::{ScrollView, ScrollViewConfig, Scrollable};
 pub struct SingleChildScrollView {
     config: ScrollViewConfig,
     child: Child,
+    wraps_first: bool,
+    /// See [`SingleChildScrollView::part_of_menu`].
+    part_of_menu: bool,
     #[view(site)]
     site: CreationSite,
 }
@@ -65,6 +68,8 @@ impl SingleChildScrollView {
         Self {
             config: ScrollViewConfig::default(),
             child: Child::empty(),
+            wraps_first: false,
+            part_of_menu: false,
             site: CreationSite::here(),
         }
     }
@@ -73,6 +78,39 @@ impl SingleChildScrollView {
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
         self.child = Child::some(child.into_view());
+        self
+    }
+
+    /// The lines of a popup menu, which holds the focus and handles the keys itself: see
+    /// [`Scrollable::leaves_keys`]. While they fit there is no scroll view to a finger or to
+    /// assistive technology.
+    #[must_use]
+    pub(crate) fn part_of_menu(mut self) -> Self {
+        self.part_of_menu = true;
+        self
+    }
+
+    /// Builder: lays the child out in the room of this view along the scroll axis too, so its text
+    /// wraps before anything scrolls. The view scrolls only once the room is less than the least
+    /// the child can take, as a table in a box with CSS `overflow-x: auto` does. `false` by
+    /// default: the child has no bound along the scroll axis.
+    ///
+    /// The child is asked for its least intrinsic extent, which a child that has none, such as a
+    /// lazy list, cannot answer. While the child fits, a drag along the scroll axis goes to what
+    /// encloses this view, and assistive technology hears of no scroll view.
+    ///
+    /// ```rust
+    /// use flui_foundation::geometry::Axis;
+    /// use flui_widgets::{ScrollView, SingleChildScrollView, Text};
+    ///
+    /// let _wide = SingleChildScrollView::new()
+    ///     .scroll_direction(Axis::Horizontal)
+    ///     .wraps_first(true)
+    ///     .child(Text::new("Lines as wide as the window, and none narrower than a word"));
+    /// ```
+    #[must_use]
+    pub fn wraps_first(mut self, wraps_first: bool) -> Self {
+        self.wraps_first = wraps_first;
         self
     }
 }
@@ -91,6 +129,7 @@ impl StatelessView for SingleChildScrollView {
             self.config.reverse,
         );
         let child = self.child.clone();
+        let wraps_first = self.wraps_first;
         Scrollable::with_config(
             self.config.clone(),
             Rc::new(move |position: ScrollPosition| {
@@ -98,10 +137,13 @@ impl StatelessView for SingleChildScrollView {
                     axis_direction,
                     position,
                     child: child.clone(),
+                    wraps_first,
                 }
                 .boxed()
             }),
         )
+        .steps_aside_when_it_fits(wraps_first || self.part_of_menu)
+        .leaves_keys(self.part_of_menu)
     }
 }
 
@@ -112,6 +154,7 @@ struct SingleChildViewport {
     axis_direction: AxisDirection,
     position: ScrollPosition,
     child: Child,
+    wraps_first: bool,
 }
 
 impl RenderView for SingleChildViewport {
@@ -122,7 +165,10 @@ impl RenderView for SingleChildViewport {
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        RenderSingleChildViewport::with_offset(self.axis_direction, self.position.clone())
+        let mut viewport =
+            RenderSingleChildViewport::with_offset(self.axis_direction, self.position.clone());
+        let _ = viewport.set_wraps_first(self.wraps_first);
+        viewport
     }
 
     fn update_render_object(
@@ -131,6 +177,7 @@ impl RenderView for SingleChildViewport {
         render_object: &mut Self::RenderObject,
     ) -> flui_rendering::RenderUpdateImpact {
         let mut impact = render_object.set_axis_direction(self.axis_direction);
+        impact |= render_object.set_wraps_first(self.wraps_first);
         // Only on an identity change: the position's writer moves it, and a
         // pushed pixel value would overwrite a drag in progress.
         if !render_object.offset().ptr_eq(&self.position) {

@@ -22,7 +22,7 @@ use flui_driver::protocol::window::Windows;
 use flui_driver::protocol::wire::{ActionName, Role};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::trace::CodegenOptions;
-use flui_driver::{Driver, InputPath, Window};
+use flui_driver::{Driver, InputPath, TapParams, Window};
 use serde_json::{Value, json};
 
 /// What a press of a button does to the app.
@@ -401,7 +401,7 @@ fn steps_follow_the_window_on_top() {
     let written = explored.found[0].to_test(&options).expect("a test");
     assert!(!written.contains("main_window"), "{written}");
     assert!(
-        written.contains("top_window()?.locate(Locator::identifier(\"break\")).tap()?;")
+        written.contains("top_window()?.act::<method::ElementTap>(TapParams::new(Locator::identifier(\"break\")))?;")
             && written.contains("for window in driver.windows()? {"),
         "{written}"
     );
@@ -679,9 +679,11 @@ fn a_step_that_could_not_be_taken_is_kept_where_it_counts() {
     let options = CodegenOptions::new("it_breaks", "launch()");
     let written = explored.found[0].to_test(&options).expect("a test");
     for line in [
-        "    let _ = driver.top_window()?.locate(Locator::identifier(\"gone\"))\
-         .timeout(std::time::Duration::from_millis(20)).tap();\n",
-        "    driver.top_window()?.locate(Locator::identifier(\"break\")).tap()?;\n",
+        "    let _ = driver.top_window()?.act::<method::ElementTap>\
+         (TapParams::new(Locator::identifier(\"gone\"))\
+         .options(GestureOptions::default().timeout_ms(20)));\n",
+        "    driver.top_window()?.act::<method::ElementTap>\
+         (TapParams::new(Locator::identifier(\"break\")))?;\n",
     ] {
         assert!(written.contains(line), "{line}: {written}");
     }
@@ -705,7 +707,10 @@ fn a_failure_met_while_a_step_waits_in_vain_is_not_its_doing() {
     let options = CodegenOptions::new("it_breaks", "launch()");
     let written = explored.found[0].to_test(&options).expect("a test");
     assert!(
-        written.contains("    let _ = driver.top_window()?.locate(Locator::identifier(\"gone\"))"),
+        written.contains(
+            "    let _ = driver.top_window()?.act::<method::ElementTap>\
+             (TapParams::new(Locator::identifier(\"gone\"))"
+        ),
         "{written}"
     );
 }
@@ -725,7 +730,9 @@ fn a_window_that_closes_as_it_settles_leaves_the_one_below() {
     let within = Duration::from_millis(20);
     let tap = |driver: &mut Driver, name: &str| {
         let button = flui_driver::Locator::identifier(name);
-        let tapped = driver.top_window()?.locate(button).tap();
+        let tapped = driver
+            .top_window()?
+            .act::<method::ElementTap>(TapParams::new(button));
         tapped.map(drop)
     };
     driver.settle(within).expect("one window settles");

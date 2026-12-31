@@ -204,6 +204,10 @@ pub struct PipelineOwner {
     /// healthy tree carries zero overhead. See [`poison::LayoutPoison`].
     layout_poison: poison::LayoutPoison,
 
+    /// The time line a perf span keeps of this window, written by each layout and each paint
+    /// while a strong handle of it lives (ADR-0603 §2).
+    work_track: std::rc::Weak<flui_foundation::work_track::WorkTrack>,
+
     /// The render objects whose paint panicked and has not succeeded since: the paint walk
     /// fills their boxes and leaves their subtrees out until their own state changes
     /// (ADR-0478 §3). See [`paint_poison::PaintPoison`].
@@ -318,6 +322,9 @@ pub struct PipelineOwner {
     /// none (ADR-0439 §4): until then a hit test's answer depends on the time it asks about.
     tracks_settle_at: Option<flui_layer::TrackTime>,
 
+    /// Which tracks the raster side has reported at rest, and who has not heard of it.
+    settled_tracks: paint::SettledTracks,
+
     /// The live [`LeaderWatch`]es of this pipeline, read in each applied
     /// scene that changes what stands over their leaders. Shared with the [`PipelineCell`], which
     /// registers them without checking the owner out.
@@ -350,6 +357,9 @@ pub struct PipelineOwner {
 
     /// The collections a paint pass works in, kept between passes.
     paint_scratch: Option<Box<paint::PaintScratch>>,
+
+    /// Names each paint of a content this owner makes.
+    paint_serials: paint::PaintSerials,
 
     /// Nodes of a scene the owner dropped its records of while keeping the
     /// lineage (a new pixel ratio, a staged patch never applied, a pass with

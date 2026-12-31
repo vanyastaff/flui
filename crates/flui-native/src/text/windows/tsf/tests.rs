@@ -957,8 +957,15 @@ fn a_poisoned_document_whose_observer_retirement_panics_returns_to_tsf(hwnd: HWN
 /// queue the document's release while the queue is borrowed) is answered by
 /// the entry's boundary, and the entry depth it raised is restored as that
 /// panic unwinds: a host operation afterwards runs at once instead of being
-/// queued behind a call that will never leave. Red-check: pair `enter` and
-/// `leave` by hand again.
+/// queued behind a call that will never leave. Red-check: leave the depth raised
+/// as a panic unwinds past the entry's guard.
+/// ```diff windows
+/// src/text/host_queue.rs
+/// -        self.0.set(self.0.get().saturating_sub(1));
+/// +        if !std::thread::panicking() {
+/// +            self.0.set(self.0.get().saturating_sub(1));
+/// +        }
+/// ```
 fn a_tsf_call_failing_past_its_poisoning_leaves_no_depth(hwnd: HWND) {
     let services =
         TextServices::activate(window_ref(hwnd), unscaled(), apartment()).expect("TSF activates");
@@ -1025,8 +1032,20 @@ fn the_document_status_follows_the_store_status() {
 /// `WM_DESTROY` has deactivated TSF, so the host the presentation still
 /// holds refuses every request.
 ///
-/// Red-checks: have `text_store_host` answer `None` (no host is offered),
-/// or skip the deactivation in `WM_DESTROY` (the host still serves).
+/// Red-check: have `text_store_host` answer `None` (no host is offered),
+/// or skip both deactivations as the window is destroyed (the host still serves).
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -            .and_then(WindowTextInput::store_host)
+/// +            .and_then(|_| None)
+/// ```
+/// ```diff windows
+/// src/text/windows/mod.rs
+/// -            WindowStep::Closed => Self::retire(self.windows.take(window.identity())),
+/// +            WindowStep::Closed => {}
+/// @@
+/// -            WM_NCDESTROY => Self::retire(self.windows.take_handle(hwnd)),
+/// ```
 #[test]
 fn a_window_offers_its_text_services_as_its_host() {
     use crate::host_window::{HostWindow as _, OwnerThreadToken};
@@ -1566,9 +1585,15 @@ fn orphan_detection_ignores_a_foreign_owner_but_still_finds_its_own_window() {
 /// orphans the half-built window nor fails the open: the diagnostic is
 /// contained, and the window comes up with its text services.
 ///
-/// Red-check: activate before the wrapper owns the window and log outside
-/// containment (the panic unwinds out of `open_window` and leaves the HWND
-/// behind).
+/// Red-check: log the activation outside containment (the panic unwinds out of
+/// `open_window`).
+/// ```diff windows
+/// src/text/windows/tsf/mod.rs
+/// -        drop(catch(|| {
+/// -            tracing::debug!(target: "flui_native::tsf", client_id, "ITfThreadMgr activated");
+/// -        }));
+/// +        tracing::debug!(target: "flui_native::tsf", client_id, "ITfThreadMgr activated");
+/// ```
 #[test]
 fn a_panicking_activation_diagnostic_orphans_no_window() {
     const TITLE: &str = "flui panicking TSF diagnostic";
@@ -1584,24 +1609,18 @@ fn a_panicking_activation_diagnostic_orphans_no_window() {
             )
         }))
     });
-    match opened {
-        Ok(Ok(window)) => {
-            let hwnd = (&*window as &dyn std::any::Any)
-                .downcast_ref::<crate::window::windows::WindowsWindow>()
-                .expect("Win32 window")
-                .hwnd();
-            assert!(
-                crate::text::windows::testing::services_of(hwnd).is_some(),
-                "the window's text services are active"
-            );
-            window.close_now();
-        }
-        Ok(Err(error)) => panic!("the open failed: {error}"),
-        Err(_) => assert!(
-            !owner_thread_window_titled(TITLE),
-            "the panic left an orphaned native window behind"
-        ),
-    }
+    let window = opened
+        .expect("the diagnostic's panic stays inside the open")
+        .expect("the window opens");
+    let hwnd = (&*window as &dyn std::any::Any)
+        .downcast_ref::<crate::window::windows::WindowsWindow>()
+        .expect("Win32 window")
+        .hwnd();
+    assert!(
+        crate::text::windows::testing::services_of(hwnd).is_some(),
+        "the window's text services are active"
+    );
+    window.close_now();
     assert!(
         !owner_thread_window_titled(TITLE),
         "no native window is left"
@@ -1613,6 +1632,13 @@ fn a_panicking_activation_diagnostic_orphans_no_window() {
 /// returning a wrapper around the dead handle.
 ///
 /// Red-check: return the wrapper whatever the activation left.
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -            .map_err(|_gone| OpenWindowError::Backend {
+/// -                message: "the window was destroyed while its class's hooks learned of it".into(),
+/// -            })?;
+/// +            .ok();
+/// ```
 #[test]
 fn a_window_destroyed_during_activation_fails_the_open() {
     fn destroy(hwnd: HWND) {
@@ -1643,6 +1669,11 @@ fn a_window_destroyed_during_activation_fails_the_open() {
 ///
 /// Red-check: have `WindowsLoop`'s drop leave COM itself (the services
 /// then shut down outside any apartment).
+/// ```diff windows
+/// src/owner/windows.rs
+///          tracing::debug!("Dropping WindowsLoop");
+/// +        unsafe { windows::Win32::System::Com::CoUninitialize() };
+/// ```
 #[test]
 fn a_window_dropped_after_its_platform_retires_tsf_inside_com() {
     use std::sync::mpsc;

@@ -384,8 +384,14 @@ impl tracing::Subscriber for Logged {
 
 /// A subscriber's panic is logged with its text under the receiver's name,
 /// and a session-end query no subscriber answered for that case is granted:
-/// refusing it would hold the user's logoff up. Red-check: contain the
-/// subscribers in one generic containment again, or answer 0 after a panic.
+/// refusing it would hold the user's logoff up. Red-check: answer 0 to a query
+/// whose subscriber panicked.
+/// ```diff windows
+/// src/owner/windows/broadcast.rs
+/// -    LRESULT(isize::from(message == WM_QUERYENDSESSION))
+/// +    let _ = message;
+/// +    LRESULT(0)
+/// ```
 #[test]
 fn a_failing_subscriber_is_logged_and_a_session_end_still_granted() {
     let receiver = super::broadcast::Receiver::try_new(

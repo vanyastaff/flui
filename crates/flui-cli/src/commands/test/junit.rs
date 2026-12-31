@@ -2,7 +2,8 @@
 //!
 //! The form has no standard. What Jenkins, GitLab and GitHub's reporters all read is written, as
 //! `cargo nextest` writes it: a suite per program, a case per test with the seconds it took, and in a
-//! failed one what it printed.
+//! failed one what it printed. A reference that this machine could not verify is a property of its test,
+//! `flui.unverified`: a CI service would show the test as one that verified it.
 
 use std::fmt::Write as _;
 use std::io;
@@ -132,22 +133,31 @@ fn write_case(xml: &mut String, suite: &str, case: &Case, printed: Option<&Failu
         "    <testcase name=\"{name}\" classname=\"{suite}\" time=\"{}\"",
         seconds(case.duration_ms.unwrap_or_default())
     );
+    let mut within = String::new();
+    if !case.unverified.is_empty() {
+        within.push_str("      <properties>\n");
+        for reference in &case.unverified {
+            let reference = reference.to_string_lossy();
+            let _ = writeln!(
+                within,
+                "        <property name=\"flui.unverified\" value=\"{}\"/>",
+                Text(&reference)
+            );
+        }
+        within.push_str("      </properties>\n");
+    }
     match case.outcome {
-        Outcome::Passed => match case.attempts {
-            None => xml.push_str("/>\n"),
-            Some(attempts) => {
+        Outcome::Passed => {
+            if let Some(attempts) = case.attempts {
                 let _ = writeln!(
-                    xml,
-                    ">\n      <flakyFailure type=\"failure\" message=\"passed on attempt {attempts}\"/>\n    </testcase>"
+                    within,
+                    "      <flakyFailure type=\"failure\" message=\"passed on attempt {attempts}\"/>"
                 );
             }
-        },
+        }
         Outcome::Ignored => {
             let reason = Text(case.reason.as_deref().unwrap_or_default());
-            let _ = writeln!(
-                xml,
-                ">\n      <skipped message=\"{reason}\"/>\n    </testcase>"
-            );
+            let _ = writeln!(within, "      <skipped message=\"{reason}\"/>");
         }
         Outcome::Failed | Outcome::TimedOut => {
             let kind = if case.outcome == Outcome::TimedOut {
@@ -158,11 +168,16 @@ fn write_case(xml: &mut String, suite: &str, case: &Case, printed: Option<&Failu
             let output = printed.map_or("", |failure| failure.output.as_str());
             let message = Text(why(output)).to_string();
             let _ = writeln!(
-                xml,
-                ">\n      <failure type=\"{kind}\" message=\"{message}\">{}</failure>\n    </testcase>",
+                within,
+                "      <failure type=\"{kind}\" message=\"{message}\">{}</failure>",
                 Text(output)
             );
         }
+    }
+    if within.is_empty() {
+        xml.push_str("/>\n");
+    } else {
+        let _ = write!(xml, ">\n{within}    </testcase>\n");
     }
 }
 

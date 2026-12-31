@@ -106,6 +106,13 @@ impl SliverAppBar {
         self
     }
 
+    /// See [`AppBar::automatically_imply_actions`].
+    #[must_use]
+    pub fn automatically_imply_actions(mut self, imply: bool) -> Self {
+        self.app_bar = self.app_bar.automatically_imply_actions(imply);
+        self
+    }
+
     /// See [`AppBar::title_spacing`].
     #[must_use]
     pub fn title_spacing(mut self, spacing: f64) -> Self {

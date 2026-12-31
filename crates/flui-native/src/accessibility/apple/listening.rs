@@ -399,9 +399,18 @@ mod tests {
     }
 
     /// The tree a client asked for ends when neither named technology runs,
-    /// and the next client starts it again. Red-check: keep the asked adapter
-    /// (it answers its last tree and asks nobody), or leave out the
-    /// deactivation (the root goes on building the tree).
+    /// and the next client starts it again. Red-check: leave the asked adapter
+    /// in place while the next is made (it goes after the next one).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        let asked = slot.take();
+    /// +        let asked: Option<A> = None;
+    /// ```
+    /// Or leave out the deactivation (the root goes on building the tree).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        failure.contain(|| shared.deactivate());
+    /// ```
     #[test]
     fn the_tree_ends_when_no_named_technology_runs_and_starts_again() {
         let adapters = Adapters::new();
@@ -426,6 +435,11 @@ mod tests {
     /// A slot no focus was told for makes its next adapter unfocused, as a
     /// window opens before it becomes key. Red-check: start the slot
     /// focused.
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -            focused: Cell::new(false),
+    /// +            focused: Cell::new(true),
+    /// ```
     #[test]
     fn a_slot_told_no_focus_makes_an_unfocused_adapter() {
         let adapters = Adapters::new();
@@ -439,8 +453,21 @@ mod tests {
     }
 
     /// A new adapter starts from the focus last told, at an end and at a
-    /// refill. Red-check: make it unfocused (VoiceOver takes the key window's
-    /// view for an unfocused one until the next key change).
+    /// refill. Red-check: make it unfocused at an end (VoiceOver takes the
+    /// key window's view for an unfocused one until the next key change).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    ///  failure.retire(asked);
+    /// -        let focused = self.focused.get();
+    /// +        let focused = false;
+    /// ```
+    /// Or at a refill.
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    ///  let mut failure = FirstPanic::new();
+    /// -        let focused = self.focused.get();
+    /// +        let focused = false;
+    /// ```
     #[test]
     fn a_new_adapter_starts_from_the_focus_last_told() {
         for focused in [true, false] {
@@ -512,6 +539,12 @@ mod tests {
     /// is: no adapter is made, the root hears nothing, and a detached bridge
     /// reaches no adapter. Red-check: let `with` reach an adapter after a
     /// detach.
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        if self.detached.get() {
+    /// -            return None;
+    /// -        }
+    /// ```
     #[test]
     fn a_tree_never_asked_for_or_let_go_of_is_left_alone() {
         let adapters = Adapters::new();
@@ -544,6 +577,11 @@ mod tests {
     /// technologies stopping tell it `false`. Red-check: end only an active
     /// bridge (the root is never told, and builds the tree for the window's
     /// life).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        } else if !shared.may_hold_a_tree() {
+    /// +        } else if !shared.is_active() {
+    /// ```
     #[test]
     fn a_root_whose_activation_panicked_is_told_the_tree_ended() {
         let adapters = Adapters::new();
@@ -573,8 +611,28 @@ mod tests {
     /// call through the bridge holds the adapter: the adapter stays, and the
     /// read put off from that change ends the tree once the call returned. A
     /// change that needs no end, read under the call, fills nothing. Red-check:
-    /// leave out either check (the adapter drops under the call), or borrow
-    /// the slot outright in the refill (the read under the call panics).
+    /// leave out the check of the running activation (the adapter drops
+    /// inside it).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        if shared.activating_here() {
+    /// -            return TreeEnd::Busy(mark);
+    /// -        }
+    /// ```
+    /// Or borrow the slot outright at the end (under a call it panics).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        let Ok(mut slot) = self.adapter.try_borrow_mut() else {
+    /// -            return TreeEnd::Busy(mark);
+    /// -        };
+    /// +        let mut slot = self.adapter.borrow_mut();
+    /// ```
+    /// Or borrow it outright in the refill (the read under the call panics).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        if !self.adapter.try_borrow().is_ok_and(|slot| slot.is_none()) {
+    /// +        if !self.adapter.borrow().is_none() {
+    /// ```
     #[test]
     fn a_tree_is_not_ended_inside_a_call_on_its_adapter() {
         thread_local! {
@@ -638,8 +696,18 @@ mod tests {
 
     /// A read put off from a change finds that a client asked since: the tree
     /// it started stays, and the root hears nothing. Red-check: read again
-    /// with no mark, or take the host's entry for a new change (the newer
-    /// client's tree ends 250 ms after it began).
+    /// with no mark (the newer client's tree ends 250 ms after it began).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        } else if ChangeMark::now(shared) != mark {
+    /// +        } else if false {
+    /// ```
+    /// Or take the host's entry for a new change.
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -            Some(again) => self.read_again(shared, listeners, again.mark, unasked),
+    /// +            Some(_) => self.listeners_changed(shared, listeners, unasked),
+    /// ```
     #[test]
     fn a_read_put_off_leaves_a_tree_a_client_started_since() {
         thread_local! {
@@ -685,8 +753,18 @@ mod tests {
 
     /// The host's entry reads a new change as the change it is: a client that
     /// asked before it keeps no tree, as one that asked after a read was put
-    /// off does. Red-check: read a new change for no mark of its own, or
-    /// answer it as a named technology running (the tree stays).
+    /// off does. Red-check: read a new change for no mark of its own.
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -            None => self.listeners_changed(shared, listeners, unasked),
+    /// +            None => self.read_again(shared, listeners, ChangeMark(0), unasked),
+    /// ```
+    /// Or answer it as a named technology running (the tree stays).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -            None => self.listeners_changed(shared, listeners, unasked),
+    /// +            None => TreeEnd::Listened,
+    /// ```
     #[test]
     fn the_hosts_entry_ends_the_tree_for_a_new_change() {
         let adapters = Adapters::new();
@@ -705,6 +783,14 @@ mod tests {
     /// the change it read: the other answers stand until the next change.
     /// Red-check: never ask again (a change told inside an activation is
     /// never acted on).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -            Self::Busy(mark) => Some(ReadAgain {
+    /// -                after: BUSY_RETRY,
+    /// -                mark,
+    /// -            }),
+    /// +            Self::Busy(_) => None,
+    /// ```
     #[test]
     fn only_a_busy_bridge_asks_again() {
         let mark = super::ChangeMark(7);
@@ -732,6 +818,10 @@ mod tests {
     /// on to be dropped once the call returned, and a detach outside any
     /// activation drops it at once. Red-check: drop it in the detach
     /// whatever runs (the adapter's state is freed under AppKit's call).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -            Some(adapter) if shared.activating_here() => inside(adapter),
+    /// ```
     #[test]
     fn a_window_closed_inside_its_activation_drops_the_adapter_after_it() {
         thread_local! {
@@ -774,8 +864,23 @@ mod tests {
 
     /// The window closes while the end or the refill makes the next adapter:
     /// the adapter made is dropped, not put back. Red-check: leave out the
-    /// detached check before either put-back (an adapter outlives the view
+    /// detached check before the end's put-back (an adapter outlives the view
     /// it subclasses).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    ///  failure.retire(asked);
+    ///  let focused = self.focused.get();
+    ///  if let Some(adapter) = failure.contain(|| unasked(focused))
+    /// -            && !self.detached.get()
+    /// ```
+    /// Or before the refill's.
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    ///  let mut failure = FirstPanic::new();
+    ///  let focused = self.focused.get();
+    ///  if let Some(adapter) = failure.contain(|| unasked(focused))
+    /// -            && !self.detached.get()
+    /// ```
     #[test]
     fn an_adapter_made_while_the_window_closes_is_dropped() {
         for refill in [false, true] {
@@ -816,6 +921,13 @@ mod tests {
     /// publishes through the new adapter, or closes the window. Neither finds
     /// the adapter held. Red-check: deactivate before the new adapter is put
     /// back (the publish finds none, and the close leaves it).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        failure.contain(|| shared.deactivate());
+    /// @@
+    ///  failure.retire(asked);
+    /// +        failure.contain(|| shared.deactivate());
+    /// ```
     #[test]
     fn a_root_told_the_tree_ended_finds_the_new_adapter() {
         thread_local! {
@@ -893,9 +1005,27 @@ mod tests {
 
     /// Each failure of an end runs the rest and is resumed first-come: the
     /// asked adapter's drop, the factory and the root's listener told
-    /// `false`. Whatever panics, the root hears `false`. Red-check: run any
-    /// one of the three uncontained (the later steps do not run, or a later
-    /// panic hides the first).
+    /// `false`. Whatever panics, the root hears `false`. Red-check: drop the
+    /// asked adapter uncontained (the later steps do not run).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        failure.retire(asked);
+    /// +        drop(asked);
+    /// ```
+    /// Or make the next adapter uncontained (the root is never told).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    ///  failure.retire(asked);
+    ///  let focused = self.focused.get();
+    /// -        if let Some(adapter) = failure.contain(|| unasked(focused))
+    /// +        if let Some(adapter) = Some(unasked(focused))
+    /// ```
+    /// Or deactivate uncontained (a later panic hides the first).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        failure.contain(|| shared.deactivate());
+    /// +        shared.deactivate();
+    /// ```
     #[test]
     fn an_end_that_panics_runs_its_other_steps_and_resumes_its_first_failure() {
         struct Case {
@@ -1004,7 +1134,20 @@ mod tests {
     /// An adapter a window let go of inside its activation is handed back
     /// while the activation runs, and dropped once it returned. Red-check:
     /// drop it whatever runs (the adapter's state is freed under AppKit's
-    /// call), or never (it is kept for good).
+    /// call).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -    if shared.activating_here() {
+    /// +    if false {
+    ///          Some(adapter)
+    /// ```
+    /// Or never drop it (it is kept for good).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        drop(adapter);
+    /// -        None
+    /// +        Some(adapter)
+    /// ```
     #[test]
     fn a_let_go_adapter_drops_only_outside_its_activation() {
         thread_local! {
@@ -1042,6 +1185,11 @@ mod tests {
     /// A call on the adapter made while another call holds it (a publish the
     /// adapter's own activation causes) is refused, not a panic. Red-check:
     /// borrow the adapter outright (the inner call panics on the borrow).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        let mut adapter = self.adapter.try_borrow_mut().ok()?;
+    /// +        let mut adapter = self.adapter.borrow_mut();
+    /// ```
     #[test]
     fn a_call_on_the_adapter_inside_another_is_refused() {
         let adapters = Adapters::new();
@@ -1059,8 +1207,17 @@ mod tests {
     /// client's question finds an adapter. A refill whose adapter could not be
     /// made either resumes that panic and leaves the slot for the change after
     /// it. Red-check: leave the slot as the failed end left it (the window
-    /// answers no client for its life), or drop the refill's resume (its
-    /// panic is lost).
+    /// answers no client for its life).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -            self.refill(unasked);
+    /// ```
+    /// Or drop the refill's resume (its panic is lost).
+    /// ```diff
+    /// src/accessibility/apple/listening.rs
+    /// -        failure.resume();
+    ///      }
+    /// ```
     #[test]
     fn a_slot_a_failed_end_emptied_takes_an_adapter_at_the_next_change() {
         let voice_over = NamedListeners {

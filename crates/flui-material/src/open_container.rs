@@ -19,12 +19,13 @@ use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::element::ElementKind;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, RebuildHandle, RebuildReason, ViewExt};
+use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::__private::{AnchoredBox, FlightSeat, SeatClaim, SeatHold};
 use flui_sdk::widgets::prelude::BoxFit;
 use flui_sdk::widgets::{
-    AbsorbPointer, ActionOutcome, ExcludeSemantics, FittedBox, IgnorePointer, LayoutBuilder,
-    Offstage, Opacity, PageHandle, PageTransitionBuilder, PopupRoute, Positioned, RouteAnimation,
-    Semantics, SizedBox, Stack,
+    AbsorbPointer, ActionOutcome, BoundPress, ExcludeSemantics, FittedBox, IgnorePointer,
+    LayoutBuilder, Offstage, Opacity, PageHandle, PageTransitionBuilder, PopupRoute, Positioned,
+    RouteAnimation, Semantics, SizedBox, Stack,
 };
 
 use crate::ink_well::InkWell;
@@ -891,17 +892,18 @@ impl<T: 'static> ViewState<OpenContainer<T>> for OpenContainerState<T> {
         let mut well = InkWell::new()
             .child(content)
             .shape(MaterialShape::RoundedRect(look.closed_radius));
-        let mut semantics = Semantics::new().container(true);
+        // Tappable, the well's own node is the button, which takes the keyboard focus, and these
+        // semantics hold only it, so they name that node (ADR-0407 §2).
+        let mut semantics = Semantics::new().container(!view.tappable);
         if let Some(label) = &view.semantic_label {
             semantics = semantics.label(label.clone());
         }
         if view.tappable {
-            let on_tap = action.clone();
-            well = well.on_tap(move |_ctx| on_tap.open());
-            let on_click = action;
-            semantics = semantics
-                .role(SemanticsRole::Button)
-                .on_click(move |_ctx| ActionOutcome::performed_if((on_click.open)()));
+            well = well
+                .press(Some(BoundPress::acting(move || {
+                    ActionOutcome::performed_if((action.open)())
+                })))
+                .description(Description::container(SemanticsRole::Button));
         }
         let surface = Material::new()
             .color(look.closed_color)

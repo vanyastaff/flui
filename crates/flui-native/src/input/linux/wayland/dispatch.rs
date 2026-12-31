@@ -64,11 +64,11 @@ use web_time::Instant;
 
 use super::cursor;
 use super::keyboards::Keyboards;
-use super::repeat::RepeatSettings;
 use super::wire::{PointerWire, Routed, SeatAssembly, SeatEvent, SeatKey, SeatWire, WireTime};
 use crate::input::assembly::{NativeClock, NativeDevice, NativeSurface};
 use crate::input::availability::{self, WaylandInputGlobals};
 use crate::input::event_timestamp_ns;
+use crate::input::keys::repeat::RepeatSettings;
 use crate::input::linux::xkb::{EVDEV_OFFSET, Keyboard, KeymapSource, keymap_length};
 use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::linux::monotonic;
@@ -1009,9 +1009,9 @@ impl Delivering {
                 if layout_moved {
                     self.note_layout(seat);
                 }
-                if self.keyboards.focused(seat).is_some() {
-                    self.send_modifiers(seat, time);
-                }
+                // With no window under the keyboard too: they hold for the pointer
+                // of the seat until the next `wl_keyboard.modifiers`.
+                self.send_modifiers(seat, time);
                 Vec::new()
             }
             Wire::RepeatInfo { seat, settings } => {
@@ -1947,6 +1947,17 @@ mod tests {
     /// takes the focus hears of it names none, and its next press names one of its own.
     ///
     /// Red-check: name the press ahead of the focus in `Wire::Key`, and the release names it.
+    /// ```diff linux
+    /// src/input/linux/wayland/dispatch.rs
+    /// -                let (Some(focus), Some(event)) = (focus, event) else {
+    /// -                    return Vec::new();
+    /// -                };
+    /// -                let event = self.assembly.press_of_key((seat, code), serial, event);
+    /// +                let event = event.map(|event| self.assembly.press_of_key((seat, code), serial, event));
+    /// +                let (Some(focus), Some(event)) = (focus, event) else {
+    /// +                    return Vec::new();
+    /// +                };
+    /// ```
     #[test]
     fn a_key_pressed_with_no_focus_names_no_press() {
         if xkbcommon_dl::xkbcommon_option().is_none() {

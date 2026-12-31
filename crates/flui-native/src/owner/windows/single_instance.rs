@@ -39,16 +39,12 @@ use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, WM_APP};
 use windows::core::HSTRING;
 
 use super::control::{OwnerMessages, OwnerPost, OwnerWindow};
+use crate::RefusedLinks;
 use crate::executor::NativeExecutor;
 pub(crate) use crate::owner::single_instance::frame::Forwarded;
-use crate::owner::single_instance::frame::{self, FrameError};
+use crate::owner::single_instance::frame::{self, Answer, AnswerKind, FrameError};
 use crate::owner::single_instance::{HOLD, Inbox, MAX_WAITING, OwnerWake, hand_on_forwarded};
 use crate::process::TokenIdentity;
-
-/// The first instance's answer to a launch it took.
-const TAKEN: u8 = 1;
-/// The first instance's answer to a launch it refused.
-const REFUSED: u8 = 0;
 
 /// The owner window's message for the launches that wait: posted as a launch is
 /// queued, it delivers every launch waiting.
@@ -77,8 +73,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) enum Claim {
     /// This process holds the mutex: it is the first instance.
     First(FirstInstance),
-    /// Another process is, and took this launch.
-    Forwarded,
+    /// Another process is, and took this launch, but for the links it does
+    /// not open.
+    Forwarded(RefusedLinks),
     /// Another process is, and was told nothing.
     Held,
 }
@@ -386,14 +383,19 @@ pub(crate) fn claim(
         forwarding
             .join()
             .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-    })?;
-    Ok(Claim::Forwarded)
+    })
+    .map(Claim::Forwarded)
 }
 
 /// Hand `frame` to the process serving `pipe_name`, once it is known to run
 /// as `me`'s user at `me`'s integrity level or above, with the right to come
-/// to the foreground.
-async fn forward(pipe_name: &str, me: &TokenIdentity, frame: &[u8]) -> std::io::Result<()> {
+/// to the foreground: the links of it the application does not open, once that
+/// process took it.
+async fn forward(
+    pipe_name: &str,
+    me: &TokenIdentity,
+    frame: &[u8],
+) -> std::io::Result<RefusedLinks> {
     let mut pipe = connect(pipe_name).await?;
     let mut server = 0_u32;
     // SAFETY: the handle is the open client end of the pipe, which `pipe`
@@ -426,15 +428,35 @@ async fn forward(pipe_name: &str, me: &TokenIdentity, frame: &[u8]) -> std::io::
         tracing::debug!(%error, "this launch holds no foreground right to hand over");
     }
     pipe.write_all(frame).await?;
-    let mut answer = [REFUSED];
-    pipe.read_exact(&mut answer).await?;
-    if answer[0] == TAKEN {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(
+    let mut kind = [0_u8];
+    pipe.read_exact(&mut kind).await?;
+    match frame::answer_kind(kind[0]) {
+        AnswerKind::Taken => Ok(RefusedLinks::default()),
+        // The instance holds the launch: whatever becomes of the reasons, it
+        // does not run a second time here.
+        AnswerKind::LinksRefused => Ok(match read_reasons(&mut pipe).await {
+            Ok(refused) => refused,
+            Err(error) => {
+                tracing::debug!(%error, "why the running instance refused a link was not read");
+                RefusedLinks::heard([])
+            }
+        }),
+        AnswerKind::HandedBack => Err(std::io::Error::other(
             "the running instance refused the launch",
-        ))
+        )),
     }
+}
+
+/// Why each link of this launch was refused, after the byte that says some
+/// were.
+async fn read_reasons(
+    pipe: &mut tokio::net::windows::named_pipe::NamedPipeClient,
+) -> std::io::Result<RefusedLinks> {
+    let mut len = [0_u8; 2];
+    pipe.read_exact(&mut len).await?;
+    let mut reasons = vec![0_u8; usize::from(u16::from_le_bytes(len))];
+    pipe.read_exact(&mut reasons).await?;
+    Ok(frame::decode_reasons(&reasons))
 }
 
 /// The client end of `pipe_name`, once an instance of it is free, within
@@ -557,27 +579,27 @@ async fn answer(
     let answered = match read {
         Err(_) => {
             tracing::debug!("a later launch did not send its frame in time");
-            REFUSED
+            Answer::HandedBack
         }
         Ok(Err(error)) => {
             tracing::debug!(%error, "a later launch's frame is refused");
-            REFUSED
+            Answer::HandedBack
         }
         Ok(Ok(forwarded)) => match inbox.post(forwarded, connected_at) {
             Err(refused) => {
                 tracing::debug!(reason = refused.reason(), "a later launch is refused");
-                REFUSED
+                Answer::HandedBack
             }
             Ok(taken) => match inbox.answer(taken).await {
-                Ok(()) => TAKEN,
+                Ok(refused) => Answer::Taken(refused),
                 Err(reason) => {
                     tracing::debug!(reason, "a later launch is handed back");
-                    REFUSED
+                    Answer::HandedBack
                 }
             },
         },
     };
-    if let Err(error) = pipe.write_all(&[answered]).await {
+    if let Err(error) = pipe.write_all(&answered.encode()).await {
         tracing::debug!(%error, "a later launch was not answered: its caller left");
         return;
     }
@@ -633,7 +655,7 @@ mod tests {
             let claimed = claim(&NativeExecutor::own(), &name, Some(&launch))
                 .expect("the first instance answers");
             assert!(
-                matches!(claimed, Claim::Forwarded),
+                matches!(&claimed, Claim::Forwarded(refused) if refused.is_empty()),
                 "the first holds the mutex"
             );
             return;
@@ -669,7 +691,7 @@ mod tests {
         let mut taken = Vec::new();
         let status = loop {
             while let Some((launch, delivery)) = first.inbox.take_next() {
-                delivery.delivered();
+                delivery.delivered(crate::RefusedLinks::default());
                 taken.push(launch);
             }
             if let Some(status) = second.try_wait().expect("the second process is waited on") {
@@ -696,6 +718,28 @@ mod tests {
             .collect();
         assert_eq!(files, [note]);
         assert_eq!(opened.launch, flui_platform::Launch::Running);
+
+        // One whose link the application does not open is taken all the same,
+        // and its process hears why.
+        let claimed = std::thread::scope(|scope| {
+            let link = Forwarded::of_launch(launched_by(vec!["other:x".into()]));
+            let (executor, name) = (&executor, &name);
+            let claiming = scope.spawn(move || claim(executor, name, Some(&link)));
+            while !claiming.is_finished() {
+                if let Some((_, delivery)) = first.inbox.take_next() {
+                    delivery.delivered(crate::RefusedLinks::new(["undeclared scheme"]));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            claiming.join().expect("the claim does not panic")
+        });
+        let Ok(Claim::Forwarded(refused)) = claimed else {
+            panic!("the first took the launch");
+        };
+        assert_eq!(
+            refused.reasons().collect::<Vec<&str>>(),
+            ["undeclared scheme"]
+        );
 
         drop(first);
         let deadline = Instant::now() + Duration::from_secs(10);

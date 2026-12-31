@@ -9,7 +9,7 @@
   [ADR-0241](../../../adr/ADR-0241-driver-trace-format.md),
   [ADR-0242](../../../adr/ADR-0242-typed-inspect-and-tracing-conventions.md),
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
-  (the Rust front end is `flui_testing::Tester` over the driver's `Device`)
+  (the Rust front end is `flui_testing::Tester` over `flui_driver::Driver`)
 - **Market survey:** [2026-10-18](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/2026-10-18-flui-driver-market-survey.md). It
   covers AI design agents, layout and visual verification, automation tools, computer-use and MCP
   servers, and performance and exploration tooling; its corrections are folded in here.
@@ -28,7 +28,7 @@
  flui_testing::Tester ─┐   flui drive (CLI) ─┐   flui mcp (stdio) ─┐
             ▼                        ▼                        ▼
    ┌─────────────────────── flui-driver ──────────────────────────────┐
-   │ Device ─ Target ─ lanes             (sync, typed; a Connection)  │
+   │ Driver ─ Target ─ lanes             (sync, typed; a Connection)  │
    │ method table (flui-protocol) · waits · actionability · effects   │
    │ pixels (capture, baselines, predicates) · trace writer/replayer  │
    │ ┌──────────────┐ ┌──────────────────────────────────────────────┐│
@@ -77,7 +77,7 @@ built (requirements R3), and Android and web drive no hook. ADR-0239 moves the s
 | Render and layer inspection | `flui-rendering`, `flui-layer` (non-test `inspect` modules; the existing `testing::inspect` builds on them) | Same, for their trees |
 | Owner-side agent ops (frame-boundary execution, input injection, journal, waits, events) | `flui-runtime` (`ui_runtime::agent`, extended) | It owns the owner inbox and the frame transaction |
 | Endpoint server, transports, launch contract, presented-frame capture | `flui-app` (`app::agent`) | The composition root owns windows, the raster lane and the platform; ADR-0239 |
-| Client: `Device`, transports, lanes, pixels, trace, reports | **`flui-driver`**, new, tier H between `flui-app` and `flui-cli`, published, Evolving `0.N` | It depends on `flui-protocol`, whose `client::Connection` `Device` implements, and has no edge to `flui-testing` and no `headless` feature (ADR-0400 §1). It never depends on `flui-platform` or `flui-app` |
+| Client: `Driver`, transports, lanes, pixels, trace, reports | **`flui-driver`**, new, tier H between `flui-app` and `flui-cli`, published, Evolving `0.N` | It depends on `flui-protocol`, whose `client::Connection` `Driver` implements, and has an edge to `flui-testing` only through its feature `headless` (ADR-0400 §1). It never depends on `flui-platform` or `flui-app` |
 | CLI `flui drive …`, `flui mcp`, `flui inspect` | `flui-cli` | The `flui` binary is the user's entry point |
 | MCP adapter | `flui-driver`, feature `mcp`, its JSON-RPC written by hand | Reused by `flui mcp` and testable without the CLI; `rmcp` is async over tokio, and the client here blocks on threads |
 | Inspector | `tools/flui-inspector`, an application on the facade and `flui-driver` | Dogfoods FLUI (D10) |
@@ -147,7 +147,7 @@ The trait is sealed, so the table is closed. `METHODS` drives the MCP tool list 
 deterministic), the CLI subcommand coverage test, the schema golden file and the agent's
 dispatch. A unit test fails when a method lacks a CLI subcommand or an MCP tool (R28).
 `ServedBy::Agent` methods are what the app's
-endpoint answers. `Driver` and `Lane` methods are composed in `flui-driver`'s `Device`, so the
+endpoint answers. `Driver` and `Lane` methods are composed in `flui-driver`, so the
 app never sees `launch`, OS input or baseline comparison.
 
 A group is a subject, an instrument, an examination or a lane (ADR-0403 §1), and a method is
@@ -164,15 +164,15 @@ placed by that record's procedure.
 | clock | instrument | `clock.set` (A; ADR-0176's operation) |
 | dialog | instrument | `dialog.answer`, `dialog.answer_path`, `dialog.set_answerer` (A; ADR-0558) |
 | overlay | instrument | `overlay.show_build_status` (A; ADR-0395) |
-| perf | instrument | `perf.start`, `perf.stop` (A: frame and journal samples over the span); `perf.expect` (D: budget assertion) |
+| perf | instrument | `perf.start`, `perf.stop` (A: frame and journal samples over the span); `perf.explain` (D: where the time of a span's frames went, ADR-0603 §7); `perf.expect` (D: budget assertion) |
 | recording | instrument | `recording.start`, `recording.stop` (A, for the input and native layers) |
 | inspect | examination | `inspect.widget_tree`, `inspect.render_tree`, `inspect.layer_tree` (A) |
-| audit | examination | `audit.screen` (A: every static rule, of accessibility and layout, with checked and not-checked lists); `audit.text_scale` (D, acts: it changes the text scale and restores it) |
+| audit | examination | `audit.screen` (A: every static rule, of accessibility and layout, with checked and not-checked lists); `audit.text_scale` (D, acts: it emulates each text scale and gives back what it found) |
 | wait | examination | `wait.until` (A for app conditions; D adds a wall-clock or virtual deadline); `wait.settled`, `wait.frames` (A) |
 | os | lane | `os.snapshot`, `os.compare_projection`, `os.perform_actions`, `os.screenshot` (L) |
-| device | lane | `device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown` (L) |
 | layout | examination | `layout.explain` (A; ADR-0582); a whole layout is compared from the tree `window.snapshot` answers (ADR-0589); `window.layout_shifts` (D) answers what an edit moved |
-| pixels, baseline, trace, report | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `baseline.list`, `baseline.accept`, `baseline.reject`; `trace.replay`, `trace.codegen`; `report.write` (D) |
+| references | subject | `references.list`, `references.show`, `references.accept`, `references.refuse` (D: from the files of the project, with no app; ADR-0610) |
+| pixels, trace | reserved | `pixels.capture` (a capture the app answered, as a trace names it), `pixels.capture_stable`, `pixels.expect_baseline`, `pixels.check`; `trace.replay`, `trace.codegen` (D) |
 
 `window.screenshot` is the last presented frame's image (ADR-0472) and
 `window.rendered_screenshot` the layer tree
@@ -438,7 +438,7 @@ follows ADR-0215 §5: text, and the keys that spell it, are redacted unless `kee
 | iOS Simulator | Unix socket on the host filesystem (the simulator shares it) | `SIMCTL_CHILD_FLUI_AGENT_*` env on `simctl launch` |
 | Android | abstract Unix socket `@flui-agent-<random>` (`interprocess` namespaced name); host side `adb forward tcp:0 localabstract:…` bound to 127.0.0.1 | intent extras `flui.agent.endpoint`, `flui.agent.token` on `am start`, read by the Android runner through the Java view (ADR-0237) |
 | Chrome | the driver adds a script that installs the launch object (the export's name as the endpoint, and the token) in each new document of the app's origin before the wasm starts. The web runner exports `__flui_agent` as `{ version, connect(onLine) }`; the driver connects with a function that reports each line through a DevTools binding, and sends each line with `send` on the connection `connect` answered (`Runtime.callFunctionOn`), over two pipes nobody else holds (ADR-0531) | the preload script; no URL parameter carries the token |
-| Headless | none: `flui_testing::Headless` calls the runtime's agent in-process; `flui-driver` has no headless lane (ADR-0400 §1) | — |
+| Headless | none: `flui_testing::Headless` calls the runtime's agent in-process, and so does `Launch::headless`, for exploration (ADR-0400 §1) | none |
 
 `FLUI_AGENT_EXIT_ON_DISCONNECT=1` (env or extra) makes a launched app exit when its driver's
 connection closes. Together with OS-level ownership (a Windows job object with kill-on-close,
@@ -455,10 +455,10 @@ the feature contain none of the code.
 ### API
 
 A Rust test is a `flui_testing::Tester` over a connection (ADR-0400 §1). `flui-driver` supplies
-the connection to a running app, `Device`:
+the connection to a running app, `Driver`:
 
 ```rust
-use flui_driver::{Device, Launch};
+use flui_driver::{Driver, Launch};
 use flui_testing::{Tester, find, value};
 
 fn increments<C: Connection>(t: &mut Tester<C>) {
@@ -468,29 +468,28 @@ fn increments<C: Connection>(t: &mut Tester<C>) {
 flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }  // headless tests, and `each`
 
 // a crate's `device` target: the same functions against a launched app, through `each`
-let mut t = Tester::attach(Device::launch(Launch::executable(exe))?, spec);  // or Launch::cargo_example
+let mut t = Tester::attach(Driver::launch(Launch::executable(exe))?, spec);  // or Launch::cargo_example
 increments(&mut t);
 ```
 
 The headless `#[test]` that `scenarios!` makes mounts its root with `Tester::mount_in` over
 `flui_testing::Headless`; `flui-driver` is not involved. Captures and baselines (`screenshot`,
 `expect_baseline`) join with the pixels task (FD10). The handle-chaining front end this spec first
-described (`Driver`, `Window`, `Element`, `ElementLocator`,
-`Launch::headless`) is replaced by this shape, and task TP18 of
-[the testing-platform spec](../testing-platform/tasks.md) deletes it.
+described is replaced by this shape: its element handles are gone. `Launch::headless` stays for
+exploration, which starts the app many times on a virtual clock.
 
-- `Device` owns one launched target, its lanes and its connection, and implements
+- `Driver` owns one launched target, its lanes and its connection, and implements
   `flui_protocol::client::Connection`. It is `Send` but not `Sync`; front ends wrap it in a worker
   when they need concurrency. Methods are synchronous. Lanes that need a thread affinity (UIA's
   COM apartment, AppKit's main thread) run on a lane worker thread the target owns, as
   desktop-mcp's `worker.rs` does today. A queued job is cancellable by one compare-and-swap.
-- `Tester` holds the scenario's verbs; `Device` holds the method table. A finder is a
+- `Tester` holds the scenario's verbs; `Driver` holds the method table. A finder is a
   `flui_testing::Find` over the protocol's `Locator`, resolved again at each use, and an action
   takes a `Find<One>`, so a locator that matches two elements is `TestError::Ambiguous` with every
   candidate. The options of a gesture are set on the verb (an input path, `.require(..)`,
   `.force()`, `.timeout(..)`, `.snapshot(..)`); the methods the table gives a real target alone
   (`perform_via(InputPath::Os)`, `os_tree`, `release_input`) are inherent methods of
-  `Tester<Device>`.
+  `Tester<Driver>`.
 - `Tester::expect(&find, matcher)` is one `wait.until` whose condition the matcher lowers to
   (`exists`, `gone`, `count`, `name`, `value`, `checked`, `enabled`, `focused`, …), with a 5 s
   default and never a client-side poll loop. `Tester::checks` collects soft failures into the
@@ -499,8 +498,8 @@ described (`Driver`, `Window`, `Element`, `ElementLocator`,
   area). It checks the window's placement against it and refuses another with
   `TestError::WindowMismatch`: a scenario fixes its window (F9). `Tester::try_attach` returns the
   error, and a spec that names no platform convention is met by a window of any.
-- `Launch` describes the target and artifact (exe, `.app`, `.apk`, wasm bundle). It has no headless
-  view factory: a headless run is `Tester::mount`. Building is not the driver's business:
+- `Launch` describes the target and artifact (exe, `.app`, `.apk`, wasm bundle), or, for exploration,
+  a view to host in memory (`Launch::headless`). A test mounts its view with `Tester::mount`. Building is not the driver's business:
   `flui drive launch` and the xtask scenarios use `flui-cli`'s per-target build pipeline.
   `Launch::cargo_example` covers host-desktop tests.
 - Errors: `flui_driver::Error`, a `thiserror` enum with a variant per ADR-0080/0238 code carrying
@@ -511,7 +510,7 @@ described (`Driver`, `Window`, `Element`, `ElementLocator`,
 
 ### Connections
 
-`Device` implements the public `flui_protocol::client::Connection` (ADR-0400 §1), the one trait
+`Driver` implements the public `flui_protocol::client::Connection` (ADR-0400 §1), the one trait
 `flui_testing::Tester` is generic over:
 
 ```rust
@@ -523,14 +522,13 @@ pub trait Connection {
 }
 ```
 
-Below it `Device` has two transports: `SocketConnection` (NDJSON plus blob frames over
+Below it `Driver` has two transports to a running app: `SocketConnection` (NDJSON plus blob frames over
 `interprocess`, or over the `adb`-forwarded TCP loopback) and `PageConnection`
-(the page's export through the DevTools protocol, with the Chrome lane). A `Device` has a real clock, so
-it is not a `VirtualClock`. There is no `headless` feature and no in-process lane in
-`flui-driver`: `flui_testing::Headless` and `flui_app::testing::AppRun` implement the same trait
-over the agent's own conversation (`flui_runtime::agent::Session`, which `flui-runtime` admits to
+(the page's export through the DevTools protocol, with the Chrome lane); the feature `headless` adds a
+third, an app hosted in memory for exploration. A `Driver` is not a `VirtualClock`. For tests
+`flui_testing::Headless` and `flui_app::testing::AppRun` implement the same trait over the agent's own conversation (`flui_runtime::agent::Session`, which `flui-runtime` admits to
 the hosts only) and count a wait in the host's virtual time. The transports are private to the
-crate; a front end sees `Device`.
+crate; a front end sees `Driver`.
 
 ### Coordinates (F9)
 
@@ -683,9 +681,9 @@ private channel rather than a split by Xcode version.
   records the adapter, backend, font set and scale factor beside its result.
 - **Baselines.** `<baseline dir>/<name>/<source>-<backend>-<os>.png`, source and backend from
   the capture (`presented-win32`, `rendered-headless`, `os-windows`, …), under the directory the
-  caller names. A missing baseline fails and writes `.new.png`; a mismatch writes `.new.png` and
-  `.diff.png`. `FLUI_DRIVER_UPDATE_BASELINES=none|missing|changed|all` writes them, is refused
-  when `CI` is set, and a check that wrote a baseline still fails.
+  caller names. It is a reference of the project as a golden is (ADR-0610): `flui test --bless` writes it, and one
+  that is missing or differs fails, writes nothing beside it and waits for `flui test --review`. The API is behind
+  the feature `testing`.
 - **Predicates.** On a capture: `expect_color_at(point, rgba, tolerance)`,
   `expect_differs_from(&capture, region)`, `expect_same_as(&capture, region)`,
   `expect_uniform(region, tolerance)`; on a window, `expect_stable_for(frames)`.
@@ -779,7 +777,7 @@ state it can compare. A shared edge, a contrast and a cut text are read by `Test
 | Rule | Fires when | Default threshold |
 |---|---|---|
 | `off_centre` | built: the one text of a control stands above or below the middle of the box the control draws or fills (ADR-0238 §10) | more than 1 px and at most 4 |
-| `near_miss_alignment` | sibling leading or trailing edges, centres or baselines differ but by little | tolerance (0.5 px, shared with assertions) < Δ ≤ 4 px |
+| `near_miss` | built: a neighbour shares no edge, middle or baseline with the others in its line and is a little off one that two of them share (ADR-0238 §10) | more than 0.5 px and at most 4 |
 | `uneven_gap` | no rule: 138 lines of the gallery's 110 pages have one on purpose; `Tester::expect_even_gaps` asks | |
 | `text_cut` | lines are clipped or left out past `max_lines` with no ellipsis; a text that is painted past its box is `content_overflow` (siblings that overlap and an ellipsis are no rule: ADR-0238 §10) | more than a tenth of a line, or 0.5 px at a side |
 | `outside_window` / `outside_safe_area` | content past the window or the safe-area insets | > 0 px |
@@ -787,7 +785,8 @@ state it can compare. A shared edge, a contrast and a cut text are read by `Test
 | `non_text_contrast` (optional) | control boundary or focus indicator below 3:1 against its surroundings (WCAG 1.4.11) | ratio |
 | `small_target` | shared with the accessibility audit: per-platform minimum (Android 48 dp, iOS 44 pt, desktop and web 24 CSS px per WCAG 2.5.8, or a stricter 44 px profile) with the ATF exemptions (scrollable edge, larger clickable ancestor, clipped by ancestor, inline link) | per platform |
 | `hit_region` | the hit region is smaller than the visible bounds | > 0.5 px |
-| `duplicate_bounds` / `duplicate_name` | sibling interactive nodes share bounds, or share a name with no distinguishing description | any |
+| `same_name` | built: a control is read right after another of the same role, name and description (ADR-0238 §10) | any |
+| `covered` | built: the controls over one leave no square of it to press (ADR-0238 §10) | 24 px, or the control's own side where that is less |
 
 The thresholds are configurable per app (`flui-driver.toml` or the session). A waiver names an
 identifier, a rule and a reason. It is recorded in the report, so a waived finding is still visible
@@ -804,12 +803,11 @@ Every finding has an outcome:
 
 These follow ATF's result types (ERROR, WARNING, NOT_RUN, SUPPRESSED) and axe's "incomplete".
 
-**Text scale** (`audit.text_scale`, D). The driver sets the app's text scale through the
-system-preferences override (`HeadlessHost::set_system_preferences` headless; the agent's
-`preferences` override live). It lays the window out at each scale of a list (default 1.0, 1.5,
-2.0 and the platform's largest accessibility size), runs the `text_cut`, `content_overflow`
-and `outside_window` rules at each, and restores the scale. Findings carry the scale at
-which they first appear.
+**Text scale** (`audit.text_scale`, D) is ADR-0605 §3: the window is laid out at each scale of a list (1, 1.5 and
+2 where the call names none), audited there by the rules a layout breaks as its text grows, and given back what
+it emulated before (`emulation.set_preferences`). Each defect is told once, with the smallest scale that shows
+it, or with none where a smaller one was not judged whole, and a scale the window was not laid out at keeps the
+report from a pass.
 
 **Benchmark.** The planted-defect fixtures (each defect with its corrected twin) live in
 `crates/flui-driver/benches/layout_defects/`, and `cargo xtask layout-benchmark` runs the lint over
@@ -831,17 +829,10 @@ keep the layout with `expect_layout`. The agent can only claim success with an
 
 ### Parity coverage
 
-Each scenario declares the parity rows it proves (`proves = ["pointer.touch", "ime.composition",
-…]`), using the row keys of `docs/platform-parity.md`. Then:
-
-- `flui drive report --parity` turns a passing report into the cells to update (environment, row,
-  ✅, scenario, date, host);
-- `cargo xtask parity` (a new gate in `checks`) parses the matrix and fails when a ✅ cell cites
-  no scenario run, or cites a scenario that does not exist or does not declare that row. It also
-  lists drivable rows with no scenario, as a warning until FD19 closes them and an error after;
-- each `docs/gaps.md` entry names its closing scenario.
-
-A green parity table is then a set of reports, not a set of claims.
+The matrix is rendered from `crates/flui-native/platform-parity.toml`. In a section that is
+`held_nightly` each cell names the tests that hold it, or says why none can, and tests of `flui-native`
+refuse a name that is not one test of the sources. No scenario declares rows, and no gate of its own reads
+the rendered table (ADR-0610 §5). FD25 has what is left.
 
 ### Exploration
 
@@ -885,12 +876,12 @@ The verdict is `Fail` if any check failed, else `CannotVerify` if any requested 
 run or nothing was checked, else `Pass`. The report lists `checked` and `not_checked` (with reasons) for every check, so
 a pass always says what it covered. `Report::exit_code()` maps them to 0, 1 and 2. A report prints the same way everywhere: a
 human block plus one final line `FLUI_DRIVER_VERDICT=<pass|fail|cannot_verify>`, or `--json`. A
-device scenario is `fn(&mut Device, &mut Report) -> Result<()>`. An `Error` that `is_cannot_verify`
+device scenario is `fn(&mut Driver, &mut Report) -> Result<()>`. An `Error` that `is_cannot_verify`
 becomes a cannot-verify check, never a failure.
 
 ## Front ends
 
-- **Rust:** `flui_testing::Tester` (re-exported as `flui::testing`) over `flui_driver::Device` for a
+- **Rust:** `flui_testing::Tester` (re-exported as `flui::testing`) over `flui_driver::Driver` for a
   real target, and over `flui_testing::Headless` for a headless run. A crate's `device` test target
   takes `flui-driver` as a dev-dependency; the facade has no `device` feature and re-exports
   nothing of the driver.
@@ -978,7 +969,7 @@ What the driver relies on:
 | Render and layer `InspectTree`s | `flui-rendering`, `flui-layer` | `inspect.render_tree`, `inspect.layer_tree` |
 | `flui.<subsystem>` targets, phase spans including semantics/commit/submit, primitive fields, TRACE per-root spans | every framework crate | trace rows, perf phases |
 | One capture layer, `(target, name)` phase table, `X`-event export | `flui-devtools` (layer and exporter) and the in-app agent | `perf.*`, trace `event` rows, the inspector timeline |
-| `CreationSite` and `#[track_caller]` constructors | `flui-foundation`, `flui-widgets`, the widget derive | inspector "go to source", SARIF locations, findings, errors |
+| `CreationSite` and `#[track_caller]` constructors | `flui-foundation`, `flui-widgets`, the widget derive | inspector "go to source", findings, errors |
 | `TreeError<E>` with `TreeContext` | `flui-rendering` (pipeline owner), `flui-view` (build owner) | `platform` error details, trace rows, findings |
 
 The agent installs the capture layer per UI runtime only while a driver session subscribes, and it
@@ -996,33 +987,23 @@ enforced, not just intended.
 - **No model in a check.** No method in `METHODS` calls out to a model. The `vision` group serves
   images to an agent; it never sends them anywhere. R44's advisory rule keeps an agent's opinion
   out of verdicts.
-- **Review loop** (`baseline.list`, `baseline.accept`, `baseline.reject`, D; CLI
-  `flui drive baselines review`; the inspector's Review view):
-  - it walks the `.new` and `.diff` files a run left under the baseline directories, for pixel
-    baselines and layout files;
-  - it shows expected, actual and diff, the numeric layout diff, and the run's renderer, font set
-    and scale;
-  - accepting moves `.new` over the baseline, rejecting deletes the `.new`. Nothing is uploaded;
-    the review result is the git diff of the baseline files, reviewed in the PR like any change;
-  - in CI the same command only lists, since R22 forbids updates there.
-- **Reports** (`report.write{formats}`, D):
-  - `report.html` is one self-contained file: inline CSS and JS, captures as `data:` URIs within a
-    size cap, larger evidence linked relatively. It holds the checks, findings with
-    crops, perf charts and the trace's command list, and opens from disk;
-  - `junit.xml` gives one testcase per check, with `cannot_verify` as `skipped` carrying its
-    reason;
-  - `findings.sarif` holds the layout and accessibility findings with their rule ids and node
-    refs, plus source locations when a node's element records its creation site (debug builds).
-- **Devices** (`device.list`, `device.create`, `device.boot`, `device.wipe`, `device.shutdown`,
-  L):
-  - the Android lane drives `avdmanager`, `emulator` and `adb`; the iOS lane drives `simctl`;
-  - the code moves from `flui-cli/src/commands/emulators.rs` into the lanes, and the CLI keeps
-    `flui emulators` as a front end on it;
-  - a scenario matrix names devices by profile (`pixel-7-api-35`, `iphone-16-ios-26`), and the
-    driver creates missing ones.
-- **Flake triage.** `--repeat N` runs each scenario N times and reports a pass rate per check.
-  A check that both passed and failed is marked `flaky` in the report and the JUnit output, and its
-  verdict is the worst outcome, never the best. Nothing retries a failure into a pass.
+- **Review loop** (ADR-0610; `flui test --review`):
+  - it walks what the holds of a run left in the one store of changed references, of every kind
+    alike;
+  - it shows the numbers in the hold's own words and the paths of before, after and difference;
+  - accepting writes the bytes shown over the reference, refusing deletes them. Nothing is uploaded; the
+    review result is the git diff of the references, reviewed in the PR like any change;
+  - in CI and without a terminal the same command only lists, since a change is taken by a person who looked at it (ADR-0610 §3);
+  - `flui test --review --page FILE` writes the pictures side by side as one HTML file, and the rows `references.list`,
+    `references.show`, `references.accept` and `references.refuse` (D) are the same for a script and a model.
+- **Reports.** Each command writes its own: `flui test --junit`, which names what a passing test could not verify,
+  and `flui check --save`. There is no
+  method that writes one, and no SARIF (ADR-0610 §5).
+- **Devices.** `flui emulators` lists and starts them. A lane creates none until a scenario matrix names
+  one.
+- **Flake triage.** `flui test --retries` names a test that passes when it is run again, in the summary
+  and in the JUnit file, and an exploration says how often its shortened steps failed again. Nothing retries
+  a failure into a silent pass.
 - **Licences.** `cargo xtask deps` already applies `deny.toml` to every workspace member, and the
   driver and inspector are members.
 
@@ -1129,8 +1110,6 @@ fixture, with an identifier on every interactive widget.
   - Snapshot: a 1 px glyph shift within tolerance passes, a 6 px move fails with a numeric diff.
   - `audit.screen` with an unavailable rule answers it under `not_checked`, and the report is not
     `pass`.
-  - `cargo xtask parity`: a self-test with planted cells (✅ with no scenario, a scenario not
-    declaring the row) and a clean matrix.
 - **Regression-proof.** Each fix and each new behaviour's test is run with the production hunk
   reverted in an isolated checkout and must fail for the intended reason (AGENTS.md).
 
@@ -1159,7 +1138,7 @@ fixture, with an identifier on every interactive widget.
   the Simulator's window through the macOS lane, on the shared desktop and guarded as that lane
   is, with the screen's place in the window published by no API; and an XCUITest runner, which
   D5's "no Swift" forbids.
-- **Layout intent is inferred.** `off_centre` and `near_miss_alignment` infer intent from the drawn
+- **Layout intent is inferred.** `off_centre` and `near_miss` infer intent from the drawn
   geometry, so a deliberate offset can be a false positive. That is why waivers exist, and
   why findings carry their numbers and are reported, not silently fixed. The thresholds start
   strict and are tuned on the gallery and Notes before the lint becomes a default check.

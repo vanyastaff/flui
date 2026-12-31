@@ -63,9 +63,19 @@ fn render_opacity_over_text(context: &mut GpuContext, slot: SlotId) {
 /// Hiding every slot gives the pooled offscreen textures and buffers back
 /// while the glyph atlas stays, and a slot shown again warms the pool again.
 ///
-/// Red-check: leave the return out of the drop of `PooledTexture` and the
-/// pool holds no texture after the frame; drop the
-/// reclaim from `set_visibility` and hiding both slots keeps them.
+/// Red-check: leave the return out of the drop of `PooledTexture` and the pool
+/// holds no texture after the frame; drop the reclaim from `set_visibility` and
+/// hiding both slots keeps them.
+/// ```diff
+/// src/resources/texture_pool.rs
+/// -            let displaced = self.shelf.lock().take_back(texture);
+/// -            drop(displaced);
+/// +            drop(texture);
+/// ```
+/// ```diff
+/// src/gpu_context.rs
+/// -            self.reclaim_if_all_windows_hidden();
+/// ```
 #[test]
 fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
     use crate::executor::{RasterBackend, SlotMint, SlotVisibility};
@@ -124,7 +134,20 @@ fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
 ///
 /// Red-check: drop the painter's `release_transient` from
 /// `GpuContext::reclaim_transient` and the pools stay full; reclaim at
-/// `Critical` in its place and the next frame records its chunk again.
+/// `Critical` in its place and the atlas and the recordings go with them.
+/// ```diff
+/// src/gpu_context.rs
+///      fn reclaim_transient(&mut self) {
+///          if let Some(painter) = self.painter.as_mut() {
+/// -            painter.release_transient();
+/// ```
+/// ```diff
+/// src/gpu_context.rs
+///      fn reclaim_transient(&mut self) {
+///          if let Some(painter) = self.painter.as_mut() {
+/// -            painter.release_transient();
+/// +            painter.reclaim(MemoryPressureLevel::Critical);
+/// ```
 #[test]
 fn an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays() {
     use crate::executor::{RasterBackend, SlotMint};
@@ -200,6 +223,17 @@ fn an_idle_reclaim_empties_the_transient_pools_and_the_next_frame_replays() {
 /// Red-check: drop the reclaim from `GpuContext::detach` and the pools stay
 /// full after the detach; attach every offscreen slot shown whatever its
 /// configuration and hiding the last shown slot keeps them.
+/// ```diff
+/// src/gpu_context.rs
+/// -        first.contain(|| self.reclaim_if_all_windows_hidden());
+/// ```
+/// ```diff
+/// src/gpu_context.rs
+///                  self.attach_offscreen(slot, device_extent(size)?, format)?;
+///                  if let Some(record) = self.slots.get_mut(slot) {
+/// -                    record.target.set_shown(config.visibility.is_shown());
+/// +                    record.target.set_shown(true);
+/// ```
 #[test]
 fn a_detach_or_a_hidden_attach_leaving_no_shown_slot_reclaims_transient_scratch() {
     use flui_foundation::geometry::DeviceSize;
@@ -257,8 +291,14 @@ fn a_detach_or_a_hidden_attach_leaving_no_shown_slot_reclaims_transient_scratch(
 /// even when the backend's detach panics, and the host may then destroy the
 /// window the surface presents to.
 ///
-/// Red-check: take the slot's record out of the table after the injected
-/// panic and the surface still holds the window, and the slot stays attached.
+/// Red-check: let the injected panic of `GpuContext::detach` unwind before the
+/// slot's record leaves the table, and the surface still holds the window.
+/// ```diff
+/// src/gpu_context.rs
+/// +        #[cfg(test)]
+/// +        assert!(!self.faults.take_detach_panic(), "injected panic in a detach");
+///          let Some(record) = self.slots.remove(slot) else {
+/// ```
 #[test]
 fn a_detach_that_unwinds_has_released_the_slots_surface() {
     use std::sync::Arc;
@@ -332,6 +372,25 @@ fn a_detach_that_unwinds_has_released_the_slots_surface() {
 /// Red-check: run the ledger's eviction in `FramePainter::reclaim` or
 /// `release_transient` before `return_frame_textures` and the critical or
 /// transient case keeps idle textures.
+/// ```diff
+/// src/painter/memory.rs
+/// -        self.return_frame_textures();
+///          if level == MemoryPressureLevel::Moderate {
+/// @@
+///              self.overlay_marks.shrink();
+///          }
+/// +        self.return_frame_textures();
+///          self.follow_eviction();
+/// ```
+/// ```diff
+/// src/painter/memory.rs
+/// -        self.return_frame_textures();
+///          self.with_holders(|ledger, holders| {
+///              let _ = evict_class(ledger, holders, MemoryClass::Transient);
+///          });
+/// +        self.return_frame_textures();
+///          self.state.clear_clip_pool();
+/// ```
 #[test]
 fn a_reclaim_empties_the_layer_pool_of_the_textures_a_frame_left_held() {
     use flui_foundation::memory::MemoryPressureLevel;

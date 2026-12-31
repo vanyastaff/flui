@@ -748,6 +748,37 @@ fn a_shadow_under_a_non_uniform_scale_damages_its_blur_along_each_axis() {
     );
 }
 
+/// Lines of a width of the screen are as wide under a scale of 4 and of 1/4, so removed ones damage
+/// half that width on every side of where they lay.
+#[test]
+fn lines_of_a_width_of_the_screen_damage_it_whatever_scales_them() {
+    let root = ContentToken::mint();
+    let with_lines = |shown: bool, card: &ContentToken| {
+        let mut frame = Frame::new(1.0, &root);
+        let parent = frame.root();
+        let node = LayerNode::new(Layer::from(TransformLayer::at_rest(
+            Matrix4::translation(100.0, 200.0, 0.0) * Matrix4::scaling(4.0, 0.25, 1.0),
+        )))
+        .with_boundary(id(2), card.clone());
+        let boundary = frame.tree.push_child(parent, node);
+        if shown {
+            let mut lines = flui_painting::LineMesh::builder();
+            lines.line([[0.0, 20.0], [10.0, 40.0]]);
+            let mesh = lines.finish().expect("points within reach");
+            let mut canvas = Canvas::new();
+            canvas.draw_line_mesh(&mesh, flui_painting::LineWidth::Physical(6.0), Color::BLACK);
+            frame.push(boundary, PictureLayer::new(canvas.finish()));
+        }
+        frame.scene()
+    };
+    let mut differ = LayerDiffer::default();
+    differ.diff(&with_lines(true, &ContentToken::mint()), SURFACE);
+    assert_eq!(
+        partial(differ.diff(&with_lines(false, &ContentToken::mint()), SURFACE)),
+        covering(97.0, 202.0, 143.0, 213.0)
+    );
+}
+
 /// A leader that moves carries its follower's content with it, while the
 /// boundary holding the follower keeps its token.
 #[test]

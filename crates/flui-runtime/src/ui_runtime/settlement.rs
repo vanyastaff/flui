@@ -530,6 +530,9 @@ impl UiRuntime {
                 let is_counted = matches!(render_verdict, SubmitVerdict::Presented);
                 let number = is_counted.then(|| producer.last_frame_number() + 1);
                 producer.record_shown_frame(epoch, number, streak_before);
+                if let Some(number) = number {
+                    producer.tell_time_line(super::FrameFact::Settled(epoch, number));
+                }
             }
             if shows_current_tree
                 && matches!(

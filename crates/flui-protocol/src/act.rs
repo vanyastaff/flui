@@ -3,7 +3,7 @@
 
 use crate::arguments::{ArgumentValues, CommandCall};
 use crate::geometry::{LogicalPoint, LogicalRect};
-use crate::input::InputPath;
+use crate::input::{GestureOptions, InputPath};
 use crate::locator::Target;
 use crate::snapshot::{Snapshot, SnapshotReading};
 use crate::trail::Trail;
@@ -226,6 +226,14 @@ pub struct ActParams {
         serde(default, skip_serializing_if = "ArgumentValues::is_empty")
     )]
     pub arguments: ArgumentValues,
+    /// How long the element may take to appear, in milliseconds; 5000 when absent.
+    // An element that is there is asked at once, whether or not it is actionable, as an assistive
+    // technology asks it; at most 24 hours, as for a gesture.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub timeout_ms: Option<u64>,
     /// What to read back once the action settled.
     #[cfg_attr(
         feature = "serde",
@@ -244,6 +252,7 @@ impl ActParams {
             value: None,
             command: None,
             arguments: ArgumentValues::new(),
+            timeout_ms: None,
             snapshot: Snapshot::None,
         }
     }
@@ -275,11 +284,28 @@ impl ActParams {
         self
     }
 
+    /// Wait for the element at most `ms` milliseconds.
+    #[must_use]
+    pub fn timeout_ms(mut self, ms: u64) -> Self {
+        self.timeout_ms = Some(ms);
+        self
+    }
+
     /// Read `snapshot` back.
     #[must_use]
     pub fn snapshot(mut self, snapshot: Snapshot) -> Self {
         self.snapshot = snapshot;
         self
+    }
+
+    /// How long the window waits for a locator to match, in milliseconds: the timeout named, at most
+    /// [`GestureOptions::MAX_TIMEOUT_MS`], or [`GestureOptions::DEFAULT_TIMEOUT_MS`].
+    #[must_use]
+    pub fn effective_timeout_ms(&self) -> u64 {
+        self.timeout_ms
+            .map_or(GestureOptions::DEFAULT_TIMEOUT_MS, |ms| {
+                ms.min(GestureOptions::MAX_TIMEOUT_MS)
+            })
     }
 
     /// What is asked of `element`, which the target turned out to be.
@@ -292,6 +318,7 @@ impl ActParams {
             value,
             command,
             arguments,
+            timeout_ms: _,
             snapshot: _,
         } = self;
         ActionRequest {

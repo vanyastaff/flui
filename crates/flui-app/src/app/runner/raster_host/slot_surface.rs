@@ -125,6 +125,29 @@ impl RasterHost {
         }
     }
 
+    /// Tell `address`'s slot whether to keep the time lines of its frames, when that changes
+    /// (ADR-0603 §3). A change the executor refused is told again with the next frame.
+    pub(crate) fn follow_time_line(&mut self, address: PresentationAddress, keep: bool) {
+        let Some(placed) = self.placed.as_mut() else {
+            return;
+        };
+        let Some(slot) = placed.slots.get_mut(&address) else {
+            return;
+        };
+        if slot.time_line == keep {
+            return;
+        }
+        match placed.sender.send(RasterCommand::Configure {
+            slot: slot.slot,
+            change: SlotChange::TimeLine(keep),
+        }) {
+            Ok(_) => slot.time_line = keep,
+            Err(error) => {
+                tracing::warn!(%error, "raster host: a change of the frames' time line was refused");
+            }
+        }
+    }
+
     /// Follow the swap mode set on `address`'s window handle (ADR-0462 §1): a
     /// change sends `SlotChange::SwapMode` before the next frame and answers
     /// whether the mode changed, so the frame repaints in full and presents

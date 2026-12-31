@@ -13,7 +13,7 @@ use flui_foundation::panic::payload_text;
 use flui_interaction::focus::KeyEventResult;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers};
 use flui_protocol::client::{Connection as _, EndChecks};
-use flui_protocol::input::ActionSequence;
+use flui_protocol::input::{ActionSequence, GestureOptions};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::drop_ledger::DropSentinel;
 use flui_testing::log_capture::{CapturedLog, capture};
@@ -1543,6 +1543,98 @@ fn a_command_reaches_the_handler_of_its_label() {
     assert_eq!(refused.diagnosis().verb, "command");
     drop(refused);
     assert_eq!(done.borrow().len(), 1, "a refused command runs nothing");
+    t.finish();
+}
+
+/// A row that comes a while after its window, as one read from a disk does, and what was done to it.
+#[derive(Clone, StatefulView)]
+struct Late {
+    after: Duration,
+    done: Rc<Cell<u32>>,
+}
+
+struct LateState {
+    has_come: Signal<bool>,
+    _read: Option<flui_scheduler::TaskToken>,
+}
+
+impl StatefulView for Late {
+    type State = LateState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let has_come = ctx.signal(false);
+        let read = ctx
+            .timer()
+            .expect("the window has a timer")
+            .sleep(self.after);
+        let driver = ctx.async_driver().expect("the window runs tasks");
+        let source = ctx.writer_source();
+        LateState {
+            has_come,
+            _read: Some(driver.spawn_local(Box::pin(async move {
+                read.await;
+                source
+                    .write(|ctx| has_come.set(ctx, true))
+                    .expect("the signal lives");
+            }))),
+        }
+    }
+}
+
+impl ViewState<Late> for LateState {
+    fn build(&self, view: &Late, ctx: &dyn BuildContext) -> impl IntoView {
+        let done = Rc::clone(&view.done);
+        if !self.has_come.get(ctx) {
+            return SizedBox::shrink().into_view().boxed();
+        }
+        flui_widgets::Semantics::new()
+            .label("Alice")
+            .custom_action("Archive Alice", move |_| done.set(done.get() + 1))
+            .child(SizedBox::new(80.0, 48.0))
+            .into_view()
+            .boxed()
+    }
+}
+
+/// What an assistive technology asks of an element is asked once the element is there, as a tap is given, and
+/// for no longer than the act is given.
+///
+/// Red-check: the action is given no time to wait.
+///
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_gesture.rs
+/// -        options.timeout_ms = params.timeout_ms;
+/// +        options.timeout_ms = Some(0);
+/// ```
+#[test]
+fn a_command_waits_for_its_element() {
+    let done = Rc::new(Cell::new(0));
+    let mut t = Tester::mount(Late {
+        after: Duration::from_millis(500),
+        done: Rc::clone(&done),
+    });
+    let alice = find::text("Alice");
+
+    let short = GestureOptions::default().timeout_ms(100);
+    let early = t.with(short).try_command(&alice, "Archive Alice");
+    let early = early.expect_err("it has not come yet");
+    assert!(matches!(early, TestError::NotFound { .. }), "{early}");
+    let waited = t.connection().now().time;
+    let given = Duration::from_millis(100)..Duration::from_millis(400);
+    assert!(given.contains(&waited), "{waited:?}");
+    let short = || GestureOptions::default().timeout_ms(50);
+    let set = t.with(short()).try_set_value(&alice, "Bob");
+    let invoke = flui_protocol::wire::ActionName::Invoke;
+    let asked = t.with(short()).try_semantics_action(&alice, invoke);
+    for missed in [set, asked] {
+        let missed = missed.expect_err("it has not come yet");
+        assert!(matches!(missed, TestError::NotFound { .. }), "{missed}");
+    }
+    let waited = t.connection().now().time;
+    assert!(given.contains(&waited), "{waited:?}");
+
+    t.command(&alice, "Archive Alice");
+    assert_eq!(done.get(), 1);
     t.finish();
 }
 

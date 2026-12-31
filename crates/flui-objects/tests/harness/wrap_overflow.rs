@@ -210,7 +210,8 @@ impl Chips {
 
     /// `wrap`, labelled `wrap`, over the chips and the indicator last, told whether it has one.
     fn tree(&self, wrap: RenderWrap) -> TreeNode {
-        let mut node = box_node(wrap.with_indicator(self.indicator.is_some())).label("wrap");
+        let mut node =
+            box_node(Mounted::new(wrap.with_indicator(self.indicator.is_some()))).label("wrap");
         for (index, size) in self.sizes.iter().enumerate() {
             node = node.child(seen(
                 LABELS[index],
@@ -304,13 +305,18 @@ fn limit_to(run: &mut FrameRun, limit: BoxConstraints) {
     });
 }
 
-/// Changes the wrap through `edit`, applying the impact it reports, and runs a frame.
-fn edit_wrap(
-    run: &mut FrameRun,
-    edit: impl FnOnce(&mut RenderWrap) -> flui_rendering::RenderUpdateImpact,
-) {
+/// Gives the wrap the configuration `edit` makes of its own.
+fn change_wrap(run: &mut FrameRun, edit: impl FnOnce(RenderWrap) -> RenderWrap) {
     let id = run.id("wrap");
-    update_render_object::<RenderWrap>(run.owner_mut(), id, edit);
+    update_render_object::<Mounted<RenderWrap>>(run.owner_mut(), id, |wrap| {
+        let mut next = edit(wrap.configuration().clone());
+        wrap.update(&mut next)
+    });
+}
+
+/// The same, and runs a frame.
+fn edit_wrap(run: &mut FrameRun, edit: impl FnOnce(RenderWrap) -> RenderWrap) {
+    change_wrap(run, edit);
     run.pump();
 }
 
@@ -333,9 +339,20 @@ fn max_runs(runs: usize) -> Option<NonZeroUsize> {
 /// shows the indicator (`None` for a wrap without one) and the room it holds for it.
 #[derive(Debug, PartialEq)]
 struct Facts {
-    shown: u64,
+    shown: usize,
     indicator_shown: Option<bool>,
     reserve: Option<f64>,
+}
+
+/// Whether the last layout of the wrap shows its child in `slot`.
+fn is_shown(run: &FrameRun, slot: usize) -> bool {
+    let tree = run.owner().render_tree();
+    let id = run.id("wrap");
+    let wrap = tree.get(id).expect("the wrap is mounted");
+    wrap.children()
+        .get(slot)
+        .and_then(|&child| tree.get(child))
+        .is_some_and(|child| child.was_placed_by(id, wrap.layout_generation()))
 }
 
 fn facts(run: &FrameRun) -> Facts {
@@ -344,12 +361,17 @@ fn facts(run: &FrameRun) -> Facts {
         .find_by_kind("RenderWrap")
         .unique()
         .expect("one wrap");
+    let slots = run
+        .owner()
+        .render_tree()
+        .get(run.id("wrap"))
+        .map_or(0, |wrap| wrap.children().len());
+    let has_indicator = wrap.get::<bool>("indicator").unwrap_or(false);
+    let items = slots - usize::from(has_indicator);
     Facts {
-        shown: wrap
-            .fact_as::<u64>("shown")
-            .expect("the wrap reports what it shows"),
-        indicator_shown: wrap.fact_as::<bool>("indicator_shown").ok(),
-        reserve: wrap.fact_as::<f64>("reserve").ok(),
+        shown: shown_slots(run, items).len(),
+        indicator_shown: has_indicator.then(|| is_shown(run, items)),
+        reserve: wrap.fact_as::<f64>("indicator_room").ok(),
     }
 }
 
@@ -391,17 +413,9 @@ fn published(run: &FrameRun) -> Vec<String> {
         .collect()
 }
 
-/// The slots among the wrap's first `slots` children that it visits for semantics.
-fn visited_for_semantics(run: &FrameRun, slots: usize) -> Vec<usize> {
-    let id = run.id("wrap");
-    let size = run.box_geometry(id);
-    let wrap = run
-        .owner()
-        .render_object::<RenderWrap>(id)
-        .expect("the wrap is a RenderWrap");
-    (0..slots)
-        .filter(|&slot| RenderBox::visits_child_for_semantics(wrap, slot, size))
-        .collect()
+/// The slots among the first `slots` children of the wrap that its last layout shows.
+fn shown_slots(run: &FrameRun, slots: usize) -> Vec<usize> {
+    (0..slots).filter(|&slot| is_shown(run, slot)).collect()
 }
 
 /// Whether a hit at the centre of where the node labelled `label` lies reaches it.
@@ -504,13 +518,13 @@ pub(super) fn harness_wrap_stops_after_its_maximum_runs() {
         "the wrap describes its maximum"
     );
 
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(1)));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(1)));
     assert_eq!(run.box_geometry(wrap), Size::new(90.0, 20.0));
     assert_eq!(facts(&run).shown, 3);
     assert_shows(&run, &chips, &LABELS[..3], "one run");
     assert_predicts(&mut run, "one run");
 
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(3)));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(3)));
     assert_eq!(run.box_geometry(wrap), Size::new(90.0, 68.0));
     assert_eq!(facts(&run).shown, 8);
     assert_shows(
@@ -537,7 +551,7 @@ pub(super) fn harness_wrap_stops_after_its_maximum_runs() {
     assert_predicts(&mut run, "vertical");
 
     // A negative or non-finite spacing or run spacing lays out as 0, set by the builders or by
-    // `update_configuration` over a wrap built with 5: three chips of 40 under 100, in two runs
+    // an update of a wrap built with 5: three chips of 40 under 100, in two runs
     // without a maximum and in one run, beside an indicator 10 wide, with one.
     for maximum in [None, max_runs(1)] {
         let layout_of = |wrap: RenderWrap, update: Option<f64>| {
@@ -545,14 +559,9 @@ pub(super) fn harness_wrap_stops_after_its_maximum_runs() {
             let mut run = mount(up_to(100.0), chips.tree(wrap.with_max_runs(maximum)));
             if let Some(spacing) = update {
                 edit_wrap(&mut run, |wrap| {
-                    wrap.update_configuration(
-                        Axis::Horizontal,
-                        WrapAlignment::Start,
-                        spacing,
-                        WrapAlignment::Start,
-                        spacing,
-                        flui_objects::WrapCrossAlignment::Start,
-                    )
+                    wrap.with_direction(Axis::Horizontal)
+                        .with_spacing(spacing)
+                        .with_run_spacing(spacing)
                 });
             }
             (
@@ -756,7 +765,7 @@ pub(super) fn harness_wrap_hides_its_indicator_when_everything_fits() {
         assert_eq!(
             facts(&run),
             Facts {
-                shown: count as u64,
+                shown: count,
                 indicator_shown: Some(false),
                 reserve: None,
             },
@@ -823,7 +832,7 @@ pub(super) fn harness_wrap_reports_the_number_of_hidden_children() {
     relayout(&mut run);
     assert_eq!(wakes().len(), 1, "a layout that changes nothing");
 
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(1)));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(1)));
     assert_eq!(
         wakes()[1..],
         [(Some(2), Some(6))],
@@ -831,7 +840,7 @@ pub(super) fn harness_wrap_reports_the_number_of_hidden_children() {
     );
 
     // Only the shown count changes: a chip that fitted goes.
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(4)));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(4)));
     assert_eq!(wakes()[2..], [(Some(8), Some(0))]);
     let last = run.id(LABELS[7]);
     assert!(run.owner_mut().remove_render_object(last) > 0);
@@ -842,13 +851,15 @@ pub(super) fn harness_wrap_reports_the_number_of_hidden_children() {
         "a change of the shown count alone"
     );
 
-    // A wake that panics poisons the wrap's layout and leaves the change owed.
+    // A wake that panics leaves the change owed, and the layout it was told of stands.
     panics.set(1);
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(1)));
+    change_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(1)));
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+    assert!(failed.is_err(), "the wake's panic reaches the caller");
     assert_eq!(wakes().len(), 5, "the panicking wake ran");
     assert!(
-        run.owner().is_layout_poisoned(run.id("wrap")),
-        "premise: the wake's panic failed the layout"
+        !run.owner().is_layout_poisoned(run.id("wrap")),
+        "the layout ended before the wake"
     );
     relayout(&mut run);
     assert_eq!(
@@ -870,21 +881,21 @@ pub(super) fn harness_wrap_reports_the_number_of_hidden_children() {
             let _read = format!("{split:?}");
         }
     })));
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(2)));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(2)));
     assert!(
         !run.owner().is_layout_poisoned(run.id("wrap")),
         "a wake that replaces itself is not refused"
     );
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(1)));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(1)));
     assert_eq!(later.get(), 1, "the wake it installed runs next");
 
     split.set_wake(None);
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(2)));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(2)));
     assert_eq!(later.get(), 1, "a removed wake is not run");
     assert_eq!((split.shown(), split.hidden()), (Some(5), Some(2)));
 
     // Without a maximum nothing is hidden.
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(None));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(None));
     assert_eq!((split.shown(), split.hidden()), (Some(7), Some(0)));
 }
 
@@ -953,10 +964,7 @@ pub(super) fn harness_wrap_split_is_stable_when_the_indicator_changes_width() {
     let mut counts = vec![split.hidden().expect("a measured layout")];
     for _ in 0..24 {
         let hidden = split.hidden().expect("a measured layout");
-        let id = run.id("wrap");
-        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
-            wrap.set_indicator_count(hidden)
-        });
+        change_wrap(&mut run, |wrap| wrap.with_indicator_count(hidden));
         width += (target(hidden) - width).clamp(-2.0, 2.0);
         chips.resize_indicator(&mut run, Size::new(width, 20.0));
         run.pump();
@@ -991,8 +999,7 @@ pub(super) fn harness_wrap_split_is_stable_when_the_indicator_changes_width() {
         ),
     );
     assert_eq!(facts(&run).shown, 1, "premise: one chip beside 50");
-    let id = run.id("wrap");
-    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_indicator_count(3));
+    change_wrap(&mut run, |wrap| wrap.with_indicator_count(3));
     chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
     run.pump();
     let first = Facts {
@@ -1017,7 +1024,7 @@ pub(super) fn harness_wrap_hidden_children_are_not_hit_or_published() {
     assert_shows(&run, &chips, &LABELS[..8], "no maximum");
     assert_eq!(run.offset(run.id("c6")), Offset::new(0.0, 40.0));
 
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(max_runs(2)));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(2)));
     assert_eq!(
         run.offset(run.id("c6")),
         Offset::new(0.0, 40.0),
@@ -1036,7 +1043,7 @@ pub(super) fn harness_wrap_hidden_children_are_not_hit_or_published() {
     );
     assert_predicts(&mut run, "two runs");
 
-    edit_wrap(&mut run, |wrap| wrap.set_max_runs(None));
+    edit_wrap(&mut run, |wrap| wrap.with_max_runs(None));
     assert_shows(&run, &chips, &LABELS[..8], "shown again");
 }
 
@@ -1177,9 +1184,9 @@ pub(super) fn harness_wrap_keeps_its_reserve_when_the_indicator_shrinks() {
 }
 
 /// The room kept is dropped when a part of its key changes: a child the runs read changes its
-/// main-axis size (the hidden one past the runs too, though not one after it), or the
-/// constraints, the spacing, the direction or the maximum change. The room starts again from
-/// the indicator's width. A change of a child's cross-axis size keeps it. An indicator told the
+/// main-axis size (the hidden one past the runs too, though not one after it), or the most a run
+/// may take, the spacing, the direction or the maximum change. The room starts again from
+/// the indicator's width. A change of the room across the runs, or of a child's size there, keeps it. An indicator told the
 /// count it was built with holds the widest width it last measured for each count.
 pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
     /// A wrap whose room of 50 is kept for an indicator of 10.
@@ -1195,16 +1202,10 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
 
     /// Turns the wrap's runs into columns, its other configuration as built.
     fn vertical(run: &mut FrameRun) {
-        let id = run.id("wrap");
-        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
-            wrap.update_configuration(
-                Axis::Vertical,
-                WrapAlignment::Start,
-                0.0,
-                WrapAlignment::Start,
-                0.0,
-                flui_objects::WrapCrossAlignment::Start,
-            )
+        change_wrap(run, |wrap| {
+            wrap.with_direction(Axis::Vertical)
+                .with_spacing(0.0)
+                .with_run_spacing(0.0)
         });
     }
 
@@ -1246,21 +1247,15 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
         (
             "the constraints' other axis",
             |run| limit_to(run, BoxConstraints::new(0.0, 100.0, 0.0, 190.0)),
-            10.0,
+            50.0,
         ),
         (
             "the spacing",
             |run| {
-                let id = run.id("wrap");
-                update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
-                    wrap.update_configuration(
-                        Axis::Horizontal,
-                        WrapAlignment::Start,
-                        1.0,
-                        WrapAlignment::Start,
-                        0.0,
-                        flui_objects::WrapCrossAlignment::Start,
-                    )
+                change_wrap(run, |wrap| {
+                    wrap.with_direction(Axis::Horizontal)
+                        .with_spacing(1.0)
+                        .with_run_spacing(0.0)
                 });
             },
             10.0,
@@ -1276,10 +1271,7 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
         (
             "the maximum",
             |run| {
-                let id = run.id("wrap");
-                update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
-                    wrap.set_max_runs(max_runs(1))
-                });
+                change_wrap(run, |wrap| wrap.with_max_runs(max_runs(1)));
             },
             10.0,
         ),
@@ -1339,10 +1331,7 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
             ),
         );
         assert_eq!(facts(&run).reserve, Some(50.0), "{case}: premise");
-        let id = run.id("wrap");
-        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
-            wrap.set_indicator_count(count)
-        });
+        change_wrap(&mut run, |wrap| wrap.with_indicator_count(count));
         chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
         run.pump();
         assert_eq!(facts(&run).reserve, Some(room), "{case}");
@@ -1363,10 +1352,9 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
                 .with_indicator_count(4),
         ),
     );
-    edit_wrap(&mut run, |wrap| wrap.set_indicator_count(5));
+    edit_wrap(&mut run, |wrap| wrap.with_indicator_count(5));
     assert_eq!(facts(&run).reserve, Some(50.0), "premise: a new count");
-    let id = run.id("wrap");
-    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_indicator_count(4));
+    change_wrap(&mut run, |wrap| wrap.with_indicator_count(4));
     chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
     run.pump();
     assert_eq!(
@@ -1374,20 +1362,18 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
         Some(50.0),
         "the width a count measured before the last"
     );
-    edit_wrap(&mut run, |wrap| wrap.set_indicator_count(5));
+    edit_wrap(&mut run, |wrap| wrap.with_indicator_count(5));
     assert_eq!(
         facts(&run).reserve,
         Some(10.0),
         "every count measured again"
     );
     for (case, count) in [("zero", 0), ("a count above the children", 9)] {
-        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
-            wrap.set_indicator_count(count)
-        });
+        change_wrap(&mut run, |wrap| wrap.with_indicator_count(count));
         chips.resize_indicator(&mut run, Size::new(60.0, 20.0));
         run.pump();
         assert_eq!(facts(&run).reserve, Some(60.0), "{case}: premise");
-        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_indicator_count(4));
+        change_wrap(&mut run, |wrap| wrap.with_indicator_count(4));
         chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
         run.pump();
         assert_eq!(facts(&run).reserve, Some(10.0), "{case} keeps no width");
@@ -1595,11 +1581,11 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
     assert!(!clips(&run), "a hidden indicator's stand-in");
 }
 
-/// A layout that fails, by an error, by a size the walk refuses or by a wake that panics, shows
-/// nothing and keeps the room and the wake as the last measured layout left them; the next good
-/// layout shows again. The walk refuses the infinite height an expanding parent in a scrollable
-/// hands the wrap.
-pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
+/// A layout that fails, by an error or by a size the walk refuses, keeps the places, the room and the
+/// split of the last measured layout, and the frame paints nothing; the next good layout shows again.
+/// The walk refuses the infinite height an expanding parent in a scrollable hands the wrap. A wake that
+/// panics fails the frame and no layout.
+pub(super) fn harness_wrap_keeps_what_it_showed_after_a_layout_that_fails() {
     let shown = ["c0", "c1", "c2", "c3", INDICATOR];
     for refused in [false, true] {
         let case = if refused {
@@ -1640,23 +1626,11 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
             chips.resize(&mut run, 0, CHIP);
         }
         let _contained = run.try_pump();
-        assert_eq!(
-            facts(&run),
-            Facts {
-                shown: 0,
-                indicator_shown: Some(false),
-                reserve: Some(50.0)
-            },
-            "{case}: nothing is shown and the room is kept"
-        );
+        // The frame paints nothing, and the wrap remembers what its last good layout did.
+        assert_eq!(facts(&run).reserve, Some(50.0), "{case}: the room is kept");
         assert_eq!(painted(&run, &chips), Vec::<&str>::new(), "{case}");
-        // A frame whose layout failed publishes no semantics, so the wrap's own answer is read.
-        assert_eq!(
-            visited_for_semantics(&run, 9),
-            Vec::<usize>::new(),
-            "{case}"
-        );
-        assert!(!hit_at_its_centre(&run, "c0"), "{case}");
+        // A refused size poisons the wrap, and nothing of it is hit.
+        assert_eq!(hit_at_its_centre(&run, "c0"), !refused, "{case}");
         assert_eq!(
             (split.shown(), split.hidden()),
             (Some(4), Some(4)),
@@ -1678,11 +1652,10 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
         assert_eq!(wakes.get(), 1, "{case}: the same split wakes nobody");
     }
 
-    // A wake that panics fails its layout before the layout writes what it shows, the overflow
-    // answer or the room: the wrap shows nothing and clips, the split holds the counts the wake
-    // was handed, and the change stays owed to the next measured layout, which the wrap, poisoned
-    // by the panic, gets once it is marked. The room of 50 is kept for an indicator now 10 wide,
-    // so a room the failed layout wrote would be 10.
+    // A wake runs once the layout of the frame has ended, so one that panics takes nothing from it: the
+    // wrap shows what the layout placed and the split holds its counts. The room stays as it was and the
+    // change stays owed until the next frame, which lays the wrap out again. The room of 50 is kept for
+    // an indicator now 10 wide, so a room the frame wrote would be 10.
     let split = WrapSplit::new();
     let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
     let mut run = mount(
@@ -1709,29 +1682,23 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
             wakes.set(wakes.get() + 1);
         }
     })));
-    let id = run.id("wrap");
-    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_max_runs(max_runs(1)));
-    let _contained = run.try_pump();
+    change_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(1)));
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+    assert!(failed.is_err(), "the wake's panic reaches the caller");
     assert!(!armed.get(), "premise: the wake ran");
     assert_eq!((split.shown(), split.hidden()), (Some(3), Some(5)));
     assert_eq!(
         facts(&run),
         Facts {
-            shown: 0,
-            indicator_shown: Some(false),
+            shown: 3,
+            indicator_shown: Some(true),
             reserve: Some(50.0)
         },
-        "a wake that panics: nothing is shown and the room is kept"
-    );
-    assert!(clips(&run), "a wake that panics: the wrap clips");
-    assert_eq!(
-        visited_for_semantics(&run, 9),
-        Vec::<usize>::new(),
-        "a wake that panics"
+        "a wake that panics: the layout stands and the room is kept"
     );
     assert_eq!(wakes.get(), 0);
 
-    relayout(&mut run);
+    run.pump();
     assert_eq!(wakes.get(), 1, "the owed change is delivered");
     assert_eq!(facts(&run).reserve, Some(10.0), "the room is written");
     assert_shows(
@@ -1782,9 +1749,10 @@ fn wrap_dry_queries_drop_stale_reserve_after_layout() {
         "premise: ancestor dry layout caches the wrap's pre-layout answer"
     );
 
-    // Pump layout under up_to(110.0): this replaces the wrap's kept reserve
-    // with one keyed to up_to(110.0) (extent 10.0) and must invalidate cached
-    // dry answers on the wrap and its ancestors.
+    // The layout under up_to(110.0) replaces the room kept with one of 10, which the wrap remembers
+    // from the end of the frame on. It was asked in between, so the next frame lays it out again and
+    // drops the answers its ancestors keep.
+    run.pump();
     run.pump();
     assert_eq!(facts(&run).reserve, Some(10.0), "premise: reserve replaced");
 

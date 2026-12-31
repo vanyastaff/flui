@@ -2,6 +2,9 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-30: the vertices of a mesh have a part in the alpha (ADR-0607); the shader names the samples of a
+  cut-out (ADR-0619); §2 has the size of the texture from the vertex stage.
+- **Superseded-by:** [ADR-0619](ADR-0619-a-cut-out-names-the-samples-it-covers-each-by-where-it-lies.md) §1 and §2 only for how a share becomes samples
 - **Supersedes:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   §2 only for what is covered where a texture is read past its first level
 - **Related:** [ADR-0501](ADR-0501-an-image-is-premultiplied-as-it-is-uploaded-and-the-sampler-reads-the-levels-and-texels-the-host-names.md)
@@ -59,27 +62,31 @@ for every texel is there, and neither has one above the base alpha, for none is.
 What an alpha means depends on the level it is of, and WGSL does not say which one a sampler reads: an
 anisotropic one takes a finer level on a surface that turns away, and how fine is the device's choice. So
 `cutoutTexel` names the level. It reads two places along a pixel that is longer than wide on the texture,
-each of the level of half its length or of its width. The first level is read apart from the others, and
+each of the level of half its length or of its width. How many texels long a pixel is takes the size of the texture,
+which the vertex stage hands over: asked for in a fragment stage as long as `fs_cutout`, the compiler of an Adreno
+(Galaxy S21) answers with next to nothing, and every pixel was read as near. The first level is read apart from the others, and
 `past`, from nothing to one, says how far beyond it the pixel is.
 
 The coverage of a pixel is then one ramp about a middle:
 
 ```wgsl
 let cutoff = mix(in.factors.z, 0.5 * whole, texel.past);
-let ramp = mix(min(change, 2.0 * min(cutoff, whole - cutoff)), whole, texel.past);
+let narrow = 2.0 * min(cutoff, max(whole - cutoff, 0.0)) + vertex_change;
+let ramp = mix(min(change, narrow), whole, texel.past);
 let share = clamp((alpha - cutoff) / ramp + 0.5, 0.0, 1.0);
 ```
 
-`whole` is the alpha of a full texel. Where `past` is nothing this is the edge of ADR-0583. Where it is
-one, it is the alpha itself, which is the share of the pixel that is there.
+`whole` is the alpha of a full texel and `vertex_change` how much the vertices change it in a pixel (ADR-0607 §3).
+Where `past` is nothing this is the edge of ADR-0583. Where it is
+one, it is the alpha itself over `whole`, which is the share of the pixel that is there, but where the vertices take
+`whole` below the cutoff of the material. From a cutoff of nothing on, all of the surface is there.
 
 ### §3 The shader says how many samples a share is
 
-Devices turn an alpha into samples each in its own way: some round it, some spread it by place. A share
-that is not a whole number of samples would be lost on one and doubled on another, so past the first level
-the alpha is a whole number of the four: `floor(4 * share + t) / 4`, where `t` is one of sixteen
-thresholds by the place of the pixel in a square of four. Of a wide surface of which a tenth is there, a
-tenth of the samples is.
+A share that is not a whole number of samples would be lost or doubled if it were rounded, so from the second level on
+a pixel has `floor(4 * share + t)` samples, where `t` is one of sixteen thresholds by the place of the pixel in a
+square of four. Of a wide surface of which a tenth is there, a tenth of the samples is. ADR-0619 says which samples
+they are, and how WebGL2 is told their number.
 
 At one sample a pixel is covered or not. Its share is compared with one half at the first level, which is
 the cutoff, and past it with the same thresholds.
@@ -87,7 +94,8 @@ the cutoff, and past it with the same thresholds.
 ### Consequences
 
 - Good, because leaves that cover a tenth of an image cover a tenth of the view from near and from a
-  distance where a pixel holds a whole leaf, on every device.
+  distance where a pixel holds a whole leaf, on every device whose
+  samples the shader names (ADR-0619).
 - Good, because a far leaf has the colour of leaves, not that of the texels between them.
 - Bad, because an image that is a cut-out and is also drawn otherwise has two textures, and one more for
   each cutoff, one without a transparent texel included: the key is made before the texels are read.

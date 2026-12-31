@@ -161,8 +161,11 @@ impl HitTestOutcome {
 pub enum LineOwner {
     /// The box itself, by [`RenderObject::actual_baseline_raw`].
     Itself,
-    /// The first child, unless the box has a child and names a line of its own over it.
+    /// The first shown child, in their order, that has a line, unless the box has a child and names a
+    /// line of its own over it.
     FirstChild,
+    /// The child in this slot, whatever the others have.
+    Child(usize),
     /// Whichever shown child has the line nearest to the top of the box.
     HighestChild,
 }
@@ -588,7 +591,9 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// This node's own paint effects (opacity, clip, filter and transform) as one
     /// value.
     ///
-    /// Default: [`PaintEffects::NONE`] — a node with no effects of its own.
+    /// Default: `None`, a node with no effects of its own: most nodes, which so build no value
+    /// of some hundreds of bytes. [`PaintEffects::NONE`] says the same, and is what a producer
+    /// builds from.
     /// A producer overrides this method.
     ///
     /// # Contract
@@ -605,9 +610,9 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     /// Override on [`RenderBox`](crate::traits::RenderBox) or
     /// [`RenderSliver`](crate::traits::RenderSliver) — the blanket impls
     /// forward the call here.
-    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
+    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> Option<PaintEffects> {
         let _ = size;
-        PaintEffects::NONE
+        None
     }
 
     /// Whether the node may draw something itself, beside its children. One that does not shows
@@ -658,7 +663,8 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
         with_move(
-            self.paint_effects(size).matrix_at_rest(),
+            self.paint_effects(size)
+                .and_then(|effects| effects.matrix_at_rest()),
             self.own_move(size),
         )
     }
@@ -717,13 +723,13 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
     ) {
         let _ = child;
         if let Some(matrix) = with_move(
-            self.paint_effects(size).matrix_at_rest(),
+            self.paint_effects(size)
+                .and_then(|effects| effects.matrix_at_rest()),
             self.own_move(size),
         ) {
             *transform *= matrix;
         }
-        *transform *=
-            flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+        transform.translate_within(child_offset.dx, child_offset.dy);
     }
 
     /// Returns the transform matrix for hit testing.

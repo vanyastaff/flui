@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [dashboard_reclaim_3000]
-allocated_bytes = 296256
+allocated_bytes = 293988
 allocations = 5
 builds_run = 0
 damage_full = 0

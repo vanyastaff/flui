@@ -17,12 +17,13 @@ use crate::{
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::{BackdropOp, DrawItem, ImageFilterPass, RecordError},
     record::filter_chain::{self, DrawnKernels},
+    record::image_source::ImageColoring,
     record::ink::PixelBox,
     record::lens::{self, PaneLens},
 };
 
 /// How many panes a later one in no group looks back over.
-const MOST_PANES: usize = 32;
+pub(super) const MOST_PANES: usize = 32;
 
 impl FramePainter {
     /// Record a backdrop read at this position, before recording its children.
@@ -108,7 +109,16 @@ impl FramePainter {
         for step in &steps {
             step.support_radius()?;
         }
-        let layer_clip_bounds = self.compositor.composite_clip_bounds()?;
+        let coloring = (glass.is_none() && blend == BlendMode::SrcOver)
+            .then(|| {
+                let past_one = crate::shaders::is_extended_range(self.surface_format);
+                ImageColoring::take_matrices_of_a_pane(&mut steps, past_one)
+            })
+            .flatten()
+            .map(Box::new);
+        let layer_clip_bounds = self
+            .compositor
+            .composite_clip_bounds(self.viewport_bounds())?;
         let mut clip = self.captured_group_clip();
         clip.chain = match clip.chain.append_pooled(
             shape,
@@ -151,6 +161,7 @@ impl FramePainter {
             output_bounds,
             layer_clip_bounds,
             chain: steps,
+            coloring,
             blend: if glass.is_some() {
                 BlendMode::SrcOver
             } else {
@@ -161,6 +172,7 @@ impl FramePainter {
             is_group_given: group.is_some(),
             region_pass: self.region_pass,
             ends_a_rect: false,
+            read: None,
             stage: None,
         };
         self.join_an_earlier_pane(&mut op, domain);
@@ -248,7 +260,7 @@ impl FramePainter {
 
     /// The pixels `op`, which is under no image filter, reads of the target, or more: a layer it is in may
     /// be cut to fewer.
-    fn read_by(&self, op: &BackdropOp) -> Option<PixelBox> {
+    pub(super) fn read_by(&self, op: &BackdropOp) -> Option<PixelBox> {
         let target = Attachment {
             origin: AttachmentOrigin::ROOT,
             size: self.size,

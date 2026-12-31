@@ -17,7 +17,7 @@ use flui_driver::protocol::tree::{ElementRef, WindowId};
 use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot, ScreenshotParams};
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::{AfterLines, Reply, ScriptedAgent, ScriptedLane};
-use flui_driver::{Driver, Error, InputPath, InputPolicy, Isolation, Launch};
+use flui_driver::{Driver, Error, GestureOptions, InputPath, InputPolicy, Isolation, Launch};
 use flui_foundation::sync::CrossThreadMutex;
 use serde_json::json;
 
@@ -454,9 +454,9 @@ fn an_element_that_turns_actionable_on_the_last_frame_is_acted_on() {
     let element: ElementRef = "w1/e1".parse().expect("an element handle");
     let tapped = driver
         .window(element.window)
-        .element(element)
-        .timeout(Duration::from_millis(150))
-        .tap()
+        .act::<method::ElementTap>(
+            TapParams::new(element).options(GestureOptions::default().timeout_ms(150)),
+        )
         .expect("the element turned actionable on the frame the wait ended on");
     assert_eq!(tapped.effect.kind, EffectKind::Ran);
     assert_eq!(
@@ -564,11 +564,9 @@ fn actionability_is_waited_for_by_the_clock_on_a_window_that_draws_nothing() {
     let mut driver = attach(&agent);
     let element: ElementRef = "w1/e1".parse().expect("an element handle");
     let started = Instant::now();
-    let tapped = driver
-        .window(element.window)
-        .element(element)
-        .timeout(Duration::from_millis(300))
-        .tap();
+    let tapped = driver.window(element.window).act::<method::ElementTap>(
+        TapParams::new(element).options(GestureOptions::default().timeout_ms(300)),
+    );
     assert!(
         matches!(
             tapped,

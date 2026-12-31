@@ -226,7 +226,7 @@ lands beside an earlier run's.
 
 The tester writes a capture in one of two ways, each answered in the step's `Diagnosis` with a
 typed outcome: written at a path, refused at a path with the file system's reason, no frame on
-this connection (`AppRun`, `Device`, a window whose test has ended), a name the run lacks,
+this connection (`AppRun`, `Driver`, a window whose test has ended), a name the run lacks,
 capture off, no files on this target, or a write that panicked. The frame a step raises at is
 written through the connection's one hook, which reads the trees as they stand with no owner
 turn; a parted recomputation writes the two captures it already took and compared. Writing runs
@@ -651,7 +651,8 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   caching none: `each_wrong_prediction_is_refused_alone`,
   `a_parent_is_held_to_the_baseline_it_forwards` and
   `a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`); the catalog holds
-  every row's boxes to it, `every_box_predicts_its_own_layout` (`flui-objects`).
+  every row's boxes to it, `every_box_predicts_its_own_layout` and
+  `every_box_predicts_its_own_layout_under_any_constraints` (`flui-objects`).
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with
   `FLUI_TEST_CAPTURE_EVERY` set, costs what it costs with the variable unset, and only its last
   step leaves a capture.

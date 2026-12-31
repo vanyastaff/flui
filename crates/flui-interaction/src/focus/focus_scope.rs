@@ -197,13 +197,16 @@ pub enum FocusTreeError {
 ///
 /// The cause decides the presentation's input modality: a transition caused
 /// by keyboard traversal or by assistive technology makes focus visible
-/// ([`FocusNode::has_visible_focus`]); a programmatic one leaves the modality
+/// ([`FocusNode::has_visible_focus`]); a programmatic one or a press leaves the modality
 /// as it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FocusCause {
     /// Application or framework code asked for focus.
     Programmatic,
+    /// A press on the node's own control: what takes the focus is under the pointer, so nothing moves
+    /// to show it.
+    Press,
     /// Keyboard traversal (Tab, arrows, a list's own navigation keys).
     Traversal,
     /// Keyboard traversal that goes back (Shift+Tab, the arrows up and left): it comes to a node
@@ -1988,7 +1991,7 @@ impl FocusNode {
     /// Drop the first-focus intents of scopes rooted inside `node`.
     fn forget_pending_first_focus_subtree(node: &Rc<FocusNode>) {
         if let Some(scope) = node.as_scope() {
-            scope.pending_first_focus.set(false);
+            scope.first_focus.set(FirstFocus::Settled);
         }
         for child in node.children() {
             Self::forget_pending_first_focus_subtree(&child);
@@ -2097,7 +2100,7 @@ impl FocusNode {
             }
             let entry = rare.and_then(|rare| rare.traversal_entry.take());
             let policy = node.as_scope().map(|scope| {
-                scope.pending_first_focus.set(false);
+                scope.first_focus.set(FirstFocus::Settled);
                 scope.focus_history.borrow_mut().clear();
                 std::mem::replace(
                     &mut *scope.traversal_policy.borrow_mut(),
@@ -2345,15 +2348,25 @@ impl Iterator for DescendantIterator {
     }
 }
 
+/// Whether a scope still owes the focus to the first of its descendants that can take it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstFocus {
+    /// Nothing is owed: a descendant had the focus, or the scope was never entered.
+    Settled,
+    /// The scope was entered with no descendant to focus. Its backing node holds the focus where it
+    /// can, and the first descendant that can take it does, once.
+    Awaited,
+    /// The focus went elsewhere from the scope that waited. What comes into the scope does not take
+    /// it back; the wait goes on once the scope itself holds the focus again, as when a menu bar
+    /// gives it back.
+    Left,
+}
+
 /// A scope groups descendants, constrains traversal, and remembers focus.
 pub struct FocusScopeNode {
     inner: Rc<FocusNode>,
     focus_history: RefCell<VecDeque<Weak<FocusNode>>>,
-    /// An explicit first-focus request made before this scope had an eligible
-    /// descendant. The scope parks primary focus on its backing node while
-    /// this is set, then consumes the intent exactly once when a descendant
-    /// becomes eligible.
-    pending_first_focus: Cell<bool>,
+    first_focus: Cell<FirstFocus>,
     /// The focus this scope took from [`set_provisional_first_focus`](Self::set_provisional_first_focus)
     /// is a guess until something the user did confirms it: an `autofocus`
     /// descendant may still replace it. Cleared by a non-programmatic focus
@@ -2386,7 +2399,7 @@ impl FocusScopeNode {
         Rc::new_cyclic(|owner| Self {
             inner: FocusNode::new_scope_backing_node(label, owner.clone()),
             focus_history: RefCell::new(VecDeque::new()),
-            pending_first_focus: Cell::new(false),
+            first_focus: Cell::new(FirstFocus::Settled),
             provisional_first_focus: Cell::new(false),
             autofocus: Cell::new(false),
             traps_focus: Cell::new(false),
@@ -2512,7 +2525,8 @@ impl FocusScopeNode {
     ///
     /// If no eligible descendant exists yet, the request remains pending and
     /// primary focus is parked on this scope's backing node. The first
-    /// descendant that later becomes eligible consumes the pending request.
+    /// descendant that later becomes eligible consumes the pending request, unless the focus has gone
+    /// from this scope to another place or to none: then it waits again once it holds the focus.
     /// This lets a route request focus before its lazily built subtree mounts
     /// without a second manager-side "active scope" state.
     pub fn set_first_focus(self: &Rc<Self>) -> bool {
@@ -2546,25 +2560,25 @@ impl FocusScopeNode {
             .manager()
             .is_some_and(|manager| manager.is_closed())
         {
-            self.pending_first_focus.set(false);
+            self.first_focus.set(FirstFocus::Settled);
             return false;
         }
 
         if let Some(target) = self.preferred_first_focus() {
-            self.pending_first_focus.set(false);
+            self.settle_first_focus();
             return matches!(
                 enter(&target, FocusCause::Programmatic),
                 FocusRequestOutcome::Focused | FocusRequestOutcome::Queued
             );
         }
 
-        self.pending_first_focus.set(true);
+        self.first_focus.set(FirstFocus::Awaited);
         match self.inner.request_focus() {
             FocusRequestOutcome::Focused
             | FocusRequestOutcome::Queued
             | FocusRequestOutcome::Rejected => true,
             FocusRequestOutcome::OwnerClosed | FocusRequestOutcome::Stale => {
-                self.pending_first_focus.set(false);
+                self.first_focus.set(FirstFocus::Settled);
                 false
             }
         }
@@ -2593,10 +2607,31 @@ impl FocusScopeNode {
         })
     }
 
+    /// Ends the wait for a first focus, as a descendant is about to be asked to take it. The
+    /// scope's own queued request, to hold the focus meanwhile, goes with it.
+    fn settle_first_focus(&self) {
+        self.first_focus.set(FirstFocus::Settled);
+        self.inner.pending_focus_request.set(None);
+    }
+
+    /// The focus went from this scope, which could have kept it.
+    pub(super) fn leave_first_focus(&self) {
+        if self.first_focus.get() == FirstFocus::Awaited {
+            self.first_focus.set(FirstFocus::Left);
+        }
+    }
+
+    /// This scope holds the focus itself, again perhaps.
+    pub(super) fn resume_first_focus(&self) {
+        if self.first_focus.get() == FirstFocus::Left {
+            self.first_focus.set(FirstFocus::Awaited);
+        }
+    }
+
     /// Attempt an already-queued first-focus intent after a tree or
     /// focusability change.
-    fn fulfill_pending_first_focus(self: &Rc<Self>) {
-        if !self.pending_first_focus.get() {
+    pub(super) fn fulfill_pending_first_focus(self: &Rc<Self>) {
+        if self.first_focus.get() != FirstFocus::Awaited {
             return;
         }
         let Some(target) = self.preferred_first_focus() else {
@@ -2605,17 +2640,17 @@ impl FocusScopeNode {
 
         // Clear before the synchronous request: focus listeners may mutate
         // this tree reentrantly. A rejected request restores the intent.
-        self.pending_first_focus.set(false);
+        self.settle_first_focus();
         if matches!(
             enter(&target, FocusCause::Programmatic),
             FocusRequestOutcome::Rejected
         ) {
-            self.pending_first_focus.set(true);
+            self.first_focus.set(FirstFocus::Awaited);
         }
     }
 
     fn clear_replaced_state(&self) {
-        self.pending_first_focus.set(false);
+        self.first_focus.set(FirstFocus::Settled);
         self.focus_history.borrow_mut().clear();
     }
 
@@ -2682,9 +2717,15 @@ impl FocusScopeNode {
             } else {
                 order.iter().rev().find(|node| in_scope(node))
             };
-            return target.map_or(ResolvedStep::None, |node| {
-                ResolvedStep::Focus(Rc::clone(node))
-            });
+            // A scope with nothing to enter ends where it begins, so `LeaveView` leaves from it. The
+            // scope around it is `linear_step`'s to enter.
+            let nothing = match self.traversal_edge_behavior() {
+                TraversalEdgeBehavior::LeaveView => ResolvedStep::Unfocus,
+                TraversalEdgeBehavior::ClosedLoop
+                | TraversalEdgeBehavior::ParentScope
+                | TraversalEdgeBehavior::Stop => ResolvedStep::None,
+            };
+            return target.map_or(nothing, |node| ResolvedStep::Focus(Rc::clone(node)));
         };
 
         let Some(position) = order.iter().position(|node| Rc::ptr_eq(node, current)) else {
@@ -2863,7 +2904,7 @@ impl FocusScopeNode {
     pub(crate) fn record_focus(&self, node: &Rc<FocusNode>) {
         // Any descendant focus satisfies a queued "first focus" request,
         // including an explicitly focused node excluded from traversal.
-        self.pending_first_focus.set(false);
+        self.first_focus.set(FirstFocus::Settled);
         let mut history = self.focus_history.borrow_mut();
         history.retain(|held| held.upgrade().is_some_and(|held| !Rc::ptr_eq(&held, node)));
         history.push_front(Rc::downgrade(node));
@@ -2890,7 +2931,7 @@ impl std::fmt::Debug for FocusScopeNode {
             .field("debug_label", &self.inner.debug_label())
             .field("autofocus", &self.autofocus())
             .field("traps_focus", &self.traps_focus())
-            .field("pending_first_focus", &self.pending_first_focus.get());
+            .field("first_focus", &self.first_focus.get());
         match self.focus_history.try_borrow() {
             Ok(history) => {
                 let focused = history

@@ -266,6 +266,21 @@ mod tests {
     /// it they fill, along a row and down a column.
     ///
     /// Red-check: answer `None` in `PackedLevels::edge_shares`, for one axis or for both.
+    /// ```diff
+    /// src/resources/atlas/page_levels.rs
+    /// -        (self.covered[axis].is_multiple_of(2) && last < whole)
+    /// +        (axis == 1 && self.covered[axis].is_multiple_of(2) && last < whole)
+    /// ```
+    /// ```diff
+    /// src/resources/atlas/page_levels.rs
+    /// -        (self.covered[axis].is_multiple_of(2) && last < whole)
+    /// +        (axis == 0 && self.covered[axis].is_multiple_of(2) && last < whole)
+    /// ```
+    /// ```diff
+    /// src/resources/atlas/page_levels.rs
+    /// -        (self.covered[axis].is_multiple_of(2) && last < whole)
+    /// +        (false && self.covered[axis].is_multiple_of(2) && last < whole)
+    /// ```
     #[test]
     fn a_partly_covered_texel_weighs_what_the_image_covers() {
         // Seven texels: the last of level one holds one of them, and of level two three.

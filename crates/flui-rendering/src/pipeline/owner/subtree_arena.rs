@@ -21,6 +21,7 @@ use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
 use crate::layout::line_seen_from_above;
 use crate::parent_data::CloneParentData;
 use crate::pipeline::TextLender;
+use crate::pipeline::scheduler::MOST_LAID_OUT;
 use crate::storage::{ChildTransforms, EnterRefusal, EnteredNode, TreeLease};
 
 use std::marker::PhantomData;
@@ -233,7 +234,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     /// early return in between (a protocol error, a poisoned descendant) move the parent forward
     /// while stamping nobody, which unplaces every child and stops the whole subtree painting.
     ///
-    /// The same loop records whether every child was laid out and is hit only inside its own
+    /// The same loop records whether every child it shows was laid out and is hit only inside its own
     /// size (`RenderFlags::CHILDREN_STAY_IN_SIZE`), so the hit-test walk lends the parent its
     /// children's rects without reading each child at hit time (ADR-0440). It also gives each
     /// child its parent data back while the node is entered, so a layout that succeeds visits
@@ -278,7 +279,6 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
                 ChildStanding::Unmentioned => children_stay_in_size = false,
                 ChildStanding::LeftOut => {
                     node.set_left_out_by(frame.id(), generation);
-                    children_stay_in_size = false;
                 }
             }
             return_parent_data(state, &mut entered, self.parent);
@@ -390,6 +390,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// rather than the vector push `laid_out` avoids for non-boundaries.
     /// Drained into `PipelineCounters::nodes_laid_out` after the walk.
     laid_out_count: Cell<u64>,
+    /// The nodes this walk laid out, boundary or not, while they are few: what the semantics pass may
+    /// look at each of.
+    first_laid_out: RefCell<SmallVec<[RenderId; MOST_LAID_OUT]>>,
     /// How many frames this walk entered (a node served from its cache counts; the short entries
     /// a frame makes to seed or place its children do not). Drained into
     /// `PipelineCounters::nodes_acquired` after the walk.
@@ -449,6 +452,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// The owner's set of the hosts with a committed demand, written as each demand commits, so
     /// that a walk that unwinds has recorded what a finished one has.
     lazy_hosts: &'tree RefCell<SlotSet<RenderId>>,
+    /// The window's time line, where a perf span keeps one: each layout of the walk writes an
+    /// event into it (ADR-0603 §2).
+    work: Option<std::rc::Rc<flui_foundation::work_track::WorkTrack>>,
     /// Every degradation event of this walk: a layout that failed and handed
     /// its caller a stand-in, or a poisoned node that served one.
     ///
@@ -491,6 +497,7 @@ impl<'tree> SubtreeArena<'tree> {
             current: Cell::new(None),
             laid_out: RefCell::new(buffers.laid_out.take()),
             laid_out_count: Cell::new(0),
+            first_laid_out: RefCell::new(SmallVec::new()),
             acquired_count: Cell::new(0),
             layout_poison,
             buffers,
@@ -503,6 +510,7 @@ impl<'tree> SubtreeArena<'tree> {
             refusals: Cell::new(0),
             provisional_events: Cell::new(0),
             lazy_hosts,
+            work: None,
             dry_cache_invalidations: RefCell::new(Vec::new()),
             _lifetime: PhantomData,
         }
@@ -539,6 +547,13 @@ impl<'tree> SubtreeArena<'tree> {
         self.laid_out_count.replace(0)
     }
 
+    /// Drains the nodes this walk laid out, or `None` where they are more than
+    /// [`MOST_LAID_OUT`]; before [`Self::take_laid_out_count`].
+    pub(super) fn take_few_laid_out(&self) -> Option<SmallVec<[RenderId; MOST_LAID_OUT]>> {
+        let few = std::mem::take(&mut *self.first_laid_out.borrow_mut());
+        (few.len() as u64 == self.laid_out_count.get()).then_some(few)
+    }
+
     /// Whether any node of this walk acted on geometry the walk did not
     /// compute (see [`Self::degradation_events`]).
     pub(super) fn degraded(&self) -> bool {
@@ -547,8 +562,29 @@ impl<'tree> SubtreeArena<'tree> {
 
     /// Counts one node past the short-circuit, i.e. actually laid out.
     #[inline]
-    fn note_laid_out(&self) {
+    fn note_laid_out(&self, id: RenderId) {
         self.laid_out_count.set(self.laid_out_count.get() + 1);
+        let mut few = self.first_laid_out.borrow_mut();
+        if few.len() < MOST_LAID_OUT {
+            few.push(id);
+        }
+    }
+
+    /// Writes each layout of the walk into `track`.
+    pub(super) fn track_work(
+        &mut self,
+        track: Option<std::rc::Rc<flui_foundation::work_track::WorkTrack>>,
+    ) {
+        self.work = track;
+    }
+
+    /// Opens the event of a layout of a render object of `kind`, where a time line is kept. The
+    /// event spans the layouts of the children the object lays out, which open theirs inside it.
+    fn open_layout(&self, kind: &'static str) -> Option<flui_foundation::work_track::OpenWork<'_>> {
+        use flui_foundation::work_track::{SubjectKey, WorkKind};
+        let track = self.work.as_deref()?;
+        let subject = track.subject(SubjectKey::Kind(kind), kind, None);
+        Some(track.open(WorkKind::Layout, subject))
     }
 
     /// The walk's degradation count so far (see [`Self::degradation_events`]).
@@ -806,7 +842,7 @@ struct Crossed {
 ///
 /// A box cannot reach its children from `actual_baseline_raw` (that query takes no context), so it
 /// names the one whose line is its own ([`LineOwner`]) and the walk continues there, adding that
-/// child's committed vertical offset. Where that is the highest of several, the walk enters each
+/// child's committed vertical offset. Where that is one of several, the walk enters each
 /// child the box shows. A valid chain cannot visit more nodes than the lease holds, which bounds a
 /// malformed cycle without truncating a deep valid tree. A node entered up the stack (a cyclic edge
 /// back to a frame of the walk) ends the chain with no baseline.
@@ -862,15 +898,32 @@ fn line_below(
                     .actual_baseline_raw(baseline)
                     .map(seen);
             }
+            LineOwner::Child(slot) => {
+                let Some(&child) = node.children().get(slot) else {
+                    return Ok(None);
+                };
+                node_id = child;
+            }
             LineOwner::FirstChild => {
                 // Walk on; a proxy with no child has no baseline.
-                let Some(&child) = node.children().first() else {
+                let Some((&child, others)) = node.children().split_first() else {
                     return Ok(None);
                 };
                 // A box that says where its line is over a child, whatever the child has.
                 let own = entry.render_object().actual_baseline_raw(baseline);
                 if !matches!(own, Ok(None)) {
                     return own.map(seen);
+                }
+                if !others.is_empty() {
+                    for &child in node.children() {
+                        let line = ensure_stack(|| {
+                            line_below(lease, child, Some(here), baseline, crossed)
+                        })?;
+                        if line.is_some() {
+                            return Ok(seen(line));
+                        }
+                    }
+                    return Ok(None);
                 }
                 node_id = child;
             }
@@ -1273,7 +1326,7 @@ fn layout_subtree_borrowed_impl(
     // alike. An error later in the walk leaves the id recorded, which
     // over-queues that one node — the safe direction, and bounded to nodes
     // that genuinely entered layout.
-    arena.note_laid_out();
+    arena.note_laid_out(id);
     if is_repaint_boundary {
         arena.laid_out.borrow_mut().push(id);
     }
@@ -1311,6 +1364,7 @@ fn layout_subtree_borrowed_impl(
         if is_leaf {
             let mut dry_invalidated = false;
             let mut provisional = false;
+            let work = arena.open_layout(entry.render_object().kind());
             let result = entry.layout_leaf_only_tracking(
                 constraints,
                 arena.text.source(id),
@@ -1319,6 +1373,7 @@ fn layout_subtree_borrowed_impl(
                 &mut dry_invalidated,
                 &mut provisional,
             );
+            drop(work);
             if dry_invalidated {
                 arena.record_dry_cache_invalidation(id);
             }
@@ -1471,6 +1526,7 @@ fn layout_subtree_borrowed_impl(
         // depth-first and synchronous), which is what the flag below records.
         let events_before = arena.degradation_count();
         let render_object = entry.render_object_mut();
+        let work = arena.open_layout(render_object.kind());
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0287: perform_layout runs contained; a panic poisons the node"
@@ -1478,6 +1534,7 @@ fn layout_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(&mut ctx)
         }));
+        drop(work);
         if ctx.dry_cache_invalidated {
             entry.state_mut().clear_dry_layout_cache();
             arena.record_dry_cache_invalidation(id);
@@ -1788,7 +1845,7 @@ fn layout_sliver_subtree_borrowed_impl(
     // the mark the viewport contributes walks UPWARD — it can never reach a
     // boundary below it. Without this, retained painting would reuse stale
     // sliver content.
-    arena.note_laid_out();
+    arena.note_laid_out(id);
     if is_repaint_boundary {
         arena.laid_out.borrow_mut().push(id);
     }
@@ -1917,6 +1974,7 @@ fn layout_sliver_subtree_borrowed_impl(
         // See the box twin: the delta over this call is this subtree's.
         let events_before = arena.degradation_count();
         let render_object = entry.render_object_mut();
+        let work = arena.open_layout(render_object.kind());
         #[expect(
             clippy::disallowed_methods,
             reason = "ADR-0287: a sliver's perform_layout runs contained; a panic poisons the node"
@@ -1924,6 +1982,7 @@ fn layout_sliver_subtree_borrowed_impl(
         let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             render_object.perform_layout_raw(&mut ctx)
         }));
+        drop(work);
         let geometry = match unwind_result {
             Ok(inner) => inner?,
             Err(payload) => {

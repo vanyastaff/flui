@@ -27,6 +27,16 @@ host.
   `system_motion_change_reaches_media_query_and_the_clock` exercises actual
   frame sampling, inherited publication and late presentation seeds.
 
+- **A window reads its user's preferences through what is emulated in it.** `presentation::emulated`
+  holds a text scale, a brightness, a motion preference and a contrast over the host's, and nothing of
+  the host's is saved: the end takes the value away, and the window reads the latest report
+  ([ADR-0605](../../docs/adr/ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md) §1).
+  `effective_sizing` alone decides how a window sizes its text (the emulated scale, else the installed
+  `TextSizingSource`, else the reported scale), for a report, a set and a source installed or withdrawn;
+  the application's motion policy stands over all of them.
+  `an_emulated_scale_stands_over_an_installed_source` and
+  `the_window_reads_its_hosts_latest_report_once_its_lease_ends`.
+
 - **Sampling failure preserves independent progress.** Each presentation owns
   its sampling provenance, first failure and independent publication blocker
   ([ADR-0199](../../docs/adr/ADR-0199-presentation-sampling-recovery.md)). All
@@ -659,6 +669,10 @@ The frame drains deferred arena decisions and queued pointer motion in
 presentation insertion order. Each phase has its own containment boundary:
 a failing callback does not suppress the remaining motion or a sibling's
 accepted work, and the first failure resumes after the input pass completes.
+The decisions that a turn itself leaves (a build unmounted a recognizer that held a
+contest, a post-frame callback or a task cancelled one) are drained where the turn
+ends, whether or not it drew a frame: nothing else comes back for them on a still
+screen (`a_contest_a_build_leaves_is_settled_in_its_turn`).
 Ambient hover refresh uses each presentation's own hit-test tree only when
 that tree's terminal revision has been acknowledged. A failed or uncommitted
 sibling supplies neither another window's tree nor a reason to skip a
@@ -1179,7 +1193,7 @@ a `Lease<DriverHolds>` in the driver's seat and up to `MAX_WINDOW_OBSERVERS` (7)
 and at most `MAX_RUNTIME_LEASES` (256) leases of any role, the 257th open refused `busy`. A
 lease holds its perf span, its recordings (at most 4, and observers at most 6 of a runtime's 8,
 so a driver's start finds a place) and its subscriptions (at most 16); the driver's also holds
-the clock rate it set, and its synthetic input, held acts and queued injections are kept by
+the clock rate it set and whether it emulates the preferences of the window, and its synthetic input, held acts and queued injections are kept by
 `AgentInput` and `HeldActs` under its `LeaseId`; `session.holds` reads all of it through
 `Leases::record_of`, which names every field of the lease's holds, and `AgentInput::held_by`.
 `Leases::overlay` names the lease whose build
@@ -1194,7 +1208,7 @@ room and a command's send allocates nothing. Ending a lease (`WindowLease::end` 
 which never unwinds) sends `UiCommand::AgentLeaseEnd` with that place, which follows every call
 the lease sent; the drain gives the place back when it takes the end. `AgentSide::end_lease`
 takes the lease out of the table first, then releases each item contained (`FirstPanic`): the
-clock's own rate, the overlay it set, its input, its parked requests answered `gone`, its span,
+clock's own rate, the preferences it emulated, the overlay it set, its input, its parked requests answered `gone`, its span,
 its recordings and subscriptions, then the end of its stream; a release that redraws marks frame
 demand. A close, and the runtime's drop as it withdraws each window, end every lease through
 `AgentSide::end_leases_of` before the jobs parked on it are answered `gone`: each recording's
@@ -1212,7 +1226,8 @@ falls behind has the overflow counted and the next line that fits is preceded by
 (`SemanticsOwner::derive_locator_wire`, ADR-0497). A
 `element.perform_action` whose target is a locator resolves it in the same owner turn that runs the
 action, so the element acted on is the one the locator matched on the tree the action starts on:
-no match is `not_found` (retry when it appears), and a strict pick that matches several is
+while nothing matches it is held as a gesture is, and answers `not_found` (retry when it appears) at
+its deadline, and a strict pick that matches several is
 `ambiguous` with the outlines of up to 10 candidates. An actionability job runs three steps, none inside another's borrow: the semantics owner
 says where the pointer would land (`actionability_point`), the render tree's pointer hit-test runs
 there (render objects are user code, so never under a semantics borrow), and the owner reads the
@@ -1244,7 +1259,8 @@ appeared, capped at 256 entries with `truncated`. A presentation that closes fir
 owed reading with the effect its handler answered, and `readback_failed` when a
 snapshot was asked for. A gesture's answer waits in the same place for the frame after its input
 or its semantics action, and carries the end of its act's promise (the deadline, and the time its
-input takes to play past it): an owner turn without a frame a frame's time past it answers it
+input takes to play past it; for a semantics action, which has run, a second from then in a window
+that draws and no time in one that does not): an owner turn without a frame a frame's time past it answers it
 without the reading (`UiRuntime::expire_act_reads`), and that instant wakes the owner, so a window
 that stops drawing after the input played still answers by the deadline; in a window that draws,
 the drain that opens a host's wake leaves the reading to that wake's frame (`Frameless`, below).
@@ -1433,6 +1449,12 @@ lease in its role, opened on the window's first call (`Leases` in `agent/dispatc
 counts a gesture's act timeout and the time its input plays in the reply's deadline
 (`Routed::holds_for`). Pinned by `tests/contracts/agent_gestures.rs` and
 `tests/contracts/agent_gesture_unwinding.rs`.
+
+`element.perform_action` is held the same way until its element is there, for its own timeout, and then
+asked of it at once: a screen reader does an action without a look at whether a pointer would reach the
+element, so none of a gesture's checks are made. It takes a place among the held acts while it is asked,
+so a window that holds its most refuses it (`Checks::Attached`; pinned by
+`a_command_waits_for_its_element` in `flui-testing`).
 
 **Acts that type.** `element.type_text`, and `element.press_keys` with a target, are held as a
 gesture is, and then until their target holds the keyboard focus (`agent_typing.rs`, ADR-0400 §2).
@@ -1680,17 +1702,19 @@ text a render object describes itself with is in no answer; pinned by
 own: `unnamed`, `target_size`, `unreachable` and `no_keyboard` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
 `audit_target_size` (by `flui-rendering`'s `PipelineOwner::revealed_size`), `audit_unreachable` and `audit_no_keyboard` over the committed tree, `content_overflow` and `text_cut`
 are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `off_centre` is its
-`PipelineOwner::labels_off_centre` for the controls of `SemanticsOwner::pressed_controls`, and `text_contrast` its
+`PipelineOwner::labels_off_centre` for the controls of `SemanticsOwner::pressed_controls`, `near_miss` its
+`PipelineOwner::near_misses`, and `text_contrast` its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
-drops). `no_alternative` (`agent_audit/gestures.rs`, ADR-0596) takes the shown pointer targets from the
+drops). `same_name` is `SemanticsOwner::audit_same_name`, and `covered` `audit_covered`, given a hit test that
+says which of two controls a press comes to. `no_alternative` (`agent_audit/gestures.rs`, ADR-0596) takes the shown pointer targets from the
 pipeline (`PipelineOwner::shown_pointer_targets`), asks their handlers what they take with the pipeline
 borrowed by nobody (`PressProbe::gestures`), and gives `SemanticsOwner::audit_no_alternative` the claims.
 The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame, `no_alternative`, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+before the first applied frame, `no_alternative`, `off_centre`, `near_miss` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
 the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
 beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control
@@ -1733,8 +1757,20 @@ app's code bounds.
 the `worst` frames asked for and refuses a second start through the same lease `invalid_argument`;
 `perf.stop` through a lease with no span is `invalid_argument` and touches no other
 span. A span goes when its lease ends, and
-a closed window drops its spans with its slot. With no span running a frame pays one borrow per
-presentation. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
+a closed window drops its spans with its slot.
+A span that asks with `timeline` holds the window's time line (`agent_perf/time_line.rs`,
+ADR-0603): one `WorkTrack` the window's build owner and pipeline owner write each build, layout,
+paint and pass to, and a journal of what became of each segment's frame. The spans hold it and the
+window's agent slot holds it weakly, so the first asking span makes it, a later one joins it and
+it goes with the last. The frame path tells it through `AgentSide::frame_fact` that a
+segment began, the making of its scene began and ended, it ended, its frame was handed over under an
+epoch, an epoch was counted under a frame number,
+and the steps and passes the sink timed, which the runtime asks of the sink only while
+`AgentSide::times_frames`. `perf.read` answers one journal after `since` and takes nothing, so a
+read asked again answers the same; it is refused `invalid_argument` through a lease whose span
+asked for no time line. Pinned by `tests/contracts/agent_time_line.rs` and
+`src/ui_runtime/tests/agent_time_line.rs`. With no span running, a frame of a window an agent
+serves pays one borrow of its lease table and, at each of those facts, one of its agent slot. Pinned by `src/ui_runtime/tests/agent_perf.rs` and `tests/contracts/agent_perf.rs`.
 
 **Enablement.** Every window handle shares one `SemanticsHandle`, so semantics are
 collected while any clone lives, whatever assistive technology does; the tree an agent reads is
@@ -2078,8 +2114,9 @@ frame's span carries the interval of the window it is produced for
 `WindowPace` with its haptics host, whose frame deadline is ADR-0212's metric:
 `flui_interaction::haptic_frame_deadline` multiplies that interval by the
 preset's factor, and a period that is unknown or whose product overflows uses the 60 Hz
-fallback with a diagnostic (`unknown_refresh_period_uses_the_60_hz_fallback`). No tick or
-media-query field carries the period: nothing in animation reads it from there.
+fallback with a diagnostic (`unknown_refresh_period_uses_the_60_hz_fallback`). The frame tick
+carries that interval for one reader, a run that answers an input (`animate_to_at_once`, `animate_with_at_once`), whose
+first step it is; no media-query field carries it.
 
 ### A presentation owns the cadence its tracks are sampled and hit on
 

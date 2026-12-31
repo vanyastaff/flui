@@ -1,7 +1,7 @@
 //! Whose turn it is among the calls a client asked for.
 //!
 //! A call is made once every one before it was answered, so that a read finds what the act before it
-//! did. One that only waits is asked of the app in its turn as well, and then stands apart: it holds up
+//! did. One that only waits is queued in the app in its turn as well, and then stands apart: it holds up
 //! none of those after it, which may bring about what it waits for.
 
 use std::collections::VecDeque;
@@ -128,7 +128,7 @@ impl Turns {
         })
     }
 
-    /// Lets the calls after the wait `ticket` go on: the app is being asked for it.
+    /// Lets the calls after the wait `ticket` go on: the app queued it.
     pub(super) fn stands_apart(&mut self, ticket: u64) {
         let mut under_way = self.under_way.iter_mut();
         if let Some(wait) = under_way.find(|call| call.ticket == ticket) {

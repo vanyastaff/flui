@@ -79,10 +79,12 @@ fn cell_means(row_major: &[f32], width: usize, height: usize) -> Vec<f32> {
 
 /// ADR-0470 §4: a gradient from `#202020` to `#242424` across 1024 pixels on an
 /// 8-bit target dithers, so the mean of each 8x8 cell tracks the exact ramp within
-/// `0.125` of a code step where rounding alone is off by up to `0.5`. The dither is
-/// sign-preserving and not clamped: an extended stop keeps its range on a float
-/// target. The presentation blit does not dither, so the capture reads the
-/// working target's values.
+/// `0.225` of a code step where rounding alone is off by up to `0.5`: 0.1 since noise of 0.4 of
+/// a step (ADR-0525 §4) leaves a colour as near to a code as that alone, 0.1 since Direct3D
+/// lets a card round a colour 0.6 of a step away, and the rest for a cell of 64 pixels. The
+/// dither is sign-preserving and not clamped: an extended stop keeps its range on a float
+/// target. The presentation blit does not dither, so the capture reads the working target's
+/// values.
 #[test]
 fn a_dithered_ramp_tracks_the_exact_ramp() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -130,8 +132,8 @@ fn a_dithered_ramp_tracks_the_exact_ramp() {
         worst_cell = worst_cell.max((mean - expected).abs());
     }
     assert!(
-        worst_cell <= 0.125,
-        "each 8x8 cell's mean is within 0.125 of a code step of the exact ramp: {worst_cell}"
+        worst_cell <= 0.225,
+        "each 8x8 cell's mean is within 0.225 of a code step of the exact ramp: {worst_cell}"
     );
     // Undithered, a pixel rounds to the nearest step: some cells sit near a half step off.
     let rounded_worst = (0..WIDTH / 8)
@@ -521,8 +523,24 @@ fn screen_over_a_highlight_keeps_what_is_above_one() {
 /// `1.0 * c + 1.5 * (1 - c)`. An image with a colour filter brings none, as each filter answers
 /// at most 1.0.
 ///
-/// Red-check: draw `Screen` by `fs_main` over a float target, or hold the source to 1.0 after its
-/// coverage has scaled it.
+/// Red-check: draw `Screen` by `fs_main` over a float target.
+/// ```diff
+/// src/pipelines/variants.rs
+/// -        "fs_screen"
+/// +        "fs_main"
+/// ```
+/// Hold the source of a fill to 1.0 after its coverage has scaled it.
+/// ```diff
+/// src/shaders/include/fragment_folded.wgsl
+/// -    return min(premultipliedSource(shaded), vec4<f32>(1.0)) * coverage;
+/// +    return min(premultipliedSource(shaded) * coverage, vec4<f32>(1.0));
+/// ```
+/// Or hold that of an image so.
+/// ```diff
+/// src/shaders/texture_image.wgsl
+/// -    return fold_coverage(min(sampledImage(in), vec4<f32>(1.0)), in);
+/// +    return min(fold_coverage(sampledImage(in), in), vec4<f32>(1.0));
+/// ```
 #[test]
 fn screen_of_two_highlights_is_white() {
     use flui_foundation::geometry::Point;
@@ -633,6 +651,11 @@ fn screen_of_two_highlights_is_white() {
 /// Red-check: clamp the colour to `0..=1` in `answeredColor` of `fragment_program_host.wgsl`. A
 /// software adapter stores the largest half float for a colour left unbounded there, so the last
 /// case tells that bound apart only on a device that stores infinity.
+/// ```diff
+/// src/shaders/fragment_program_host.wgsl
+/// -        clamp(color.rgb, vec3<f32>(-65504.0), vec3<f32>(65504.0)),
+/// +        clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)),
+/// ```
 #[test]
 fn a_program_answers_an_extended_colour() {
     use flui_foundation::geometry::Point;

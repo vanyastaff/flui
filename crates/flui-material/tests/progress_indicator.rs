@@ -5,29 +5,31 @@
 //!
 //! The tests on the scenario tester read the window's own frame registry through the causes it
 //! names: a ticker that runs keeps the window busy, and a controller registered but stopped asks
-//! for no frame, so it is not what they see. Two stay on the widget harness, each for what its
-//! subject is: a second frame registry on a clock of its own origin, and an indicator under a
-//! detached `VsyncScope`.
+//! for no frame, so it is not what they see.
 
 use flui_animation::__runtime::VsyncDriver;
 use std::time::Duration;
 
 use flui_protocol::wire::Role as WireRole;
-use flui_sdk::animation::{Cubic, Curve, MotionOverride, Vsync};
+use flui_sdk::animation::{Cubic, Curve, MotionClock, MotionOverride};
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::platform::{MotionPreference, SystemPreferences};
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Directionality, SizedBox, TickerMode};
-use flui_testing::a11y::Role;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-use crate::common::{LaidOut, lay_out_animated, tight};
 use flui_material::{LinearProgressIndicator, Theme, ThemeData};
 
 const WIDTH: f64 = 240.0;
 const HEIGHT: f64 = 4.0;
+
+/// In pixels, what a bar moves in the time between a time asked for and the tick of the display
+/// that shows it: one every 16.667 ms, so up to 0.04 ms after a time 60 Hz meets. In the tick
+/// before it a bar moves by whole pixels.
+const NEAR: f64 = 0.05;
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
@@ -48,121 +50,61 @@ fn expected_bars(t: f64) -> [(f64, f64); 2] {
     ]
 }
 
-/// The bars painted in the primary color, as `(left, right)` in pixels.
-fn painted_bars(laid: &LaidOut, primary: Color) -> Vec<(f64, f64)> {
-    laid.draw_ops()
-        .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::Rect { rect, paint } if paint.color == primary => {
-                Some((rect.left(), rect.right()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-struct Mounted {
-    laid: LaidOut,
-    vsync: Vsync,
-    primary: Color,
-}
-
-fn mount(indicator: LinearProgressIndicator) -> Mounted {
-    mount_in(TextDirection::Ltr, indicator)
-}
-
-fn mount_in(direction: TextDirection, indicator: LinearProgressIndicator) -> Mounted {
-    let theme = ThemeData::light();
-    let primary = theme.color_scheme.primary;
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            Directionality::new(direction, Theme::new(theme.clone(), indicator.clone())),
-        ),
-        tight(WIDTH, HEIGHT),
-        vsync.clone(),
-    );
-    let registrations = vsync.len();
-    let next = Vsync::new();
-    laid.pump_widget(VsyncScope::new(
-        next.clone(),
-        Directionality::new(direction, Theme::new(theme.clone(), indicator.clone())),
-    ));
-    assert!(
-        vsync.is_empty(),
-        "retained progress state leaves its old registry"
-    );
-    assert_eq!(next.len(), registrations);
-    laid.pump_widget(VsyncScope::new(
-        vsync.clone(),
-        Directionality::new(direction, Theme::new(theme, indicator)),
-    ));
-    assert!(next.is_empty());
-    // The first tick anchors the repeating run at virtual time zero.
-    laid.pump_for(Duration::ZERO);
-    Mounted {
-        laid,
-        vsync,
-        primary,
-    }
-}
-
-fn assert_bars(mounted: &Mounted, t: u64) {
-    let painted = painted_bars(&mounted.laid, mounted.primary);
-    let expected: Vec<(f64, f64)> = expected_bars(t as f64)
-        .into_iter()
-        .filter(|(tail, head)| head > tail)
-        .map(|(tail, head)| (tail * WIDTH, head * WIDTH))
-        .collect();
-    assert_eq!(painted.len(), expected.len(), "{t} ms: {painted:?}");
-    for (bar, want) in painted.iter().zip(&expected) {
-        assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
-            "{t} ms: painted {bar:?}, expected {want:?}"
-        );
-    }
-}
-
-/// Stays on the widget harness: it hands the indicator a second frame registry driven on a
-/// clock of its own origin (`VsyncDriver`), where its first tick keeps the painted phase; the
-/// frame registries of a scenario window share the window's clock. It is also the test that
-/// moves the retained indicator to a new registry and back as it mounts.
+/// The bars run through Material 3's cycle on the window's clock.
 pub fn indeterminate_bars_follow_the_published_timing() {
-    let mut mounted = mount(LinearProgressIndicator::new());
+    let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
     let mut now = 0;
     // A delay's plateau, a run's end, both bars at once, the second bar
     // alone, and the next cycle's start.
-    for t in [1, 200, 250, 1000, 1100, 1250, 1600, 1749, 1750, 1751, 1950] {
-        mounted.laid.pump_for(ms(t - now));
-        now = t;
-        assert_bars(&mounted, t % 1750);
+    for at in [50, 200, 250, 1000, 1100, 1250, 1600, 1700, 1800, 1950] {
+        t.pump_for(ms(at - now));
+        now = at;
+        assert_bars_at(&mut t, at % 1750);
     }
-    assert_eq!(mounted.vsync.len(), 1);
+    t.finish_unchecked(RUNS);
+}
 
-    let driver = VsyncDriver::new();
-    let next = driver.vsync().clone();
-    mounted.laid.pump_widget(VsyncScope::new(
-        next,
-        Directionality::new(
-            TextDirection::Ltr,
-            Theme::new(ThemeData::light(), LinearProgressIndicator::new()),
-        ),
-    ));
-    assert!(mounted.vsync.is_empty());
-    assert_bars(&mounted, 200);
-    // A new registry may have a different clock origin. Its first tick
-    // preserves the painted phase; subsequent ticks advance from there.
-    driver.tick_all(
-        &flui_sdk::animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.0)),
+/// A mounted indicator moves to the frame registry its scope names, and leaves the one it had. A
+/// new registry may count from another instant: its first tick keeps the phase that is painted,
+/// and the next ones move on from there.
+pub fn a_retained_indicator_moves_to_another_registry_in_its_phase() {
+    let (first, second) = (VsyncDriver::new(), VsyncDriver::new());
+    let tick = |driver: &VsyncDriver, seconds: f64| {
+        driver.tick_all(&MotionClock::new().frame(Duration::from_secs_f64(seconds)));
+    };
+    let under = |driver: &VsyncDriver| {
+        VsyncScope::new(
+            driver.vsync().clone(),
+            view(TextDirection::Ltr, LinearProgressIndicator::new()),
+        )
+    };
+    let mut t = Tester::mount_in(under(&first), window());
+    assert_eq!(first.vsync().len(), 1);
+    tick(&first, 0.0);
+    tick(&first, 0.2);
+    t.pump();
+    assert_bars_at(&mut t, 200);
+
+    t.replace_root(under(&second));
+    assert!(first.vsync().is_empty(), "it leaves its old registry");
+    assert_eq!(second.vsync().len(), 1);
+    assert_bars_at(&mut t, 200);
+    tick(&second, 50.0);
+    t.pump();
+    assert_bars_at(&mut t, 200);
+    tick(&second, 50.25);
+    t.pump();
+    assert_bars_at(&mut t, 450);
+
+    t.replace_root(under(&first));
+    assert!(second.vsync().is_empty(), "and the one it moved to");
+    assert_eq!(first.vsync().len(), 1);
+    t.replace_root(SizedBox::shrink());
+    assert!(
+        first.vsync().is_empty(),
+        "an unmounted indicator is in none"
     );
-    mounted.laid.pump_for(Duration::ZERO);
-    assert_bars(&mounted, 200);
-    driver.tick_all(
-        &flui_sdk::animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.25)),
-    );
-    mounted.laid.pump_for(Duration::ZERO);
-    assert_bars(&mounted, 450);
+    t.finish();
 }
 
 /// The light theme's primary color, which the bars paint in.
@@ -191,11 +133,12 @@ fn mount_bar(direction: TextDirection, indicator: LinearProgressIndicator) -> Te
 fn bars(t: &mut Tester) -> Vec<(f64, f64)> {
     let primary = primary();
     t.frame()
-        .draw_list()
+        .shown_commands()
         .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::Rect { rect, paint } if paint.color == primary => {
-                Some((rect.left(), rect.right()))
+        .filter_map(|shown| match &shown.command.op {
+            DrawOp::RRect { rrect, paint } if paint.color == primary => {
+                let bar = shown.command.payload(*rrect).rect;
+                Some((bar.left(), bar.right()))
             }
             _ => None,
         })
@@ -213,7 +156,7 @@ fn assert_bars_at(t: &mut Tester, at: u64) {
     assert_eq!(painted.len(), expected.len(), "{at} ms: {painted:?}");
     for (bar, want) in painted.iter().zip(&expected) {
         assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            (bar.0 - want.0).abs() < NEAR && (bar.1 - want.1).abs() < NEAR,
             "{at} ms: painted {bar:?}, expected {want:?}"
         );
     }
@@ -316,11 +259,86 @@ pub fn right_to_left_progress_starts_at_the_right() {
     assert_eq!(painted.len(), 2, "{painted:?}");
     for (bar, want) in painted.iter().zip(&expected) {
         assert!(
-            (bar.0 - want.0).abs() < 1e-6 && (bar.1 - want.1).abs() < 1e-6,
+            (bar.0 - want.0).abs() < NEAR && (bar.1 - want.1).abs() < NEAR,
             "painted {bar:?}, expected {want:?}"
         );
     }
     t.finish_unchecked(RUNS);
+}
+
+/// The raster side moves the bars with no frame of the tree, and the tree goes on from where they
+/// stood, at the same places, once durations are scaled.
+pub fn the_bars_move_without_the_tree_and_with_it_alike() {
+    let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
+    for _ in 0..2 {
+        t.pump_for(ms(550));
+        let made = t.frame().report().pipeline.frames_produced;
+        assert_eq!(made, 0, "the tree made a frame");
+    }
+    assert_bars_at(&mut t, 1100);
+
+    // It goes on from where it stood at the frame that takes it over, at half the speed.
+    let shown = |t: &mut Tester| {
+        let at = t.frame().shown_at().expect("a frame is shown");
+        at.as_nanos() / 1_000_000
+    };
+    let before = shown(&mut t);
+    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+    t.platform()
+        .set_system_preferences(SystemPreferences::default().with_motion(slowed));
+    t.pump_for(ms(16));
+    let taken_over = 1100 + shown(&mut t) - before;
+    assert_bars_at(&mut t, taken_over);
+    t.pump_for(ms(240));
+    let made = t.frame().report().pipeline.frames_produced;
+    assert!(made > 0, "nobody moved the bars");
+    assert_bars_at(&mut t, taken_over + 120);
+    t.finish_unchecked(RUNS);
+}
+
+/// In a box higher than the indicator the bars are as thick as their track and lie on it, whoever
+/// draws them.
+pub fn the_bars_are_as_thick_as_the_track_in_a_higher_box() {
+    let scheme = ThemeData::light().color_scheme;
+    let colors = [scheme.primary, scheme.secondary_container];
+    let sides = |t: &mut Tester, state: &str| {
+        let shown = t.frame().shown_commands();
+        let mut seen = [0; 2];
+        for shown in shown {
+            let DrawOp::RRect { rrect, paint } = &shown.command.op else {
+                continue;
+            };
+            let Some(of) = colors.iter().position(|color| *color == paint.color) else {
+                continue;
+            };
+            let rect = shown.command.payload(*rrect).rect;
+            seen[of] += 1;
+            assert_eq!(
+                (rect.top(), rect.bottom()),
+                (8.0, 12.0),
+                "{state}: {rect:?}"
+            );
+        }
+        assert!(seen.iter().all(|seen| *seen > 0), "{state}: {seen:?}");
+    };
+    for (value, state) in [(Some(0.5), "determinate"), (None, "by the raster side")] {
+        let indicator = LinearProgressIndicator::new().value(value);
+        let higher = TestWindow::new(WindowSpec::new(WIDTH as u32, 20));
+        let mut t = Tester::mount_in(view(TextDirection::Ltr, indicator), higher);
+        t.pump_for(ms(1100));
+        sides(&mut t, state);
+        if value.is_none() {
+            let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+            t.platform()
+                .set_system_preferences(SystemPreferences::default().with_motion(slowed));
+            t.pump_for(ms(16));
+            sides(&mut t, "by the tree");
+            t.platform().set_motion(MotionOverride::Reduce);
+            t.pump_for(ms(16));
+            sides(&mut t, "still");
+        }
+        t.finish_unchecked(RUNS);
+    }
 }
 
 /// With both bars on the track, the track stops a gap short of each of them on either side.
@@ -337,11 +355,12 @@ pub fn the_track_is_cut_around_both_indeterminate_bars() {
         t.pump_for(ms(1100));
         let painted: Vec<(f64, f64)> = t
             .frame()
-            .draw_list()
+            .shown_commands()
             .into_iter()
-            .filter_map(|command| match command.op {
-                DrawOp::Rect { rect, paint } if paint.color == track => {
-                    Some((rect.left(), rect.right()))
+            .filter_map(|shown| match &shown.command.op {
+                DrawOp::RRect { rrect, paint } if paint.color == track => {
+                    let bar = shown.command.payload(*rrect).rect;
+                    Some((bar.left(), bar.right()))
                 }
                 _ => None,
             })
@@ -353,7 +372,7 @@ pub fn the_track_is_cut_around_both_indeterminate_bars() {
         assert_eq!(painted.len(), expected.len(), "{direction:?}: {painted:?}");
         for (piece, want) in painted.iter().zip(&expected) {
             assert!(
-                (piece.0 - want.0).abs() < 1e-6 && (piece.1 - want.1).abs() < 1e-6,
+                (piece.0 - want.0).abs() < NEAR && (piece.1 - want.1).abs() < NEAR,
                 "{direction:?}: painted {piece:?}, expected {want:?}"
             );
         }
@@ -496,46 +515,41 @@ pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
         t.finish();
     }
     fn detached_scope() {
-        let vsync = Vsync::new();
-        let theme = ThemeData::light();
-        let indicator = Theme::new(theme.clone(), LinearProgressIndicator::new());
-        let mut laid = lay_out_animated(
-            VsyncScope::detached(TickerMode::new(indicator)),
-            tight(WIDTH, HEIGHT),
-            vsync.clone(),
-        );
-        laid.set_motion_override(MotionOverride::Full);
-        laid.pump_for(Duration::ZERO);
-        let stopped = painted_bars(&laid, theme.color_scheme.primary);
-        assert!(
-            !stopped.is_empty(),
+        let indicator = || {
+            TickerMode::new(Theme::new(
+                ThemeData::light(),
+                LinearProgressIndicator::new(),
+            ))
+        };
+        let mut t = Tester::mount_in(VsyncScope::detached(indicator()), window());
+        t.platform().set_motion(MotionOverride::Full);
+        t.pump();
+        let stopped = bars(&mut t);
+        assert_eq!(
+            stopped,
+            [(90.0, 150.0)],
             "initially inactive loading needs visible busy feedback"
         );
-        assert_eq!(stopped, [(90.0, 150.0)]);
-        laid.pump_for(ms(500));
-        assert_eq!(painted_bars(&laid, theme.color_scheme.primary), stopped);
-        laid.enable_semantics();
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics enabled");
-        let node = tree
-            .find_by_label("Loading")
-            .expect("loading label retained");
-        assert_eq!(node.role(), Role::ProgressIndicator);
-        assert_eq!(node.value(), None);
-        laid.pump_widget(VsyncScope::new(
-            vsync.clone(),
-            TickerMode::new(Theme::new(theme.clone(), LinearProgressIndicator::new())),
-        ));
-        laid.pump_for(Duration::ZERO);
-        let resumed = painted_bars(&laid, theme.color_scheme.primary);
-        laid.pump_for(ms(200));
+        t.pump_for(ms(500));
+        assert_eq!(bars(&mut t), stopped);
+        assert_eq!(announced(&mut t, "Loading"), None);
+        let driver = VsyncDriver::new();
+        let tick = |t: &mut Tester, at: Duration| {
+            driver.tick_all(&MotionClock::new().frame(at));
+            t.pump();
+        };
+        t.replace_root(VsyncScope::new(driver.vsync().clone(), indicator()));
+        tick(&mut t, Duration::ZERO);
+        let resumed = bars(&mut t);
+        tick(&mut t, ms(200));
         assert_ne!(
-            painted_bars(&laid, theme.color_scheme.primary),
+            bars(&mut t),
             resumed,
             "binding or enabling the retained indicator restores motion"
         );
-        laid.pump_widget(VsyncScope::new(vsync.clone(), SizedBox::shrink()));
-        assert!(vsync.is_empty());
+        t.replace_root(VsyncScope::new(driver.vsync().clone(), SizedBox::shrink()));
+        assert!(driver.vsync().is_empty());
+        t.finish();
     }
     crate::common::run_cases(&[
         ("disabled mode", disabled_mode),
