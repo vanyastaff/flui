@@ -158,7 +158,7 @@ type Places = Rc<RefCell<Vec<(f64, f64)>>>;
 const ERASES: f64 = -1.0;
 
 /// A window over one row that paints its first child, a repaint boundary over strip 0, at each of
-/// `places` with its second, strip 1 in a group of its own, over it each time at 40 down; then a leader there, and a follower of it.
+/// `places` with its second, strip 1 in a group of its own, over them at 40 down; then a leader there, and a follower of it.
 fn boundary_at(places: &Places) -> Stage {
     let mut strips = Strips::default();
     let boundary = box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next());
@@ -177,8 +177,8 @@ fn boundary_at(places: &Places) -> Stage {
             ctx.with_opacity(group, |ctx| {
                 ctx.paint_child_at(0, Offset::new(0.0, down));
             });
-            ctx.paint_child_at(1, Offset::new(0.0, 40.0));
         }
+        ctx.paint_child_at(1, Offset::new(0.0, 40.0));
         ctx.paint_child_at(2, Offset::new(0.0, 40.0));
         ctx.paint_child(3);
     });
@@ -275,7 +275,7 @@ fn a_boundary_painted_twice_stands_at_its_last_place_that_shows() {
             let own = GroupComposite::new(alpha, BlendMode::SrcOver);
             let count = seen.iter().filter(|&&group| group == own).count();
             let scopes = painted.iter().filter(|&&(_, scope)| scope == alpha).count();
-            assert_eq!(count, painted.len() + scopes, "{painted:?}: {seen:?}");
+            assert_eq!(count, 1 + scopes, "{painted:?}: {seen:?}");
         }
     }
 }

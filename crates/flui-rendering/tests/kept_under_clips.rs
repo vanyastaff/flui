@@ -5,7 +5,7 @@
 //! whole tree.
 
 use flui_foundation::geometry::{Matrix4, Rect};
-use flui_objects::RenderTransform;
+use flui_objects::{RenderFlex, RenderTransform};
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node};
 use flui_semantics::{
@@ -14,7 +14,7 @@ use flui_semantics::{
 };
 
 use crate::kept_semantics::{
-    down, edit_container, labels, leaf, move_to, page, published, relabel, semantics, walked,
+    down, edit_container, labels, leaf, mark, move_to, page, published, relabel, semantics, walked,
 };
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf, labelled};
 
@@ -517,5 +517,53 @@ fn a_row_with_more_to_cut_than_its_rect_is_described_again() {
             whole = whole.max(walked(&run).0);
         }
         assert!(whole > 3, "{name}: a cut row is walked");
+    }
+}
+
+/// Rows of a scrollable, at random places under a clip of random height and changed at random: each
+/// pass publishes what a walk of the whole tree does. A row an edge cuts while a larger subtree is
+/// kept is cut there again when its own record, made before that, is the one asked.
+///
+/// Red-check: trust the arena to have a row as its own record does.
+/// ```diff
+/// src/pipeline/owner/semantics/kept.rs
+/// -            let is_cut_anew = node.facts.follows_clips && !edges_meet(&in_arena, &recorded);
+/// +            let is_cut_anew = false;
+/// ```
+#[test]
+fn rows_cut_at_random_are_what_a_whole_walk_publishes() {
+    const ROWS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+    for seed in 0..60_u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let rows = ROWS.iter().fold(
+            box_node(Mounted::new(RenderFlex::column())),
+            |column, row| column.child(leaf(row)),
+        );
+        let mut run = revealable(rows.label("rows"));
+        for _ in 0..40 {
+            for _ in 0..=next(2) {
+                match next(5) {
+                    0 => {
+                        let row = ROWS[next(6) as usize];
+                        relabel(&mut run, row, ["one", "two"][next(2) as usize]);
+                    }
+                    1 => {
+                        let (top, bottom) = (next(30) as f64, 60.0 + next(60) as f64);
+                        edit_container(&mut run, "holder", |holder| {
+                            holder.paint_clip = Some(Rect::from_ltrb(0.0, top, 200.0, bottom));
+                        });
+                    }
+                    2 => mark(&mut run, "rows"),
+                    _ => move_to(&mut run, "content", down(next(140) as f64 - 40.0)),
+                }
+            }
+            run.pump();
+        }
     }
 }

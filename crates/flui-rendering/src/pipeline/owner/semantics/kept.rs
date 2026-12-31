@@ -185,23 +185,34 @@ impl ChildPlace<'_> {
         if last.marks.contains(self.id) {
             return None;
         }
-        let holds = record.holds_for(self)?;
-        let mut fragments = record.contribution(self.at(), last.arena, scratch)?;
+        let (holds, fragments) = self.as_cut_here(record, last.arena, scratch)?;
         let cut = match holds {
             Holds::Whole => None,
-            Holds::ButForPaintClip => {
-                for fragment in &mut fragments.nodes {
-                    if let SemanticsFragment::Formed(SemanticsChild::Kept(kept)) = fragment {
-                        let left = self.above.clips.apply(kept.reveal_rect, true);
-                        kept.rect = left.rect;
-                        kept.facts.is_shown = left.is_shown;
-                        kept.is_cut_anew = true;
-                    }
-                }
-                Some(SubtreeRecord::of(self, &fragments)?)
-            }
+            Holds::ButForPaintClip => Some(SubtreeRecord::of(self, &fragments)?),
         };
         Some(Kept { fragments, cut })
+    }
+
+    /// What `record` of the child contributes where the child stands and as the clips cut it there.
+    fn as_cut_here<'f>(
+        self,
+        record: &SubtreeRecord,
+        arena: &SemanticsTree,
+        scratch: &'f FrameArena,
+    ) -> Option<(Holds, SemanticsFragments<'f>)> {
+        let holds = record.holds_for(self)?;
+        let mut fragments = record.contribution(self.at(), arena, scratch)?;
+        if holds == Holds::ButForPaintClip {
+            for fragment in &mut fragments.nodes {
+                if let SemanticsFragment::Formed(SemanticsChild::Kept(kept)) = fragment {
+                    let left = self.above.clips.apply(kept.reveal_rect, true);
+                    kept.rect = left.rect;
+                    kept.facts.is_shown = left.is_shown;
+                    kept.is_cut_anew = true;
+                }
+            }
+        }
+        Some((holds, fragments))
     }
 
     /// Whether the child stands exactly where its record was made, was not laid out since and has its
@@ -214,13 +225,14 @@ impl ChildPlace<'_> {
         })
     }
 
-    /// What the record of the child says it contributes, when its nodes are in `arena`.
+    /// What the record of the child says it contributes where it stands, when its nodes are in `arena`.
     pub(super) fn read<'f>(
         self,
         arena: &SemanticsTree,
         scratch: &'f FrameArena,
     ) -> Option<SemanticsFragments<'f>> {
-        self.record?.contribution(self.at(), arena, scratch)
+        let (_, fragments) = self.as_cut_here(self.record?, arena, scratch)?;
+        Some(fragments)
     }
 
     /// Whether the child, whose parent nothing changed about, contributes to it what it did:
@@ -319,6 +331,11 @@ struct RecordedNode {
     identity: AccessibilityNodeId,
     /// Where the arena has it, once the pass that recorded it is over.
     id: Option<SemanticsId>,
+    /// What the clips left of the node, from the subtree's translation.
+    ///
+    /// The arena may have it cut otherwise since: a pass that keeps a larger subtree cuts the nodes
+    /// listed in that one's record, and the records inside it stay as they were.
+    rect: Rect<f64>,
     /// Where the node's space lies from the subtree's translation.
     space: Offset,
     facts: NodeFacts,
@@ -367,6 +384,7 @@ impl SubtreeRecord {
                 SemanticsFragment::Formed(SemanticsChild::Kept(kept)) => Some(RecordedNode {
                     identity: kept.identity,
                     id: Some(kept.id),
+                    rect: kept.rect.translate_offset(-child.at()),
                     space: Offset::ZERO,
                     facts: kept.facts.clone(),
                 }),
@@ -374,6 +392,7 @@ impl SubtreeRecord {
                     SemanticsSource::Render(id) => Some(RecordedNode {
                         identity: AccessibilityNodeId::from(id),
                         id: None,
+                        rect: built.rect.translate_offset(-child.at()),
                         space: Offset::ZERO,
                         facts: NodeFacts {
                             contained: built.contained,
@@ -462,14 +481,17 @@ impl SubtreeRecord {
         for node in &self.nodes {
             let (id, kept) = node.find(arena)?;
             let window = at + node.space;
+            let in_arena = kept.rect().translate_offset(window);
+            let recorded = node.rect.translate_offset(at);
+            let is_cut_anew = node.facts.follows_clips && !edges_meet(&in_arena, &recorded);
             nodes.push(SemanticsFragment::Formed(SemanticsChild::Kept(KeptNode {
                 id,
                 identity: node.identity,
                 window,
                 origin: kept.origin(),
-                rect: kept.rect().translate_offset(window),
+                rect: if is_cut_anew { recorded } else { in_arena },
                 reveal_rect: kept.reveal_rect().translate_offset(window),
-                is_cut_anew: false,
+                is_cut_anew,
                 facts: node.facts.clone(),
             })));
         }
@@ -511,7 +533,8 @@ impl SubtreeRecord {
 /// What the last passes recorded, by the child.
 ///
 /// A record is there only while the pass that made it is the last in which the child contributed
-/// anything else, so the nodes it names are in the arena as the record has them.
+/// anything else, so the nodes it names are in the arena as the record has them, but for what the
+/// clips left of them ([`RecordedNode::rect`]).
 #[derive(Debug, Default)]
 pub(in crate::pipeline::owner) struct KeptSubtrees {
     records: FxHashMap<RenderId, SubtreeRecord>,

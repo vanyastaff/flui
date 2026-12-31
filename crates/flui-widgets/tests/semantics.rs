@@ -3854,9 +3854,9 @@ fn a_transform_collapsed_to_scale_zero_grows_back() {
 /// ```
 /// ```diff
 /// /crates/flui-rendering/src/pipeline/owner/semantics/kept.rs
-/// -        let mut linear = transform.to_col_major_array();
-/// +        let _ = transform;
-/// +        let mut linear = [0.0_f64; 16];
+/// -    let mut linear = transform.m;
+/// +    let _ = transform;
+/// +    let mut linear = [0.0_f64; 16];
 /// ```
 pub(crate) fn a_moved_transform_moves_the_semantics_inside_it() {
     crate::common::cases::run_cases(

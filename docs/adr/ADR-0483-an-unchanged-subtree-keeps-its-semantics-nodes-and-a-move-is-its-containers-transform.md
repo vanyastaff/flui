@@ -125,7 +125,9 @@ A subtree that can be scrolled to and that only the paint clip leaves another pa
 all its nodes follow the clips: a node without children, whose merged content has an area inside its
 unclipped rect, under no clip of the subtree's own. The clip then decides nothing of it but its rect and whether
 it is shown. The pass works both out from the unclipped rect the node carries, gives them to the node
-in the arena and records the subtree as it is cut now. Any other subtree at the edge is walked.
+in the arena and records the subtree as it is cut now. The records of what lies inside the subtree stay
+as they were, so each has the rect it was made with, and a node the arena has cut otherwise is cut
+again when such a record is asked. Any other subtree at the edge is walked.
 
 The children that a parent only offsets, and clips nothing of, are all under one transform but for its
 translation, one set of clips and one context. The walk compares those with the record of the first of
