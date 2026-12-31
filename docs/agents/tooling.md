@@ -20,6 +20,10 @@ For `.github/`, `tools/`, `.claude/`, the Cargo manifests and the configuration 
   workflow already has, never behind a pull request label, and a step that is there takes in nothing
   that lasts more than seconds. The `checks` job compares the list with the workflows;
   `tools/pull-request-runs.sh > .github/pull-request-runs.txt` writes it.
+- **Each part of `ci.yml`'s `test` job stays within 20 minutes on a pull request**, judged by the
+  median of the last 20 pull-request runs. When a part crosses 20 minutes, tests move to `main`'s
+  four-hour full lane in the order [testing](../testing.md#nested-cargo-tests) sets, and any failure
+  they find there stays under the one-hour fix-or-revert rule (`AGENTS.md`).
 
 ## Rules a reader holds
 
