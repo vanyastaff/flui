@@ -1,10 +1,11 @@
-//! Cuts a tile of shapes into what is drawn of it: a mesh for each pick of a style.
+//! Cuts a tile of shapes into what is drawn of it: a mesh or a list of words for each pick of a style.
 
 use flui_sdk::geometry::Rect;
-use flui_sdk::painting::{AreaMesh, LineMesh, LineMeshBuilder};
+use flui_sdk::painting::{AreaMesh, LineMesh};
 
-use crate::mvt::{Kind, Layer, Parts, PointsLeft, ShapeTile, TileFault};
-use crate::style::{Pick, What};
+use crate::mvt::{Kind, Layer, Parts, PointsLeft, ShapeTile, TileFault, Value};
+use crate::names::{Name, Names};
+use crate::style::{Naming, Pick, What};
 
 /// How many points a tile of shapes is wide at its own level, which its meshes are in.
 pub(crate) const SIDE: f32 = 512.0;
@@ -31,15 +32,17 @@ pub(crate) enum Shape {
     Nothing,
     Areas(AreaMesh),
     Lines(LineMesh),
+    Words(Box<[Name]>),
 }
 
 impl Shape {
     /// What it takes in memory, here and on the GPU.
     fn held_bytes(&self) -> usize {
-        2 * match self {
+        match self {
             Self::Nothing => 0,
-            Self::Areas(mesh) => mesh.size_bytes(),
-            Self::Lines(mesh) => mesh.size_bytes(),
+            Self::Areas(mesh) => 2 * mesh.size_bytes(),
+            Self::Lines(mesh) => 2 * mesh.size_bytes(),
+            Self::Words(names) => names.iter().map(Name::held_bytes).sum(),
         }
     }
 }
@@ -77,10 +80,13 @@ pub(crate) async fn cut(
     for pick in picks {
         // Two picks may take the same points.
         room.left = PointsLeft::default();
-        let shape = match (tile.layer(&pick.source), pick.what) {
+        let shape = match (tile.layer(&pick.source), &pick.what) {
             (None, _) => Shape::Nothing,
             (Some(layer), What::Areas) => areas(layer, pick, &mut room, &mut rests).await?,
             (Some(layer), What::Lines) => lines(layer, pick, &mut room, &mut rests).await?,
+            (Some(layer), What::Words(naming)) => {
+                words(layer, pick, naming, &mut room, &mut rests).await?
+            }
         };
         held += shape.held_bytes();
         if held > HELD_AT_MOST {
@@ -254,7 +260,9 @@ async fn lines(
             if feature.kind == Kind::Areas {
                 room.ring.push(room.ring[0]);
             }
-            add_line(&mut mesh, &room.ring);
+            pieces_within(&room.ring, |piece| {
+                mesh.line(piece.iter().copied());
+            });
         }
     }
     let mesh = mesh.finish().map_err(|_| TileFault::TooMuch)?;
@@ -265,12 +273,61 @@ async fn lines(
     })
 }
 
-/// Adds the pieces of `line` that lie in the tile. The next tile has the others from the same places
-/// on, and round ends make one line of both.
-fn add_line(mesh: &mut LineMeshBuilder, line: &[[f32; 2]]) {
+async fn words(
+    layer: &Layer<'_>,
+    pick: &Pick,
+    naming: &Naming,
+    room: &mut Room,
+    rests: &mut Rests<impl AsyncFn()>,
+) -> Result<Shape, TileFault> {
+    let keys: Vec<_> = naming.keys().filter_map(|key| layer.key(&key)).collect();
+    let greatest = (naming.greatest.as_ref()).and_then(|key| layer.key(key));
+    let mut names = Names::default();
+    for feature in picked(layer, pick) {
+        rests.after(0).await;
+        let Some(feature) = feature else { continue };
+        let says = keys
+            .iter()
+            .find_map(|&key| match layer.value(feature, key) {
+                Some(Value::Text(text)) if !text.trim().is_empty() => Some(text.trim()),
+                _ => None,
+            });
+        let Some(says) = says else { continue };
+        let rank = match greatest.and_then(|key| layer.value(feature, key)) {
+            Some(Value::Number(number)) if number.is_finite() => number,
+            _ => 0.0,
+        };
+        // Where the name of an area lies is for who makes the tiles to say.
+        if feature.kind == Kind::Areas {
+            continue;
+        }
+        feature.read_parts(layer.extent, &mut room.parts, &mut room.left)?;
+        for part in room.parts.iter() {
+            rests.after(part.len()).await;
+            let points = part.iter().map(|&point| placed(point, layer.extent));
+            if feature.kind == Kind::Points {
+                points.for_each(|point| names.at(says, rank, point));
+            } else {
+                room.ring.clear();
+                room.ring.extend(points);
+                pieces_within(&room.ring, |piece| names.along(says, rank, piece));
+            }
+        }
+    }
+    let names = names.finish(async |points| rests.after(points).await).await;
+    Ok(if names.is_empty() {
+        Shape::Nothing
+    } else {
+        Shape::Words(names)
+    })
+}
+
+/// Tells `each` the pieces of `line` that lie in the tile. The next tile has the others from the same
+/// places on, and round ends make one line of both.
+fn pieces_within(line: &[[f32; 2]], mut each: impl FnMut(&[[f32; 2]])) {
     let is_in = |point: &[f32; 2]| point.iter().all(|at| (0.0..=SIDE).contains(at));
     if line.iter().all(is_in) {
-        mesh.line(line.iter().copied());
+        each(line);
         return;
     }
     let mut piece: Vec<[f32; 2]> = Vec::new();
@@ -279,12 +336,13 @@ fn add_line(mesh: &mut LineMeshBuilder, line: &[[f32; 2]]) {
             continue;
         };
         if piece.last() != Some(&from) {
-            mesh.line(piece.drain(..));
+            each(&piece);
+            piece.clear();
             piece.push(from);
         }
         piece.push(to);
     }
-    mesh.line(piece);
+    each(&piece);
 }
 
 /// The part of the segment from `a` to `b` that lies in the tile, by the way of Liang and Barsky.
@@ -333,6 +391,43 @@ mod tests {
         at_once(cut(bytes, style.picks(), async || {})).expect("a tile")
     }
 
+    /// The name in the language that is asked for, or the own one; a place of the next tile is the next
+    /// tile's, and so is what a street has there.
+    #[test]
+    fn names_are_cut_at_the_edge_and_in_a_language() {
+        let named = |is, says: &[(&'static str, &'static str)], line: Vec<[i32; 2]>| -> Feature {
+            let says = says.iter().map(|&(key, says)| (key, Says::Text(says)));
+            (is, says.collect(), vec![line])
+        };
+        let both = [("name", "Lisboa"), ("name_de", "Lissabon")];
+        let bytes = tile(&[(
+            "names",
+            4096,
+            vec![
+                named(Is::Point, &both, vec![[2048, 1024]]),
+                named(Is::Point, &[("name", " ")], vec![[2048, 1024]]),
+                named(Is::Point, &[("name", "Porto")], vec![[4096, 1024]]),
+                named(Is::Line, &[("name", "Rua")], vec![[2048, 0], [6144, 0]]),
+            ],
+        )]);
+        let style = MapStyle::new(Color::WHITE)
+            .layer(MapLayer::words("names", 12.0, Color::BLACK))
+            .language("de");
+        let tile = at_once(cut(&bytes, style.picks(), async || {})).expect("a tile");
+        let Shape::Words(names) = tile.shape(0) else {
+            panic!("no names");
+        };
+        let names: Vec<_> = (names.iter())
+            .map(|name| (&*name.says, &*name.points))
+            .collect();
+        let half = SIDE / 2.0;
+        let street: &[_] = &[[half, 0.0], [SIDE, 0.0]];
+        assert_eq!(
+            names,
+            [("Lissabon", &[[half, SIDE / 4.0]][..]), ("Rua", street)]
+        );
+    }
+
     fn square(corner: i32, side: i32) -> Vec<[i32; 2]> {
         let end = corner + side;
         vec![[corner, corner], [end, corner], [end, end], [corner, end]]
@@ -346,7 +441,7 @@ mod tests {
     /// The segments a mesh of lines draws.
     fn segments(shape: &Shape) -> Vec<[[f32; 2]; 2]> {
         let mesh = match shape {
-            Shape::Nothing => return Vec::new(),
+            Shape::Nothing | Shape::Words(_) => return Vec::new(),
             Shape::Lines(mesh) => mesh,
             Shape::Areas(mesh) => mesh.outline(),
         };

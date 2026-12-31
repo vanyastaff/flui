@@ -11,8 +11,8 @@ one. Servers also give the shapes themselves, as Mapbox Vector Tiles. The tile o
 segments of buildings in one feature, 9 000 of streets. How does a map draw them, so that a pan, a zoom and another
 theme cost no more than they do over pictures?
 
-In scope: reading the format, a style in Rust, areas and lines. Words come after it, and a map without them is for an
-application that names its places by markers. Out: MapLibre's JSON styles, icons, dashes, heights, tiles of one file.
+In scope: reading the format, a style in Rust, areas and lines. Words are a decision of their own (ADR-0628).
+Out: MapLibre's JSON styles, icons, dashes, heights, tiles of one file.
 
 ## Decision drivers
 
@@ -70,7 +70,7 @@ level a tile is up to 32 times as large, and a block has as many fewer tiles.
 - Bad, because a tile of a capital takes some 4 MB, half of it on the GPU; a tile of the open country takes 150 KB.
 - Neutral, because how many tiles are kept beside those seen goes by what the tiles so far took: 48 MiB is a dozen of a
   capital.
-- Bad, because a map without its words is half a map until they are there.
+- Neutral, because its words are a picture of their own over it ([ADR-0628](ADR-0628-the-words-of-a-map-are-placed-over-the-whole-view-and-lie-in-a-picture-that-a-pan-moves.md)).
 - Neutral, because a server of pictures is drawn as before.
 
 ### Confirmation

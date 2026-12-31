@@ -1,5 +1,5 @@
 //! A map inside a FLUI interface: tiles of any server, pictures or shapes, the gestures of a map,
-//! and the words its source asks for (ADR-0613, ADR-0624).
+//! its words, and those its source asks for (ADR-0613, ADR-0624, ADR-0628).
 //!
 //! FLUI draws the map itself, so it is the same on every system, and what lies on it never lags.
 //! The application holds a [`Map`], which says where it is looked at from; a [`MapView`] shows it
@@ -12,7 +12,7 @@
 //! | [`Map`] | the map: where it is, and where it is told to go |
 //! | [`TileSource`], [`Attribution`] | the server of the pictures, and whom the map names for them |
 //! | [`VectorSource`] | a server of shapes, which the map draws itself |
-//! | [`MapStyle`], [`MapLayer`], [`MapPalette`] | which of them it draws, and in what colours |
+//! | [`MapStyle`], [`MapLayer`], [`MapPalette`] | which of them it draws, which names it writes, and in what colours |
 //! | [`MapView`] | the widget |
 //! | [`MapMarker`] | any widget that stands at a place of it |
 //!
@@ -41,8 +41,10 @@ mod loader;
 mod map;
 mod markers;
 mod mvt;
+mod names;
 mod palette;
 mod picture;
+mod room;
 mod rules;
 mod sheet;
 mod source;
@@ -51,6 +53,7 @@ mod style;
 mod tiles;
 mod turns;
 mod view;
+mod words;
 
 #[cfg(test)]
 #[path = "../tests/common/tile_writer.rs"]
@@ -62,5 +65,5 @@ pub use map::Map;
 pub use markers::MapMarker;
 pub use palette::MapPalette;
 pub use source::{Attribution, MapSource, TileSource, TileSourceError, VectorSource};
-pub use style::{MapLayer, MapStyle, MapValue, MapWidth};
+pub use style::{ByZoom, MapLayer, MapStyle, MapValue};
 pub use view::{MapTap, MapView, MapViewState};

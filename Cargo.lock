@@ -2363,6 +2363,7 @@ dependencies = [
  "flui-testing",
  "image",
  "rustc-hash 2.1.5",
+ "smallvec",
  "thiserror 2.0.24",
  "tracing",
 ]
