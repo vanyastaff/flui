@@ -17,8 +17,8 @@ use flui_view::prelude::*;
 use flui_widgets::SizedBox;
 use flui_widgets::{Actions, CallbackAction, Focus, Intent, Shortcuts, SingleActivator};
 
-use crate::common::harness::{Harness, mount};
 use crate::common::{ProbeSignals, SignalProbe};
+use flui_testing::scenario::Tester;
 
 struct AddToCounter(usize);
 impl Intent for AddToCounter {}
@@ -43,22 +43,30 @@ fn invoker(amount: usize, field: &Rc<FocusNode>) -> Shortcuts {
 
 /// Focus `field` and press Ctrl+A. Returns whether the key was consumed —
 /// `true` only when an enabled action ran.
-fn press(harness: &Harness, field: &Rc<FocusNode>) -> bool {
+fn press(t: &mut Tester, field: &Rc<FocusNode>) -> bool {
     let _ = field.request_focus();
-    harness
-        .focus_manager()
-        .dispatch_key_event(&ctrl_a())
-        .is_handled()
+    t.platform().key(ctrl_a())
 }
 
 /// Nearest-scope-first with the typed payload delivered: the inner
 /// binding shadows the outer, and the intent's field reaches the closure.
 ///
-/// Red-check: resolve from the raw own-map instead of the layered chain —
-/// the outer counter moves and the inner assertion flips.
+/// Red-check: where a chain encloses the scope, provide it without the scope's
+/// own bindings; the outer counter moves and the inner assertion flips.
 ///
 /// FLUI has one dispatch path (no replaceable `ActionDispatcher`, ADR-0023
 /// deferred).
+/// ```diff
+/// src/interaction/actions.rs
+/// -        values.value(EnclosingActions(layered_chain(
+/// -            EnclosingActions::depend_on(ctx),
+/// -            Rc::clone(&self.own),
+/// -        )));
+/// +        let own = Rc::clone(&self.own);
+/// +        values.value(EnclosingActions(
+/// +            EnclosingActions::depend_on(ctx).unwrap_or_else(|| layered_chain(None, own)),
+/// +        ));
+/// ```
 pub(crate) fn the_nearest_enabled_action_wins_and_receives_the_payload() {
     let outer_sum = Arc::new(AtomicUsize::new(0));
     let inner_sum = Arc::new(AtomicUsize::new(0));
@@ -66,7 +74,7 @@ pub(crate) fn the_nearest_enabled_action_wins_and_receives_the_payload() {
 
     let outer_counter = Arc::clone(&outer_sum);
     let inner_counter = Arc::clone(&inner_sum);
-    let harness = mount(
+    let mut t = Tester::mount(
         Actions::new(Actions::new(invoker(5, &field)).action(CallbackAction::new(
             move |_ctx, intent: &AddToCounter| {
                 inner_counter.fetch_add(intent.0, Ordering::SeqCst);
@@ -77,10 +85,7 @@ pub(crate) fn the_nearest_enabled_action_wins_and_receives_the_payload() {
         })),
     );
 
-    assert!(
-        press(&harness, &field),
-        "an enabled action consumed the key"
-    );
+    assert!(press(&mut t, &field), "an enabled action consumed the key");
     assert_eq!(
         inner_sum.load(Ordering::SeqCst),
         5,
@@ -91,6 +96,7 @@ pub(crate) fn the_nearest_enabled_action_wins_and_receives_the_payload() {
         0,
         "the outer action was shadowed"
     );
+    t.finish();
 }
 
 /// A `CallbackAction` runs inside the key event's dispatch: it writes a
@@ -103,12 +109,13 @@ pub(crate) fn callback_action_writes_through_the_key_events_ctx() {
             move |ctx, intent: &AddToCounter| count.update(ctx, |n| *n += intent.0 as u32),
         ))
     });
-    let mut harness = mount(probe.view());
+    let mut t = Tester::mount(probe.view());
 
-    assert!(press(&harness, &field), "the action consumed the key");
+    assert!(press(&mut t, &field), "the action consumed the key");
     assert_eq!(probe.value(), Ok(3), "the write landed at dispatch");
-    harness.tick();
+    t.pump();
     assert_eq!(probe.reads(), [0, 3], "and the reader rebuilt once");
+    t.finish();
 }
 
 /// A refused write inside an action is reported at the dispatch boundary,
@@ -121,23 +128,29 @@ pub(crate) fn a_refused_write_in_a_callback_action_is_reported_not_panicked() {
             move |ctx, _: &AddToCounter| released.set(ctx, 1),
         ))
     });
-    let mut harness = mount(probe.view());
+    let mut t = Tester::mount(probe.view());
 
-    let (consumed, log) = flui_testing::log_capture::capture(|| press(&harness, &field));
+    let (consumed, log) = flui_testing::log_capture::capture(|| press(&mut t, &field));
 
     assert!(consumed, "the action ran and consumed the key");
     assert!(
         log.contains("an event callback's signal write was refused"),
         "the refusal is logged at the dispatch boundary: {log}"
     );
-    harness.tick();
+    t.pump();
     assert_eq!(probe.value(), Ok(0), "other state is intact");
+    t.finish();
 }
 
 /// An `Actions` over another that is built again alone, with what is under it the same view, answers
 /// with what it binds now.
 ///
 /// Red-check: read the enclosing chain in `Actions::provide` with no dependency on it.
+/// ```diff
+/// src/interaction/actions.rs
+/// -            EnclosingActions::depend_on(ctx),
+/// +            ctx.get::<EnclosingActions, _>(|enclosing| enclosing.0.clone()),
+/// ```
 #[test]
 fn an_inner_scope_follows_the_bindings_of_one_above_built_again_alone() {
     struct Unbound;
@@ -161,16 +174,17 @@ fn an_inner_scope_follows_the_bindings_of_one_above_built_again_alone() {
             answered.set(build);
         }))
     });
-    let mut harness = mount(probe.view());
-    assert!(press(&harness, &field));
+    let mut t = Tester::mount(probe.view());
+    assert!(press(&mut t, &field));
     assert_eq!(answered.get(), 1);
 
     let count = signal.get().expect("the probe built");
     let written = probe.write(|ctx| count.update(ctx, |n| *n += 1));
     assert_eq!(written, Ok(()));
-    harness.tick();
-    assert!(press(&harness, &field));
+    t.pump();
+    assert!(press(&mut t, &field));
     assert_eq!(answered.get(), 2, "the binding of the last build");
+    t.finish();
 }
 
 /// A closure that answers that it did not do it leaves its key unconsumed, for the platform; one that says nothing
@@ -181,10 +195,11 @@ fn a_callback_action_that_did_nothing_leaves_its_key_unconsumed() {
 
     for did in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
         let field = FocusNode::with_debug_label("answering-field");
-        let harness = mount(
+        let mut t = Tester::mount(
             Actions::new(invoker(1, &field))
                 .action(CallbackAction::new(move |_, _: &AddToCounter| did)),
         );
-        assert_eq!(press(&harness, &field), did == ActionOutcome::Performed);
+        assert_eq!(press(&mut t, &field), did == ActionOutcome::Performed);
+        t.finish();
     }
 }

@@ -147,6 +147,27 @@ impl KeptCluster<'_> {
         }
     }
 
+    /// How far past its end its last glyph is drawn from at most: a cluster of several, a letter and
+    /// the mark on it, is spaced closer as one.
+    pub(super) fn pen_past_its_end(&self) -> f32 {
+        match self {
+            Self::Set(cluster) => {
+                let mut pen = 0.0_f32;
+                let pens = cluster.glyphs().map(|glyph| {
+                    let at = pen;
+                    pen += glyph.advance;
+                    at
+                });
+                let farthest = pens.fold(0.0, f32::max);
+                if farthest == 0.0 {
+                    return 0.0;
+                }
+                (farthest - cluster.advance()).max(0.0)
+            }
+            Self::Letter(_) => 0.0,
+        }
+    }
+
     /// The size of the run it is in, and what the run's face reports at that size.
     pub(super) fn face_at_size(&self) -> (f32, FontMetrics) {
         match self {

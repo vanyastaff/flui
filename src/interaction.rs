@@ -142,7 +142,7 @@ pub use flui_interaction::{
         GestureEndReason, GestureProfiles, GestureRecognizer, GestureSettings,
         GestureSettingsError, LongPressGestureRecognizer, MultiDragAxis, MultiDragEndDetails,
         MultiDragGestureRecognizer, MultiDragHandle, MultiDragUpdateDetails, MultiTapCount,
-        MultiTapCountError, MultiTapGestureRecognizer, ScaleGestureRecognizer,
+        MultiTapCountError, MultiTapGestureRecognizer, PointerGestures, ScaleGestureRecognizer,
         TapAndDragGestureRecognizer, TapDragDownDetails, TapDragEndDetails, TapDragStartDetails,
         TapDragUpDetails, TapDragUpdateDetails, TapGestureRecognizer,
     },

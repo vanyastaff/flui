@@ -9,6 +9,8 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::{IdMint, NativeViewId};
+use flui_native::testing::appkit;
+use flui_painting::styling::{Color, OpaqueColor};
 use flui_platform::input::regions::{InputRegion, InputRegionKind};
 use flui_platform::native_view::{
     FocusSide, MountedNativeView, NativeViewCommand, NativeViewEvent, NativeViewMount,
@@ -19,7 +21,7 @@ use flui_testing::window_handler::HandlerCall;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadOnly as _, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSTextField, NSView};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSBox, NSTextField, NSView};
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 
 use super::cases::{AppKitFixture, command, ns_view_of, run_until};
@@ -46,8 +48,11 @@ struct Shown {
 
 impl Shown {
     fn open() -> Self {
+        let fixture = popups::Shown::open().0;
+        // A window follows its views in turns of its owner.
+        appkit::serve_turns(&fixture.platform);
         Self {
-            fixture: popups::Shown::open().0,
+            fixture,
             ids: IdMint::new(),
         }
     }
@@ -74,7 +79,8 @@ impl Shown {
         self.ask(NativeViewCommand::Mount(NativeViewMount::new(
             view, source, FIELD,
         )));
-        assert!(run_until(|| self.heard(view) == [NativeViewEvent::Ready]));
+        let is_ready = run_until(|| self.heard(view) == [NativeViewEvent::Ready]);
+        assert!(is_ready, "the window heard {:?}", self.heard(view));
         let field = made.take().expect("the source ran");
         (view, field)
     }
@@ -163,6 +169,21 @@ fn assert_stands(shown: &Shown, field: &NSTextField, corner: Point<f64>, size: S
     assert!(is_there, "stands at {stands:?}, wanted {wanted:?}");
 }
 
+/// The red of what lies behind `field`, which shows until that has painted.
+fn red_behind(field: &NSTextField) -> f64 {
+    // SAFETY: plain queries of live views.
+    #[expect(unsafe_code, reason = "queries of AppKit's with no safe wrapper")]
+    let around = unsafe {
+        let container = field.superview().expect("the source's view");
+        container.superview().expect("FLUI's own around it")
+    };
+    let behind = (around.subviews().iter()).find_map(|view| view.downcast::<NSBox>().ok());
+    behind
+        .expect("a box of a colour")
+        .fillColor()
+        .redComponent()
+}
+
 pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
     let shown = Shown::open();
     assert!(
@@ -173,8 +194,16 @@ pub(super) fn a_view_stands_where_the_frame_has_it_and_takes_its_presses() {
             .native_view_layer()
             .is_none()
     );
+    let told = |red| {
+        let color = OpaqueColor::try_new(Color::rgb(red, 0, 0)).expect("opaque");
+        shown.fixture.window.set_uncovered_color(color);
+    };
+    told(51);
     let (view, field) = shown.mount();
     assert!(field.isHiddenOrHasHiddenAncestor(), "no frame shows it yet");
+    assert!((red_behind(&field) - 0.2).abs() < 0.01, "in the window's");
+    told(255);
+    assert!((red_behind(&field) - 1.0).abs() < 0.01, "and follows it");
 
     // All of it but its left quarter, at half its height.
     let onto = Matrix4::translation(40.0, 30.0, 0.0) * Matrix4::scaling(1.0, 0.5, 1.0);

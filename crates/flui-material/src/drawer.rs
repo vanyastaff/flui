@@ -38,16 +38,19 @@ use flui_sdk::painting::paint::Clip;
 use flui_sdk::painting::styling::{BorderRadius, BorderRadiusExt, Color};
 use flui_sdk::rendering::objects::TranslationFraction;
 use flui_sdk::rendering::{BoxConstraints, HitTestBehavior};
+use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{GlobalKey, impl_inherited_view};
 use flui_sdk::widgets::{
-    Align, ColoredBox, ConstrainedBox, Directionality, DragSlot, FadeTransition, GestureDetector,
-    LayoutBuilder, SizedBox, SlideTransition, Stack,
+    Align, BlockSemantics, ColoredBox, ConstrainedBox, Directionality, DragSlot, FadeTransition,
+    GestureDetector, LayoutBuilder, Semantics, SizedBox, SlideTransition, Stack,
+    WidgetsLocalizations,
 };
 
+use crate::ambient_strings::localized;
 use crate::drawer_focus::DrawerFocus;
 use crate::horizontal_side::HorizontalSide;
 use crate::material::Material;
@@ -192,10 +195,8 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// ## Deferred, and named
 ///
 /// `DrawerTheme` (no such theme-extension slot exists yet in this crate — see
-/// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger, the
-/// semantics of an open drawer (the panel is not wrapped in a
-/// [`flui_sdk::widgets::BlockSemantics`], so the page under it stays
-/// published, and the scrim has no label), and local-history back-dismissal (`LocalHistoryEntry`: this
+/// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger, and
+/// local-history back-dismissal (`LocalHistoryEntry`: this
 /// support has no `ModalRoute`-integrated history-entry mechanism to hang
 /// it on). `RepaintBoundary` is also skipped — a paint-layer optimization
 /// hint with no observable behavior difference for this crate's tests.
@@ -203,6 +204,7 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 pub struct Drawer {
     background_color: Option<Color>,
     elevation: f64,
+    shadow_color: Option<Color>,
     width: f64,
     child: Option<BoxedView>,
     #[view(site)]
@@ -217,6 +219,7 @@ impl Drawer {
         Self {
             background_color: None,
             elevation: ELEVATION,
+            shadow_color: None,
             width: DEFAULT_DRAWER_WIDTH,
             child: None,
             site: CreationSite::here(),
@@ -237,6 +240,14 @@ impl Drawer {
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = elevation;
+        self
+    }
+
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// transparent: the M3 drawer casts no shadow at any elevation.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
         self
     }
 
@@ -304,6 +315,7 @@ impl StatelessView for Drawer {
         let mut material = Material::new()
             .color(background_color)
             .elevation(self.elevation)
+            .shadow_color(self.shadow_color.unwrap_or(Color::TRANSPARENT))
             .shape(end_rounded_shape(side))
             .clip_behavior(Clip::AntiAlias);
         if let Some(child) = &self.child {
@@ -745,11 +757,17 @@ impl DrawerControllerCore {
     /// Reports the end the drawer now goes to and moves the focus there. A drag that only
     /// crosses the middle reports and leaves the focus: it may cross it again.
     fn settled(&self, opened: bool) {
+        let had_focus = self.focus.is_open();
         self.reported_open.set(opened);
         let mut failure = FirstPanic::new();
         failure.contain(|| self.notify_open_changed(opened));
         // The callback may have sent the drawer the other way.
         failure.contain(|| self.focus.follow(self.reported_open.get()));
+        if self.focus.is_open() != had_focus {
+            // A panel let go where it stands open starts no run that would rebuild it.
+            self.rebuild
+                .schedule(flui_sdk::view::RebuildReason::AnimationTick);
+        }
         failure.resume();
     }
 
@@ -886,10 +904,11 @@ impl ViewState<DrawerController> for DrawerControllerState {
 
         let core = Rc::clone(&self.core);
         let view = view.clone();
+        let dismiss_label = localized(ctx, WidgetsLocalizations::modal_barrier_dismiss_label);
         LayoutBuilder::new(move |_ctx, constraints| {
             core.panel_width
                 .set(view.panel_width.min(constraints.max_width));
-            drawer_surface(&core, &view, side, drag_area_width)
+            drawer_surface(&core, &view, side, drag_area_width, dismiss_label)
         })
     }
 
@@ -906,6 +925,7 @@ fn drawer_surface(
     view: &DrawerController,
     side: HorizontalSide,
     drag_area_width: f64,
+    dismiss_label: &'static str,
 ) -> impl IntoView + use<> {
     let closed = core.is_closed();
     let content = if closed {
@@ -916,7 +936,9 @@ fn drawer_surface(
         };
         SizedBox::new(width, f64::INFINITY).into_view().boxed()
     } else {
-        open_panel(core, view, side).into_view().boxed()
+        open_panel(core, view, side, dismiss_label)
+            .into_view()
+            .boxed()
     };
     let down_core = Rc::clone(core);
     let move_core = Rc::clone(core);
@@ -932,8 +954,18 @@ fn drawer_surface(
     // unbounded) — a `SizedBox(height: f64::INFINITY)`; the
     // unbounded-height guard is skipped as a named
     // simplification (see the type docs).
-    Align::new(side.center_alignment()).child(
-        GestureDetector::new()
+    let detector = GestureDetector::new();
+    let detector = if closed {
+        // The page draws that control, and an audit takes the word for it: an `AppBar` implies none.
+        detector
+            .gestures_offered_by("the control that opens the drawer (`DrawerHandle::open_drawer`)")
+    } else if view.barrier_dismissible {
+        detector.gestures_offered_by("the scrim beside the panel and Escape")
+    } else {
+        detector
+    };
+    let surface = Align::new(side.center_alignment()).child(
+        detector
             .drag(
                 DragSlot::horizontal()
                     .on_down(move |_ctx, _details| {
@@ -956,7 +988,12 @@ fn drawer_surface(
                 HitTestBehavior::DeferToChild
             })
             .child(content),
-    )
+    );
+    // The page is not read while the panel has the focus. While a finger brings the panel out, and as it goes
+    // back, the focus is in the page.
+    BlockSemantics::new()
+        .blocking(core.focus.is_open())
+        .child(surface)
 }
 
 /// The open-state scrim and panel below the retained contact owner.
@@ -964,6 +1001,7 @@ fn open_panel(
     core: &Rc<DrawerControllerCore>,
     view: &DrawerController,
     side: HorizontalSide,
+    dismiss_label: &'static str,
 ) -> impl IntoView {
     let animation: Rc<dyn Animation<f64>> = Rc::new(core.controller.clone());
     let mut scrim_detector = GestureDetector::new();
@@ -981,6 +1019,18 @@ fn open_panel(
         FadeTransition::new(Rc::clone(&animation))
             .child(SizedBox::expand().child(ColoredBox::new(view.scrim_color.unwrap_or(BLACK54)))),
     );
+    // A button beside the panel: Escape does the same.
+    let scrim = if view.barrier_dismissible {
+        Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Button)
+            .label(dismiss_label)
+            .keyboard_shortcut("Escape")
+            .child(scrim)
+            .boxed()
+    } else {
+        scrim.boxed()
+    };
     let dismiss = view.barrier_dismissible.then(|| {
         let close_core = Rc::clone(core);
         move || close_core.close()
@@ -997,6 +1047,11 @@ fn open_panel(
 
     DrawerSideScope {
         side,
-        child: Stack::new(vec![scrim.boxed(), panel.boxed()]).boxed(),
+        // The scrim is under the panel and read after it.
+        child: Stack::new(vec![
+            scrim,
+            Semantics::new().reading_rank(-1).child(panel).boxed(),
+        ])
+        .boxed(),
     }
 }

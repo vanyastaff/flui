@@ -22,6 +22,7 @@
 //! - **`Intrinsic { flex }`**: the content's intrinsic extent is the track's floor, and a
 //!   `Some(flex)` also claims leftover room in the grow pass.
 
+use flui_rendering::layout::End;
 use smallvec::SmallVec;
 
 /// Inline track capacity for stack-resident track resolution buffers.
@@ -112,8 +113,8 @@ impl TrackSize {
         &self,
         track: usize,
         available: f64,
-        query_kind: IntrinsicQuery,
-        query: &mut impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
+        query_kind: End,
+        query: &mut impl FnMut(usize, End) -> flui_rendering::RenderResult<f64>,
     ) -> flui_rendering::RenderResult<(f64, Option<f64>)> {
         Ok(match self {
             TrackSize::Fixed(value) => (at_least_zero(*value), None),
@@ -174,15 +175,6 @@ impl Default for TrackSize {
     }
 }
 
-/// Which intrinsic extent a content track asks of its cells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IntrinsicQuery {
-    /// Each cell's minimum intrinsic extent.
-    Min,
-    /// Each cell's maximum intrinsic extent.
-    Max,
-}
-
 /// Folds two operands' flex factors for a `Max`/`Min` combinator.
 ///
 /// A `None` operand contributes no flex, so the other operand's flex passes
@@ -218,7 +210,7 @@ pub(crate) fn resolve<'t>(
     gap: f64,
     min_extent: f64,
     max_extent: f64,
-    mut query: impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
+    mut query: impl FnMut(usize, End) -> flui_rendering::RenderResult<f64>,
 ) -> flui_rendering::RenderResult<TrackExtents> {
     debug_assert!(gap.is_finite() && gap >= 0.0, "a gap of {gap}");
     let tracks: SmallVec<[&TrackSize; INLINE_TRACKS]> = tracks.into_iter().collect();
@@ -230,8 +222,8 @@ pub(crate) fn resolve<'t>(
 
     // Pass 1: ideal extents, floors, flex.
     for (track, size) in tracks.into_iter().enumerate() {
-        let (ideal, flex) = size.extent(track, max_room, IntrinsicQuery::Max, &mut query)?;
-        let (floor, _) = size.extent(track, max_room, IntrinsicQuery::Min, &mut query)?;
+        let (ideal, flex) = size.extent(track, max_room, End::Most, &mut query)?;
+        let (floor, _) = size.extent(track, max_room, End::Least, &mut query)?;
         extents.push(ideal);
         floors.push(floor.min(ideal));
         flexes.push(flex);
@@ -241,24 +233,19 @@ pub(crate) fn resolve<'t>(
     Ok(extents)
 }
 
-/// The sum of the extents of `tracks` for `query_kind` when the parent offers unbounded room,
-/// with `gap` between each two neighbouring tracks: a fraction is zero there, a flexible track
-/// contributes nothing and a content track its content's intrinsic extent. `query` is
-/// [`resolve`]'s.
-pub(crate) fn intrinsic_extent<'t>(
+/// The extents of `tracks`, in order, where the parent asks for the `end` of their content in
+/// unbounded room: a fraction is zero there, a flexible track contributes nothing and a content
+/// track its content's intrinsic extent. `query` is [`resolve`]'s.
+pub(crate) fn unbounded_extents<'t>(
     tracks: impl IntoIterator<Item = &'t TrackSize>,
-    gap: f64,
-    query_kind: IntrinsicQuery,
-    mut query: impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
-) -> flui_rendering::RenderResult<f64> {
-    let mut total = 0.0_f64;
-    let mut count = 0_usize;
-    for (track, size) in tracks.into_iter().enumerate() {
-        let (extent, _) = size.extent(track, f64::INFINITY, query_kind, &mut query)?;
-        total += extent;
-        count += 1;
-    }
-    Ok(total + gaps_between(count, gap))
+    end: End,
+    mut query: impl FnMut(usize, End) -> flui_rendering::RenderResult<f64>,
+) -> flui_rendering::RenderResult<TrackExtents> {
+    let of_track = |(track, size): (usize, &TrackSize)| {
+        let (extent, _) = size.extent(track, f64::INFINITY, end, &mut query)?;
+        Ok(extent)
+    };
+    tracks.into_iter().enumerate().map(of_track).collect()
 }
 
 /// `value` when it is above zero, else zero: a negative or NaN length or fraction a caller
@@ -654,7 +641,7 @@ mod tests {
 
     /// A query that panics if called: `Fixed`/`Flex`/`Fraction` tracks never
     /// ask for their content.
-    fn deny_query() -> impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64> {
+    fn deny_query() -> impl FnMut(usize, End) -> flui_rendering::RenderResult<f64> {
         |track, kind| panic!("non-Intrinsic track {track} asked for its content ({kind:?})")
     }
 
@@ -719,8 +706,8 @@ mod tests {
         ];
         let widths = resolve(&intrinsic_inf_flex, 0.0, 0.0, 200.0, |track, kind| {
             match (track, kind) {
-                (0, IntrinsicQuery::Max) => Ok(f64::INFINITY),
-                (0, IntrinsicQuery::Min) => Ok(50.0),
+                (0, End::Most) => Ok(f64::INFINITY),
+                (0, End::Least) => Ok(50.0),
                 _ => panic!("unexpected query ({track}, {kind:?})"),
             }
         })
@@ -734,10 +721,10 @@ mod tests {
             TrackSize::Intrinsic { flex: None },
         ];
         let widths = resolve(&mixed, 0.0, 0.0, 200.0, |track, kind| match (track, kind) {
-            (0, IntrinsicQuery::Max) => Ok(f64::INFINITY),
-            (0, IntrinsicQuery::Min) => Ok(10.0),
-            (1, IntrinsicQuery::Max) => Ok(100.0),
-            (1, IntrinsicQuery::Min) => Ok(20.0),
+            (0, End::Most) => Ok(f64::INFINITY),
+            (0, End::Least) => Ok(10.0),
+            (1, End::Most) => Ok(100.0),
+            (1, End::Least) => Ok(20.0),
             _ => unreachable!(),
         })
         .expect("mixed query succeeds");
@@ -754,8 +741,8 @@ mod tests {
             },
         ];
         let widths = resolve(&huge_flex, 0.0, 0.0, 200.0, |_, kind| match kind {
-            IntrinsicQuery::Max => Ok(f64::INFINITY),
-            IntrinsicQuery::Min => Ok(20.0),
+            End::Most => Ok(f64::INFINITY),
+            End::Least => Ok(20.0),
         })
         .expect("huge flex query succeeds");
         assert_eq!(widths.as_slice(), &[100.0, 100.0]);
@@ -765,8 +752,8 @@ mod tests {
             TrackSize::Intrinsic { flex: None },
         ];
         let widths = resolve(&huge_finite, 0.0, 0.0, 200.0, |_, kind| match kind {
-            IntrinsicQuery::Max => Ok(f64::MAX),
-            IntrinsicQuery::Min => Ok(0.0),
+            End::Most => Ok(f64::MAX),
+            End::Least => Ok(0.0),
         })
         .expect("huge finite query succeeds");
         assert_eq!(widths.as_slice(), &[100.0, 100.0]);

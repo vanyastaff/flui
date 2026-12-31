@@ -358,6 +358,13 @@ mod tests {
                 0.0,
                 9.0,
             ),
+            // What the shear takes a pixel held before it to adds to its own.
+            (
+                "a shear, a pixel held",
+                plane([1.0, 0.0, 3.0, 1.0]),
+                0.5,
+                11.0,
+            ),
             ("no area", plane([1.0, 1.0, 1.0, 1.0]), 0.0, 0.0),
             (
                 "a lean of no size",
@@ -416,6 +423,55 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A step inside a chain is read through the steps around it as their product is, a length
+    /// spans one scale only where the map turns and scales it alike, and a track that scales or
+    /// turns a space leaves no distance in it.
+    #[test]
+    fn a_distance_is_bounded_only_where_the_chain_keeps_one() {
+        let outer = Matrix4::rotation_z(0.4) * Matrix4::scaling(3.0, 0.5, 1.0);
+        for inner in [Matrix4::skew_2d(0.6, -0.3), Matrix4::rotation_z(1.1)] {
+            let stepped = ToSurface::of(&outer).inside(Some(Map::Matrix(inner)));
+            let (x, y) = stepped.pixel().expect("a map of full rank");
+            let (across, down) = ToSurface::of(&(outer * inner))
+                .pixel()
+                .expect("a map of full rank");
+            assert!(
+                (x - across).abs() < 1e-12 && (y - down).abs() < 1e-12,
+                "{x} across and {y} down, not {across} and {down}"
+            );
+        }
+        let turned = Matrix4::rotation_z(0.5) * Matrix4::scaling(3.0, 3.0, 1.0);
+        for (map, even) in [
+            (turned, Some(3.0)),
+            (plane([0.0, -2.0, 2.0, 0.0]), Some(2.0)),
+            (plane([3.0, 0.0, 0.0, 2.0]), None),
+            // Sides of one length that no longer meet at a right angle.
+            (plane([1.0, 0.5, 0.5, 1.0]), None),
+        ] {
+            let read = ToSurface::of(&map).even_scale();
+            assert_eq!(
+                read.map(|scale| (scale * 1e9).round() / 1e9),
+                even,
+                "{map:?}"
+            );
+        }
+        let about = flui_foundation::geometry::Point::ZERO;
+        let around = Sweep::Around {
+            about,
+            stretch: 1.0,
+        };
+        let offsets = Sweep::Offsets(flui_foundation::geometry::Rect::ZERO);
+        for (space, sweep, bounded) in [
+            (ToSurface::SURFACE, offsets, true),
+            (ToSurface::SURFACE, Sweep::Toward(about), false),
+            (ToSurface::STORED, Sweep::Toward(about), true),
+            (ToSurface::STORED, around, false),
+        ] {
+            let inside = space.within(&Link::Swept(sweep), &Links::new());
+            assert_eq!(inside.bounds_distance(), bounded, "{sweep:?} in {space:?}");
         }
     }
 }

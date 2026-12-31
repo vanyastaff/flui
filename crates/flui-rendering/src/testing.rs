@@ -84,6 +84,8 @@ pub mod seam;
 pub mod sliver;
 pub mod snapshot;
 pub mod stale;
+#[cfg(feature = "strategy")]
+pub mod strategy;
 pub mod tree;
 pub mod unwind;
 

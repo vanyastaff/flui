@@ -8,8 +8,11 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
-use flui_platform::http::{BodySource, HttpError, HttpRequest, HttpResponse, ResponseBody};
+use flui_platform::http::{
+    BodySource, Headers, HttpError, HttpRequest, HttpResponse, ResponseBody,
+};
 
+use super::kept::Era;
 use super::watchdog::Watch;
 use super::{Abort, CHUNKS_IN_FLIGHT, Head};
 
@@ -35,6 +38,10 @@ pub(super) struct Exchange {
     due: Option<Instant>,
     /// How long the server may stay silent.
     idle_limit: Duration,
+    /// Whether nobody waits for it: it renews a kept answer.
+    is_unread: bool,
+    /// When it was made, between two forgettings of what is kept.
+    pub(super) era: Era,
     /// The watchdog's hold of it, given up with its last handle.
     pub(super) watch: OnceLock<Watch>,
 }
@@ -55,18 +62,46 @@ struct State {
     reader: Option<Waker>,
     /// What aborts the connection, once it is open.
     abort: Option<Arc<dyn Abort>>,
+    /// The kept answer whose server is asked whether it holds.
+    reserve: Option<Reserve>,
+}
+
+/// An answer that is here before its server said whether it holds.
+struct Reserve {
+    head: Head,
+    body: Vec<u8>,
+    /// Whether it answers where the server does not.
+    stands_in: bool,
 }
 
 impl State {
     fn is_over(&self) -> bool {
         self.stop.is_some() || self.ended.is_some()
     }
+
+    /// Answers with the reserve for a server that does not.
+    fn stand_in(&mut self) -> bool {
+        let Some(reserve) = (self.reserve).take_if(|reserve| reserve.stands_in) else {
+            return false;
+        };
+        self.answer_whole(reserve.head, reserve.body);
+        true
+    }
+
+    fn answer_whole(&mut self, head: Head, body: Vec<u8>) {
+        self.head = Some(Ok(head));
+        if !body.is_empty() {
+            self.chunks.push_back(body);
+        }
+        self.ended = Some(Ok(()));
+    }
 }
 
 impl Exchange {
-    /// The exchange of `request`, sent at `now`.
-    pub(super) fn new(request: HttpRequest, now: Instant) -> Self {
+    /// The exchange of `request`, sent at `now` in `era`.
+    pub(super) fn new(request: HttpRequest, now: Instant, era: Era) -> Self {
         Self {
+            era,
             due: now.checked_add(request.deadline),
             idle_limit: request.idle_limit,
             state: CrossThreadMutex::new(State {
@@ -74,8 +109,23 @@ impl Exchange {
                 ..State::default()
             }),
             room: CrossThreadCondvar::default(),
+            is_unread: false,
             watch: OnceLock::new(),
         }
+    }
+
+    /// The exchange of a `request` whose answer is for the disk alone, sent at `now` behind one of
+    /// `era`.
+    pub(super) fn unread(request: HttpRequest, now: Instant, era: Era) -> Self {
+        Self {
+            is_unread: true,
+            ..Self::new(request, now, era)
+        }
+    }
+
+    /// Whether nobody reads what it answers.
+    pub(super) fn is_unread(&self) -> bool {
+        self.is_unread
     }
 
     fn lock(&self) -> CrossThreadMutexGuard<'_, State> {
@@ -150,22 +200,26 @@ impl Exchange {
     /// Stop the exchange for `why`, once: abort its connection and wake its
     /// reader and its worker. The first reason stays.
     pub(super) fn stop(&self, why: Stop) {
-        let (abort, reader, request) = {
+        let (abort, reader, request, reserve) = {
             let mut state = self.lock();
             if state.is_over() {
                 return;
             }
-            state.stop = Some(why);
+            // Before the head: the reserve is gone once it arrived.
+            if why == Stop::Left || !state.stand_in() {
+                state.stop = Some(why);
+            }
             (
                 state.abort.take(),
                 state.reader.take(),
                 state.request.take(),
+                state.reserve.take(),
             )
         };
         // Outside the lock: the abort calls into the stack, the waker into
         // whoever reads. The abort lands before the worker wakes, so the
         // worker never releases a connection the stop has not yet aborted.
-        drop(request);
+        drop((request, reserve));
         if let Some(abort) = abort {
             abort.abort();
         }
@@ -177,11 +231,12 @@ impl Exchange {
 
     /// Hand over what aborts the open connection, in place of an earlier
     /// one's; `false`, with the connection aborted, when the exchange already
-    /// stopped.
+    /// stopped or was answered by its reserve: nothing would end a wait for
+    /// the server then.
     pub(super) fn arm(&self, abort: Arc<dyn Abort>) -> bool {
         {
             let mut state = self.lock();
-            if state.stop.is_none() {
+            if !state.is_over() {
                 let replaced = state.abort.replace(abort);
                 drop(state);
                 drop(replaced);
@@ -201,13 +256,82 @@ impl Exchange {
                 return false;
             }
             let abort = if head.is_err() {
-                state.ended = Some(Ok(()));
                 state.abort.take()
             } else {
                 None
             };
-            state.head = Some(head);
+            if head.is_ok() || !state.stand_in() {
+                if head.is_err() {
+                    state.ended = Some(Ok(()));
+                }
+                state.head = Some(head);
+            }
             (state.reader.take(), abort)
+        };
+        drop(abort);
+        if let Some(reader) = reader {
+            reader.wake();
+        }
+        true
+    }
+
+    /// Answer `head` and all of its `body` at once.
+    pub(super) fn answer_whole(&self, head: Head, body: Vec<u8>) {
+        self.settle(|state| {
+            state.answer_whole(head, body);
+            true
+        });
+    }
+
+    /// Hold an answer until its server says whether it holds; one that
+    /// `stands_in` answers for a server that is not reached, or is silent.
+    pub(super) fn hold_in_reserve(&self, head: Head, body: Vec<u8>, stands_in: bool) {
+        let mut state = self.lock();
+        if !state.is_over() {
+            state.reserve = Some(Reserve {
+                head,
+                body,
+                stands_in,
+            });
+        }
+    }
+
+    /// The server gives an answer of its own.
+    pub(super) fn drop_the_reserve(&self) {
+        let reserve = self.lock().reserve.take();
+        drop(reserve);
+    }
+
+    /// The server says that the reserve holds, under `headers` where they are
+    /// new.
+    pub(super) fn answer_by_the_reserve(&self, headers: Option<Headers>) {
+        self.settle(|state| {
+            let Some(mut reserve) = state.reserve.take() else {
+                return false;
+            };
+            if let Some(headers) = headers {
+                reserve.head.headers = headers;
+            }
+            state.answer_whole(reserve.head, reserve.body);
+            true
+        });
+    }
+
+    /// Answer with the reserve in place of a server that failed; `false` where
+    /// none stands in for it.
+    pub(super) fn answer_for_a_server(&self) -> bool {
+        self.settle(State::stand_in)
+    }
+
+    /// Ends the exchange as `answer` does, and wakes its reader; `false` where
+    /// it is over, or `answer` has none.
+    fn settle(&self, answer: impl FnOnce(&mut State) -> bool) -> bool {
+        let (reader, abort) = {
+            let mut state = self.lock();
+            if state.is_over() || state.head.is_some() || !answer(&mut state) {
+                return false;
+            }
+            (state.reader.take(), state.abort.take())
         };
         drop(abort);
         if let Some(reader) = reader {

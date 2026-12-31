@@ -77,87 +77,41 @@
 //!
 //! **`constrained: false`** (an unconstrained child escaping the viewport) is
 //! not offered: the child is laid out under the constraints this widget
-//! receives, exactly like [`Transform`], so the viewport rect and the child's
-//! own rect are the same rectangle — see [`ViewerCore::geometry`].
+//! receives, exactly like [`Transform`](crate::Transform), so the viewport rect and the child's
+//! own rect are the same rectangle.
 
-#[cfg(doc)]
-use crate::Transform;
 #[cfg(doc)]
 use crate::scroll::nested::ScrollCause;
 #[cfg(doc)]
 use flui_foundation::InputSequenceId;
 #[cfg(doc)]
-use flui_foundation::geometry::Matrix4;
-#[cfg(doc)]
 use flui_platform::input::pointer::PanZoomEvent;
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
-use flui_animation::AnimationController;
 use flui_foundation::CreationSite;
-use flui_foundation::geometry::EdgeInsets;
-use flui_interaction::focus::FocusNode;
-use flui_objects::SubtreeAnchor;
+use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_view::element::ElementKind;
-use flui_view::prelude::*;
-use flui_view::{Child, IntoView, View};
-mod alternatives;
-mod boundary;
-mod fling;
-mod leaf;
-mod semantics_node;
-mod state;
-mod stretch;
-mod transform_changes;
-mod types;
-mod viewer_core;
-mod zoom_gestures;
-
-pub use state::InteractiveViewerState;
-#[cfg(test)]
-pub(crate) use state::zoom_keys;
-pub use types::{
-    InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, PanAxis, PanIntent,
-    WheelScaleGate, ZoomIntent,
-};
-
-use fling::FocalFling;
-use leaf::{GestureTracking, ViewerCallbacks, ViewerLeaf};
-use stretch::{Overlay, Travel};
-use transform_changes::TransformChanges;
-use types::{EndCallback, StartCallback, UpdateCallback};
-use viewer_core::ViewerCore;
-
-use crate::{GestureAlternatives, TransformationController};
 use flui_view::handler::value_callback;
+use flui_view::prelude::*;
+use flui_view::{Child, IntoView, View, ViewExt};
 
-/// One zoom step of a key, a double tap, a control or an assistive action:
-/// a factor of two.
-const ZOOM_STEP: f64 = 2.0;
-/// An arrow key's pan: the framework's wheel line, at most
-/// [`PAGE_FRACTION`] of the viewport.
-const KEY_STEP: f64 = 53.0;
-/// An assistive page scroll moves this fraction of the viewport.
-const PAGE_FRACTION: f64 = 0.8;
+mod boundary;
+mod rules;
+mod types;
 
-/// What a mounted viewer reads at each event: the immutable options of the
-/// latest configuration.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ViewerConfig {
-    boundary_margin: EdgeInsets,
-    min_scale: f64,
-    max_scale: f64,
-    pan_enabled: bool,
-    scale_enabled: bool,
-    rotation_enabled: bool,
-    double_tap_zoom: bool,
-    wheel_scale_gate: WheelScaleGate,
-    pan_axis: PanAxis,
-    scale_factor: f64,
-}
+pub use types::{InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails};
+
+use super::scene_gestures::{
+    OnSceneEvent, PanAxis, SceneEvent, SceneGestures, SceneInput, WheelScaleGate,
+};
+#[cfg(doc)]
+use super::scene_gestures::{PanIntent, ZoomIntent};
+use crate::{ClipRect, GestureAlternatives, MatrixTransition, TransformationController};
+use boundary::uniform_scale;
+use rules::MatrixRules;
+use types::{EndCallback, StartCallback, UpdateCallback};
 
 /// Pans, zooms and rotates `child` through a
 /// [`TransformationController`]-held [`Matrix4`], as a leaf of the nested
@@ -186,7 +140,10 @@ struct ViewerConfig {
 pub struct InteractiveViewer {
     alternatives: GestureAlternatives,
     controller: TransformationController,
-    config: ViewerConfig,
+    boundary_margin: EdgeInsets,
+    min_scale: f64,
+    max_scale: f64,
+    input: SceneInput,
     clip_behavior: Clip,
     alignment: Option<Alignment>,
     on_interaction_start: Option<StartCallback>,
@@ -201,7 +158,10 @@ impl std::fmt::Debug for InteractiveViewer {
         f.debug_struct("InteractiveViewer")
             .field("controller", &self.controller)
             .field("alternatives", &self.alternatives)
-            .field("config", &self.config)
+            .field("boundary_margin", &self.boundary_margin)
+            .field("min_scale", &self.min_scale)
+            .field("max_scale", &self.max_scale)
+            .field("input", &self.input)
             .finish_non_exhaustive()
     }
 }
@@ -217,18 +177,10 @@ impl InteractiveViewer {
         Self {
             alternatives,
             controller: TransformationController::new(),
-            config: ViewerConfig {
-                boundary_margin: EdgeInsets::ZERO,
-                min_scale: 0.8,
-                max_scale: 2.5,
-                pan_enabled: true,
-                scale_enabled: true,
-                rotation_enabled: false,
-                double_tap_zoom: true,
-                wheel_scale_gate: WheelScaleGate::default(),
-                pan_axis: PanAxis::Free,
-                scale_factor: 200.0,
-            },
+            boundary_margin: EdgeInsets::ZERO,
+            min_scale: 0.8,
+            max_scale: 2.5,
+            input: SceneInput::default(),
             clip_behavior: Clip::HardEdge,
             alignment: None,
             on_interaction_start: None,
@@ -242,7 +194,7 @@ impl InteractiveViewer {
     /// Allow rotation around the gesture's focal point. Disabled by default.
     #[must_use]
     pub fn rotation_enabled(mut self, enabled: bool) -> Self {
-        self.config.rotation_enabled = enabled;
+        self.input.rotation_enabled = enabled;
         self
     }
 
@@ -279,7 +231,7 @@ impl InteractiveViewer {
             "InteractiveViewer::boundary_margin must be either fully finite or \
              fully infinite on all four edges, not a mix"
         );
-        self.config.boundary_margin = boundary_margin;
+        self.boundary_margin = boundary_margin;
         self
     }
 
@@ -292,7 +244,7 @@ impl InteractiveViewer {
             min_scale > 0.0 && min_scale.is_finite(),
             "InteractiveViewer::min_scale must be finite and greater than zero"
         );
-        self.config.min_scale = min_scale;
+        self.min_scale = min_scale;
         self
     }
 
@@ -304,7 +256,7 @@ impl InteractiveViewer {
             max_scale > 0.0 && !max_scale.is_nan(),
             "InteractiveViewer::max_scale must be greater than zero"
         );
-        self.config.max_scale = max_scale;
+        self.max_scale = max_scale;
         self
     }
 
@@ -312,7 +264,7 @@ impl InteractiveViewer {
     /// enclosing scrollables. `on_interaction_*` callbacks still fire.
     #[must_use]
     pub fn pan_enabled(mut self, pan_enabled: bool) -> Self {
-        self.config.pan_enabled = pan_enabled;
+        self.input.pan_enabled = pan_enabled;
         self
     }
 
@@ -320,7 +272,7 @@ impl InteractiveViewer {
     /// `on_interaction_*` callbacks still fire.
     #[must_use]
     pub fn scale_enabled(mut self, scale_enabled: bool) -> Self {
-        self.config.scale_enabled = scale_enabled;
+        self.input.scale_enabled = scale_enabled;
         self
     }
 
@@ -330,7 +282,7 @@ impl InteractiveViewer {
     /// own taps must not wait.
     #[must_use]
     pub fn double_tap_zoom(mut self, enabled: bool) -> Self {
-        self.config.double_tap_zoom = enabled;
+        self.input.double_tap_zoom = enabled;
         self
     }
 
@@ -338,7 +290,7 @@ impl InteractiveViewer {
     /// tick zooms). See [`WheelScaleGate`].
     #[must_use]
     pub fn wheel_scale_gate(mut self, gate: WheelScaleGate) -> Self {
-        self.config.wheel_scale_gate = gate;
+        self.input.wheel_scale_gate = gate;
         self
     }
 
@@ -347,7 +299,7 @@ impl InteractiveViewer {
     /// viewer does not pan goes to the enclosing scrollables.
     #[must_use]
     pub fn pan_axis(mut self, pan_axis: PanAxis) -> Self {
-        self.config.pan_axis = pan_axis;
+        self.input.pan_axis = pan_axis;
         self
     }
 
@@ -361,7 +313,7 @@ impl InteractiveViewer {
     /// apply to wheel panning, independently of this zoom policy.
     #[must_use]
     pub fn scale_factor(mut self, scale_factor: f64) -> Self {
-        self.config.scale_factor = scale_factor;
+        self.input.scale_factor = scale_factor;
         self
     }
 
@@ -376,7 +328,7 @@ impl InteractiveViewer {
     }
 
     /// The alignment of the child's transform pivot. See
-    /// [`Transform::alignment`] for the exact contribution when combined
+    /// [`Transform::alignment`](crate::Transform::alignment) for the exact contribution when combined
     /// with an origin — `InteractiveViewer` never sets an origin, so this is
     /// simply the pivot the transform matrix scales/rotates around.
     #[must_use]
@@ -420,8 +372,8 @@ impl InteractiveViewer {
 }
 
 impl View for InteractiveViewer {
-    fn create_element(self: std::rc::Rc<Self>) -> ElementKind {
-        ElementKind::stateful(self)
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::stateless(self)
     }
 
     fn creation_site(&self) -> CreationSite {
@@ -429,50 +381,108 @@ impl View for InteractiveViewer {
     }
 }
 
-impl StatefulView for InteractiveViewer {
-    type State = InteractiveViewerState;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let controller = AnimationController::builder(Duration::from_millis(1))
-            .debug_label("InteractiveViewer.fling")
-            .behavior(flui_animation::AnimationBehavior::Preserve)
-            .unbounded()
-            .build_on(None);
-        let core = Rc::new(ViewerCore {
-            controller: RefCell::new(self.controller.clone()),
-            config: Cell::new(self.config),
-            callbacks: RefCell::new(ViewerCallbacks::of(self)),
-            anchor: SubtreeAnchor::new(),
-            pipeline: RefCell::new(None),
-            gesture: GestureTracking::default(),
-            leaf: ViewerLeaf::default(),
-            fling: FocalFling::new(controller.controller().clone()),
-            focal_hint: Cell::new(None),
-            command: RefCell::new(None),
-            row_focus: RefCell::new(None),
-            travel: Cell::new(Travel::default()),
-            overlay: Cell::new(Overlay::default()),
-            stretched: Cell::new(None),
-            changes: TransformChanges::new(&self.controller),
-        });
-        let keys = FocusNode::with_debug_label("InteractiveViewer");
-        let cancelled = Rc::downgrade(&core);
-        let key_cancel = keys.register_on_key_cancel(Rc::new(
-            move |press: &flui_platform::input::keyboard::KeyEvent| {
-                if let Some(core) = cancelled.upgrade() {
-                    core.leaf.key_released(press.code);
-                }
+impl StatelessView for InteractiveViewer {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        SceneGestures {
+            name: "InteractiveViewer",
+            controller: self.controller.scene().clone(),
+            rules: MatrixRules {
+                boundary_margin: self.boundary_margin,
+                min_scale: self.min_scale,
+                max_scale: self.max_scale,
+                alignment: self.alignment,
             },
-        ));
-        InteractiveViewerState {
-            core,
-            keys,
-            _key_cancel: key_cancel,
-            post_frame: None,
-            writer: ctx.writer_source(),
-            controller,
-            clock: None,
-            wheel_preferences: None,
+            input: self.input,
+            alternatives: self.alternatives.clone(),
+            on_event: self.told(),
+            over: None,
+            scene: ClipRect::new()
+                .clip_behavior(self.clip_behavior)
+                .child(
+                    MatrixTransition::new(self.controller.scene().animation())
+                        .alignment(self.alignment)
+                        .child_slot(self.child.clone()),
+                )
+                .boxed(),
         }
+    }
+}
+
+impl InteractiveViewer {
+    /// Tells the application's callbacks what the gestures did, if there are any.
+    fn told(&self) -> Option<OnSceneEvent<Matrix4>> {
+        let start = self.on_interaction_start.clone();
+        let update = self.on_interaction_update.clone();
+        let end = self.on_interaction_end.clone();
+        if start.is_none() && update.is_none() && end.is_none() {
+            return None;
+        }
+        Some(Rc::new(move |ctx, event| match event {
+            SceneEvent::Started {
+                focal_point,
+                local_focal_point,
+            } => {
+                if let Some(start) = &start {
+                    start(
+                        ctx,
+                        InteractionStartDetails {
+                            focal_point,
+                            local_focal_point,
+                        },
+                    );
+                }
+            }
+            SceneEvent::Updated {
+                focal_point,
+                local_focal_point,
+                pan,
+                from,
+                to,
+            } => {
+                if let Some(update) = &update {
+                    update(
+                        ctx,
+                        InteractionUpdateDetails {
+                            focal_point,
+                            local_focal_point,
+                            scale: uniform_scale(&to) / uniform_scale(&from),
+                            focal_point_delta: pan,
+                        },
+                    );
+                }
+            }
+            SceneEvent::Wheeled {
+                focal_point,
+                factor,
+            } => {
+                if let Some(update) = &update {
+                    update(
+                        ctx,
+                        InteractionUpdateDetails {
+                            focal_point,
+                            local_focal_point: focal_point,
+                            scale: factor,
+                            focal_point_delta: Offset::ZERO,
+                        },
+                    );
+                }
+            }
+            SceneEvent::Ended {
+                reason,
+                velocity,
+                scale_velocity,
+            } => {
+                if let Some(end) = &end {
+                    end(
+                        ctx,
+                        InteractionEndDetails {
+                            reason,
+                            velocity,
+                            scale_velocity,
+                        },
+                    );
+                }
+            }
+        }))
     }
 }

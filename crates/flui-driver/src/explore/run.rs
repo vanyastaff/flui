@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use flui_protocol::act::{Actionability, ActionabilityParams};
 use flui_protocol::arguments::ArgumentValues;
 use flui_protocol::error::Retry;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
@@ -27,7 +28,7 @@ const TRAIL_ENTRIES: u32 = 1000;
 
 /// How often what a step came to is read again where the app was busy, or a window came or went
 /// meanwhile.
-const READS: u32 = 5;
+pub(super) const READS: u32 = 5;
 
 /// A place of the application's code a step can reach: a handler, a write to a signal, a view built
 /// again, a mark.
@@ -37,6 +38,8 @@ pub(super) struct Place(pub(super) String);
 /// The app running, as the last step left it.
 pub(super) struct Run<'r, 'a> {
     driver: Driver,
+    /// How many windows the app had open when it was last read.
+    windows: usize,
     /// The window steps are taken in: the one opened last.
     window: WindowId,
     pub(super) tree: Tree,
@@ -116,6 +119,7 @@ impl<'r, 'a> Run<'r, 'a> {
         let held = conditions.held.iter();
         let mut run = Self {
             driver,
+            windows: 1,
             window: WindowId::nth(1).ok_or_else(|| Error::not_found("the app has no window"))?,
             tree: Tree::new(flui_protocol::tree::Preorder::new(), false),
             logged: BTreeMap::new(),
@@ -153,6 +157,11 @@ impl<'r, 'a> Run<'r, 'a> {
 
     pub(super) const fn window(&self) -> WindowId {
         self.window
+    }
+
+    /// How many windows the app had open when it was last read.
+    pub(super) const fn windows(&self) -> usize {
+        self.windows
     }
 
     pub(super) const fn driver(&mut self) -> &mut Driver {
@@ -317,9 +326,8 @@ impl<'r, 'a> Run<'r, 'a> {
                     return Ok(None);
                 };
                 let mut window = self.driver.window(self.window);
-                let offers_a_press = window.locate(on.clone()).matches().is_ok_and(|found| {
+                let offers_a_press = window.matches(on.clone()).is_ok_and(|found| {
                     found
-                        .matches
                         .first()
                         .is_some_and(|found| screen::is_pressed(&found.node))
                 });
@@ -442,6 +450,7 @@ impl<'r, 'a> Run<'r, 'a> {
             return Ok(None);
         };
         self.window = top;
+        self.windows = windows.len();
         Ok(Some(windows))
     }
 
@@ -523,7 +532,7 @@ fn reach(
         Act::On(from, Gesture::DragTo(to)) => Ok(lands(from)?.max(lands(to)?)),
         // The app is asked for it, whatever stands over the element.
         Act::On(on, gesture @ (Gesture::Command { .. } | Gesture::Action { .. })) => {
-            let found = window.locate(Locator::clone(on)).matches()?.matches;
+            let found = window.matches(Locator::clone(on))?;
             let mut elements = found.iter().map(|found| found.element.element);
             let is_left_alone = |element| match gesture {
                 Gesture::Command { label, .. } => left_alone.takes_command(element, label),
@@ -549,19 +558,19 @@ fn lands(
     left_alone: &LeftAlone,
 ) -> Result<Reach> {
     let mut reach = Reach::Nothing;
-    for found in window.locate(on.clone()).matches()?.matches {
+    for found in window.matches(on.clone())? {
         let holder = found.element;
         if left_alone.takes(holder.element) {
             return Ok(Reach::LeftAlone);
         }
         // Asked of every element: whether one holds still is known from its second read on, and the act that
         // comes next waits for nothing.
-        let Some(at) = window.element(holder).actionability()?.point else {
+        let Some(at) = actionability(window, holder)?.point else {
             continue;
         };
         for element in left_alone.within(tree, holder.element) {
             let element = ElementRef { element, ..holder };
-            let bounds = window.element(element).actionability()?.rect;
+            let bounds = actionability(window, element)?.rect;
             if bounds.is_some_and(|bounds| holds(bounds, at)) {
                 return Ok(Reach::LeftAlone);
             }
@@ -569,4 +578,11 @@ fn lands(
         reach = Reach::Clear;
     }
     Ok(reach)
+}
+
+/// What `element` of `window` passes of the checks before pointer input, and where a pointer aims at it.
+fn actionability(window: &mut Window<'_>, element: ElementRef) -> Result<Actionability> {
+    window
+        .driver
+        .call::<method::ElementActionability>(ActionabilityParams::new(element))
 }

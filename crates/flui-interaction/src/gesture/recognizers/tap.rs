@@ -51,7 +51,7 @@ impl TryFrom<PointerButton> for TapButton {
 }
 impl TapButton {
     /// Map a supported raw pointer button to its tap family.
-    pub fn from_pointer_button(button: PointerButton) -> Option<Self> {
+    pub(crate) fn from_pointer_button(button: PointerButton) -> Option<Self> {
         Self::try_from(button).ok()
     }
 }
@@ -559,6 +559,14 @@ impl GestureRecognizer for TapGestureRecognizer {
         };
         let button = Self::button(down.local)?;
         self.callbacks.handles(button).then_some(DownTake::Press)
+    }
+    /// A tap of the secondary button, where a callback handles one.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        if self.callbacks.handles(TapButton::Secondary) {
+            flui_foundation::PointerGestures::SECONDARY_TAP
+        } else {
+            flui_foundation::PointerGestures::NONE
+        }
     }
     fn add_pointer(&self, dispatch: PointerDispatch<'_>) {
         let pointer = dispatch.local.pointer_id();

@@ -25,6 +25,7 @@
 //! - `stable_widths`: breaking shaped text into lines again, with the range of
 //!   widths that breaks the same ones.
 
+mod breaks;
 mod caret;
 mod cut;
 mod glyph_fills;
@@ -36,6 +37,7 @@ mod shape;
 mod shape_cache;
 mod stable_widths;
 
+pub(crate) use caret::{Beside, RunBeside};
 pub(crate) use glyph_fills::GlyphFills;
 pub use inline_box::InlineBoxSpec;
 #[cfg(test)]

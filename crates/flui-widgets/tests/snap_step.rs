@@ -1,16 +1,13 @@
 //! A snap policy that counts in targets (`SnapPolicy::step`, `SnapPolicy::travel`, ADR-0544 §4):
 //! one notch, one arrow and one assistive step are one target, a stream of pixels settles on one
 //! once it falls quiet, and a fling coasts to its target.
-//!
-//! The tests that turn a wheel by detents or parts of one keep the widget harness: the tester's
-//! wheel scrolls in pixels or lines (the `lay_out` entry of `docs/gaps.md`).
 
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{SharedCurve, Vsync, curves};
+use flui_animation::{SharedCurve, curves};
 use flui_foundation::geometry::{Axis, Point, Vec2};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::EventTime;
@@ -26,15 +23,13 @@ use flui_testing::a11y::{Action, ActionData, ActionRequest, ScrollUnit as A11yUn
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, Tester};
 use flui_view::ViewExt;
-use flui_view::environment::VsyncScope;
 use flui_widgets::{
     Column, Focus, GestureDetector, NestedScroll, NestedScrollConnection, OverscrollBehavior,
     PageSnap, ScrollController, ScrollMetrics, ScrollStep, ScrollView, SharedSnapPolicy,
     SingleChildScrollView, SizedBox, SnapPolicy, SnapTravel, ViewportFraction,
 };
 
-use crate::common::LaidOut;
-use crate::nested_scroll::{framed, mounted, show};
+use crate::nested_scroll::{framed, show};
 
 /// The length of the viewport along the scroll axis.
 const VIEW: f64 = 300.0;
@@ -125,15 +120,23 @@ fn arrow(key: &str) -> ActionSequence {
     Gesture::new().keys(Keys::new().down(key).up(key)).build()
 }
 
-/// A packet of `(x, y)` in `unit`, on the widget harness.
+/// A notch and a key that come before the next frame, in this order.
+fn notch_and_arrow(pixels: f64, key: &str) -> ActionSequence {
+    Gesture::new()
+        .wheel(wheel().notched().scroll(0.0, pixels))
+        .keys(Keys::new().down(key).up(key))
+        .build()
+}
+
+/// A packet of `(x, y)` in `unit`.
 fn packet(
-    laid: &LaidOut,
+    t: &mut Tester,
     unit: ScrollUnit,
     precision: ScrollPrecision,
     (x, y): (f64, f64),
     modifiers: Modifiers,
 ) {
-    laid.dispatch_pointer_event(&PointerEvent::Scroll(
+    t.platform().pointer(PointerEvent::Scroll(
         ScrollEvent::new(
             PointerSource::new(
                 PointerId::try_from(1_u64).expect("a pointer id"),
@@ -149,9 +152,9 @@ fn packet(
 }
 
 /// A turn of `detents` of a wheel that counts them.
-fn turn(laid: &LaidOut, detents: f64) {
+fn turn(t: &mut Tester, detents: f64) {
     packet(
-        laid,
+        t,
         ScrollUnit::Detents,
         ScrollPrecision::Precise,
         (0.0, detents),
@@ -159,19 +162,18 @@ fn turn(laid: &LaidOut, detents: f64) {
     );
 }
 
-fn laid(view: SingleChildScrollView) -> LaidOut {
-    let vsync = Vsync::new();
-    let mut laid = mounted(VsyncScope::new(vsync.clone(), view).boxed(), vsync);
-    laid.enable_semantics();
-    laid.pump();
-    laid
+/// `view` in a window of its viewport.
+fn scrolled(view: SingleChildScrollView) -> Tester {
+    let mut t = show(VIEW, VIEW, view);
+    t.pump();
+    t
 }
 
-fn run(laid: &mut LaidOut, span: Duration) {
+fn run(t: &mut Tester, span: Duration) {
     let mut left = span;
     while left > Duration::ZERO {
         let frame = left.min(FRAME);
-        laid.pump_for(frame);
+        t.pump_for(frame);
         left -= frame;
     }
 }
@@ -235,19 +237,20 @@ fn a_wheel_packet_steps_or_scrolls_by_its_unit_and_precision() {
         (Pages, Notched, 0.5, 150.0, 160.0),
     ] {
         let scroll = ScrollController::new();
-        let mut laid = laid(items(&scroll, 32.0));
-        packet(&laid, unit, precision, (0.0, amount), Modifiers::NONE);
+        let mut t = scrolled(items(&scroll, 32.0));
+        packet(&mut t, unit, precision, (0.0, amount), Modifiers::NONE);
         assert_eq!(
             scroll.pixels(),
             at_once,
             "{amount} {unit:?}, {precision:?}: at once"
         );
-        run(&mut laid, Duration::from_millis(1400));
+        run(&mut t, Duration::from_millis(1400));
         assert_eq!(
             scroll.pixels(),
             quiet,
             "{amount} {unit:?}, {precision:?}: once quiet"
         );
+        t.finish();
     }
 }
 
@@ -256,51 +259,52 @@ fn a_high_resolution_wheel_steps_once_per_whole_detent() {
     let part = 1.0 / 120.0;
     let ms = Duration::from_millis;
     let scroll = ScrollController::new();
-    let mut laid = laid(items(&scroll, 32.0));
+    let mut t = scrolled(items(&scroll, 32.0));
     for _ in 0..119 {
-        turn(&laid, part);
+        turn(&mut t, part);
     }
-    run(&mut laid, ms(200));
+    run(&mut t, ms(200));
     assert_eq!(scroll.pixels(), 0.0, "119 parts are no detent");
-    turn(&laid, part);
-    run(&mut laid, ms(200));
+    turn(&mut t, part);
+    run(&mut t, ms(200));
     assert_eq!(scroll.pixels(), 32.0, "120 are one");
     for _ in 0..240 {
-        turn(&laid, part);
+        turn(&mut t, part);
     }
-    run(&mut laid, ms(200));
+    run(&mut t, ms(200));
     assert_eq!(scroll.pixels(), 96.0, "240 more are two");
 
-    turn(&laid, 0.75);
-    turn(&laid, -0.5);
-    turn(&laid, 0.5);
-    run(&mut laid, ms(200));
+    turn(&mut t, 0.75);
+    turn(&mut t, -0.5);
+    turn(&mut t, 0.5);
+    run(&mut t, ms(200));
     assert_eq!(scroll.pixels(), 96.0, "a reversal drops what was carried");
-    turn(&laid, 0.25);
-    run(&mut laid, ms(100));
+    turn(&mut t, 0.25);
+    run(&mut t, ms(100));
     assert_eq!(scroll.pixels(), 96.0, "0.75 since the last reversal");
-    turn(&laid, 0.25);
-    run(&mut laid, ms(200));
+    turn(&mut t, 0.25);
+    run(&mut t, ms(200));
     assert_eq!(scroll.pixels(), 128.0);
 
-    turn(&laid, 0.75);
-    run(&mut laid, Duration::from_secs(2));
-    turn(&laid, 0.75);
-    run(&mut laid, ms(200));
+    turn(&mut t, 0.75);
+    run(&mut t, Duration::from_secs(2));
+    turn(&mut t, 0.75);
+    run(&mut t, ms(200));
     assert_eq!(
         scroll.pixels(),
         128.0,
         "the end of the latch drops it, as does the next one's first part"
     );
     scroll.jump_to(320.0).expect("it is laid out");
-    run(&mut laid, ms(20));
-    turn(&laid, 0.75);
-    run(&mut laid, ms(200));
+    run(&mut t, ms(20));
+    turn(&mut t, 0.75);
+    run(&mut t, ms(200));
     assert_eq!(
         scroll.pixels(),
         320.0,
         "so does a move of the item under it"
     );
+    t.finish();
 }
 
 #[test]
@@ -319,21 +323,22 @@ fn a_shifted_notch_steps_a_horizontal_wheel() {
         (Axis::Vertical, false, 32.0),
     ] {
         let scroll = ScrollController::new();
-        let mut laid = laid(content(&scroll, axis));
+        let mut t = scrolled(content(&scroll, axis));
         let modifiers = if shifted {
             Modifiers::SHIFT
         } else {
             Modifiers::NONE
         };
         packet(
-            &laid,
+            &mut t,
             ScrollUnit::Detents,
             ScrollPrecision::Unknown,
             (0.0, 1.0),
             modifiers,
         );
-        run(&mut laid, Duration::from_millis(200));
+        run(&mut t, Duration::from_millis(200));
         assert_eq!(scroll.pixels(), expected, "{axis:?}, Shift {shifted}");
+        t.finish();
     }
 }
 
@@ -434,14 +439,15 @@ fn a_step_that_panics_or_is_not_finite_leaves_the_wheel_where_it_stands() {
         assert!(!fails.get(), "the policy fails");
         32.0
     })));
-    let mut laid = laid(view(&scroll, 32.0, policy));
-    let _ = catch_unwind(AssertUnwindSafe(|| turn(&laid, 1.0)));
-    run(&mut laid, Duration::from_millis(400));
+    let mut t = scrolled(view(&scroll, 32.0, policy));
+    let _ = catch_unwind(AssertUnwindSafe(|| turn(&mut t, 1.0)));
+    run(&mut t, Duration::from_millis(400));
     assert_eq!(scroll.pixels(), 0.0, "a policy that panics moves nothing");
     armed.set(false);
-    turn(&laid, 1.0);
-    run(&mut laid, Duration::from_millis(200));
+    turn(&mut t, 1.0);
+    run(&mut t, Duration::from_millis(200));
     assert_eq!(scroll.pixels(), 32.0, "and the next detent works");
+    t.finish_unchecked("the contained panic poisoned the tester");
 }
 
 /// What moves the wheel when a step is asked of it.
@@ -543,36 +549,47 @@ fn an_arrow_moves_one_item_and_a_page_key_a_page_and_at_least_one() {
 }
 
 #[test]
-fn an_arrow_back_before_a_notch_has_moved_keeps_the_item() {
-    let scroll = ScrollController::new();
-    let mut t = show(VIEW, VIEW, items(&scroll, 32.0));
-    t.perform(&notch(50.0));
-    assert_eq!(scroll.pixels(), 0.0, "premise: the notch has not moved it");
-    t.perform(&arrow("ArrowUp"));
-    t.pump_for(Duration::from_millis(400));
-    assert_eq!(scroll.pixels(), 0.0, "one forward and one back");
-    t.finish();
+fn an_arrow_back_at_the_start_of_a_notch_keeps_the_item() {
+    for has_moved in [false, true] {
+        let scroll = ScrollController::new();
+        let mut t = show(VIEW, VIEW, items(&scroll, 32.0));
+        if has_moved {
+            t.perform(&notch(50.0));
+            assert!(scroll.pixels() > 0.0, "premise: a frame has shown it move");
+            t.perform(&arrow("ArrowUp"));
+        } else {
+            t.perform(&notch_and_arrow(50.0, "ArrowUp"));
+        }
+        t.pump_for(Duration::from_millis(400));
+        assert_eq!(
+            scroll.pixels(),
+            0.0,
+            "one forward and one back: {has_moved}"
+        );
+        t.finish();
+    }
 }
 
 /// Ask the scroll view for `action`, as assistive technology does.
-fn ask(laid: &mut LaidOut, action: Action, data: Option<ActionData>) -> ActionOutcome {
+fn ask(t: &mut Tester, action: Action, data: Option<ActionData>) -> ActionOutcome {
     let target_node = {
-        let tree = laid.a11y_tree().expect("semantics are on");
+        let tree = t.platform().accessibility_tree();
         let mut offering = tree
             .nodes()
             .filter(|node| node.supports_action(action))
             .map(|node| node.id());
         offering.next().expect("the view offers it")
     };
-    let did = laid
-        .invoke_semantics_action(ActionRequest {
+    let did = t
+        .platform()
+        .accessibility_action(ActionRequest {
             action,
             target_tree: TreeId::ROOT,
             target_node,
             data,
         })
         .expect("it is offered");
-    laid.pump();
+    t.pump();
     did
 }
 
@@ -594,13 +611,13 @@ fn an_assistive_step_counts_from_the_same_item_as_an_arrow() {
             (Action::ScrollUp, page(), -240.0),
         ] {
             let scroll = ScrollController::new();
-            let mut laid = laid(items(&scroll, 40.0));
+            let mut t = scrolled(items(&scroll, 40.0));
             scroll.jump_to(640.0).expect("it is laid out");
-            laid.pump();
+            t.pump();
             match state {
                 InFlight::Notch => {
-                    turn(&laid, 1.0);
-                    run(&mut laid, FRAME * 2);
+                    turn(&mut t, 1.0);
+                    run(&mut t, FRAME * 2);
                 }
                 InFlight::Programmatic => {
                     let _ = scroll.animate_to(
@@ -608,17 +625,17 @@ fn an_assistive_step_counts_from_the_same_item_as_an_arrow() {
                         Duration::from_secs(1),
                         SharedCurve::new(curves::LINEAR),
                     );
-                    run(&mut laid, FRAME * 10);
+                    run(&mut t, FRAME * 10);
                 }
                 InFlight::QuietSettle => {
                     packet(
-                        &laid,
+                        &mut t,
                         ScrollUnit::Pixels,
                         ScrollPrecision::Unknown,
                         (0.0, 10.0),
                         Modifiers::NONE,
                     );
-                    run(&mut laid, QUIET + FRAME * 3);
+                    run(&mut t, QUIET + FRAME * 3);
                 }
                 InFlight::Nothing | InFlight::Fling => {}
             }
@@ -627,13 +644,14 @@ fn an_assistive_step_counts_from_the_same_item_as_an_arrow() {
                 InFlight::Notch => 680.0,
                 _ => (shown / 40.0).round() * 40.0,
             };
-            assert_eq!(ask(&mut laid, action, data), ActionOutcome::Performed);
-            run(&mut laid, Duration::from_secs(2));
+            assert_eq!(ask(&mut t, action, data), ActionOutcome::Performed);
+            run(&mut t, Duration::from_secs(2));
             assert_eq!(
                 scroll.pixels(),
                 base + distance,
                 "{action:?} during {state:?}, asked at {shown}"
             );
+            t.finish();
         }
     }
 }
@@ -641,12 +659,12 @@ fn an_assistive_step_counts_from_the_same_item_as_an_arrow() {
 #[test]
 fn an_assistive_step_past_the_last_item_is_not_performed() {
     let scroll = ScrollController::new();
-    let mut laid = laid(items(&scroll, 32.0));
+    let mut t = scrolled(items(&scroll, 32.0));
     let last = 32.0 * f64::from(ITEMS - 1);
     scroll.jump_to(last - 32.0).expect("it is laid out");
-    laid.pump();
-    let request = |laid: &LaidOut| {
-        let tree = laid.a11y_tree().expect("semantics are on");
+    t.pump();
+    let request = |t: &mut Tester| {
+        let tree = t.platform().accessibility_tree();
         let target_node = tree
             .nodes()
             .find(|node| node.supports_action(Action::Increment))
@@ -659,18 +677,19 @@ fn an_assistive_step_past_the_last_item_is_not_performed() {
             data: None,
         }
     };
-    let further = request(&laid);
+    let further = request(&mut t);
     assert_eq!(
-        laid.invoke_semantics_action(further.clone()).ok(),
+        t.platform().accessibility_action(further.clone()).ok(),
         Some(ActionOutcome::Performed)
     );
     assert_eq!(scroll.pixels(), last);
     // Asked again before a frame tells the platform that nothing is left.
     assert_ne!(
-        laid.invoke_semantics_action(further).ok(),
+        t.platform().accessibility_action(further).ok(),
         Some(ActionOutcome::Performed)
     );
     assert_eq!(scroll.pixels(), last);
+    t.finish();
 }
 
 #[test]
@@ -762,20 +781,21 @@ fn a_phased_stream_settles_when_it_ends() {
 #[test]
 fn a_part_of_a_detent_stops_a_fling_and_the_wheel_settles() {
     let scroll = ScrollController::new();
-    let mut laid = laid(items(&scroll, 32.0));
+    let mut t = scrolled(items(&scroll, 32.0));
     let _ = scroll.animate_to(
         1000.0,
         Duration::from_secs(1),
         SharedCurve::new(curves::LINEAR),
     );
-    run(&mut laid, FRAME * 13);
-    turn(&laid, 0.25);
+    run(&mut t, FRAME * 13);
+    turn(&mut t, 0.25);
     let shown = scroll.pixels();
     assert_ne!(shown % 32.0, 0.0, "premise: caught between items: {shown}");
-    run(&mut laid, FRAME * 3);
+    run(&mut t, FRAME * 3);
     assert_eq!(scroll.pixels(), shown, "the wheel stopped it");
-    run(&mut laid, Duration::from_secs(1));
+    run(&mut t, Duration::from_secs(1));
     assert_eq!(scroll.pixels(), (shown / 32.0).round() * 32.0);
+    t.finish();
 }
 
 #[test]
@@ -916,33 +936,34 @@ fn a_notch_a_participant_cuts_short_settles_on_an_item() {
     assert_eq!(scroll.pixels(), 0.0, "the nearest item to 12");
     t.pump_for(Duration::from_secs(2));
     assert_eq!(scroll.pixels(), 0.0);
-    t.finish();
+    t.finish_unchecked("the contained panic poisoned the tester");
 }
 
 #[test]
 fn a_listener_that_panics_on_a_packet_leaves_the_settle_owed() {
     let scroll = ScrollController::new();
-    let mut laid = laid(items(&scroll, 32.0));
+    let mut t = scrolled(items(&scroll, 32.0));
     let armed = Rc::new(Cell::new(true));
     let fails = Rc::clone(&armed);
     let listener = scroll.listenable().listen(Rc::new(move || {
         assert!(!fails.replace(false), "the listener fails");
     }));
-    let pixels = |laid: &LaidOut| {
+    let pixels = |t: &mut Tester| {
         packet(
-            laid,
+            t,
             ScrollUnit::Pixels,
             ScrollPrecision::Unknown,
             (0.0, 70.0),
             Modifiers::NONE,
         );
     };
-    let _ = catch_unwind(AssertUnwindSafe(|| pixels(&laid)));
+    let _ = catch_unwind(AssertUnwindSafe(|| pixels(&mut t)));
     assert!(!armed.get(), "premise: it failed");
     assert_eq!(scroll.pixels(), 70.0, "premise: after the packet moved it");
-    run(&mut laid, Duration::from_secs(1));
+    run(&mut t, Duration::from_secs(1));
     assert_eq!(scroll.pixels(), 64.0, "and the wheel settles");
     drop(listener);
+    t.finish_unchecked("the contained panic poisoned the tester");
 }
 
 #[test]
@@ -1008,8 +1029,7 @@ fn an_arrow_on_the_way_of_a_notch_leaves_a_plain_list_as_it_was() {
         .controller(scroll.clone())
         .child(Focus::new(SizedBox::new(VIEW, 2000.0)).autofocus(true));
     let mut t = show(VIEW, VIEW, content);
-    t.perform(&notch(50.0));
-    t.perform(&arrow("ArrowUp"));
+    t.perform(&notch_and_arrow(50.0, "ArrowUp"));
     t.pump_for(Duration::from_millis(400));
     assert_eq!(
         scroll.pixels(),
@@ -1023,12 +1043,12 @@ fn an_arrow_on_the_way_of_a_notch_leaves_a_plain_list_as_it_was() {
 fn what_is_left_of_a_detent_counts_from_the_item_it_stepped_to() {
     let ms = Duration::from_millis;
     let scroll = ScrollController::new();
-    let mut laid = laid(items(&scroll, 32.0));
-    turn(&laid, 1.25);
-    run(&mut laid, ms(200));
+    let mut t = scrolled(items(&scroll, 32.0));
+    turn(&mut t, 1.25);
+    run(&mut t, ms(200));
     assert_eq!(scroll.pixels(), 32.0);
-    turn(&laid, 0.75);
-    run(&mut laid, ms(200));
+    turn(&mut t, 0.75);
+    run(&mut t, ms(200));
     assert_eq!(
         scroll.pixels(),
         64.0,
@@ -1037,19 +1057,20 @@ fn what_is_left_of_a_detent_counts_from_the_item_it_stepped_to() {
 
     let last = 32.0 * f64::from(ITEMS - 1);
     scroll.jump_to(last).expect("it is laid out");
-    run(&mut laid, ms(20));
-    turn(&laid, -0.75);
-    turn(&laid, 1.0);
-    turn(&laid, -0.25);
-    run(&mut laid, ms(200));
+    run(&mut t, ms(20));
+    turn(&mut t, -0.75);
+    turn(&mut t, 1.0);
+    turn(&mut t, -0.25);
+    run(&mut t, ms(200));
     assert_eq!(
         scroll.pixels(),
         last,
         "a turn past the last item drops what was carried back from it"
     );
-    turn(&laid, -0.75);
-    run(&mut laid, ms(200));
+    turn(&mut t, -0.75);
+    run(&mut t, ms(200));
     assert_eq!(scroll.pixels(), last - 32.0);
+    t.finish();
 }
 
 #[test]
@@ -1079,7 +1100,7 @@ fn a_policy_that_asks_for_the_spring_gets_it() {
 #[test]
 fn a_packet_that_failed_leaves_no_target_for_the_next_notch() {
     let scroll = ScrollController::new();
-    let mut laid = laid(items(&scroll, 32.0));
+    let mut t = scrolled(items(&scroll, 32.0));
     let armed = Rc::new(Cell::new(true));
     let fails = Rc::clone(&armed);
     let listener = scroll.listenable().listen(Rc::new(move || {
@@ -1087,7 +1108,7 @@ fn a_packet_that_failed_leaves_no_target_for_the_next_notch() {
     }));
     let _ = catch_unwind(AssertUnwindSafe(|| {
         packet(
-            &laid,
+            &mut t,
             ScrollUnit::Pixels,
             ScrollPrecision::Unknown,
             (0.0, 70.0),
@@ -1096,11 +1117,12 @@ fn a_packet_that_failed_leaves_no_target_for_the_next_notch() {
     }));
     assert!(!armed.get(), "premise: it failed");
     scroll.jump_to(320.0).expect("it is laid out");
-    run(&mut laid, FRAME * 2);
-    turn(&laid, 1.0);
-    run(&mut laid, Duration::from_millis(200));
+    run(&mut t, FRAME * 2);
+    turn(&mut t, 1.0);
+    run(&mut t, Duration::from_millis(200));
     assert_eq!(scroll.pixels(), 352.0, "one item from the one shown");
     drop(listener);
+    t.finish_unchecked("the contained panic poisoned the tester");
 }
 
 #[test]
@@ -1202,7 +1224,12 @@ fn a_step_that_fails_costs_no_settle_owed_before_it() {
     t.perform(&phase(ScrollPhase::Began, 12.0));
     is_broken.set(true);
     t.perform(&phase(ScrollPhase::Ended, 5.0));
-    assert_eq!(scroll.pixels(), 12.0, "premise: the packet is refused");
+    // The latch ended in this frame, which is the first of the settle.
+    let settling = scroll.pixels();
+    assert!(
+        settling > 0.0 && settling < 12.0,
+        "premise: the packet is refused, {settling}"
+    );
     t.pump_for(Duration::from_secs(1));
     assert_eq!(scroll.pixels(), 0.0, "the latch ended with the packet");
     t.finish();

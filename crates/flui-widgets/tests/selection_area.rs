@@ -943,9 +943,9 @@ pub(crate) fn a_silenced_text_is_left_out_of_the_selection() {
 /// label (the text holds its runs itself, so no region holds "Hi ").
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph.rs
-/// -        } else if is_overridden() {
+/// -        } else if is_read_in_parts() {
 /// -            Reading::Regions
-/// +        } else if is_overridden() {
+/// +        } else if is_read_in_parts() {
 /// +            Reading::Label
 /// ```
 /// Red-check: publish no region for a silenced span (its runs have no owner,
@@ -1270,7 +1270,7 @@ fn linked_area(width: f64) -> (LaidOut, Rc<RefCell<Vec<Option<String>>>>) {
 /// no region holds runs).
 /// ```diff
 /// /crates/flui-objects/src/text/paragraph.rs
-/// -            self.interaction().runs.region_edges()
+/// -            self.interaction().runs.region_edges(self.cuts())
 /// +            Vec::new()
 /// ```
 /// Red-check: leave the runs on the paragraph (a link holds none).
@@ -1528,7 +1528,7 @@ pub(crate) fn linked_text_under_a_merging_ancestor_keeps_its_runs() {
 /// ```diff
 /// /crates/flui-rendering/src/pipeline/owner/semantics.rs
 /// -    debug_assert_hosted_runs(authored_runs, &authored);
-/// +    let published = config.text_content().map(|content| content.runs().len());
+/// +    let published = config.text_content().map(|content| content.run_count());
 /// +    debug_assert_hosted_runs(published, &authored);
 /// ```
 pub(crate) fn linked_text_too_large_to_place_withholds_its_runs() {

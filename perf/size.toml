@@ -8,10 +8,34 @@
 
 [size]
 counter_element_bytes = 140656
-counter_release_bytes = 24546728
-counter_wasm_bytes = 16401817
-crates_android = 229
+counter_release_bytes = 25201856
+counter_wasm_bytes = 16769201
+crates_android = 224
 crates_linux = 278
 crates_macos = 212
 crates_wasm32 = 181
-crates_windows = 217
+crates_windows = 212
+
+# The counter's machine code on Linux by crate, when `counter_release_bytes` was
+# set: `size` prints the growth beside each, so a rise names its crate. No crate
+# has a limit. The lines move together with that one, from the same log.
+[size.counter_code]
+dependencies = 7417505
+flui_animation = 89910
+flui_app = 674445
+flui_engine = 2661098
+flui_foundation = 358931
+flui_interaction = 1117596
+flui_layer = 471506
+flui_log = 23963
+flui_native = 1834863
+flui_objects = 150629
+flui_painting = 1324580
+flui_platform = 198465
+flui_protocol = 26223
+flui_rendering = 634076
+flui_runtime = 749065
+flui_scheduler = 89617
+flui_semantics = 205789
+flui_view = 538155
+flui_widgets = 202524

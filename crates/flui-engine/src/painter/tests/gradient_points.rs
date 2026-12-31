@@ -18,8 +18,20 @@ use flui_painting::{
 const POINTS: usize = 33;
 const PIXELS_OF_POINTS: f64 = 64.0 * 32.0;
 
-/// Red-check: count the pixels of the box around a turned shape in `dispatch_shader`, or the
-/// texels of a letter's field in `ParagraphGradients::run_fill`.
+/// Red-check: count the pixels of the box around a turned shape in `dispatch_shader`, or leave
+/// the text route's pixels per unit out of `ParagraphGradients::run_fill`.
+///
+/// ```diff
+/// src/record/batches/gradients/dispatch.rs
+/// -pixels: bounds.width() * bounds.height() * across.cross(down).z.abs(),
+/// +pixels: device_bounds.width() * device_bounds.height(),
+/// ```
+///
+/// ```diff
+/// src/record/batches/text/fill.rs
+/// -let pixels = bounds.width() * bounds.height() * route.pixels_in_a_unit();
+/// +let pixels = bounds.width() * bounds.height();
+/// ```
 #[test]
 fn a_gradient_takes_points_for_the_pixels_it_covers() {
     let ramp = ColorRamp::from([Color::BLACK, Color::WHITE]);

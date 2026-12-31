@@ -244,6 +244,14 @@ mod runner_keyboard_traversal;
 #[path = "headless_storage.rs"]
 mod headless_storage;
 
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "kept_answers.rs"]
+mod kept_answers;
+
 // The escape hatch from a widget, through the same headless kit. It exists
 // with the `native` feature, which CI's `test` job turns on through the
 // facade's `flui/native` (`TEST_FEATURES` in `ci.yml`).
@@ -374,6 +382,10 @@ fn native_linux() {
                 native_linux::a_drivers_process_runs_beside_the_running_instance as fn(),
             ),
             (
+                "native_linux::a_later_process_whose_link_is_refused_ends_as_a_failure",
+                native_linux::a_later_process_whose_link_is_refused_ends_as_a_failure as fn(),
+            ),
+            (
                 "native_linux::a_threads_sleeps_are_read_from_its_status",
                 native_linux::a_threads_sleeps_are_read_from_its_status as fn(),
             ),
@@ -456,6 +468,10 @@ fn runner_windows() {
             (
                 "runner_windows::a_quit_closes_a_window_on_ready_opened",
                 runner_windows::a_quit_closes_a_window_on_ready_opened as fn(),
+            ),
+            (
+                "runner_windows::an_open_the_host_defers_fails",
+                runner_windows::an_open_the_host_defers_fails as fn(),
             ),
             (
                 "runner_windows::an_open_from_the_last_window_keeps_the_loop",
@@ -734,6 +750,11 @@ fn app_run() {
             (
                 "app_run::a_run_ends_with_its_last_connection",
                 app_run::a_run_ends_with_its_last_connection as fn(),
+            ),
+            (
+                "app_run::a_view_that_breaks_as_an_audit_gives_its_text_back_fails_the_audit",
+                app_run::a_view_that_breaks_as_an_audit_gives_its_text_back_fails_the_audit
+                    as fn(),
             ),
         ],
     );

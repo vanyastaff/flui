@@ -4,19 +4,20 @@ use flui_sdk::foundation::{CreationSite, TextDirection};
 use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::Alignment;
 use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, Color};
+use flui_sdk::platform::SystemUiOverlayStyle;
 use flui_sdk::semantics::HeadingLevel;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, DefaultTextStyle, Directionality, Padding, PreferredSizeView, SafeArea, Semantics,
-    SizedBox,
+    Align, AnnotatedRegion, DefaultTextStyle, Directionality, Padding, PreferredSizeView, SafeArea,
+    Semantics, SizedBox,
 };
 
 use crate::bar_background::{BarBorder, bar_background, hairline_width};
 use crate::navigation_toolbar::NavigationToolbar;
 use crate::page_scaffold::ObstructingPreferredSizeView;
-use crate::{CupertinoColor, CupertinoTheme, ResolvedCupertinoTheme};
+use crate::{CupertinoColor, CupertinoColors, CupertinoTheme, ResolvedCupertinoTheme};
 
 /// The persistent height of the bar (the minimum interactive dimension).
 pub(crate) const NAV_BAR_PERSISTENT_HEIGHT: f64 = 44.0;
@@ -29,10 +30,6 @@ const NAV_BAR_EDGE_PADDING: f64 = 16.0;
 /// the persistent bar passes to its toolbar
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/nav_bar.dart:1849`).
 const NAV_BAR_MIDDLE_SPACING: f64 = 6.0;
-
-/// The default border color (`_kDefaultNavBarBorderColor`), the same in
-/// light and dark.
-const DEFAULT_NAV_BAR_BORDER_COLOR: Color = Color::from_argb(0x4D00_0000);
 
 /// A static iOS-style navigation bar: `leading`, `middle` and `trailing`
 /// slots on a 44-point bar with a hairline bottom border.
@@ -55,7 +52,7 @@ const DEFAULT_NAV_BAR_BORDER_COLOR: Color = Color::from_argb(0x4D00_0000);
 ///   space between `leading` and `trailing` is limited to that space. Start
 ///   and end follow the ambient `Directionality`: `leading` is on the right
 ///   in a right-to-left context.
-/// - The default border is a bottom-only line of color `0x4D000000`, one
+/// - The default border is a bottom-only line in [`CupertinoColors::SEPARATOR`], one
 ///   device pixel wide: `1 / device_pixel_ratio` logical pixels under the
 ///   ambient `MediaQuery`, one logical pixel without one.
 ///
@@ -82,6 +79,7 @@ pub struct CupertinoNavigationBar {
     middle: Option<BoxedView>,
     trailing: Option<BoxedView>,
     background_color: Option<CupertinoColor>,
+    system_overlay_style: Option<SystemUiOverlayStyle>,
     border: BarBorder,
     #[view(site)]
     site: CreationSite,
@@ -98,6 +96,7 @@ impl CupertinoNavigationBar {
             middle: None,
             trailing: None,
             background_color: None,
+            system_overlay_style: None,
             border: BarBorder::Hairline,
             site: CreationSite::here(),
         }
@@ -132,6 +131,15 @@ impl CupertinoNavigationBar {
     #[must_use]
     pub fn background_color(mut self, color: impl Into<CupertinoColor>) -> Self {
         self.background_color = Some(color.into());
+        self
+    }
+
+    /// Sets the icons of the status bar over this bar. By default they are those seen on its
+    /// background, and a background one sees through is read over the page's colour of the theme: name them
+    /// where a picture lies under the bar.
+    #[must_use]
+    pub fn system_overlay_style(mut self, style: SystemUiOverlayStyle) -> Self {
+        self.system_overlay_style = Some(style);
         self
     }
 
@@ -222,7 +230,7 @@ impl StatelessView for CupertinoNavigationBar {
                 None,
                 None,
                 Some(BorderSide::new(
-                    DEFAULT_NAV_BAR_BORDER_COLOR,
+                    CupertinoColors::SEPARATOR.resolve_from(ctx),
                     hairline_width(ctx),
                     BorderStyle::Solid,
                 )),
@@ -230,11 +238,22 @@ impl StatelessView for CupertinoNavigationBar {
             )
         });
 
-        SizedBox::height(NAV_BAR_PERSISTENT_HEIGHT + top_inset).child(bar_background(
-            background,
-            border,
-            SafeArea::new(toolbar).bottom(false),
-        ))
+        // Flutter 3.50.4 names the style by the bar's background too (`nav_bar.dart`,
+        // `_wrapWithBackground`); here the page shows through a translucent one.
+        let ground = background.blend_over(theme.scaffold_background_color);
+        let bar_icons = self.system_overlay_style.unwrap_or(if ground.is_dark() {
+            SystemUiOverlayStyle::Light
+        } else {
+            SystemUiOverlayStyle::Dark
+        });
+        AnnotatedRegion::new(
+            bar_icons,
+            SizedBox::height(NAV_BAR_PERSISTENT_HEIGHT + top_inset).child(bar_background(
+                background,
+                border,
+                SafeArea::new(toolbar).bottom(false),
+            )),
+        )
     }
 }
 

@@ -69,6 +69,8 @@ struct State {
     holding: Vec<HttpUrl>,
     requests: Vec<HttpRequest>,
     abandoned: usize,
+    /// How often `forget_kept` was asked for.
+    forgettings: usize,
     /// Where a request nobody scripted is reported, when the client is
     /// attached to a scenario.
     report: Option<FailureReport>,
@@ -171,6 +173,13 @@ impl ScriptedHttp {
         lock_state(&self.state).abandoned
     }
 
+    /// How often every kept answer was forgotten ([`Http::forget_kept`]).
+    /// This client keeps none itself.
+    #[must_use]
+    pub fn forgettings(&self) -> usize {
+        lock_state(&self.state).forgettings
+    }
+
     /// The handle a widget acquires.
     #[must_use]
     pub fn handle(&self) -> Http {
@@ -187,6 +196,11 @@ impl ScriptedHttp {
 impl HttpClient for ScriptedHttp {
     fn authority(&self) -> HttpAuthority {
         HttpAuthority::of(&self.state)
+    }
+
+    fn forget_kept(&self) -> HttpFuture<()> {
+        lock_state(&self.state).forgettings += 1;
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {

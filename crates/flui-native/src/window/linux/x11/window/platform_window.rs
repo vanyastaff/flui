@@ -107,7 +107,11 @@ impl PlatformWindow for X11Window {
                 self.write_size_hints(None);
             }
             WindowCommand::SetResizable(resizable) => {
-                self.record.borrow_mut().resizable = resizable;
+                if resizable {
+                    self.record.borrow_mut().fixed = None;
+                } else {
+                    self.fix_the_size();
+                }
                 self.write_size_hints(None);
             }
             WindowCommand::SetFrame(frame) => {
@@ -183,6 +187,7 @@ impl PlatformWindow for X11Window {
             }
             record.shown = true;
         }
+        self.before_it_is_mapped();
         self.map();
         if let Err(error) = self.xcb().flush() {
             tracing::debug!(%error, "cannot map an X11 window after its first frame");

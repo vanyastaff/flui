@@ -368,9 +368,9 @@ fn a_refused_maximize_is_accepted_and_changes_nothing() {
 /// `backdrop` follows every path that puts a material behind the window
 /// (ADR-0469 §1): it turns true at an applied `SetMaterial(System)` and is
 /// published, false again at `Opaque`; a refused `SetMaterial` leaves it
-/// false; and a window the host opens on a material reports it from its first
-/// snapshot. Fails if a host fills the fact from the commands it saw rather
-/// than the material it draws.
+/// false; and a window that opens on a material reports it from its first
+/// snapshot, where the host draws one. Fails if a host fills the fact from the
+/// commands it saw rather than the material it draws.
 fn the_backdrop_follows_every_material_the_host_draws() {
     use flui_platform::WindowMaterial;
 
@@ -397,10 +397,21 @@ fn the_backdrop_follows_every_material_the_host_draws() {
     );
     assert!(!window.state().backdrop, "a refused material draws none");
 
-    let platform = HeadlessPlatform::new().with_window_policy(
-        HeadlessWindowPolicy::default().opening_material(WindowMaterial::System),
+    let on_a_material = |platform| {
+        Opened::on(
+            platform,
+            WindowOptions::default().material(WindowMaterial::System),
+        )
+        .expect("a headless window opens")
+    };
+    let window = on_a_material(&platform);
+    assert!(
+        !window.state().backdrop,
+        "nor does one asked for as it opens"
     );
-    let window = open(&platform);
+
+    let platform = HeadlessPlatform::new();
+    let window = on_a_material(&platform);
     assert!(window.state().backdrop, "the material it opens on");
     assert_eq!(
         mock(&window).window_system().material,
@@ -890,6 +901,34 @@ fn a_window_shows_the_icon_it_was_last_given() {
 /// Red-check: keep the request of a focused window, past the focus, or past a
 /// `Hide`; take a hidden window that had the focus for one the user is in; ask
 /// the capability of a request for none.
+/// ```diff
+/// src/window/headless.rs
+/// -state.attention = attention.filter(|_| !seen);
+/// +state.attention = attention;
+/// ```
+/// ```diff
+/// src/window/headless.rs
+///  if focused {
+/// -    state.attention = None;
+///  } else {
+/// ```
+/// ```diff
+/// src/window/headless.rs
+///  state.cursor_grab = CursorGrab::None;
+/// -state.attention = None;
+/// ```
+/// ```diff
+/// src/window/headless.rs
+/// -let seen = state.focused && state.visible;
+/// +let seen = state.focused;
+/// ```
+/// ```diff
+/// /crates/flui-platform/src/window/capabilities.rs
+/// -| WindowCommand::RequestAttention(None)
+/// @@
+/// -WindowCommand::RequestAttention(Some(_)) => Slot::RequestAttention,
+/// +WindowCommand::RequestAttention(_) => Slot::RequestAttention,
+/// ```
 fn a_window_asks_for_attention_until_it_has_the_focus() {
     let platform = HeadlessPlatform::new();
     let window = Opened::on(&platform, WindowOptions::default()).expect("a headless window opens");
@@ -938,6 +977,12 @@ fn a_window_asks_for_attention_until_it_has_the_focus() {
 /// the command refused, but for the one that asks for nothing.
 ///
 /// Red-check: take the option for granted without the capability.
+/// ```diff
+/// src/window/headless.rs
+/// -excluded_from_capture: options.excluded_from_capture
+/// -    && capabilities.excludes_from_capture().is_available(),
+/// +excluded_from_capture: options.excluded_from_capture,
+/// ```
 fn a_window_is_kept_out_of_captures_where_its_platform_can() {
     let opened = |platform: &HeadlessPlatform| {
         Opened::on(
@@ -977,6 +1022,11 @@ fn a_window_is_kept_out_of_captures_where_its_platform_can() {
 /// is taken.
 ///
 /// Red-check: leave the screen on past the close.
+/// ```diff
+/// src/window/headless.rs
+/// -screen_on: state.screen_on && !state.closed,
+/// +screen_on: state.screen_on,
+/// ```
 fn a_window_keeps_its_screen_on_while_it_is_told_to() {
     let window = Opened::on(&HeadlessPlatform::new(), WindowOptions::default())
         .expect("a headless window opens");

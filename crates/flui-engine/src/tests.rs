@@ -8,7 +8,10 @@ pub(crate) mod retained_capture;
 pub(crate) mod superellipse;
 pub(crate) mod support;
 
+#[cfg(feature = "testing")]
+mod area_mesh_readback;
 mod background_readback;
+mod broken_border_readback;
 mod camera_damage_readback;
 mod card_batching;
 mod clip_layer_readback;
@@ -27,6 +30,12 @@ mod layer_blend;
 mod layer_effect;
 mod layer_walk_readback;
 mod lens_readback;
+#[cfg(feature = "testing")]
+mod letters_along_readback;
+#[cfg(feature = "testing")]
+mod line_mesh_readback;
+#[cfg(feature = "testing")]
+mod line_pattern_readback;
 mod mesh_gradient_readback;
 mod mesh_surface_readback;
 pub(crate) mod native_view_readback;
@@ -35,6 +44,8 @@ mod paragraph_readback;
 mod popup_readback;
 mod stroke_width_readback;
 mod subtree_filter_readback;
+#[cfg(feature = "testing")]
+mod tile_seam_readback;
 #[cfg(feature = "testing")]
 mod track_damage_readback;
 mod version_readback;
@@ -103,6 +114,8 @@ mod mode_filter_readback;
 #[cfg(feature = "testing")]
 mod morphology_filter;
 #[cfg(feature = "testing")]
+mod nearest_readback;
+#[cfg(feature = "testing")]
 mod path_coverage_readback;
 #[cfg(feature = "testing")]
 mod path_shadow_readback;
@@ -113,6 +126,8 @@ mod program_image_readback;
 #[cfg(feature = "testing")]
 mod projective_layer_readback;
 #[cfg(feature = "testing")]
+mod random_scenes;
+#[cfg(feature = "testing")]
 mod resident_path_readback;
 #[cfg(feature = "testing")]
 mod rsuperellipse_readback;
@@ -120,6 +135,8 @@ mod rsuperellipse_readback;
 mod run_order_readback;
 #[cfg(feature = "testing")]
 mod sample_pass_readback;
+#[cfg(feature = "testing")]
+mod scene3d_bent_readback;
 #[cfg(feature = "testing")]
 mod scene3d_composite_readback;
 #[cfg(feature = "testing")]
@@ -133,7 +150,15 @@ mod scene3d_materials_readback;
 #[cfg(feature = "testing")]
 mod scene3d_readback;
 #[cfg(feature = "testing")]
+mod scene3d_second_uvs_readback;
+#[cfg(feature = "testing")]
 mod scene3d_shadows_readback;
+#[cfg(feature = "testing")]
+mod scene3d_unlit_readback;
+#[cfg(feature = "testing")]
+mod scene3d_vertex_colors_readback;
+#[cfg(feature = "testing")]
+mod scene3d_wrap_readback;
 #[cfg(feature = "testing")]
 mod sdf_line_readback;
 #[cfg(feature = "testing")]

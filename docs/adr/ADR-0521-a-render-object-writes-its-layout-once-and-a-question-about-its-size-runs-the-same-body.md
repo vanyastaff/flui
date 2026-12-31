@@ -5,7 +5,11 @@
 - **Revised:** 2026-12-24 (a frame has no compositing phase,
   [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md); the names of the hit, region and semantics
   hooks in §6), 2026-12-29 (the memory is named by an attribute, §1; §5 and §7 say what a settled
-  memory and an edit of the tree by a listener do)
+  memory and an edit of the tree by a listener do), 2026-12-30 (`hit_over_child`, `hit_under_child` and
+  `semantics_regions` in §6, and what a source or a comparison that panics leaves; `prepare` and
+  `Many<P, D, Kept>` in §3; the first and the highest line read from the children where they are asked for,
+  `in_sequence`, `in_runs` and `holds_children`, §6; `#[keeps(..)]` in place of an output lent by the walk,
+  §1 and §4, `contribute`, §5, and `kept_line`, §6)
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §1 and §5 for how a layout
   hands its constraints to a builder (the cell it publishes to);
   [ADR-0046](ADR-0046-render-update-impact-contract.md) §2 for what computes an impact (setters);
@@ -84,7 +88,6 @@ and their contexts stay until §8 removes them, so no name clashes.
 ```rust
 pub trait Render: RenderConfig + Sized + 'static {
     type Children: Children;                       // §3
-    type Out: Output;                              // §4: what one run leaves for paint
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE;   // §6
 }
 pub trait BoxLayout: Render<Children: InBox> {
@@ -101,7 +104,9 @@ The walk runs the body for a **commit**, whose result is shown, or for a **quest
 an answer and nothing else. The body cannot ask which it is. What it may ask is what the room asks (§2).
 
 What outlives a run (§4) is named beside the derive, `#[remembers(M)]` with `M: Memory`, and `cx.memory()`
-exists for such a type alone. It is no associated type, since every type without one would write `()`.
+exists for such a type alone. What a run leaves for the hooks is named beside it, `#[keeps(G)]`, for
+`cx.keep(value)` and `shown.kept()`. Neither is an associated type, since every type without one would
+write `()`.
 
 `Halt::Correct` is a sliver's request to move the scroll offset. It leaves a sliver by `?`. There is no
 `From<Halt> for RenderError`, so a box that hosts slivers has to match on it.
@@ -111,7 +116,7 @@ semantics label) has `Children = Through` and writes no layout; without a child 
 of its room, or all of it where its hooks say `fills_without_child`, as a listener's do. A blanket impl
 of both layout traits over `Render<Children = Through>` makes it serve both trees.
 
-The tree holds a `Mounted<T>`: the configuration with its subscriptions, the last `Out`, the memory, the
+The tree holds a `Mounted<T>`: the configuration with its subscriptions, what its last layout kept, the memory, the
 draft (§5) and the bits of the hooks. It implements `RenderObject<BoxProtocol>` for a `BoxLayout` and
 `RenderObject<SliverProtocol>` for a `SliverLayout`. A view implements, in place of `RenderView`:
 
@@ -179,11 +184,20 @@ impl Room {
 |---|---|---|
 | `()` | nothing | runs the body |
 | `One<P, K>` | `Option<Kid>` | runs the body |
-| `Many<D, P>` | `Kids`: an iterator in child order, which is all a body with a fixed role for each child needs, and `child(slot)`; `D` is the parent data, lent by `Kid::data` | runs the body |
+| `Many<P, D, K>` | `Kids`: an iterator in child order, which is all a body with a fixed role for each child needs, and `child(slot)`; `D` is the parent data, of which `Kid::data` gives a copy | runs the body |
 | `Through` | no body | is asked of the child |
+| `Through<Kept>` | as `Through`, of a sliver | is never asked: a sliver |
 | `Repeated<D>` | `Passes`: sliver children, lent afresh for each pass of a box that scrolls | is refused |
 | `Built<I, P>` | `Building::built_for(input)`: the child, once its element built it for that input | is refused |
 | `Lazy<E, D>` | `Rows`: rows by index, and the table `E` | is never asked: a sliver |
+
+`Through<Kept>` is a sliver whose hooks compute from its last layout: a clip or a decoration over all
+the sliver can paint. The node keeps the constraints and the geometry, which `Shown::laid` lends to such
+a type alone, and `Through` keeps nothing. The constraints are those its child's geometry was computed
+under, which are another pass's where the child is served poisoned. The record is emptied when a layout
+begins and written only with a geometry the walk accepts; while it is empty the node is neither painted,
+hit nor published. A field that changes the shape therefore marks the paint and the semantics, and no
+layout.
 
 `InBox` and `InSliver` are sealed and say which kinds each trait takes. A type of any kind may answer
 questions by the `answers` hook (§6) in place of the third column: a delegate whose size does not depend
@@ -198,13 +212,17 @@ on its children does, and so does a viewport that answers with what it last meas
   `Kid` or `Laid` that is dropped is a hidden child, for paint, hit test, semantics and coordinates.
 - **`overlay(self, room, at: impl FnOnce(Size) -> Offset)`** lays out and places a child that does not
   decide the size, such as a positioned child of a `Stack`. A question about the size skips it.
+- **`prepare(self, room)`** lays out a child that is not shown now, such as the other children of an
+  `IndexedStack`, so that its geometry is there once it is. Every question skips it.
 - **Where the child lies is for the hooks of a type that says so.** `One<BoxProtocol, Kept>` keeps the
   rectangle of the last layout that ended well; `Shown` lends it with a word on whether it can be relied
   on, and a box that cuts what leaves it cuts while it cannot. `place_in(self, area, at)` keeps the
   area the child is aligned in beside its rectangle, for a hook that bounds the hits of the child by
   it: like the rectangle, it is of the last layout that ended well, and it does not go through the
   memory, which no hook sees (§4). `One<P>` keeps nothing, and reading the
-  place there does not compile.
+  place there does not compile. `Many<P, D, Kept>` keeps one bit, whether the box holds every child it
+  shows: a box that cuts what leaves it asks nothing else of them. A child the body dropped has no part in
+  it, and neither has a failure below that child.
 - **In a question, `Kid::layout` asks the child** the same room and commits nothing. A child that
   refuses counts as an empty one: its `Laid` has the least size of the room and is not sound. The answer
   above it stands, as a row holding a text and a builder is as wide as the text.
@@ -233,23 +251,27 @@ on its children does, and so does a viewport that answers with what it last meas
 |---|---|---|---|
 | Configuration: the struct | the element, by an update (§6) | is not touched | reads the same |
 | The last sample of a listened value | `Mounted`, when its mark is drained (§6) | is not touched | reads the same |
-| `Out`: what paint reads beside the placements | the body, through `cx.out()` | the new one is dropped, the shown one stays | starts empty |
+| What the hooks read beside the placements, `#[keeps(G)]` | the body, through `cx.keep(value)` | the new one is dropped, the shown one stays | starts without one |
 | `Memory`: a phase, a caret's scroll, a header's reveal | `Mounted`, from the draft, once a frame (§7) | keeps its value | reads the value the frame began with |
 | The draft: next memory, proposal, tells | `Mounted`, from the last commit (§5) | stays the last commit's | is replaced |
 | The table of a `Lazy` sliver, and a move it has measured and not returned | the sliver's body, in place | stays | reads what the first run wrote |
 | A returned correction, and the sum of all of them | the scroll position, written by the walk (§3) | stays | is in the position it begins with |
 | The count and the pinned rows of a lazy sliver | `Mounted`, from the element (§3) | is not touched | reads the same |
 
-- **`Out: Output`** has `fn empty(&mut self)`. The walk lends the storage from a pool of its type, so a
-  table's rows do not allocate in each run.
+- **`#[keeps(G)]` names what a body leaves for the hooks**, by `cx.keep(value)`: where the lines between a
+  table's rows are, or that a grid's children lie row after row. It is one value and no storage a body
+  writes into, so a run that fails cannot have changed what is shown, and a value that holds more than its
+  type has room for allocates in each layout: one block for the edges of a table of more than one row. A pool
+  that lends the storage of the last run would save the block and need a rule for what a body that panics
+  wrote there. After a layout that keeps nothing the hooks read `None`.
 - **`cx.remember(next)` asks for one more run in the next frame** when `next` differs, because a body
   may answer differently from its new memory. **`cx.remember_settled(next)` states that it does not:**
   the body, run again from `next` in the room the node has, gives the same size, lines and placements. It
   says nothing of another room, so a node whose answer to a question is in use is laid out again after it
   too. A header and a caret use the second, a motion's phases the first where a run is under way. The
   testing kit runs the law (Confirmation).
-- **What paint needs goes into `Out`.** A hook does not see the memory, because a refused draft would
-  pair a new output with an old memory.
+- **What paint needs is kept.** A hook does not see the memory, because a refused draft would pair a new
+  layout with an old memory.
 - **`Cached<K, V>`** is a value that depends on its key alone, held in memory with a fixed number of
   entries. `make` is a function pointer, so it captures nothing the key does not hold; the cache itself
   joins the font generation and the resolved text sizing to a key made with the text session, and a hit
@@ -266,9 +288,11 @@ on its children does, and so does a viewport that answers with what it last meas
 impl<'p, T: Render> Cx<'p, T> {
     pub fn tell<M: 'static>(&mut self, to: &Rc<impl Listens<M> + ?Sized>, told: M);
     pub fn propose<M: 'static>(&mut self, to: &Rc<impl Decides<M> + ?Sized>, asked: M) -> RenderResult<()>;
+    pub fn contribute<M: 'static>(&mut self, to: &Rc<impl Gathers<M> + ?Sized>, measured: M) -> RenderResult<()>;
 }
 pub trait Listens<M>: 'static { fn hear(&self, told: M); }
 pub trait Decides<M>: 'static { fn decide(&self, asked: M) -> Verdict; }
+pub trait Gathers<M>: 'static { fn gather(&self, measured: M, by: RenderId); }
 pub enum Verdict { Taken, Again }
 ```
 
@@ -277,6 +301,14 @@ on the node until §7 hands it over or a later commit replaces it, so a motion i
 position moved once however often the body ran. A run has at most one proposal; a second is
 `RenderError::ContractViolation`. The one listener that may refuse is asked first, so nobody is told of
 a step that was not taken.
+
+**A record that several nodes are laid out by is told at once.** `cx.contribute(record, measured)` hands
+`measured` to `Gathers::gather` as soon as the layout of the node has ended, inside the pass, where a
+tell would wait for the end of the frame: the columns of the rows of one table agree in every frame that is
+painted (ADR-0538 §3), so the row that widens one has the others laid out again before the paint. The record
+only grows and the same twice changes nothing, which is what lets a layout that runs twice give twice. A run
+that fails and a question give nothing, and a second contribution of a run is an error as a second proposal
+is.
 
 What a body needs to know of an answer beforehand is part of a sample: a motion's says whether a start
 would land at once, so a size animated with no duration takes its size in the same frame.
@@ -309,6 +341,11 @@ forwards it: its method is `#[doc(hidden)]`.
 - **`Watched<T>`** is a listened object, alone in a field, in an `Option` or in a `Vec`. The field keeps no
   value of it: a `LiveValue` (ADR-0423 §3) is read by the paint it marks.
   It holds its subscription while the node is mounted, and an update keeps that of a source that stays.
+  Values a node reads together are one source: a surface's fill, shadow and elevation implement `Source`
+  as one value, equal when each paints alike, which listens once to each object they are read from.
+  A source that panics as it is listened to keeps no other from its subscription, and the panic goes on
+  once every source is listened to and what the update changed is marked. An update that panics before
+  all is compared listens to what it brought, and marks a layout and the semantics.
 - **`Tracked<V, T>`** is the value of an animation in a field, with the same subscription, and where the
   raster may draw the motion alone the track `T` of it (ADR-0439). A tick only marks. The value is read
   when its mark is drained: before the layout of a frame, once for all the ticks until then, and before
@@ -326,8 +363,12 @@ forwards it: its method is `#[doc(hidden)]`.
   that runs twice in a pass reads one value and no phase draws a value over the layout made with another:
   a later drain of the frame leaves the value and its mark for the next frame. A frame driver counts an
   unread tick among the layouts left to do, so one raised inside a layout is served in its frame.
+  A field of type `Tracked<InMotion<V>, T>` reads with the value whether a run holds the animation
+  (ADR-0425 §2): the two are one reading, a change of either is a change, and a value that is not usable
+  leaves the last one and still brings the motion read with it. What a field reads is its type (`ReadOff`),
+  so a node that draws a run no differently asks for none of it.
 - **`Stated<V, T>`** is a value the view states with the track of its motion, where it holds no animation
-  the node could read: the colour of an `AnimatedContainer`. It is judged by the same `Reading`, and the
+  the node could read: the colour and the decoration of an `AnimatedContainer`. It is judged by the same `Reading`, and the
   derive tells it of a settled track as it tells a `Tracked`. The view states both at once, so a track is
   left out by its time alone, with no value to compare: the rest of a colour's track is its value up to
   the rounding of its components. The same track stated again after that is not drawn again.
@@ -341,29 +382,35 @@ forwards it: its method is `#[doc(hidden)]`.
 
 | Hook | Holds, of today's methods |
 |---|---|
-| `line` | `compute_distance_to_actual_baseline`, `forwards_baseline_to_only_child`: a function of the kind of line that answers `None`, `Child`, which is the first one of several, `At(f64)` or `Highest`; by default the child's for `One` and `Through`, none for `Many`, and none without a child |
+| `line` | `compute_distance_to_actual_baseline`, `line_owner`: a function of the kind of line that answers `None`, `Child`, which is that of the first of several that has one, `Of(slot)`, that of one of them, `At(f64)` or `Highest`, of the children the box shows, which the live walk reads where it is asked and no layout does; by default the child's for `One` and `Through`, none for `Many`, and none without a child. A box of the kind `()` has no line, and does not compile with the hook |
+| `kept_line` | the same two, for a box that knows its line only once it is laid out: read from what the layout kept, and for a question before one from what the run of that question leaves. A type with both hooks does not compile |
 | `fills_without_child` | the size `perform_layout` and `compute_dry_layout` give a `Through` box without a child: the largest of its constraints, in place of the least |
 | `answers` | none: the size for a room without running the body, or a refusal |
 | `paint`, `skip_paint` | the same; `paint` stands in place of painting the child, which it paints itself, and answers `RenderObject::draws_itself` |
 | `offstage` | none: the node paints and shows nothing, is not hit and leaves its descendants out of the semantics; its child is laid out as it would be shown, and the node takes the least room, whatever scroll correction the child asked for |
-| `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks |
+| `hit` | `hit_test`, `hit_test_children`, `hit_test_self`, `joins_hits_below`; `blocks_hit_slop` follows from it: the child is not asked and the node blocks. Without the hook a node is hit where its child is, and one of the kind `()` in its whole size |
 | `hit_shape`, `hit_self`, `hit_child`, `hit_area` | the part of the box `hit_test` accepts; `hit_test_self` where the node is hit in a part of what its child is asked in; the part `hit_test_children` asks the child in; `hit_slop_area`. Of a box alone: a type with one of them does not compile in a sliver tree |
+| `hit_over_child`, `hit_under_child` | `hit_test` of a box that draws over its child or under it: whether the node is hit there before the child is asked, and where the child is not, each with the cursor over the position. The two say all of where the node itself is hit, so a type with one has neither `hit` nor `hit_self`. Of a box alone |
 | `asks_child_outside_size` | the child of a box is asked at a position outside its size, where the child is shown elsewhere, and the node itself is not hit there. Of a box alone too |
 | `bounds_no_hits` | the child of a box is asked outside its size, where it lies: the node adds no bound, as if it were not there. In both trees |
 | `targets` | the same: `RenderObject::targets` answers in one value what an entry of a hit path carries, the pointer, scroll, pan-zoom and smart zoom targets, the mouse region, the cursor and the metadata |
 | `adds_regions`, `claims_presses`, `passes_presses` | `describe_input_regions`; `REPORTS_INPUT_REGIONS` holds for a type with the first |
 | `effects` | `paint_effects`. The opacity and the filter are left out while the node has no child and no `paint`: over nothing, a filter or a blend mode changes the empty pixels up to the clip |
-| `clip` | the clip of `paint_effects`, the part of the box `hit_test` accepts, and `describe_approximate_paint_clip`: one `PaintClip` cuts the picture, the hits and the semantics alike, and none of them at `Clip::None`, where it is still a layer; `None` is neither a cut nor a layer. Of a box alone, until a sliver has its laid-out rectangle; `describe_semantics_clip` comes with the viewport |
-| `clip_in_paint` | as `clip`, with the clip recorded in the node's own picture in place of a layer. The clip of a layer may change without a paint, so nothing is known of how far such a node reaches out of view; a clip in the picture bounds it (ADR-0490) |
+| `clip` | the clip of `paint_effects`, the part of the box `hit_test` accepts, and `describe_approximate_paint_clip`: one `PaintClip` cuts the picture, the hits and the semantics alike, and none of them at `Clip::None`, where it is still a layer; `None` is neither a cut nor a layer. A shape that holds nothing is not hit. In a sliver tree with `Through<Kept>` alone, in the coordinates the sliver paints in, where a hit position is read by the one `SliverFrame` that also reads the parts of a lazy sliver; `describe_semantics_clip` comes with the viewport |
+| `clip_in_paint` | as `clip`, with the clip recorded in the node's own picture in place of a layer. The clip of a layer may change without a paint, so nothing is known of how far such a node reaches out of view; a clip in the picture bounds it (ADR-0490). A sliver paints nothing under a shape that holds nothing; a box paints there, so that a leader in it still leads |
+| `clip_child` | `hit_test_children` and `describe_approximate_paint_clip` of a box whose own paint reaches past the clip of its child, a surface that casts a shadow: the `paint` hook, without which the type does not compile, opens the clip itself, and this one cuts the child's hits and what assistive technology is told of it, neither at `Clip::None`. Of the three clip hooks the last one holds. Of a box alone |
 | `boundary` | `is_repaint_boundary`, `is_paint_anchor`: a constant, `Repaint` or `PaintAnchor` |
 | `present` | `drawn_transform`, `apply_paint_transform`, `hit_test_transform`: one matrix over the place of the child, or `None` for a child shown nowhere. The picture, the coordinates and, unless it says otherwise, the hits follow it; a plain move has no layer. Of a box alone, whose kind of children knows the place, and without `paint`, `only_drawn` and `clip_in_paint` |
-| `transform` | the same three, `own_move` and `skip_paint`: one matrix over the whole box, its own paint included. A plain move at rest has no layer, any other matrix one, inside the opacity and the filter of `effects`; a collapsed one is neither painted nor hit. The hooks of the hit test are asked before the matrix. Of a box alone, and without `present`, `clip`, `clip_in_paint`, `popup`, `hit_area`, `semantics`, `adds_regions`, `claims_presses` and `passes_presses`, whose answers are read where the box lies |
+| `transform` | the same three, `own_move` and `skip_paint`: one `Pose` of the whole box, its own paint included. It holds the matrix the box rests under, the `TransformTrack` that draws the way there where there is one, in place of the matrix and never over it, and whether hits follow the picture. A plain move at rest has no layer unless the pose keeps one, any other matrix and every track one, inside the opacity and the filter of `effects`; a collapsed matrix is neither painted nor hit. A hit reads the track at the time it asks about, a query that names no time where it rests. A node that draws nothing itself and has no child has no such layer. The hooks of the hit test are asked before the matrix. Of a box alone, and without `present`, `clip`, `clip_in_paint`, `clip_child`, `popup`, `hit_area`, `semantics`, `semantics_regions`, `adds_regions`, `claims_presses` and `passes_presses`, whose answers are read where the box lies |
 | `order` | none: a paint order other than the child order |
-| `semantics`, `excludes_semantics` | `describe_semantics_configuration` and `semantics_regions`; `excludes_semantics_subtree` |
+| `semantics`, `semantics_regions`, `excludes_semantics` | `describe_semantics_configuration`, `semantics_regions`, `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |
 | `only_drawn` | `visits_child_for_semantics` and the part of `hit_test` that passes a child over: a child in a slot is a part of the picture alone, painted, neither hit nor presented |
-| `inspect` | `inspect_layout` |
+| `inspect` | `inspect_layout`, given `Shown`: what the hooks compute from the last layout |
 | `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area`, `bounds_no_hits` or `asks_child_outside_size` |
+| `in_sequence` | the `hit_test` that calls `hit_test_children_in_sequence` (ADR-0440 §4): the axis along which the layout placed the children one after another, none over the next, or `None` |
+| `in_runs` | the `hit_test` of a box of several runs (ADR-0440 §6): the axis of a run and the edges the children and the runs begin at, read of `Shown`, or `None` where the last layout did not place its children so |
+| `holds_children` | `content_fit` that answers `HoldsChildren`: a child past an edge of the box had no room |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: the anchor (`SubtreeAnchor`) that names the node while it is mounted, and an update of the configuration that brings another moves the name |
 | `reassemble` | `reassemble`: what a development reload clears in the memory |
@@ -378,8 +425,9 @@ at the laid-out size: a layer that appears, goes or collapses is a mark for pain
 for the layer. Paint, hit test, semantics and coordinates read that one record. A track is dropped only
 when it has settled where the sample stands.
 
-Hooks that draw or measure read `Shown<'_, T> { node, out, size }` with `child_rect(slot)` and
-`child_line(slot, kind)`: the committed run and nothing of a draft.
+Hooks that draw or measure read `Shown<'_, T> { node, size }` with `child_rect(slot)` and
+`child_line(slot, kind)`, of a type with `#[keeps(G)]` `kept()`, and of a sliver with `Through<Kept>`
+`laid()`: the committed run and nothing of a draft.
 
 ### §7. The walk runs it
 
@@ -403,17 +451,16 @@ question and the end of a layout.
    for a node in one frame. After that the answer stands, a diagnostic names the node, and the mark
    waits for the next frame under point 10: these marks are served inside one layout, which ADR-0308
    does not count.
-5. **An `Ok` commits:** the size is clamped into the room and checked, then `Out`, size, lines,
+5. **An `Ok` commits:** the size is clamped into the room and checked, then the kept value, size, lines,
    placements and the draft are swapped in together. What they replace is dropped after the walk, with
-   no borrow of the tree or the pipeline cell held, but for a draft: one that a later run replaces, like
-   the one of a question, is dropped inside the walk, as whatever else a body made and did not return.
-   `Output::empty` runs inside the catch of the node's
-   own layout, and storage whose `empty` panicked does not return to the pool.
+   no borrow of the tree or the pipeline cell held, but for a kept value and a draft: one that a later run
+   replaces, like the one of a question, is dropped inside the walk, as whatever else a body made and did
+   not return.
 6. **A recoverable error** (`RenderError::is_recoverable_layout_error`) ends the walk. Nothing on the
    stack commits, the marks stay and no frame is presented (ADR-0181). What committed before it stays,
    and so do its drafts: a clean node does not run again to write another.
 7. **Any other error, or a panic,** poisons the node as today. Its last committed size stands in, its
-   `Out`, placements, memory and draft stay, and `Laid::is_sound` is false at it and above it. An answer
+   kept value, placements, memory and draft stay, and `Laid::is_sound` is false at it and above it. An answer
    that rests on a stand-in is not kept.
 8. **Drafts are handed over once a frame, at the end of its last layout,** before paint. The
    layout pass ends in a value that holds the due drafts and no borrow, and only that value, once heard,
@@ -483,6 +530,7 @@ The families, each with its sliver twins and its users outside the catalog, move
   | `FittedBox`, and `Align` with a factor | reports its child's size, for the fitted or scaled one |
   | `FirstThatFits` | reports 500 and takes 20 |
   | `Flex` and `Table` with a row on a baseline | reports 30 and takes 35 |
+  | `Flex` with a loose child that takes less than its share | reports the height at the whole share |
   | `Table` with a `Fill` cell | counts the cell's content in the row, whose layout leaves it out |
   | `ConstrainedBox`, `Container` | asks its child across at the offered width, not at its own maximum |
   | `LimitedBox`, and `ConstrainedBox` with a highest | the same along both axes: its child's height at the offered width and its width at the offered height, not at the limits it lays it out in |
@@ -526,7 +574,8 @@ The families, each with its sliver twins and its users outside the catalog, move
 - **The compiler.** `crates/flui-rendering/tests/compile_fail/` holds one case for each wrong call: a
   child placed twice, laid out twice, asked after layout, measured before layout; an answer placed; a
   `Limit` used as a number; a field of the configuration or the memory assigned in a body; a token kept
-  in the output or past its pass; the kinds `Lazy` in a box and `Repeated` in a sliver; a correction
+  in the output or past its pass; the kinds `Lazy` and `Through<Kept>` in a box and `Repeated` in a
+  sliver; a clip of a sliver that keeps no layout; a clip of the child without a paint; a correction
   leaving a box by `?`; a field without `#[affects]`; a paint pass from an unsettled layout. A
   child of the wrong protocol is a run-time error at its insertion, as today.
 - **The laws,** public functions of `flui_rendering::testing` in place of `check_predictions`, so that

@@ -4,7 +4,6 @@
 //! [`FontCollection`].
 
 use std::fmt;
-use std::sync::Arc;
 
 use flui_foundation::memory::MemoryPressureLevel;
 
@@ -107,18 +106,18 @@ impl TextContext {
         self.spare_spans = spans;
     }
 
-    /// `spans`' texts, one after another, in the one allocation the shaping
-    /// and every paragraph painted from it share: the span's own where there is one span. A
+    /// `spans`' texts, one after another: the text the shaping
+    /// and every paragraph painted from it hold, the span's own where there is one span. A
     /// paragraph of several joins them in the context's room first, kept while it is no larger
-    /// than [`SPARE_SPAN_TEXT`]; an empty text allocates nothing.
-    pub(crate) fn joined_text(&mut self, spans: &[(SharedText, Option<TextStyle>)]) -> Arc<str> {
+    /// than [`SPARE_SPAN_TEXT`].
+    pub(crate) fn joined_text(&mut self, spans: &[(SharedText, Option<TextStyle>)]) -> SharedText {
         if let [(only, _)] = spans {
-            return Arc::clone(only.as_arc());
+            return only.clone();
         }
         // The room is kept empty, so it holds only these spans.
         let mut joined = std::mem::take(&mut self.text_scratch);
         joined.extend(spans.iter().map(|(text, _)| text.as_str()));
-        let text = Arc::<str>::from(SharedText::from(&*joined));
+        let text = SharedText::from(&*joined);
         if joined.capacity() <= SPARE_SPAN_TEXT {
             joined.clear();
             self.text_scratch = joined;
@@ -195,8 +194,6 @@ impl fmt::Debug for TextContext {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::{AuthoredSpans, FontCollection, MemoryPressureLevel, TextContext};
     use crate::parley_text::ParagraphSpec;
     use crate::typography::{SharedText, TextOverflow, TextStyle, TextWrap};
@@ -224,13 +221,9 @@ mod tests {
         assert_eq!(&*ctx.joined_text(&owned(&["Some ", "words"])), "Some words");
         assert_eq!(ctx.text_scratch, "");
         assert!(ctx.text_scratch.capacity() > 0, "the room is kept");
-        let empty = ctx.joined_text(&[]);
-        assert_eq!(&*empty, "");
+        assert_eq!(ctx.joined_text(&[]), "");
         for spans in [owned(&[""]), owned(&["", ""])] {
-            assert!(
-                Arc::ptr_eq(&ctx.joined_text(&spans), &empty),
-                "an empty text is the shared empty one, allocated by none"
-            );
+            assert_eq!(ctx.joined_text(&spans), "");
         }
 
         let limit = super::SPARE_SPAN_TEXT;
@@ -299,6 +292,7 @@ mod tests {
                 wrap: TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                word_break: crate::typography::WordBreak::Normal,
                 indent: crate::typography::TextIndent::None,
                 max_height: None,
             })

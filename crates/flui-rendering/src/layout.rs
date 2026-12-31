@@ -6,11 +6,14 @@
 //! [`Mounted`], which is the render object; a view hands it over as a `flui_view::ConfiguredView`.
 //!
 //! A type whose child is laid out in its own constraints at its origin has the children [`Through`],
-//! in a box tree and in a sliver tree alike, and writes no layout. A box that gives its one child
+//! in a box tree and in a sliver tree alike, and writes no layout. A sliver whose hooks compute from its
+//! last layout, to be cut or decorated over all it can paint, says `Through<Kept>`
+//! ([`Shown::laid`]). A box that gives its one child
 //! another room, or stands it elsewhere, has the children [`One`] and writes one body,
 //! [`BoxLayout::layout`], which lays it out and answers every question about its size. With [`Kept`]
 //! the node also keeps where that was, for a hook that reads it ([`Shown::child_rect`]). A box of
-//! several children has the children [`Many`] and the same body, given them in their order. A type of any
+//! several children has the children [`Many`] and the same body, given them in their order, each with
+//! what the box is told of it ([`Kid::data`]). A type of any
 //! other kind implements [`RenderBox`](crate::traits::RenderBox) or
 //! [`RenderSliver`](crate::traits::RenderSliver).
 //!
@@ -50,6 +53,7 @@ mod hooks;
 mod memory;
 mod mounted;
 mod node;
+mod pose;
 mod room;
 mod sampling;
 mod shown;
@@ -60,26 +64,29 @@ mod watched;
 pub use anchor::SubtreeAnchor;
 pub(crate) use box_layout::line_seen_from_above;
 pub use box_layout::{BoxLayout, Kid, KidsOf, Laid};
-pub use children::{Children, Forgotten, InBox, Kept, Kids, Many, One, Through};
+pub use children::{
+    Children, Forgotten, InBox, InSliver, KeepsPlace, Kept, Kids, Many, One, Peek, Through,
+};
 #[doc(hidden)]
 pub use config::OptionalPart;
 pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
-pub use hooks::{Boundary, Hooks, Line};
+pub use hooks::{Boundary, Hooks, Line, Runs};
 pub(crate) use memory::Rerun;
-pub use memory::{Cx, Decides, Memory, Verdict};
+pub use memory::{Cx, Decides, Gathers, Memory, Verdict};
 #[doc(hidden)]
-pub use memory::{DueDraft, Recall, Remembered, Settled};
+pub use memory::{DueDraft, Leaves, Recall, Remembered, Settled};
 pub use mounted::{Mounted, Render};
+pub use pose::Pose;
 pub use room::{End, Limit, Room};
 pub use sampling::Sampling;
-pub use shown::{Presented, Shown};
+pub use shown::{Presented, Shown, SliverLaid};
 #[doc(hidden)]
 pub use stated::JudgedStated;
 pub use stated::{Settles, Stated};
+pub use tracked::{InMotion, ReadOff, Reading, Sampled, Track, Tracked};
 #[doc(hidden)]
 pub use tracked::{Judged, at_each_change};
-pub use tracked::{Reading, Sampled, Track, Tracked};
 #[doc(hidden)]
 pub use watched::{HoldsWatched, Marking, Watches};
 pub use watched::{Source, Watched};

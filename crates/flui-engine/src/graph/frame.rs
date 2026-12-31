@@ -4,10 +4,10 @@
 //! draw order, nested layers, filter inputs and live 3D surfaces' 2D items
 //! included, and declares the offscreen stages of every `DrawItem::Backdrop`
 //! (the copies and effect chains of its group), `DrawItem::Filter`,
-//! `DrawItem::PathShadow`, `DrawItem::OpacityLayer` (its content and its
-//! layer filter chain) and `DrawItem::AdvancedShape` (its foreground) on one
+//! `DrawItem::PathShadow` and `DrawItem::OpacityLayer` (its content and its
+//! layer filter chain) on one
 //! graph: each stage's transients, the passes that write and read them, and
-//! the composite that writes the attachment the item draws into. One compile
+//! what shows it in the attachment the item draws into. One compile
 //! then gives every transient its interval in the frame's pass order and packs
 //! them onto [`TexturePool`] slots, so the textures of one item reuse those of
 //! an earlier item, and one materialize acquires the slots.
@@ -15,7 +15,7 @@
 //! Outside this graph: the attachments one pass alone touches live in
 //! [`PassAttachments`](crate::resources::pass_attachments::PassAttachments)
 //! (ADR-0454 §3); clip masks ([`clip_mask`](crate::replay::clip_mask)),
-//! isolated coverage scratch, an advanced blend's backdrop copy and the live 2D
+//! isolated coverage scratch, the copies of what is under quads that read it and the live 2D
 //! surfaces of a 3D scene take [`TexturePool`] textures directly; and a 3D
 //! scene plans its own passes ([`scene3d`](crate::replay::scene3d), ADR-0542).
 //!
@@ -38,17 +38,21 @@ use crate::{
     record::{
         backdrop_plan as backdrop,
         backdrop_share::SharedRuns,
-        blur_plan::{BlurPlan, MAX_PASSES, Texels},
+        blur_plan::{MAX_PASSES, Texels},
         clip_chain::pixels_centred_in,
         command_ir::{
-            AdvancedShapeOp, BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame,
-            FilterOp, ImageFilterPass, LayerFilterChain, PendingOpacityLayer, SealedSegment,
-            ShownBackdrop, ShownContent, blur_kernel,
+            BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame, FilterOp,
+            ImageFilterPass, PendingOpacityLayer, SealedSegment, ShownBackdrop, ShownContent,
         },
-        morph_plan::MorphPlan,
+        filter_sheet::{
+            FilterTile, PassPlace, SharedPasses, SharesPasses, SheetInput, StepPlans, filters_of,
+        },
+        ink::PixelBox,
         shadow_sheet::{self, SheetTile},
+        sheet_layout,
         spatial::IsolatedSurface,
-        stage_geometry::{ShadowTile, fused_pass_count, tight_attachment_bounds},
+        stage_geometry::{ShadowTile, tight_attachment_bounds},
+        step_plan::{StepPasses, StepPlan},
         texel_map::TexelMap,
     },
     resources::texture_pool::TexturePool,
@@ -146,20 +150,22 @@ enum StagePlan {
         tiles: Range<u32>,
         sheets: Range<u32>,
     },
+    Sheet {
+        /// What the filters of a sheet read first, in `FrameGraph::sheet_inputs`.
+        inputs: Range<u32>,
+        tiles: Range<u32>,
+        sheets: Range<u32>,
+    },
     Layer {
         /// The pass the layer's content draws in and its texture.
-        content: Step,
-        /// One step of `steps` per entry of the layer's filter chain.
-        filters: Range<u32>,
-    },
-    Foreground {
-        /// The pass an advanced shape's geometry draws in and its texture.
         content: Step,
     },
     Backdrop {
         /// The runs whose backdrop this read captures: its group's in the
         /// attachment, on the first of them.
         makes: Range<u32>,
+        /// The passes that filter the first of them together, where they share.
+        sheet: Option<StageId>,
         /// What the read shows, when it writes.
         shows: Option<ShownBackdrop>,
     },
@@ -179,6 +185,49 @@ pub(crate) struct ShadowSheet {
     pub(crate) size: (u32, u32),
     /// Its mask, its first blur, and the second, which writes the texture that shows.
     pub(crate) steps: [Step; 3],
+}
+
+/// One texture that a pass of several filters writes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PassSheet {
+    step: Step,
+    /// Which pass of the filters it is.
+    pub(crate) pass: u32,
+    pub(crate) size: (u32, u32),
+}
+
+/// The filters drawn together as one stage.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SheetStage<'a> {
+    pub(crate) inputs: &'a [Step],
+    pub(crate) tiles: &'a [FilterTile],
+    /// The textures of the passes, in the order of the passes.
+    pub(crate) sheets: &'a [PassSheet],
+}
+
+impl PassSheet {
+    pub(crate) fn step(self) -> Step {
+        self.step
+    }
+}
+
+/// Room to lay out the filters of one stage in. Empty between stages, but for `order` and `places`.
+#[derive(Default, Debug)]
+struct SheetLayout {
+    order: Vec<u32>,
+    sizes: Vec<(u32, u32)>,
+    tiles: Vec<FilterTile>,
+    places: Vec<PassPlace>,
+    reads: Vec<TextureHandle>,
+    /// The texture of each input.
+    inputs: Vec<Step>,
+    /// The filter that draws each input, and where it begins, of a sheet of filters.
+    holders: Vec<(ShownContent, AttachmentOrigin)>,
+    /// The texels of the last pass of each tile, and once the passes are laid out what holds them.
+    holds: Vec<TexelMap>,
+    made: Vec<(Step, TexelMap)>,
+    /// The content each tile is of a sheet of filters.
+    contents: Vec<ShownContent>,
 }
 
 /// Room to lay out the shadows of one plan in. Empty between plans, but for `order`.
@@ -209,8 +258,18 @@ pub(crate) struct BackdropRun {
     copy: Step,
     /// The frame's steps the chain writes, in order.
     effect: Range<u32>,
-    /// The texels the last of them holds, once replay encoded it.
-    pub(crate) holds: Option<Texels>,
+    /// The root pixels its last texture holds, once replay encoded it, or from the lowering on where it shares
+    /// its passes.
+    pub(crate) holds: Option<TexelMap>,
+    /// The texture of its last pass, where its passes are drawn with those of others (`FrameGraphBuilder::capture`).
+    tiled: Option<Step>,
+}
+
+impl BackdropRun {
+    /// Whether its passes are drawn with those of others.
+    pub(crate) fn shares_its_passes(&self) -> bool {
+        self.tiled.is_some()
+    }
 }
 
 /// The frame's render graph, its lowering plans and its bound textures.
@@ -234,12 +293,20 @@ pub(crate) struct FrameGraph {
     pub(crate) keeps_composites_apart: bool,
     /// The textures of the contents that segments draw, by their number.
     shown_contents: Vec<Option<ContentTexture>>,
+    /// Pixels of contents that nothing shows ([`Self::withhold_part`]).
+    withheld: Vec<(ShownContent, PixelBox)>,
     /// The textures the segment being lowered shows. Empty between segments.
     held: Vec<TextureHandle>,
     /// The tiles of the path shadows of the frame, and the textures they lie in.
     shadow_tiles: Vec<SheetTile>,
     shadow_sheets: Vec<ShadowSheet>,
     shadow_layout: ShadowLayout,
+    /// The filters of the frame that share passes, what they read first, and the textures they lie in.
+    filter_tiles: Vec<FilterTile>,
+    sheet_inputs: Vec<Step>,
+    pass_sheets: Vec<PassSheet>,
+    /// One for each sheet whose pictures hold another, the outer ones taken while an inner one is lowered.
+    sheet_layouts: Vec<SheetLayout>,
     /// The runs of the frame's backdrop chains.
     backdrops: Vec<BackdropRun>,
     /// The runs of the group being lowered and its reads. Empty between groups.
@@ -304,8 +371,12 @@ impl FrameGraph {
         self.pass_slots.clear();
         self.backdrops.clear();
         self.shown_contents.clear();
+        self.withheld.clear();
         self.shadow_tiles.clear();
         self.shadow_sheets.clear();
+        self.filter_tiles.clear();
+        self.sheet_inputs.clear();
+        self.pass_sheets.clear();
         self.format = Some(format);
         self.max_extent = max_extent;
         FrameGraphBuilder { frame: self }
@@ -328,8 +399,12 @@ impl FrameGraph {
     pub(crate) fn release(&mut self) {
         self.backdrops.clear();
         self.shown_contents.clear();
+        self.withheld.clear();
         self.shadow_tiles.clear();
         self.shadow_sheets.clear();
+        self.filter_tiles.clear();
+        self.sheet_inputs.clear();
+        self.pass_sheets.clear();
         self.bindings.release();
     }
 
@@ -397,6 +472,23 @@ impl FrameGraph {
         )
     }
 
+    /// The filters that share passes, lowered as `stage`.
+    pub(crate) fn sheet(&self, stage: Option<StageId>) -> SheetStage<'_> {
+        let StagePlan::Sheet {
+            inputs,
+            tiles,
+            sheets,
+        } = self.plan(stage)
+        else {
+            panic!("BUG: the stage of filters that share passes is a plan of a sheet");
+        };
+        SheetStage {
+            inputs: &self.sheet_inputs[inputs.start as usize..inputs.end as usize],
+            tiles: &self.filter_tiles[tiles.start as usize..tiles.end as usize],
+            sheets: &self.pass_sheets[sheets.start as usize..sheets.end as usize],
+        }
+    }
+
     /// The tiles of the path shadows lowered as `stage` and the sheets they lie in; none where no pixel
     /// of them shows.
     ///
@@ -425,33 +517,32 @@ impl FrameGraph {
         )
     }
 
-    /// The content step of the layer lowered as `stage` and the steps of its
-    /// filter chain, one per filter in the layer's order.
-    pub(crate) fn layer(&self, stage: Option<StageId>) -> (Step, &[Step]) {
-        let StagePlan::Layer {
-            content, filters, ..
-        } = self.plan(stage)
-        else {
+    /// The content step of the layer lowered as `stage`.
+    pub(crate) fn layer(&self, stage: Option<StageId>) -> Step {
+        let StagePlan::Layer { content } = self.plan(stage) else {
             panic!("BUG: an opacity layer's stage is a layer plan");
         };
-        (
-            *content,
-            &self.steps[filters.start as usize..filters.end as usize],
-        )
+        *content
     }
 
     /// The step that writes the texture `source` shows and the root pixels it holds; `None` for an
-    /// application's texture, and where the frame made none: a content outside the attachment, or a
-    /// chain that failed closed.
+    /// application's texture, and where the frame made none: a content outside the attachment, a chain that
+    /// failed closed, or the pixels of a refused mask.
     pub(crate) fn shown(&self, source: &ExternalSource) -> Option<(Step, TexelMap)> {
         match source {
             ExternalSource::Application(..) => None,
             ExternalSource::Backdrop(shown) => {
                 let run = &self.backdrops[shown.run as usize];
-                Some((self.filtered(run), run.holds?.map()))
+                Some((self.filtered(run), run.holds?))
             }
-            ExternalSource::Content(content, _) => {
+            ExternalSource::Content(content, output) => {
                 let shown = (*self.shown_contents.get(content.0 as usize)?)?;
+                let is_withheld = |(of, pixels): &(ShownContent, PixelBox)| {
+                    of == content && pixels.meets(PixelBox::of(*output))
+                };
+                if self.withheld.iter().any(is_withheld) {
+                    return None;
+                }
                 Some((shown.step, shown.holds))
             }
         }
@@ -464,13 +555,27 @@ impl FrameGraph {
         }
     }
 
+    /// Has each quad that shows some of `pixels` of `content` draw nothing. The layers that share a target share
+    /// no pixel of it, so the others are shown.
+    pub(crate) fn withhold_part(&mut self, content: ShownContent, pixels: PixelBox) {
+        self.withheld.push((content, pixels));
+    }
+
     /// The runs the backdrop read lowered as `stage` captures the backdrop
     /// of, and what it shows when it writes.
-    pub(crate) fn backdrop(&self, stage: StageId) -> (Range<u32>, Option<ShownBackdrop>) {
-        let StagePlan::Backdrop { makes, shows } = self.plan(Some(stage)) else {
+    pub(crate) fn backdrop(
+        &self,
+        stage: StageId,
+    ) -> (Range<u32>, Option<StageId>, Option<ShownBackdrop>) {
+        let StagePlan::Backdrop {
+            makes,
+            sheet,
+            shows,
+        } = self.plan(Some(stage))
+        else {
             panic!("BUG: a backdrop op's stage is a backdrop plan");
         };
-        (makes.clone(), *shows)
+        (makes.clone(), *sheet, *shows)
     }
 
     /// Lends the frame's runs of backdrop chains to replay, which gives them back by
@@ -501,8 +606,10 @@ impl FrameGraph {
 
     /// The step that writes the last texture of `run`.
     fn filtered(&self, run: &BackdropRun) -> Step {
-        let (copy, effect) = self.backdrop_steps(run);
-        effect.last().copied().unwrap_or(copy)
+        run.tiled.unwrap_or_else(|| {
+            let (copy, effect) = self.backdrop_steps(run);
+            effect.last().copied().unwrap_or(copy)
+        })
     }
 
     /// Whether `step`'s pass survived culling.
@@ -511,14 +618,6 @@ impl FrameGraph {
         self.pass_slots
             .get(step.pass.0 as usize)
             .is_some_and(|&slot| slot != u32::MAX)
-    }
-
-    /// The step an advanced shape lowered as `stage` draws its foreground in.
-    pub(crate) fn foreground(&self, stage: Option<StageId>) -> Step {
-        let StagePlan::Foreground { content } = self.plan(stage) else {
-            panic!("BUG: an advanced shape's stage is a foreground plan");
-        };
-        *content
     }
 }
 
@@ -602,10 +701,13 @@ impl FrameGraphBuilder<'_> {
         for at in 0..items.len() {
             match &mut items[at] {
                 DrawItem::Backdrop(_) => self.backdrop(items, at, context),
-                DrawItem::Filter(op) => self.filter(op, context),
+                DrawItem::Filter(op) => match op.shares_passes() {
+                    SharesPasses::No => self.filter(op, context),
+                    SharesPasses::First => self.filter_sheet(items, at, context),
+                    SharesPasses::DrawnBefore => {}
+                },
                 DrawItem::PathShadow(_) => self.path_shadow(items, at, context),
                 DrawItem::OpacityLayer(layer) => self.layer(layer, context),
-                DrawItem::AdvancedShape(op) => self.advanced_shape(op, context),
                 DrawItem::Spatial(op) => {
                     for surface in op.payload.surfaces_mut() {
                         self.surface(surface);
@@ -664,7 +766,7 @@ impl FrameGraphBuilder<'_> {
             if reads_what_is_drawn {
                 return None;
             }
-            let StagePlan::Backdrop { makes, shows } = &plans[op.stage?.0 as usize] else {
+            let StagePlan::Backdrop { makes, shows, .. } = &plans[op.stage?.0 as usize] else {
                 return None;
             };
             reads_what_is_drawn = !makes.is_empty();
@@ -785,8 +887,26 @@ impl FrameGraphBuilder<'_> {
             });
         }
         let made = self.frame.backdrops.len() as u32;
+        // What they copy is there until the first pass of all: the attachment's texels at the most.
+        let max_extent = self.frame.max_extent;
+        let mut room = f64::from(context.size.0) * f64::from(context.size.1);
+        let shares = runs.put_first(|run| {
+            let (width, height) = run.draw.copy.dim;
+            let texels = f64::from(width) * f64::from(height);
+            let joins = texels <= room
+                && shared_steps(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+            room -= if joins { texels } else { 0.0 };
+            joins
+        });
+        let shares = if shares > 1 { shares } else { 0 };
+        let mut sheet = None;
         runs.settle(made, |run| {
-            self.run(&op_of(run.item).chain, run.draw, context.attachment);
+            let at = self.frame.backdrops.len() - made as usize;
+            let chain = &op_of(run.item).chain;
+            self.run(chain, run.draw, context.attachment, at < shares);
+            if at + 1 == shares {
+                sheet = Some(self.runs_of_a_sheet(made as usize, shares));
+            }
         });
         let mut makes = made..self.frame.backdrops.len() as u32;
         for GroupMember { item, shows } in members.drain(..) {
@@ -796,7 +916,11 @@ impl FrameGraphBuilder<'_> {
                 reads,
             });
             let makes = std::mem::replace(&mut makes, 0..0);
-            let stage = self.push_plan(StagePlan::Backdrop { makes, shows });
+            let stage = self.push_plan(StagePlan::Backdrop {
+                makes,
+                sheet: sheet.take(),
+                shows,
+            });
             if let DrawItem::Backdrop(op) = &mut items[item] {
                 op.stage = Some(stage);
             }
@@ -806,9 +930,42 @@ impl FrameGraphBuilder<'_> {
         self.frame.members = members;
     }
 
+    /// Declares the copies of the first `count` of the runs `made..` and the passes of their chains, which
+    /// they share, and answers the stage of these.
+    fn runs_of_a_sheet(&mut self, made: usize, count: usize) -> StageId {
+        let mut layout = self.frame.sheet_layouts.pop().unwrap_or_default();
+        for run in &self.frame.backdrops[made..made + count] {
+            let plans = shared_steps(&run.chain, &run.draw, self.frame.max_extent)
+                .expect("BUG: a run that shares its passes has plans");
+            layout.holds.push(plans.makes().map());
+            layout.tiles.push(FilterTile {
+                input: layout.inputs.len() as u32,
+                input_at: [0; 2],
+                places: plans.places(),
+                plans,
+            });
+            layout.inputs.push(run.copy);
+        }
+        let stage = self.sheet_passes(&mut layout);
+        layout.reads.clear();
+        let runs = &mut self.frame.backdrops[made..made + count];
+        for (run, (step, holds)) in runs.iter_mut().zip(layout.made.drain(..)) {
+            run.tiled = Some(step);
+            run.holds = Some(holds);
+        }
+        self.frame.sheet_layouts.push(layout);
+        stage
+    }
+
     /// Declares the copy of what `draw` reads of `attachment` and the targets
-    /// of the steps of `chain` over it.
-    fn run(&mut self, chain: &[ImageFilterPass], draw: backdrop::Draw, attachment: TextureHandle) {
+    /// of the steps of `chain` over it, but for a run that `shares` its passes ([`Self::runs_of_a_sheet`]).
+    fn run(
+        &mut self,
+        chain: &[ImageFilterPass],
+        draw: backdrop::Draw,
+        attachment: TextureHandle,
+        shares: bool,
+    ) {
         let texture = self.transient("Backdrop Copy", draw.copy.dim, self.format());
         let pass = self
             .frame
@@ -819,7 +976,8 @@ impl FrameGraphBuilder<'_> {
         let first = self.frame.steps.len() as u32;
         let mut current = texture;
         let max_extent = self.frame.max_extent;
-        for size in chain
+        let steps = if shares { &[] } else { chain };
+        for size in steps
             .iter()
             .zip(&draw.steps)
             .flat_map(|(pass, step)| pass_target_sizes(pass, step, max_extent))
@@ -832,6 +990,7 @@ impl FrameGraphBuilder<'_> {
             copy: Step { pass, texture },
             effect: first..self.frame.steps.len() as u32,
             holds: None,
+            tiled: None,
         });
     }
 
@@ -852,8 +1011,7 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// A layer draws its items into a content transient cut to its bounds,
-    /// runs the filters its quad does not apply, eight to a pass, and composites the last
-    /// texture into the attachment of `context`. A layer whose bounds miss
+    /// and composites it into the attachment of `context`. A layer whose bounds miss
     /// the attachment declares nothing: replay skips it before it reads a
     /// stage.
     fn layer(&mut self, layer: &mut PendingOpacityLayer, context: LowerContext) {
@@ -874,60 +1032,21 @@ impl FrameGraphBuilder<'_> {
                 backing: Some(size),
             },
         );
-        let stage = self.layer_chain(content, &layer.filters, size, context.attachment);
-        layer.stage = Some(stage);
-        if let Some(shown) = layer.shown_as {
-            let (content, filters) = self.frame.layer(layer.stage);
-            let last = filters.last().copied().unwrap_or(content);
-            let holds = Texels::of(FilterFrame { origin, dim: size });
-            self.show(shown, last, holds.map());
+        layer.stage = Some(self.composited_layer(content, context.attachment));
+        let holds = Texels::of(FilterFrame { origin, dim: size }).map();
+        for &shown in &layer.shown_as {
+            self.show(shown, content, holds);
         }
     }
 
-    /// Declares one step per chunk of [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`]
-    /// entries of `filters` over `content`, and the composite of the
-    /// last texture into `attachment`.
-    pub(crate) fn layer_chain(
-        &mut self,
-        content: Step,
-        filters: &LayerFilterChain,
-        size: (u32, u32),
-        attachment: TextureHandle,
-    ) -> StageId {
-        let first = self.frame.steps.len() as u32;
-        let mut current = content.texture;
-        for _ in 0..fused_pass_count(filters.len()) {
-            current = self.filter_step("Layer Color Chain", current, size).texture;
-        }
+    /// Declares the composite of a layer's `content` into `attachment`.
+    pub(crate) fn composited_layer(&mut self, content: Step, attachment: TextureHandle) -> StageId {
         self.frame
             .graph
             .add_pass("Layer Composite", PassKind::Composite, |pass| {
-                pass.read(current).write_color(attachment, None);
+                pass.read(content.texture).write_color(attachment, None);
             });
-        self.push_plan(StagePlan::Layer {
-            content,
-            filters: first..self.frame.steps.len() as u32,
-        })
-    }
-
-    /// An advanced shape draws its geometry into a foreground transient cut
-    /// to its bounds, which the blend composite reads against the attachment
-    /// of `context`.
-    fn advanced_shape(&mut self, op: &mut AdvancedShapeOp, context: LowerContext) {
-        let Some((_, size)) =
-            tight_attachment_bounds(op.device_bounds, context.origin, context.size)
-        else {
-            op.stage = None;
-            return;
-        };
-        let content = self.content_step("Advanced Shape Foreground", size);
-        self.frame
-            .graph
-            .add_pass("Advanced Blend Composite", PassKind::Composite, |pass| {
-                pass.read(content.texture)
-                    .write_color(context.attachment, None);
-            });
-        op.stage = Some(self.push_plan(StagePlan::Foreground { content }));
+        self.push_plan(StagePlan::Layer { content })
     }
 
     /// Declares a transient of `size` in the frame format and the 2D pass
@@ -980,6 +1099,170 @@ impl FrameGraphBuilder<'_> {
             let last = last.copied().unwrap_or(input);
             self.show(content, last, op.makes().map());
         }
+    }
+
+    /// Declares the passes of the filters that share those of the one at `first` of `items`: what each
+    /// reads, the passes of all, each into a texture that holds a tile of every one, and what
+    /// shows them.
+    fn filter_sheet(&mut self, items: &mut [DrawItem], first: usize, context: LowerContext) {
+        let DrawItem::Filter(op) = &items[first] else {
+            panic!("BUG: a sheet begins at a filter");
+        };
+        let Some(SharedPasses { sheet, members, .. }) = op.shared else {
+            panic!("BUG: a filter that shares passes says with which");
+        };
+        let mut layout = self.frame.sheet_layouts.pop().unwrap_or_default();
+        let max_extent = self.frame.max_extent;
+        for op in filters_of(&mut items[first..], sheet, members) {
+            let content = op
+                .shown_as
+                .expect("BUG: a segment shows a filter of a sheet");
+            let shared = op.shared.as_ref();
+            let (holder, frame) = match shared.map(|shared| &shared.input) {
+                Some(SheetInput::Of(holder)) => (*holder, None),
+                Some(SheetInput::Holds { frame, .. }) => (content, Some(*frame)),
+                None => panic!("BUG: a filter of a sheet has an input"),
+            };
+            if let Some(frame) = frame {
+                let input = self.filter_input(frame.dim);
+                self.items(
+                    &mut op.items,
+                    Some(&mut op.input),
+                    LowerContext {
+                        origin: frame.origin,
+                        size: frame.dim,
+                        attachment: input.texture,
+                        backing: Some(frame.dim),
+                    },
+                );
+                layout.inputs.push(input);
+                layout.holders.push((holder, frame.origin));
+            }
+            // Replay refuses the frame where one has no plan.
+            let Some(plans) = op.step_plans(max_extent) else {
+                continue;
+            };
+            let input = (layout.holders.iter())
+                .rposition(|(of, ..)| *of == holder)
+                .expect("BUG: an input stands before the filters that draw in it");
+            let origin = layout.holders[input].1;
+            let from = |start: i64, origin: i64| {
+                u32::try_from(start - origin).expect("BUG: a frame lies in the input that holds it")
+            };
+            layout.tiles.push(FilterTile {
+                input: input as u32,
+                input_at: [
+                    from(op.fb_origin.x, origin.x),
+                    from(op.fb_origin.y, origin.y),
+                ],
+                places: plans.places(),
+                plans,
+            });
+            layout.contents.push(content);
+            layout.holds.push(op.makes().map());
+        }
+        let stage = self.sheet_passes(&mut layout);
+        layout.holders.clear();
+        for (content, (step, holds)) in layout.contents.drain(..).zip(layout.made.drain(..)) {
+            self.show(content, step, holds);
+        }
+        self.read_together(&layout.reads, context.attachment);
+        self.frame.sheet_layouts.push(layout);
+        if let DrawItem::Filter(op) = &mut items[first] {
+            op.stage = Some(stage);
+        }
+    }
+
+    /// Lays out what each pass of the filters of `layout` writes and declares the passes. Leaves the texture
+    /// each filter ends in, with the texels it holds there, in `made`, and those textures in `reads`.
+    fn sheet_passes(&mut self, layout: &mut SheetLayout) -> StageId {
+        let max_extent = self.frame.max_extent;
+        let made = self.frame.filter_tiles.len();
+        self.frame.filter_tiles.append(&mut layout.tiles);
+        let first_input = self.frame.sheet_inputs.len();
+        self.frame.sheet_inputs.append(&mut layout.inputs);
+        let first = self.frame.pass_sheets.len();
+        let passes = (self.frame.filter_tiles[made..].iter())
+            .map(|tile| tile.places.len())
+            .max();
+        // Where the textures of each pass begin.
+        let mut begun = SmallVec::<[usize; MAX_PASSES]>::new();
+        for pass in 0..passes.unwrap_or(0) {
+            let tiles = &self.frame.filter_tiles[made..];
+            layout.places.clear();
+            layout
+                .places
+                .extend(tiles.iter().filter_map(|tile| tile.places.get(pass)));
+            sheet_layout::lay_out(
+                &mut layout.places,
+                max_extent,
+                &mut layout.order,
+                &mut layout.sizes,
+            );
+            begun.push(self.frame.pass_sheets.len());
+            for (sheet, size) in (0_u32..).zip(layout.sizes.drain(..)) {
+                layout.reads.clear();
+                let tiles = self.frame.filter_tiles[made..].iter();
+                let tiles = tiles.filter(|tile| pass < tile.places.len());
+                for (tile, place) in tiles.zip(&layout.places) {
+                    if place.sheet != sheet {
+                        continue;
+                    }
+                    let source = match pass.checked_sub(1) {
+                        None => self.frame.sheet_inputs[first_input + tile.input as usize],
+                        Some(earlier) => {
+                            let written = tile.places[earlier].sheet;
+                            self.frame.pass_sheets[begun[earlier] + written as usize].step
+                        }
+                    };
+                    if !layout.reads.contains(&source.texture) {
+                        layout.reads.push(source.texture);
+                    }
+                }
+                let format = self.format();
+                let texture = self.transient("Filter Sheet", size, format);
+                let reads = &layout.reads;
+                let id = self
+                    .frame
+                    .graph
+                    .add_pass("Filter Sheet", PassKind::Filter, |pass| {
+                        for &texture in reads {
+                            pass.read(texture);
+                        }
+                        pass.write_color(texture, Some(wgpu::Color::TRANSPARENT));
+                    });
+                self.frame.pass_sheets.push(PassSheet {
+                    step: Step { pass: id, texture },
+                    pass: pass as u32,
+                    size,
+                });
+            }
+            let places = (self.frame.filter_tiles[made..].iter_mut())
+                .filter_map(|tile| tile.places.get_mut(pass));
+            for (written, place) in places.zip(&layout.places) {
+                *written = *place;
+            }
+        }
+        layout.reads.clear();
+        for (at, holds) in layout.holds.drain(..).enumerate() {
+            let places = &self.frame.filter_tiles[made + at].places;
+            let place = *places.last().expect("BUG: a filter has at least one pass");
+            let sheet = self.frame.pass_sheets[begun[places.len() - 1] + place.sheet as usize];
+            if !layout.reads.contains(&sheet.step.texture) {
+                layout.reads.push(sheet.step.texture);
+            }
+            let holds = TexelMap {
+                first: place.at,
+                size: sheet.size,
+                ..holds
+            };
+            layout.made.push((sheet.step, holds));
+        }
+        self.push_plan(StagePlan::Sheet {
+            inputs: first_input as u32..self.frame.sheet_inputs.len() as u32,
+            tiles: made as u32..self.frame.filter_tiles.len() as u32,
+            sheets: first as u32..self.frame.pass_sheets.len() as u32,
+        })
     }
 
     /// Declares a filter's input transient and the pass its content draws in.
@@ -1090,7 +1373,7 @@ impl FrameGraphBuilder<'_> {
     ) -> StageId {
         let max_extent = self.frame.max_extent;
         let tiles = &mut self.frame.shadow_tiles[made..];
-        shadow_sheet::lay_out(tiles, max_extent, &mut layout.order, &mut layout.sizes);
+        sheet_layout::lay_out(tiles, max_extent, &mut layout.order, &mut layout.sizes);
         let first = self.frame.shadow_sheets.len();
         for size in layout.sizes.drain(..) {
             let sheet = self.shadow_sheet(size, context.attachment);
@@ -1203,44 +1486,25 @@ fn backdrop_op(items: &[DrawItem], at: usize) -> Option<&BackdropOp> {
     }
 }
 
-/// The size of each texture `pass` writes over `step`, in order: a blur's
-/// passes and a morphology's, a colour step's one, a resample's one over
-/// the frame it writes, none for an identity. The lowering declares these
-/// and replay binds them in the same order; the match has no `_` arm, so a
-/// new pass kind declares its targets here.
+/// The passes of a run of a backdrop, where its `chain` may share them and it reads the attachment.
+fn shared_steps(
+    chain: &[ImageFilterPass],
+    draw: &backdrop::Draw,
+    max_extent: u32,
+) -> Option<StepPlans> {
+    draw.read?;
+    StepPlans::of(chain, &draw.steps, max_extent)
+}
+
+/// The size of each texture `pass` writes over `step`, in order. The lowering declares these and replay
+/// binds them in the same order.
 pub(crate) fn pass_target_sizes(
     pass: &ImageFilterPass,
     step: &ChainStep,
     max_extent: u32,
 ) -> SmallVec<[(u32, u32); MAX_PASSES]> {
-    match pass {
-        ImageFilterPass::Blur {
-            sigma_x,
-            sigma_y,
-            correlation,
-            tile_mode,
-        } => BlurPlan::new(
-            blur_kernel([*sigma_x, *sigma_y], *correlation),
-            *tile_mode,
-            step,
-            max_extent,
-        )
-        .passes()
-        .iter()
-        .map(|pass| pass.target.size())
-        .collect(),
-        ImageFilterPass::Morph { radius, .. } => MorphPlan::new(*radius)
-            .passes()
-            .iter()
-            .map(|_| step.input.dim)
-            .collect(),
-        ImageFilterPass::Lut(_) | ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Program(_) => {
-            smallvec![step.input.dim]
-        }
-        ImageFilterPass::Resample { .. } | ImageFilterPass::Projective(_) => {
-            smallvec![step.output.dim]
-        }
-    }
+    StepPlan::of(pass, step, max_extent)
+        .map_or_else(|| smallvec![step.input.dim], |plan| plan.sizes())
 }
 
 /// What a filter chain's steps ask of a frame: the one model a layer
@@ -1274,41 +1538,29 @@ pub(crate) fn chain_cost<'a>(
         // Refuses a length no shader arithmetic holds.
         pass.support_radius()?;
         let (work, subpasses) = match pass {
-            ImageFilterPass::Blur {
-                sigma_x,
-                sigma_y,
-                correlation,
-                tile_mode,
-            } => {
-                let plan = BlurPlan::new(
-                    blur_kernel([*sigma_x, *sigma_y], *correlation),
-                    *tile_mode,
-                    step,
-                    max_extent,
-                );
-                (plan.fetches().ok_or_else(overflow)?, plan.passes().len())
+            ImageFilterPass::Program(_) => (Some(read), 1),
+            ImageFilterPass::Resample { filter, .. } => (filter.fetches(written), 1),
+            ImageFilterPass::Projective(projective) => {
+                let samples = projective.samples(step.output);
+                (projective.filter.fetches(samples), 1)
             }
-            ImageFilterPass::Morph { radius, .. } => {
-                let plan = MorphPlan::new(*radius);
-                (
-                    read.checked_mul(plan.samples()).ok_or_else(overflow)?,
-                    plan.passes().len(),
-                )
+            ImageFilterPass::Blur { .. }
+            | ImageFilterPass::Morph { .. }
+            | ImageFilterPass::ColorMatrix(_)
+            | ImageFilterPass::Lut(_) => {
+                let plan = StepPlan::of(pass, step, max_extent)
+                    .expect("BUG: only a fragment program has no plan");
+                let fetches = match &plan.passes {
+                    StepPasses::Blur(blur) => blur.fetches(),
+                    StepPasses::Morph(morph) => read.checked_mul(morph.plan.samples()),
+                    StepPasses::Resample(_)
+                    | StepPasses::ColorMatrix { .. }
+                    | StepPasses::Lut { .. } => Some(read),
+                };
+                (fetches, plan.len())
             }
-            ImageFilterPass::ColorMatrix(_)
-            | ImageFilterPass::Lut(_)
-            | ImageFilterPass::Program(_) => (read, 1),
-            ImageFilterPass::Resample { filter, .. } => {
-                (filter.fetches(written).ok_or_else(overflow)?, 1)
-            }
-            ImageFilterPass::Projective(projective) => (
-                projective
-                    .filter
-                    .fetches(projective.samples(step.output))
-                    .ok_or_else(overflow)?,
-                1,
-            ),
         };
+        let work = work.ok_or_else(overflow)?;
         total = ChainCost {
             work: total.work.checked_add(work).ok_or_else(overflow)?,
             subpasses: total
@@ -1359,6 +1611,13 @@ mod tests {
     /// Red-check: remove `self.pass_slots.clear()` from `FrameGraph::begin`,
     /// and `frame.is_scheduled(scheduled_step)` reads frame 1's slot `0` and
     /// returns `true`.
+    /// ```diff
+    /// src/graph/frame.rs
+    ///         self.plans.clear();
+    ///         self.steps.clear();
+    ///         self.chain.clear();
+    /// -        self.pass_slots.clear();
+    /// ```
     #[test]
     fn failed_finish_clears_previous_frames_scheduled_pass_slots() {
         let device = crate::tests::support::noop_device();

@@ -11,7 +11,7 @@
 - **`flui-material`**: `Scaffold` no longer depends on the whole theme; its surface follows
   `color_scheme` alone.
 - **`flui-objects`**: `RenderPhysicalModel` and `RenderPhysicalShape` store a negative, NaN or
-  infinite elevation as `0.0` (no shadow) from `with_elevation` and `set_elevation`, in every
+  infinite elevation as `0.0` (no shadow) from `with_elevation`, in every
   build; `elevation()` is always finite and non-negative.
 
 ### Removed

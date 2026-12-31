@@ -19,6 +19,7 @@ mod backdrop_chain;
 mod backdrop_group;
 mod backdrop_rotation;
 mod backdrop_transform;
+mod mask_transform;
 mod radial_circles;
 mod reflected_shapes;
 
@@ -1023,14 +1024,13 @@ fn gradient_scale_and_large_origin_preserve_device_pixels(renderer: &HeadlessRen
         }
     };
     for kind in 0..3 {
-        let rounded = |local: bool| {
-            let extent = if local { 1000.0 } else { 10.0 };
-            let radius = if local { 200.0 } else { 2.0 };
-            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(if local {
-                Matrix4::scaling(0.01, 0.01, 1.0)
-            } else {
-                Matrix4::IDENTITY
-            })));
+        let rounded = |scale: f64, turn: f64| {
+            let extent = 10.0 / scale;
+            let radius = 2.0 / scale;
+            let map = Matrix4::translation(10.0 * turn.sin(), 0.0, 0.0)
+                * Matrix4::rotation_z(turn)
+                * Matrix4::scaling(scale, scale, 1.0);
+            let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(map)));
             let mut canvas = Canvas::new();
             let mut paint = Paint::fill(Color::BLUE);
             paint.shader = Some(shader(kind, 0.0, extent, true));
@@ -1044,17 +1044,25 @@ fn gradient_scale_and_large_origin_preserve_device_pixels(renderer: &HeadlessRen
             tree.push_child(tree.root(), Layer::from(PictureLayer::new(canvas.finish())));
             capture(renderer, &tree)
         };
-        let baked = rounded(false);
-        let scaled = rounded(true);
+        let baked = rounded(1.0, 0.0);
         dump_named(&format!("layer-rounded-{kind}-baked"), &baked);
-        dump_named(&format!("layer-rounded-{kind}-scaled"), &scaled);
         let corner = pixel(&baked, 0, 0);
         assert!(
             corner[0] < 240 && corner[0] > 5,
             "kind {kind}: physical rounded corner has partial AA coverage: {corner:?}"
         );
-        expect_pixel(&scaled, (0, 0), corner);
-        expect_pixel(&scaled, (5, 5), [0, 0, 255, 255]);
+        // The last is a chart whose unit is a ten millionth of a pixel.
+        for scale in [0.01, 1e-7] {
+            let scaled = rounded(scale, 0.0);
+            dump_named(&format!("layer-rounded-{kind}-{scale}"), &scaled);
+            expect_pixel(&scaled, (0, 0), corner);
+            expect_pixel(&scaled, (5, 5), [0, 0, 255, 255]);
+        }
+        // Its slanting sides cross pixels, whose outer halves the fringe covers.
+        assert!(
+            rounded(1e-7, 0.5) == rounded(1.0, 0.5),
+            "kind {kind}: a turned box under a tiny scale"
+        );
 
         let translated = |origin: f64| {
             let mut tree = LayerTree::new(Layer::from(TransformLayer::at_rest(
@@ -1407,16 +1415,22 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             ImageFilter::blur_directional(FilterLength::new(2.0), FilterLength::new(0.0)),
         ]),
     ];
-    for (filter, (extent, mode)) in chains.iter().flat_map(|filter| {
-        [
-            (32_u32, BlendMode::Src),
-            (96, BlendMode::Src),
-            (32, BlendMode::Multiply),
-            (96, BlendMode::Multiply),
-            (32, BlendMode::Plus),
-            (96, BlendMode::Plus),
-        ]
-        .map(|case| (filter, case))
+    let lens = flui_painting::paint::GlassLens::new(6.0).depth(FilterLength::new(5.0));
+    // The mode, whether a lens bends the pane and whether a mask cuts it.
+    let looks = [
+        (BlendMode::Src, false, false),
+        (BlendMode::Multiply, false, false),
+        (BlendMode::Plus, false, false),
+        (BlendMode::SrcOver, false, false),
+        (BlendMode::SrcOver, true, false),
+        (BlendMode::SrcOver, false, true),
+        (BlendMode::Multiply, false, true),
+    ];
+    for (filter, (extent, (mode, bends, is_masked))) in chains.iter().flat_map(|filter| {
+        [32_u32, 96]
+            .into_iter()
+            .flat_map(|extent| looks.map(|look| (extent, look)))
+            .map(move |case| (filter, case))
     }) {
         let target = || {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -1476,8 +1490,20 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
                 },
             );
             painter.begin_frame().expect("begin resized backdrop");
+            if is_masked {
+                let corners = [
+                    bounds.top_left(),
+                    bounds.bottom_right(),
+                    bounds.bottom_left(),
+                ];
+                painter.clip_path_operation(
+                    &flui_painting::paint::Path::polygon(&corners),
+                    flui_painting::paint::Clip::AntiAlias,
+                    crate::record::clip_chain::ClipOp::Intersect,
+                );
+            }
             painter
-                .record_backdrop_filter(bounds, filter, mode, None, None)
+                .record_backdrop_filter(bounds, filter, mode, None, bends.then_some(&lens))
                 .expect("record resized backdrop");
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
@@ -1504,7 +1530,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         let mismatch = actual.iter().zip(&expected).position(|(a, b)| a != b);
         assert!(
             mismatch.is_none(),
-            "{filter:?} over attachment {extent}, {mode:?}: first mismatched channel {mismatch:?}"
+            "{filter:?} over attachment {extent}, {mode:?}, lens {bends}, mask {is_masked}: first mismatched channel {mismatch:?}"
         );
         assert_ne!(actual, seed, "blur fixture must change stripe pixels");
         if mode == BlendMode::Src {
@@ -1678,6 +1704,10 @@ fn layer_effects_capture_as_specified() {
         (
             "a pane of a group shows what it shows alone",
             backdrop_group::a_pane_shows_what_it_shows_alone,
+        ),
+        (
+            "a mask draws under every scale and turn",
+            mask_transform::a_mask_draws_under_every_scale_and_turn,
         ),
         ("radial ordinary_focal", radial_circles::ordinary_focal),
         ("radial advanced_focal", radial_circles::advanced_focal),

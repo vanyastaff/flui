@@ -45,6 +45,15 @@ impl ValidatedAffine {
         self.inverse.is_none()
     }
 
+    /// The way back, or `None` from a singular transform.
+    pub(crate) fn inverted(self) -> Option<Self> {
+        let inverse = self.inverse?;
+        Some(Self {
+            matrix: inverse,
+            inverse: Some(self.matrix),
+        })
+    }
+
     pub(crate) fn affine(self) -> glam::DAffine2 {
         self.matrix
     }

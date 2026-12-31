@@ -17,7 +17,7 @@ fn ambient() -> TextStyle {
 pub(super) const PAGE: Page = Page {
     slug: "default-text-style",
     title: "DefaultTextStyle",
-    summary: "Gives the text below it a style, an alignment and a line limit to fall back on.",
+    summary: "Gives the text below it a style and an alignment to fall back on.",
     shows: SHOWS,
     stories: &[
         Story {
@@ -40,13 +40,12 @@ pub(super) const PAGE: Page = Page {
             },
         },
         Story {
-            name: "An alignment and a line limit the text does not set",
+            name: "An alignment the text does not set",
             build: || {
                 stage::left(
                     SizedBox::width(240.0).child(
                         DefaultTextStyle::new(TextStyle::new(), Text::new(PARAGRAPH))
-                            .text_align(TextAlign::Center)
-                            .max_lines(2),
+                            .text_align(TextAlign::Center),
                     ),
                 )
             },

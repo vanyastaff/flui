@@ -142,7 +142,7 @@ pub(crate) fn walk_culled_chunks<'v, F>(
 }
 
 /// Where the entry at `position` of `node` stands.
-fn address(node: SceneNodeId, position: usize) -> EntryAddress {
+pub(crate) fn address(node: SceneNodeId, position: usize) -> EntryAddress {
     EntryAddress {
         node,
         entry: EntryIndex::try_from(position)

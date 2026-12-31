@@ -34,7 +34,9 @@
 //!   never returns holds up the exploration too, where one in an app of its own is found
 //!   ([`Violation::Unresponsive`]).
 
+mod defects;
 mod map;
+mod rounds;
 mod run;
 mod sample;
 mod screen;
@@ -49,11 +51,14 @@ use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use flui_protocol::arguments::{ArgumentForm, ArgumentValues};
+use flui_protocol::audit::{AuditRule, NotChecked};
 use flui_protocol::locator::{Locator, LocatorParams};
 use flui_protocol::method;
 use flui_protocol::tree::{ElementId, ElementRef, Node, Tree, WindowId};
 use flui_protocol::wire::ActionName;
 
+pub use defects::Defect;
+pub use rounds::{Growth, Repeated};
 pub use sample::{Sample, Samples};
 pub use screen::Mix;
 pub use step::{Act, Gesture, Step};
@@ -64,9 +69,11 @@ use crate::error::{Error, Result};
 use crate::interrupt::Interrupt;
 use crate::trace::{CodegenOptions, TestLine};
 use crate::window::Window;
-use map::{Map, Next, Outcome};
+use defects::Defects;
+use map::{Map, Next, Outcome, Round};
+use rounds::Went;
 use run::{Came, Opened, Place, Run};
-use screen::{Attempt, Given, Move, Offer, Offered};
+use screen::{Attempt, Given, Move, Offer, Offered, Shown};
 use shrink::{Allowed, Failing, Stop};
 use step::arguments_of;
 
@@ -78,6 +85,12 @@ const DULL: u32 = 60;
 
 /// How often the shortest list is run again to see how often it fails.
 const AGAIN: u32 = 3;
+
+/// How often the app is started at most to shorten the ways to the defects of its screens.
+const RUNS_FOR_WAYS: u32 = 60;
+
+/// How long that lasts at most.
+const WAYS_LAST: Duration = Duration::from_secs(30);
 
 /// How often in a row the app is started and no step is taken in it, since it fails or offers nothing to
 /// do, before the search ends.
@@ -142,12 +155,15 @@ pub struct Explore<'a> {
     steps: u32,
     lasting: Option<Duration>,
     shortening: Option<Duration>,
+    repeating: Option<Duration>,
     mix: Mix,
     patience: Duration,
     pause: Duration,
     failures: usize,
     runs: u32,
     conditions: Conditions<'a>,
+    /// The rules every screen is held to; none where no screen is audited.
+    audits: Option<Vec<AuditRule>>,
     interrupt: Interrupt,
     watched: Option<Box<Watches<'a>>>,
     seen: Option<Box<Sees<'a>>>,
@@ -164,12 +180,14 @@ impl<'a> Explore<'a> {
             steps: 300,
             lasting: None,
             shortening: None,
+            repeating: None,
             mix: Mix::default(),
             patience: PATIENCE,
             pause: Duration::ZERO,
             failures: 1,
             runs: 200,
             conditions: Conditions::default(),
+            audits: None,
             interrupt: Interrupt::new(),
             watched: None,
             seen: None,
@@ -189,7 +207,7 @@ impl<'a> Explore<'a> {
         self
     }
 
-    /// Take no step once `lasting` of the wall clock went by. A failure found is still shortened, by
+    /// Take no step once `lasting` of the wall clock went by. A failure found is shortened beside that time, by
     /// the [runs](Self::runs) that takes or [for as long](Self::shortening_for) as is allowed.
     pub const fn lasting(mut self, lasting: Duration) -> Self {
         self.lasting = Some(lasting);
@@ -201,6 +219,22 @@ impl<'a> Explore<'a> {
     /// steps fails. A run of the app that has steps left at the end is cut off before the next and says nothing.
     pub const fn shortening_for(mut self, shortening: Duration) -> Self {
         self.shortening = Some(shortening);
+        self
+    }
+
+    /// After the search, repeat ways it saw lead back to where they began, for `repeating` of the wall clock at
+    /// most, and answer what the app's heap grew by each round ([`Exploration::repeated`]): a screen that is
+    /// opened and closed again and again leaves nothing behind in an app that leaks nothing. What fails
+    /// meanwhile is found as in the search, and shortened.
+    ///
+    /// These steps are none of the [`steps`](Self::steps) and the [time](Self::lasting) of the search: they are
+    /// not [paused](Self::pause) after nor [shown](Self::see_each_step), and [`Exploration::steps`] and
+    /// [`Exploration::launches`] count none of them. They are taken though as many
+    /// [failures](Self::failures) were found as are looked for, and what else fails then is not told.
+    ///
+    /// Of an app in a process of its own. A headless app shares this one, and its heap is not told apart.
+    pub const fn repeating_for(mut self, repeating: Duration) -> Self {
+        self.repeating = Some(repeating);
         self
     }
 
@@ -258,11 +292,24 @@ impl<'a> Explore<'a> {
     ///
     /// The step a run ends with is not shown where it fails or the app leaves under it, and what a
     /// hurried step led to is not shown where the search takes no other after it. Nor
-    /// is a step that was [left alone](Self::avoid). The runs that shorten a failure take steps the
+    /// is a step that was [left alone](Self::avoid). The runs that shorten a failure, and those that
+    /// [repeat](Self::repeating_for) the ways back, take steps the
     /// caller has seen already, and show it nothing. What `see` asks of the app is its own to judge: no
     /// answer of it is a failure of the app, which is what [`Self::holds`] is for.
     pub fn see_each_step(mut self, see: impl FnMut(&Sight<'_>, &mut Driver) + 'a) -> Self {
         self.seen = Some(Box::new(see));
+        self
+    }
+
+    /// Audit each screen the search comes by with `rules`, every one the app has where there is none given
+    /// ([`audit.screen`](flui_protocol::audit)), and tell what they find as [`Exploration::defects`]. A defect is no
+    /// failure: it ends no search, and [`Exploration::is_clean`] says nothing of it.
+    ///
+    /// A screen is audited once the search waited for the app and something may have changed. Once the search is
+    /// through, the ways to the defects are shortened in fresh starts of the app, for half a minute at most:
+    /// [`Defect::is_seen_again`] tells whether the way told led there again.
+    pub fn audits(mut self, rules: impl IntoIterator<Item = AuditRule>) -> Self {
+        self.audits = Some(rules.into_iter().collect());
         self
     }
 
@@ -294,8 +341,8 @@ impl<'a> Explore<'a> {
     ///     .holds_throughout("the list never grows shorter", || {
     ///         let mut before = 0;
     ///         move |window: &mut Window<'_>| {
-    ///             let rows = window.locate(Locator::identifier("row")).matches();
-    ///             let rows = rows.map_err(|error| error.to_string())?.matches.len();
+    ///             let rows = window.matches(Locator::identifier("row"));
+    ///             let rows = rows.map_err(|error| error.to_string())?.len();
     ///             if std::mem::replace(&mut before, rows) > rows {
     ///                 return Err(format!("{rows} rows are left"));
     ///             }
@@ -354,7 +401,7 @@ impl<'a> Explore<'a> {
     /// What is wrong with the app is no error: it is in [`Exploration::found`], and where something was found before
     /// such an error, the error is told beside it ([`Exploration::cut_short`]).
     pub fn run(mut self) -> Result<Exploration> {
-        let began = Instant::now();
+        let mut began = Instant::now();
         let mut search = Search {
             rng: Rng::with_seed(self.seed),
             map: Map::default(),
@@ -364,20 +411,25 @@ impl<'a> Explore<'a> {
             given: BTreeMap::new(),
             taken: 0,
             launches: 0,
+            rounds: 0,
+            repeated: Vec::new(),
+            unread_heap: None,
+            ways_back: 0,
             met: VecDeque::new(),
             found: Vec::new(),
+            shortened: Duration::ZERO,
+            defects: Defects::default(),
         };
         let mut in_vain = 0;
         let cut_short = loop {
             let taken = search.taken;
             let ran = self.one_run(&mut search, began);
-            if let Err(error) = ran.and_then(|()| self.shorten_all(&mut search)) {
-                // The app cannot be run any more to shorten what it had shown.
-                while search.found.len() < self.failures
-                    && let Some(failed) = search.met.pop_front()
-                {
-                    search.found.push(failed.as_it_was(self.patience));
-                }
+            let shortens = Instant::now();
+            let shortened = ran.and_then(|()| self.shorten_all(&mut search));
+            // What a failure takes to shorten is no part of the time the steps have.
+            began += shortens.elapsed();
+            if let Err(error) = shortened {
+                self.keep_all(&mut search);
                 break Some(error);
             }
             in_vain = if search.taken > taken { 0 } else { in_vain + 1 };
@@ -385,11 +437,34 @@ impl<'a> Explore<'a> {
                 break None;
             }
         };
-        let cut_short = match cut_short {
-            Some(_) if self.interrupt.is_raised() => Some(run::interrupted().to_string()),
-            Some(error) if search.found.is_empty() => return Err(error),
-            cut_short => cut_short.map(|error| error.to_string()),
+        let cut_short = match (cut_short, self.repeating) {
+            // The search is done, so what it found stands whatever ends this.
+            (None, Some(lasting)) => self.repeat(&mut search, lasting).err().map(|error| {
+                self.keep_all(&mut search);
+                if self.interrupt.is_raised() {
+                    run::interrupted().to_string()
+                } else {
+                    error.to_string()
+                }
+            }),
+            (Some(_), _) if self.interrupt.is_raised() => Some(run::interrupted().to_string()),
+            (Some(error), _) if search.found.is_empty() => return Err(error),
+            (cut_short, _) => cut_short.map(|error| error.to_string()),
         };
+        let cut_short = cut_short.or_else(|| {
+            let broke = self.shorten_ways(&mut search).err()?;
+            let is_interrupted = self.interrupt.is_raised();
+            Some(
+                if is_interrupted {
+                    run::interrupted()
+                } else {
+                    broke
+                }
+                .to_string(),
+            )
+        });
+        // Met on the way to a defect, once the time to shorten a failure was over.
+        self.keep_all(&mut search);
         Ok(Exploration {
             seed: self.seed,
             steps: search.taken,
@@ -398,7 +473,14 @@ impl<'a> Explore<'a> {
             places: search.places.into_iter().map(|place| place.0).collect(),
             silent: search.silent,
             refused: search.given.into_values().flatten().collect(),
+            repeated: search.repeated,
+            unread_heap: search.unread_heap,
+            ways_back: search.ways_back,
             found: search.found,
+            audits: search.defects.audits,
+            defects: search.defects.found,
+            not_checked: search.defects.not_checked.into_values().collect(),
+            truncated: search.defects.truncated,
             cut_short,
         })
     }
@@ -453,6 +535,9 @@ impl<'a> Explore<'a> {
         let mut here = run.shown(&self.mix);
         search.map.opened(&here);
         let mut path: Vec<Step> = Vec::new();
+        self.audit(search, &mut run, &here, &path)?;
+        // Whether something may have changed since the last audit.
+        let mut is_unaudited = false;
         // The places in it of the steps that could not be taken.
         let mut idle = Vec::new();
         // What those with arguments gave, by theirs.
@@ -546,7 +631,9 @@ impl<'a> Explore<'a> {
                             search.map.failed(&here, what);
                         }
                     }
-                    let way = is_awaited.then(|| search.map.way_to(&here)).flatten();
+                    let way = is_awaited
+                        .then(|| search.map.way_to(here.place()))
+                        .flatten();
                     let guess =
                         way.map(|way| way.into_iter().chain(path.last().cloned()).collect());
                     search.come_upon(Failed {
@@ -560,6 +647,7 @@ impl<'a> Explore<'a> {
                 }
                 (Came::Taken { .. }, Some(_)) if is_hurried => {
                     in_haste = true;
+                    is_unaudited = true;
                     continue;
                 }
                 (Came::Taken { is_silent }, Some(step)) => {
@@ -582,13 +670,24 @@ impl<'a> Explore<'a> {
                         search.map.see(&there) || new_places > 0
                     };
                     here = there;
+                    if !is_silent || is_unaudited {
+                        self.audit(search, &mut run, &here, &path)?;
+                        is_unaudited = false;
+                    }
                     was_worth_it
                 }
                 (Came::Barred | Came::Missed(None) | Came::Refused | Came::Taken { .. }, _) => {
                     if is_awaited {
                         search.map.missed(&here, what);
                     }
-                    here = run.shown(&self.mix);
+                    let there = run.shown(&self.mix);
+                    // It may have changed by itself while the step waited.
+                    is_unaudited |= there.place() != here.place();
+                    here = there;
+                    if is_unaudited {
+                        self.audit(search, &mut run, &here, &path)?;
+                        is_unaudited = false;
+                    }
                     search.map.see(&here) || new_places > 0
                 }
             };
@@ -606,9 +705,221 @@ impl<'a> Explore<'a> {
                     given,
                     guess: None,
                 });
+            } else if !matches!(came, Came::Left) {
+                let there = run.shown(&self.mix);
+                self.audit(search, &mut run, &there, &path)?;
             }
         }
         Ok(())
+    }
+
+    /// Audit the screen `run` is on, where [`Self::audits`] asked for it. `path` led there.
+    fn audit(
+        &self,
+        search: &mut Search,
+        run: &mut Run<'_, '_>,
+        here: &Shown,
+        path: &[Step],
+    ) -> Result<()> {
+        let Some(rules) = &self.audits else {
+            return Ok(());
+        };
+        let looked = search.defects.look(rules, run, here, path, None);
+        looked.map(drop)
+    }
+
+    /// Shorten the ways to the defects, as failures are shortened: a list of steps is one more way where the
+    /// audit at its end shows the defect. The way the map knows is tried first. That takes [`RUNS_FOR_WAYS`] starts
+    /// of the app at most, and what [shortening](Self::shortening_for) left of its time, or [`WAYS_LAST`]. What
+    /// failed on such a way is met, and told as it was.
+    ///
+    /// # Errors
+    ///
+    /// The app does not start any more, or the word to end came: what was walked by then is told.
+    fn shorten_ways(&mut self, search: &mut Search) -> Result<()> {
+        let Some(rules) = self.audits.clone() else {
+            return Ok(());
+        };
+        let left = self.shortening.map_or(WAYS_LAST, |all| {
+            all.saturating_sub(search.shortened).min(WAYS_LAST)
+        });
+        let ends = Instant::now() + left;
+        let mix = self.mix;
+        let mut runs = RUNS_FOR_WAYS.min(self.runs);
+        let mut progress = search.progress();
+        let mut met = Vec::new();
+        let mut broke = None;
+        for nth in 0..search.defects.found.len() {
+            let steps = search.defects.found[nth].steps.clone();
+            if steps.is_empty() || runs == 0 || broke.is_some() {
+                continue;
+            }
+            // Each has its share of what is left: a long way does not leave the others untried.
+            let ways = search.defects.found.len() - nth;
+            progress.ways = Some(ways);
+            let share = u32::try_from(ways).unwrap_or(u32::MAX);
+            let time = ends.saturating_duration_since(Instant::now()) / share;
+            let until = Instant::now().checked_add(time);
+            let allowed = Allowed {
+                runs: runs.div_ceil(share),
+                until,
+            };
+            let guess = search.map.way_to(search.defects.seen_on(nth));
+            let guess = guess.filter(|guess| guess.len() < steps.len());
+            let defects = &mut search.defects;
+            let shows = |steps: &[Step]| -> std::result::Result<_, Stop<Error>> {
+                tell(&mut self.watched, progress);
+                let mut shown = false;
+                let mut audit = |run: &mut Run<'_, '_>| {
+                    let here = run.shown(&mix);
+                    shown = defects.look(&rules, run, &here, steps, Some(nth))?;
+                    Ok(())
+                };
+                let taken = self.take_steps(steps, until, &mut audit);
+                let mut taken = taken.map_err(Stop::Broke)?.ok_or(Stop::Spent)?;
+                if let Some(violation) = taken.violation.take()
+                    && !taken.is_barred
+                {
+                    met.push(Failed {
+                        violation,
+                        path: steps[..taken.steps.length].to_vec(),
+                        idle: taken.steps.idle.clone(),
+                        given: taken.given,
+                        guess: None,
+                    });
+                }
+                Ok(shown.then_some(taken.steps))
+            };
+            let shrunk = shrink::shrink(steps, guess, allowed, shows);
+            runs -= shrunk.runs;
+            broke = shrunk.broke;
+        }
+        for failed in met {
+            search.meet(failed);
+        }
+        broke.map_or(Ok(()), Err)
+    }
+
+    /// Repeat the ways that lead back, for as long as is allowed, and shorten what fails meanwhile.
+    fn repeat(&mut self, search: &mut Search, lasting: Duration) -> Result<()> {
+        // One too long to name has no end.
+        let until = Instant::now().checked_add(lasting);
+        let until = until.unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
+        let mut rounds = VecDeque::from(search.map.rounds());
+        search.ways_back = rounds.len();
+        let mut in_vain = 0;
+        while !rounds.is_empty()
+            && search.unread_heap.is_none()
+            && in_vain < IN_VAIN
+            && Instant::now() < until
+        {
+            let left = rounds.len();
+            self.repeat_in_one_run(search, &mut rounds, until)?;
+            // An app that is wrong as it opens is tried again, as one that opens and shuts may be.
+            in_vain = if rounds.len() < left { 0 } else { in_vain + 1 };
+        }
+        self.shorten_all(search)
+    }
+
+    /// Repeat `rounds` in one run of the app, one after another, until one of them leads elsewhere. An app
+    /// that goes on has its caches filled by the first.
+    fn repeat_in_one_run(
+        &mut self,
+        search: &mut Search,
+        rounds: &mut VecDeque<Round>,
+        until: Instant,
+    ) -> Result<()> {
+        let driver = self.started()?;
+        let mut path = rounds::Path::default();
+        let mut run = match Run::open(driver, self.patience, &self.conditions)? {
+            Opened::Run(run) => run,
+            Opened::Wrong(violation) => {
+                search.come_upon(Failed::after(path, violation));
+                return Ok(());
+            }
+        };
+        // Told before anything is repeated in vain.
+        match rounds::read_heap(&mut run)? {
+            rounds::Heap::Bytes(_) => {}
+            rounds::Heap::Unread(why) => {
+                search.unread_heap = Some(why);
+                return Ok(());
+            }
+            rounds::Heap::Wrong(violation) => {
+                search.come_upon(Failed::after(path, violation));
+                return Ok(());
+            }
+            rounds::Heap::Left => return Ok(()),
+        }
+        let mut here = None;
+        while Instant::now() < until
+            && let Some(round) = rounds.pop_front()
+        {
+            let way = match here {
+                None => Some(round.way.clone()),
+                Some(here) => search.map.steps_between(here, round.state),
+            };
+            // Where the app does not lead there from here, the way from the start has its turn in the next run.
+            let Some(way) = way else {
+                rounds.push_front(round);
+                return Ok(());
+            };
+            let came = rounds::take_all(&mut run, &way, &mut path)?;
+            search.places.append(&mut run.take_places());
+            if let Some(Came::Wrong(violation) | Came::Missed(Some(violation))) = came {
+                search.come_upon(Failed::after(path, violation));
+                return Ok(());
+            }
+            if came.is_some() || run.shown(&self.mix).state != round.state {
+                if here.is_some() {
+                    rounds.push_front(round);
+                }
+                return Ok(());
+            }
+            // A window left open over one like it shows the same, and is no way back.
+            let windows = run.windows();
+            let is_back = |run: &Run<'_, '_>| {
+                run.windows() == windows && run.shown(&self.mix).state == round.state
+            };
+            let watched = &mut self.watched;
+            let went = rounds::go(&mut run, &round.steps, &mut path, until, is_back, || {
+                search.rounds += 1;
+                tell(watched, search.progress());
+            })?;
+            search.places.append(&mut run.take_places());
+            match went {
+                Went::Round(heap) => {
+                    here = Some(round.state);
+                    if heap.len() > 1 {
+                        search.repeated.push(Repeated {
+                            growth: rounds::growth_of(&heap),
+                            way: round.way,
+                            round: round.steps,
+                            heap,
+                        });
+                    }
+                }
+                Went::Astray => return Ok(()),
+                Went::Wrong(violation) => {
+                    search.come_upon(Failed::after(path, violation));
+                    return Ok(());
+                }
+                Went::Unread(why) => {
+                    search.unread_heap = Some(why);
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Answer the failures come upon as they were, where the app cannot be run any more to shorten them.
+    fn keep_all(&self, search: &mut Search) {
+        while search.found.len() < self.failures
+            && let Some(failed) = search.met.pop_front()
+        {
+            search.found.push(failed.as_it_was(self.patience));
+        }
     }
 
     /// Shorten the failures come upon, as many as are looked for. Shortening one may come upon another.
@@ -683,6 +994,7 @@ impl<'a> Explore<'a> {
         for other in others {
             search.meet(other);
         }
+        search.shortened += began.elapsed();
         broke.map_or(Ok(()), Err)
     }
 
@@ -695,7 +1007,7 @@ impl<'a> Explore<'a> {
         until: Option<Instant>,
         others: &mut Vec<Failed>,
     ) -> Result<Rerun> {
-        let Some(taken) = self.take_steps(steps, until)? else {
+        let Some(taken) = self.take_steps(steps, until, &mut |_| Ok(()))? else {
             return Ok(Rerun::CutOff);
         };
         let Some(met) = taken.violation.filter(|_| !taken.is_barred) else {
@@ -726,7 +1038,9 @@ impl<'a> Explore<'a> {
             steps: Failing { length, idle },
             violation,
             ..
-        } = self.take_steps(steps, None)?.unwrap_or_default();
+        } = self
+            .take_steps(steps, None, &mut |_| Ok(()))?
+            .unwrap_or_default();
         let ran = steps[..length].iter().enumerate();
         Ok(Replayed {
             taken: ran
@@ -738,8 +1052,14 @@ impl<'a> Explore<'a> {
     }
 
     /// What `steps` come to in a fresh run of the app; nothing when `until` came before the last of them was
-    /// taken.
-    fn take_steps(&mut self, steps: &[Step], until: Option<Instant>) -> Result<Option<Taken>> {
+    /// taken. `arrived` is shown the app after the last of them, where nothing went wrong and nothing is
+    /// left alone that one would have reached.
+    fn take_steps(
+        &mut self,
+        steps: &[Step],
+        until: Option<Instant>,
+        arrived: &mut dyn FnMut(&mut Run<'_, '_>) -> Result<()>,
+    ) -> Result<Option<Taken>> {
         let is_late = || until.is_some_and(|until| Instant::now() >= until);
         if is_late() {
             return Ok(None);
@@ -769,12 +1089,15 @@ impl<'a> Explore<'a> {
             match came {
                 Came::Barred => taken.is_barred = true,
                 Came::Missed(None) | Came::Refused | Came::Taken { .. } => {}
-                Came::Left => break,
+                Came::Left => return Ok(Some(taken)),
                 Came::Wrong(violation) | Came::Missed(Some(violation)) => {
                     taken.violation = Some(violation);
-                    break;
+                    return Ok(Some(taken));
                 }
             }
+        }
+        if !taken.is_barred {
+            arrived(&mut run)?;
         }
         Ok(Some(taken))
     }
@@ -794,7 +1117,7 @@ impl fmt::Debug for Explore<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Progress {
-    /// The steps taken, those of the runs that shorten a failure aside.
+    /// The steps the search took: not those that shorten a failure or [repeat](Explore::repeating_for) a way.
     pub steps: u32,
     /// How often the app was started for them.
     pub launches: u32,
@@ -804,8 +1127,12 @@ pub struct Progress {
     pub places: usize,
     /// How many different failures were come upon.
     pub failures: usize,
+    /// How often a way that leads back was [repeated](Explore::repeating_for), of all such ways.
+    pub rounds: u32,
     /// While a failure is shortened, the length of the shortest list of steps that failed so far.
     pub shortening: Option<usize>,
+    /// While the ways to the defects are shortened ([`Explore::audits`]), how many are left.
+    pub ways: Option<usize>,
 }
 
 /// Tell whoever watches.
@@ -826,9 +1153,19 @@ struct Search {
     given: BTreeMap<Move, Option<Step>>,
     taken: u32,
     launches: u32,
+    /// How often a way that leads back was gone.
+    rounds: u32,
+    repeated: Vec<Repeated>,
+    unread_heap: Option<String>,
+    /// How many ways back were known as the repeating began.
+    ways_back: usize,
     /// The failures come upon and not shortened yet, each once.
     met: VecDeque<Failed>,
     found: Vec<Found>,
+    /// What of the clock was spent on shortening failures.
+    shortened: Duration,
+    /// What is wrong with the screens it came by.
+    defects: Defects,
 }
 
 impl Search {
@@ -840,7 +1177,9 @@ impl Search {
             screens: self.map.screens(),
             places: self.places.len(),
             failures: self.found.len() + self.met.len(),
+            rounds: self.rounds,
             shortening: None,
+            ways: None,
         }
     }
 
@@ -895,6 +1234,17 @@ struct Failed {
 }
 
 impl Failed {
+    /// `violation`, after what `path` holds.
+    fn after(path: rounds::Path, violation: Violation) -> Self {
+        Self {
+            violation,
+            path: path.steps,
+            idle: path.idle,
+            given: path.given,
+            guess: None,
+        }
+    }
+
     /// It as something found, with all the steps that had led to it.
     fn as_it_was(&self, patience: Duration) -> Found {
         Found {
@@ -1059,7 +1409,7 @@ pub struct Replayed {
 pub struct Exploration {
     /// The seed its choices came from.
     pub seed: u64,
-    /// The steps taken, those of the runs that shorten a failure aside.
+    /// The steps the search took: not those that shorten a failure or [repeat](Explore::repeating_for) a way.
     pub steps: u32,
     /// How often the app was started for them.
     pub launches: u32,
@@ -1077,8 +1427,34 @@ pub struct Exploration {
     /// together; such an operation was performed only as it is filled in, if at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Step>,
+    /// The ways that led back to where they began, each as it was [repeated](Explore::repeating_for), and
+    /// what the app's heap did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeated: Vec<Repeated>,
+    /// Why none was: the app's host does not say what its heap holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_heap: Option<String>,
+    /// How many ways that lead back the search had seen. Those that are not in [`Self::repeated`] had no turn in
+    /// the time, or led elsewhere or into a failure when they were gone again.
+    #[serde(default)]
+    pub ways_back: usize,
     /// What went wrong, each failure once, and no more than were [looked for](Explore::failures).
     pub found: Vec<Found>,
+    /// The looks at a screen the app answered an audit of. With none, that no [defect](Self::defects) is told says
+    /// nothing.
+    #[serde(default)]
+    pub audits: u32,
+    /// What is wrong with the screens it came by, each kind of defect once, in the order they were come
+    /// upon: only with [`Explore::audits`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defects: Vec<Defect>,
+    /// The rules of the audits that did not run, or not over all of a screen, each with why it was so first: that
+    /// such a rule names no defect is not that there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_checked: Vec<NotChecked>,
+    /// The most findings one audit counted and did not carry.
+    #[serde(default)]
+    pub truncated: u32,
     /// What ended the exploration before its time: the word of whoever [waited for it](Explore::interruptible),
     /// or, when something was found by then, the app that did not start again or the connection that broke.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1117,8 +1493,28 @@ impl fmt::Display for Exploration {
         for found in &self.found {
             write!(f, "\n{found}")?;
         }
+        for repeated in self
+            .repeated
+            .iter()
+            .filter(|repeated| repeated.keeps().is_some())
+        {
+            write!(f, "\n{repeated}")?;
+        }
+        if let Some(why) = &self.unread_heap {
+            write!(f, "\nwhat stays on the heap is not known: {why}")?;
+        }
         if let Some(why) = &self.cut_short {
             write!(f, "\ncut short: {why}")?;
+        }
+        for defect in &self.defects {
+            write!(f, "\ndefect: {defect}")?;
+        }
+        for skipped in &self.not_checked {
+            let rule = skipped.rule.name();
+            write!(f, "\nnot checked everywhere: {rule}, {}", skipped.reason)?;
+        }
+        if self.truncated > 0 {
+            write!(f, "\na screen has {} findings more", self.truncated)?;
         }
         let lists = [
             ("nothing came of", &self.silent),
@@ -1374,10 +1770,14 @@ mod tests {
     #[test]
     fn a_test_waits_where_the_exploration_did() {
         let taps = |name: &str| {
-            format!("driver.top_window()?.locate(Locator::identifier(\"{name}\")).tap()?;")
+            format!(
+                "driver.top_window()?.act::<method::ElementTap>\
+                 (TapParams::new(Locator::identifier(\"{name}\")))?;"
+            )
         };
         let tries = |name: &str| {
-            let tried = taps(name).replace(".tap()?;", ".timeout((5)).tap();");
+            let limited = ".options(GestureOptions::default().timeout_ms(5)));";
+            let tried = taps(name).replace(")?;", limited);
             format!("let _ = {tried}")
         };
         let ends = |last: &'static [&'static str]| {

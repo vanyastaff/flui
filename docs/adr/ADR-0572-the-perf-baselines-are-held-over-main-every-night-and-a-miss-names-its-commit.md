@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-30 (§3: a scenario is sought from the last commit that wrote its file; §4: the
+  instructions that moved are in the issue, and the largest move stands first)
 - **Supersedes:** [ADR-0396](ADR-0396-a-perf-scenario-is-one-workload-every-instrument-measures-and-its-costs-are-a-file-beside-it.md)
   §2 and §3 only for when `perf.yml` runs: on a schedule over main as well as on request. What a
   file holds, who blesses which line and the allowances stand.
@@ -70,20 +72,23 @@ judged, never as passing.
 
 ### §3. A miss over main is searched to its commit
 
-When `perf-counts` fails over main, the job runs `tools/perf-culprit.sh` between the last run over
-main whose `perf-counts` passed and its own commit, on its own warm build. The script runs the
-check at the middle commit and halves the range on what the `.check` files say; a commit with no
-record of a scenario sought bounds the range from neither side.
-One run answers for every scenario sought, so several scenarios moved by several commits share
-the runs. It spends at most 16 runs and reports what it narrowed no further as a range. The
-instructions of `perf-gates` are reported without a search: a run there is a release build under
-callgrind.
+When `perf-counts` fails over main, the job runs `tools/perf-culprit.sh` up to its own commit, on
+its own warm build. A scenario is sought from the later of two commits: the last run over main whose
+`perf-counts` passed, and the last commit that wrote the scenario's file, since a run is held to
+the file its commit has. With the run that passed alone, one red night would leave every later one
+a range that begins before the files it is judged by. The script runs the check at the middle
+commit and halves the range on what the `.check` files say; a commit with no record of a scenario
+sought bounds the range from neither side. One run answers for every scenario sought, so several
+scenarios moved by several commits share the runs. It spends at most 16 runs and reports what it
+narrowed no further as a range. The instructions of `perf-gates` are reported without a search: a
+run there is a release build under callgrind.
 
 ### §4. One issue says what moved
 
 The `report` job keeps the issue "Perf counts moved on main" through
-`.github/actions/tracking-issue`: a red night opens it or comments on it with each scenario's
-differences and the commits found, each with its subject, so the pull request it came from is
+`.github/actions/tracking-issue`: a red night opens it or comments on it with what each scenario of
+either job missed (`tools/perf-missed.sh`: the largest move first, in percent)
+and the commits found, each with its subject, so the pull request it came from is
 linked; a night that holds every file closes it. The answer to the issue is a fix in the commit's
 area or a bless that names the rise (ADR-0331).
 
@@ -102,8 +107,10 @@ area or a bless that names the rise (ADR-0331).
 ### Confirmation
 
 - `tools/perf-culprit.test.sh`, run by the `checks` job: the first commit of one and of several
-  scenarios, a miss older than the range, a commit with no record of a scenario, which is not read
+  scenarios, a file written inside the range, a miss older than it, a commit with no record of a
+  scenario, which is not read
   as clear of it, the bound on runs and what is reported once they are spent.
+  `tools/perf-missed.test.sh` beside it: the order of the list and its end.
 - `a_check_records_the_differences_it_fails_on` in `crates/flui-testing/src/perf/baseline.rs`.
 - `perf.yml`: the `schedule` trigger, the step "The commit that moved each count" and the `report`
   job, which actionlint and zizmor read in the `checks` job.

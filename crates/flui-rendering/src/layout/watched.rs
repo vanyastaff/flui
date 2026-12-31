@@ -237,11 +237,14 @@ pub struct Marking<'a, S> {
 
 impl<S: Source> Watches for Marking<'_, S> {
     fn listen(&mut self, node: &LocalRenderInvalidationHandle) -> RenderUpdateImpact {
+        let mut failure = FirstPanic::new();
         for watched in &mut *self.watched {
             if watched.subscription.is_none() {
-                watched.subscription = Some(watched.source.mark_on_change(node, self.impact));
+                let source = &watched.source;
+                watched.subscription = failure.contain(|| source.mark_on_change(node, self.impact));
             }
         }
+        failure.resume();
         RenderUpdateImpact::NONE
     }
 

@@ -13,9 +13,8 @@
 //! composes it. On the `os` path, and for an app whose agent does not list it in its hello, the
 //! driver composes it from the agent's methods and its lane (ADR-0238 §5).
 //!
-//! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`,
-//! `device.*`), pixel baselines, recording and traces, layout snapshots, the other
-//! audits, review and reports, and devices.
+//! The rest of the design's table joins as its tasks land: the OS lanes (`os.*`), pixel baselines,
+//! recording and traces, and the other audits.
 
 use std::fmt;
 use std::time::Duration;
@@ -108,7 +107,7 @@ vocabulary! {
         Input => "input",
         /// The widget, render and layer trees.
         Inspect => "inspect",
-        /// Captures beyond the presented frame, and baselines.
+        /// Captures beyond the presented frame, and the references a run of the tests would change.
         Pixels => "pixels",
         /// Events, recordings and traces.
         Record => "record",
@@ -152,6 +151,8 @@ vocabulary! {
         Overlay => "overlay",
         /// The window's dialogs, answered by the lease in the system's place.
         Dialog => "dialog",
+        /// The preferences the lease set for the window in the place of the host's.
+        Emulation => "emulation",
     }
 }
 
@@ -185,6 +186,7 @@ pub const GROUPS: &[(&str, GroupKind)] = &[
     ("clock", GroupKind::Instrument),
     ("dialog", GroupKind::Instrument),
     ("element", GroupKind::Subject),
+    ("emulation", GroupKind::Instrument),
     ("events", GroupKind::Instrument),
     ("input", GroupKind::Instrument),
     ("inspect", GroupKind::Examination),
@@ -192,6 +194,7 @@ pub const GROUPS: &[(&str, GroupKind)] = &[
     ("overlay", GroupKind::Instrument),
     ("perf", GroupKind::Instrument),
     ("recording", GroupKind::Instrument),
+    ("references", GroupKind::Subject),
     ("session", GroupKind::Subject),
     ("wait", GroupKind::Examination),
     ("window", GroupKind::Subject),
@@ -305,7 +308,9 @@ addressed_by_window_field!(
     crate::dialog::AnswererParams,
     crate::dialog::DialogAnswerParams,
     crate::dialog::DialogAnswerPathParams,
+    crate::emulation::EmulationParams,
     crate::perf::PerfStartParams,
+    crate::timeline::TimelineParams,
     crate::events::AnnouncementsParams,
     crate::session::WindowParams,
     crate::tree::ReadParams,
@@ -393,6 +398,11 @@ impl Addressed for crate::act::ActParams {
 
     fn address(&mut self, window: WindowId) {
         address_target(&mut self.target, window);
+    }
+
+    /// The act holds out for its element until its timeout.
+    fn holds_for(&self) -> Duration {
+        Duration::from_millis(self.effective_timeout_ms())
     }
 }
 
@@ -633,19 +643,34 @@ macro_rules! __method_table {
             /// What is running: the application's name and identifier, and the build of it.
             AppBuild = "app.build", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::session::AppDescription;
+            /// Say what is wrong with the application and where it is slow, in one report with a score: build
+            /// it as its sources are now, start it afresh and use it as somebody would who tries everything.
+            /// Answers with the failures, the steps to each and a Rust test that takes them; the steps whose
+            /// frames ran late and the views that cost most; the views that could be skipped; the defects of
+            /// the screens; the ways there and back that leave memory behind; and what is new since an earlier
+            /// check of this run asked for alike. The app that runs is left alone, but what the application writes to files
+            /// or sends is written and sent.
+            AppCheck = "app.check", Supervisor, Destructive, leaves nothing, Control,
+                $crate::check::CheckParams => $crate::check::CheckReport;
             /// What the application that runs was configured with.
             AppConfig = "app.config", Agent, ReadOnly, leaves nothing, Control,
                 $crate::session::Empty => $crate::app::AppConfigReading;
             /// Look for what goes wrong in the application where nobody tried: build it as its sources
             /// are now, start it afresh as often as that takes and use it as somebody would who tries
             /// everything, until a failure is found or the time is over. Answers with the failure, the
-            /// fewest steps to it and a Rust test that takes them. The app that runs is left alone, but
+            /// fewest steps to it and a Rust test that takes them, and with the defects of the screens it came by,
+            /// each with its element and the way to it. The app that runs is left alone, but
             /// what the application writes to files or sends is written and sent.
             AppExplore = "app.explore", Supervisor, Destructive, leaves nothing, Control,
                 $crate::explore::ExploreParams => $crate::explore::ExploreReport;
             /// Start an app with the agent attached.
             AppLaunch = "app.launch", Driver, Acts, leaves nothing needs launch, Control,
                 $crate::session::LaunchParams => $crate::session::Attached;
+            /// How much memory the application holds now: the bytes its code asked for and did
+            /// not give back, or why nobody counts them. Read twice around something that should leave
+            /// nothing behind, it shows what was left.
+            AppMemory = "app.memory", Agent, ReadOnly, leaves nothing, Control,
+                $crate::session::Empty => $crate::app::AppMemoryReading;
             /// The application's current or last process, as the run that started it sees it:
             /// whether it runs, how it ended and the tail of its standard error.
             AppProcess = "app.process", Supervisor, ReadOnly, leaves nothing, Control,
@@ -661,9 +686,16 @@ macro_rules! __method_table {
             AppTrail = "app.trail", Agent, ReadOnly, leaves nothing, Control,
                 $crate::trail::TrailParams => $crate::trail::Trail;
             /// What is wrong with the screen a window shows: content with no room, cut text, controls
-            /// nobody can reach, name or read. Says what was checked and what was not.
+            /// nobody can reach, name or read. Says what was not checked.
             AuditScreen = "audit.screen", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
+            /// What of a window's layout breaks as its text grows: the window is laid out at each scale, and
+            /// each defect is told once with the smallest scale that shows it, or with none where a smaller one
+            /// was not judged whole. It looks at what is mounted now,
+            /// at the offsets the lists stand at. A pass says that nothing broke at those scales, not that every
+            /// text grew: one that sizes itself keeps its size. The window's own scale is given back.
+            AuditTextScale = "audit.text_scale", Driver, Acts, plays emulation, Audit,
+                $crate::audit::TextScaleParams => $crate::audit::AuditReport;
             /// Change, step or read a window's animation clock (ADR-0176).
             ClockSet = "clock.set", Agent(window), Acts, touches clock, Control,
                 $crate::clock::ClockParams => $crate::clock::ClockState;
@@ -723,6 +755,12 @@ macro_rules! __method_table {
             /// Focus the element and commit text into it.
             ElementTypeText = "element.type_text", Agent(window), Acts, plays input, Core,
                 $crate::input::TypeTextParams => $crate::act::ActOutcome;
+            /// Show a window as it is for a user with other preferences: larger text, a dark appearance, less
+            /// motion, high contrast. The set takes the place of the one before, a preference left out is the
+            /// system's, and the empty set ends it. It lasts as long as this session. Answers with what the
+            /// window reads now.
+            EmulationSetPreferences = "emulation.set_preferences", Agent(window), Acts, touches emulation, Control,
+                $crate::emulation::EmulationParams => $crate::window::Environment;
             /// Stream events.
             EventsSubscribe = "events.subscribe", Agent(window), ReadOnly, makes subscription, Record,
                 $crate::events::SubscribeParams => $crate::events::Subscription;
@@ -767,7 +805,17 @@ macro_rules! __method_table {
             /// Judge runs against a target's budget.
             PerfExpect = "perf.expect", Driver, ReadOnly, leaves nothing, Perf,
                 $crate::perf::PerfExpectParams => $crate::perf::PerfVerdict;
-            /// Begin keeping frame samples.
+            /// Where the time of a window's frames went since `perf.start` with `timeline: true`: how many ran
+            /// past their budget, the views and render objects that took the most time over all of them, and
+            /// the slowest frames with what each was spent on. Asked again it answers for all of them again;
+            /// `frame` tells more of one.
+            PerfExplain = "perf.explain", Driver, ReadOnly, touches span, Perf,
+                $crate::perf::PerfExplainParams => $crate::perf::PerfExplanation;
+            /// Read a journal of the time line the lease's span asked for.
+            PerfRead = "perf.read", Agent(window), ReadOnly, touches span, Perf,
+                $crate::timeline::TimelineParams => $crate::timeline::Timeline;
+            /// Begin keeping frame samples, and with `timeline: true` the work inside each frame, which
+            /// `perf.explain` tells.
             PerfStart = "perf.start", Agent(window), ReadOnly, makes span, Perf,
                 $crate::perf::PerfStartParams => $crate::session::Empty;
             /// End the span and report it.
@@ -780,6 +828,25 @@ macro_rules! __method_table {
             /// End a recording, once its `end` row was sent.
             RecordingStop = "recording.stop", Agent(window), ReadOnly, touches recording, Record,
                 $crate::record::RecordStopParams => $crate::record::RecordSummary;
+            /// Take changes of the project's references, each as it was drawn when the test ran:
+            /// its bytes become the file. One whose file changed since, or that another run replaced, is
+            /// refused and its file left as it was; each change is answered for itself. Take only what was
+            /// asked for and looked at (`references.show`). Never under CI.
+            ReferencesAccept = "references.accept", Driver, Destructive, leaves nothing needs references, Pixels,
+                $crate::references::ReferencesParams => $crate::references::ReferencesOutcome;
+            /// What the project's tests would change in its references, the files they hold a result to: each
+            /// with its numbers and the test that left it. Needs no running app. A person takes or refuses them
+            /// with `flui test --review`, and a model only with tools that were allowed for it.
+            ReferencesList = "references.list", Driver, ReadOnly, leaves nothing, Pixels,
+                $crate::references::ListReferencesParams => $crate::references::ReferenceChanges;
+            /// Refuse changes of the project's references: the files stay as they are, and the changes wait
+            /// no more. Each is answered for itself. Never under CI.
+            ReferencesRefuse = "references.refuse", Driver, Destructive, leaves nothing needs references, Pixels,
+                $crate::references::ReferencesParams => $crate::references::ReferencesOutcome;
+            /// One change of a reference: of a picture the part that differs, before, after and
+            /// marked, in one image; of a text the lines that differ.
+            ReferencesShow = "references.show", Driver, ReadOnly, leaves nothing, Pixels,
+                $crate::references::ShowReferenceParams => $crate::references::ReferenceReading;
             /// Connect to an app already running with the agent.
             SessionAttach = "session.attach", Driver, Acts, leaves nothing needs attach, Control,
                 $crate::session::AttachParams => $crate::session::Attached;
@@ -813,6 +880,10 @@ macro_rules! __method_table {
             /// what the application made of them, and the platform whose conventions its widgets follow.
             WindowEnvironment = "window.environment", Agent(window), ReadOnly, leaves nothing, Control,
                 $crate::session::WindowParams => $crate::window::Environment;
+            /// What moved in a window since the last reload, or since the layout `from`: each change of a
+            /// distance or a size once, with the elements it moved. Keeps the layout of now under a name.
+            WindowLayoutShifts = "window.layout_shifts", Driver, ReadOnly, leaves nothing, Layout,
+                $crate::layout::LayoutShiftsParams => $crate::layout::LayoutShiftsReading;
             /// The app's windows.
             WindowList = "window.list", Agent, ReadOnly, leaves nothing, Core,
                 $crate::session::Empty => $crate::window::Windows;
@@ -880,6 +951,9 @@ macro_rules! hold {
     (overlay) => {
         Hold::Overlay
     };
+    (emulation) => {
+        Hold::Emulation
+    };
     (dialog) => {
         Hold::Dialog
     };
@@ -901,6 +975,9 @@ macro_rules! needs {
     };
     (files) => {
         Some(Authority::Files)
+    };
+    (references) => {
+        Some(Authority::References)
     };
 }
 
@@ -959,12 +1036,12 @@ macro_rules! declare_methods {
                 change!($verb $kind);
             }
 
-            // An observer holds no input, no clock rate and no dialogs (ADR-0421 §1): a row that plays,
+            // An observer holds no input, no clock rate, no dialogs and no preferences (ADR-0421 §1): a row that plays,
             // touches or makes one changes the app, which only a driver may.
             const _: () = assert!(
-                !matches!(<$ty as Method>::LEAVES.hold(), Some(Hold::Input | Hold::Clock | Hold::Dialog))
+                !matches!(<$ty as Method>::LEAVES.hold(), Some(Hold::Input | Hold::Clock | Hold::Dialog | Hold::Emulation))
                     || <$ty as Method>::EFFECT.changes_app(),
-                concat!($name, " holds input, the clock or the dialogs and must change the app"),
+                concat!($name, " holds input, the clock, the dialogs or the preferences and must change the app"),
             );
             // A lane reaches the operating system's input queue, which the person grants as `os`
             // (ADR-0421 §9).

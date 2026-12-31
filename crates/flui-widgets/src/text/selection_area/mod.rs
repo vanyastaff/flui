@@ -24,6 +24,7 @@ mod controller;
 mod covered_part;
 pub(crate) mod handles;
 mod input;
+mod keys;
 mod membership;
 mod menu;
 mod order;
@@ -45,7 +46,7 @@ use flui_objects::{AnchoredText, SubtreeAnchor, TextLeader};
 use flui_painting::styling::Color;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{PlaceholderOrdinal, SharedText, TextPosition};
-use flui_rendering::pipeline::PipelineCell;
+use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_scheduler::PostFrameHandle;
 use flui_semantics::{
     ActionOutcome, DocumentPosition, DocumentSelection, SemanticsAnchor, SemanticsRole,
@@ -64,7 +65,7 @@ use self::handles::{HandleState, Look};
 use self::input::{CaretMemory, PointerState, SelectionGestures};
 pub(super) use self::membership::SelectionMembership;
 use self::menu::AreaChain;
-use self::order::{Coverage, InlineHost};
+use self::order::{Coverage, InlineHost, Ordered};
 use super::primary_selection::PrimarySelectionOwner;
 use super::selection_style::{DefaultSelectionStyle, SelectionStyle};
 use crate::anchored_box::AnchoredBox;
@@ -148,7 +149,9 @@ type SelectionCallback = Rc<dyn Fn(&mut EventContext<'_>, &SelectionChange)>;
 /// A mouse, pen or trackpad selects too: a drag selects by character, a
 /// double click by word and a triple click a whole text, and Shift extends
 /// from the selection's anchor. The keys move the moving end (Shift with the
-/// arrows, Home and End, by word with the platform's word modifier), the
+/// arrows, Home and End, by word and to the ends of the line and of the texts with
+/// the platform's modifiers; Left and Right by how the paragraph reads that the
+/// selection began in), the
 /// platform's select-all and copy chords select every text and copy the
 /// selection, and Esc clears it. Selecting takes the focus; a blur keeps the
 /// selection and paints it with [`SelectionStyle::inactive`]. A text that
@@ -335,6 +338,8 @@ impl StatefulView for SelectionArea {
                 pointer: PointerState::default(),
                 post_frame: RefCell::new(None),
                 settle_pending: Cell::new(false),
+                parts_order: RefCell::default(),
+                order_followed: Cell::new(false),
                 mounted: Cell::new(true),
                 backward: Cell::new(false),
                 caret: Cell::new(CaretMemory::default()),
@@ -568,11 +573,15 @@ struct SelectionModel {
     post_frame: RefCell<Option<PostFrameHandle>>,
     /// Whether the selection is already to be settled after the frame.
     settle_pending: Cell<bool>,
+    /// The texts in the order the parts were last given in.
+    parts_order: RefCell<Vec<SemanticsAnchor>>,
+    /// Whether the order of the texts is looked at after the next frame.
+    order_followed: Cell<bool>,
     /// Cleared when the area is disposed, so what was scheduled before then
     /// finds no area to tell.
     mounted: Cell<bool>,
-    /// Whether the last committed selection runs backward, its anchor
-    /// after its focus, so ends that both leave keep that direction.
+    /// Whether the selection ran backward when the texts were last given their parts, its anchor
+    /// after its focus: an end that leaves is moved to the side it was on.
     backward: Cell<bool>,
     /// What the keys remember about the moving end.
     caret: Cell<CaretMemory>,
@@ -645,9 +654,6 @@ impl SelectionModel {
         let covered = selection
             .as_ref()
             .and_then(|selection| self.covered(selection));
-        if let Some(covered) = &covered {
-            self.backward.set(covered.backward);
-        }
         let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
         let take_focus = matches!(cause, SelectionChangeCause::User(_)) && selection.is_some();
         let selected_any = selection.is_some();
@@ -683,6 +689,12 @@ impl SelectionModel {
             });
         }
         self.highlight(covered.as_ref(), &mut failure);
+        // A frame whose drawing is suspended asks its host for the next one here.
+        failure.contain(|| {
+            if let Some(this) = self.this.upgrade() {
+                this.follow_order();
+            }
+        });
         // The claim reads the selection when another client asks, so it
         // answers with what the area holds selected then.
         failure.contain(|| {
@@ -774,7 +786,8 @@ impl SelectionModel {
 
     /// The area's texts changed as `change` says, in a build or as it ends. While something is
     /// selected, the selection is settled over them after the frame, once they are laid out: see
-    /// [`settle_selection`](Self::settle_selection). A text that holds no end leaves nothing to
+    /// [`settle_selection`](Self::settle_selection). A text that holds no end, and in which no drag
+    /// under way began, leaves nothing to
     /// settle. A text that moved takes the edge of its host's part along at once, in the build that
     /// moved it.
     /// Without a post-frame lane a selection keeps naming a departed
@@ -793,7 +806,7 @@ impl SelectionModel {
                 }
                 self.selection.borrow().is_some()
             }
-            TextsChange::Left(text) => holds_an_end(text),
+            TextsChange::Left(text) => holds_an_end(text) || self.drag_began_in(text),
         };
         if !settles || self.settle_pending.replace(true) {
             return;
@@ -815,6 +828,60 @@ impl SelectionModel {
         }
     }
 
+    /// Follows the order of the texts while the selection runs over several of them: texts that
+    /// change places tell nobody, so after a frame that laid something out and left them in
+    /// another order each is given the part it covers now. The ends stay in their texts.
+    ///
+    /// A frame that lays nothing out costs one comparison, and one that does a pass over the texts
+    /// of the area. Texts that a transform alone puts in another order wait for the next layout.
+    fn follow_order(self: &Rc<Self>) {
+        let selection = self.selection.borrow().clone();
+        let spans_several = selection.is_some_and(|it| it.anchor().text() != it.focus().text())
+            && self.mounted.get();
+        if !spans_several || self.order_followed.replace(true) {
+            return;
+        }
+        let Some(post_frame) = self.post_frame.borrow().clone() else {
+            self.order_followed.set(false);
+            return;
+        };
+        let laid_out = self.layouts_run();
+        let model = Rc::downgrade(self);
+        let scheduled = post_frame.schedule(move |_| {
+            let Some(model) = Weak::upgrade(&model) else {
+                return;
+            };
+            model.order_followed.set(false);
+            // The watch goes on though the wake of a text fails.
+            model.follow_order();
+            if model.order_followed.get() && model.layouts_run() != laid_out && !model.is_in_order()
+            {
+                let mut failure = FirstPanic::new();
+                model.republish_ends(&mut failure);
+                failure.resume();
+            }
+        });
+        if scheduled.is_err() {
+            self.order_followed.set(false);
+        }
+    }
+
+    /// Whether the texts follow each other as when they were last given their parts. One that is
+    /// not shown now, or whose words were silenced, is passed over and keeps its part for when it is
+    /// back.
+    fn is_in_order(&self) -> bool {
+        let given = self.parts_order.borrow();
+        let mut given = given.iter();
+        let follows = |text: &Ordered| given.any(|it| *it == text.entry.anchor);
+        self.ordered().iter().all(follows)
+    }
+
+    /// How many layouts the area's render tree has run; `None` while it is not to be read.
+    fn layouts_run(&self) -> Option<u64> {
+        let pipeline = self.pipeline.borrow().clone()?;
+        pipeline.try_with_layout(PipelineOwner::layout_roots_total)
+    }
+
     /// Settles the selection over the texts as they are now. While both of its ends are in texts of
     /// the area, each text is given the part it covers in their order now, where they have one
     /// ([`republish_ends`](Self::republish_ends)), and nobody is told: the selection is where it was.
@@ -822,8 +889,8 @@ impl SelectionModel {
     /// Otherwise it moves each end held by a text that left onto the edge of what the
     /// selection still highlights in the texts that stay: an end on the
     /// earlier side moves to the start of the first of them, an end on the
-    /// later side to the end of the last; when both ends left, the selection
-    /// keeps the direction it was committed in. Nothing left highlighted clears
+    /// later side to the end of the last. The side is the one it was on when the texts were last given
+    /// their parts, whatever order they come in now. Nothing left highlighted on that side clears
     /// the selection. The listener hears of the result; the focus stays
     /// where it is.
     fn settle_selection(&self) {
@@ -831,15 +898,19 @@ impl SelectionModel {
         if !self.mounted.get() {
             return;
         }
-        let Some(selection) = self.selection.borrow().clone() else {
-            return;
-        };
-        if self.registry.snap(&selection).is_some() {
+        let selection = self.selection.borrow().clone();
+        let stays = (selection.as_ref()).is_none_or(|it| self.registry.snap(it).is_some());
+        if stays {
+            // The ends are where they were, though a drag may have begun in a text that left.
+            self.rebase_drag(|at| self.registry.holds(at.text()), selection.as_ref());
             let mut failure = FirstPanic::new();
             self.republish_ends(&mut failure);
             failure.resume();
             return;
         }
+        let Some(selection) = selection else {
+            return;
+        };
         let ordered = self.ordered();
         let held = |at: &DocumentPosition| ordered.rank_of(at).is_some();
         let (anchor_held, focus_held) = (held(selection.anchor()), held(selection.focus()));
@@ -855,32 +926,34 @@ impl SelectionModel {
             .iter()
             .min_by(|a, b| ordered.compare(a, b))
             .zip(highlighted.iter().max_by(|a, b| ordered.compare(a, b)))
-            .map(|(first, last)| {
-                let kept = if anchor_held {
-                    selection.anchor()
-                } else if focus_held {
-                    selection.focus()
-                } else {
-                    let (anchor, focus) = if self.backward.get() {
+            .and_then(|(first, last)| {
+                let backward = self.backward.get();
+                if !anchor_held && !focus_held {
+                    let (anchor, focus) = if backward {
                         (last, first)
                     } else {
                         (first, last)
                     };
-                    return DocumentSelection::new(anchor.clone(), focus.clone());
-                };
-                // The kept end bounds the highlight on one side; the departed
-                // end takes the other.
-                let length = ordered
-                    .rank_of(kept)
-                    .map_or(0, |rank| ordered[rank].text.len());
-                let kept_at = DocumentPosition::new(kept.text().clone(), kept.byte().min(length));
-                let kept_earlier = ordered.compare(&kept_at, first).is_le();
-                let moved = if kept_earlier { last } else { first };
-                if anchor_held {
-                    DocumentSelection::new(kept.clone(), moved.clone())
-                } else {
-                    DocumentSelection::new(moved.clone(), kept.clone())
+                    return Some(DocumentSelection::new(anchor.clone(), focus.clone()));
                 }
+                // The kept end bounds the selection on one side; the departed end takes the other.
+                // Texts put in another order as it left can leave nothing on that side.
+                let kept_earlier = anchor_held != backward;
+                let moved = if kept_earlier { last } else { first };
+                let (kept, next) = if anchor_held {
+                    let kept = selection.anchor();
+                    (kept, DocumentSelection::new(kept.clone(), moved.clone()))
+                } else {
+                    let kept = selection.focus();
+                    (kept, DocumentSelection::new(moved.clone(), kept.clone()))
+                };
+                let runs = ordered.compare(kept, moved);
+                (if kept_earlier {
+                    runs.is_lt()
+                } else {
+                    runs.is_gt()
+                })
+                .then_some(next)
             });
         self.rebase_drag(held, next.as_ref());
         self.writer.write(|ctx| {
@@ -914,6 +987,9 @@ impl SelectionModel {
         let mut by_entry: Vec<(Option<CoveredPart>, HandleEnds)> =
             entries.iter().map(|_| (None, (None, None))).collect();
         if let Some(covered) = covered {
+            let order = covered.order.iter().map(|text| text.entry.anchor.clone());
+            self.parts_order.replace(order.collect());
+            self.backward.set(covered.backward);
             for part in covered.highlighted() {
                 if let Some((highlight, _)) = by_entry.get_mut(covered.order[part.rank].index) {
                     *highlight = Some(part.part());
@@ -950,8 +1026,9 @@ pub(super) enum TextsChange<'a> {
     Joined,
     /// This one stands in another widget of a text, or in one of another text.
     Moved(&'a SemanticsAnchor),
-    /// A text with widgets among its words shows other words, so an end of the selection in it may
-    /// have come to the other side of one of them.
+    /// A text that widgets stand in or the selection covers shows other words: an end of the
+    /// selection can have come to the other side of a widget, and where the highlight starts and
+    /// ends, which the handles stand at, to another text.
     Reworded,
     /// This one left it.
     Left(&'a SemanticsAnchor),
@@ -1001,6 +1078,12 @@ impl SelectionRegistry {
         if let Some(on_change) = self.on_change.borrow().as_ref() {
             on_change(change);
         }
+    }
+
+    /// Whether `text` is one of the area's.
+    fn holds(&self, text: &SemanticsAnchor) -> bool {
+        let entries = self.entries.borrow();
+        entries.iter().any(|entry| entry.anchor == *text)
     }
 
     /// `selection` with each end in a registered text, its byte clamped to

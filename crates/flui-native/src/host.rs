@@ -73,7 +73,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Bounds, Size};
-use flui_platform::capability::{DockMenu, WayBack};
+use flui_platform::capability::{Bell, DockMenu, WayBack};
 use flui_platform::haptics::{HapticCapabilities, HapticOutcome, HapticPattern, HapticRequest};
 use flui_platform::transfer::data::{DragTransport, NullDragTransport};
 use flui_platform::{
@@ -89,6 +89,8 @@ use crate::error::PlatformError;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::platform::{AppHandler, Platform};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::CacheFolder;
 use crate::storage::DataStore;
 use crate::text::TextInput;
 
@@ -192,6 +194,12 @@ pub trait Launch {
     /// [`OwnerPlatform::keep_dock_menu`](crate::OwnerPlatform::keep_dock_menu): nothing
     /// but on macOS, whose Dock asks the application for its menu.
     fn keep_dock_menu(&self, _menu: DockMenu) {}
+
+    /// [`OwnerPlatform::bell`](crate::OwnerPlatform::bell): none but on Linux,
+    /// where the bell is the window server's.
+    fn bell(&self) -> Option<Bell> {
+        None
+    }
 }
 
 /// The window position: opening windows, and what is known of them before
@@ -532,6 +540,10 @@ pub trait Lifecycle<O> {
 pub trait Storage<O> {
     /// [`OwnerPlatform::data_store`](crate::OwnerPlatform::data_store).
     fn data_store(owner: &O, app: &AppDataDir) -> Option<DataStore>;
+
+    /// [`OwnerPlatform::cache_folder`](crate::OwnerPlatform::cache_folder).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cache_folder(owner: &O, app: &AppDataDir) -> Option<CacheFolder>;
 }
 
 /// The positions [`Absent`] is named with.
@@ -798,7 +810,7 @@ impl<O> Lifecycle<O> for Absent<position::Lifecycle> {
 }
 
 impl PlatformSystemChrome for Absent<position::Chrome> {
-    fn set_overlay_style(&self, _: SystemBar, _: SystemUiOverlayStyle) {}
+    fn set_overlay_style(&self, _: SystemBar, _: Option<SystemUiOverlayStyle>) {}
 }
 
 /// Every window styles system bars that are not there.
@@ -810,6 +822,11 @@ impl<W: ?Sized> Chrome<W> for Absent<position::Chrome> {
 
 impl<O> Storage<O> for Absent<position::Storage> {
     fn data_store(_: &O, _: &AppDataDir) -> Option<DataStore> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cache_folder(_: &O, _: &AppDataDir) -> Option<CacheFolder> {
         None
     }
 }

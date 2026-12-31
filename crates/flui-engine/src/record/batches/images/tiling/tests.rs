@@ -5,8 +5,8 @@ use flui_painting::paint::{Image, ImageRepeat};
 use flui_painting::{Alignment, BoxFit, Canvas, ImagePlacement};
 use flui_painting::{DrawOp, ImageRegionPlacement};
 
-use super::super::quad::SmoothSides;
 use super::{ImageTiling, Repeat, TileAxis};
+use crate::record::image_quad::SmoothSides;
 use crate::record::state_stack::GpuStateStack;
 
 /// Where `image`, shown at `scale` texels a unit, is placed in `bounds` as a widget places it.
@@ -123,8 +123,14 @@ fn a_repeat_no_number_can_place_is_an_error() {
 /// The picture ends in the repeats at the edge of its destination, whichever way that edge and
 /// theirs round: each side of it is smooth in one repeat a row or a column, and no other side is.
 ///
-/// Red-check: number the repeats from `start` and not from past its sliver in `TileAxis::try_new`,
-/// and the left side of the first and the second case is nobody's.
+/// Red-check: number the repeats from `start` and not from past its sliver in
+/// `TileAxis::try_new`, and the left side of the first and the second case is
+/// nobody's.
+/// ```diff
+/// src/record/batches/images/tiling.rs
+/// -        let seen = start + SLIVER * step;
+/// +        let seen = start;
+/// ```
 #[test]
 fn each_side_of_a_turned_pattern_is_smooth_in_one_repeat_a_row() {
     let image = Image::from_rgba8(8, 8, vec![255; 8 * 8 * 4]);

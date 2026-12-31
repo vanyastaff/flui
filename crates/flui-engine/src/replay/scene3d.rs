@@ -11,8 +11,9 @@
 
 mod ahead;
 mod batches;
+mod bent;
 mod bindings;
-mod cutouts;
+pub(crate) mod cutouts;
 mod dfg;
 mod environments;
 #[cfg(all(test, feature = "testing"))]
@@ -41,14 +42,13 @@ pub(crate) use pipelines::Scene3dPipelines;
 pub(crate) use recording::Scene3dRecording;
 pub(crate) use resources::Scene3dResources;
 
-use flui_foundation::geometry::Rect;
-use flui_painting::paint::{BlendMode, Image};
+use flui_painting::paint::Image;
 
 use crate::{
     device::{RenderTarget, encode_worker::SideRecording, encoder::FrameEncoder},
     error::Result,
-    record::instancing::TextureInstance,
-    replay::{GpuReplay, GroupCompositeSpec, ReplayContext},
+    record::{command_ir::GroupClip, spatial::PicturePlace, texel_map::TexelMap},
+    replay::{GpuReplay, ReplayContext},
     resources::{
         GpuResources,
         image_range::ImageRangeBinding,
@@ -127,7 +127,7 @@ impl GpuReplay {
             .map(Some)
     }
 
-    /// Draws `op`. `prepared` is the texture a scene prepared ahead of the walk
+    /// Draws the picture of `op` for the segment that shows it. `prepared` is the texture a scene prepared ahead of the walk
     /// resolves into ([`ScenesAhead`]); without it the scene is prepared and
     /// recorded here, in the walk's encoder.
     pub(crate) fn replay_spatial(
@@ -135,11 +135,13 @@ impl GpuReplay {
         op: &SpatialOp,
         prepared: Option<ResolvedImage>,
         ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
     ) -> Result<()> {
         if !op.draws_anything() {
             return Ok(());
         }
+        let Some(content) = op.shown_as else {
+            return Err(GroupClip::refusal(op.clip.as_ref()));
+        };
         if op.clamped > 0 {
             note_clamped(ctx.replay_resources, op.clamped);
         }
@@ -185,91 +187,17 @@ impl GpuReplay {
             )?),
         };
 
-        let is_axis_aligned = op.origin_and_x[3].abs() <= 1e-4
-            && op.axis_y[0].abs() <= 1e-4
-            && op.origin_and_x[2] > 0.0
-            && op.axis_y[1] > 0.0;
-
-        if is_axis_aligned {
-            let bounds = Rect::from_xywh(
-                f64::from(op.origin_and_x[0]),
-                f64::from(op.origin_and_x[1]),
-                f64::from(op.origin_and_x[2]),
-                f64::from(op.axis_y[1]),
-            );
-            return self.composite_group_texture(
-                resolved_1x.view(),
-                GroupCompositeSpec {
-                    bounds,
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    // On whole pixels at the image's size, each pixel takes its
-                    // texel; between pixels, the image is resampled.
-                    foreground_sampling: if op.pixel_exact {
-                        wgpu::FilterMode::Nearest
-                    } else {
-                        wgpu::FilterMode::Linear
-                    },
-                    opacity: 1.0,
-                    tint: [1.0, 1.0, 1.0],
-                    mode: BlendMode::SrcOver,
-                    clip: op.clip.as_ref(),
-                    scissor: op.scissor,
-                    foreground_is_coverage: false,
-                    never_clamps: false,
-                },
-                ctx,
-                target,
-            );
-        }
-
-        let unclipped = crate::record::clip_chain::ClipChain::default();
-        let chain = op.clip.as_ref().map_or(&unclipped, |c| &c.chain);
-        let prev_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
-        let binding = self.prepare_clip_binding(
-            chain,
-            crate::replay::clip::MaskFootprint::from_scissor(
-                op.scissor,
-                ctx.viewport_size,
-                self.attachment_origin,
-            ),
-            ctx,
-        );
-        self.uniform_size = prev_size;
-        self.viewport_bind_group = binding?;
-
-        self.texture_batch.clear();
-        let quad_inst = TextureInstance::new(
-            Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
-            [0.0, 0.0, 1.0, 1.0],
-            [1.0; 4],
-        )
-        .with_quad(
-            [op.origin_and_x[0], op.origin_and_x[1]],
-            [op.origin_and_x[2], op.origin_and_x[3]],
-            op.axis_y,
-        );
-        let _ = self.texture_batch.add(quad_inst);
-        let drawn = self.flush_texture_batch_premultiplied_with_mode_and_clip(
-            crate::replay::TextureBatchDraw {
-                mode: BlendMode::SrcOver,
-                target,
-                texture_view: resolved_1x.view(),
-                range: None,
-                route: crate::resources::texture_cache::TexelRoute::Sampled,
-                sampling: wgpu::FilterMode::Linear,
-                scissor: op.scissor,
-                bends: false,
-            },
-            None,
-            ctx,
-        );
-        if !chain.is_unclipped()
-            && let Ok(unclipped_bg) =
-                self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
-        {
-            self.viewport_bind_group = unclipped_bg;
-        }
-        drawn
+        let holds = match op.place {
+            PicturePlace::Pixels(pixels) => Some(TexelMap {
+                corner: [pixels.left(), pixels.top()],
+                texel: [1.0; 2],
+                first: [0; 2],
+                size: op.viewport_px,
+            }),
+            PicturePlace::Between(_) => None,
+        };
+        self.external_images.bring(content, resolved_1x, holds);
+        Ok(())
     }
 
     /// Draws each of `surfaces` that `levels_of` answers levels for, by its index and size, into level
@@ -327,22 +255,25 @@ fn cleared_image(
     let image = resources
         .layer_texture_pool_mut()
         .acquire(px.0, px.1, format);
-    let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: image.view(),
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(clear),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    let _clear_pass = encoder.begin_render_pass(
+        label,
+        &wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: image.view(),
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        },
+    );
     image
 }
 

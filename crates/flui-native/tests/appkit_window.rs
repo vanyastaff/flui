@@ -14,6 +14,7 @@ fn main() {
             cases::activation_peer();
             return;
         }
+        exceptions::are_told();
         let mut arguments = libtest_mimic::Arguments::from_args();
         // One thread: the cases run on the main thread.
         arguments.test_threads = Some(1);
@@ -44,6 +45,9 @@ mod drags_out;
 #[cfg(target_os = "macos")]
 #[path = "appkit_window/drops.rs"]
 mod drops;
+#[cfg(target_os = "macos")]
+#[path = "appkit_window/exceptions.rs"]
+mod exceptions;
 #[cfg(target_os = "macos")]
 #[path = "appkit_window/native_views.rs"]
 mod native_views;
@@ -160,6 +164,10 @@ mod cases {
         (
             "the_window_sets_the_cursor_it_is_asked_for",
             the_window_sets_the_cursor_it_is_asked_for,
+        ),
+        (
+            "a_control_click_is_a_secondary_click",
+            a_control_click_is_a_secondary_click,
         ),
         (
             "keys_reach_the_window_with_their_modifiers_and_repeat",
@@ -1565,9 +1573,16 @@ mod cases {
     /// The window makes the cursor it is asked for the application's: a
     /// system one, one that shows nothing, and an image at its size and
     /// hotspot.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/owner/apple/macos/content_view.rs
+    /// -            self.content().show_cursor_again();
+    /// +            drop(self.content());
+    /// ```
     fn the_window_sets_the_cursor_it_is_asked_for() {
         use flui_platform::{Cursor, CursorIcon, CursorImage};
-        use objc2_app_kit::NSCursor;
+        use objc2_app_kit::{NSCursor, NSEventType};
 
         let fixture = open("a cursor");
         let shown = |cursor: Cursor| {
@@ -1586,6 +1601,56 @@ mod cases {
         let spot = shown_image.hotSpot();
         assert_eq!((spot.x * scale, spot.y * scale), (6.0, 2.0));
         assert_eq!(shown(CursorIcon::Default.into()), NSCursor::arrowCursor());
+
+        // A menu that closed over the window left the arrow, and AppKit asks the view which cursor
+        // is its own.
+        assert_eq!(shown(CursorIcon::Text.into()), NSCursor::IBeamCursor());
+        NSCursor::arrowCursor().set();
+        let event = popups::crossing(NSEventType::CursorUpdate, &fixture.ns_window);
+        ns_view_of(fixture.window.as_ref()).cursorUpdate(&event);
+        assert_eq!(NSCursor::currentCursor(), NSCursor::IBeamCursor());
+    }
+
+    /// Control held at a primary press makes it a secondary click, as AppKit's own views read it:
+    /// from the press to the release, whenever Control is let go.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/input/apple/macos/events.rs
+    /// -        let reading = self.control_click.read(reading, locked);
+    /// ```
+    fn a_control_click_is_a_secondary_click() {
+        use flui_platform::PlatformInput;
+        use flui_platform::input::pointer::{PointerButton, PointerEvent};
+        use objc2_app_kit::{NSEventModifierFlags, NSEventType};
+        use objc2_foundation::NSPoint;
+
+        let fixture = open("a control click");
+        let view = ns_view_of(fixture.window.as_ref());
+        let at = NSPoint::new(20.0, 20.0);
+        let mouse = |held, kind| popups::mouse_under(held, kind, &fixture.ns_window, at);
+        let none = NSEventModifierFlags::empty();
+        for (held, button) in [
+            (NSEventModifierFlags::Control, PointerButton::SECONDARY),
+            (none, PointerButton::PRIMARY),
+        ] {
+            fixture.handler.take_calls();
+            view.mouseDown(&mouse(held, NSEventType::LeftMouseDown));
+            view.mouseDragged(&mouse(none, NSEventType::LeftMouseDragged));
+            view.mouseUp(&mouse(none, NSEventType::LeftMouseUp));
+            let heard: Vec<_> = (fixture.handler.inputs().iter())
+                .filter_map(|input| match input {
+                    PlatformInput::Pointer(PointerEvent::Down(down)) => Some(down.button()),
+                    PlatformInput::Pointer(PointerEvent::Move(moved)) => {
+                        assert!(moved.buttons.contains(button), "{moved:?}");
+                        None
+                    }
+                    PlatformInput::Pointer(PointerEvent::Up(up)) => Some(up.button()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(heard, [button, button]);
+        }
     }
 
     /// The keys the window server sends the window reach its handler with

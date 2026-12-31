@@ -9,8 +9,7 @@
   builder methods.
 - `InlineBoxSpec::new` and its builder methods, `PlaceholderDimensions::new` and
   `with_baseline_offset`.
-- `StrutStyle::with_font_family_fallback`, `with_leading`, `with_font_weight` and `with_font_style`,
-  `TextConstraints::with_max_height`, `ScrollWindow::with_cache_before` and `with_cache_after`,
+- `TextConstraints::with_max_height`, `ScrollWindow::with_cache_before` and `with_cache_after`,
   `SliverConstraints::with_viewport_main_axis_extent`, `with_remaining_cache_extent` and
   `with_cache_origin`.
 

@@ -4,6 +4,8 @@
 - **Date:** 2026-12-17
 - **Revised:** 2026-12-25: §2 keeps no image that memory left with fewer samples
   ([ADR-0542](ADR-0542-a-3d-scenes-passes-are-planned-from-what-it-holds-and-what-one-pass-alone-touches-has-no-memory.md) §3)
+- **Revised:** 2026-12-30: §3, a picture on whole pixels is drawn in the pass of the page
+  ([ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) §4)
 - **Related:** [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
   (a scene is prepared on an encode worker, or in place by the walk),
   [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
@@ -123,8 +125,9 @@ device pixels. The scene renders at the snapped size and composites with `Filter
 moving pure translation moves the snapped quad by the whole device pixels of ADR-0425's carry, so
 a sliding scene stays sharp and steps by whole pixels, as the 2D content beside it does. A moving
 scale, rotation or shear takes the grid off, and the scene composites through the linear, mapped
-path. A quad wider or taller than the size limit (§4) is not snapped: its image, drawn at the
-limit, is magnified linearly.
+path, its sides covered in part like an image's (ADR-0559). A quad wider or taller than the size limit (§4) is not
+snapped: its image, drawn at the limit, is magnified linearly. Wherever it lies, the quad is drawn in the pass of what
+surrounds it (ADR-0429 §4).
 
 ### §4. Opacity and the size limit
 
@@ -150,7 +153,7 @@ limit, is magnified linearly.
 
 ### Consequences
 
-- Good, because a still scene costs one composite on every frame after its second.
+- Good, because a still scene costs one quad of the page on every frame after its second.
 - Good, because an axis-aligned scene at rest keeps sharp edges.
 - Bad, because a still scene renders twice before it is kept.
 - Bad, because a kept image holds memory until it ages out or the budget evicts it.

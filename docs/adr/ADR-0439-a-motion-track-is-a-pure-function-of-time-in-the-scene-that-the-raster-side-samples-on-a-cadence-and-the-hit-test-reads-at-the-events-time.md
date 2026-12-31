@@ -10,6 +10,7 @@
   are due at another interval, and the slot counts its ticks.
   2026-12-25: §2, a transform track scales or turns too, a retargeted curve arrives with no velocity, and
   a widget states a run as a track only while runs move with the frame clock.
+  2026-12-30: §2, the layer that draws a decoration draws any picture of time (ADR-0606).
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the executor and the slot record this builds on),
   [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (the
@@ -177,7 +178,8 @@ over the radii, bevel, depth, dispersion and light of a `GlassLens`. A number a 
 the pane gives, so it blends with a stated one on a pane of any size; the light turns the short way round, and the curve of the
 corners is that of the last lens at once.
 
-A `DecorationMotionLayer` draws the decoration a `DecorationTrack` has, the fill, gradient, border, corners and shadows of a
+A `PictureMotionLayer` draws a picture that is a function of time: a line lit in parts
+(ADR-0606), or the decoration a `DecorationTrack` has, the fill, gradient, border, corners and shadows of a
 box at once, in place of its subtree, whose one command draws nothing and tells how far any decoration of the motion
 reaches: a tick repaints that. A track sent on blends what it shows into the new decoration by a weight that goes from one to
 zero. What it shows goes on moving under that, so a box turned midway goes on at the speed it had, where all the decorations
@@ -192,10 +194,12 @@ decoration of a track can be a motion without end between two, evenly or there a
 side table of animations keyed by node: the track is content of the scene version, published and
 retired with it, and a patch that replaces the layer replaces the track.
 
-`RenderTransform::set_track` states a track from the render tree. A change of track on a layer
-that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not repainted.
-`RenderAnimatedTransform::set_track` states a `ValueTrack`, the motion of the animated value in its
-own units, which takes the animation's place until it settles, and `RenderAnimatedOpacity::with_track`
+A configuration states a track from the render tree by the hook `transform`, whose `Pose` carries it in
+place of the matrix (ADR-0521 §6), and `RenderObject::paint_effects` does in the old form. A change of
+track on a layer that stays is `COMPOSITED_LAYER_UPDATE`: the layer is patched and its subtree is not
+repainted. `RenderAnimatedTransform::with_track` states the motion of the animated value in its own
+units, one track or a pair as the kind of movement asks, which takes the animation's place until it
+settles, and `RenderAnimatedOpacity::with_track`
 the motion of an alpha in the same way (`PaintEffects::fade`). `RenderAnimatedBlur::with_track` states
 the one of a blur (`PaintFilter::image`),
 and `RenderAnimatedBackdropBlur::with_track` the one of the glass it paints (`PaintContext::with_backdrop_filter`), a fragment scope, so
@@ -301,7 +305,7 @@ trait RenderObject { fn hit_test_transform(&self, size: Size, at: TrackTime) -> 
 ```
 
 The walk hands the query's time to each node's `hit_test_transform`, and a tracked
-`RenderTransform` answers `TransformLayer::sample`'s matrix for it: the function the painter
+node answers `TransformLayer::sample`'s matrix for it: the function the painter
 draws from. Where a raster thread draws the ticks the owner maps an event's time through the cadence
 it stated last (`TrackCadence::tick_drawn_at`), so the hit test reads the tick drawn at that time and
 not a time between two frames. Where the windows' frames draw them it reads the time of the last
@@ -344,6 +348,12 @@ that time: beside one a report would never come. A report for each track as it s
 taken back: every one is a frame of the tree, and a wave of an `InkWell`, which nothing but the
 raster side moved, took one midway as its fade-in ended. It wakes the owner, and `RasterSender::take_track_settled` takes the report once.
 It travels the path a settlement does and adds no lock.
+
+The report is made once and told to the nodes in view. The pipeline keeps its tick
+(`SettledTracks`), and a node that a later scene brings back with a track settled by then is told
+once that scene is applied: its settled track would else stay, and bound its layer by the whole
+way of the motion. One that states another track still on its way waits for the report of that
+one, so a press wave that has grown and now fades asks no frame of the tree.
 
 `try_retarget(at, to)` starts the new track from the old one's value and velocity at `at`. A
 spring is released with that velocity. A curve adds a carry term, `c · d · u(1 − u)²` for
@@ -392,6 +402,8 @@ end times the span, takes that slope away, so the value arrives with no velocity
   `a_tick_cut_on_a_raster_thread_asks_its_window_for_a_frame`: the frame owed after a cut.
 - `flui-engine` `tracks::a_frame_that_shows_its_tracks_at_rest_says_so`: the report of a scene that no
   tick saw settle (§6), and `tracks::a_track_that_rests_beside_an_endless_one_is_told_once`.
+- `flui-widgets` `motion_tracks::a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown`: the
+  report a node missed (§6).
 - `flui-layer` `a_repeating_track_is_even_however_long_it_runs`, and `flui-widgets`
   `motion::a_shimmer_sweeps_with_no_frame_of_the_tree` and
   `motion::a_shimmer_keeps_its_place_as_the_clock_changes_pace`: the motion without end (§1, §2).

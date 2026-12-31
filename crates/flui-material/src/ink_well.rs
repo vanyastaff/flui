@@ -25,7 +25,8 @@ use flui_sdk::widgets::__private::node::{
 use flui_sdk::widgets::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_sdk::widgets::{
     Action, ActionOutcome, ActivateIntent, BoundPress, ButtonActivateIntent, CustomPaint,
-    MotionScope, PressHold, WidgetState, WidgetStateProperty, WidgetStatesController,
+    MotionScope, PressFeedback, PressHold, WidgetState, WidgetStateProperty,
+    WidgetStatesController,
 };
 
 use crate::ripple::{Alarm, Indication, IndicationPainter, IndicationStyle, RippleScope};
@@ -452,6 +453,8 @@ struct Core {
     activation: RefCell<Activation>,
     /// The state layer and ripple, shared with the painter.
     indication: Rc<Indication>,
+    /// What the platform answers a press with.
+    feedback: RefCell<PressFeedback>,
     /// This core, for the deactivation timer's listener.
     this: std::rc::Weak<Self>,
 }
@@ -494,6 +497,7 @@ impl Core {
         // reads the states set (e.g. to resolve its own overlay) observes
         // `Pressed`.
         let hold = self.indication.states().hold_pressed();
+        self.feedback().tap();
         let outcome = press.press(ctx);
         self.cancel_pending_deactivation();
         // The new hold is taken before the old one goes, so `Pressed` stays
@@ -552,21 +556,33 @@ impl Core {
         drop(outgoing);
     }
 
-    /// Run the current handler of a press beyond the tap, which `slot`
-    /// picks: cloned out, so the slot is free while the handler runs. A well
-    /// built without it since the press group was made runs nothing.
+    /// What the well answers a press with, cloned out so the slot is free while
+    /// it plays.
+    fn feedback(&self) -> PressFeedback {
+        self.feedback.borrow().clone()
+    }
+
+    /// The current handler of a press beyond the tap, which `slot` picks:
+    /// cloned out, so the slot is free while the handler runs. `None` for a
+    /// well built without it since the press group was made.
+    fn seldom_handler(
+        &self,
+        slot: impl Fn(&SeldomParts) -> &Option<TapCallback>,
+    ) -> Option<TapCallback> {
+        let handlers = self.handlers.borrow();
+        handlers
+            .seldom
+            .as_deref()
+            .and_then(|parts| slot(parts).clone())
+    }
+
+    /// Run the current [`seldom_handler`](Self::seldom_handler), if any.
     fn run_seldom(
         &self,
         ctx: &mut flui_sdk::view::EventContext<'_>,
         slot: impl Fn(&SeldomParts) -> &Option<TapCallback>,
     ) {
-        let handler = self
-            .handlers
-            .borrow()
-            .seldom
-            .as_deref()
-            .and_then(|parts| slot(parts).clone());
-        if let Some(handler) = handler {
+        if let Some(handler) = self.seldom_handler(slot) {
             handler(ctx);
         }
     }
@@ -681,6 +697,10 @@ impl InkWellState {
     /// Read the ambient clock, ripple configuration, theme colour and motion
     /// policy, registering a dependency on each.
     fn read_ambient(&self, ctx: &dyn LifecycleContext) {
+        let mut feedback = self.core.feedback();
+        feedback.update(ctx);
+        let displaced = self.core.feedback.replace(feedback);
+        drop(displaced);
         let scope = MotionScope::of(ctx);
         let has_clock = scope.vsync().is_some();
         let indication = &self.core.indication;
@@ -728,6 +748,7 @@ impl StatefulView for InkWell {
                 seldom: self.seldom.clone(),
             }),
             activation: RefCell::default(),
+            feedback: RefCell::new(PressFeedback::of(ctx)),
             indication,
             this: std::rc::Weak::clone(this),
         });
@@ -889,7 +910,7 @@ impl ViewState<InkWell> for InkWellState {
             node = node.semantics(description.clone());
         }
         if view.focus_indicator == FocusIndicator::Ring {
-            node = node.focus_ring();
+            node = node.focus_ring(view.shape.outline());
         }
         if interactive {
             node = node.tap(Rc::clone(&self.tap));
@@ -983,8 +1004,12 @@ fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
     }
     if presses.long_press {
         let core = Rc::clone(core);
-        feedback =
-            feedback.on_long_press(move |ctx| core.run_seldom(ctx, |parts| &parts.long_press));
+        feedback = feedback.on_long_press(move |ctx| {
+            if let Some(handler) = core.seldom_handler(|parts| &parts.long_press) {
+                core.feedback().long_press();
+                handler(ctx);
+            }
+        });
     }
     if presses.secondary_tap {
         let core = Rc::clone(core);
@@ -1086,6 +1111,11 @@ mod tests {
     ///
     /// Red-check: take the switch from the handler alone (`is_enabled`
     /// ignoring `enabled`), and the well without a handler is disabled.
+    /// ```diff
+    /// src/ink_well.rs
+    /// -        self.enabled.unwrap_or(self.has_handler())
+    /// +        self.has_handler()
+    /// ```
     #[test]
     fn the_switch_writes_disabled_whatever_the_handler() {
         for handler in [true, false] {
@@ -1112,6 +1142,16 @@ mod tests {
     /// Red-check: give the node's mouse part to every enabled control (its
     /// press not asked for), and the well without a handler mounts one; drop
     /// the well's cursor, and the one with a handler defers.
+    /// ```diff
+    /// /crates/flui-widgets/src/interaction/node.rs
+    /// -        let hover = view.states.as_ref().filter(|_| view.operable());
+    /// +        let hover = view.states.as_ref().filter(|_| view.enabled);
+    /// ```
+    /// ```diff
+    /// src/ink_well.rs
+    /// -            .cursor(ControlCursor::ADAPTIVE_CLICKABLE)
+    /// +
+    /// ```
     #[test]
     fn an_enabled_well_without_a_handler_tracks_no_pointer() {
         use flui_interaction::events::{Cursor, CursorIcon};
@@ -1157,6 +1197,11 @@ mod tests {
     ///
     /// Red-check: carry `Hovered` while the well is merely enabled
     /// (`write_states` gating on `enabled`), and the hover sticks.
+    /// ```diff
+    /// /crates/flui-widgets/src/interaction/node.rs
+    /// -        if carried.contains(WidgetStates::HOVERED) && self.operable {
+    /// +        if carried.contains(WidgetStates::HOVERED) && self.enabled {
+    /// ```
     #[test]
     fn a_well_that_loses_its_handler_keeps_no_hover() {
         struct Outer(Rc<RefCell<u32>>);

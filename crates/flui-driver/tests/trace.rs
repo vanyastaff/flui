@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flui_driver::pixels::{CaptureSource, Image};
+use flui_driver::protocol::act::ActionabilityParams;
 use flui_driver::protocol::input_recording::REDACTED;
 use flui_driver::protocol::inspect::InspectParams;
 use flui_driver::protocol::method::{self, Method as _};
@@ -16,7 +17,9 @@ use flui_driver::testing::{Reply, ScriptedAgent, ScriptedLane};
 use flui_driver::trace::{
     self, CodegenOptions, GapReason, Positions, Privacy, Row, Trace, TraceMode, TraceOptions,
 };
-use flui_driver::{Driver, Error, Isolation, Launch, Locator, TextMatch};
+use flui_driver::{
+    Driver, Error, Isolation, Launch, Locator, TapParams, TextMatch, TypeTextParams,
+};
 use flui_view::prelude::*;
 use flui_view::{Signal, StatefulView, ViewState};
 use flui_widgets::{Column, RawButton, Text};
@@ -24,6 +27,7 @@ use serde_json::json;
 
 use crate::apps::Notes;
 use crate::fixtures::{Counter, Probe};
+use crate::scenarios::element_of;
 use crate::waits::{holds, holds_within, is_named};
 
 /// A counter that counts by `step`: with step 2 it is the counter changed after a trace of it.
@@ -87,8 +91,7 @@ pub(crate) fn count() -> Locator {
 pub(crate) fn tap_once(driver: &mut Driver) -> flui_driver::Result<()> {
     driver
         .main_window()?
-        .locate(Locator::named("Increment"))
-        .tap()?;
+        .act::<method::ElementTap>(TapParams::new(Locator::named("Increment")))?;
     holds(driver, is_named(count(), "Count: 1"))
 }
 
@@ -223,25 +226,22 @@ fn a_command_by_handle_is_written_with_a_locator_of_its_element() {
     let written = |name: &str, keep_text: bool| {
         let dir = trace_dir(&root, name);
         let mut driver = counter();
-        let mut find = |locator: Locator| {
-            let mut window = driver.main_window().expect("the main window");
-            let found = window.locate(locator).resolve().expect("one such element");
-            found.reference()
-        };
+        let mut find =
+            |locator: Locator| element_of(&mut driver, locator).expect("one such element");
         let increment = find(Locator::named("Increment"));
         let explode = find(Locator::named("Explode"));
         let replaced = find(Locator::named("Replace me"));
         let options = TraceOptions::new(&dir).keep_text(keep_text);
         let trace = record(&mut driver, &dir, options, |driver| {
             let mut window = driver.main_window()?;
-            window.element(increment).tap()?;
-            window.locate(Locator::named("Increment")).tap()?;
-            window.element(increment).actionability()?;
+            window.act::<method::ElementTap>(TapParams::new(increment))?;
+            window.act::<method::ElementTap>(TapParams::new(Locator::named("Increment")))?;
+            driver.call::<method::ElementActionability>(ActionabilityParams::new(increment))?;
             let aimed = json!({ "target": { "element": increment }, "to": { "element": explode } });
             driver.call_value("element.drag_to", aimed)?;
             let mut window = driver.main_window()?;
-            window.element(replaced).tap()?;
-            let gone = window.element(replaced).tap();
+            window.act::<method::ElementTap>(TapParams::new(replaced))?;
+            let gone = window.act::<method::ElementTap>(TapParams::new(replaced));
             assert!(gone.is_err(), "the button replaced itself: {gone:?}");
             Ok(())
         });
@@ -325,8 +325,7 @@ fn a_trace_cut_short_reads_as_incomplete() {
         driver
             .main_window()
             .expect("a window")
-            .locate(Locator::named("Increment"))
-            .tap()
+            .act::<method::ElementTap>(TapParams::new(Locator::named("Increment")))
             .expect("the tap");
         // The session ends without finishing the trace, as a crash would end it.
     }
@@ -506,8 +505,10 @@ fn text_is_redacted_unless_the_session_keeps_it() {
     let typed = |driver: &mut Driver| {
         driver
             .main_window()?
-            .locate(Locator::identifier("note"))
-            .type_text(secret)?;
+            .act::<method::ElementTypeText>(TypeTextParams::new(
+                Locator::identifier("note"),
+                secret,
+            ))?;
         driver.main_window()?.read().map(drop)
     };
     let root = tempfile::tempdir().expect("a temporary directory");
@@ -1054,11 +1055,17 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "extensions",
         "mime_types",
         "sha256",
+        // What a server names a layout it keeps: `l3`.
+        "earlier",
+        "from",
+        "layout",
         // The names of the events an app tells of.
         "events",
         // What an app says of its build: FLUI's version and the processor it was built for.
         "arch",
         "flui",
+        // What a span's numbers are not good for, in the words of the driver.
+        "cautions",
         // A launch's arguments, as the caller wrote them.
         "args",
         // The regional preferences an app reads, which name a locale, not what anyone typed.
@@ -1068,9 +1075,15 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "measurement",
         "numbering",
         "region",
-        // What an exploration came to, which a run answers and no trace of an app holds.
+        // What an exploration or a check came to, which a run answers and no trace of an app holds.
         "cut_short",
+        "element",
+        "how",
+        "leaks",
+        "notes",
         "refused",
+        "rule",
+        "says",
         "silent",
         "steps",
         "test",
@@ -1083,6 +1096,12 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
     let mut schema: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&schema_path).expect("the schema golden"))
             .expect("JSON");
+    // Answered from the files of the project with no connection, so no trace holds them. What else has a
+    // field of the same name is still asked about.
+    let methods = schema["methods"].as_object_mut().expect("the methods");
+    let before = methods.len();
+    methods.retain(|name, _| !flui_driver::references::answers(name));
+    assert_eq!(before - methods.len(), 4);
     leave_out_arguments(&mut schema);
     let mut free = std::collections::BTreeSet::new();
     free_strings(&schema, &mut free);

@@ -1021,8 +1021,8 @@ fn an_unseen_window_asks_for_no_wake_until_it_is_seen() {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
-    host.attach(&flui_widgets::ActivityIndicator::new())
-        .expect("the indicator mounts");
+    host.attach(&crate::ticking::Ticking)
+        .expect("the animation mounts");
     let _ = host.pump(Duration::from_millis(16));
     assert!(
         host.time_to_next_frame().is_some(),

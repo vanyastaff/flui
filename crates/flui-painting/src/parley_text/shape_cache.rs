@@ -53,6 +53,7 @@ use parley::Layout;
 use parley::layout::BreakReason;
 use smallvec::SmallVec;
 
+use super::breaks::Breaks;
 use super::glyph_fills::SpanFill;
 use super::indent::Indent;
 use super::inline_box::{self, InlineBoxSpec};
@@ -67,7 +68,7 @@ use crate::styling::Gradient;
 use crate::text_layout::TextLayoutError;
 use crate::typography::{
     Hyphens, SharedText, TextAlign, TextFill, TextIndent, TextLanguage, TextOverflow, TextStyle,
-    TextWrap,
+    TextWrap, WordBreak,
 };
 
 use charge::{Charge, KeptTotals};
@@ -179,9 +180,11 @@ pub(super) struct Shaping {
     pub(super) parted: u32,
     /// The text the layout holds, shared with every paragraph painted from the
     /// shaping.
-    pub(super) text: Arc<str>,
-    /// Whether its soft hyphens show where a line ends with one.
-    pub(super) hyphens: Hyphens,
+    pub(super) text: SharedText,
+    /// Where its lines may end beside the places UAX #14 tells.
+    pub(super) breaks: Breaks,
+    /// The language it was shaped in where its spans name none.
+    pub(super) language: Option<TextLanguage>,
     /// One is held inline, as most text has.
     pub(super) spans: SmallVec<[ShapedSpan; 1]>,
     /// The narrowest and widest width of the text: `(min, max)`, with every soft
@@ -212,11 +215,11 @@ pub(super) struct Shaping {
 }
 
 impl Shaping {
-    /// The text, with whether its soft hyphens show.
+    /// The text, with where its lines may end.
     pub(super) fn hyphenated(&self) -> Hyphenated<'_> {
         Hyphenated {
             text: &self.text,
-            hyphens: self.hyphens,
+            breaks: &self.breaks,
         }
     }
 
@@ -227,8 +230,9 @@ impl Shaping {
             has_broken: false,
             room: 0,
             parted: 0,
-            text: Arc::default(),
-            hyphens: Hyphens::Manual,
+            text: SharedText::default(),
+            breaks: Breaks::default(),
+            language: None,
             spans: SmallVec::new(),
             content_widths: (0.0, 0.0),
             set_closer: false,
@@ -325,7 +329,8 @@ impl Shaping {
             has_broken,
             parted,
             text,
-            hyphens,
+            breaks,
+            language,
             content_widths,
             set_closer,
             steps_back,
@@ -337,8 +342,9 @@ impl Shaping {
             overhang,
         } = self;
         (*has_broken, *parted) = (false, 0);
-        *text = Arc::default();
-        *hyphens = Hyphens::Manual;
+        *text = SharedText::default();
+        *breaks = Breaks::default();
+        *language = None;
         *content_widths = (0.0, 0.0);
         (*set_closer, *one_line_box) = (false, false);
         (*steps_back, *hard_white_space) = (OnceBool::new(), OnceBool::new());
@@ -370,10 +376,11 @@ impl Shaping {
         if !widths.min.is_finite() || !widths.max.is_finite() {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
-        let (text, widths) = (Arc::clone(&self.text), (widths.min, widths.max));
+        let (text, breaks) = (self.text.clone(), self.breaks.clone());
+        let widths = (widths.min, widths.max);
         let of = Hyphenated {
             text: &text,
-            hyphens: self.hyphens,
+            breaks: &breaks,
         };
         let indent = self.indent();
         let narrowest = narrowest_with_hyphens(self.layout_mut(), of, indent, widths);
@@ -502,6 +509,7 @@ struct TextKey {
     font_weight_adjustment: i32,
     line_height: Option<f32>,
     hyphens: Hyphens,
+    word_break: WordBreak,
     indent: TextIndent,
     direction: TextDirection,
     language: Option<TextLanguage>,
@@ -536,6 +544,7 @@ impl TextKey {
             font_weight_adjustment,
             line_height,
             hyphens,
+            word_break,
             indent,
             direction,
             language,
@@ -562,6 +571,7 @@ impl TextKey {
             font_weight_adjustment,
             line_height,
             hyphens,
+            word_break,
             indent,
             direction,
             language,
@@ -578,6 +588,7 @@ impl TextKey {
             font_weight_adjustment,
             line_height,
             hyphens,
+            word_break,
             indent,
             direction,
             language,
@@ -587,6 +598,7 @@ impl TextKey {
             && line_height.map(f32::to_bits) == spec.line_height.map(f32::to_bits)
             && *direction == spec.direction
             && *hyphens == spec.hyphens
+            && *word_break == spec.word_break
             && *indent == spec.indent
             && *language == spec.language
             && shapes_alike(default_style.as_ref(), spec.default_style)
@@ -722,6 +734,7 @@ impl SpecHashes {
         hasher.write_u32(spec.line_height.map_or(u32::MAX, f32::to_bits));
         hasher.write_u8(spec.direction as u8);
         spec.hyphens.hash(&mut hasher);
+        spec.word_break.hash(&mut hasher);
         std::mem::discriminant(&spec.indent).hash(&mut hasher);
         hasher.write_u32(spec.indent.em().to_bits());
         spec.language.hash(&mut hasher);
@@ -829,7 +842,7 @@ impl SetLines {
             + layout.len() * LINE_BYTES
             + doubled * reshaped
             + (shaping.spans.len() + 1) * STYLE_BYTES
-            + LineEnds::bytes_for(&shaping.text, paragraph.cutting.is_some());
+            + LineEnds::bytes_for(shaping.hyphenated(), paragraph.cutting.is_some());
         Self {
             glyphs,
             line_runs,
@@ -866,7 +879,8 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         + size_of::<Charge>()
         + 4 * size_of::<usize>()
         + bytes
-        + shaping.text.len()
+        + shaping.text.heap_bytes()
+        + shaping.breaks.heap_bytes()
         + if shaping.spans.spilled() {
             size_of_val(shaping.spans.as_slice())
         } else {
@@ -1210,6 +1224,7 @@ mod tests {
             wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            word_break: crate::typography::WordBreak::Normal,
             indent: TextIndent::None,
             max_height: None,
         }

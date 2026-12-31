@@ -13,7 +13,7 @@ use flui_foundation::panic::payload_text;
 use flui_interaction::focus::KeyEventResult;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers};
 use flui_protocol::client::{Connection as _, EndChecks};
-use flui_protocol::input::ActionSequence;
+use flui_protocol::input::{ActionSequence, GestureOptions};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::drop_ledger::DropSentinel;
 use flui_testing::log_capture::{CapturedLog, capture};
@@ -1546,6 +1546,98 @@ fn a_command_reaches_the_handler_of_its_label() {
     t.finish();
 }
 
+/// A row that comes a while after its window, as one read from a disk does, and what was done to it.
+#[derive(Clone, StatefulView)]
+struct Late {
+    after: Duration,
+    done: Rc<Cell<u32>>,
+}
+
+struct LateState {
+    has_come: Signal<bool>,
+    _read: Option<flui_scheduler::TaskToken>,
+}
+
+impl StatefulView for Late {
+    type State = LateState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let has_come = ctx.signal(false);
+        let read = ctx
+            .timer()
+            .expect("the window has a timer")
+            .sleep(self.after);
+        let driver = ctx.async_driver().expect("the window runs tasks");
+        let source = ctx.writer_source();
+        LateState {
+            has_come,
+            _read: Some(driver.spawn_local(Box::pin(async move {
+                read.await;
+                source
+                    .write(|ctx| has_come.set(ctx, true))
+                    .expect("the signal lives");
+            }))),
+        }
+    }
+}
+
+impl ViewState<Late> for LateState {
+    fn build(&self, view: &Late, ctx: &dyn BuildContext) -> impl IntoView {
+        let done = Rc::clone(&view.done);
+        if !self.has_come.get(ctx) {
+            return SizedBox::shrink().into_view().boxed();
+        }
+        flui_widgets::Semantics::new()
+            .label("Alice")
+            .custom_action("Archive Alice", move |_| done.set(done.get() + 1))
+            .child(SizedBox::new(80.0, 48.0))
+            .into_view()
+            .boxed()
+    }
+}
+
+/// What an assistive technology asks of an element is asked once the element is there, as a tap is given, and
+/// for no longer than the act is given.
+///
+/// Red-check: the action is given no time to wait.
+///
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/agent_gesture.rs
+/// -        options.timeout_ms = params.timeout_ms;
+/// +        options.timeout_ms = Some(0);
+/// ```
+#[test]
+fn a_command_waits_for_its_element() {
+    let done = Rc::new(Cell::new(0));
+    let mut t = Tester::mount(Late {
+        after: Duration::from_millis(500),
+        done: Rc::clone(&done),
+    });
+    let alice = find::text("Alice");
+
+    let short = GestureOptions::default().timeout_ms(100);
+    let early = t.with(short).try_command(&alice, "Archive Alice");
+    let early = early.expect_err("it has not come yet");
+    assert!(matches!(early, TestError::NotFound { .. }), "{early}");
+    let waited = t.connection().now().time;
+    let given = Duration::from_millis(100)..Duration::from_millis(400);
+    assert!(given.contains(&waited), "{waited:?}");
+    let short = || GestureOptions::default().timeout_ms(50);
+    let set = t.with(short()).try_set_value(&alice, "Bob");
+    let invoke = flui_protocol::wire::ActionName::Invoke;
+    let asked = t.with(short()).try_semantics_action(&alice, invoke);
+    for missed in [set, asked] {
+        let missed = missed.expect_err("it has not come yet");
+        assert!(matches!(missed, TestError::NotFound { .. }), "{missed}");
+    }
+    let waited = t.connection().now().time;
+    assert!(given.contains(&waited), "{waited:?}");
+
+    t.command(&alice, "Archive Alice");
+    assert_eq!(done.get(), 1);
+    t.finish();
+}
+
 /// An element that offers what is asked of it and does nothing fails the step: a test that goes on would look
 /// for a change nothing made.
 #[test]
@@ -1656,38 +1748,27 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
         "the settled frame audits as the tester does"
     );
 
+    let every = t.audit(&[]);
+    assert_eq!(
+        (every.verdict, every.checked.as_slice()),
+        (Verdict::Pass, AuditRule::ALL),
+        "an empty list asks for every rule the protocol names: {every:?}"
+    );
+
+    t.replace_root(Center::new().child(text_of_a_disabled_control()));
+    t.pump();
     let held = t
         .settle()
-        .try_audit(&[AuditRule::Unnamed, AuditRule::NoAlternative])
-        .expect_err("a rule that does not run fails the settled frame's audit too");
+        .try_audit(&[AuditRule::Unnamed, AuditRule::TextContrast])
+        .expect_err("a rule that judges nothing fails the settled frame's audit too");
     assert!(
         matches!(held, TestError::AuditFailed { .. }),
         "the settled frame's audit fails as the tester's does: {held}"
     );
     drop(held);
-
-    let every = t
-        .try_audit(&[])
-        .expect_err("an empty list asks every rule, and the window does not run them all");
-    let TestError::AuditFailed { report, .. } = &every else {
-        panic!("rules that did not run fail the audit: {every}");
-    };
-    assert_eq!(
-        (report.verdict, report.findings.len()),
-        (Verdict::CannotVerify, 0),
-        "{report:?}"
-    );
-    assert!(!report.not_checked.is_empty(), "{report:?}");
-    assert_eq!(
-        report.checked.len() + report.not_checked.len(),
-        AuditRule::ALL.len(),
-        "every rule the protocol names is asked: {report:?}"
-    );
-    drop(every);
-
     let unverified = t
-        .try_audit(&[AuditRule::Unnamed, AuditRule::NoAlternative])
-        .expect_err("a rule that does not run is never a pass");
+        .try_audit(&[AuditRule::Unnamed, AuditRule::TextContrast])
+        .expect_err("a rule that judges nothing is never a pass");
     let TestError::AuditFailed { report, .. } = &unverified else {
         panic!("an audit that cannot verify fails as an audit: {unverified}");
     };
@@ -1698,13 +1779,13 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
             .iter()
             .map(|skipped| skipped.rule)
             .collect::<Vec<AuditRule>>(),
-        [AuditRule::NoAlternative],
+        [AuditRule::TextContrast],
         "{report:?}"
     );
     assert!(
         unverified
             .to_string()
-            .contains("`no_alternative` did not run"),
+            .contains("`text_contrast` did not run"),
         "the failure names the rule that did not run: {unverified}"
     );
     assert_eq!(
@@ -1742,6 +1823,17 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
     );
     drop(small);
     t.finish();
+}
+
+/// A text no rule of contrast judges: its control is disabled.
+fn text_of_a_disabled_control() -> flui_widgets::Semantics {
+    use flui_widgets::prelude::SemanticsRole;
+    use flui_widgets::{Semantics, Text};
+
+    Semantics::new()
+        .role(SemanticsRole::Button)
+        .enabled(false)
+        .child(Text::new("Send"))
 }
 
 /// `count` named buttons of 10 by 10, ten a row: each a target under the minimum size.
@@ -1795,9 +1887,12 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
     use std::fmt::Write as _;
 
     let clicks = Rc::new(Cell::new(0_u32));
-    let mut t = Tester::mount(small_targets(AuditReport::MAX_FINDINGS + 1, &clicks));
+    let mut t = Tester::mount(flui_widgets::Column::new((
+        small_targets(AuditReport::MAX_FINDINGS + 1, &clicks),
+        text_of_a_disabled_control(),
+    )));
     let failed = t
-        .try_audit(&[AuditRule::TargetSize, AuditRule::NoAlternative])
+        .try_audit(&[AuditRule::TargetSize, AuditRule::TextContrast])
         .expect_err("every target is under the minimum");
     let TestError::AuditFailed { report, .. } = &failed else {
         panic!("a finding fails the audit: {failed}");
@@ -1808,8 +1903,7 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
         "one finding past the most a report lists"
     );
     let message = failed.to_string();
-    let headline =
-        "256 element(s) break a rule and 1 more not listed\n`no_alternative` did not run";
+    let headline = "256 element(s) break a rule and 1 more not listed\n`text_contrast` did not run";
     let Some(starts) = message.find(headline) else {
         panic!(
             "the failure counts what it lists, what it does not and the rule not run: {message}"

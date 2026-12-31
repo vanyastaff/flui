@@ -127,46 +127,13 @@ fn an_audit_finds_each_planted_violation_on_its_element() {
     );
 }
 
-/// A rule the agent does not run is listed with why and the verdict is `cannot_verify`, never
-/// `pass`; asking for no rule asks for every rule, the ones it runs checked and the rest listed.
+/// Asking for no rule asks for every rule the protocol names, and the agent runs each.
 #[test]
-fn a_rule_the_agent_cannot_run_makes_the_audit_cannot_verify() {
+fn an_audit_of_no_rule_runs_every_rule() {
     let (ui_runtime, window, _sink) = planted();
-    let report = audit(&ui_runtime, &window, &[AuditRule::NoAlternative]);
-    assert_eq!(report.verdict, Verdict::CannotVerify, "{report:#?}");
-    assert!(
-        report.checked.is_empty() && report.findings.is_empty(),
-        "{report:#?}"
-    );
-    let listed: Vec<AuditRule> = report.not_checked.iter().map(|entry| entry.rule).collect();
-    assert_eq!(listed, vec![AuditRule::NoAlternative], "{report:#?}");
-    assert_eq!(
-        report.not_checked[0].reason, "this app's agent does not run this rule",
-        "the reason is given"
-    );
-
     let every = audit(&ui_runtime, &window, &[]);
-    assert_eq!(
-        every.checked,
-        vec![
-            AuditRule::Unnamed,
-            AuditRule::FocusOrder,
-            AuditRule::TargetSize,
-            AuditRule::TextContrast,
-            AuditRule::ContentOverflow,
-            AuditRule::TextCut,
-            AuditRule::Unreachable,
-            AuditRule::NoKeyboard,
-            AuditRule::OffCentre,
-        ],
-        "{every:#?}"
-    );
-    let listed: Vec<AuditRule> = every.not_checked.iter().map(|entry| entry.rule).collect();
-    assert_eq!(
-        listed,
-        vec![AuditRule::NoAlternative, AuditRule::AlternativeDiffers],
-        "{every:#?}"
-    );
+    assert_eq!(every.checked, AuditRule::ALL, "{every:#?}");
+    assert!(every.not_checked.is_empty(), "{every:#?}");
     assert_eq!(
         every.verdict,
         Verdict::Fail,

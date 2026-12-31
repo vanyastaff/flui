@@ -1,4 +1,4 @@
-//! Hot-path regression tests for owner-routed pointer delivery.
+//! What the heap is asked for by owner-routed pointer delivery and by a walk of the focus tree.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,6 +9,7 @@ use flui_foundation::geometry::Point;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_interaction::binding::GestureBinding;
 use flui_interaction::events::{PointerEventExt, PointerKind, make_move_event};
+use flui_interaction::focus::{FocusDetachOutcome, FocusManager, FocusNode};
 use flui_interaction::pointer::{
     HitTestEntry, HitTestResult, InteractionLane, PointerTarget, RenderId,
 };
@@ -930,4 +931,88 @@ fn a_hit_path_of_unusual_depth_does_not_keep_its_memory() {
         held - HeapCounts::now().live_bytes > 200_000,
         "the storage of a thousand entries is freed"
     );
+}
+
+/// The children of a node are listed without a block up to four of them, in the order they were
+/// attached, and as they stood when they were asked for.
+#[test]
+fn the_children_of_a_focus_node_are_listed_in_place() {
+    for (count, blocks) in [(0, 0), (1, 0), (4, 0), (5, 1)] {
+        let manager = FocusManager::new();
+        let parent = FocusNode::with_debug_label("parent");
+        let _held = manager.root_scope().attach_node(&parent).expect("attach");
+        let children: Vec<_> = (0..count)
+            .map(|_| FocusNode::with_debug_label("child"))
+            .collect();
+        let attached: Vec<_> = children
+            .iter()
+            .map(|child| parent.attach_node(child).expect("attach"))
+            .collect();
+        reset_allocations();
+        let listed = parent.children();
+        assert_eq!(allocations(), blocks, "{count} children");
+        assert_eq!(listed.len(), count);
+        for child in attached {
+            assert_eq!(child.detach(), FocusDetachOutcome::Detached);
+        }
+        assert_eq!(parent.children().len(), 0);
+        let listed: Vec<_> = listed.map(|child| child.id()).collect();
+        let expected: Vec<_> = children.iter().map(|child| child.id()).collect();
+        assert_eq!(listed, expected);
+    }
+}
+
+/// A frame that moved tests the pointer's place again: with nothing new under it the tracker asks
+/// for no block, and neither does a mark that is a constant.
+#[test]
+fn a_refresh_of_an_unmoved_pointer_allocates_nothing() {
+    use flui_interaction::pointer::{
+        HitMetadata, MouseTracker, PointerMotionKind, TapRegionScopeMark,
+    };
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let tracker = MouseTracker::new();
+    let mut event = make_move_event(Offset::ZERO, PointerKind::Mouse).expect("valid sample");
+    if let PointerEvent::Move(update) = &mut event {
+        update.buttons = flui_platform::input::pointer::PointerButtons::NONE;
+    }
+    let tested = Cell::new(0);
+    lane.enter(|| {
+        tracker.update_with_motion(&event, PointerMotionKind::Hover, &HitTestResult::new());
+        let refresh = || {
+            tracker.refresh_devices(None, |_, _, _| {
+                let mark = HitMetadata::constant(&TapRegionScopeMark);
+                assert!(mark.downcast_ref::<TapRegionScopeMark>().is_some());
+                tested.set(tested.get() + 1);
+                HitTestResult::new()
+            });
+        };
+        refresh();
+        reset_allocations();
+        refresh();
+        assert_eq!(allocations(), 0);
+    });
+    assert_eq!(tested.get(), 2, "each refresh tested the pointer's place");
+}
+
+/// A clone and the same constant are one value; another type, another constant and another
+/// value of the same type are not.
+#[test]
+fn metadata_is_one_value_with_its_clones() {
+    use flui_interaction::pointer::HitMetadata;
+
+    #[derive(Clone, Copy)]
+    struct First;
+    struct Second;
+    static LEFT: u8 = 1;
+    static RIGHT: u8 = 1;
+
+    let shared = HitMetadata::new(7_u8);
+    assert!(shared.ptr_eq(&shared.clone()));
+    assert!(!shared.ptr_eq(&HitMetadata::new(7_u8)));
+    assert_eq!(shared.downcast_ref::<u8>(), Some(&7));
+    let constant = HitMetadata::constant(&LEFT);
+    assert!(constant.ptr_eq(&HitMetadata::constant(&LEFT)));
+    assert!(!constant.ptr_eq(&HitMetadata::constant(&RIGHT)));
+    assert!(!HitMetadata::constant(&First).ptr_eq(&HitMetadata::constant(&Second)));
 }

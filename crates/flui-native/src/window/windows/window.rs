@@ -21,14 +21,13 @@ use windows::{
         UI::{
             HiDpi::{GetDpiForSystem, GetDpiForWindow},
             WindowsAndMessaging::{
-                CW_USEDEFAULT, CreateWindowExW, GCLP_HBRBACKGROUND, GWL_EXSTYLE, GWL_STYLE,
-                GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, GetWindowRect,
-                GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SW_HIDE,
-                SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
-                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                SendNotifyMessageW, SetClassLongPtrW, SetForegroundWindow, SetWindowLongPtrW,
-                SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow, WM_NULL,
-                WS_EX_APPWINDOW, WS_MAXIMIZE,
+                CW_USEDEFAULT, CreateWindowExW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
+                GetClientRect, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+                IsIconic, IsWindowVisible, IsZoomed, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+                SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendNotifyMessageW, SetForegroundWindow,
+                SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW, ShowWindow,
+                WM_NULL, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_MAXIMIZE,
             },
         },
     },
@@ -180,8 +179,7 @@ fn device_size(size: Size<f64>, ratio: DevicePixelRatio) -> Result<(i32, i32), A
 /// material's `gate`. Win32 has no fullscreen of its own: the host makes one
 /// of a borderless window sized to its monitor. It takes no refresh-rate
 /// request: the display's rate is the user's setting. The material is
-/// `DWMWA_SYSTEMBACKDROP_TYPE`; a Win32 window opens with
-/// [`WindowMaterial::System`] where the build draws it. The windows report
+/// `DWMWA_SYSTEMBACKDROP_TYPE`. The windows report
 /// when their frames reached the screen unless `presentation` names why the
 /// machine's display cannot tell
 /// ([`presentation_absence`](super::frame_timing::presentation_absence)).
@@ -356,12 +354,15 @@ impl WindowsWindow {
             // Determine window style
             // Always created hidden: the window is placed and put in its mode
             // first, and shown afterwards, so its first sight is the final one.
-            let style = windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(frame_style(
-                // A title bar of the application's keeps the overlapped style:
-                // the system still resizes, snaps and animates the window.
-                options.frame != WindowFrame::None,
-                options.resizable,
-            ));
+            // What the window draws of its ground stays off a window the application
+            // put into it.
+            let style = WS_CLIPCHILDREN
+                | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(frame_style(
+                    // A title bar of the application's keeps the overlapped style:
+                    // the system still resizes, snaps and animates the window.
+                    options.frame != WindowFrame::None,
+                    options.resizable,
+                ));
 
             // Owned top-level windows omit `WS_EX_APPWINDOW` so the taskbar
             // groups them under their owner rather than adding a second button.
@@ -443,8 +444,8 @@ impl WindowsWindow {
     ) -> Result<Rc<Self>, OpenWindowError> {
         let (width, height) = (requested.width, requested.height);
         // SAFETY: `hwnd` is the valid handle `create_native` just returned
-        // on this thread. `SetClassLongPtrW` and `apply_windows_features`
-        // operate on that same freshly created, still-valid `hwnd`.
+        // on this thread. `apply_windows_features` operates on that same
+        // freshly created, still-valid `hwnd`.
         // `Box::into_raw(context)` intentionally leaks the allocation into
         // the `GWLP_USERDATA` slot — ownership transfers to the window and is
         // reclaimed after the window's retirement (`WindowContext::retire`:
@@ -456,13 +457,17 @@ impl WindowsWindow {
         // allocation rather than double-frees or dangles it. `ShowWindow`/
         // `UpdateWindow` again only need a valid `hwnd`, which holds here.
         unsafe {
-            // Remove background brush to allow Mica backdrop
-            SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, 0);
-
             // What the window opens with on Windows: its own options, or
             // what a window gets without them.
             let os = options.os_options.windows.clone().unwrap_or_default();
-            Self::apply_windows_features(hwnd, windows.material, os.corner_preference);
+            let material =
+                (windows.material.ok()).filter(|_| options.material != WindowMaterial::Opaque);
+            Self::apply_windows_features(
+                hwnd,
+                material.map(|gate| (gate, options.material)),
+                options.frame,
+                os.corner_preference,
+            );
             // One sample seeds both the chrome and the change filter, so the
             // first theme change after creation is never swallowed.
             let appearance = super::backdrop::system_appearance();
@@ -577,6 +582,12 @@ impl WindowsWindow {
                 super::occlusion::COVERING_CHANGED,
                 queue.clone(),
             );
+            let displays_post = super::proc::WindowPost::new(
+                hwnd,
+                identity,
+                super::proc::FOLLOW_DISPLAYS,
+                queue.clone(),
+            );
             let composition = super::native_views::composition_of(hwnd);
             let views_post = super::proc::WindowPost::new(
                 hwnd,
@@ -623,6 +634,7 @@ impl WindowsWindow {
                 queue: queue.clone(),
                 deliveries,
                 covering_post,
+                displays_post,
                 popups: super::popups::Popups::default(),
                 popup_post: super::proc::WindowPost::new(
                     hwnd,
@@ -693,6 +705,7 @@ impl WindowsWindow {
                 identity,
                 displays: Arc::clone(&displays),
                 appearance: std::cell::Cell::new(appearance),
+                frames_ground: std::cell::Cell::new(None),
                 standing: std::cell::Cell::default(),
                 chrome_follows_system: std::cell::Cell::new(chrome_follows_system),
             });
@@ -876,9 +889,8 @@ impl WindowsWindow {
     }
 
     /// What the desktop window manager draws for a window as it opens: the
-    /// frame extended into the client area, so a material shows wherever the
-    /// content is transparent; [`WindowMaterial::System`] where the build
-    /// draws one (`material`), the material a Win32 window opens with; and the
+    /// `material` it opens on, where it asks for one and the build draws it;
+    /// the system's frame, as far under the content as that needs; and the
     /// corners `corners` asks for.
     ///
     /// Each is cosmetic and the window opens without it: a build that
@@ -886,28 +898,21 @@ impl WindowsWindow {
     /// already say whether it draws a material.
     fn apply_windows_features(
         hwnd: HWND,
-        material: Result<Since<SystemBackdrop>, Unsupported>,
+        material: Option<(Since<SystemBackdrop>, WindowMaterial)>,
+        frame: WindowFrame,
         corners: WindowsCornerPreference,
     ) {
-        use windows::Win32::{Graphics::Dwm::DwmExtendFrameIntoClientArea, UI::Controls::MARGINS};
-
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        // SAFETY: `hwnd` is the window `CreateWindowExW` just returned on this
-        // thread (the caller, `WindowsWindow::try_new`); the call reads the
-        // stack-local `margins` through the typed pointer for its duration.
-        let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) };
-        // A window that opens on Mica has a backdrop no `SetMaterial` put
-        // there: the first snapshot, sampled after this, reads it from the
+        // The first snapshot, sampled after this, reads the backdrop from the
         // window manager (`backdrop::draws_backdrop`), so its frames clear
         // to transparent from the first (ADR-0469 §1).
-        if let Ok(gate) = material {
-            let _ = super::backdrop::apply_material(hwnd, gate, WindowMaterial::System);
-        }
+        let has_backdrop = material.is_some_and(|(gate, material)| {
+            super::backdrop::apply_material(hwnd, gate, material)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "the window opens without its material");
+                })
+                .is_ok()
+        });
+        super::backdrop::extend_frame(hwnd, has_backdrop, frame.has_system_title_bar());
         let _ = super::backdrop::apply_corners(hwnd, corners);
     }
 
@@ -1154,7 +1159,9 @@ impl WindowsWindow {
         // sends answers with the new frame.
         let had_app_title_bar =
             super::proc::with_window_context(self.hwnd, "restyle_frame", |ctx| {
-                matches!(ctx.frame.replace(frame), WindowFrame::AppTitleBar(_))
+                let had = ctx.frame.replace(frame);
+                ctx.extends_frame(self.hwnd);
+                matches!(had, WindowFrame::AppTitleBar(_))
             })
             .unwrap_or(false);
         let fullscreen = super::proc::with_window_context(self.hwnd, "restyle_frame", |ctx| {
@@ -1431,6 +1438,12 @@ impl crate::host_window::HostWindow for WindowsWindow {
         flui_platform::OccludedSurface::Kept
     }
 
+    fn set_uncovered_color(&self, color: flui_painting::styling::OpaqueColor) {
+        super::proc::with_window_context(self.hwnd, "set_uncovered_color", |ctx| {
+            ctx.frames_clear_to(self.hwnd, color);
+        });
+    }
+
     /// The window's own bridge — the capability the composition root's
     /// accessibility wire discovers.
     fn accessibility(&self) -> Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>> {
@@ -1688,6 +1701,7 @@ impl PlatformWindow for WindowsWindow {
                 };
                 let applied = super::backdrop::apply_material(self.hwnd, gate, material);
                 super::proc::with_window_context(self.hwnd, "set_material", |ctx| {
+                    ctx.ground_changed(self.hwnd);
                     ctx.publish_window_state(self.hwnd);
                 })
                 .ok_or(ApplyError::Closed)?;
@@ -2003,6 +2017,13 @@ impl WindowsWindow {
         }
         if request_foreground(self.hwnd) == Foreground::Refused {
             self.ask_attention(Some(Attention::UntilSeen));
+            return;
+        }
+        // The foreground leaves a minimized window in the taskbar.
+        // SAFETY: `IsIconic` reads the state of a handle and dereferences no
+        // memory of ours.
+        if self.owns_handle() && unsafe { IsIconic(self.hwnd) }.as_bool() {
+            self.show_native(SW_RESTORE);
         }
     }
 

@@ -40,10 +40,12 @@ use flui_platform::haptics::{HapticRequest, HapticTiming};
 use flui_platform::input::capabilities::PointerKindSet;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::WeakPipelineCell;
+use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::{
-    AnimatedView, BoxedView, BuildContext, Child, EventContext, IntoView, LifecycleContext,
-    StatefulView, View, ViewExt, ViewState,
+    AnimatedView, BoxedView, BuildContext, Child, ConfiguredView, EventContext, IntoView,
+    LifecycleContext, RenderObjectContext, StatefulView, View, ViewExt, ViewState,
+    impl_render_view,
 };
 
 use super::ScrollView;
@@ -56,13 +58,12 @@ use super::scroll_owner::{MotionHook, ScrollOwner, SharedSnapPolicy};
 use super::{ClampingScrollPhysics, ScrollController, Scrollable, SharedScrollPhysics};
 use crate::anchored_box::AnchoredBox;
 use crate::interaction::raw_gesture_detector::ContactAdmission;
-use crate::transitions::transform_view::AnimatedTransformView;
 use crate::{
     Action, ActionOutcome, Actions, Directionality, GestureAlternatives, Intent, Listener,
     Semantics, Shortcuts, SingleActivator,
 };
 use flui_interaction::pointer::HitTestBehavior;
-use flui_objects::TransformMotion;
+use flui_objects::{RenderAnimatedTransform, Shifting};
 use flui_platform::input::keyboard::NamedKey;
 use flui_semantics::SemanticsRole;
 
@@ -902,7 +903,7 @@ pub struct AnchoredDragState<K> {
     /// The child's painted offset, which its transform follows; kept across
     /// controllers, its source replaced when the axis, the reading direction
     /// or the controller changes.
-    offset: ProxyAnimation<Offset<f64>>,
+    offset: Rc<ProxyAnimation<Offset>>,
     /// What `apply_view` resolved from the view and the ambient scopes, for
     /// `build` to read.
     placed: Option<Placed>,
@@ -1009,7 +1010,9 @@ impl<K: Copy + Eq + 'static> AnchoredDragState<K> {
             pipeline,
             node: RefCell::new(None),
             plane: PlaneSource::default(),
-            offset: ProxyAnimation::new(Rc::new(ConstantAnimation::new(Offset::ZERO))),
+            offset: Rc::new(ProxyAnimation::new(Rc::new(ConstantAnimation::new(
+                Offset::ZERO,
+            )))),
             placed: None,
         }
     }
@@ -1248,7 +1251,7 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
             .placed
             .clone()
             .expect("BUG: `apply_view` runs before every build");
-        let offset = self.offset.clone();
+        let offset: Rc<dyn Animation<Offset>> = Rc::<ProxyAnimation<_>>::clone(&self.offset);
         // The whole child is hit where it is painted, so the strip a drag
         // uncovers reaches what lies under the drag.
         let child = Listener::new()
@@ -1262,13 +1265,8 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
                 anchor.clone(),
                 NestedScrollScope::new(
                     Rc::clone(&node),
-                    AnimatedTransformView {
-                        motion: TransformMotion::Translate {
-                            offset: offset.clone(),
-                        },
-                        transform_hit_tests: true,
-                        text_direction: TextDirection::Ltr,
-                        track: None,
+                    Dragged {
+                        offset: Rc::clone(&offset),
                         child: Child::some(child.clone()),
                     },
                 ),
@@ -1344,6 +1342,36 @@ pub(crate) fn anchor_keys(axis: Axis, rtl: bool) -> (NamedKey, NamedKey) {
         (Axis::Horizontal, true) => (NamedKey::ArrowLeft, NamedKey::ArrowRight),
     }
 }
+
+/// The child of the drag, shown where the scroll offset puts it.
+#[derive(Clone)]
+struct Dragged {
+    offset: Rc<dyn Animation<Offset>>,
+    child: Child,
+}
+
+impl fmt::Debug for Dragged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dragged").finish_non_exhaustive()
+    }
+}
+
+impl ConfiguredView for Dragged {
+    type Protocol = BoxProtocol;
+    type Render = RenderAnimatedTransform<Shifting>;
+
+    fn configure(
+        &self,
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&Self::Render>,
+    ) -> Self::Render {
+        RenderAnimatedTransform::new(Rc::clone(&self.offset))
+    }
+
+    flui_view::single_child_view_children!();
+}
+
+impl_render_view!(Dragged);
 
 #[cfg(test)]
 mod tests {

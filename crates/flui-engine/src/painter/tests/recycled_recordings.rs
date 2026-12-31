@@ -57,7 +57,7 @@ fn fill(painter: &mut FramePainter, rect: Rect<f64>) {
     painter.draw_rect(rect, &Paint::fill(Color::RED).with_anti_alias(false));
 }
 
-/// Draws a blurred triangle that leans past what tiles are cut for (ADR-0512 §2): its mask is cut
+/// Draws a blurred triangle beside a point past the range of tiles (ADR-0512 §4): its mask is cut
 /// from triangles, whose buffers are the pool's, and it is a draw of its own.
 fn softened(painter: &mut FramePainter, [ax, ay, bx, by, cx, cy]: [f64; 6]) {
     let mut path = Path::new();
@@ -65,28 +65,10 @@ fn softened(painter: &mut FramePainter, [ax, ay, bx, by, cx, cy]: [f64; 6]) {
     path.line_to(Point::new(bx, by));
     path.line_to(Point::new(cx, cy));
     path.close();
+    path.move_to(Point::new(4.0e6, 0.0));
+    path.line_to(Point::new(4.0e6, 1.0));
     let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a blur");
-    painter.save();
-    painter.transform(&Matrix4::new(
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        -0.8,
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0,
-        0.0,
-        0.8 * ay,
-        0.0,
-        0.0,
-        1.0,
-    ));
     painter.draw_path(&path, &Paint::fill(Color::BLACK).with_mask_filter(blur));
-    painter.restore();
 }
 
 fn shadow(painter: &mut FramePainter) {
@@ -154,7 +136,7 @@ fn picture_on_a_card(painter: &mut FramePainter) {
     );
 }
 
-const ROWS: [Row; 11] = [
+const ROWS: [Row; 12] = [
     Row {
         name: "a group at half opacity over a shadow",
         draw: |painter| {
@@ -167,6 +149,22 @@ const ROWS: [Row; 11] = [
         holds: Buffers {
             segments: 2,
             shadows: 1,
+        },
+        made: 0,
+    },
+    Row {
+        name: "a group that holds a group of one draw",
+        draw: |painter| {
+            let half = Paint::fill(Color::WHITE.with_opacity(0.5));
+            painter.save_layer(None, &half);
+            painter.save_layer(None, &half);
+            fill(painter, Rect::from_xywh(8.0, 8.0, 60.0, 60.0));
+            painter.restore_layer();
+            painter.restore_layer();
+        },
+        holds: Buffers {
+            segments: 1,
+            shadows: 0,
         },
         made: 0,
     },
@@ -196,10 +194,11 @@ const ROWS: [Row; 11] = [
             );
         },
         holds: Buffers {
-            segments: 1,
+            // The segment of its layer, and the one that went on after it.
+            segments: 2,
             shadows: 0,
         },
-        made: 1,
+        made: 0,
     },
     Row {
         name: "a shadow",
@@ -304,6 +303,46 @@ const ROWS: [Row; 11] = [
 /// takes back, or out of what `FramePainter::queue_image_filter`,
 /// `restore_layer`, `rewind_to`, `end_mesh_surface` or `end_mesh_surfaces`
 /// gives back, and the row that reaches it fails.
+///
+/// ```diff
+/// src/record/batches.rs
+///  DrawItem::PathShadow(op) => {
+/// -self.park_silhouette(op.silhouette);
+/// ```
+///
+/// ```diff
+/// src/record/batches.rs
+///  self.recycle_draw_items(layer.items);
+/// -self.park_segment(layer.final_segment.into_boxed());
+/// ```
+///
+/// ```diff
+/// src/painter/image_filter.rs
+///  self.segment_pool.recycle_draw_items(items);
+/// -self.segment_pool.park_segment(input);
+/// ```
+///
+/// ```diff
+/// src/painter/layer/restore.rs
+/// -self.segment_pool.park_segment(segment);
+/// ```
+///
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -self.segment_pool
+/// -.recycle_draw_items(self.draw_order.drain(entry.items..));
+/// +self.draw_order.truncate(entry.items);
+/// ```
+///
+/// ```diff
+/// src/painter/mesh_surface.rs
+/// -self.segment_pool.recycle_surface(replaced);
+/// ```
+///
+/// ```diff
+/// src/painter/mesh_surface.rs
+/// -self.segment_pool.recycle_surface(untaken);
+/// ```
 #[test]
 fn a_frame_gives_back_every_buffer_it_recorded_into() {
     let window = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
@@ -358,6 +397,11 @@ fn a_frame_gives_back_every_buffer_it_recorded_into() {
 ///
 /// Red-check: leave the draw order as it is at the end of
 /// `FramePainter::render_with_load` and the first veil is drawn again.
+///
+/// ```diff
+/// src/painter.rs
+/// -self.segment_pool.recycle_draw_items(items.drain(..));
+/// ```
 #[test]
 fn a_second_pass_of_a_frame_draws_what_was_recorded_after_the_first() {
     let (device, queue) = test_device_and_queue();

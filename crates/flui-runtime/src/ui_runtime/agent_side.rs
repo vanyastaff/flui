@@ -31,6 +31,7 @@ use flui_view::dev_agent::WindowLease;
 use super::agent_events::{FrameCut, ReaderWakes, SettledFrame};
 use super::agent_held::{Frameless, Pass};
 use super::agent_inspect::StagedLayerRead;
+use super::agent_perf::{FrameFact, WindowTimeLine};
 use super::{DrainReport, UiRuntime};
 use crate::frame_failure::{FrameFailureDetail, FrameFailureReport};
 use crate::presentation::PresentationState;
@@ -100,6 +101,23 @@ pub(crate) trait AgentSide {
     /// Frame `number` of `presentation`, which was told as presented, was lost: that is told in
     /// its place. Only readers' wakers run, contained.
     fn frame_lost(&self, presentation: &PresentationState, number: u64);
+
+    /// The GPU answered how long the frame `presentation` handed over under `epoch` ran on it: the
+    /// time is kept for the event of the frame that follows. Runs no code the runtime does not own.
+    fn frame_timed_on_gpu(
+        &self,
+        presentation: &PresentationState,
+        epoch: flui_foundation::FrameEpoch,
+        took: web_time::Duration,
+    );
+
+    /// Whether a perf span of `presentation` holds a time line (ADR-0603): its sink then keeps
+    /// the timings of each frame's raster steps and GPU passes.
+    fn times_frames(&self, presentation: &PresentationState) -> bool;
+
+    /// The frame path learned `fact` about a frame of `presentation`: the window's time line,
+    /// where a span holds one, writes it. Runs no code the runtime does not own.
+    fn frame_fact(&self, presentation: &PresentationState, fact: FrameFact);
 
     /// A frame settled, or was found faulty, after its turn: the waits agents parked that hold
     /// without reading settledness see what it told.
@@ -265,6 +283,25 @@ impl AgentSide for AgentOwnerSide {
 
     fn frame_lost(&self, presentation: &PresentationState, number: u64) {
         presentation.emit_lost_frame(number);
+    }
+
+    fn frame_timed_on_gpu(
+        &self,
+        presentation: &PresentationState,
+        epoch: flui_foundation::FrameEpoch,
+        took: web_time::Duration,
+    ) {
+        presentation.note_gpu_time(epoch, took);
+    }
+
+    fn times_frames(&self, presentation: &PresentationState) -> bool {
+        WindowTimeLine::of(presentation).is_some()
+    }
+
+    fn frame_fact(&self, presentation: &PresentationState, fact: FrameFact) {
+        if let Some(time_line) = WindowTimeLine::of(presentation) {
+            time_line.learn(fact);
+        }
     }
 
     fn after_settlement(&self, ui_runtime: &UiRuntime) {

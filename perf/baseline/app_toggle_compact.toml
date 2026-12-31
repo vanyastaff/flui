@@ -3,9 +3,9 @@
 # counts, not timings.
 
 [app_toggle_compact]
-allocated_bytes = 556376
-allocations = 2881
-elements = 739
-instructions = 10130192
+allocated_bytes = 542996
+allocations = 2794
+elements = 740
+instructions = 8024618
 reallocations = 98
-render_objects = 369
+render_objects = 370

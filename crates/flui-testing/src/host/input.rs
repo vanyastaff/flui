@@ -41,29 +41,42 @@ impl HeadlessHost {
     ///
     /// As [`dispatch`](Self::dispatch).
     pub fn dispatch_to(&self, window: HeadlessWindowId, input: PlatformInput) {
-        self.dispatch_on_to(window.0, flui_interaction::ids::InputSurface::Window, input);
+        let _ = self.dispatch_on_to(window.0, flui_interaction::ids::InputSurface::Window, input);
+    }
+
+    /// [`dispatch`](Self::dispatch) one key event, and whether the application took it: a host
+    /// leaves the platform's own answer to a key that nothing took.
+    ///
+    /// # Panics
+    ///
+    /// As [`dispatch`](Self::dispatch).
+    pub fn dispatch_key(&self, event: flui_platform::input::keyboard::KeyEvent) -> bool {
+        self.dispatch_on_to(
+            self.primary_window().0,
+            flui_interaction::ids::InputSurface::Window,
+            PlatformInput::Keyboard(event),
+        )
     }
 
     /// [`dispatch`](Self::dispatch) as `surface` of `presentation`'s window.
+    /// Whether something there took it.
     fn dispatch_on_to(
         &self,
         presentation: PresentationId,
         surface: flui_interaction::ids::InputSurface,
         input: PlatformInput,
-    ) {
+    ) -> bool {
         // A real host routes nothing to a window that closed.
         if !self.is_open(HeadlessWindowId(presentation)) {
-            return;
+            return false;
         }
-        self.ui_runtime().enter(|ui_runtime| {
+        let taken = self.ui_runtime().enter(|ui_runtime| {
             // Each step is contained on its own, so a panic in one still runs
             // the next: a move handler the flush runs can queue an arena
             // verdict and panic, and the drain still delivers that verdict.
             // The first panic resumes once all three are done.
             let mut first = FirstPanic::new();
-            let _: Option<()> = first.contain(|| {
-                ui_runtime.handle_input_on(presentation, surface, input);
-            });
+            let taken = first.contain(|| ui_runtime.handle_input_on(presentation, surface, input));
             let mut later = FirstPanic::new();
             let _: Option<()> = later.contain(|| {
                 if !ui_runtime.gestures().is_resampling_enabled() {
@@ -81,10 +94,12 @@ impl HeadlessHost {
             }
             first.absorb(later);
             first.resume();
+            taken.unwrap_or(false)
         });
         // The dispatch is over: the OS drag sessions it decided on start here,
         // as a host's outermost callback starts them (ADR-0211 §7).
         self.ui_runtime().enter_pending_os_drags();
+        taken
     }
 
     /// Set exactly this window's presentation policy through the runtime owner.

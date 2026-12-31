@@ -5,7 +5,7 @@ use flui_foundation::panic::FirstPanic;
 
 use super::content::BoundaryContent;
 use super::id::NodeKey;
-use super::table::{Spares, Table, TableCost};
+use super::table::{Spares, Table};
 
 /// What a pass looks for in a content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,12 +33,11 @@ impl Feature {
 }
 
 /// The nodes whose content holds one of each [`Feature`], by slot, attached or not.
+///
+/// A table is written as a node comes to hold its feature or holds it no more: a patch that does
+/// neither copies the roots alone.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Holders([Table<NodeKey>; Feature::ALL.len()]);
-
-/// What the tables of [`Holders`] nobody reads any more held alone, for the next writes.
-#[derive(Debug, Default)]
-pub(crate) struct HolderSpares([Spares<NodeKey>; Feature::ALL.len()]);
 
 impl Holders {
     /// The nodes that hold `feature`, by slot.
@@ -51,64 +50,103 @@ impl Holders {
         self.0[feature as usize].get(node.table_key()) == Some(&node)
     }
 
-    /// Adds `node`, whose content is `content`.
+    /// Adds `node`, whose content is `content`, to the tables that do not have it yet.
     pub(crate) fn insert(
         &mut self,
         node: NodeKey,
         content: &BoundaryContent,
-        cost: &mut TableCost,
+        spares: &mut Spares<NodeKey>,
     ) {
         for feature in Feature::ALL {
-            if content.holds(feature) {
-                self.0[feature as usize].insert(node.table_key(), node, cost);
+            if content.holds(feature) && !self.contains(feature, node) {
+                self.0[feature as usize].insert(node.table_key(), node, spares);
             }
         }
     }
 
-    /// Takes out `node`, whose content was `content`.
+    /// Takes `node`, whose content was `before`, out of every table but those `after` keeps it in.
     pub(crate) fn remove(
         &mut self,
         node: NodeKey,
-        content: &BoundaryContent,
-        cost: &mut TableCost,
+        before: &BoundaryContent,
+        after: Option<&BoundaryContent>,
+        spares: &mut Spares<NodeKey>,
     ) {
         for feature in Feature::ALL {
-            if content.holds(feature) {
-                self.0[feature as usize].remove(node.table_key(), cost);
+            if before.holds(feature) && !after.is_some_and(|after| after.holds(feature)) {
+                self.0[feature as usize].remove(node.table_key(), spares);
             }
         }
     }
 
-    pub(crate) fn lend_spares(&mut self, spares: &mut HolderSpares) {
-        for (table, spares) in self.0.iter_mut().zip(&mut spares.0) {
-            table.lend_spares(spares);
-        }
-    }
-
-    pub(crate) fn return_spares(&mut self, spares: &mut HolderSpares) {
-        for (table, spares) in self.0.iter_mut().zip(&mut spares.0) {
-            table.return_spares(spares);
-        }
-    }
-
-    pub(crate) fn harvest(self, spares: &mut HolderSpares, failed: &mut FirstPanic) {
-        for (table, spares) in self.0.into_iter().zip(&mut spares.0) {
+    pub(crate) fn harvest(self, spares: &mut Spares<NodeKey>, failed: &mut FirstPanic) {
+        for table in self.0 {
             table.harvest(spares, failed);
         }
     }
 }
 
-impl HolderSpares {
-    /// Moves `other`'s spares in, up to each cap; the rest are freed.
-    pub(crate) fn absorb(&mut self, other: &mut Self) {
-        for (own, other) in self.0.iter_mut().zip(&mut other.0) {
-            own.absorb(other);
-        }
+#[cfg(test)]
+mod tests {
+    use flui_foundation::RenderId;
+    use flui_foundation::geometry::Matrix4;
+
+    use super::*;
+    use crate::layer::{Effect, FollowerLayer, TransformLayer};
+    use crate::link::LayerLink;
+    use crate::scene::id::SceneNodeId;
+    use crate::scene::owner::SceneOwner;
+    use crate::scene::table::TableCost;
+
+    fn under(effect: Effect) -> BoundaryContent {
+        let mut content = BoundaryContent::builder();
+        content.push_effect(effect, RenderId::new(1), 0);
+        content.pop_effect();
+        content.finish()
     }
 
-    /// Spares held, of every kind.
-    #[cfg(feature = "testing")]
-    pub(crate) fn len(&self) -> usize {
-        self.0.iter().map(Spares::len).sum()
+    /// A node that holds a feature before and after a patch leaves its table as it is; one that
+    /// comes to hold it or holds it no more writes that table alone, in the nodes of a version
+    /// nobody reads any more where there are some.
+    #[test]
+    fn a_table_is_written_as_a_node_comes_and_goes() {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let [first, second] = std::array::from_fn(|_| SceneNodeId::key(writer.mint_node()));
+        let follower = under(Effect::from(FollowerLayer::new(LayerLink::new())));
+        let plain = under(Effect::from(TransformLayer::at_rest(Matrix4::IDENTITY)));
+        let mut spares = Spares::default();
+
+        let mut before = Holders::default();
+        before.insert(first, &plain, &mut spares);
+        assert_eq!(spares.take_cost(), TableCost::default());
+        before.insert(first, &follower, &mut spares);
+        assert_ne!(spares.take_cost(), TableCost::default());
+
+        let mut after = before.clone();
+        after.remove(first, &follower, Some(&follower), &mut spares);
+        after.insert(first, &follower, &mut spares);
+        assert_eq!(
+            spares.take_cost(),
+            TableCost::default(),
+            "it still holds it"
+        );
+
+        after.insert(second, &follower, &mut spares);
+        assert_eq!(before.of(Feature::Follower).collect::<Vec<_>>(), [first]);
+        assert_eq!(
+            after.of(Feature::Follower).collect::<Vec<_>>(),
+            [first, second]
+        );
+
+        let mut failed = FirstPanic::default();
+        before.harvest(&mut spares, &mut failed);
+        assert_eq!(spares.len(), 1, "the leaf it held alone");
+        let mut next = after.clone();
+        next.remove(first, &follower, Some(&plain), &mut spares);
+        assert_eq!(spares.len(), 0, "written in it");
+        assert_eq!(next.of(Feature::Follower).collect::<Vec<_>>(), [second]);
+        assert_eq!(after.of(Feature::Follower).count(), 2);
+        failed.resume();
     }
 }

@@ -156,6 +156,7 @@ fn read(config: &AppConfig) -> Option<wire::AppConfigReading> {
         icon: _,
         position: _,
         excluded_from_capture: _,
+        window_material: _,
         os_options: _,
         debug_overlays: _,
         frame_latency: _,
@@ -166,6 +167,8 @@ fn read(config: &AppConfig) -> Option<wire::AppConfigReading> {
         background: _,
         frame_failure_detail: _,
         memory_budget: _,
+        #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+            kept_answers_limit: _,
         // The application's own code and data, which the reading does not count either.
         executors: _,
         #[cfg(not(target_arch = "wasm32"))]

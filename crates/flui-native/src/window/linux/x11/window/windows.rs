@@ -4,8 +4,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::capability::{ForwardToken, WayBack};
 use flui_platform::{
@@ -27,10 +28,12 @@ use super::popups::Popups;
 use super::present_events::{Completed, PresentEvents, initialize_present};
 use super::screen::{LitScreen, initialize_screen_saver};
 use super::sync::{SyncCounters, initialize_sync};
-use super::{NativeWindow, Record, WindowAtoms, X11Window};
+use super::to_map::ToMap;
+use super::{FixedSize, NativeWindow, Record, WindowAtoms, X11Window};
 use crate::executor::NativeExecutor;
 use crate::host::WindowPositions;
 use crate::host_window::HostWindow;
+use crate::input::regions::presses::DOUBLE_CLICK_INTERVAL;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
 use crate::owner::frame_hold::FrameHold;
@@ -109,6 +112,9 @@ pub struct X11Windows {
     pub(super) popups_owed: Cell<bool>,
     pub(super) appearance: Cell<Brightness>,
     pub(super) saves_energy: Cell<bool>,
+    /// How long the desktop lets a double click take, on a title bar an
+    /// application draws as on its content.
+    pub(super) double_click: Cell<Duration>,
     /// The window that had the focus last, whether or not it still has: the
     /// one a forwarded launch brings forward.
     last_focused: Cell<Option<WindowId>>,
@@ -194,6 +200,7 @@ impl X11Windows {
             popups_owed: Cell::new(false),
             appearance: Cell::new(Brightness::Light),
             saves_energy: Cell::new(false),
+            double_click: Cell::new(DOUBLE_CLICK_INTERVAL),
             last_focused: Cell::new(None),
             forwarded_activation: Cell::new(None),
             way_back: RefCell::default(),
@@ -444,6 +451,9 @@ impl X11Windows {
         let events = EventMask::STRUCTURE_NOTIFY
             | EventMask::PROPERTY_CHANGE
             | EventMask::FOCUS_CHANGE
+            // The keys down as the focus or the pointer comes, or a grab of
+            // the keyboard ends.
+            | EventMask::KEYMAP_STATE
             | EventMask::VISIBILITY_CHANGE
             | EventMask::EXPOSURE;
         let owner_xid = options
@@ -536,7 +546,11 @@ impl X11Windows {
             record: RefCell::new(Record {
                 title: options.title.clone(),
                 constraints,
-                resizable: options.resizable,
+                fixed: (!options.resizable)
+                    .then(|| FixedSize::At(Size::new(i32::from(width), i32::from(height)))),
+                limits_lifted: false,
+                to_map: ToMap::opening(position.is_some()),
+                level_asked: None,
                 // No title bar of the application's here yet: one asked for
                 // opens with the system's frame.
                 frame: options.frame,
@@ -554,6 +568,7 @@ impl X11Windows {
                 support,
                 scale,
                 hints_rescaled: false,
+                kept_through_rescale: None,
                 resize_increments: None,
                 aspect_ratio: None,
                 asks_attention: false,
@@ -586,7 +601,7 @@ impl X11Windows {
             tracing::warn!(%error, "an X11 window opens without its icon");
         }
         if opens_in != WindowMode::Normal {
-            window.seed_mode(opens_in);
+            window.map_in_mode(opens_in);
         }
         self.roster
             .add(id, Rc::clone(&window))
@@ -606,9 +621,9 @@ impl X11Windows {
         );
         window.input.window_opened(target);
         // Mapped now unless it waits for its first frame or the application
-        // asked for it hidden; one opened in a mode has it in its properties
-        // by now.
+        // asked for it hidden.
         if options.visible && !plan.hidden_until_first_frame {
+            window.it_is_on_its_way();
             window.map();
         }
         if let Err(error) = xcb.flush() {
@@ -942,9 +957,15 @@ impl LoopWindows for X11Windows {
         self.mark_all();
     }
 
-    fn observe_preferences(&self, preferences: &dyn LinuxPreferences) {
+    fn observe_preferences(
+        &self,
+        preferences: &dyn LinuxPreferences,
+        double_click: Option<Duration>,
+    ) {
         // The next frame of each window goes by it.
         self.saves_energy.set(preferences.saves_energy());
+        self.double_click
+            .set(double_click.unwrap_or(DOUBLE_CLICK_INTERVAL));
         let appearance = preferences.appearance();
         let changed = self.appearance.replace(appearance) != appearance;
         if changed {

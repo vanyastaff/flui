@@ -33,6 +33,7 @@ fn spec(spans: &Spans, max_width: f32) -> ParagraphSpec<'_> {
         wrap: TextWrap::Wrap,
         overflow: TextOverflow::Visible,
         hyphens: Hyphens::Manual,
+        word_break: crate::typography::WordBreak::Normal,
         indent: TextIndent::None,
         max_height: None,
     }
@@ -189,6 +190,7 @@ fn the_widest_line_is_the_widest_kept_line() {
                     wrap: TextWrap::Wrap,
                     overflow,
                     hyphens: Hyphens::Manual,
+                    word_break: crate::typography::WordBreak::Normal,
                     indent,
                     max_height: None,
                 })
@@ -218,9 +220,9 @@ fn a_painted_paragraph_shares_its_shaping_text() {
     let mut ctx = TextContext::new(&fonts);
     let layout = ctx.shape(&spec(&words, 400.0)).expect("the fixture shapes");
     let painted = layout.to_shaped();
-    assert!(std::sync::Arc::ptr_eq(&painted.text, &layout.shaping.text));
+    assert!(painted.text.as_ptr() == layout.shaping.text.as_ptr());
     assert_eq!(painted.text(), "Some words that wrap here");
-    let text = std::sync::Arc::clone(&layout.shaping.text);
+    let text = layout.shaping.text.clone();
     let narrow = ctx
         .relayout(
             &spec(&words, 60.0),
@@ -230,10 +232,10 @@ fn a_painted_paragraph_shares_its_shaping_text() {
         .expect("the fixture breaks again");
     assert!(narrow.metrics().line_count > 1, "the fixture wraps at 60");
     assert!(
-        std::sync::Arc::ptr_eq(&narrow.shaping.text, &text),
+        narrow.shaping.text.as_ptr() == text.as_ptr(),
         "breaking again keeps the text"
     );
-    assert!(std::sync::Arc::ptr_eq(&narrow.to_shaped().text, &text));
+    assert!(narrow.to_shaped().text.as_ptr() == text.as_ptr());
 }
 
 /// A `before` shaped from other spans is shaped again, never broken

@@ -86,8 +86,8 @@ pub(crate) fn a_transform_that_shrinks_leaves_out_the_same_clean_child() {
     let done = stage.owner.counters().since(before);
     assert_eq!(
         (done.nodes_painted, done.nodes_measured),
-        (3, 0),
-        "the window, the node that shrinks and the strip it shows, by the reaches kept"
+        (2, 0),
+        "the window and the node that shrinks: the strip it shows is clean, and the other is left out by its reach"
     );
     assert_eq!(mount(&scale).frame(), shown, "as a first paint has it");
 }
@@ -106,7 +106,7 @@ pub(crate) fn between_clips_that_share_no_point_a_transform_shows_nothing() {
     })
     .label("turned")
     .child(strips.next());
-    let scaled = box_node(RenderTransform::scale(0.5, 0.5))
+    let scaled = box_node(Mounted::new(RenderTransform::scale(0.5, 0.5)))
         .label("scaled")
         .child(strips.next());
     let between = drawn(|ctx| {
@@ -386,10 +386,13 @@ pub(crate) fn what_a_row_recorded_for_no_scene_drops_with_the_pipeline_free() {
             ..Lending::OUT_OF_VIEW
         },
         Lending {
-            name: "a paragraph drawn again by a row that owes nothing and stands where it was",
-            record: write,
+            name: "a paragraph drawn again by a row above a strip that changed",
+            record: |ctx, drops| {
+                write(ctx, drops);
+                ctx.paint_child(0);
+            },
             drops: [0, 1],
-            marked: "strip2",
+            marked: "strip0",
             in_view: true,
             ..Lending::OUT_OF_VIEW
         },

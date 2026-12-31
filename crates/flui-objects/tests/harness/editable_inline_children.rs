@@ -12,6 +12,7 @@ use flui_painting::text_boundaries;
 use flui_painting::typography::{PlaceholderSpan, TextPosition, TextStyle};
 use flui_painting::{DrawOp, TextLayoutError};
 use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{
     BoxQueryRun as _, FrameRun, Probe, RenderReads as _, RenderTester, TreeNode, box_node,
     update_render_object,
@@ -19,7 +20,6 @@ use flui_rendering::testing::{
 use flui_rendering::traits::RenderBox as _;
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition, ViewportOffset as _};
 use flui_rendering::{RenderError, RenderUpdateImpact};
-use flui_semantics::TextRun;
 
 use super::inline_children::{Asked, CHILDREN, Chip, near};
 
@@ -305,7 +305,7 @@ pub(super) fn harness_editable_offsets_agree_beside_a_multi_unit_character() {
             .get(root)
             .and_then(|node| node.config().text_content());
         let runs = content.expect("the field publishes its text").runs();
-        let bytes: Vec<_> = runs.iter().map(TextRun::byte_range).collect();
+        let bytes: Vec<_> = runs.map(|run| run.byte_range()).collect();
         assert_eq!(bytes.first().map(|run| run.start), Some(0), "{lines:?}");
         assert_eq!(
             bytes.last().map(|run| run.end),
@@ -402,7 +402,10 @@ pub(super) fn harness_editable_child_scrolled_out_takes_no_press_it_reaches_for(
     let asked = moved.asked();
     let field = box_node(field(&format!("*{words}"), FieldLines::ONE))
         .label("field")
-        .child(box_node(RenderTransform::translate(50.0, 0.0)).child(box_node(moved).label("c0")));
+        .child(
+            box_node(Mounted::new(RenderTransform::translate(50.0, 0.0)))
+                .child(box_node(moved).label("c0")),
+        );
     let mut run = RenderTester::mount(field)
         .with_constraints(room(100.0))
         .run_frame();

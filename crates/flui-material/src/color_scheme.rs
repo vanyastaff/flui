@@ -191,7 +191,8 @@ pub struct ColorScheme {
     /// [`inverse_surface`](Self::inverse_surface).
     pub inverse_primary: Color,
 
-    /// The tint applied to surfaces to indicate elevation.
+    /// The palette's tint of a raised surface. No surface of this crate applies it: see
+    /// [`Material`](crate::Material)'s "No surface tint".
     ///
     /// Set to the same color as `primary` in both baseline tables.
     pub surface_tint: Color,

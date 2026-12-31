@@ -677,6 +677,16 @@ define_class!(
                 self.deliver(event);
             });
         }
+
+        /// AppKit asks which cursor the view under the mouse shows: as the mouse comes to the
+        /// view, and once a menu closed over it or a view under it came or went. `NSResponder`'s
+        /// own answer is the arrow, in place of the one the page chose last.
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, event: &NSEvent) {
+            os_entry("cursorUpdate:", (), AfterPanic::Answer(|()| ()), || {
+                self.show_cursor_at(event);
+            });
+        }
     }
 
     /// Drawing and appearance.
@@ -1225,6 +1235,14 @@ impl FluiContentView {
         self.ivars().input.is_over_a_native_view(at)
     }
 
+    /// Show the page's cursor again for `event`, a `cursorUpdate:`, unless the mouse is over a native
+    /// view, which shows its own.
+    fn show_cursor_at(&self, event: &NSEvent) {
+        if !self.is_over_a_native_view(self.convertPoint_fromView(event.locationInWindow(), None)) {
+            self.content().show_cursor_again();
+        }
+    }
+
     /// The view's backing layer, a [`FluiMetalLayer`] (`makeBackingLayer`).
     fn backing_layer(&self) -> Option<Retained<AnyObject>> {
         // SAFETY: `layer` takes no argument and answers the view's backing
@@ -1391,7 +1409,8 @@ pub(crate) fn present_with_transaction(view: &FluiContentView) {
     view.present_with_transaction(true);
 }
 
-/// Show `cursor` over `view`, and again each time the mouse comes back to it from a native view,
+/// Show `cursor` over `view`, and again each time AppKit asks (`cursorUpdate:`) and each time the
+/// mouse comes back to it from a native view,
 /// which shows its own.
 pub(crate) fn show_cursor(view: &FluiContentView, cursor: &NSCursor) {
     let context = view.ivars();
@@ -1467,10 +1486,11 @@ pub(crate) fn is_press(event: &NSEvent) -> bool {
     )
 }
 
-/// Have AppKit deliver mouse-moved, entered and exited events to `view` while
+/// Have AppKit deliver mouse-moved, entered, exited and cursor events to `view` while
 /// its window is key. The view retains the tracking area for its life.
 pub(crate) fn enable_mouse_tracking(view: &NSView) {
-    track_the_mouse(view, NSTrackingAreaOptions::ActiveInKeyWindow);
+    let active = NSTrackingAreaOptions::ActiveInKeyWindow | NSTrackingAreaOptions::CursorUpdate;
+    track_the_mouse(view, active);
 }
 
 /// Have AppKit deliver the mouse's moves over `view`, and its coming and going, while `active`

@@ -2,22 +2,28 @@
 //! [`Material`] surface.
 
 use flui_sdk::foundation::CreationSite;
-use flui_sdk::geometry::Size;
+use flui_sdk::geometry::{EdgeInsets, Size};
 use flui_sdk::painting::AlignmentDirectional;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::typography::{TextOverflow, TextStyle};
+use flui_sdk::platform::SystemUiOverlayStyle;
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment};
 use flui_sdk::semantics::HeadingLevel;
+use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, Center, Column, ConstrainedBox, DefaultTextStyle, Expanded, Flexible, IconTheme,
-    IconThemeData, PageHandle, Positioned, PreferredSizeView, Row, SafeArea, Semantics, SizedBox,
-    Spacer, Stack,
+    Align, AnnotatedRegion, Center, Column, ConstrainedBox, DefaultTextLimits, DefaultTextStyle,
+    Expanded, Flexible, Icon, IconData, IconTheme, IconThemeData, Padding, PageHandle, Positioned,
+    PreferredSizeView, Row, SafeArea, Semantics, SizedBox, Spacer, Stack, WidgetsLocalizations,
 };
 
+use crate::ambient_strings::localized;
 use crate::back_button::BackButton;
+use crate::drawer::DrawerHandle;
+use crate::icon_button::IconButton;
 use crate::material::Material;
+use crate::scaffold::ScaffoldScope;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
 
@@ -29,6 +35,10 @@ pub const DEFAULT_TOOLBAR_HEIGHT: f64 = 56.0;
 /// this crate (see [`AppBar`]'s docs' deferred list), so this constant is the only
 /// width the slot ever takes.
 const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
+
+/// The room on each side of the title, Flutter's `NavigationToolbar.kMiddleSpacing`
+/// (3.50.2, `widgets/navigation_toolbar.dart:39`).
+const TITLE_SPACING: f64 = 16.0;
 
 /// A Material app bar: a `leading` / `title` / `actions` toolbar painted on a
 /// [`Material`] surface, sized to [`toolbar_height`](Self::toolbar_height) and
@@ -75,6 +85,15 @@ const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
 /// **Named limitation**: the centered macOS behavior waits for a
 /// platform-adaptive seam; today every platform gets the
 /// Android/Linux/Windows answer.
+///
+/// ## A long or a large title
+///
+/// The title's text takes one line and ends at an ellipsis where the room ends, and it grows with the
+/// user's text size as far as that line stands within the toolbar, whose height is fixed, where the
+/// system answers each size by itself as well as where one factor scales them all: with the
+/// default style and height, to twice its size. Flutter stops a title at 1.34 whatever the bar
+/// (`flutter/flutter@ae9b586 packages/flutter/lib/src/material/app_bar.dart:44`). A `Text` that names its own limits
+/// keeps them.
 ///
 /// ## `bottom`: a fixed-height slot below the toolbar
 ///
@@ -126,30 +145,34 @@ const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
 ///   of the body under the bar.
 /// - `flexibleSpace` — stacked behind the toolbar+bottom; no consumer or
 ///   support for it here yet.
-/// - **Named limitation: no shadow suppression at a nonzero elevation.**
-///   The M3 app bar casts no shadow even when an explicit `elevation`
-///   override raises it above `0`: its shadow and surface-tint colors are
-///   transparent, and the surface communicates elevation through a tonal
-///   color shift instead (M3's elevation overlay), not a drop shadow.
-///   [`crate::Material`] has no `shadow_color` setter yet (see [`Material`]'s
-///   docs' `surfaceTintColor` section for the matching gap), so this
-///   this crate cannot suppress it — an `AppBar::new().elevation(4.0)` here
-///   casts a real shadow the M3 spec would not. Revisit once `Material` grows
-///   `shadow_color`.
 ///
-/// ## Implied leading: a `BackButton`, no `DrawerButton`
+/// ## The icons of the status bar
 ///
-/// When `leading` is unset and `automatically_imply_leading` is set, the
-/// Material spec synthesizes a drawer button if the enclosing `Scaffold` has
-/// a drawer, else a back/close button if the enclosing route can be
-/// dismissed. `resolve_leading` asks the route this `AppBar` is on: a
+/// The bar names the [`SystemUiOverlayStyle`] that is seen on its background; an
+/// [`AnnotatedRegion`] of the same type inside it, over the middle of its top edge, goes before it.
+///
+/// ## Shadow
+///
+/// The M3 bar casts no shadow at any elevation: its default
+/// [`shadow_color`](Self::shadow_color) is transparent. An
+/// `AppBar::new().elevation(4.0)` shows one once it names a color.
+///
+/// ## Implied buttons: the drawer's, else the way back
+///
+/// When `leading` is unset and `automatically_imply_leading` is set, the bar
+/// shows a menu button that opens the drawer of the enclosing
+/// [`Scaffold`](crate::Scaffold), if it has one, else a back button if the
+/// enclosing route can be dismissed. A bar with no actions shows the same
+/// button at its end for the scaffold's end drawer, unless
+/// [`automatically_imply_actions`](Self::automatically_imply_actions) is
+/// unset. `resolve_leading` asks the route this `AppBar` is on: a
 /// [`PageHandle`] above it that reports [`PageHandle::can_pop`] (Flutter's
 /// `ModalRoute.impliesAppBarDismissal`) implies a [`crate::BackButton`]. The
 /// answer is per route, so a covered page's own app bar at the bottom of the
 /// stack shows none, and it follows the stack: the route's entry rebuilds
 /// when a route is added or removed below it. **Named limitation:** always a
 /// back button, never a close button (no fullscreen-dialog support to pick
-/// that branch) or drawer button (the bar does not read the `Scaffold`'s drawer).
+/// that branch).
 ///
 /// ## The leading slot is a fixed `LEADING_WIDTH`, not the leading widget's own intrinsic size
 ///
@@ -167,12 +190,16 @@ const LEADING_WIDTH: f64 = DEFAULT_TOOLBAR_HEIGHT;
 pub struct AppBar {
     leading: Option<BoxedView>,
     automatically_imply_leading: bool,
+    automatically_imply_actions: bool,
     title: Option<BoxedView>,
+    title_spacing: f64,
     actions: Vec<BoxedView>,
     toolbar_height: f64,
     background_color: Option<Color>,
     foreground_color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
+    system_overlay_style: Option<SystemUiOverlayStyle>,
     bottom: Option<BoxedView>,
     /// A widget painted behind the toolbar and above this bar's own
     /// [`Material`] — the flexible-space slot. Inert at the
@@ -199,12 +226,16 @@ impl AppBar {
         Self {
             leading: None,
             automatically_imply_leading: true,
+            automatically_imply_actions: true,
             title: None,
+            title_spacing: TITLE_SPACING,
             actions: Vec::new(),
             toolbar_height: DEFAULT_TOOLBAR_HEIGHT,
             background_color: None,
             foreground_color: None,
             elevation: None,
+            shadow_color: None,
+            system_overlay_style: None,
             bottom: None,
             flexible_space: None,
             bottom_preferred_height: 0.0,
@@ -220,14 +251,22 @@ impl AppBar {
         self
     }
 
-    /// Whether a [`crate::BackButton`] is synthesized into the leading slot
-    /// when [`Self::leading`] is unset and a poppable
-    /// route is above it ([`PageHandle::can_pop`]).
-    /// Defaults to `true`. See [`AppBar`]'s "Implied leading" section
-    /// for the narrowed condition this crate checks.
+    /// Whether the bar puts a button of its own into the leading slot when
+    /// [`Self::leading`] is unset: the scaffold's drawer button, else a
+    /// [`crate::BackButton`] on a route that can pop
+    /// ([`PageHandle::can_pop`]). Defaults to `true`. See [`AppBar`]'s
+    /// "Implied buttons" section.
     #[must_use]
     pub fn automatically_imply_leading(mut self, automatically_imply_leading: bool) -> Self {
         self.automatically_imply_leading = automatically_imply_leading;
+        self
+    }
+
+    /// Whether a bar with no [`actions`](Self::actions) shows a button for the
+    /// scaffold's end drawer. Defaults to `true`.
+    #[must_use]
+    pub fn automatically_imply_actions(mut self, automatically_imply_actions: bool) -> Self {
+        self.automatically_imply_actions = automatically_imply_actions;
         self
     }
 
@@ -236,6 +275,20 @@ impl AppBar {
     #[must_use]
     pub fn title(mut self, title: impl IntoView) -> Self {
         self.title = Some(title.into_view().boxed());
+        self
+    }
+
+    /// The room before and after the title, between it and the leading slot, the
+    /// actions or the bar's own edge. 16 by default; `0.0` lets the title, such as a
+    /// search field, fill the space. A spacing that is not finite or is negative is
+    /// the default.
+    #[must_use]
+    pub fn title_spacing(mut self, spacing: f64) -> Self {
+        self.title_spacing = if spacing.is_finite() && spacing >= 0.0 {
+            spacing
+        } else {
+            TITLE_SPACING
+        };
         self
     }
 
@@ -275,6 +328,23 @@ impl AppBar {
     #[must_use]
     pub fn elevation(mut self, elevation: f64) -> Self {
         self.elevation = Some(elevation);
+        self
+    }
+
+    /// Overrides the color of the shadow the elevation casts. Defaults to
+    /// transparent: the M3 bar casts no shadow at any elevation.
+    #[must_use]
+    pub fn shadow_color(mut self, color: Color) -> Self {
+        self.shadow_color = Some(color);
+        self
+    }
+
+    /// Sets the icons of the status bar over this bar. By default they are those seen on its
+    /// background, and a background one sees through is read over the theme's surface: name them
+    /// where a picture lies under the bar or in its flexible space.
+    #[must_use]
+    pub fn system_overlay_style(mut self, style: SystemUiOverlayStyle) -> Self {
+        self.system_overlay_style = Some(style);
         self
     }
 
@@ -324,6 +394,10 @@ impl std::fmt::Debug for AppBar {
                 "automatically_imply_leading",
                 &self.automatically_imply_leading,
             )
+            .field(
+                "automatically_imply_actions",
+                &self.automatically_imply_actions,
+            )
             .field("has_title", &self.title.is_some())
             .field("action_count", &self.actions.len())
             .field("toolbar_height", &self.toolbar_height)
@@ -334,13 +408,14 @@ impl std::fmt::Debug for AppBar {
 
 /// [`AppBar`]'s theme-resolved colors and text styles — the M3 defaults
 /// applied to the caller's overrides, then coalesced. Factored out of [`AppBar::build`] so the
-/// resolution itself (a pure function of a [`ThemeData`] and the three
+/// resolution itself (a pure function of a [`ThemeData`] and the four
 /// override fields) is directly unit-testable without mounting a widget
 /// tree — see this module's tests.
 struct ResolvedAppBarStyle {
     background_color: Color,
     foreground_color: Color,
     elevation: f64,
+    shadow_color: Color,
     /// The **toolbar-wide** ambient text style. Always the M3 default recolored
     /// to `foreground_color`; FLUI has no toolbar-text-style widget/theme
     /// override slot yet (named deferral — nothing reads one). [`AppBar::build`]
@@ -378,6 +453,7 @@ fn resolve_style(
     background_color: Option<Color>,
     foreground_color: Option<Color>,
     elevation: Option<f64>,
+    shadow_color: Option<Color>,
 ) -> ResolvedAppBarStyle {
     let app_bar_theme = theme.app_bar_theme.as_ref();
 
@@ -391,6 +467,9 @@ fn resolve_style(
         Some(v) if v.is_finite() && v >= 0.0 => v,
         _ => 0.0,
     };
+    let shadow_color = shadow_color
+        .or_else(|| app_bar_theme.and_then(|t| t.shadow_color))
+        .unwrap_or(Color::TRANSPARENT);
     let toolbar_text_style = theme
         .text_theme
         .title_large
@@ -405,6 +484,7 @@ fn resolve_style(
         background_color,
         foreground_color,
         elevation,
+        shadow_color,
         toolbar_text_style,
         title_style,
     }
@@ -417,20 +497,20 @@ fn resolve_style(
 /// the two outcomes instead.
 enum LeadingShortCircuit {
     /// Neither the explicit-`leading` nor the `automatically_imply_leading:
-    /// false` short-circuit applies — settled state unknown without a
-    /// page lookup.
-    ConsultPage,
+    /// false` short-circuit applies: the scaffold's drawer and then the page
+    /// say which button there is, if any.
+    Imply,
     /// Already resolved: `Some` (the explicit `leading`) or `None`
     /// (suppressed by `automatically_imply_leading: false`).
     Resolved(Option<BoxedView>),
 }
 
-/// The two outcomes `resolve_leading` can settle without ever consulting a
-/// [`PageHandle`]: an explicit `leading` always wins, and
+/// The two outcomes `resolve_leading` can settle without asking the scaffold
+/// or the page: an explicit `leading` always wins, and
 /// `automatically_imply_leading: false` always suppresses the implied
 /// button. Split out as a pure, `BuildContext`-free function so this half of
 /// `resolve_leading`'s logic is unit-testable without a mounted tree; the
-/// page-consulting half needs a real `BuildContext` and is covered
+/// other half needs a real `BuildContext` and is covered
 /// end-to-end by `tests/app_bar.rs`.
 fn leading_short_circuit(
     leading: Option<&BoxedView>,
@@ -442,13 +522,13 @@ fn leading_short_circuit(
     if !automatically_imply_leading {
         return LeadingShortCircuit::Resolved(None);
     }
-    LeadingShortCircuit::ConsultPage
+    LeadingShortCircuit::Imply
 }
 
 /// Resolves the leading slot: `self.leading` verbatim if set, else a
-/// synthesized [`BackButton`] when `automatically_imply_leading` is set and
-/// the route it is on can pop — see [`AppBar`]'s "Implied
-/// leading" section.
+/// button for the scaffold's drawer or a [`BackButton`] on a route that can
+/// pop, when `automatically_imply_leading` is set: see [`AppBar`]'s "Implied
+/// buttons" section.
 fn resolve_leading(
     leading: Option<&BoxedView>,
     automatically_imply_leading: bool,
@@ -456,10 +536,79 @@ fn resolve_leading(
 ) -> Option<BoxedView> {
     match leading_short_circuit(leading, automatically_imply_leading) {
         LeadingShortCircuit::Resolved(result) => return result,
-        LeadingShortCircuit::ConsultPage => {}
+        LeadingShortCircuit::Imply => {}
+    }
+    if let Some((drawers, has)) = ScaffoldScope::drawers(ctx)
+        && has.start
+    {
+        let end = false;
+        return Some(DrawerButton { drawers, end }.boxed());
     }
     let page = PageHandle::of(ctx)?;
     page.can_pop().then(|| BackButton::new().boxed())
+}
+
+/// The button an app bar shows for a drawer of its scaffold.
+#[derive(Clone, StatelessView)]
+struct DrawerButton {
+    drawers: DrawerHandle,
+    /// Whether it opens the end drawer.
+    end: bool,
+}
+
+impl StatelessView for DrawerButton {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        // `menu` in the Material icons font.
+        let menu = IconData::new(0xE5D2).with_font_family("Material Icons");
+        let label = localized(ctx, WidgetsLocalizations::open_navigation_menu_label);
+        let (drawers, end) = (self.drawers.clone(), self.end);
+        IconButton::new(Icon::new(menu).semantic_label(label)).on_pressed(move |_ctx| {
+            if end {
+                drawers.open_end_drawer();
+            } else {
+                drawers.open_drawer();
+            }
+        })
+    }
+}
+
+/// The height of a line whose style names none, for each logical pixel of its size: enough for the
+/// fonts systems ship.
+const UNNAMED_LINE_HEIGHT: f64 = 1.4;
+
+/// The font size of a title whose style names none: the one a paragraph takes then.
+const UNNAMED_FONT_SIZE: f64 = 14.0;
+
+/// The title of an app bar in its style, on one line cut at an ellipsis, whose text grows with the
+/// user's text size as far as a line of it stands within the toolbar.
+///
+/// The bar keeps its height at every size of text, so a larger title would be cut above and below.
+/// It is a view of its own because it reads the media query where the title stands: below the bar's
+/// `SafeArea`, which took the insets the title has no need to keep clear of.
+#[derive(Clone, StatelessView)]
+struct ToolbarTitle {
+    style: TextStyle,
+    toolbar_height: f64,
+    title: BoxedView,
+}
+
+impl StatelessView for ToolbarTitle {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let line = self.style.font_size().unwrap_or(UNNAMED_FONT_SIZE)
+            * self.style.height().unwrap_or(UNNAMED_LINE_HEIGHT);
+        let one_line = DefaultTextLimits::new(1, TextOverflow::Ellipsis, self.title.clone());
+        let title = DefaultTextStyle::new(self.style.clone(), one_line);
+        let Some(mut media) = MediaQuery::maybe_of(ctx) else {
+            return title.boxed();
+        };
+        // A bar lower than the line as authored does not make the title smaller than that.
+        let largest = (self.toolbar_height / line).max(1.0);
+        if let Ok(limited) = media.text_sizing.at_most(largest) {
+            media.text_sizing = limited;
+        }
+        // Provided at every size, so that the title keeps its state when the text passes the limit.
+        MediaQuery::new(media, title).boxed()
+    }
 }
 
 impl StatelessView for AppBar {
@@ -469,6 +618,7 @@ impl StatelessView for AppBar {
             background_color,
             foreground_color,
             elevation,
+            shadow_color,
             toolbar_text_style,
             title_style,
         } = resolve_style(
@@ -476,6 +626,7 @@ impl StatelessView for AppBar {
             self.background_color,
             self.foreground_color,
             self.elevation,
+            self.shadow_color,
         );
 
         let leading = resolve_leading(self.leading.as_ref(), self.automatically_imply_leading, ctx);
@@ -508,22 +659,37 @@ impl StatelessView for AppBar {
             // screen reader can jump to it.
             toolbar_children.push(
                 Expanded::new(
-                    Align::new(AlignmentDirectional::CENTER_START).child(
-                        Semantics::new()
-                            .heading_level(HeadingLevel::H1)
-                            .child(DefaultTextStyle::new(title_style, title.clone())),
+                    Padding::new(EdgeInsets::symmetric(0.0, self.title_spacing)).child(
+                        Align::new(AlignmentDirectional::CENTER_START).child(
+                            Semantics::new()
+                                .heading_level(HeadingLevel::H1)
+                                .child(ToolbarTitle {
+                                    style: title_style,
+                                    toolbar_height: self.toolbar_height,
+                                    title: title.clone(),
+                                }),
+                        ),
                     ),
                 )
                 .boxed(),
             );
         }
-        if !self.actions.is_empty() {
+        let mut actions = self.actions.clone();
+        if actions.is_empty()
+            && self.automatically_imply_actions
+            && let Some((drawers, has)) = ScaffoldScope::drawers(ctx)
+            && has.end
+        {
+            let end = true;
+            actions.push(DrawerButton { drawers, end }.boxed());
+        }
+        if !actions.is_empty() {
             // The title takes the free space; with none, a gap does, so the
             // actions stay at the end edge.
             if self.title.is_none() {
                 toolbar_children.push(Spacer::new().boxed());
             }
-            toolbar_children.push(Row::new(self.actions.clone()).boxed());
+            toolbar_children.push(Row::new(actions).boxed());
         }
 
         let toolbar = Row::new(toolbar_children).cross_axis_alignment(CrossAxisAlignment::Center);
@@ -572,10 +738,22 @@ impl StatelessView for AppBar {
             None => safe_toolbar.boxed(),
         };
 
-        Material::new()
-            .color(background_color)
-            .elevation(elevation)
-            .child(surface_content)
+        // Flutter 3.50.4's `AppBar` names the style by its background too, but reads a transparent
+        // one as black; here the surface of the theme shows through it.
+        let ground = background_color.blend_over(theme.color_scheme.surface);
+        let bar_icons = self.system_overlay_style.unwrap_or(if ground.is_dark() {
+            SystemUiOverlayStyle::Light
+        } else {
+            SystemUiOverlayStyle::Dark
+        });
+        AnnotatedRegion::new(
+            bar_icons,
+            Material::new()
+                .color(background_color)
+                .elevation(elevation)
+                .shadow_color(shadow_color)
+                .child(surface_content),
+        )
     }
 }
 

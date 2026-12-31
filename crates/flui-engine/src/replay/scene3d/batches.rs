@@ -8,11 +8,11 @@
 //! matrix alone, draws each mesh once over the run of its batches. The
 //! batcher's vectors and tables keep their capacity across frames.
 
-use std::{num::NonZeroU64, ops::Range};
+use std::ops::Range;
 
 use rustc_hash::FxHashMap;
 
-use super::bindings::MaterialBinding;
+use super::{bent::DrawnMesh, bindings::MaterialBinding};
 
 /// How the instances of a batch are drawn. Cut-outs are last, so that the batches of a mesh that
 /// cast their whole shadow are adjacent.
@@ -32,7 +32,7 @@ pub(super) enum SurfaceKind {
 /// order: mesh first, so a mesh's batches are adjacent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct BatchKey {
-    pub(super) mesh: NonZeroU64,
+    pub(super) mesh: DrawnMesh,
     pub(super) kind: SurfaceKind,
     /// The index of the batch's binding in [`InstanceBatcher::materials`].
     pub(super) material: u32,
@@ -203,11 +203,17 @@ impl InstanceBatcher {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
     use super::{SurfaceKind::*, *};
 
     fn key(mesh: u64, material: u32, kind: SurfaceKind) -> BatchKey {
         BatchKey {
-            mesh: NonZeroU64::new(mesh).expect("a test mesh id is non-zero"),
+            mesh: DrawnMesh {
+                mesh: NonZeroU64::new(mesh).expect("a test mesh id is non-zero"),
+                bent: None,
+                is_mirrored: false,
+            },
             kind,
             material,
             double_sided: false,

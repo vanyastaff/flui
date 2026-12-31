@@ -36,7 +36,8 @@ fn square() -> TreeNode {
 impl Row {
     fn of(count: usize) -> Self {
         let links: Vec<LayerLink> = (0..count).map(|_| LayerLink::new()).collect();
-        let turning = |child| bounded(box_node(RenderTransform::identity()).child(child));
+        let turning =
+            |child| bounded(box_node(Mounted::new(RenderTransform::identity())).child(child));
         let leader =
             |&link| turning(box_node(Mounted::new(RenderLeaderLayer::new(link))).child(square()));
         let follower =
@@ -44,7 +45,7 @@ impl Row {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, _) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .children(links.iter().map(leader))
                 .children(links.iter().map(follower))
                 .child(turning(square())),
@@ -68,8 +69,8 @@ impl Row {
     }
 
     fn slide(&mut self, node: RenderId, y: f64) {
-        update_render_object::<RenderTransform>(&mut self.owner, node, |transform| {
-            transform.set_transform(Matrix4::translation(0.0, y, 0.0))
+        update_render_object::<Mounted<RenderTransform>>(&mut self.owner, node, |transform| {
+            transform.update(&mut RenderTransform::new(Matrix4::translation(0.0, y, 0.0)))
         });
     }
 

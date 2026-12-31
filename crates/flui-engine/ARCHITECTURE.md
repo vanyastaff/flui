@@ -314,7 +314,8 @@ threads share is behind a `CrossThreadMutex`.
   whether the clip cuts pixels the way a stroke's depth step assumed. One that moved is a miss.
 - **A long text is kept over a window**, the target and half of it on each side ([ADR-0562]). Its recording
   holds the lines there and is made again, at once, where the chunk can show past the window. A chunk whose
-  text lies in the window, or one in a layer without a scissor, is kept whole.
+  text lies in the window, or one under a filter that goes by all of its input, is kept whole. Inside a layer
+  the window stands around what the content can bring to the target through the filters there.
 - **A content version compares only within its lineage.** Entries of a lineage no target draws go that frame.
 
 ### Rounding to the device grid
@@ -369,6 +370,12 @@ box they fill is fitted.
   blending most modes draw in place through a shared pipeline; without it, a mode the fixed blender cannot
   give composites from a copy of the destination.
 - **A draw takes passes of its own only for itself.** Two draws that may be mixed apart are never merged.
+- **The edge of a box is measured from the centre of its pixel.** A box, a gradient, an arc, or a box filled by an
+  image or a program hands its fragments the inverse of its map and where its middle lies in the pass, both flat, and
+  the place of the pixel comes of them and of `@builtin(position)` (`placeInBox`, `shaders/include/sdf.wgsl`). A place
+  the card interpolates may be a sixteenth of a pixel off, by another amount in a pass over a part of the target, and
+  what lies beneath a side on the grid shows through. Shadows, paths and pictures between pixels still interpolate
+  theirs ([gaps](../../docs/gaps.md)).
 - **A shape thinner than a pixel covers its area**: it is drawn a pixel wide and its coverage scaled.
 - **A box pays for its edge.** A large box is two parts of one instance: a ring that measures its distance to
   the contour, and a middle that does not (`replay/quad.rs`).
@@ -384,8 +391,10 @@ box they fill is fitted.
 | Any other fill of a path, whatever shades it | tiles of its contour, covered by area at one sample, or by whole pixels where the paint asks for no anti-aliasing ([ADR-0512], [ADR-0555]) |
 | Any other stroke | the tiles of its outline ([ADR-0520]) |
 | The solid and gradient fills of a frame whose tiles would cost more than a four-sample pass | triangles, cached on the GPU ([ADR-0466], [ADR-0515]) |
-| A blend tiles have no key for | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
+| A blend tiles are not drawn in: `Plus`, one that clears outside the path on a device with one blend source, and for a gradient one mixed with a copy | triangles in a four-sample pass, bounded to its edges where that is cheaper ([ADR-0454], [ADR-0481], [ADR-0482]) |
 | A path in an image or a program that no tiles draw | triangles at one sample ([ADR-0524]) |
+| A `LineMesh` | an instance a segment over points that stay on the GPU (`record/line_cache.rs`), its width and colour in the draw's block ([ADR-0621]); by a pattern, how far along its line each point is lies beside it ([ADR-0630]) |
+| An `AreaMesh` | the triangles between the points of its outline, which stay on the GPU with them, and then the outline, which smooths the half pixel past the edge ([ADR-0623]) |
 | An image or a video | a quad on whole pixels, or one that covers its own sides where it lies between them ([ADR-0559]); the sprites of an atlas keep hard sides |
 | A drop shadow | an analytic instance, or a mask of the path's tiles blurred by the graph ([ADR-0428]) |
 
@@ -402,8 +411,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
   ([ADR-0509], [ADR-0522]). Stops are bounded, and a draw past the bound is refused, never truncated.
 - **A ramp is even points where that is exact enough** ([ADR-0525]), and its stops where it is not: a hard
   edge, few pixels a step, a recording whose table is half full.
-- **A gradient is mixed in its ramp's colour space** and dithered by at most half of an 8-bit step
-  ([ADR-0470] §4). Nothing else dithers.
+- **A gradient is mixed in its ramp's colour space** and dithered by at most 0.4 of an 8-bit step
+  ([ADR-0525] §4). Nothing else dithers.
 - **Numbers are prepared in `f64`**: a linear gradient's coefficients and a sweep's phase, so distance from the
   origin costs no precision. A radial gradient interpolates two circles ([ADR-0116]).
 
@@ -426,6 +435,8 @@ Bounds stay local: an instance holds its extents and an affine matrix, with its 
 - **The engine shapes nothing.** A paragraph arrives as the runs its recorder measured ([ADR-0416] §4).
 - **Two routes** ([ADR-0430]): at rest on the grid, up to a size, a glyph is a hinted mask; otherwise it is a
   distance field at one canonical size, so a zoom rasterises nothing new.
+- **A word along a line** has a turn for each glyph and is drawn from fields alone, and a halo is a glyph image of
+  its own, drawn as any other ([ADR-0626]).
 - **Coverage is corrected for blending in sRGB encoding**, and a colour glyph at rest draws at its device size
   ([ADR-0471], [ADR-0476]).
 - **Stripes** are given to a glyph whose place is opaque and shown pixel for pixel, once the frame is recorded
@@ -587,7 +598,7 @@ what is still held stays counted.
 | `tests/window_present.rs`, on an X server of its own | what a window shows after a frame, over the driver's own swap chain: its pixels, its size, that it hears of a present before it, and the frame's time on the GPU (Linux) |
 | `src/tests`, with `testing` | pixels read back from a local adapter, against the exact area, a reference drawing or the general route |
 | `testing::WindowRenderer`, on a standing slot | the image a window keeps, against the same scene drawn by a renderer that kept nothing |
-| The `golden` target | a frame of each render domain, on the one adapter `goldens.toml` names |
+| The `golden` target | a frame of each render domain, exactly on the adapter `goldens.toml` names, and that it looks alike on any other (ADR-0598) |
 | `painter_warm_path_allocation`, `warm_frame_allocations` | that recording, graph and tick of a warm frame allocate nothing outside wgpu |
 | `perf` | the GPU work of a warm frame, and what a window's renderer walks, records, replays and draws for a scene of 1 000 chunks, against their baselines |
 | `benches/` | where the thresholds of `region_cost` and `edge_rects` stand, and the time of a first frame |
@@ -616,10 +627,10 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 | Device grid | [ADR-0425] |
 | Clips | [ADR-0489], [ADR-0499] |
 | Coverage and blending | [ADR-0057], [ADR-0103], [ADR-0527] |
-| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555] |
+| Shapes, paths, shadows | [ADR-0427], [ADR-0428], [ADR-0466], [ADR-0512], [ADR-0515], [ADR-0520], [ADR-0555], [ADR-0621], [ADR-0623], [ADR-0630] |
 | Gradients | [ADR-0066], [ADR-0116], [ADR-0470], [ADR-0509], [ADR-0522], [ADR-0525], [ADR-0571] |
 | Images | [ADR-0115], [ADR-0431], [ADR-0457], [ADR-0474], [ADR-0477], [ADR-0501], [ADR-0559] |
-| Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528] |
+| Text | [ADR-0067], [ADR-0309], [ADR-0413], [ADR-0416], [ADR-0430], [ADR-0471], [ADR-0476], [ADR-0528], [ADR-0626] |
 | Layers, filters, backdrops | [ADR-0099], [ADR-0230], [ADR-0437], [ADR-0447], [ADR-0468], [ADR-0506] |
 | 3D scenes | [ADR-0434], [ADR-0435], [ADR-0473], [ADR-0542], [ADR-0569] |
 | External surfaces | [ADR-0444] |
@@ -724,3 +735,7 @@ The records in [`docs/adr/`](../../docs/adr/README.md) this crate follows, by su
 [ADR-0562]: ../../docs/adr/ADR-0562-a-recording-of-a-long-text-holds-the-lines-in-a-window-around-the-target.md
 [ADR-0569]: ../../docs/adr/ADR-0569-a-scene-reflects-an-environment-map-filtered-once-on-the-cpu-into-a-cube-of-one-level-for-each-roughness.md
 [ADR-0573]: ../../docs/adr/ADR-0573-every-light-of-a-3d-scene-that-casts-a-shadow-draws-it-into-its-tiles-of-one-depth-atlas.md
+[ADR-0621]: ../../docs/adr/ADR-0621-lines-made-ahead-lie-on-the-gpu-as-points-and-their-width-is-a-number-of-the-draw.md
+[ADR-0623]: ../../docs/adr/ADR-0623-an-area-is-cut-into-triangles-where-it-is-made-and-its-outline-smooths-its-edge.md
+[ADR-0626]: ../../docs/adr/ADR-0626-a-word-goes-along-a-line-and-under-a-halo-as-the-paragraph-it-is.md
+[ADR-0630]: ../../docs/adr/ADR-0630-a-dash-and-an-arrow-are-a-pattern-that-the-gpu-lays-along-a-line-by-its-length.md

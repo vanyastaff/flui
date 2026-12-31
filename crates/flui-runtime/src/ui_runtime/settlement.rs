@@ -521,6 +521,7 @@ impl UiRuntime {
                 segment: telemetry.segment,
                 submit_at,
                 cut,
+                raster: raster_counters.copied(),
             };
             // A frame that commits the current tree is through: the next dropped frame starts a
             // fresh streak. An older frame's commit leaves the streak and the paced retry a newer
@@ -529,6 +530,9 @@ impl UiRuntime {
                 let is_counted = matches!(render_verdict, SubmitVerdict::Presented);
                 let number = is_counted.then(|| producer.last_frame_number() + 1);
                 producer.record_shown_frame(epoch, number, streak_before);
+                if let Some(number) = number {
+                    producer.tell_time_line(super::FrameFact::Settled(epoch, number));
+                }
             }
             if shows_current_tree
                 && matches!(

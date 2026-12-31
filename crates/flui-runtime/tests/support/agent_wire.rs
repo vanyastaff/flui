@@ -85,6 +85,7 @@ pub(crate) fn service(
         records_native: false,
         config: None,
         serves_window_screenshot: false,
+        read_heap: None,
         token: TOKEN.to_owned(),
         epoch: "0000001".parse::<Epoch>().expect("an epoch"),
         app: AppDescription::new("counter", "headless"),
@@ -263,7 +264,7 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
                 "{written:?}"
             );
             let answered = match serde_json::from_slice::<ServerLine<Value>>(&bytes) {
-                Ok(ServerLine::Event(_)) => continue,
+                Ok(ServerLine::Event(_) | ServerLine::Queued { .. }) => continue,
                 Ok(ServerLine::Answered { id, .. }) => {
                     exchanged.answered += 1;
                     Some(id)

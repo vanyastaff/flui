@@ -71,7 +71,7 @@ pub(super) fn count(window: NonZeroU32) -> u64 {
     let thread = std::thread::current();
     let test = thread
         .name()
-        .filter(|name| *name != "main")
+        .and_then(flui_foundation::testing::running::test_on)
         .unwrap_or_else(|| {
             panic!(
                 "{INSTRUCTIONS_VARIABLE}=callgrind runs the test again by name, \

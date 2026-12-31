@@ -170,12 +170,13 @@ pub trait HostWindow: Any + sealed::Sealed + PlatformWindow {
     /// covering). Every host names its own.
     fn occluded_surface(&self) -> flui_platform::OccludedSurface;
 
-    /// Shows `color` where the window's frames do not reach. A phone's window keeps the frame of one
-    /// orientation while the system turns it to the other, and what the frame leaves of the screen
-    /// would show the system's colour. The composition root passes the colour the frames clear to
-    /// (ADR-0469) once a frame with it is on the screen, so the window opens in the host's own.
+    /// Shows `color` where the window's frames do not reach, which would show the system's colour:
+    /// beside the frame of one orientation while a phone turns to the other, in what a window grew
+    /// by before its frame came, under a native view that has painted nothing. The composition root
+    /// passes the colour the frames clear to (ADR-0469 §1), each new one once. A window with a
+    /// material shows that instead, but under a native view. A phone's system bars take the icons
+    /// that are seen on the colour, until the content asks for others (ADR-0232).
     ///
-    /// Only iOS has such a place: elsewhere the frame covers the window, or the host fills the rest
-    /// itself, and this does nothing.
+    /// It does nothing where the host has no such place, or fills it itself.
     fn set_uncovered_color(&self, _color: flui_painting::styling::OpaqueColor) {}
 }

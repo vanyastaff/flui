@@ -1,5 +1,7 @@
 //! [`Transform`] — applies a 2D/3D matrix transform to its child when painting.
 
+use std::sync::Arc;
+
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::Matrix4;
 use flui_foundation::geometry::Offset;
@@ -7,7 +9,7 @@ use flui_objects::RenderTransform;
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::Motion;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
 
@@ -26,7 +28,8 @@ use crate::Directionality;
 )]
 #[derive(Clone, Debug)]
 pub struct Transform {
-    transform: Matrix4,
+    /// Shared with the render object, which holds the same one.
+    transform: Arc<Matrix4>,
     alignment: Option<AlignmentGeometry>,
     origin: Option<Offset>,
     transform_hit_tests: bool,
@@ -40,7 +43,7 @@ impl Transform {
     #[track_caller]
     pub fn new(transform: Matrix4) -> Self {
         Self {
-            transform,
+            transform: Arc::new(transform),
             alignment: None,
             origin: None,
             transform_hit_tests: true,
@@ -53,19 +56,19 @@ impl Transform {
     /// Translate the child by `(x, y)` device pixels.
     #[track_caller]
     pub fn translate(x: f64, y: f64) -> Self {
-        Self::new(*RenderTransform::translate(x, y).transform())
+        Self::new(Matrix4::translation(x, y, 0.0))
     }
 
     /// Scale the child by `(sx, sy)`, about its centre.
     #[track_caller]
     pub fn scale(sx: f64, sy: f64) -> Self {
-        Self::new(*RenderTransform::scale(sx, sy).transform()).alignment(Alignment::CENTER)
+        Self::new(Matrix4::scaling(sx, sy, 1.0)).alignment(Alignment::CENTER)
     }
 
     /// Rotate the child by `radians` about the Z axis, about its centre.
     #[track_caller]
     pub fn rotation(radians: f64) -> Self {
-        Self::new(*RenderTransform::rotation(radians).transform()).alignment(Alignment::CENTER)
+        Self::new(Matrix4::rotation_z(radians)).alignment(Alignment::CENTER)
     }
 
     /// Sets the alignment of the transform's pivot, relative to the child's
@@ -118,50 +121,25 @@ impl Transform {
         self.child = Child::some(child.into_view());
         self
     }
-
-    /// The pivot alignment resolved against the ambient [`Directionality`].
-    fn resolved_alignment(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Option<Alignment> {
-        self.alignment
-            .map(|alignment| Directionality::resolve_alignment(ctx, alignment))
-    }
-
-    fn build_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> RenderTransform {
-        // Order is load-bearing: `RenderTransform::with_alignment` clears
-        // `origin` back to `None` (it's a "set the pivot mode to alignment"
-        // call, not a field-merge), so it must run BEFORE `with_origin`.
-        // Reversing this — `.with_origin(..)` then `.with_alignment(..)` —
-        // would silently drop any explicit `origin` this widget was given.
-        let mut render_object = match self.resolved_alignment(ctx) {
-            Some(alignment) => RenderTransform::new(self.transform).with_alignment(alignment),
-            None => RenderTransform::new(self.transform),
-        }
-        .with_transform_hit_tests(self.transform_hit_tests);
-        let _ = render_object.set_motion(self.motion);
-        match self.origin {
-            Some(origin) => render_object.with_origin(origin),
-            None => render_object,
-        }
-    }
 }
 
-impl RenderView for Transform {
+impl ConfiguredView for Transform {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderTransform;
+    type Render = RenderTransform;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        self.build_render_object(ctx)
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_transform(self.transform)
-            | render_object.set_alignment(self.resolved_alignment(ctx))
-            | render_object.set_origin(self.origin)
-            | render_object.set_transform_hit_tests(self.transform_hit_tests)
-            | render_object.set_motion(self.motion)
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderTransform>,
+    ) -> RenderTransform {
+        let alignment = self
+            .alignment
+            .map(|alignment| Directionality::resolve_alignment(ctx, alignment));
+        RenderTransform::new(Arc::clone(&self.transform))
+            .with_alignment(alignment)
+            .with_origin(self.origin)
+            .with_motion(self.motion)
+            .with_transform_hit_tests(self.transform_hit_tests)
     }
 
     flui_view::single_child_view_children!();

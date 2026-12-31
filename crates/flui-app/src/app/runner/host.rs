@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::terminal::contained;
-use crate::app::runtime::{AppRuntime, ExitPolicy};
+use crate::app::runtime::{AppRuntime, ExitPolicy, HostStore};
 
 /// A fresh clone of the loop-scoped platform wake capability — see
 /// `AppRuntime::frame_wake_callback`'s doc. `APP_RUNTIME` must not be
@@ -60,7 +60,8 @@ pub(super) fn install_configured_executors(config: &crate::app::AppConfig) {
 /// Give the host the storage `config` asks for, under the installed owner
 /// platform's data roots. Call once the owner platform and the host's
 /// executors are installed. Without a directory to name
-/// ([`storage_dir`]) widgets are refused storage as not registered. A native
+/// ([`storage_dir`]) widgets are refused storage as not registered, and the
+/// engine keeps its compiled pipelines in [`UNNAMED_STORAGE_DIR`]. A native
 /// desktop host always answers a store, whose calls are refused when its
 /// platform names no data folder (found at the store's first call, on its IO
 /// thread); only an Android Activity that reports no internal data path
@@ -69,22 +70,40 @@ pub(super) fn install_configured_executors(config: &crate::app::AppConfig) {
 pub(super) fn install_host_storage(config: &crate::app::AppConfig) {
     let refused =
         |reason| flui_platform::Unsupported::of::<flui_view::persist::StorageCapability>(reason);
-    let store = storage_dir(config)
-        .ok_or_else(|| refused(flui_platform::UnsupportedReason::NotRegistered))
-        .and_then(|dir| {
-            with_owner_platform(|owner| owner.data_store(&dir))
-                .flatten()
-                .ok_or_else(|| {
-                    tracing::warn!(
-                        storage_dir = dir.as_str(),
-                        "the Activity reports no internal data path; widgets get no storage"
-                    );
-                    refused(flui_platform::UnsupportedReason::NotOnThisPlatform)
-                })
-        });
+    let named = storage_dir(config);
+    let is_named = named.is_some();
+    let dir = named.unwrap_or_else(|| {
+        flui_platform::AppDataDir::try_new(UNNAMED_STORAGE_DIR)
+            .expect("BUG: the directory of applications without a name is valid")
+    });
+    let store = match with_owner_platform(|owner| owner.data_store(&dir)).flatten() {
+        Some(store) if is_named => HostStore::Shared(store),
+        Some(store) => HostStore::Engine(
+            store,
+            refused(flui_platform::UnsupportedReason::NotRegistered),
+        ),
+        None if is_named => {
+            tracing::warn!(
+                storage_dir = dir.as_str(),
+                "the Activity reports no internal data path; widgets get no storage"
+            );
+            HostStore::None(refused(flui_platform::UnsupportedReason::NotOnThisPlatform))
+        }
+        None => HostStore::None(refused(flui_platform::UnsupportedReason::NotRegistered)),
+    };
     // Always installed, a refusal included: a run without storage must not
     // inherit the previous run's on this thread.
     APP_RUNTIME.with(|slot| slot.borrow_mut().install_host_storage(store));
+    // An application without a name shares its folders with every other one,
+    // so it keeps no answers there.
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    {
+        let folder = storage_dir(config)
+            .and_then(|dir| with_owner_platform(|owner| owner.cache_folder(&dir)).flatten());
+        let kept = folder
+            .map(|folder| crate::app::http_host::kept_answers(folder, config.kept_answers_limit));
+        APP_RUNTIME.with(|slot| slot.borrow().install_kept_answers(kept));
+    }
     // The run's receivers and GPU memory ceiling replace the last run's, for
     // the same reason.
     let memory = APP_RUNTIME.with(|slot| Rc::clone(&slot.borrow().host_memory));
@@ -98,7 +117,7 @@ pub(super) fn install_host_storage(config: &crate::app::AppConfig) {
 /// `APP_RUNTIME` must not be mutably borrowed when this is called.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn host_storage() -> Option<Arc<dyn flui_platform::Storage>> {
-    APP_RUNTIME.with(|slot| slot.borrow().application.host_storage.current())
+    APP_RUNTIME.with(|slot| slot.borrow().application.host_storage.host())
 }
 
 /// The directory the run's storage lives in under the data roots: the one
@@ -129,6 +148,13 @@ const SANDBOXED: bool = cfg!(any(
     target_os = "ios",
     target_arch = "wasm32"
 ));
+
+/// The directory the engine keeps its compiled pipelines in for every desktop
+/// application of the user that has neither an identifier nor a directory: what
+/// it holds is found by the shader's text, the adapter and the compiler, so one
+/// application draws with what another compiled. Widgets are never handed it,
+/// for one application would read another's values.
+const UNNAMED_STORAGE_DIR: &str = "dev.flui.unnamed";
 
 /// The storage directory of an application without an identifier, where the
 /// data roots are its own.
@@ -910,6 +936,7 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
         });
         owner.keep_way_back(bridge.way_back());
         owner.keep_dock_menu(bridge.dock_menu());
+        bridge.install_bell(owner.bell());
     }
     #[cfg(all(not(target_os = "android"), not(target_os = "ios")))]
     let identity = {
@@ -968,6 +995,13 @@ pub(crate) fn install_owner_platform(owner: flui_native::OwnerPlatform) {
                     });
                     #[cfg(not(target_arch = "wasm32"))]
                     if current() {
+                        // A turn of a UI runtime ticks the placements once it
+                        // returns (`HostState::after_turn`); a loop with no window
+                        // open has only this tick. A storage job runs inside no
+                        // runtime, and its panic is held apart like a command's.
+                        if !host.logical().is_executing().unwrap_or(true) {
+                            commands.contain(super::placement::tick);
+                        }
                         let recovery = if first.is_held() {
                             flui_runtime::owner::RecoveryState::PreservingFailure
                         } else {
@@ -1533,6 +1567,22 @@ impl flui_native::AppHandler for RunnerHandler {
                 routing.deliver(opened);
             }
         });
+    }
+
+    /// The links of `opened` the application declares no scheme or domain
+    /// for ([`OpenRouting::refused_links`](super::opened::OpenRouting::refused_links)).
+    /// `None` when asking panics (a log subscriber's panic while a link is
+    /// parsed): this run then ends, and the launch belongs to the process
+    /// that asked.
+    fn refused_links(
+        &self,
+        _: &flui_native::OwnerPlatform,
+        opened: &flui_platform::Opened,
+    ) -> Option<flui_native::RefusedLinks> {
+        contained(None, "application links", || {
+            self.route(|routes| routes.opened.clone())
+                .map(|routing| routing.refused_links(opened))
+        })
     }
 
     fn session_end(

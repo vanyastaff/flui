@@ -403,6 +403,19 @@ fn a_blocker_holds_the_shell_of_the_branch_shown() {
     );
 }
 
+/// The page a slot of `Branches` shows alone does not leave by its handle, so
+/// its blocker does not hear of that.
+#[test]
+fn the_blocker_of_a_slots_only_page_hears_of_no_dismissal() {
+    let mut app = App::keeping(&["/user/7"]);
+    app.push("/user/3");
+    app.seen.blocks.set(true);
+    let page = app.page("user/3/");
+    assert_eq!(page.dismiss(), Ok(false));
+    assert_eq!(app.seen.blocked.get(), 0);
+    assert_eq!(app.stack(), ["/user/7", "/user/3"]);
+}
+
 /// An edit that changes only the `#[query]` of the bottom entry of a branch
 /// builds its shell from the new one.
 #[test]
@@ -533,6 +546,79 @@ fn a_back_right_after_a_switch_asks_the_branch_now_shown() {
     app.router().push(at("/search")).expect("an edit");
     assert!(app.back());
     assert_eq!(app.stack(), ["/about"], "the veto left with its branch");
+}
+
+/// The exit of a page popped in a branch out of sight has nobody to see it and
+/// a ticker that stands still: the page leaves all the same.
+#[test]
+fn a_page_popped_as_its_branch_is_hidden_leaves() {
+    let mut app = App::keeping(&[]);
+    app.push("/item/1");
+    app.router().pop().expect("an edit");
+    app.go("/search");
+    assert_eq!(app.mount("feed/item/1"), None, "popped before the switch");
+    let feed = app.mount("feed/");
+    assert!(feed.is_some(), "the page under it stays");
+
+    app.go("/");
+    app.push("/item/1");
+    app.go("/search");
+    app.router().go("/").expect("an edit");
+    app.router().pop().expect("an edit");
+    app.go("/search");
+    assert_eq!(
+        app.mount("feed/item/1"),
+        None,
+        "popped between two switches"
+    );
+    assert_eq!(app.mount("feed/"), feed);
+}
+
+/// The tabs a `go` keeps from over other pages stay as they are, with what the
+/// branches not shown hold, though the page under them leaves.
+#[test]
+fn a_go_that_takes_the_page_under_the_tabs_keeps_their_pages() {
+    let mut app = App::keeping(&["/about", "/"]);
+    app.push("/item/1");
+    let feed = [app.mount("feed/"), app.mount("feed/item/1")];
+    assert!(feed.iter().all(Option::is_some));
+    app.go("/search");
+    assert_eq!(app.stack(), ["/search"]);
+    let mounts = [app.mount("feed/"), app.mount("feed/item/1")];
+    assert_eq!(mounts, feed, "as they were");
+    app.go("/");
+    assert_eq!(app.current(), ["feed/item/1"]);
+}
+
+/// A popup under the tabs is of the page there, and leaves with it.
+#[test]
+fn a_go_takes_the_popup_of_the_page_under_the_tabs() {
+    let mut app = App::keeping(&["/about"]);
+    let popup = PopupRoute::<()>::new(|_, _, _| SizedBox::new(5.0, 5.0).boxed());
+    let page = app.seen.between.borrow().clone();
+    let shown = page.expect("the page").push_popup(popup);
+    let shown = shown.expect("a popup");
+    app.settle();
+    app.push("/");
+    let feed = app.mount("feed/");
+    assert_eq!(app.outer().len(), 3, "the page, its popup, the tabs");
+    app.go("/search");
+    assert_eq!(resolved(shown), Poll::Ready(None));
+    assert_eq!(app.outer().len(), 1, "the tabs alone");
+    assert_eq!(app.mount("feed/"), feed);
+}
+
+/// A location in a branch kept replaces its pages: a Back before the build is for the new ones,
+/// not for those still on the navigator.
+#[test]
+fn a_back_before_the_build_of_a_replaced_branch_takes_its_page() {
+    let mut app = App::keeping(&[]);
+    app.push("/item/1");
+    app.router().go("/search").expect("an edit");
+    app.router().go("/item/2").expect("an edit");
+    assert!(app.back());
+    assert_eq!(app.stack(), ["/"]);
+    assert_eq!(app.current(), ["feed/"]);
 }
 
 /// A page kept in a branch out of sight leaves by its own handle for good, with

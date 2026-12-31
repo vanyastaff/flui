@@ -25,7 +25,8 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Bounds, Point};
-use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+use flui_foundation::panic::FirstPanic;
+use flui_platform::input::keyboard::{Code, NamedKey};
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{Autofill, EditCommand, PressTarget, TextStoreStatus};
 use flui_platform::{EventTime, PlatformInput};
@@ -856,22 +857,24 @@ impl TextInputView {
             .map_or(CGRect::ZERO, |(bounds, _)| cg_rect(bounds))
     }
 
-    /// A press and release of `key`, told to the window as a hardware key
-    /// would be, then a frame asked for.
+    /// A press and release of `key`, the hardware one that is down or the one
+    /// at `code` on the screen, told to the window; then a frame asked for.
     fn press(&self, key: NamedKey, code: Code) {
         tracing::debug!(target: LOG, "keyboard key: {key:?}");
         let Some(delivery) = self.ivars().delivery.upgrade() else {
             return;
         };
-        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
-            delivery.dispatch_input(PlatformInput::Keyboard(KeyEvent::new(
-                state,
-                Key::Named(key),
-                code,
-                EventTime::from_nanos(crate::input::event_timestamp_ns()),
-            )));
+        let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
+        let events = (self.client().typing_key.borrow_mut()).typed(key, code, time);
+        // The release comes though the press's handler panics.
+        let mut failure = FirstPanic::new();
+        for event in events {
+            failure.contain(|| {
+                delivery.dispatch_input(PlatformInput::Keyboard(event));
+            });
         }
-        delivery.dispatch_request_frame();
+        failure.contain(|| delivery.dispatch_request_frame());
+        failure.resume();
     }
 
     /// The keyboard serves `status`'s field: its traits, re-read by a

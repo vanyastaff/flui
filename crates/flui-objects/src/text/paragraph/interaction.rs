@@ -4,6 +4,7 @@ use flui_painting::styling::Color;
 use flui_semantics::SemanticsAnchor;
 
 use super::super::leaders::TextLeaders;
+use super::cut::ToldOfCut;
 use super::links::{ShownLinksListener, SpanRuns, TextLinkFocus, TextLinkRoute};
 use crate::SubtreeAnchor;
 
@@ -26,6 +27,8 @@ pub(super) struct Interaction {
     pub(super) shown_links_listener: Option<ShownLinksListener>,
     /// What the listener was last told.
     pub(super) shown_links: Vec<bool>,
+    /// Told whether the text is cut after a layout that changed it.
+    pub(super) cut_listener: Option<ToldOfCut>,
     /// The anchor a selection area registered this text under, while it is
     /// selectable: it then publishes its runs (ADR-0214).
     pub(super) selectable: Option<SemanticsAnchor>,
@@ -59,6 +62,7 @@ impl Interaction {
             link_focus: None,
             shown_links_listener: None,
             shown_links: Vec::new(),
+            cut_listener: None,
             selectable: None,
             selection: None,
             selection_color: Color::TRANSPARENT,

@@ -182,14 +182,24 @@ impl Drop for WindowReservation {
 /// opens `Windows` admitted that did not start; native and user cleanup runs
 /// outside the queue's borrows.
 pub(super) fn cancel_pending_secondary_windows() {
-    cancel_queued_windows(&secondary_windows());
+    cancel_queued_windows(
+        &secondary_windows(),
+        super::window_host::cancel_waiting_opens,
+    );
 }
 
-fn cancel_queued_windows(queue: &SecondaryWindowQueue) {
+/// [`cancel_pending_secondary_windows`] for a loop that is letting `windows`,
+/// its table, go: the opens hear of the quit while their table can still tell
+/// them.
+pub(super) fn cancel_windows_of(windows: &super::window_host::LoopWindows) {
+    cancel_queued_windows(&secondary_windows(), || windows.cancel_waiting_opens());
+}
+
+fn cancel_queued_windows(queue: &SecondaryWindowQueue, cancel_waiting_opens: impl FnOnce()) {
     let completions = queue.take_completions();
     let mut panic = FirstPanic::new();
     // The opens `Windows` admitted that never started fail with them.
-    panic.contain(super::window_host::cancel_waiting_opens);
+    panic.contain(cancel_waiting_opens);
     for completion in completions {
         // A cancelled open's window discard is contained; first failure kept.
         panic.contain(|| {
@@ -233,7 +243,7 @@ pub(super) fn drain_pending_secondary_window_completions(
     if APP_RUNTIME.with(|slot| {
         slot.borrow().quit_notification != crate::app::runtime::QuitNotification::Active
     }) {
-        cancel_queued_windows(&queue);
+        cancel_queued_windows(&queue, super::window_host::cancel_waiting_opens);
         return;
     }
     if APP_RUNTIME.with(|slot| {

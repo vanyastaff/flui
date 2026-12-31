@@ -123,13 +123,20 @@ fn a_mesh_is_the_same_in_every_layout() {
 }
 
 /// An element that ends past its view refuses the file, by a byte as by an overflow, and so does a
-/// stride shorter than the element.
+/// stride shorter than the element or an offset no byte can have.
 ///
 /// Red-check: an element may lie anywhere in the chunk
 /// ```diff
 /// src/scene3d/glb/buffers.rs
 /// -            let bytes = self.view(view)?;
 /// +            let bytes = &self.binary[self.views[view].offset..];
+/// ```
+///
+/// Red-check: an offset that is no whole number is read as none
+/// ```diff
+/// src/scene3d/glb/json.rs
+/// -    stated.map(number).transpose()
+/// +    Ok(stated.and_then(|value| number(value).ok()))
 /// ```
 #[test]
 fn an_element_outside_its_view_refuses_the_file() {
@@ -139,6 +146,11 @@ fn an_element_outside_its_view_refuses_the_file() {
         r#""byteOffset":18446744073709549568,"byteLength":48"#,
         r#""byteOffset":0,"byteLength":48,"byteStride":8"#,
         r#""byteOffset":0,"byteLength":48,"byteStride":9223372036854775807"#,
+        r#""byteOffset":1e30,"byteLength":48"#,
+        r#""byteOffset":-4,"byteLength":48"#,
+        r#""byteOffset":0.5,"byteLength":48"#,
+        r#""byteOffset":"0","byteLength":48"#,
+        r#""byteOffset":0,"byteLength":48,"byteStride":1e30"#,
     ] {
         let mut layout = square(PACKED, 1, 1);
         assert!(layout.views[0].contains(good));
@@ -153,9 +165,9 @@ fn an_element_outside_its_view_refuses_the_file() {
 ///
 /// Red-check: a node's scale is applied after its rotation
 /// ```diff
-/// src/scene3d/glb/nodes.rs
-/// -    finite(turned * Matrix4::scaling(width, height, depth))
-/// +    finite(Matrix4::scaling(width, height, depth) * turned)
+/// src/scene3d/model.rs
+/// -                turned * Matrix4::scaling(width, height, depth)
+/// +                Matrix4::scaling(width, height, depth) * turned
 /// ```
 #[test]
 fn a_node_places_its_mesh_in_the_space_of_its_parent() {
@@ -175,4 +187,45 @@ fn a_node_places_its_mesh_in_the_space_of_its_parent() {
             .map(|(is, was)| (is - was).abs());
         assert!(apart.fold(0.0, f64::max) < 1e-9, "{placed:?}");
     }
+}
+
+/// A file that means something this reader does not know is refused, not drawn as another: an index that is
+/// no whole number.
+#[test]
+fn a_file_that_would_be_drawn_as_another_is_refused() {
+    let layout = square(PACKED, 1, 1);
+    for bad in [
+        r#""scene":0.5,"nodes":[{"mesh":0}],"#,
+        r#""nodes":[{"mesh":0.5}],"#,
+    ] {
+        let read = Scene3d::from_glb_bytes(&layout.file(bad));
+        assert_eq!(read.err(), Some(GlbError::InvalidAccessor), "{bad}");
+    }
+}
+
+/// A file that cannot be drawn without an extension this reader does not know is refused by the name of it. One
+/// that only uses such an extension reads, and so does one that requires what is known.
+///
+/// Red-check: what a file requires is not looked at
+/// ```diff
+/// src/scene3d/glb.rs
+/// -        if !is_read(name) {
+/// +        if name.is_empty() {
+/// ```
+#[test]
+fn a_file_is_refused_by_the_extension_it_requires() {
+    const VARIANTS: &str = "KHR_materials_variants";
+    let layout = square(PACKED, 1, 1);
+    let read = |stated: &str| Scene3d::from_glb_bytes(&layout.file(stated)).err();
+    let known = r#""extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform","KHR_texture_basisu",
+        "KHR_lights_punctual","KHR_materials_emissive_strength"],"#;
+    let unread = Some(GlbError::UnreadExtension(VARIANTS.to_owned()));
+    assert_eq!(read(known), None);
+    assert_eq!(read(&format!(r#""extensionsUsed":["{VARIANTS}"],"#)), None);
+    let required = format!(r#""extensionsRequired":["KHR_mesh_quantization","{VARIANTS}"],"#);
+    assert_eq!(read(&required), unread);
+    assert_eq!(
+        read(r#""extensionsRequired":[1],"#),
+        Some(GlbError::MalformedChunk)
+    );
 }

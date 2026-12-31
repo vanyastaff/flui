@@ -88,6 +88,7 @@ use flui_platform::{SessionEndAnswer, SessionEndPhase, SystemPreferences, Window
 use crate::host_window::HostWindow;
 use crate::owner::watch::Watch;
 use flui_platform::PlatformInput;
+use flui_platform::input::keyboard::{KeyEvent, Modifiers};
 use flui_platform::{DisplayId, DisplaySnapshot, FrameRateHint};
 use objc2_quartz_core::CADisplayLink;
 use objc2_ui_kit::{UIEvent, UIHoverGestureRecognizer, UIScreen, UITouch, UIView};
@@ -184,13 +185,15 @@ pub(crate) trait ViewTouches {
     ) -> Vec<PlatformInput>;
 
     /// What an indirect `gesture` in recognizer state `state` at view point
-    /// `location` carries; `stamp` as for [`hover`](Self::hover).
+    /// `location` carries with `modifiers` held; `stamp` as for
+    /// [`hover`](Self::hover).
     fn trackpad(
         &mut self,
         gesture: TrackpadGesture,
         state: isize,
         location: (f64, f64),
         stamp: Option<f64>,
+        modifiers: Modifiers,
     ) -> Vec<PlatformInput>;
 
     /// What the locked mouse's motion by `delta` (right and down positive,
@@ -198,14 +201,15 @@ pub(crate) trait ViewTouches {
     /// pointer, at the place it rests.
     fn locked_motion(&mut self, delta: (f64, f64)) -> Vec<PlatformInput>;
 
-    /// What a hardware keyboard `press` in `phase` carries; non-keyboard
-    /// presses (remote, volume) have no `UIKey` and yield nothing.
+    /// What a hardware keyboard `press` in `phase` says, with the HID usage of
+    /// its key; `None` for a press no keyboard sent (remote, volume), which
+    /// has no `UIKey`.
     fn press(
         &mut self,
         press: &objc2_ui_kit::UIPress,
         phase: crate::input::apple::ios_keys::PressPhase,
         mtm: MainThreadMarker,
-    ) -> Vec<PlatformInput>;
+    ) -> Option<(isize, KeyEvent)>;
 }
 
 /// The system preference source the UIKit loop keeps, on the main thread

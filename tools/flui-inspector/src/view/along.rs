@@ -135,6 +135,7 @@ fn under_a_pointer<A: Along, D: IntoView>(
     MouseRegion::new().on_exit(leave).child(
         Listener::new().on_pointer_hover(hover).child(
             GestureDetector::new()
+                .gestures_offered_by("the arrow keys, and the buttons over the strip")
                 .on_tap_up(move |ctx, details: TapUpDetails| tap(ctx, details.local_position))
                 .drag(
                     DragSlot::horizontal()
@@ -148,7 +149,7 @@ fn under_a_pointer<A: Along, D: IntoView>(
 
 /// Goes where `event` means, if it means a place.
 fn press(along: &impl Along, ctx: &mut EventContext<'_>, event: &KeyEvent) -> KeyEventResult {
-    if !matches!(event.state, KeyState::Down(_)) || !event.modifiers.is_empty() {
+    if !matches!(event.state, KeyState::Down(_)) || !event.modifiers.without_locks().is_empty() {
         return KeyEventResult::Ignored;
     }
     // Refused only once the pane has gone, and what it is of with it.

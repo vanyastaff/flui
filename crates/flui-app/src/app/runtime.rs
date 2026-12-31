@@ -382,6 +382,15 @@ pub(crate) struct PlatformDataTransfer {
     pub(crate) nonce: flui_platform::transfer::drag::ProcessNonce,
 }
 
+/// The host's byte store for a run, and who reaches it.
+pub(super) enum HostStore {
+    /// The application's own: the host's and its widgets'.
+    Shared(flui_native::storage::DataStore),
+    /// The engine's alone, for the compiled code of its pipelines; widgets hear why they have none.
+    Engine(flui_native::storage::DataStore, flui_platform::Unsupported),
+    None(flui_platform::Unsupported),
+}
+
 /// The loop-scoped composition root: installed host, platform event-loop
 /// capabilities and the once-resolved [`SharedEngineServices`].
 ///
@@ -588,6 +597,10 @@ pub(crate) struct AppRuntime {
     /// The run's execution services as the background capability reaches
     /// them, filled by [`Self::ensure_execution`].
     execution_slot: crate::app::capability::ExecutionSlot,
+    /// The answers of servers the run keeps on the disk, filled by
+    /// [`Self::install_kept_answers`].
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    kept_answers: crate::app::http_host::KeptAnswersSlot,
     /// The application's assets every UI runtime this host builds hands its
     /// widgets (ADR-0384): the process's package, or the APK's assets the
     /// Android run installs.
@@ -691,6 +704,8 @@ impl AppRuntime {
             host_bridge: flui_platform::capability::HostBridge::new(),
             platform_data_transfer: RefCell::new(None),
             execution_slot: Rc::default(),
+            #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+            kept_answers: Rc::default(),
             terminal: None,
             window_commands: Rc::default(),
             #[cfg(feature = "native")]
@@ -1586,6 +1601,7 @@ impl AppRuntime {
         let _prev = self.platform_primary_selection.borrow_mut().take();
         let _prev = self.platform_data_transfer.borrow_mut().take();
         let _prev = self.host_bridge.install_activity(None);
+        self.host_bridge.install_bell(None);
     }
 
     /// What the installed platform offers capability providers beyond the
@@ -1617,24 +1633,29 @@ impl AppRuntime {
 
     /// Install the host's byte storage over `store`, or none, once, when the
     /// host starts: every UI runtime the runners and secondary windows build
-    /// afterwards takes this one (`runner::host::build_lending_ui_runtime`). `None`
-    /// replaces a storage an earlier run on this thread left, whose IO pool
-    /// is gone. Its IO runs on this loop's execution services, resolved here
-    /// if no runner resolved them yet, so install the host's executors first.
-    pub(super) fn install_host_storage(
-        &mut self,
-        store: Result<flui_native::storage::DataStore, flui_platform::Unsupported>,
-    ) {
-        let store = match store {
-            Ok(store) => store,
-            Err(refusal) => {
-                self.application.host_storage.install(Err(refusal));
+    /// afterwards takes this one (`runner::host::build_lending_ui_runtime`).
+    /// [`HostStore::None`] replaces a storage an earlier run on this thread
+    /// left, whose IO pool is gone. Its IO runs on this loop's execution
+    /// services, resolved here if no runner resolved them yet, so install the
+    /// host's executors first.
+    pub(super) fn install_host_storage(&mut self, store: HostStore) {
+        let (store, refusal) = match store {
+            HostStore::Shared(store) => (store, None),
+            HostStore::Engine(store, refusal) => (store, Some(refusal)),
+            HostStore::None(refusal) => {
+                self.application.host_storage.refuse(refusal, None);
                 self.application.flush_host = None;
                 return;
             }
         };
         let io = Arc::downgrade(self.ensure_execution());
         let storage = super::storage_host::host_storage(store, std::sync::Weak::clone(&io));
+        if let Some(refusal) = refusal {
+            // The engine writes for itself: no document of a widget waits for a flush.
+            self.application.host_storage.refuse(refusal, Some(storage));
+            self.application.flush_host = None;
+            return;
+        }
         let wake = self.frame_wake_callback();
         self.application.flush_host = Some(flui_view::__runtime::FlushHost::new(
             Box::new(move |write| {
@@ -1653,7 +1674,14 @@ impl AppRuntime {
                 Ok(())
             }),
         ));
-        self.application.host_storage.install(Ok(storage));
+        self.application.host_storage.install(storage);
+    }
+
+    /// Give the HTTP clients the run makes the answers `kept`, or none, in
+    /// place of those of the last run on this thread.
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    pub(super) fn install_kept_answers(&self, kept: Option<Arc<flui_native::http::KeptAnswers>>) {
+        *self.kept_answers.borrow_mut() = kept;
     }
 
     /// The publishing side of the host's flush registry, for the UI runtimes
@@ -1680,6 +1708,8 @@ impl AppRuntime {
             storage: self.application.host_storage.clone(),
             assets: self.assets.clone(),
             execution: Rc::clone(&self.execution_slot),
+            #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+            kept_answers: Rc::clone(&self.kept_answers),
             clipboard: Rc::clone(&self.platform_clipboard),
             primary_selection: Rc::clone(&self.platform_primary_selection),
             host: self.host_bridge.clone(),
@@ -1842,6 +1872,7 @@ impl Drop for AppRuntime {
         let _prev = self.platform_primary_selection.borrow_mut().take();
         let _prev = self.platform_data_transfer.borrow_mut().take();
         let _prev = self.host_bridge.install_activity(None);
+        self.host_bridge.install_bell(None);
     }
 }
 

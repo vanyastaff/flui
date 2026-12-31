@@ -213,6 +213,11 @@ flui-hot-reload = { path = "../flui-hot-reload" }
 flui-platform = { path = "../flui-platform" }
 # Goldens of the generated Android manifest and the scaffolded Gradle script.
 insta = { workspace = true }
+# `testing::references`: a workspace whose tests left changes, for the tests of `flui test --review`. The
+# binary that ships has no `testing`.
+flui-driver = { workspace = true, features = ["mcp", "testing"] }
+# `testing::references`, by which the tests leave changes in a store as a test program does.
+flui-foundation = { workspace = true, features = ["testing"] }
 # `testing::ScriptedPipe` for the tests of what the served endpoints write.
 flui-protocol = { workspace = true, features = ["serde", "testing"] }
 # The application icon of the live packaging scenario (`tests/cli_live_package.rs`).

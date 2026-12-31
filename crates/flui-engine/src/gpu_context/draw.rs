@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::{FrameEpoch, FrameStamp, panic::FirstPanic};
+use flui_foundation::{FrameEpoch, FrameStamp, RasterSteps, panic::FirstPanic};
 use flui_layer::{DamageRegion, FullReason, Scene, TrackTime};
 
 use super::{
@@ -40,8 +40,8 @@ pub(super) enum SlotDraw {
         at: TrackTime,
     },
     /// A headless capture into an offscreen slot: drawn whole, untimed,
-    /// every track at rest.
-    Capture,
+    /// its tracks sampled at `at`.
+    Capture { at: TrackTime },
     /// A scene lent to a window outside its frames
     /// (`RasterExecutor::render_immediate`), with the fonts it carries.
     Lent { font_reset: FontReset },
@@ -261,6 +261,11 @@ impl GpuContext {
             // folded no counters for: the draw's clock covers it.
             counters.phases = clock.phases();
             record.unread_counters = Some(counters);
+            if let SlotDraw::Frame { frame, .. } = draw
+                && let Some(line) = record.time_line.as_mut()
+            {
+                line.unread_steps = Some(RasterSteps::new(frame.epoch, clock.spans().to_vec()));
+            }
         }
         Ok(Some(outcome))
     }
@@ -277,18 +282,19 @@ impl GpuContext {
                 formats = window.formats();
                 window.target_format()
             }
-            (Some(ContextSlot::Offscreen(entry)), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
-                Some(entry.target_format()?)
-            }
+            (
+                Some(ContextSlot::Offscreen(entry)),
+                SlotDraw::Frame { .. } | SlotDraw::Capture { .. },
+            ) => Some(entry.target_format()?),
             (Some(ContextSlot::Standing(entry)), SlotDraw::Frame { .. }) => {
                 Some(entry.target_format())
             }
-            (Some(ContextSlot::Standing(_)), SlotDraw::Capture | SlotDraw::Lent { .. }) => {
+            (Some(ContextSlot::Standing(_)), SlotDraw::Capture { .. } | SlotDraw::Lent { .. }) => {
                 return Err(Error::InvalidRenderTarget {
                     reason: "a standing image is drawn by its frames alone",
                 });
             }
-            (Some(ContextSlot::Window(_)), SlotDraw::Capture) => {
+            (Some(ContextSlot::Window(_)), SlotDraw::Capture { .. }) => {
                 return Err(Error::InvalidRenderTarget {
                     reason: "the slot is a window slot, which is not read back",
                 });
@@ -375,8 +381,8 @@ impl GpuContext {
             "injected panic between the painter's checkout and its frame"
         );
         painter.sample_tracks_at(match draw {
-            SlotDraw::Frame { at, .. } => at,
-            SlotDraw::Capture | SlotDraw::Lent { .. } => TrackTime::REST,
+            SlotDraw::Frame { at, .. } | SlotDraw::Capture { at } => at,
+            SlotDraw::Lent { .. } => TrackTime::REST,
         });
         painter.show_no_native_views();
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
@@ -429,9 +435,9 @@ impl GpuContext {
         clock: &mut PhaseClock,
     ) -> Drawn {
         #[cfg(feature = "testing")]
-        let armed = self.pass_scopes_armed;
+        let armed_by_kit = self.pass_scopes_armed;
         #[cfg(not(feature = "testing"))]
-        let armed = false;
+        let armed_by_kit = false;
         let Self {
             adapter,
             domain,
@@ -440,11 +446,15 @@ impl GpuContext {
             ..
         } = self;
         let Some(SlotRecord {
-            target, timestamps, ..
+            target,
+            timestamps,
+            time_line,
+            ..
         }) = slots.get_mut(slot)
         else {
             unreachable!("BUG: the slot was found above and nothing removed it");
         };
+        let armed = armed_by_kit || time_line.is_some();
         let PreparedFrame { painter, blit, .. } = prepared;
         let (kind, rendered) = match (&mut *target, draw) {
             (ContextSlot::Window(window), SlotDraw::Frame { damage, frame, .. }) => {
@@ -482,7 +492,7 @@ impl GpuContext {
                     font_reset,
                 ),
             ),
-            (ContextSlot::Offscreen(entry), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
+            (ContextSlot::Offscreen(entry), SlotDraw::Frame { .. } | SlotDraw::Capture { .. }) => {
                 let (damage, frame) = match draw {
                     SlotDraw::Frame { damage, frame, .. } => (damage, Some(frame)),
                     // A capture owes its whole target and may replay what the
@@ -529,8 +539,8 @@ impl GpuContext {
                 }
                 (SlotFrame::Managed, rendered)
             }
-            (ContextSlot::Window(_), SlotDraw::Capture)
-            | (ContextSlot::Standing(_), SlotDraw::Capture | SlotDraw::Lent { .. })
+            (ContextSlot::Window(_), SlotDraw::Capture { .. })
+            | (ContextSlot::Standing(_), SlotDraw::Capture { .. } | SlotDraw::Lent { .. })
             | (ContextSlot::Offscreen(_), SlotDraw::Lent { .. }) => {
                 unreachable!("BUG: a draw the slot does not take was refused above")
             }
@@ -593,17 +603,17 @@ fn frame_span(slot: SlotId, draw: SlotDraw) -> tracing::Span {
             %slot,
             epoch = frame.epoch.get()
         ),
-        SlotDraw::Lent { .. } | SlotDraw::Capture => {
+        SlotDraw::Lent { .. } | SlotDraw::Capture { .. } => {
             tracing::info_span!(target: "flui.raster", "frame", %slot)
         }
     }
 }
 
-/// The slot's timestamp ring, made on its first timed frame and armed as the
-/// context's pass scopes are; `None` while the device offers no timestamp
+/// The slot's timestamp ring, made on its first timed frame and armed while the
+/// slot's time line or the kit's pass scopes are read; `None` while the device offers no timestamp
 /// queries, and asked again on the next frame. A draw that is not timed of
-/// itself (`timed` false, a capture) has a ring only while the pass scopes
-/// are armed.
+/// itself (`timed` false, a capture) has a ring only while its passes
+/// are read.
 fn slot_timestamps<'t>(
     ring: &'t mut Option<Box<GpuTimestamps>>,
     domain: &DeviceDomain,
@@ -617,7 +627,6 @@ fn slot_timestamps<'t>(
         *ring = GpuTimestamps::try_new(domain.device(), domain.queue());
     }
     let ring = ring.as_deref_mut()?;
-    #[cfg(feature = "testing")]
     ring.arm_pass_scopes(armed);
     Some(ring)
 }

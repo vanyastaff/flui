@@ -4,7 +4,8 @@
 //! A window method ([`WindowMethod`]) takes one route, generated from the protocol's table: its
 //! parameters name the window it asks, and it is asked through the conversation's one lease on
 //! that window ([`Leases`], ADR-0421 §1), opened in the conversation's role on the window's
-//! first call. What the call leaves (held input, a clock rate, a perf span, a recording, a
+//! first call. What the call leaves (held input, a clock rate, who answers the dialogs, the emulated
+//! preferences, a perf span, a recording, the build status, a
 //! subscription) is a hold of that lease, and goes when the lease ends. The app's own methods
 //! (`app.trail`, `window.list`) and the subscriptions to the app's events (`app.reloaded`) are
 //! answered here:
@@ -20,9 +21,10 @@ use std::task::Waker;
 use std::time::Duration;
 
 use flui_foundation::CreationSite;
+use flui_protocol::app::{AppMemoryReading, HeapReading};
 use flui_protocol::method::{
-    Addressed, AppBuild, AppConfig, AppTrail, EventsSubscribe, EventsUnsubscribe, Method,
-    SessionHolds, WindowList, WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
+    Addressed, AppBuild, AppConfig, AppMemory, AppTrail, EventsSubscribe, EventsUnsubscribe,
+    Method, SessionHolds, WindowList, WindowMethod, WindowRenderedScreenshot, WindowScreenshot,
 };
 use flui_protocol::{
     act::Effect, act::EffectKind, envelope::RequestId, error::ErrorCode, error::ErrorObject,
@@ -43,11 +45,13 @@ use super::registry::{Lookup, Registry};
 use super::service::Shared;
 
 /// The methods the conversation answers itself, not through one window's lease: the app's build,
+/// the memory it holds,
 /// the code of it that ran, which needs no turn of the windows' owner (ADR-0496), its windows, and
 /// what its leases hold, which it asks of each. `app.config` is one more, where the host handed
 /// the service a configuration.
 const APPS_OWN: &[&str] = &[
     AppBuild::NAME,
+    AppMemory::NAME,
     AppTrail::NAME,
     SessionHolds::NAME,
     WindowList::NAME,
@@ -118,6 +122,8 @@ pub(super) fn not_supported(method: &MethodRow) -> ErrorObject {
 pub(super) struct Admitted {
     pub(super) id: RequestId,
     pub(super) method: &'static MethodRow,
+    /// Whether its client is told once it is queued.
+    pub(super) tells_queued: bool,
     pub(super) params: Value,
 }
 
@@ -126,8 +132,11 @@ pub(super) struct Running {
     pub(super) id: RequestId,
     pub(super) method: &'static MethodRow,
     pub(super) started: Instant,
-    /// When it is withdrawn; `None` waits without a deadline.
-    pub(super) deadline: Option<Instant>,
+    /// When it is withdrawn unless its window's owner opened the lease it goes through by then: what the
+    /// window may hold it for counts from there. `None` waits without a deadline.
+    queued_by: Option<Instant>,
+    /// When it is withdrawn once it went to the window; `None` waits without a deadline.
+    answered_by: Option<Instant>,
     /// The window it was asked of: every line that window's lease stream holds when the answer
     /// comes goes out before the answer, so a recording's `end` row precedes the answer to the
     /// `recording.stop` that wrote it.
@@ -136,6 +145,8 @@ pub(super) struct Running {
     repeats: bool,
     /// Whether its client withdrew it.
     is_cancelled: bool,
+    /// Whether its client is still to be told that it is queued.
+    tells_queued: bool,
     work: Work,
     /// What it left queued with the windows' owner when it was withdrawn.
     pub(super) left: Withdrawn,
@@ -183,6 +194,26 @@ impl Running {
         self.is_cancelled
     }
 
+    /// Whether its client is told now that it stands in the inbox of its window's owner: once, and only
+    /// where it asked for that. The inbox is the owner's one queue, so what any conversation sends there
+    /// from here on is taken after it.
+    pub(super) fn tells_queued(&mut self) -> bool {
+        let is_queued = matches!(&self.work, Work::Window(answer) if answer.is_sent());
+        self.tells_queued && is_queued && {
+            self.tells_queued = false;
+            true
+        }
+    }
+
+    /// When it is withdrawn as things stand. A window whose owner takes no turn refuses a wait of an hour as
+    /// soon as any other request, so those who come after it are not held up for the hour.
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        match &self.work {
+            Work::Window(answer) if !answer.is_sent() => self.queued_by,
+            _ => self.answered_by,
+        }
+    }
+
     /// Its answer, once the owner gave it, or its withdrawal's, once its client withdrew it or its
     /// deadline passed; `None` while it waits, with `waker` registered to be woken when the owner
     /// answers.
@@ -195,7 +226,7 @@ impl Running {
     ) -> Option<Result<Answered, ErrorObject>> {
         let why = if self.is_cancelled {
             Some(Why::Cancelled)
-        } else if self.deadline.is_some_and(|deadline| now >= deadline) {
+        } else if self.deadline().is_some_and(|deadline| now >= deadline) {
             Some(Why::OutOfTime)
         } else {
             None
@@ -285,6 +316,16 @@ pub(super) fn never_started() -> ErrorObject {
     let_go(Why::Cancelled, false, true)
 }
 
+/// What the application holds of memory now, as its host reads it.
+fn read_memory(shared: &Shared) -> AppMemoryReading {
+    AppMemoryReading::new(shared.read_heap.map_or_else(
+        || HeapReading::NotMeasured {
+            reason: "the host of this application reads no heap".to_owned(),
+        },
+        |read| read(),
+    ))
+}
+
 /// Start `admitted` at `now`, for a conversation admitted as `role`.
 pub(super) fn start(
     shared: &Shared,
@@ -294,7 +335,12 @@ pub(super) fn start(
     admitted: Admitted,
     now: Instant,
 ) -> Running {
-    let Admitted { id, method, params } = admitted;
+    let Admitted {
+        id,
+        method,
+        tells_queued,
+        params,
+    } = admitted;
     let routed = match method.name {
         AppTrail::NAME => Routed::done(serve::<AppTrail>(params, |asked| {
             let trail = shared.registry.trail();
@@ -307,6 +353,7 @@ pub(super) fn start(
                 .config()
                 .ok_or_else(|| not_supported(method))
         })),
+        AppMemory::NAME => Routed::done(serve::<AppMemory>(params, |_| Ok(read_memory(shared)))),
         WindowList::NAME => {
             Routed::done(serve::<WindowList>(params, |_| Ok(shared.registry.list())))
         }
@@ -337,15 +384,19 @@ pub(super) fn start(
         _ => window_route(shared, role, leases, method, params),
     };
     // A timeout too long to reach is no deadline at all.
-    let deadline = now.checked_add(shared.limits.reply_timeout.saturating_add(routed.holds_for));
+    let reply_timeout = shared.limits.reply_timeout;
+    let queued_by = now.checked_add(reply_timeout);
+    let answered_by = now.checked_add(reply_timeout.saturating_add(routed.holds_for));
     Running {
         id,
         method,
         started: now,
-        deadline,
+        queued_by,
+        answered_by,
         window: routed.window,
         repeats: routed.repeats,
         is_cancelled: false,
+        tells_queued,
         work: routed.work,
         left: Withdrawn::default(),
     }
@@ -1024,6 +1075,7 @@ mod tests {
             records_native: false,
             config: None,
             serves_window_screenshot: false,
+            read_heap: None,
         });
         service
             .shared

@@ -17,6 +17,7 @@ mod output_tail;
 mod own_files;
 mod pool;
 mod programs;
+mod review;
 mod run;
 mod sources;
 mod training;
@@ -35,6 +36,7 @@ use crate::runner::CargoCommand;
 use crate::ui;
 use console::style;
 use coverage::Coverage;
+use flui_driver::references::Pending;
 use goldens::Goldens;
 use harness_args::HarnessArgs;
 use harness_report::Totals;
@@ -87,6 +89,10 @@ pub(crate) struct TestOptions {
     pub(crate) capture: bool,
     /// What is asked of the frames the tests hold against their pictures.
     pub(crate) goldens: GoldenPolicy,
+    /// Run nothing: show what the runs left changed, and ask what of it to take.
+    pub(crate) review: bool,
+    /// The file what waits is written to as one HTML page, ahead of the questions.
+    pub(crate) page: Option<PathBuf>,
     /// Arguments of the test harness after `--`.
     pub(crate) harness_args: Vec<String>,
     /// Go on after the run: each save runs the tests it reaches.
@@ -142,12 +148,31 @@ impl std::str::FromStr for Shard {
     }
 }
 
+/// What the runs of the tests of the project in `directory` left changed, for the commands that answer for
+/// it beside `flui test --review`.
+///
+/// # Errors
+///
+/// There is no project there, or its directory cannot be found.
+pub(crate) fn pending_of(directory: PathBuf) -> CliResult<Pending> {
+    pending(&Project::at(directory)?)
+}
+
+fn pending(project: &Project) -> CliResult<Pending> {
+    Pending::try_of(project.target_directory(), project.root())
+        .context("failed to find the workspace")
+}
+
 /// Execute the test command.
 ///
 /// # Errors
 ///
 /// Returns `CliError::TestsFailed` if a test fails and `CliError::TestsNotBuilt` if they do not build.
 pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
+    let directory = std::env::current_dir().context("failed to find the current directory")?;
+    if options.review {
+        return review::review(&Project::at(directory)?, options.page.as_deref());
+    }
     let args = HarnessArgs::try_of(options.filter.as_deref(), &options.harness_args)
         .map_err(CliError::Usage)?;
     let scope = match (options.unit, options.integration) {
@@ -155,7 +180,6 @@ pub(crate) fn execute(options: &TestOptions) -> CliResult<()> {
         (_, true) => Scope::Integration,
         _ => Scope::All,
     };
-    let directory = std::env::current_dir().context("failed to find the current directory")?;
     if args.asks {
         return ask(options, args, &Project::at(directory)?, scope);
     }
@@ -312,7 +336,7 @@ impl Request<'_> {
             run = run.counting(instrumentation);
         }
         let mut end = run.execute(self.scope, &cargo);
-        let told_goldens = goldens.report(project.directory(), end.is_ok());
+        let told_goldens = goldens.report(project, end.is_ok());
         end = end.and(told_goldens);
         if let Some(file) = &options.junit
             && let Err(error) = run.junit().write(file, run.took(), end.as_ref().err())

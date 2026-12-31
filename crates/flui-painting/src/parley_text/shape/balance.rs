@@ -4,7 +4,6 @@
 //! whichever of them the text was laid out in first.
 
 use std::ops::RangeInclusive;
-use std::sync::Arc;
 
 use super::{Hyphenated, break_above};
 use crate::parley_text::shape_cache::Shaping;
@@ -31,10 +30,10 @@ pub(super) fn is_balanced(wrap: TextWrap, lines: usize, left_out: bool) -> bool 
 /// It is `box_width` where hard breaks alone end the lines, and where balanced ones are higher:
 /// words of the larger of two sizes that stood on one line part, and each makes its line as high.
 pub(super) fn balanced_width(shaped: &mut Shaping, box_width: f32) -> f32 {
-    let text = Arc::clone(&shaped.text);
+    let (text, breaks) = (shaped.text.clone(), shaped.breaks.clone());
     let of = Hyphenated {
         text: &text,
-        hyphens: shaped.hyphens,
+        breaks: &breaks,
     };
     let least = shaped.content_widths.0;
     let layout = shaped.layout_mut();

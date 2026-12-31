@@ -10,10 +10,10 @@ use flui_protocol::input::{TypeMode, TypeTextParams};
 use flui_protocol::method::{MethodEffect, ServedBy, Tier};
 use flui_protocol::{
     act::ActOutcome, act::ActParams, act::Actionability, act::ActionabilityCheck, act::EffectKind,
-    act::EffectUnit, app::AppConfigReading, audit::AuditReport, audit::AuditRule, error::ErrorCode,
-    error::ErrorObject, error::HandleKind, events::Event, events::EventName,
-    geometry::LogicalInsets, input::DeviceClass, input::Direction, input::InputKind,
-    input::InputParams, input::InputPath, input::Journal, input::PointerButton,
+    act::EffectUnit, app::AppConfigReading, app::AppMemoryReading, audit::AuditReport,
+    audit::AuditRule, error::ErrorCode, error::ErrorObject, error::HandleKind, events::Event,
+    events::EventName, geometry::LogicalInsets, input::DeviceClass, input::Direction,
+    input::InputKind, input::InputParams, input::InputPath, input::Journal, input::PointerButton,
     input::PointerDevice, input::PressKeysParams, input::ScrollUnit,
     input::ScrollUntilVisibleParams, input::SwipeParams, input::TapParams,
     input_recording::Brightness, locator::LocateParams, locator::Locator, locator::Matches,
@@ -641,6 +641,16 @@ fn a_configuration_names_a_directory_and_a_hook_and_carries_neither() {
 }
 
 #[test]
+fn a_heap_is_counted_or_says_why_it_is_not() {
+    let counted: AppMemoryReading =
+        round_trips(json!({"heap": {"kind": "in_use", "bytes": 13_291_820}}));
+    assert_eq!(counted.heap.bytes(), Some(13_291_820));
+    let not: AppMemoryReading =
+        round_trips(json!({"heap": {"kind": "not_measured", "reason": "nobody counts it"}}));
+    assert_eq!(not.heap.bytes(), None);
+}
+
+#[test]
 fn an_app_describes_its_build() {
     let first: AppDescription = round_trips(json!({"name": "Notes", "target": "linux"}));
     assert_eq!(first.flui, None);
@@ -1220,4 +1230,24 @@ fn matches_read_no_truncated_flag_as_omitted() {
     );
     let now: Matches = round_trips(json!({"matches": [], "omitted": 3}));
     assert_eq!(now.omitted, 3);
+}
+
+/// A kind of work a newer app writes reads as unknown, and the rest of the entry as it is.
+#[test]
+fn an_entry_of_work_reads_a_newer_kind_as_unknown() {
+    use flui_protocol::timeline::{WorkEntry, WorkKind};
+
+    let entry: WorkEntry = serde_json::from_value(json!({
+        "seq": 1,
+        "segment": 1,
+        "last": true,
+        "began_us": [10, 20],
+        "spent_us": [5.0, 0.5],
+        "kind": ["a_later_kind", "scene"],
+        "depth": [0, 0],
+        "subject": [1, 2],
+    }))
+    .expect("an entry of a newer app reads");
+    assert_eq!(entry.kind, [WorkKind::Unknown, WorkKind::Scene]);
+    assert_eq!(entry.began_us, [10, 20]);
 }

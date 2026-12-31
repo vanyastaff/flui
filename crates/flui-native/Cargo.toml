@@ -83,7 +83,7 @@ rustc-hash = { workspace = true }
 # Windows platform
 [target.'cfg(target_os = "windows")'.dependencies]
 # Decodes the bodies WinHTTP hands as they were sent (`http`).
-flate2 = { workspace = true }
+flate2 = { workspace = true, optional = true }
 windows = { workspace = true, features = [
     "Foundation",
     # Pen haptics: `PenDevice::GetFromPointerId` and its
@@ -345,7 +345,7 @@ objc2-core-text = { version = "0.3.2", default-features = false, features = [
 # Android platform
 [target.'cfg(target_os = "android")'.dependencies]
 # Decodes the bodies `HttpURLConnection` hands as they were sent (`http`).
-flate2 = { workspace = true }
+flate2 = { workspace = true, optional = true }
 ui-events = { workspace = true }
 keyboard-types = { workspace = true }
 android-activity = { workspace = true }
@@ -367,6 +367,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 # instead, so neither is there.
 dirs = { workspace = true }
 tempfile = { workspace = true }
+# The names of the kept answers' files, and whether each is whole (`http::blocking`).
+sha2 = { workspace = true, optional = true }
 
 # The `http` feature's client on the native hosts without a system HTTP stack
 # (`http::UreqClient`). rustls is named here for its provider, aws-lc-rs,
@@ -763,12 +765,13 @@ x11 = [
     "dep:futures-util",
 ]
 
-# The built-in HTTP client of the native hosts without a system stack (Linux
-# and the BSDs): ureq over rustls with the platform's verifier
-# (`http::UreqClient`, ADR-0280 §3). Every other target
-# sends through its system's stack, and there the feature adds nothing.
+# The built-in HTTP client: ureq over rustls with the platform's verifier on
+# the native hosts without a system stack (Linux and the BSDs,
+# `http::UreqClient`, ADR-0280 §3), the system's own stack on the others. Off,
+# a native host has no client and no package that serves one alone. The Web's,
+# the page's `fetch`, is there without it.
 # flui-app's `http` feature turns it on.
-http = ["dep:ureq", "dep:rustls", "dep:flate2"]
+http = ["dep:ureq", "dep:rustls", "dep:flate2", "dep:sha2"]
 
 # One instance of an application per user session (`CurrentHost::start_single`,
 # ADR-0254 §4): on Wayland and X11 the first process owns its app id on the

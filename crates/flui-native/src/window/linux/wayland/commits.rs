@@ -533,12 +533,23 @@ mod tests {
     /// and as late as ever where nothing is. Each is seen at the refresh it was started for.
     ///
     /// Red-check: have a frame on its way hold back none, and the next one starts beside it;
-    /// round when a commit is seen to the nearest refresh, and each callback heard late costs
-    /// one; keep the longest time the compositor ever needed, and the frames after it start as
-    /// early; take the newest instead, and a frame after a callback heard late is late; take a
-    /// callback that comes sooner than usual for one of the refresh before, and frames are
-    /// started for a refresh that was shown; count a commit that was seen as one in the chain
-    /// until its callback is heard, and the lead grows with each heard late.
+    /// keep the longest time the compositor ever needed, and the frames after it start as
+    /// early; take the newest instead, and a frame after a callback heard late is late.
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -        committed.or_else(|| Some(self.turns.on_its_way_since()? + HOLD_GRACE))
+    /// +        committed
+    /// ```
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -            taken_before = before.max(taken_before * 15 / 16);
+    /// +            taken_before = before.max(taken_before);
+    /// ```
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -            taken_before = before.max(taken_before * 15 / 16);
+    /// +            taken_before = before;
+    /// ```
     #[test]
     fn each_refresh_shows_a_frame_that_started_late() {
         const PROMPT: u64 = 200;
@@ -620,6 +631,15 @@ mod tests {
     /// show gets none, however long it waits.
     /// Red-check: count no frame as given up, and each waits a second; take any answer for the
     /// newest commit's, and the frame starts though that is not taken.
+    /// ```diff
+    /// src/window/linux/wayland/frame.rs
+    /// -            self.unanswered = self.unanswered.saturating_add(1);
+    /// ```
+    /// ```diff
+    /// src/window/linux/wayland/frame.rs
+    /// -            Some(out) if out.ticket <= ticket => self.out = None,
+    /// +            Some(_) => self.out = None,
+    /// ```
     #[test]
     fn a_frame_waits_for_the_callback_for_its_grace() {
         let start = Instant::now();
@@ -649,6 +669,11 @@ mod tests {
     /// where that ended without a commit.
     ///
     /// Red-check: wait for it without an end, and the window stands still.
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -        committed.or_else(|| Some(self.turns.on_its_way_since()? + HOLD_GRACE))
+    /// +        committed.or_else(|| Some(self.turns.on_its_way_since()? + Duration::from_secs(3600)))
+    /// ```
     #[test]
     fn a_frame_waits_for_one_that_is_not_committed_for_a_grace() {
         let start = Instant::now();
@@ -696,6 +721,15 @@ mod tests {
     ///
     /// Red-check: let a tick go beside a frame that waits, and the frame is a refresh late; keep
     /// waiting for the callback, and the animation stands still.
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -        if turn == Turn::Window || turn == Turn::TickOnceShown && waits() {
+    /// +        if turn == Turn::TickOnceShown && waits() {
+    /// ```
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -        self.callbacks.deliver(now);
+    /// ```
     #[test]
     fn a_tick_leaves_the_refresh_to_a_frame_that_waits() {
         let mut window = Shown::after(200, ms(3), ms(2), Some(REFRESH));
@@ -725,6 +759,11 @@ mod tests {
     ///
     /// Red-check: go by the refreshes alone, and the renderer draws a tick nobody sees while the
     /// frame waits for it.
+    /// ```diff
+    /// src/owner/frame_turns.rs
+    /// -        if due.is_some_and(|due| now + before + interval < due) {
+    /// +        if due.is_some_and(|due| now + interval < due) {
+    /// ```
     #[test]
     fn a_tick_beside_a_frame_is_seen_before_it() {
         // How long the frame takes, how long before a refresh the compositor takes what that
@@ -753,6 +792,11 @@ mod tests {
     ///
     /// Red-check: tell the ticks nothing of when it is to be seen, and that refresh shows
     /// nothing new.
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -        self.turns.frame_asked(hold, self.lead.due(), now);
+    /// +        self.turns.frame_asked(hold, None, now);
+    /// ```
     #[test]
     fn a_tick_is_seen_while_a_frame_waits() {
         let mut window = Shown::after(1, ms(16), ms(2), Some(REFRESH));
@@ -778,6 +822,12 @@ mod tests {
     ///
     /// Red-check: count it as one that waits until then, and the frames after a few such start
     /// earlier for it.
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -        let shown = self.callbacks.gives_up_at().is_some()
+    /// -            && (self.newest).is_some_and(|newest| newest.seen.is_some());
+    /// +        let shown = false;
+    /// ```
     #[test]
     fn a_callback_heard_after_its_refresh_makes_no_frame_late() {
         let mut window = Shown::after(100, ms(3), ms(2), Some(REFRESH));
@@ -828,6 +878,11 @@ mod tests {
     ///
     /// Red-check: take what the window last committed for its last frame, and each tick after
     /// one makes it a late one.
+    /// ```diff
+    /// src/window/linux/wayland/commits.rs
+    /// -            drawn_between: self.turns.ticked(),
+    /// +            drawn_between: false,
+    /// ```
     #[test]
     fn ticks_teach_no_lateness() {
         let started = |ticks: bool| {

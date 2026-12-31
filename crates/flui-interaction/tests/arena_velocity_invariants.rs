@@ -270,6 +270,9 @@ fn end_pointer_frame_contains_member_drop_panic_and_resets_depth() {
         fn takes_down(&self, _: PointerDispatch<'_>) -> Option<DownTake> {
             None
         }
+        fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+            flui_interaction::gesture::PointerGestures::NONE
+        }
         fn add_pointer(&self, _: PointerDispatch<'_>) {}
         fn handle_event(&self, _: PointerDispatch<'_>) {}
         fn cancel(&self) -> CancelOutcome {

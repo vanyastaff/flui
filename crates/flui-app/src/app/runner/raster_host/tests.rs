@@ -473,6 +473,11 @@ const TEN: flui_foundation::geometry::Size<f64> = flui_foundation::geometry::Siz
 /// Red-check: hand `RasterBase::damage_for` no texture in `RasterHost::submit` and the
 /// empty patch reaches the backend `Unchanged`, so the new image is never
 /// drawn.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -            updates.changed(),
+/// +            std::iter::empty(),
+/// ```
 fn a_texture_frame_damages_only_its_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let shown = registry.register().expect("a texture id");
@@ -531,6 +536,11 @@ fn a_texture_frame_damages_only_its_users() {
 /// Red-check: union the texture damage without asking
 /// `DamageMode::thresholded` again in `RasterBase::damage_for` and the frame reaches the backend as a
 /// region over more than half the surface.
+/// ```diff
+/// /crates/flui-layer/src/damage/base.rs
+/// -            users => self.mode.thresholded(own.union(users), surface.size),
+/// +            users => own.union(users),
+/// ```
 fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -571,6 +581,12 @@ fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
 ///
 /// Red-check: drop the `Full` test before the texture union in
 /// `RasterBase::damage_for` and the scratch holds the user's footprint.
+/// ```diff
+/// /crates/flui-layer/src/damage/base.rs
+/// -        if let DamageRegion::Full(_) = own {
+/// -            return own;
+/// -        }
+/// ```
 fn a_full_frame_reads_no_texture_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -599,6 +615,10 @@ fn a_full_frame_reads_no_texture_users() {
 /// Red-check: drop the damage fold from the slot inbox's replacement
 /// (`executor/sender.rs`) and the survivor reaches the backend as
 /// the plain box alone.
+/// ```diff
+/// /crates/flui-engine/src/executor/sender.rs
+/// -                snapshot.damage = snapshot.damage.union(pending.damage);
+/// ```
 fn a_replaced_texture_frame_still_damages_its_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("a texture id");
@@ -729,9 +749,15 @@ fn a_frame_settles_by_the_epoch_its_ui_runtime_gave_it() {
 /// and the window's frames draw nothing and make no surface of their own
 /// until the platform gives it back, when one is made at once.
 ///
-/// Red-check: let a frame restore a released surface (drop `Released` from
-/// `HostSlot::needs_surface`'s `available` gate) and the frame after the
-/// release makes one over a window the platform has taken away.
+/// Red-check: let a frame restore a released surface (drop the `available` gate of
+/// `HostSlot::needs_surface`) and the frame after the release makes one over a window the
+/// platform has taken away.
+/// ```diff
+/// src/app/runner/raster_host.rs
+/// -        self.available
+/// -            && matches!(
+/// +        matches!(
+/// ```
 #[test]
 fn a_released_surface_waits_for_the_platform_and_comes_back_when_it_does() {
     let (mut host, slots) = host();
@@ -773,6 +799,10 @@ fn a_released_surface_waits_for_the_platform_and_comes_back_when_it_does() {
 ///
 /// Red-check: keep the window available after `SurfaceTargetUnavailable`
 /// and every frame asks the window for its surface again.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -                slot.available = false;
+/// ```
 #[test]
 fn a_window_with_no_native_surface_waits_for_the_platform() {
     let (mut host, slots) = host();
@@ -807,6 +837,11 @@ fn a_window_with_no_native_surface_waits_for_the_platform() {
 ///
 /// Red-check: drop the `due` check from `restore_surface` and the frame
 /// right after the refusal sends another surface.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -        if !slot.restore.due(now) {
+/// +        if !slot.restore.due(now) && false {
+/// ```
 #[test]
 fn a_refused_surface_is_asked_again_at_its_pace() {
     let (mut host, slots) = host();
@@ -856,6 +891,23 @@ fn give_device_up(host: &mut RasterHost, slots: &ScriptedSlots) {
 /// Red-check: send the restore before the turn that serves `RetryDevice`
 /// and the backend sees the restore first; drop the retry from
 /// `set_surface` and nothing adopts a device.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -            let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
+/// +            let restored = Self::restore_surface(placed, address, crate::app::runner::run_now());
+/// +            let _turned = caught.contain(|| Self::turn_for(placed, address));
+/// +            let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
+/// @@
+/// -            Self::restore_surface(placed, address, crate::app::runner::run_now())
+/// +            restored
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -            let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
+/// -                Self::send_with_room(placed, address, command, caught)
+/// -            });
+/// +            let retry = device_retry::Retry::NotGivenUp;
+/// ```
 #[test]
 fn a_window_given_back_adopts_a_probed_device_before_its_surface() {
     let (mut host, slots) = host();
@@ -898,6 +950,18 @@ fn a_window_given_back_adopts_a_probed_device_before_its_surface() {
 /// Red-check: drop the probe from `retry_device` and the given-up device
 /// is never replaced; drop the factory swap from `retry_given_up` and the
 /// windows' surfaces stay on the old instance.
+/// ```diff
+/// src/app/runner/raster_host/executor_turn.rs
+/// -        let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
+/// -            Self::send_with_room(placed, address, command, &mut caught)
+/// -        });
+/// +        let retry = device_retry::Retry::NotGivenUp;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/device_retry.rs
+/// -            placed.surfaces = surfaces;
+/// +            let _ = surfaces;
+/// ```
 #[test]
 fn a_device_retry_replaces_only_a_given_up_device() {
     let (mut host, slots) = host();
@@ -945,6 +1009,11 @@ fn a_device_retry_replaces_only_a_given_up_device() {
 ///
 /// Red-check: drop the `InFlight` answer from `retry_given_up` and the
 /// second retry probes and sends a second device.
+/// ```diff
+/// src/app/runner/raster_host/device_retry.rs
+/// -    if placed.retries_sent > retries.served {
+/// +    if placed.retries_sent > retries.served && false {
+/// ```
 #[test]
 fn a_retry_asked_again_waits_for_the_device_already_sent() {
     let (mut host, slots) = host();
@@ -1027,6 +1096,20 @@ fn window_with_a_withheld_frame() -> (
 /// Red-check: drop `follow_painter` from `RasterHost::before_frame`, or either count in the
 /// executor (`after_rebuild`, the panicked render in its `draw`), and the retry over the reset
 /// painter republishes the withheld version.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -        let painter_reset = self.follow_painter(address);
+/// +        let painter_reset = false;
+/// ```
+/// ```diff
+/// /crates/flui-engine/src/executor.rs
+/// -        self.shared.note_painter_reset();
+/// ```
+/// ```diff
+/// /crates/flui-engine/src/executor/draw.rs
+///              Some(payload) => {
+/// -                shared.note_painter_reset();
+/// ```
 #[test]
 fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
     #[derive(Debug, Clone, Copy)]
@@ -1101,8 +1184,14 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
 /// window's next change. The panic is reported once, as contained, whichever it was
 /// (ADR-0540 §5).
 ///
-/// Red-check: hold the panic as the slot's failure in the executor and the withheld frame is
-/// refused, with nothing retried.
+/// Red-check: end a draw that left a list out as a panicked one in the executor and the withheld
+/// frame is refused, with nothing retried.
+/// ```diff
+/// /crates/flui-engine/src/executor/draw.rs
+/// -        let extra = slot.inbox.lock().left_out.hold(caught);
+/// -        drop(extra);
+/// +        return (Drawn::Panicked { payload: caught, verdict: FrameStatus::Retry, fault: None }, after.into_caught());
+/// ```
 #[test]
 fn a_retry_beside_a_contained_panic_is_retried() {
     use std::cell::RefCell;
@@ -1141,6 +1230,12 @@ fn a_retry_beside_a_contained_panic_is_retried() {
 /// in the log, as for the panic of a failed frame: nothing else is left to tell it.
 ///
 /// Red-check: take only the failed frame's panic in `RasterHost::detach_held`.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -        let unreported = self.take_frame_panics(address);
+/// +        let [failed, _] = self.take_frame_panics(address);
+/// +        let unreported = [failed];
+/// ```
 #[test]
 fn a_closing_window_logs_the_panic_a_shown_frame_was_drawn_without() {
     let (mut host, slots) = host();
@@ -1313,6 +1408,10 @@ fn window_with_a_texture() -> (
 /// Red-check: let a frame that painted nothing publish nothing whatever the
 /// registry holds (`draw_prepared_frame_for_presentation` in flui-runtime),
 /// and the texture frame never reaches the slot.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame.rs
+/// -                && !textures_republish
+/// ```
 #[test]
 fn a_texture_frame_reaches_the_slot_as_its_users_damage() {
     let (mut ui_runtime, mut slot, slots, texture) = window_with_a_texture();
@@ -1347,6 +1446,11 @@ fn a_texture_frame_reaches_the_slot_as_its_users_damage() {
 /// in flui-runtime), and each texture frame republishes the refused version
 /// (a render after the panic; at the refused size, frame work left owed,
 /// which the runner's gate spins on).
+/// ```diff
+/// /crates/flui-runtime/src/presentation_scene.rs
+/// -        self.refused = Some(version);
+/// +        let _ = version;
+/// ```
 #[test]
 fn a_refused_window_costs_no_texture_frame() {
     #[derive(Debug, Clone, Copy)]
@@ -1427,6 +1531,18 @@ fn a_refused_window_costs_no_texture_frame() {
 ///
 /// Red-check: drop the re-noted `Abandoned` from `RasterSlot::pump`, or the
 /// unadopted answer from `retry_given_up`, and every frame probes again.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            ui_runtime.note_primary_device_recovery(Some(
+/// -                flui_runtime::frame_failure::DeviceRecovery::Abandoned { attempts },
+/// -            ));
+/// +            let _ = attempts;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/device_retry.rs
+/// -    if unadopted {
+/// +    if unadopted && false {
+/// ```
 #[test]
 fn a_retry_that_brings_no_device_gives_the_device_up_again() {
     for adoption_panics in [false, true] {
@@ -1469,6 +1585,11 @@ fn a_retry_that_brings_no_device_gives_the_device_up_again() {
 ///
 /// Red-check: drop `restore_due` from `RasterHost::before_frame`, the step
 /// `RasterSlot::pump` runs before each frame, and the deadline stays past.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -        let restored = self.restore_due(address, now);
+/// +        let restored = false;
+/// ```
 #[test]
 fn a_due_surface_is_made_by_its_wake_without_a_frame() {
     let (mut host, slots) = host();
@@ -1507,9 +1628,15 @@ fn a_due_surface_is_made_by_its_wake_without_a_frame() {
 /// publication described.
 ///
 /// Red-check: answer `false` from `render_immediate` before it lends the scene
-/// and no lent draw reaches the backend. The full repaint after it is the
-/// executor's, red-checked by flui-engine's
-/// `a_lent_scene_draws_once_and_the_next_frame_draws_in_full`.
+/// and no lent draw reaches the backend.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -        if Self::configure(placed, address, size).is_none() {
+/// +        if Self::configure(placed, address, size).is_none() || true {
+/// ```
+///
+/// The full repaint after it is the executor's, which flui-engine's
+/// `a_lent_scene_draws_once_and_the_next_frame_draws_in_full` holds.
 #[test]
 fn a_lent_scene_draws_and_the_next_frame_draws_in_full() {
     let (mut host, slots) = host();
@@ -1585,6 +1712,20 @@ impl CountingNoSurface {
 /// deadline; drop its visibility check and the hidden window reports one.
 /// Drop the pace reset on `Shown` and the frame after it, stamped before the
 /// refusal armed the pace, makes no surface.
+/// ```diff
+/// src/app/runner/raster_host.rs
+/// -            matches!(surface.size, SlotSize::Refused(refused) if Some(refused) == self.wanted);
+/// +            matches!(surface.size, SlotSize::Refused(_));
+/// ```
+/// ```diff
+/// src/app/runner/raster_host.rs
+/// -            && self.visibility == SlotVisibility::Shown
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -        if visibility == SlotVisibility::Shown {
+/// +        if visibility == SlotVisibility::Shown && false {
+/// ```
 #[test]
 fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
     let (mut host, slots) = host();
@@ -1671,6 +1812,13 @@ fn fill_the_lifecycle_queue(host: &mut RasterHost) {
 /// Red-check: send each once (`send_with_room` answering the first
 /// refusal) and the slot keeps its surface, and the given-up device is not
 /// tried.
+/// ```diff
+/// src/app/runner/raster_host/executor_turn.rs
+/// -            Err(RasterSendError::Full(command)) => {
+/// -                let _turned = caught.contain(|| Self::turn_for(placed, address));
+/// -                placed.sender.send(*command)
+/// -            }
+/// ```
 #[test]
 fn what_the_full_queue_refused_is_sent_again() {
     // A release.
@@ -1714,6 +1862,16 @@ fn what_the_full_queue_refused_is_sent_again() {
 /// Red-check: answer `RasterHost::window_deadline` or
 /// `RasterSlot::frame_deadline` from every window's surface and
 /// the other window reports the deadline too.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -                self.surface_retry_at_for(address),
+/// +                self.placed.as_ref().and_then(|placed| placed.slots.keys().filter_map(|&of| self.surface_retry_at_for(of)).min()),
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            .try_read(|host| host.window_deadline(address))
+/// +            .try_read(|host| host.wake_deadline(|_, at| Some(at)))
+/// ```
 #[test]
 fn a_surface_deadline_is_only_its_own_windows() {
     let slots = ScriptedSlots::new();
@@ -1905,6 +2063,11 @@ fn every_settled_verdict_maps_to_its_submit_verdict() {
 ///
 /// Red-check: drop the `kept_textures` read from
 /// `RasterHost::retire_executor` and the new slot is given no texture.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -                        executor.backend().kept_textures(slot.slot)
+/// +                        flui_layer::TextureUpdates::default()
+/// ```
 #[test]
 fn a_retired_executor_hands_its_windows_textures_to_their_next_slots() {
     let slots = ScriptedSlots::new();
@@ -1974,6 +2137,11 @@ fn a_retired_executor_hands_its_windows_textures_to_their_next_slots() {
 /// Red-check: answer the sender's health alone from
 /// `RasterHost::device_health` and it reads healthy before the turn and given
 /// up after it.
+/// ```diff
+/// src/app/runner/raster_host/executor_turn.rs
+/// -        if backend.device_request_refusal().is_none()
+/// +        if true || backend.device_request_refusal().is_none()
+/// ```
 #[test]
 fn an_owner_replaced_device_is_never_given_up_to_the_application() {
     let (mut host, slots) = host();
@@ -2104,6 +2272,11 @@ fn woken(wakes: &std::sync::atomic::AtomicUsize) -> bool {
 /// Red-check: answer the frame's receipt as an inline turn would (drop the
 /// `queue` branch of `RasterHost::submit`) and the frame is answered
 /// `Failed`, with nothing settled.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -            return Self::queue(placed, address, frame, receipt);
+/// +            let _ = receipt;
+/// ```
 #[test]
 fn a_threaded_frame_is_queued_and_settles_through_the_windows_drain() {
     let (shared, slots, wakes) = threaded_host();
@@ -2139,6 +2312,13 @@ fn a_threaded_frame_is_queued_and_settles_through_the_windows_drain() {
 ///
 /// Red-check: leave a refused frame among the pending, and its host counts a
 /// frame on its way for good.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+///                      slot.carried = snapshot.textures;
+///                  }
+/// +                slot.pending.push(PendingFrame { epoch, shown, key, tainted: false });
+///                  return SubmitVerdict::Failed;
+/// ```
 #[test]
 fn a_frame_the_raster_thread_refuses_is_over_with_its_wake() {
     let window = Arc::new(FakeWindow::new(1));
@@ -2183,6 +2363,16 @@ fn a_frame_the_raster_thread_refuses_is_over_with_its_wake() {
 /// Red-check: answer every accepted frame `Queued` and the third frame
 /// claims a place the replaced one still holds; tell the host nothing of the
 /// replaced one and it counts a frame on its way for good.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                SubmitVerdict::QueuedReplacing(replaced)
+/// +                SubmitVerdict::Queued
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                    slot.surface_target.frames_settled_notify(ended);
+/// +                    let _ = ended;
+/// ```
 #[test]
 fn a_threaded_frame_replaces_the_one_waiting_behind_a_render() {
     let window = Arc::new(FakeWindow::new(1));
@@ -2234,6 +2424,16 @@ fn a_threaded_frame_replaces_the_one_waiting_behind_a_render() {
 /// Red-check: drop the shared host's wait for the thread's detaches (or the
 /// busy detach's wait through the link) and the detach returns while the
 /// thread is still rendering, before the release.
+/// ```diff
+/// src/app/runner/raster_host/shared_host.rs
+/// -                wedged |= !wait.wait(&mut caught);
+/// +                drop(wait);
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/shared_host.rs
+/// -            if self.wait_while_busy(address, Leaving::Slot)
+/// +            if false && self.wait_while_busy(address, Leaving::Slot)
+/// ```
 #[test]
 fn a_threaded_windows_detach_returns_once_its_slot_is_down() {
     for busy in [false, true] {
@@ -2288,6 +2488,11 @@ fn a_threaded_windows_detach_returns_once_its_slot_is_down() {
 ///
 /// Red-check: accept the slot while the thread has not answered and the
 /// attach succeeds.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -            _ if unanswered => None,
+/// +            _ if unanswered || true => None,
+/// ```
 #[test]
 fn a_window_the_raster_thread_refuses_is_refused_at_attach() {
     let slots = ScriptedSlots::new();
@@ -2322,6 +2527,21 @@ fn a_window_the_raster_thread_refuses_is_refused_at_attach() {
 /// the thread's hands; leave an unanswered attach out of `try_with`'s
 /// `wedged` and the window is not kept past its close; leave the texture
 /// frames in the registry at the death and one stays owed.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -            _ if unanswered => None,
+/// +            _ if unanswered && false => None,
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/shared_host.rs
+/// -            let mut wedged = death_wake.is_some();
+/// +            let mut wedged = false;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                textures.take_updates_into(&mut slot.carried);
+/// +                let _ = textures;
+/// ```
 #[test]
 fn a_window_whose_attach_the_raster_thread_does_not_answer_is_kept() {
     let (shared, slots, wakes) = threaded_host();
@@ -2386,6 +2606,15 @@ fn a_window_whose_attach_the_raster_thread_does_not_answer_is_kept() {
 ///
 /// Red-check: move the base for a tainted frame, or drop the taint with the
 /// replaced frame, and the base shows the last frame.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -            let forget = frame.tainted || torn;
+/// +            let forget = torn;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                    frame.tainted |= held.tainted;
+/// ```
 #[test]
 fn a_frame_held_when_its_slots_panic_was_taken_does_not_move_the_base() {
     // (the size the replacing frame is measured at, if one replaces)
@@ -2468,6 +2697,15 @@ fn a_frame_held_when_its_slots_panic_was_taken_does_not_move_the_base() {
 ///
 /// Red-check: drop `torn` from `RasterHost::drain_settled` and the base
 /// shows the second frame.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -            let forget = frame.tainted || torn;
+/// +            let forget = frame.tainted;
+/// @@
+/// -        if panicked && let Some(slot) = placed.slots.get_mut(&address) {
+/// -            slot.base.forget();
+/// -        }
+/// ```
 #[test]
 fn a_frame_drawn_after_a_panicked_upload_does_not_move_the_base() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
@@ -2558,6 +2796,11 @@ fn the_host_places_the_desktop_executor() {
 ///
 /// Red-check: return before the drain in `RasterSlot::settle` and the third
 /// frame never comes.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            .try_with(|host| host.drain_settled(address, &mut drained));
+/// +            .try_with(|_| ());
+/// ```
 #[test]
 fn a_window_wake_settles_what_the_raster_thread_finished() {
     let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
@@ -2646,6 +2889,20 @@ fn a_window_wake_settles_what_the_raster_thread_finished() {
 /// `build_lending_ui_runtime`, answer `true` from `RasterHost::floor_owed`,
 /// or answer `false` from `SharedRasterHost::floor_owed` while the host is
 /// turning, and the test fails.
+/// ```diff
+/// src/app/runner/host.rs
+/// -            .with_floor_owed(move |address| raster_host.floor_owed(address))
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -        slot.pending.is_empty() || placed.sender.announced_outcomes(slot.slot) < slot.pending.len()
+/// +        true
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/shared_host.rs
+/// -            .unwrap_or(true)
+/// +            .unwrap_or(false)
+/// ```
 #[cfg(not(target_os = "android"))]
 #[test]
 fn a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders() {
@@ -2745,6 +3002,11 @@ fn a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders() {
 /// Red-check: answer `Nothing` for a settlement that did not present and
 /// the test fails; the desktop wake reveals on `NotPresented` in
 /// `DesktopFrameDriver::after_settled`.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            Self::NotPresented
+/// +            self
+/// ```
 #[test]
 fn a_threaded_frame_that_did_not_present_counts_toward_the_first_reveal() {
     let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
@@ -2828,6 +3090,11 @@ impl flui_platform::SurfaceTarget for CompositorPaced {
 /// Red-check: answer the placement's depth for every window in
 /// `in_flight_limit` and the second frame is queued behind the first, to be
 /// presented in the same refresh.
+/// ```diff
+/// src/app/runner/raster_host.rs
+/// -        FramePacing::Compositor => NonZeroUsize::MIN,
+/// +        FramePacing::Compositor => placement.depth(),
+/// ```
 #[test]
 fn a_compositor_paced_window_holds_one_frame_on_a_raster_thread() {
     let mut ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
@@ -2900,6 +3167,11 @@ fn a_compositor_paced_window_holds_one_frame_on_a_raster_thread() {
 ///
 /// Red-check: drop the surface's record and a frame
 /// queued behind the first is retried too.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                    slot.stale_panic = (verdict == SubmitVerdict::SurfaceStale).then_some(key);
+/// +                    slot.stale_panic = None;
+/// ```
 #[test]
 fn a_surface_whose_resize_panics_gets_one_retry() {
     let (mut host, _slots) = host();
@@ -2973,6 +3245,20 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
 /// Red-check: drop the host's wait from `RasterHost::set_surface_held`, or the busy one from
 /// `SharedRasterHost::set_surface`, and the call returns inside the frame; keep the deferred
 /// release's wait past the deferred restore, and the new surface is released.
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -            self.leaving
+/// -                .extend(self.link.borrow().wait_for(address, Leaving::Surface));
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/shared_host.rs
+/// -            let _let_go = self.wait_while_busy(address, Leaving::Surface);
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/slot_surface.rs
+/// -                .retain(|wait| wait.slot != id || wait.leaving != Leaving::Surface);
+/// +                .retain(|_| true);
+/// ```
 #[test]
 fn a_surface_goes_back_once_the_raster_thread_let_go_of_it() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -3050,8 +3336,32 @@ fn a_surface_goes_back_once_the_raster_thread_let_go_of_it() {
 /// Red-check: leave the dead executor's held frames in `drain_settled` and the
 /// held pointer down never replays; drop `settle_death` and the
 /// runtime reports no recovery; drop the keep from `SlotWait::wait`, or the
-/// target from the link, and the closed window is not kept; drop the busy
+/// leak of the target in the link, and the closed window is not kept; drop the busy
 /// detach's `keep_every_window` and a window still open is not kept.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -        if died
+/// +        if died && false
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -        let _dead = caught.contain(|| self.settle_death(ui_runtime));
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/thread_link.rs
+/// -                let _kept = caught.contain(|| self.target.keep_past_close());
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/thread_link.rs
+/// -                std::mem::forget(self.target);
+/// +                drop(self.target);
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/shared_host.rs
+/// -        if !let_go {
+/// -            self.keep_every_window(&mut caught);
+/// -        }
+/// ```
 #[test]
 fn a_wedged_raster_thread_quarantines_its_open_window() {
     // The thread wedges in this window's render, or in another window's
@@ -3339,8 +3649,12 @@ pub(in crate::app::runner) fn attach_two(
 /// deadline is the request's own, so a driver that
 /// never answers still wakes the window.
 ///
-/// Red-check: attach an inline window with no redraw requester (as the host
-/// did for the threaded placement only) and the answer asks for no frame.
+/// Red-check: attach an inline window with no redraw requester and the answer asks for no frame.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -        let redraw = Some(window.redraw_requester());
+/// +        let redraw = None;
+/// ```
 #[test]
 fn an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it() {
     let slots = ScriptedSlots::new();
@@ -3389,6 +3703,11 @@ fn an_inline_device_request_asks_the_windows_for_the_frame_that_installs_it() {
 ///
 /// Red-check: keep `FrameSink::take_gpu_times`'s default on `SlotFrame` and
 /// the sink hands back nothing.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            .try_read(|host| host.drain_gpu_times(address, into));
+/// +            .try_read(|_| ());
+/// ```
 #[test]
 fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
     let window = Arc::new(FakeWindow::new(1));
@@ -3429,6 +3748,53 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
     assert_eq!(window.gpu_times(), times, "and told once");
 }
 
+/// A window's sink tells its slot to keep the time lines of its frames when the runtime says so,
+/// and to stop when it says so (ADR-0603 §3).
+///
+/// Red-check: tell the slot nothing.
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            .try_with(|host| host.follow_time_line(address, keep));
+/// +            .try_with(|_| (address, keep));
+/// ```
+#[test]
+fn a_windows_sink_asks_its_slot_for_the_time_lines_of_its_frames() {
+    let window = Arc::new(FakeWindow::new(1));
+    let target = Arc::clone(&window) as Arc<dyn flui_platform::SurfaceTarget>;
+    let (shared, _slots, _wakes) = threaded_host_over(target, address(), None);
+    let mut scene = TestScene::new(AT);
+    let (_, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    let told = || {
+        shared
+            .try_read(|host| {
+                host.placed
+                    .as_ref()
+                    .and_then(|placed| placed.slots.get(&address()))
+                    .map(|slot| slot.time_line)
+            })
+            .flatten()
+            .expect("the window holds a slot")
+    };
+    assert!(!told(), "a slot keeps none until it is asked");
+
+    let mut frame = super::SlotFrame::new(shared.clone(), address(), SIZE);
+    flui_runtime::sink::FrameSink::keep_frame_timings(&mut frame, true);
+    assert!(told());
+    scene.republish_child(AT, 3);
+    let (_, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert_eq!(settle_threaded(&shared, 1).len(), 1);
+    let mut timings = Vec::new();
+    flui_runtime::sink::FrameSink::take_frame_timings(&mut frame, &mut timings);
+    // The scripted slots time no frame, so the executor kept nothing to hand back.
+    assert_eq!(timings.len(), 0);
+
+    flui_runtime::sink::FrameSink::keep_frame_timings(&mut frame, false);
+    assert!(!told());
+}
+
 /// Raster counters with distinct non-zero counts and no timings.
 fn distinct_counters() -> flui_foundation::RasterCounters {
     let mut counters = flui_foundation::RasterCounters::default();
@@ -3460,6 +3826,28 @@ fn counts(mut counters: flui_foundation::RasterCounters) -> flui_foundation::Ras
 /// or answer `None` from `SlotFrame::take_raster_counters`, and the first
 /// snapshot has no counters; keep them past the next submit and the second
 /// has the first frame's.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -            slot.last_counters = counters;
+/// +            let _ = counters;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            .try_with(|host| host.take_last_counters(address))
+/// +            .try_with(|host| host.take_last_counters(address).filter(|_| false))
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -            slot.last_counters = None;
+/// @@
+/// -            slot.last_counters = counters;
+/// +            if counters.is_some() { slot.last_counters = counters; }
+/// @@
+/// -            .last_counters
+/// -            .take()
+/// +            .last_counters
+/// +            .clone()
+/// ```
 #[test]
 fn an_inline_frame_carries_the_counters_its_backend_reported_and_no_others() {
     let (mut ui_runtime, mut slot, slots) = window_shown();
@@ -3495,6 +3883,10 @@ fn an_inline_frame_carries_the_counters_its_backend_reported_and_no_others() {
 ///
 /// Red-check: build the settlement in `RasterHost::drain_settled` without
 /// `.counters(settlement.counters)` and it carries none.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                    .counters(settlement.counters)
+/// ```
 #[test]
 fn a_threaded_frame_settles_with_the_counters_its_backend_reported() {
     let (shared, slots, _wakes) = threaded_host();
@@ -3744,6 +4136,17 @@ fn an_inline_executors_idle_release_is_the_owners_turns_and_no_frames() {
 /// Red-check: compare the capability with `NOT_ON_THIS_PLATFORM` alone and
 /// the windows below the device's or the host's gate show a material; drop
 /// `may_show_material` from `slot_config` and no window does.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -    window.state().capabilities.material().is_available()
+/// +    window.state().capabilities.material() != flui_platform::WindowCapability::NOT_ON_THIS_PLATFORM
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -    surface_config(request, display).may_show_material(may_show_material(window))
+/// +    let _ = window;
+/// +    surface_config(request, display)
+/// ```
 #[test]
 fn a_window_slot_shows_a_material_only_where_the_window_can_draw_one() {
     use flui_platform::{
@@ -3788,6 +4191,15 @@ fn a_window_slot_shows_a_material_only_where_the_window_can_draw_one() {
 ///
 /// Red-check: drop `.swap_mode(..)` from `surface_config`, or leave the mode
 /// out of `SurfaceRequest::of`, and both slots ask for `Paced`.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -        .swap_mode(request.swap_mode)
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -            swap_mode: config.swap_mode,
+/// +            swap_mode: flui_engine::SwapMode::default(),
+/// ```
 #[test]
 fn app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps() {
     use flui_engine::SwapMode;
@@ -3839,6 +4251,28 @@ fn app_swap_mode_reaches_the_desktop_slot_and_the_request_the_web_runner_keeps()
 /// for every settlement and the frame that showed nothing clears it; drop
 /// the pacing from `paces_by_refresh` and the compositor-paced window is
 /// paced by the refresh.
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                slot.present_grant = grant;
+/// +                let _ = grant;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -                slot.present_grant = settlement.grant;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -            if grant.is_some() {
+/// -                slot.present_grant = grant;
+/// -            }
+/// +            slot.present_grant = grant;
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/frame_submit.rs
+/// -        slot.pacing == flui_platform::FramePacing::Display
+/// -            && slot
+/// +        slot
+/// ```
 #[cfg(all(
     not(target_os = "android"),
     not(target_os = "ios"),
@@ -3929,10 +4363,14 @@ fn test_fragment_program(label: &str) -> flui_painting::paint::FragmentProgram {
 /// / `unregister_fragment_program` validate shaders, enforce
 /// `MAX_REGISTERED_PROGRAMS`, and flush updates ahead of the next frame.
 ///
-/// Red-check: skip `self.programs.seed_backend(&mut *backend)` in
-/// `RasterHost::place` and `slots.registered_programs()` is empty when frame 1
-/// draws; skip `RasterHost::flush_programs_for_slot` in `RasterHost::submit`
-/// and runtime registrations never reach `slots`.
+/// Red-check: seed the programs into no backend as a window is placed, and
+/// `slots.registered_programs()` is empty within the first attach.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -        self.programs.seed_backend(&mut *backend);
+/// @@
+/// -        let _sent = Self::sync_programs(placed, &self.programs, None, &mut caught);
+/// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_ahead_of_frames() {
@@ -4002,7 +4440,7 @@ fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_
         .programs()
         .install_configured(&config.fragment_programs);
 
-    shared
+    let at_attach = shared
         .try_with(|host| {
             host.attach_target(
                 Arc::new(FakeWindow::new(1)),
@@ -4012,9 +4450,14 @@ fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_
                 None,
                 None,
             )
+            .map(|()| slots.registered_programs().len())
         })
         .expect("host idle")
         .expect("first window attaches");
+    assert_eq!(
+        at_attach, 1,
+        "the programs reach the backend within the attach"
+    );
 
     let initial = slots.registered_programs();
     assert_eq!(initial.len(), 1, "duplicate program id replaced in place");
@@ -4185,6 +4628,12 @@ fn fragment_programs_configured_and_registered_via_app_handle_reach_the_backend_
 /// Red-check: drain pending registrations destructively before sending in
 /// `sync_programs` and `slots.registered_programs()` stays empty after the
 /// blocked render releases.
+/// ```diff
+/// src/app/runner/raster_host/executor_turn.rs
+///                  Err(RasterSendError::Full(_)) => {
+/// +                    programs.complete_step(completion);
+///                      break;
+/// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn threaded_full_lifecycle_queue_retains_unsynced_programs_until_drained() {
@@ -4322,8 +4771,14 @@ impl Drop for OwnerTurnWakeGuard {
 /// the deadline arrives and space opens, the pending registration drains and
 /// clears `turn_deadline`.
 ///
-/// Red-check: set `placed.owner_turn_owed = true` unconditionally on `Full` and
-/// `wakes.count()` climbs on every pre-deadline `flush_programs_on_owner_turn`.
+/// Red-check: set `placed.owner_turn_owed = true` whatever sent the refused registration, and an
+/// owner turn at the deadline asks for another turn.
+/// ```diff
+/// src/app/runner/raster_host/executor_turn.rs
+/// -            placed.owner_turn_owed |=
+/// -                !from_owner_turn && !had_retry && placed.program_retry_at.is_some();
+/// +            placed.owner_turn_owed = true;
+/// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn threaded_full_program_sync_paces_retries_without_busy_spin() {
@@ -4475,8 +4930,15 @@ fn threaded_full_program_sync_paces_retries_without_busy_spin() {
 /// wakes, leaves `turn_deadline` as `None`, and latches `sender_closed` so
 /// subsequent turns neither retry nor repeat warnings.
 ///
-/// Red-check: treat `Gone` like `Full` in `sync_programs_at` and
-/// `turn_deadline` becomes `Some(_)` with a non-zero wake count.
+/// Red-check: return from the stopped-sender check of `sync_programs_at` without latching
+/// `sender_closed`.
+/// ```diff
+/// src/app/runner/raster_host/executor_turn.rs
+/// -            placed.sender_closed = true;
+/// -            placed.program_retry_at = None;
+/// -            return false;
+/// +            return false;
+/// ```
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 #[test]
 fn stopped_threaded_executor_schedules_no_program_retry_or_owner_wake() {
@@ -4790,6 +5252,15 @@ fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() 
 /// Red-check: omit `owes_debug_overlays` from `PresentationState::owes_publication`
 /// or `FrameSink::set_debug_overlays` from `SlotFrame`, and an idle window
 /// either skips the frame or renders without updating the slot's overlays.
+/// ```diff
+/// /crates/flui-runtime/src/presentation/frame_demand.rs
+/// -            || self.owes_debug_overlays()
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/raster_slot.rs
+/// -            .try_with(|host| host.follow_debug_overlays(address, overlays));
+/// +            .try_with(|_| ());
+/// ```
 #[test]
 fn setting_debug_overlays_on_an_idle_window_requests_a_frame() {
     use flui_engine::DebugOverlays;
@@ -5007,6 +5478,16 @@ fn app_debug_overlays_reach_the_slot_and_stand_in_refuses_without_dropping_the_f
 ///
 /// Red-check: drop `RasterCommand::SetMemoryBudget` from `RasterHost::attach_on`
 /// or `memory_budget` from `SurfaceRequest::of`, and the backend keeps `None`.
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -            if let Some(bytes) = self.memory_budget {
+/// +            if let Some(bytes) = self.memory_budget.filter(|_| false) {
+/// ```
+/// ```diff
+/// src/app/runner/raster_host/slot_lifecycle.rs
+/// -            memory_budget: config.memory_budget,
+/// +            memory_budget: None,
+/// ```
 #[test]
 fn app_memory_budget_reaches_the_raster_backend_and_the_web_runners_request() {
     use flui_platform::{PlatformWindow, WindowOptions};

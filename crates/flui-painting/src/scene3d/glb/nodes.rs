@@ -1,16 +1,20 @@
-//! The nodes of a `.glb`: which stand at the root of its scene, and where each places what it names.
+//! The nodes of a `.glb`: which stand at the root of its scene, what each holds, and where.
 
-use flui_foundation::geometry::Matrix4;
+use flui_foundation::geometry::{Matrix4, UnitQuaternion};
 
 use super::super::{
     camera::Camera3d,
+    mesh::MAX_MESH_INDICES,
+    model::{Followed, Held, Node, NodeLight, Place, Pose},
+    morph::MorphWeights3d,
     scene::{MeshInstance3d, Scene3d},
 };
 use super::{
-    GlbError,
-    json::{JsonObject, JsonValue},
-    lights::{Lights, PlacedLight, light_scene},
+    GlbError, MAX_GLB_TOTAL_VERTICES,
+    json::{JsonObject, JsonValue, whole_number},
+    lights::Lights,
     meshes::Parts,
+    targets::MAX_MORPH_OFFSETS,
 };
 
 const MAX_NODE_DEPTH: usize = 64;
@@ -18,33 +22,59 @@ const MAX_SCENE_INSTANCES: usize = 16_384;
 /// Lights a file may place, far past what a scene draws: an application may choose among them.
 const MAX_SCENE_LIGHTS: usize = 1_024;
 
-/// The scene of `root`: what its nodes place, or every one of `meshes` as it stands where the file has
-/// no node.
-pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Scene3d, GlbError> {
+/// The nodes of a file's scene and what they hold, the instances of `scene` not yet put in their place.
+pub(super) struct Placed {
+    pub(super) scene: Scene3d,
+    /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
+    pub(super) nodes: Vec<Node>,
+    /// What moves each instance of `scene`: one of `nodes`, or a skin by its index in the file.
+    pub(super) held: Vec<Held>,
+    /// The nodes that hold a mesh with morph targets, ascending, and how much each shows of them at rest.
+    pub(super) weights: Vec<(usize, MorphWeights3d)>,
+    pub(super) lights: Vec<(usize, NodeLight)>,
+    /// Which of `nodes` each node of the file is, `None` for one outside its scene.
+    pub(super) of_file: Vec<Option<usize>>,
+}
+
+/// What the scene of `root` holds: what its nodes name, or every one of `meshes` as it stands where the
+/// file has no node.
+pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbError> {
     let nodes = root.get("nodes").and_then(JsonValue::as_arr).unwrap_or(&[]);
     let mut walk = Walk {
         nodes,
         meshes,
         lights: Lights::read(root),
-        visited: vec![false; nodes.len()],
-        scene: Scene3d::new(Camera3d::default()),
-        placed_lights: Vec::new(),
+        bent: [0; 3],
+        placed: Placed {
+            scene: Scene3d::new(Camera3d::default()),
+            nodes: Vec::new(),
+            held: Vec::new(),
+            weights: Vec::new(),
+            lights: Vec::new(),
+            of_file: vec![None; nodes.len()],
+        },
     };
     if nodes.is_empty() {
+        walk.placed.nodes.push(Node {
+            name: None,
+            parent: None,
+            end: 1,
+            place: Place::Fixed(Matrix4::IDENTITY),
+        });
         for mesh in meshes {
-            walk.place_mesh(mesh, Matrix4::identity())?;
+            walk.hold(mesh, 0, None, &JsonObject::default())?;
         }
     }
-    for at in roots(root, nodes) {
-        walk.visit(at, Matrix4::identity(), 0)?;
+    for at in roots(root, nodes)? {
+        walk.visit(at, None, 0)?;
     }
-    Ok(light_scene(walk.scene, walk.placed_lights))
+    Ok(walk.placed)
 }
 
 /// The nodes the file's scene starts from, and in a file without a scene those that are no node's
 /// child.
-fn roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
-    let scene = root.get("scene").and_then(JsonValue::as_usize).unwrap_or(0);
+fn roots(root: &JsonObject, nodes: &[JsonValue]) -> Result<Vec<usize>, GlbError> {
+    let scene = whole_number(root, "scene")?.unwrap_or(0);
     let listed = root.get("scenes").and_then(|scenes| {
         scenes
             .as_arr()?
@@ -55,7 +85,7 @@ fn roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
     });
     if let Some(listed) = listed {
         let listed = listed.iter().filter_map(JsonValue::as_usize);
-        return listed.filter(|&at| at < nodes.len()).collect();
+        return Ok(listed.filter(|&at| at < nodes.len()).collect());
     }
     let mut is_child = vec![false; nodes.len()];
     let children = nodes
@@ -66,110 +96,114 @@ fn roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
             *is_child = true;
         }
     }
-    (0..nodes.len()).filter(|&at| !is_child[at]).collect()
+    Ok((0..nodes.len()).filter(|&at| !is_child[at]).collect())
 }
 
-/// A walk of the nodes from the roots down, and what it has placed so far.
+/// A walk of the nodes of a file from its roots down.
 struct Walk<'a> {
     nodes: &'a [JsonValue],
     meshes: &'a [Parts],
     lights: Lights,
-    /// The nodes met. A node has one parent at most, so the second time is a cycle or a second parent.
-    visited: Vec<bool>,
-    scene: Scene3d,
-    placed_lights: Vec<PlacedLight>,
+    /// The vertices, the indices and the offsets of the instances that bend, each of which is bent and looked
+    /// through on its own.
+    bent: [usize; 3],
+    placed: Placed,
 }
 
 impl Walk<'_> {
-    /// Places what the node `at` and those below it name, under a parent that stands at `parent`.
-    fn visit(&mut self, at: usize, parent: Matrix4, depth: usize) -> Result<(), GlbError> {
-        let node = self.nodes.get(at).ok_or(GlbError::NodeHierarchyCycle)?;
-        if depth > MAX_NODE_DEPTH || std::mem::replace(&mut self.visited[at], true) {
+    /// Takes in the node `at` of the file, held by the node `parent` of the model, and those below it. A
+    /// node has one parent at most, so one met again is a cycle or has two.
+    fn visit(&mut self, at: usize, parent: Option<usize>, depth: usize) -> Result<(), GlbError> {
+        let stated = self.nodes.get(at).ok_or(GlbError::NodeHierarchyCycle)?;
+        if depth > MAX_NODE_DEPTH || self.placed.of_file[at].is_some() {
             return Err(GlbError::NodeHierarchyCycle);
         }
-        let node = node.as_obj().ok_or(GlbError::MalformedChunk)?;
-        let world = finite(parent * local_transform(node)?)?;
+        let stated = stated.as_obj().ok_or(GlbError::MalformedChunk)?;
+        let node = self.placed.nodes.len();
+        self.placed.of_file[at] = Some(node);
+        self.placed.nodes.push(Node {
+            name: (stated.get("name").and_then(JsonValue::as_str)).map(Box::from),
+            parent,
+            end: node + 1,
+            place: read_place(stated)?,
+        });
 
-        let mesh = node.get("mesh").and_then(JsonValue::as_usize);
+        let mesh = whole_number(stated, "mesh")?;
+        let skin = whole_number(stated, "skin")?;
         if let Some(mesh) = mesh.and_then(|mesh| self.meshes.get(mesh)) {
-            self.place_mesh(mesh, world)?;
+            self.hold(mesh, node, skin, stated)?;
         }
-        if let Some(light) = self.lights.of_node(node, &world)? {
-            if self.placed_lights.len() >= MAX_SCENE_LIGHTS {
+        if let Some(light) = self.lights.of_node(stated)? {
+            if self.placed.lights.len() >= MAX_SCENE_LIGHTS {
                 return Err(GlbError::MalformedChunk);
             }
-            self.placed_lights.push(light);
+            self.placed.lights.push((node, light));
         }
-        let children = node.get("children").and_then(JsonValue::as_arr);
+        let children = stated.get("children").and_then(JsonValue::as_arr);
         for child in children.unwrap_or(&[]) {
             let child = child.as_usize().ok_or(GlbError::MalformedChunk)?;
-            self.visit(child, world, depth + 1)?;
+            self.visit(child, Some(node), depth + 1)?;
         }
+        self.placed.nodes[node].end = self.placed.nodes.len();
         Ok(())
     }
 
-    fn place_mesh(&mut self, parts: &Parts, world: Matrix4) -> Result<(), GlbError> {
-        for (mesh, material) in parts {
-            if self.scene.instances().len() >= MAX_SCENE_INSTANCES {
+    /// Gives the node `node` of the model, which the file states as `stated`, the mesh of `parts`, which
+    /// follows `skin` where it has joints.
+    fn hold(
+        &mut self,
+        parts: &Parts,
+        node: usize,
+        skin: Option<usize>,
+        stated: &JsonObject,
+    ) -> Result<(), GlbError> {
+        let weights = parts.weights_in(stated)?.map(|weights| {
+            self.placed.weights.push((node, weights));
+            self.placed.weights.len() - 1
+        });
+        for (mesh, material) in &parts.primitives {
+            if self.placed.held.len() >= MAX_SCENE_INSTANCES {
                 return Err(GlbError::MalformedChunk);
             }
-            let instance = MeshInstance3d::new(mesh.clone(), material.clone(), world);
-            self.scene.push_instance(instance);
+            let instance = MeshInstance3d::new(mesh.clone(), material.clone(), Matrix4::IDENTITY);
+            self.placed.scene.push_instance(instance);
+            let skin = skin.filter(|_| mesh.skin().is_some());
+            let weights = weights.filter(|_| mesh.morph().is_some());
+            if skin.is_some() || weights.is_some() {
+                self.bent[0] += mesh.vertices().len();
+                self.bent[1] += mesh.indices().len();
+                let targets = mesh.morph_targets().iter();
+                // A target that moves nothing is looked at too.
+                self.bent[2] += targets.map(|one| one.offsets().len() + 1).sum::<usize>();
+                if self.bent[0] > MAX_GLB_TOTAL_VERTICES
+                    || self.bent[1] > MAX_MESH_INDICES
+                    || self.bent[2] > MAX_MORPH_OFFSETS
+                {
+                    return Err(GlbError::InvalidAccessor);
+                }
+            }
+            self.placed.held.push(Held {
+                by: skin.map_or(Followed::Node(node), Followed::Skin),
+                weights,
+            });
         }
         Ok(())
     }
 }
 
-/// The transform a node states: a matrix, or a scale, then a rotation, then a translation.
-fn local_transform(node: &JsonObject) -> Result<Matrix4, GlbError> {
+/// Where a node says it stands: by a matrix, or by a scale, then a rotation, then a translation.
+fn read_place(node: &JsonObject) -> Result<Place, GlbError> {
     if let Some(matrix) = node.get("matrix").and_then(JsonValue::as_f64_n::<16>) {
-        return finite(Matrix4::from(matrix));
+        return Ok(Place::Fixed(Matrix4::from(matrix)));
     }
-    let [x, y, z] = node
-        .get("translation")
-        .and_then(JsonValue::as_f64_n)
-        .unwrap_or([0.0; 3]);
-    let rotation = node
-        .get("rotation")
-        .and_then(JsonValue::as_f64_n)
-        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    let [width, height, depth] = node
-        .get("scale")
-        .and_then(JsonValue::as_f64_n)
-        .unwrap_or([1.0; 3]);
-    let turned = Matrix4::translation(x, y, z) * rotation_matrix(rotation)?;
-    finite(turned * Matrix4::scaling(width, height, depth))
-}
-
-/// The rotation of the quaternion `x`, `y`, `z` and `w`, of any length but none.
-fn rotation_matrix(quaternion: [f64; 4]) -> Result<Matrix4, GlbError> {
-    let length = quaternion
-        .iter()
-        .map(|part| part * part)
-        .sum::<f64>()
-        .sqrt();
-    if !length.is_finite() || length <= 1e-12 {
-        return Err(GlbError::MalformedChunk);
-    }
-    let [x, y, z, w] = quaternion.map(|part| part / length);
-    let (xx, yy, zz) = (x * x, y * y, z * z);
-    let (xy, xz, yz) = (x * y, x * z, y * z);
-    let (wx, wy, wz) = (w * x, w * y, w * z);
-    #[rustfmt::skip]
-    let columns = [
-        1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy), 0.0,
-        2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx), 0.0,
-        2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy), 0.0,
-        0.0, 0.0, 0.0, 1.0,
-    ];
-    Ok(Matrix4::from(columns))
-}
-
-/// `transform` where every number of it is finite, in the `f32` the shaders read too.
-fn finite(transform: Matrix4) -> Result<Matrix4, GlbError> {
-    if transform.m.iter().all(|part| (*part as f32).is_finite()) {
-        Ok(transform)
-    } else {
-        Err(GlbError::MalformedChunk)
-    }
+    let vector = |name| node.get(name).and_then(JsonValue::as_f64_n::<3>);
+    let rotation = match node.get("rotation").and_then(JsonValue::as_f64_n) {
+        Some(parts) => UnitQuaternion::try_new(parts).ok_or(GlbError::MalformedChunk)?,
+        None => UnitQuaternion::IDENTITY,
+    };
+    Ok(Place::Posed(Pose {
+        translation: vector("translation").unwrap_or([0.0; 3]),
+        rotation,
+        scale: vector("scale").unwrap_or([1.0; 3]),
+    }))
 }

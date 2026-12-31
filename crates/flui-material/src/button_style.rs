@@ -65,8 +65,8 @@ use crate::shape::MaterialShape;
 /// # Slots
 ///
 /// `text_style`, `background_color`, `foreground_color`,
-/// `overlay_color`, `elevation`, `padding`, `minimum_size`, `fixed_size`,
-/// `maximum_size`, `side`, `shape`, `alignment`: the twelve slots every M3 default table
+/// `overlay_color`, `elevation`, `shadow_color`, `padding`, `minimum_size`, `fixed_size`,
+/// `maximum_size`, `side`, `shape`, `alignment`: the thirteen slots every M3 default table
 /// in the button family populates.
 ///
 /// Named omissions, not silently dropped:
@@ -76,16 +76,15 @@ use crate::shape::MaterialShape;
 ///   constructor on each button type; nothing consumes them yet.
 /// - **`animation_duration` / `enable_feedback` / `splash_factory`** — no
 ///   implicit shape/elevation animation (`material.rs`'s own named
-///   deferral), no acoustic/haptic feedback support, and one ripple
-///   (`InkWell`'s own, configured through `RippleScope`) rather than a
-///   splash factory to select.
+///   deferral); the platform's sound and haptic are switched off for a subtree
+///   ([`PressFeedbackMode`](flui_sdk::widgets::PressFeedbackMode)), not by a style;
+///   and one ripple (`InkWell`'s own, configured through `RippleScope`) stands
+///   in place of a splash factory.
 /// - **`visual_density` / `tap_target_size`** — FLUI has no `VisualDensity`
 ///   type; every button below skips the tap-target padding and
 ///   density-adjustment step.
-/// - **`shadow_color` / `surface_tint_color`** — `Material`'s own
-///   `surfaceTintColor` is itself a named deferral (`material.rs`), and
-///   `Material` has no `shadow_color` field yet for a resolved
-///   `shadow_color` to feed.
+/// - **`surface_tint_color`**: [`Material`](crate::Material) has no surface
+///   tint; a button's fill is its `background_color`.
 /// - **`icon_alignment` / `background_builder` / `foreground_builder`** —
 ///   all three presuppose the icon constructor and/or an extension point
 ///   (`crate::button_style_button`'s composition is currently fixed, not
@@ -113,6 +112,9 @@ pub struct ButtonStyle {
     /// The elevation of the button's `Material`.
     pub elevation: Option<WidgetStateProperty<Option<f64>>>,
 
+    /// The color of the shadow the [`elevation`](Self::elevation) casts.
+    pub shadow_color: Option<WidgetStateProperty<Option<Color>>>,
+
     /// The padding between the button's boundary and its child (an
     /// `EdgeInsets`; a directional variant has no FLUI consumer yet).
     pub padding: Option<WidgetStateProperty<Option<EdgeInsets>>>,
@@ -127,15 +129,9 @@ pub struct ButtonStyle {
     /// The maximum size of the button itself.
     pub maximum_size: Option<WidgetStateProperty<Option<Size>>>,
 
-    /// The color and weight of the button's outline.
-    ///
-    /// **Data-complete, not yet painted**: this slot resolves correctly
-    /// (exercised by [`OutlinedButton`](crate::OutlinedButton)'s
-    /// resolved-style tests), but [`MaterialShape`] is fill-and-clip-only —
-    /// `Material.shape`'s border painting is a pre-existing named deferral
-    /// (see `shape.rs`'s "Named deferral: `OutlinedBorder` sides"). An
-    /// `OutlinedButton` in this crate resolves an outline color/width but does not
-    /// yet draw a stroke.
+    /// The line along the button's shape, painted under the label
+    /// ([`Material::side`](crate::Material::side)). It takes no room in
+    /// layout.
     pub side: Option<WidgetStateProperty<Option<BorderSide>>>,
 
     /// The shape of the button's underlying `Material` (a

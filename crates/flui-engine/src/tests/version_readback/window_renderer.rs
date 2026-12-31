@@ -82,8 +82,20 @@ fn cold(renderers: &WindowRenderers, version: &SceneVersion) -> Vec<u8> {
 /// renderer keeps is the version drawn whole: by a renderer of its own kind that kept nothing, and
 /// by the headless renderer a golden is drawn with.
 ///
-/// Red-check: clear the image of a window to nothing, as a standing image is; or draw no frame
-/// whose damage is a region.
+/// Red-check: clear the image of a window to nothing, as a standing image is.
+/// ```diff
+/// src/gpu_context/standing.rs
+/// - StandingUse::TestWindow => ClearColor::offscreen(scene.background()),
+/// + StandingUse::TestWindow => ClearColor::NOTHING,
+/// ```
+/// Red-check: draw no frame whose damage is a region.
+/// ```diff
+/// src/testing/window_renderer.rs
+/// + if matches!(frame.damage, DamageRegion::Region(_)) {
+/// +     return Ok((RasterCounters::default(), None));
+/// + }
+///   let scene = Scene::from_version(frame.version.clone());
+/// ```
 #[test]
 fn a_window_s_renderer_draws_what_a_cold_one_draws() {
     let (Some(renderers), Some(headless)) = (renderers_or_skip(), renderer_or_skip()) else {
@@ -124,6 +136,12 @@ fn a_window_s_renderer_draws_what_a_cold_one_draws() {
 /// drawn from nothing shows them for what they are.
 ///
 /// Red-check: draw every frame of a window's renderer whole.
+/// ```diff
+/// src/testing/window_renderer.rs
+/// - let (mut counters, mut printed) = self.draw(&scene, frame.damage, prints)?;
+/// + let whole = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
+/// + let (mut counters, mut printed) = self.draw(&scene, whole, prints)?;
+/// ```
 #[test]
 fn a_stale_kept_image_parts_from_the_cold_frame() {
     let Some(renderers) = renderers_or_skip() else {
@@ -149,6 +167,12 @@ fn a_stale_kept_image_parts_from_the_cold_frame() {
 ///
 /// Red-check: let a window's image choose how its fills are drawn, and the cold frame draws
 /// triangles where the partial one followed the tiles of the first.
+/// ```diff
+/// src/gpu_context/standing.rs
+/// - StandingUse::TestWindow => FrameProtocol::shown_itself()
+/// -     .with_fills(crate::record::batches::FillRoute::Tiles),
+/// + StandingUse::TestWindow => FrameProtocol::shown_itself(),
+/// ```
 #[test]
 fn an_image_does_not_depend_on_how_its_fills_were_first_drawn() {
     let (Some(renderers), Some(headless)) = (renderers_or_skip(), renderer_or_skip()) else {
@@ -196,6 +220,13 @@ fn an_image_does_not_depend_on_how_its_fills_were_first_drawn() {
 /// did nothing.
 ///
 /// Red-check: answer a window's frame with `RasterCounters::default()`.
+/// ```diff
+/// src/testing/window_renderer.rs
+/// - let (counters, _) = self.drawn_or_refused(frame, false)?;
+/// - Ok(counters)
+/// + self.drawn_or_refused(frame, false)?;
+/// + Ok(RasterCounters::default())
+/// ```
 #[test]
 fn present_counts_what_the_capture_counted() {
     let (Some(renderers), Some(headless)) = (renderers_or_skip(), renderer_or_skip()) else {
@@ -239,7 +270,7 @@ fn present_counts_what_the_capture_counted() {
 /// A renderer opened beside a window's on the same device draws, reads back and goes, and the
 /// window's keeps its image and its recordings.
 ///
-/// Red-check: answer every `WindowRenderers::open` with the slot of one context.
+/// A renderer that shared the window's slot would draw over the image the window keeps.
 #[test]
 fn a_cold_draw_leaves_the_window_s_renderer_alone() {
     let Some(renderers) = renderers_or_skip() else {
@@ -301,6 +332,12 @@ fn texture_version(texture: TextureId) -> SceneVersion {
 /// The images of a frame's external textures are drawn by it, and a later image replaces one.
 ///
 /// Red-check: apply no textures in `present`.
+/// ```diff
+/// src/testing/window_renderer.rs
+/// - if !frame.textures.is_empty() {
+/// -     RasterBackend::apply_textures(&mut self.context, self.slot, frame.textures.clone())?;
+/// - }
+/// ```
 #[test]
 fn a_frame_draws_the_newest_image_of_a_texture() {
     let Some(renderers) = renderers_or_skip() else {
@@ -321,8 +358,18 @@ fn a_frame_draws_the_newest_image_of_a_texture() {
 /// time it is presented; the renderer keeps no image of it and draws the next one whole, with
 /// the textures it had.
 ///
-/// Red-check: leave the panic of a list left out untaken in `present`; or keep the slot of a
-/// refused frame, and the second answer is an image without the list.
+/// Red-check: leave the panic of a list left out untaken in `present`.
+/// ```diff
+/// src/testing/window_renderer.rs
+/// - let panic = self.context.take_left_out_panic(self.slot);
+/// + let panic: Option<CaughtPanic> = None;
+/// ```
+/// Red-check: keep the slot of a refused frame, and the renderer keeps an image without the list.
+/// ```diff
+/// src/testing/window_renderer.rs
+/// - self.start_over();
+///   Err(refused)
+/// ```
 #[test]
 fn a_list_left_out_for_its_panic_refuses_the_frame() {
     let Some(renderers) = renderers_or_skip() else {
@@ -379,6 +426,13 @@ fn a_renderer_that_drew_nothing_keeps_no_image() {
 ///
 /// Red-check: take the panic held at the start of `present` away, and the next frame is refused
 /// for it.
+/// ```diff
+/// src/testing/window_renderer.rs
+/// - if self.context.take_left_out_panic(self.slot).is_some() {
+/// -     // Of a frame that unwound out of this call: a subscriber told of it panicked too.
+/// -     self.start_over();
+/// - }
+/// ```
 #[test]
 fn a_frame_that_unwound_is_not_the_next_one_s_refusal() {
     let Some(renderers) = renderers_or_skip() else {
@@ -466,7 +520,20 @@ fn recorded(renderer: &mut WindowRenderer, scene: &Scene) -> String {
 /// atlas, image and path caches hold other scenes; and a renderer that records draws the image one
 /// that only draws does.
 ///
-/// Red-check: print a glyph's texel, or the atlas texels an image is read at.
+/// Red-check: print a glyph's texel.
+/// ```diff
+/// src/record/command_ir/printed.rs
+/// - self.glyphs(depth, &segment.glyph_batch.instances[range], |glyph| {
+/// -     (glyph.color(), glyph.clip_id(), [0.0; 2])
+/// - });
+/// + self.each(depth, &segment.glyph_batch.instances[range]);
+/// ```
+/// Red-check: print the atlas texels an image is read at.
+/// ```diff
+/// src/record/command_ir/printed.rs
+///   let image = number_of(&mut self.images, &draw.key);
+/// + self.line(depth, format_args!("{:?}", draw.instance.src_uv));
+/// ```
 #[test]
 fn a_raster_record_survives_what_was_drawn_before() {
     let Some(renderers) = renderers_or_skip() else {
@@ -505,6 +572,11 @@ fn a_raster_record_survives_what_was_drawn_before() {
 /// One changed colour changes one line of the record, which holds the colour drawn.
 ///
 /// Red-check: print the runs of a segment without their instances.
+/// ```diff
+/// src/record/command_ir/printed.rs
+/// - self.instances(depth, segment, &run.kind, instances);
+/// + let _ = instances;
+/// ```
 #[test]
 fn a_raster_record_parts_at_the_draw_that_differs() {
     let Some(renderers) = renderers_or_skip() else {
@@ -535,6 +607,27 @@ fn a_raster_record_parts_at_the_draw_that_differs() {
 /// the other, and the two scissors stand in it as before.
 ///
 /// Red-check: print the scissors of a run before its instances, not each before those it cuts.
+/// ```diff
+/// src/record/command_ir/printed.rs
+/// - let mut last = None;
+/// - for (instances, scissor) in spans {
+/// -     if last != Some(scissor) {
+/// -         self.line(depth, format_args!("scissor {}", Scissor(scissor)));
+/// -         last = Some(scissor);
+/// -     }
+/// -     self.instances(depth, segment, &run.kind, instances);
+/// - }
+/// + let mut last = None;
+/// + for (_, scissor) in &spans {
+/// +     if last != Some(*scissor) {
+/// +         self.line(depth, format_args!("scissor {}", Scissor(*scissor)));
+/// +         last = Some(*scissor);
+/// +     }
+/// + }
+/// + for (instances, _) in spans {
+/// +     self.instances(depth, segment, &run.kind, instances);
+/// + }
+/// ```
 #[test]
 fn a_raster_record_says_what_each_scissor_cuts() {
     let Some(renderers) = renderers_or_skip() else {
@@ -575,8 +668,30 @@ fn a_raster_record_says_what_each_scissor_cuts() {
 /// Two draws the engine records apart print apart: which of two external textures each quad shows,
 /// the triangles a gradient fills, how an image is read, and the slot a program reads an image from.
 ///
-/// Red-check: print an external texture without its number, a gradient without its triangles, an
-/// image without its read bits, or the images of a program without their slots.
+/// Red-check: print an external texture without its number.
+/// ```diff
+/// src/record/command_ir/printed.rs
+/// - "application#{number} {sampling:?} {blend:?} {filter:?} {instance:?}"
+/// + "application {sampling:?} {blend:?} {filter:?} {instance:?}"
+/// ```
+/// Red-check: print a gradient without its triangles.
+/// ```diff
+/// src/record/command_ir/printed.rs
+/// - format!("vertices={:016x}", hasher.finish())
+/// + format!("vertices={:016x}", 0)
+/// ```
+/// Red-check: print an image without its read bits.
+/// ```diff
+/// src/record/command_ir/printed.rs
+/// - draw.instance.clip_and_read[1]
+/// + 0
+/// ```
+/// Red-check: print the images of a program without their slots.
+/// ```diff
+/// src/record/command_ir/printed.rs
+/// - write!(f, " [{slot}: {}]", ImageText(image))?;
+/// + write!(f, " [{}]", ImageText(image))?;
+/// ```
 #[test]
 fn a_raster_record_tells_what_each_draw_reads() {
     let Some(renderers) = renderers_or_skip() else {

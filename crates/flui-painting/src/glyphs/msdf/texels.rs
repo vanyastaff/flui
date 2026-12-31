@@ -1,7 +1,8 @@
 //! The texels of a distance field, from the segments of its outline.
 //!
 //! A texel holds, for each of its three channels, the distance to the nearest
-//! segment that carries the channel, and the distance to the nearest of all.
+//! segment that carries the channel, signed by the side of that segment it lies
+//! on, and the distance to the nearest of all, signed by the outline.
 //! Texels are worked out a [`TILE`] by [`TILE`] square at a time. The distance
 //! to a segment changes between two points by at most the way from one to the
 //! other, so the distances from the middle of a square bound those from each
@@ -12,7 +13,9 @@
 
 use zeno::Point;
 
-use super::{CHANNEL_B, CHANNEL_G, CHANNEL_R, FlatSegment};
+use super::{
+    CHANNEL_B, CHANNEL_G, CHANNEL_R, FlatSegment, cells::take_specks_out, union::outline_of,
+};
 
 /// The side of the square worked out at a time, in texels.
 const TILE: usize = 4;
@@ -42,6 +45,9 @@ pub(super) struct FieldBox {
     pub(super) height: usize,
     /// One over the distance, in texels, between the encoded 0 and 1.
     pub(super) inv_range: f32,
+    /// How far past the outline the shape reaches, in texels, corners round: every channel then
+    /// holds the distance to that shape. The outline itself at 0.
+    pub(super) halo: f32,
 }
 
 impl FieldBox {
@@ -61,7 +67,7 @@ impl FieldBox {
 pub(super) fn field_texels(segments: &[FlatSegment], field: &FieldBox) -> Vec<u8> {
     let stride = field.width * 4;
     let mut data = vec![0u8; stride * field.height];
-    let mut outline = Outline::new(segments);
+    let mut outline = Outline::new(&outline_of(segments));
     let mut signs = Vec::new();
     for (band, rows) in data.chunks_mut(stride * TILE).enumerate() {
         let first_row = band * TILE;
@@ -88,9 +94,12 @@ pub(super) fn field_texels(segments: &[FlatSegment], field: &FieldBox) -> Vec<u8
             {
                 inside[..cols].copy_from_slice(&signs[first_col..][..cols]);
             }
-            let channels = outline
-                .distances(&xs, &ys)
-                .map(|distances| encode(&distances, &inside, field.inv_range));
+            let mut distances = outline.distances(&xs, &ys, &inside);
+            if field.halo > 0.0 {
+                let [.., plain] = distances;
+                distances = [plain.map(|distance| distance + field.halo); 4];
+            }
+            let channels = distances.map(|distances| encode(&distances, field.inv_range));
             for (row, texels) in rows.chunks_exact_mut(stride).enumerate() {
                 let texels = texels[first_col * 4..][..cols * 4].as_chunks_mut::<4>().0;
                 for (col, texel) in texels.iter_mut().enumerate() {
@@ -99,17 +108,20 @@ pub(super) fn field_texels(segments: &[FlatSegment], field: &FieldBox) -> Vec<u8
             }
         }
     }
+    if field.halo == 0.0 {
+        take_specks_out(data.as_chunks_mut::<4>().0, field.width, field.inv_range);
+    }
     data
 }
 
-/// The distances of a square as bytes: the outline is at the middle, the
-/// texels inside, where `signs` is 1, above it.
-fn encode(distances: &Lanes, signs: &Lanes, inv_range: f32) -> [u8; TILE * TILE] {
+/// The distances of a square as bytes: the outline is at the middle, what is
+/// inside, where a distance is positive, above it.
+fn encode(distances: &Lanes, inv_range: f32) -> [u8; TILE * TILE] {
     /// From here on an `f32` has no bits for a fraction, and its low bits are
     /// the whole number past this one.
     const WHOLE: f32 = (1u32 << 23) as f32;
     std::array::from_fn(|lane| {
-        let share = 0.5 + signs[lane] * distances[lane] * inv_range;
+        let share = 0.5 + distances[lane] * inv_range;
         let value = share.clamp(0.0, 1.0) * 255.0;
         // `f32::round` and a cast, in steps every processor has for a vector.
         let even = (value + WHOLE) - WHOLE;
@@ -181,7 +193,8 @@ struct Nearest {
     distance: Lanes,
     /// How far the way to the segment is from upright on it.
     lean: Lanes,
-    /// The distance to the segment, or to its line past a corner.
+    /// The distance to the segment, or to its line past a corner; below zero
+    /// on the empty side of it.
     shown: Lanes,
 }
 
@@ -307,13 +320,18 @@ impl Outline {
     }
 
     /// The distances of the red, green and blue channels and the distance to
-    /// the outline, for each texel of the square with these middles.
+    /// the outline, for each texel of the square with these middles; `inside`
+    /// is 1 for a texel inside the outline and -1 for the others.
+    ///
+    /// A channel has the sign of the side of its own segment, so that past a
+    /// corner the channels disagree and their median turns as sharply as the
+    /// outline does.
     #[expect(
         clippy::imprecise_flops,
         clippy::needless_bitwise_bool,
         reason = "`hypot` is a call and `||` a branch: with either the loop is done a texel at a time"
     )]
-    fn distances(&mut self, xs: &Lanes, ys: &Lanes) -> [Lanes; 4] {
+    fn distances(&mut self, xs: &Lanes, ys: &Lanes, inside: &Lanes) -> [Lanes; 4] {
         let last = TILE * TILE - 1;
         self.near(xs[0].midpoint(xs[last]), ys[0].midpoint(ys[last]));
         let mut channels = [Nearest::NONE; 3];
@@ -342,9 +360,10 @@ impl Outline {
                 lean[lane] = if way > 1e-6 { leaning } else { 0.0 };
                 // Past a corner the line goes on, so the median of the two
                 // channels that cross there keeps the corner sharp.
-                let to_line = (from_x * dir_y - from_y * dir_x).abs();
+                let to_left = from_y * dir_x - from_x * dir_y;
                 let past_corner = (along < before) | (along > after);
-                shown[lane] = if past_corner { to_line } else { way };
+                let reach = if past_corner { to_left.abs() } else { way };
+                shown[lane] = if to_left >= 0.0 { reach } else { -reach };
                 closest[lane] = closest[lane].min(way);
             }
             for (nearest, channel) in channels.iter_mut().zip(CHANNELS) {
@@ -353,8 +372,18 @@ impl Outline {
                 }
             }
         }
-        let [red, green, blue] = channels;
-        [red.shown, green.shown, blue.shown, closest]
+        let plain: Lanes = std::array::from_fn(|lane| inside[lane] * closest[lane]);
+        let [red, green, blue] = channels.map(|nearest| {
+            // No segment left may carry the channel.
+            std::array::from_fn(|lane| {
+                if nearest.distance[lane].is_finite() {
+                    nearest.shown[lane]
+                } else {
+                    plain[lane]
+                }
+            })
+        });
+        [red, green, blue, plain]
     }
 }
 
@@ -367,28 +396,33 @@ mod tests {
     use skrifa::outline::OutlinePen as _;
 
     use super::super::{
-        OutlineBuf, color_contour, flatten_colored_contour, generate_msdf, parse_contours,
+        CHORD_ERROR, OutlineBuf, color_contour, flatten_colored_contour, generate_msdf,
+        parse_contours,
     };
     use super::*;
 
     /// The field as its definition says it: each texel weighs every segment.
     fn by_every_segment(segments: &[FlatSegment], field: &FieldBox) -> Vec<u8> {
+        let outline = outline_of(segments);
         let mut data = Vec::new();
         for row in 0..field.height {
             for col in 0..field.width {
-                data.extend(texel_by_every_segment(
+                data.push(texel_by_every_segment(
                     segments,
+                    &outline,
                     field,
                     field.x(col),
                     field.y(row),
                 ));
             }
         }
-        data
+        take_specks_out(&mut data, field.width, field.inv_range);
+        data.into_flattened()
     }
 
     fn texel_by_every_segment(
         segments: &[FlatSegment],
+        outline: &[FlatSegment],
         field: &FieldBox,
         x: f32,
         y: f32,
@@ -397,16 +431,16 @@ mod tests {
         let mut closest = f32::INFINITY;
         // Distance, lean, shown distance.
         let mut channels = [(f32::INFINITY, 1.0f32, f32::INFINITY); 3];
-        for segment in segments {
-            let FlatSegment {
-                p0, p1, dir, len, ..
-            } = *segment;
+        for FlatSegment { p0, p1, .. } in segments {
             if (p0.y <= y && p1.y > y) || (p1.y <= y && p0.y > y) {
                 let crossing = p0.x + (y - p0.y) / (p1.y - p0.y) * (p1.x - p0.x);
                 if crossing > x {
                     winding += if p1.y > p0.y { 1 } else { -1 };
                 }
             }
+        }
+        for segment in outline {
+            let FlatSegment { p0, dir, len, .. } = *segment;
             let from = Point::new(x - p0.x, y - p0.y);
             let along = from.x * dir.x + from.y * dir.y;
             let on = along.clamp(0.0, len);
@@ -420,11 +454,9 @@ mod tests {
             };
             let past_corner =
                 (along < 0.0 && segment.extend_start) || (along > len && segment.extend_end);
-            let shown = if past_corner {
-                (from.x * dir.y - from.y * dir.x).abs()
-            } else {
-                distance
-            };
+            let to_left = from.y * dir.x - from.x * dir.y;
+            let reach = if past_corner { to_left.abs() } else { distance };
+            let shown = if to_left >= 0.0 { reach } else { -reach };
             for (best, channel) in channels.iter_mut().zip(CHANNELS) {
                 let better = if (distance - best.0).abs() <= TIE {
                     lean < best.1
@@ -437,9 +469,11 @@ mod tests {
             }
         }
         let sign = if winding == 0 { -1.0 } else { 1.0 };
-        let [red, green, blue] = channels.map(|best| best.2);
-        [red, green, blue, closest].map(|distance| {
-            ((0.5 + sign * distance * field.inv_range).clamp(0.0, 1.0) * 255.0).round() as u8
+        let plain = sign * closest;
+        let [red, green, blue] =
+            channels.map(|best| if best.0.is_finite() { best.2 } else { plain });
+        [red, green, blue, plain].map(|distance| {
+            ((0.5 + distance * field.inv_range).clamp(0.0, 1.0) * 255.0).round() as u8
         })
     }
 
@@ -450,6 +484,7 @@ mod tests {
             color_contour(&mut contour);
             let kept = flatten_colored_contour(
                 &contour,
+                CHORD_ERROR,
                 &mut segments,
                 &mut left,
                 &mut bottom,
@@ -494,13 +529,14 @@ mod tests {
         /// Leaving the far segments out of a square changes no texel.
         #[test]
         fn a_square_answers_as_all_the_segments_do(outline in outlines()) {
-            let image = generate_msdf(&outline, 4.0).expect("the outline fits a field");
+            let image = generate_msdf(&outline, 4.0, 0.0).expect("the outline fits a field");
             let field = FieldBox {
                 left: image.left(),
                 top: image.top(),
                 width: image.width() as usize,
                 height: image.height() as usize,
                 inv_range: 0.25,
+                halo: 0.0,
             };
             let expected = by_every_segment(&segments_of(&outline), &field);
             prop_assert_eq!(image.data().len(), expected.len());
@@ -524,7 +560,7 @@ mod tests {
                 let distance = share - 0.5;
                 let value = (0.5 + distance) * 255.0;
                 even_halves += u32::from(value.fract() == 0.5 && half % 2 == 0);
-                let [byte, ..] = encode(&[distance.abs(); _], &[distance.signum(); _], 1.0);
+                let [byte, ..] = encode(&[distance; _], 1.0);
                 assert_eq!(byte, value.round() as u8, "{distance}");
             }
         }

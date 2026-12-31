@@ -1,5 +1,6 @@
 //! Box protocol parent data variants - Specialized types for container layouts.
 
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use flui_foundation::TextDirection;
@@ -307,10 +308,8 @@ impl StackParentData {
 
     /// Check if child is positioned: top, bottom, a horizontal inset,
     /// **width or height** set. An explicit `width` or
-    /// `height` alone makes the child positioned — it is excluded from stack
-    /// sizing and sized/aligned by `PositionedSpec::child_constraints` /
-    /// `child_offset`, which already handle the no-anchor width/height-only
-    /// case.
+    /// `height` alone makes the child positioned: it has no part in the size of the stack,
+    /// and is aligned along an axis it names no edge of.
     #[must_use]
     pub const fn is_positioned(&self) -> bool {
         self.top.is_some()
@@ -427,13 +426,13 @@ pub struct MultiChildLayoutParentData {
     pub offset: Offset,
 
     /// Optional ID for this child (for custom layout algorithms).
-    pub id: Option<String>,
+    pub id: Option<Cow<'static, str>>,
 }
 
 impl MultiChildLayoutParentData {
     /// Create with optional ID.
     #[must_use]
-    pub const fn new(offset: Offset, id: Option<String>) -> Self {
+    pub const fn new(offset: Offset, id: Option<Cow<'static, str>>) -> Self {
         Self { offset, id }
     }
 
@@ -448,8 +447,8 @@ impl MultiChildLayoutParentData {
 
     /// Builder: set ID.
     #[must_use]
-    pub fn with_id(mut self, id: String) -> Self {
-        self.id = Some(id);
+    pub fn with_id(mut self, id: impl Into<Cow<'static, str>>) -> Self {
+        self.id = Some(id.into());
         self
     }
 }
@@ -463,7 +462,7 @@ impl Default for MultiChildLayoutParentData {
 impl ParentData for MultiChildLayoutParentData {
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
         if let Some(id) = &self.id {
-            out.field("parent.id", id.as_str());
+            out.field("parent.id", &**id);
         }
     }
 }

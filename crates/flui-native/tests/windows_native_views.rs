@@ -26,10 +26,13 @@ use flui_platform::native_view::{
     NativeViewEvents, NativeViewMessage, NativeViewMount, NativeViewPlacement, NativeViewSource,
     NativeViewsOfFrame,
 };
-use flui_platform::popup::{PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow};
+use flui_platform::popup::{
+    PlacementSide, PopupCommand, PopupPage, PopupPlacement, PopupShow, PopupSurfaceChange,
+};
 use flui_platform::{PlatformInput, WindowCommand, WindowExtent, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::HandlerCall;
+use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionVisual};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -39,12 +42,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindowRect, HTCLIENT, MSG,
-    PM_REMOVE, POINTER_MESSAGE_FLAG_INCONTACT, PeekMessageW, SWP_NOACTIVATE, SWP_NOSIZE,
+    CreateWindowExW, DM_POINTERHITTEST, DestroyWindow, DispatchMessageW, GetClassNameW,
+    GetCursorPos, GetWindowRect, HTCLIENT, HWND_TOPMOST, MSG, PM_REMOVE,
+    POINTER_MESSAGE_FLAG_INCONTACT, PeekMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SendMessageW, SetWindowPos, TranslateMessage, WA_ACTIVE, WA_INACTIVE,
     WINDOW_EX_STYLE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE, WM_SETCURSOR,
-    WS_CHILD, WS_VISIBLE,
+    WS_CHILD, WS_VISIBLE, WindowFromPoint,
 };
 use windows::core::w;
 
@@ -89,7 +93,6 @@ fn win32_native_views() {
                 "a_panic_of_a_visuals_code_takes_it_down_alone",
                 a_panic_of_a_visuals_code_takes_it_down_alone,
             ),
-            ("a_visual_sets_the_cursor", a_visual_sets_the_cursor),
             (
                 "the_keyboard_comes_back_from_a_visual",
                 the_keyboard_comes_back_from_a_visual,
@@ -403,7 +406,12 @@ fn a_visual_is_made_and_goes_with_the_frame_without_it() {
     drop(layers);
 }
 
-/// Red-check: have `WindowProc::view_takes` answer `None`, and the page hears the first move.
+/// Red-check: have `InputWindow::view_takes` answer `None`, and the page hears the first move.
+/// ```diff windows
+/// src/input/windows/native_views.rs
+/// -        let news = news(hwnd, message, wparam, lparam)?;
+/// +        let news: PointerNews = None?;
+/// ```
 fn the_mouse_over_a_visual_is_the_views() {
     let shown = Shown::open();
     let (view, told) = shown.mount();
@@ -510,6 +518,11 @@ fn a_view_that_comes_under_a_press_of_the_pages_leaves_it_there() {
 /// A drag of the system's own and a window that is activated take the release for themselves.
 ///
 /// Red-check: have `step` say of each move that something is down, and the page keeps the mouse.
+/// ```diff windows
+/// src/input/windows/native_views.rs
+/// -            is_down: holds_more,
+/// +            is_down: true,
+/// ```
 fn a_press_whose_release_went_elsewhere_ends_with_the_next_move() {
     let shown = Shown::open();
     let (view, told) = shown.mount();
@@ -614,10 +627,22 @@ fn a_wheel_and_a_contact_over_a_visual_are_the_views() {
     unsafe { SendMessageW(shown.hwnd(), WM_MOUSEWHEEL, Some(turn), Some(at)) };
     assert_eq!(told.heard(), [WM_MOUSEWHEEL]);
     assert_eq!(shown.page_heard(), ["turn"]);
+
+    // Of a contact it offers the system says no place, and nothing is where an unknown one is.
+    shown.presses(view, Rect::from_ltrb(-9000.0, -9000.0, 9000.0, 9000.0));
+    // SAFETY: a message with plain arguments to the live window, on its thread.
+    unsafe { SendMessageW(shown.hwnd(), DM_POINTERHITTEST, Some(contact), None) };
+    assert_eq!(told.heard(), [0; 0]);
 }
 
 /// Red-check: take `popup_under` out of `InputWindow::view_takes`, and the view turns under a
 /// menu that covers it.
+/// ```diff windows
+/// src/input/windows/native_views.rs
+/// -        if is_wheel && self.popup_under(lparam).is_some() {
+/// -            return None;
+/// -        }
+/// ```
 fn a_wheel_over_a_menu_above_a_visual_is_the_menus() {
     let shown = Shown::open();
     let (view, told) = shown.mount();
@@ -631,9 +656,33 @@ fn a_wheel_over_a_menu_above_a_visual_is_the_menus() {
     let command = WindowCommand::Popup(PopupCommand::Show(Box::new(show)));
     (shown.window.admit_and_apply(command)).expect("the menu opens");
     pump();
-    let _ = (told.heard(), shown.window.handler.take_calls());
+    let calls = shown.window.handler.take_calls().into_iter();
+    let menu = calls.filter_map(menu_on_the_screen).next_back();
+    let menu = menu.expect("the menu is on the screen");
+    let _ = told.heard();
 
+    // The system says which window is under the wheel, and another program's may lie over this one.
+    let in_place = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE;
+    for window in [shown.hwnd(), menu] {
+        // SAFETY: a plain call for a live window of this thread.
+        let is_above = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, in_place) };
+        is_above.expect("the window comes above every other");
+    }
     let (turn, at) = (WPARAM(120 << 16), shown.on_the_screen((40.0, 70.0)));
+    let place = POINT {
+        x: i32::from(at.0 as i16),
+        y: i32::from((at.0 >> 16) as i16),
+    };
+    let (mut area, mut class) = (RECT::default(), [0; 64]);
+    // SAFETY: plain queries, which write into stack locals; the point is passed by value.
+    let (under, class) = unsafe {
+        GetWindowRect(menu, &raw mut area).expect("the menu has a place");
+        let under = WindowFromPoint(place);
+        let length = GetClassNameW(under, &mut class);
+        (under, String::from_utf16_lossy(&class[..length as usize]))
+    };
+    assert_eq!(under, menu, "{class} is at {place:?}, the menu in {area:?}");
+
     // SAFETY: a message with plain arguments to the live window, on its thread.
     unsafe { SendMessageW(shown.hwnd(), WM_MOUSEWHEEL, Some(turn), Some(at)) };
     assert_eq!(told.heard(), [0; 0]);
@@ -642,7 +691,23 @@ fn a_wheel_over_a_menu_above_a_visual_is_the_menus() {
     assert_eq!(turns.iter().filter(|call| is_a_turn(call)).count(), 1);
 }
 
-fn a_visual_sets_the_cursor() {
+/// The window of the menu that `call` puts on the screen.
+fn menu_on_the_screen(call: HandlerCall) -> Option<HWND> {
+    let HandlerCall::PopupSurfaceChanged(_, PopupSurfaceChange::Shown(surface)) = call else {
+        return None;
+    };
+    match surface.target.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+/// The system answers where the cursor is only on the desktop that takes the user's input.
+#[test]
+fn win32_a_visual_sets_the_cursor() {
+    if !crate::input_desktop_for("a native view that sets the cursor") {
+        return;
+    }
     let shown = Shown::open();
     let (view, told) = shown.mount();
     // Wherever the cursor of this desktop stands.
@@ -670,6 +735,10 @@ fn a_visual_sets_the_cursor() {
 
 /// Red-check: keep `give_the_views_the_keyboard` from its `SetFocus`, and the field has no keyboard
 /// after the window was another's.
+/// ```diff windows
+/// src/window/windows/native_views.rs
+/// -            let _ = unsafe { SetFocus(Some(view)) };
+/// ```
 fn the_keyboard_comes_back_from_a_visual() {
     let shown = Shown::open();
     let (view, told) = shown.mount();

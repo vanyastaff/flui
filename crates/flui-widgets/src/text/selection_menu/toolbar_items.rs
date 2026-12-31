@@ -17,9 +17,10 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
+use super::plain_button_look;
 use crate::interaction::{ExcludeFocus, GestureDetector};
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
-use crate::{ExcludeSemantics, Padding, Semantics, Text};
+use crate::{ExcludeSemantics, Semantics};
 use flui_semantics::SemanticsRole;
 
 /// Whether a [`ToolbarItems`] shows its left-over items in place of its row,
@@ -196,6 +197,7 @@ impl fmt::Debug for ToolbarItems {
         f.debug_struct("ToolbarItems")
             .field("items", &self.items.len())
             .field("button", &self.button.is_some())
+            .field("row_height", &self.row_height)
             .field("controller", &self.controller)
             .finish_non_exhaustive()
     }
@@ -329,10 +331,7 @@ fn plain_button(controller: &ToolbarItemsController, ctx: &dyn BuildContext) -> 
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .on_tap(move |_ctx| controller.toggle())
-                .child(
-                    Padding::symmetric(12.0, 8.0)
-                        .child(ExcludeSemantics::new().child(Text::new(glyph))),
-                ),
+                .child(ExcludeSemantics::new().child(plain_button_look(glyph))),
         )
         .boxed()
 }
@@ -352,6 +351,7 @@ impl fmt::Debug for ToolbarRow {
         f.debug_struct("ToolbarRow")
             .field("expanded", &self.expanded)
             .field("direction", &self.direction)
+            .field("row_height", &self.row_height)
             .field("children", &self.children.len())
             .finish_non_exhaustive()
     }

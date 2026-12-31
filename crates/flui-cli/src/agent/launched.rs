@@ -321,7 +321,6 @@ fn did_not_start(why: Option<&str>, errors: &str) -> ErrorObject {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
     use std::mem;
 
     use super::*;
@@ -472,7 +471,7 @@ mod tests {
             script(format!("{starts_a_child} cat > /dev/null")),
             &interrupt,
         );
-        assert_matches!(withdrawn, Err(error) if error.code == ErrorCode::Timeout);
+        std::assert_matches!(withdrawn, Err(error) if error.code == ErrorCode::Timeout);
         raising.join().expect("raised");
         assert!(is_gone());
     }

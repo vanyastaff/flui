@@ -12,7 +12,7 @@ use crate::text_boundaries::is_line_break;
 use crate::text_layout::TextLayoutError;
 use crate::typography::{
     BaselineShift, Hyphens, SharedText, TextAlign, TextIndent, TextLanguage, TextOverflow,
-    TextStyle, TextWrap,
+    TextStyle, TextWrap, WordBreak,
 };
 
 /// What one paragraph is shaped from.
@@ -55,8 +55,10 @@ pub struct ParagraphSpec<'a> {
     /// one more, and what stands for it. The kept lines run past the box under
     /// `Visible` and `Clip` alike: whoever paints the paragraph clips it.
     pub overflow: TextOverflow,
-    /// Whether a line that ends at a soft hyphen shows one.
+    /// Which words a line may end inside of, and whether it shows a hyphen there.
     pub hyphens: Hyphens,
+    /// Inside which words of East Asian scripts a line may end.
+    pub word_break: WordBreak,
     /// Which lines stand in from the side they start at, and how far.
     pub indent: TextIndent,
     /// The greatest height of the box, in logical pixels, which an ellipsis
@@ -89,6 +91,7 @@ impl<'a> ParagraphSpec<'a> {
             wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            word_break: WordBreak::Normal,
             indent: TextIndent::None,
             max_height: None,
         }
@@ -175,6 +178,13 @@ impl<'a> ParagraphSpec<'a> {
     #[must_use]
     pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
         self.hyphens = hyphens;
+        self
+    }
+
+    /// Sets [`Self::word_break`].
+    #[must_use]
+    pub fn word_break(mut self, word_break: WordBreak) -> Self {
+        self.word_break = word_break;
         self
     }
 
@@ -317,11 +327,6 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
         .default_style
         .and_then(TextStyle::font_size)
         .unwrap_or(f64::from(paragraph.font_size));
-    if !Indent::of(paragraph, shaped_size(None, paragraph)).is_valid() {
-        return Err(TextLayoutError::InvalidIndent {
-            indent: f64::from(paragraph.indent.em()),
-        });
-    }
     for style in paragraph.default_style.into_iter().chain(
         paragraph
             .spans
@@ -365,6 +370,12 @@ pub(super) fn validate_request(paragraph: &ParagraphSpec<'_>) -> Result<(), Text
                 return Err(TextLayoutError::InvalidSpacing { spacing });
             }
         }
+    }
+    // After the sizes it is measured in.
+    if !Indent::of(paragraph, shaped_size(None, paragraph)).is_valid() {
+        return Err(TextLayoutError::InvalidIndent {
+            indent: f64::from(paragraph.indent.em()),
+        });
     }
     Ok(())
 }

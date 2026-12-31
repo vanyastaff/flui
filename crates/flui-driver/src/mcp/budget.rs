@@ -1,5 +1,6 @@
 //! How much of a model's context a result may take: the elements it holds, or its image.
 
+use flui_protocol::method::{Method as _, ReferencesShow};
 use serde_json::{Value, json};
 
 use crate::rows::Row;
@@ -30,61 +31,72 @@ const LARGE_IMAGE: Limits = Limits {
 
 /// What a call may answer with, in tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Budget(u32);
+pub(super) struct Budget {
+    /// What it holds as text.
+    text: u32,
+    /// The image that goes with it.
+    image: u32,
+}
+
+/// What the elements of a result, or another text, may take where its call sets nothing.
+const TEXT: u32 = 8000;
 
 impl Budget {
-    /// What a call that sets none may answer with, by what its result holds.
-    const fn of(holds: Holds) -> Self {
-        match holds {
-            Holds::Elements => Self(8000),
-            Holds::Image => Self(IMAGE.tokens),
-        }
-    }
-
     /// Takes the budget of a call of `row` out of its `arguments`.
     pub(super) fn take(row: &Row, arguments: &mut Value) -> Result<Self, String> {
-        let Some(holds) = Holds::of(row) else {
+        if Holds::of(row).is_none() {
             return Ok(Self::default());
-        };
+        }
         let written = arguments
             .as_object_mut()
             .and_then(|arguments| arguments.remove(MAX_TOKENS));
         let Some(written) = written else {
-            return Ok(Self::of(holds));
+            return Ok(Self::default());
         };
         written
             .as_u64()
             .filter(|tokens| *tokens > 0)
-            .map(|tokens| Self(u32::try_from(tokens).unwrap_or(u32::MAX)))
+            .map(|tokens| Self::tokens(u32::try_from(tokens).unwrap_or(u32::MAX)))
             .ok_or_else(|| format!("`{MAX_TOKENS}` is a number of tokens above 0, not {written}"))
+    }
+
+    /// The same for all it holds.
+    const fn tokens(tokens: u32) -> Self {
+        Self {
+            text: tokens,
+            image: tokens,
+        }
     }
 
     /// The bytes of the elements' lines.
     pub(super) fn bytes(self) -> usize {
-        usize::try_from(self.0)
+        usize::try_from(self.text)
             .unwrap_or(usize::MAX)
             .saturating_mul(BYTES_PER_TOKEN)
     }
 
     /// The largest size an image of `width` by `height` may be sent at, its proportions kept.
     pub(super) fn image(self, width: u32, height: u32) -> (u32, u32) {
-        let most = if self.0 > IMAGE.tokens {
+        let most = if self.image > IMAGE.tokens {
             LARGE_IMAGE
         } else {
             IMAGE
         };
         let limits = Limits {
-            tokens: self.0.min(most.tokens),
+            tokens: self.image.min(most.tokens),
             ..most
         };
         limits.fit(width, height)
     }
 }
 
-/// What the elements of a result may take where its call has no budget to set.
+/// What a call that sets no budget may answer with.
 impl Default for Budget {
     fn default() -> Self {
-        Self::of(Holds::Elements)
+        Self {
+            text: TEXT,
+            image: IMAGE.tokens,
+        }
     }
 }
 
@@ -93,6 +105,8 @@ impl Default for Budget {
 enum Holds {
     Elements,
     Image,
+    /// A picture or the lines of a text, whichever the reference is.
+    Reference,
 }
 
 impl Holds {
@@ -100,19 +114,28 @@ impl Holds {
         if row.is_image() {
             return Some(Self::Image);
         }
-        (row.name == "window.snapshot").then_some(Self::Elements)
+        match row.name {
+            ReferencesShow::NAME => Some(Self::Reference),
+            "window.snapshot" => Some(Self::Elements),
+            _ => None,
+        }
     }
 }
 
 /// The name and schema of the parameter, for a method that takes it.
 pub(super) fn parameter(row: &Row) -> Option<(&'static str, Value)> {
-    let holds = Holds::of(row)?;
-    let Budget(tokens) = Budget::of(holds);
-    let cut = match holds {
-        Holds::Elements => "the longest texts are cut first, then the deepest elements",
-        Holds::Image => "a larger image is scaled down",
+    let picture = IMAGE.tokens;
+    let left_out = match Holds::of(row)? {
+        Holds::Elements => format!(
+            "{TEXT} when left out: the longest texts are cut first, then the deepest elements"
+        ),
+        Holds::Image => format!("{picture} when left out: a larger image is scaled down"),
+        Holds::Reference => format!(
+            "when left out {picture} for a picture, which is scaled down to it, and {TEXT} for a text, \
+             whose lines past it are counted"
+        ),
     };
-    let said = format!("The most tokens to answer with, {tokens} when left out: {cut}.");
+    let said = format!("The most tokens to answer with, {left_out}.");
     let schema = json!({ "type": "integer", "minimum": 1, "description": said });
     Some((MAX_TOKENS, schema))
 }
@@ -179,7 +202,7 @@ mod tests {
         ];
         for (tokens, (width, height), sent) in table {
             assert_eq!(
-                Budget(tokens).image(width, height),
+                Budget::tokens(tokens).image(width, height),
                 sent,
                 "{width} x {height}"
             );

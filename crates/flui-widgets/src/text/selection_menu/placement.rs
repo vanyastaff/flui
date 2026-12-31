@@ -48,15 +48,14 @@ impl ToolbarPlacement {
         self.side
     }
 
-    /// The point the toolbar was placed against, in the toolbar's own
-    /// coordinates: centred between the selection's two ends, on the top of
-    /// its first line when the toolbar is [above](ToolbarSide::Above) it,
-    /// under its last line's handle when [below](ToolbarSide::Below). The
-    /// point lies outside the toolbar's box, by the gap FLUI leaves, while
-    /// the toolbar has room on its side; its x may lie outside the box where
-    /// the toolbar was moved to stay inside the window, and the point may lie
-    /// inside the box where the toolbar has room on neither side and covers
-    /// the selection.
+    /// Where the selection is, in the toolbar's own coordinates: centred
+    /// between its two ends, on the top of its first line when the toolbar is
+    /// [above](ToolbarSide::Above) it, on the bottom of its last line when
+    /// [below](ToolbarSide::Below). The point lies outside the toolbar's box
+    /// while the toolbar covers none of that line's middle, though it may cover
+    /// the handle that hangs under it; where the toolbar has room on neither
+    /// side the point may lie inside. Its x may lie outside the box where the
+    /// toolbar was moved to stay inside the window.
     #[must_use]
     pub fn anchor(&self) -> Offset<f64> {
         self.anchor
@@ -99,6 +98,12 @@ impl ToolbarPlacementWatch {
     #[must_use]
     pub fn get(&self) -> Option<ToolbarPlacement> {
         self.inner.placement.get()
+    }
+
+    /// Whether `self` and `other` are the watch of one toolbar.
+    #[must_use]
+    pub fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// Records the toolbar placed on `side` against `anchor`, in its own

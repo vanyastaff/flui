@@ -95,7 +95,16 @@ fn foreground_flash_count() -> u32 {
 mod tests {
     use super::*;
 
-    /// Red-check: flash until seen for both, or stop with a count.
+    /// Red-check: flash until seen for both, or end both after the count.
+    /// ```diff windows
+    /// src/window/windows/attention.rs
+    /// -        Some(Attention::Once) if count != 0 => (FLASHW_TRAY, count),
+    /// ```
+    /// ```diff windows
+    /// src/window/windows/attention.rs
+    /// -        Some(Attention::Once | Attention::UntilSeen) => (FLASHW_TRAY | FLASHW_TIMERNOFG, 0),
+    /// +        Some(Attention::Once | Attention::UntilSeen) => (FLASHW_TRAY, count),
+    /// ```
     #[test]
     fn one_request_ends_by_itself_and_the_other_once_the_window_is_seen() {
         assert_eq!(

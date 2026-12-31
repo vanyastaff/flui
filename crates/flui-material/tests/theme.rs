@@ -15,10 +15,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::common;
-
-use common::{lay_out, loose};
 use flui_material::{Theme, ThemeData};
+use flui_objects::RenderParagraph;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::Brightness;
@@ -163,10 +161,6 @@ impl StatelessView for PaintedThemeRoles {
 
 /// Theme roles with equal authored sizes must retain different growth profiles
 /// through style merging, measurement and the submitted paragraph glyphs.
-///
-/// Stays on the widget harness: each policy is an exact `TextSizing` answer per text profile,
-/// authored on the nearest `MediaQuery`; the scenario tester's `SystemPreferences` set a linear
-/// text scale only, and the runtime installs the root `MediaQuery` that a test does not wrap.
 pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
     use flui_painting::glyphs::FontRegistry;
     use flui_painting::{DrawOp, TextSizing};
@@ -182,10 +176,19 @@ pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
             Theme::new(ThemeData::light(), PaintedThemeRoles),
         )
     };
-    let mut laid = lay_out(view(TextSizing::fixed()), loose(1000.0));
+    let mut t = Tester::mount(view(TextSizing::fixed()));
     let names = ["title role", "label role", "body role", "ABCD"];
-    let ids = names.map(|name| laid.find_text(name).expect("painted theme paragraph"));
-    let original_heights = ids.map(|id| laid.size(id).height);
+    let paragraphs = |t: &mut Tester| {
+        names.map(|name| {
+            let painted = t
+                .frame()
+                .geometry::<RenderParagraph>(&find::text(name))
+                .expect("painted theme paragraph");
+            let height = painted.size.expect("the paragraph is laid out").height;
+            (painted.render, height)
+        })
+    };
+    let original = paragraphs(&mut t);
     let exact = |answers: [f64; 3]| {
         TextSizing::exact(
             [
@@ -219,15 +222,15 @@ pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
     ] {
         // Author the nearest provider, as an application does. This exercises
         // package role propagation, not native preference publication.
-        laid.pump_widget(view(policy));
+        t.replace_root(view(policy));
         assert!(
-            laid.did_paint_last_frame(),
+            t.frame().report().pipeline.frames_produced > 0,
             "policy publication must repaint"
         );
         let mut registry = FontRegistry::new();
         let mut observed = [false; 4];
         let mut nested_colors = [false; 4];
-        for command in laid.draw_ops() {
+        for command in t.frame().draw_list() {
             let DrawOp::Paragraph {
                 paragraph, fill, ..
             } = command.op
@@ -268,26 +271,20 @@ pub fn retained_theme_roles_paint_distinct_numeric_sizing_answers() {
             nested_colors, [true; 4],
             "all inherited and override spans must paint"
         );
-        for (index, id) in ids.into_iter().enumerate() {
-            assert_eq!(
-                laid.find_text(names[index]),
-                Some(id),
-                "publication retains the render object"
-            );
-            let height = laid.size(id).height;
+        for ((painted, height), (render, original)) in paragraphs(&mut t).into_iter().zip(original)
+        {
+            assert_eq!(painted, render, "publication retains the render object");
             if expected == [14.0; 3] {
                 assert!(
-                    (height - original_heights[index]).abs() < 0.01,
+                    (height - original).abs() < 0.01,
                     "removal restores authored geometry"
                 );
             } else {
-                assert!(
-                    height > original_heights[index],
-                    "resolved sizes affect layout"
-                );
+                assert!(height > original, "resolved sizes affect layout");
             }
         }
     }
+    t.finish();
 }
 
 /// `Theme` provides its `focus_ring` to every focus ring below it, a

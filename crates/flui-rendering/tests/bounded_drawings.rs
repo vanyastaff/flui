@@ -17,6 +17,7 @@ use flui_painting::{Canvas, DrawOp, TextConstraints, TextPainter};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::context::PaintContext;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{TreeNode, box_node, update_render_object};
 
 use crate::measured_children::drawn;
@@ -130,10 +131,11 @@ pub(crate) fn what_a_bounded_drawing_reads_does_not_unbound_its_row() {
             painted.push(stage.owner.counters().since(before).nodes_painted);
         }
         let (window, shown, hidden) = (1, 3, 2);
+        // The scroll moves every row, and the frame after it finds them where they were.
         let expected = if bounded {
-            [window + shown; 2]
+            [window + shown, window]
         } else {
-            [window + shown + hidden; 2]
+            [window + shown + hidden, window + 1]
         };
         assert_eq!(painted, expected, "bounded: {bounded}");
     }
@@ -343,11 +345,11 @@ impl CustomPainter for Untidy {
 
 fn painted_by(painter: impl CustomPainter, foreground: Option<Rc<dyn CustomPainter>>) -> TreeNode {
     let size = Size::new(100.0, 20.0);
-    box_node(RenderCustomPaint::new(
+    box_node(Mounted::new(RenderCustomPaint::new(
         Some(Rc::new(painter)),
         foreground,
         size,
-    ))
+    )))
 }
 
 /// A painter that shapes text inside a bounded drawing shapes it for the rows that show, and only

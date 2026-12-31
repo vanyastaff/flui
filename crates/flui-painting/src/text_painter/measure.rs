@@ -5,11 +5,11 @@ use std::sync::OnceLock;
 
 use smallvec::SmallVec;
 
-use crate::typography::{InlineSpan, PlaceholderSpan, SharedText, TextStyle};
+use crate::typography::{InlineSpan, PlaceholderSpan, SharedText, TextLanguage, TextStyle};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 
-use super::constraints::ShapedBox;
+use super::constraints::{ShapedBox, text_width};
 use super::decor::SpanDecor;
 use super::placeholders::{Boxes, PlaceholderRects};
 use super::probe::NextShaping;
@@ -51,25 +51,26 @@ impl TextPainter {
         constraints: TextConstraints,
         shaped: ShapedBox,
         sizing: super::TextSizing,
+        language: Option<TextLanguage>,
     ) -> Result<(), TextLayoutError> {
         let fonts = Self::font_key(text_ctx);
         let before = match self.layout_cache.take() {
             // Another box alone: its shaping is broken into lines again.
-            Some(cache) if cache.fonts.matches(&fonts) && cache.sizing.matches(&sizing) => {
+            Some(cache) if cache.is_shaped_under(&fonts, &sizing, language) => {
                 // A label's lines are those a measurement left, where one asked for them.
                 let measured = cache
                     .layout
                     .is_label()
-                    .then(|| self.next_shaping.take_measured(&fonts, &sizing))
+                    .then(|| self.next_shaping.take_measured(&fonts, &sizing, language))
                     .flatten();
                 let layout = measured.map_or(cache.layout, |probe| probe.layout);
                 Some(Dropped::Shaping(layout))
             }
-            _ => self.next_shaping.take(&fonts, &sizing),
+            _ => self.next_shaping.take(&fonts, &sizing, language),
         };
         self.next_shaping = NextShaping::default();
 
-        let spec = self.paragraph_spec(&resolved, shaped);
+        let spec = self.paragraph_spec(&resolved, shaped, language);
         let layout = text_ctx.relayout(&spec, before, Purpose::Commit)?;
         let metrics = Self::metrics_from(&layout.metrics(), constraints.min_width);
         let fills = self.text.as_ref().map_or_default(GlyphFills::of);
@@ -106,6 +107,7 @@ impl TextPainter {
         &'a self,
         text: &'a ResolvedText,
         shaped: ShapedBox,
+        language: Option<TextLanguage>,
     ) -> crate::parley_text::ParagraphSpec<'a> {
         crate::parley_text::ParagraphSpec {
             font_weight_adjustment: i32::from(self.font_weight_adjustment),
@@ -118,11 +120,12 @@ impl TextPainter {
             text_align: self.text_align,
             line_height: None,
             direction: self.text_direction.unwrap_or(TextDirection::Ltr),
-            language: self.language,
+            language,
             max_lines: self.max_lines.map(|lines| lines.get() as usize),
             wrap: self.wrap,
             overflow: self.overflow,
             hyphens: self.hyphens,
+            word_break: self.word_break,
             indent: self.indent(),
             max_height: shaped.max_height,
         }
@@ -130,9 +133,8 @@ impl TextPainter {
 
     /// The box metrics a shaped result gives under the width constraints.
     pub(super) fn metrics_from(result: &TextLayoutResult, min_width: f64) -> LayoutMetrics {
-        let width = result.width.max(min_width);
         LayoutMetrics {
-            size: Size::new(width, result.height),
+            size: Size::new(text_width(result.width, min_width), result.height),
             alphabetic_baseline: result.alphabetic_baseline,
             // Shaper-derived (descent edge of the first line).
             ideographic_baseline: result.ideographic_baseline,
@@ -440,8 +442,6 @@ fn for_each_authored(span: &InlineSpan, mut visit: impl FnMut(&SharedText, Optio
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::{AuthoredSpans, collect_authored_spans};
     use crate::TextPainter;
     use crate::text_layout::{FontCollection, SPARE_SPANS, TextContext};
@@ -454,7 +454,7 @@ mod tests {
                 "bbbb ",
                 TextStyle::default().with_font_size(20.0),
             ))
-            .with_child(TextSpan::new("cccc dddd"))
+            .with_child(TextSpan::new("cccc dddd eeee ffff gggg"))
             .into()
     }
 
@@ -468,7 +468,10 @@ mod tests {
     fn spans_collected_into_spare_ones_are_a_fresh_collection() {
         let text = three_spans();
         let fresh = collect_authored_spans(&text, AuthoredSpans::new());
-        assert_eq!(texts(&fresh), ["aaaa ", "bbbb ", "cccc dddd"]);
+        assert_eq!(
+            texts(&fresh),
+            ["aaaa ", "bbbb ", "cccc dddd eeee ffff gggg"]
+        );
         for spare_texts in [&[][..], &["x"], &["v", "y", "z", "w", "v"]] {
             let style = || Some(TextStyle::default().with_font_size(99.0));
             let spare: AuthoredSpans = spare_texts
@@ -477,9 +480,8 @@ mod tests {
                 .collect();
             let collected = collect_authored_spans(&text, spare);
             assert_eq!(collected, fresh, "over {} spare spans", spare_texts.len());
-            for ((collected, _), (fresh, _)) in collected.iter().zip(&fresh) {
-                assert!(Arc::ptr_eq(collected.as_arc(), fresh.as_arc()), "{fresh:?}");
-            }
+            let long = |spans: &AuthoredSpans| spans[2].0.as_ptr();
+            assert_eq!(long(&collected), long(&fresh));
         }
     }
 

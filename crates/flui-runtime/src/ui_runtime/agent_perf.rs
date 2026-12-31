@@ -5,7 +5,8 @@
 //! when a sink settles a frame. After each frame the runtime's drive reaches the agent through
 //! [`AgentSide::after_frame`](super::AgentSide::after_frame), and each running span takes the
 //! snapshots recorded since its cursor; `perf.stop` takes the last ones before it answers. A
-//! window with no span running pays one borrow per frame.
+//! window an agent serves pays, with no span running, one borrow of its lease table per frame and one
+//! of its agent slot at each fact the frame path tells a time line ([`FrameFact`]).
 //!
 //! # What a span counts
 //!
@@ -83,6 +84,7 @@
 
 use flui_foundation::ShortSort as _;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use flui_foundation::{FrameEpoch, PresentationAddress, PresentationId};
 use flui_layer::TrackTicks;
@@ -92,9 +94,11 @@ use flui_protocol::perf::{
     TickCount,
 };
 use flui_protocol::session::{Empty, WindowParams};
+use flui_protocol::timeline::{Timeline, TimelineParams};
 use flui_scheduler::{FrameId, FrameSnapshot, PresentOutcome};
 use web_time::Duration;
 
+mod time_line;
 mod view_costs;
 
 use super::UiRuntime;
@@ -102,6 +106,8 @@ use super::agent::AgentError;
 use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::presentation::PresentationState;
+pub(crate) use time_line::FrameFact;
+pub(super) use time_line::WindowTimeLine;
 use view_costs::ViewCosts;
 
 /// How many frame times a span keeps for its percentiles: a minute at 60 Hz.
@@ -188,6 +194,8 @@ pub(super) struct PerfSpan {
     inputs: VecDeque<InputLatency>,
     /// What each view built since the span began; `None` for a span that reports none.
     pub(super) views: Option<ViewCosts>,
+    /// The window's time line, for a span that asked for it: the span is one of its holders.
+    pub(super) time_line: Option<Rc<WindowTimeLine>>,
     /// The host's count of the ticks of the window's motion tracks as the span began: none for a
     /// window that had no slot yet.
     ticks: TrackTicks,
@@ -242,6 +250,7 @@ impl PerfSpan {
             awaiting_shown: VecDeque::new(),
             inputs: VecDeque::with_capacity(MAX_LATENCIES),
             views: None,
+            time_line: None,
             ticks: TrackTicks::default(),
         }
     }
@@ -450,6 +459,9 @@ fn start_span(
         .map(|snapshot| snapshot.frame_id);
     let mut span = PerfSpan::new(cursor, jank_multiplier, worst_kept);
     span.views = ViewCosts::start(presentation, params.views);
+    if params.timeline == Some(true) {
+        span.time_line = WindowTimeLine::join(presentation);
+    }
     Ok(span)
 }
 
@@ -523,5 +535,22 @@ impl Serve for method::PerfStop {
         let mut report = span.report(ctx.state.pace.interval());
         report.track_ticks = span.ticks(ctx.runtime.track_ticks(ctx.state));
         Answer::Now(Ok(report))
+    }
+}
+
+impl Serve for method::PerfRead {
+    type Hold = hold::Span;
+
+    /// Answers a journal of the time line the lease's span asked for (ADR-0603 §4). The span
+    /// runs on: a read takes nothing from it, so one asked twice answers the same.
+    fn serve(
+        ctx: &mut ServeContext<'_, Timeline, hold::Span>,
+        params: TimelineParams,
+    ) -> Answer<Timeline> {
+        Answer::Now(
+            ctx.held
+                .time_line()
+                .map(|time_line| time_line.read(ctx.state, &params)),
+        )
     }
 }

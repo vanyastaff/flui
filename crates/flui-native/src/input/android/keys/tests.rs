@@ -6,10 +6,10 @@
 //! side runs on a device.
 
 use crate::input::android::keys::{
-    DeadChars, DeadKeyComposer, KEYCODE_MENU, MappedChar, character_meta_state, key_composition,
-    physical_key, unnamed_key,
+    DeadChars, DeadKeyComposer, KEYCODE_MENU, MappedChar, character_meta_state, edits_text,
+    key_composition, modifiers_of_meta_state, physical_key, unnamed_key,
 };
-use flui_platform::input::keyboard::{Code, ImeComposition, Key, NamedKey};
+use flui_platform::input::keyboard::{Code, ImeComposition, Key, Modifiers, NamedKey};
 
 /// A key's position is what the kernel's scan code says: a French keyboard's
 /// layout makes the key at Q `KEYCODE_A`, which is what it types, not where it
@@ -32,14 +32,33 @@ fn a_remapped_key_is_named_by_its_scan_code() {
     }
 }
 
-/// The Menu key opens the focused item's context menu on Android, so it
-/// must arrive named; character keys stay to the key map.
+/// The key-code table names none of these, and their key map gives nothing or,
+/// for the numeric pad's Enter, a newline: each must arrive named. Character
+/// keys stay to the key map.
+///
+/// Red-check: leave the numeric pad's Enter to its newline.
+/// ```diff
+/// src/input/android.rs
+/// -            KEYCODE_DPAD_CENTER | KEYCODE_NUMPAD_ENTER => Some(NamedKey::Enter),
+/// +            KEYCODE_DPAD_CENTER => Some(NamedKey::Enter),
+/// ```
 #[test]
-fn the_menu_key_is_named_context_menu() {
+fn a_key_the_table_leaves_out_is_named() {
     const KEYCODE_A: i32 = 29;
     const KEYCODE_F10: i32 = 140;
     for (keycode, named) in [
         (KEYCODE_MENU, Some(NamedKey::ContextMenu)),
+        (23, Some(NamedKey::Enter)),
+        (160, Some(NamedKey::Enter)),
+        (28, Some(NamedKey::Clear)),
+        (63, Some(NamedKey::Symbol)),
+        (120, Some(NamedKey::PrintScreen)),
+        (121, Some(NamedKey::Pause)),
+        (174, Some(NamedKey::BrowserFavorites)),
+        (259, Some(NamedKey::Help)),
+        (277, Some(NamedKey::Cut)),
+        (278, Some(NamedKey::Copy)),
+        (279, Some(NamedKey::Paste)),
         (KEYCODE_A, None),
         (KEYCODE_F10, None),
     ] {
@@ -79,6 +98,42 @@ fn a_character_is_looked_up_without_control_and_meta() {
 fn a_key_during_composition_is_the_input_methods() {
     assert_eq!(key_composition(true), ImeComposition::Active);
     assert_eq!(key_composition(false), ImeComposition::Inactive);
+}
+
+/// A key the input method declined while it composes is the field's when it acts
+/// on text, as a Bluetooth keyboard's or a barcode scanner's letters are; Escape,
+/// the modifiers and the volume keys leave the composition open.
+#[test]
+fn a_declined_key_that_acts_on_text_is_the_fields() {
+    const DIGIT_0: i32 = 7;
+    const ARROW_LEFT: i32 = 21;
+    const VOLUME_UP: i32 = 24;
+    const A: i32 = 29;
+    const Z: i32 = 54;
+    const SHIFT_LEFT: i32 = 59;
+    const SPACE: i32 = 62;
+    const ENTER: i32 = 66;
+    const BACKSPACE: i32 = 67;
+    const ESCAPE: i32 = 111;
+    const CTRL_LEFT: i32 = 113;
+    const NUMPAD_ENTER: i32 = 160;
+    const BACK: i32 = 4;
+
+    for key in [
+        DIGIT_0,
+        ARROW_LEFT,
+        A,
+        Z,
+        SPACE,
+        ENTER,
+        BACKSPACE,
+        NUMPAD_ENTER,
+    ] {
+        assert!(edits_text(key), "key code {key} acts on the text");
+    }
+    for key in [VOLUME_UP, SHIFT_LEFT, ESCAPE, CTRL_LEFT, KEYCODE_MENU, BACK] {
+        assert!(!edits_text(key), "key code {key} leaves the composition");
+    }
 }
 
 /// A stand-in for a device key map's dead-character table: acute and
@@ -207,4 +262,30 @@ fn a_hardware_dead_key_composes_with_the_next_key() {
         Key::Dead(Some('´')),
         "a dead key's release names its accent"
     );
+}
+
+/// Every flag a meta state has of its own for a modifier or a lock is read;
+/// what a side's flag adds is not a modifier FLUI names.
+#[test]
+fn a_meta_state_says_which_modifiers_are_held() {
+    for (name, meta_state, modifiers) in [
+        ("none", 0, Modifiers::NONE),
+        ("Shift, left", 0x41, Modifiers::SHIFT),
+        ("Ctrl, left", 0x3000, Modifiers::CONTROL),
+        ("Meta, right", 0x5_0000, Modifiers::META),
+        ("Sym", 0x4, Modifiers::SYMBOL),
+        ("Fn", 0x8, Modifiers::FN),
+        ("Caps Lock", 0x10_0000, Modifiers::CAPS_LOCK),
+        ("Num Lock", 0x20_0000, Modifiers::NUM_LOCK),
+        ("Scroll Lock", 0x40_0000, Modifiers::SCROLL_LOCK),
+        ("Alt, left", 0x12, Modifiers::ALT),
+        ("Alt, right, AltGr on some key maps", 0x22, Modifiers::ALT),
+        (
+            "Ctrl and Shift with Num Lock on",
+            0x20_1001,
+            Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::NUM_LOCK,
+        ),
+    ] {
+        assert_eq!(modifiers_of_meta_state(meta_state), modifiers, "{name}");
+    }
 }

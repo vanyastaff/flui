@@ -55,6 +55,8 @@ pub(in crate::parley_text) struct Cutting {
 struct Room {
     width: f32,
     indent: f32,
+    /// What Parley adds the line up to, where a layout holds it.
+    sum: Option<f32>,
 }
 
 /// A kept line that runs to its hard break, as its box shows it.
@@ -92,6 +94,9 @@ pub(super) struct LinesInABox {
     /// They are of about one length where they all fit, and may then be lower than the ones that
     /// tell whether they do.
     pub(super) balanced: bool,
+    /// One of them is wider than the box: a letter does not wrap, and is cut in the last line a box may
+    /// have.
+    pub(super) too_wide: bool,
 }
 
 impl Cutting {
@@ -157,9 +162,12 @@ impl Cutting {
         if !self.set_height(max_height) {
             return true;
         }
-        if self.boxes.is_some() && (lines.truncated || lines.balanced) {
+        // Neither of these wraps in the last line a box may have as it does in the ones above it: a line
+        // wider than the box, and one that runs back into the box after it left it.
+        let limited = lines.truncated || lines.too_wide || self.back > 0.0;
+        if self.boxes.is_some() && (limited || lines.balanced) {
             false
-        } else if lines.truncated {
+        } else if limited {
             self.line_limit(layout, max_lines) == before
         } else {
             self.max_height
@@ -206,6 +214,7 @@ impl Cutting {
                 let room = Room {
                     width,
                     indent: self.indent.of_line(before),
+                    sum: (layout.get(lines.kept)).map(|line| line.metrics().advance),
                 };
                 self.keep(line, text, end, room, below, &mut lines);
             }
@@ -256,6 +265,7 @@ impl Cutting {
                 let room = Room {
                     width,
                     indent: line.metrics().indent,
+                    sum: Some(line.metrics().advance),
                 };
                 self.keep(&units, of.text, end, room, below, &mut lines);
             }
@@ -288,7 +298,7 @@ impl Cutting {
             return None;
         }
         let limit = self.line_limit(layout, max_lines);
-        let (mut lines, rest) = ends.lines_above(width, limit - 1)?;
+        let (mut lines, rest) = ends.lines_above(width, self.indent, limit - 1)?;
         // No cluster of such a text does.
         self.back = 0.0;
         self.lines.clear();
@@ -299,7 +309,11 @@ impl Cutting {
                 line,
                 text,
                 end,
-                Room { width, indent },
+                Room {
+                    width,
+                    indent,
+                    sum: None,
+                },
                 goes_on(text, end),
                 &mut lines,
             );
@@ -319,9 +333,9 @@ impl Cutting {
         below: bool,
         lines: &mut Lines,
     ) {
-        let Room { width, indent } = room;
+        let Room { width, indent, sum } = room;
         let room = (width - indent).max(0.0);
-        let fitted = fit(line, room, self.ellipsis_width, self.overflow, below);
+        let fitted = fit(line, sum, room, self.ellipsis_width, self.overflow, below);
         // Of the line without its hard break.
         let length = line.len() - usize::from(line.last().is_some_and(Unit::is_break));
         let byte = |unit: usize| line.get(unit).map_or(end, Unit::start);

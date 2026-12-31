@@ -279,7 +279,7 @@ vocabulary! {
     )]
     #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
     pub enum StorageDir {
-        /// None: it stores nothing.
+        /// None: its widgets store nothing.
         None => "none",
         /// The one the platform gives it: by its identifier, or the sandbox's own.
         Default => "default",
@@ -314,5 +314,59 @@ vocabulary! {
         ErrorViewBuilder => "error_view_builder",
         /// What decides whether a window may close.
         CloseRequestHandler => "close_request_handler",
+    }
+}
+
+/// How much memory the application holds now, which `app.memory` answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct AppMemoryReading {
+    /// What its process holds on the heap.
+    pub heap: HeapReading,
+}
+
+impl AppMemoryReading {
+    /// `heap` is held.
+    #[must_use]
+    pub const fn new(heap: HeapReading) -> Self {
+        Self { heap }
+    }
+}
+
+/// What a process holds on its heap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum HeapReading {
+    /// It is counted: what the code of the application and of FLUI asked for and did not give back, the
+    /// system's libraries and the graphics driver aside. This is not the size of the
+    /// process: an allocator keeps what is freed for the next request, so the process may grow
+    /// where the application holds no more, and stay as it is where it holds less.
+    InUse {
+        /// The bytes held.
+        bytes: u64,
+    },
+    /// Nobody counts it here.
+    NotMeasured {
+        /// Why not, for people.
+        reason: String,
+    },
+}
+
+impl HeapReading {
+    /// The bytes in use, where they are counted.
+    #[must_use]
+    pub const fn bytes(&self) -> Option<u64> {
+        match self {
+            Self::InUse { bytes } => Some(*bytes),
+            Self::NotMeasured { .. } => None,
+        }
     }
 }

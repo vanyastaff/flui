@@ -15,10 +15,12 @@ use std::rc::Rc;
 use flui_interaction::events::{Code, Key, KeyPress, KeyState, Modifiers};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_objects::RenderEditable;
+use flui_painting::typography::{TextAffinity, TextPosition};
 use flui_platform::TargetPlatform;
 use flui_platform::text::store::utf16::{Utf16Offset, Utf16Range};
 use flui_platform::text::store::{
-    Composition, TextChange, TextStore, TextStoreEdit, TextStoreObserver,
+    Composition, Selection, TextChange, TextStore, TextStoreEdit, TextStoreObserver,
 };
 use flui_semantics::ActionOutcome;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
@@ -164,6 +166,25 @@ fn select(controller: &TextEditingController, characters: Range<usize>) {
 fn units(range: Range<usize>) -> Utf16Range {
     Utf16Range::try_new(Utf16Offset::new(range.start), Utf16Offset::new(range.end))
         .expect("ordered")
+}
+
+fn caret(at: usize) -> Selection {
+    Selection::collapsed(Utf16Offset::new(at))
+}
+
+/// Where the caret of the field is painted.
+fn painted_caret(field: &Field) -> TextPosition {
+    let owner = field.harness.pipeline_owner();
+    owner.with(|owner| {
+        let mut nodes = owner
+            .render_tree()
+            .iter()
+            .filter_map(|(_, node)| node.as_box());
+        nodes
+            .find_map(|node| node.render_object().downcast_ref::<RenderEditable>())
+            .expect("one field is mounted")
+            .caret_position()
+    })
 }
 
 fn composing(range: Range<usize>) -> Composition {
@@ -869,6 +890,181 @@ fn undoing_a_deleted_chip_restores_its_id() {
     }
 }
 
+/// What a keyboard types or erases a character at a time goes on with the step before it, a letter
+/// it composed included. A word it puts in place of a word is a step of its own though one letter
+/// tells the two apart, and so is a text assistive technology sets.
+#[test]
+fn a_platforms_replacement_is_a_step_of_its_own() {
+    /// One lock that puts `text` in place of the UTF-16 units `range`.
+    fn put(field: &Field, range: Range<usize>, text: &'static str) {
+        field.edit(move |session| {
+            session.replace(units(range), text).expect("in range");
+        });
+    }
+    /// The letters of "cal", each in a lock of its own.
+    fn type_cal(field: &Field) {
+        for (at, letter) in ["c", "a", "l"].into_iter().enumerate() {
+            put(field, at..at, letter);
+        }
+    }
+    type Case = (
+        &'static str,
+        &'static str,
+        fn(&mut Field),
+        &'static [&'static str],
+    );
+    let cases: &[Case] = &[
+        ("letters", "", |field| type_cal(field), &["cal", ""]),
+        (
+            "erased",
+            "abc",
+            |field| {
+                put(field, 2..3, "");
+                put(field, 1..2, "");
+            },
+            &["a", "abc"],
+        ),
+        (
+            "a letter composed",
+            "",
+            |field| {
+                put(field, 0..0, "a");
+                field.edit(|session| {
+                    session.replace(units(1..1), "\u{B4}").expect("in range");
+                    let composed = Some(composing(1..2));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(1..2), "\u{E9}").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["a\u{E9}", ""],
+        ),
+        (
+            "a letter put in by a correction",
+            "",
+            |field| {
+                type_cal(field);
+                put(field, 0..3, "call");
+            },
+            &["call", "cal", ""],
+        ),
+        (
+            "a letter taken out by one, then one erased",
+            "helllo",
+            |field| {
+                put(field, 0..6, "hello");
+                put(field, 4..5, "");
+            },
+            &["hell", "hello", "helllo"],
+        ),
+        (
+            "a correction in two writes of one lock",
+            "",
+            |field| {
+                type_cal(field);
+                field.edit(|session| {
+                    session.replace(units(0..3), "").expect("in range");
+                    session.replace(units(0..0), "call").expect("in range");
+                });
+            },
+            &["call", "cal", ""],
+        ),
+        (
+            "a word composed again",
+            "",
+            |field| {
+                type_cal(field);
+                field.edit(|session| {
+                    let word = Some(composing(0..3));
+                    session.set_composition(word).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(0..3), "call").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["call", "cal", ""],
+        ),
+        (
+            "a correction that ends a composition beside it",
+            "",
+            |field| {
+                put(field, 0..0, "c");
+                put(field, 1..1, "a");
+                field.edit(|session| {
+                    session.replace(units(2..2), "x").expect("in range");
+                    let composed = Some(composing(2..3));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(2..3), "").expect("in range");
+                    session.replace(units(0..2), "").expect("in range");
+                    session.replace(units(0..0), "cal").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["cal", "ca", ""],
+        ),
+        (
+            "a syllable written while the next is composed, which is erased",
+            "",
+            |field| {
+                put(field, 0..0, "a");
+                field.edit(|session| {
+                    session
+                        .replace(units(1..1), "\u{AC00}\u{3134}")
+                        .expect("in range");
+                    let composed = Some(composing(2..3));
+                    session.set_composition(composed).expect("in range");
+                });
+                field.edit(|session| {
+                    session.replace(units(2..3), "").expect("in range");
+                    session.set_composition(None).expect("no composition");
+                });
+            },
+            &["a\u{AC00}", ""],
+        ),
+        (
+            "a letter with a line break the field does not take",
+            "",
+            |field| {
+                put(field, 0..0, "c");
+                put(field, 1..1, "a\n");
+            },
+            &["ca", ""],
+        ),
+        (
+            "the same before an equal letter",
+            "lot",
+            |field| {
+                put(field, 0..0, "a");
+                put(field, 1..1, "l\n");
+            },
+            &["allot", "lot"],
+        ),
+        (
+            "set by assistive technology",
+            "",
+            |field| {
+                type_cal(field);
+                field.set_by_assistive_technology("call");
+            },
+            &["call", "cal", ""],
+        ),
+    ];
+    for (name, text, edit, steps) in cases {
+        let mut field = Field::new(text);
+        edit(&mut field);
+        let mut undone = vec![field.controller.text()];
+        while field.controller.undo() {
+            undone.push(field.controller.text());
+        }
+        assert_eq!(undone, *steps, "{name}");
+    }
+}
+
 /// Chips deleted one after another are steps of their own: each undo brings one back.
 #[test]
 fn a_deleted_chip_is_a_step_of_its_own() {
@@ -1276,19 +1472,27 @@ fn a_chip_in_a_mounted_field_counts_as_one_character() {
 }
 
 /// A field of one line drops the break an input method writes beside a chip, alone or among other
-/// text, and keeps the chip; one of many lines keeps both.
+/// text, and keeps the chip; one of many lines keeps both. Two writes under one lock leave the chip
+/// between them and the one after them.
 #[test]
 fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
     type Write = (Range<usize>, &'static str);
-    let rows: [(&str, Write, &str, &str); 6] = [
-        ("a0b", (1..1, "\n"), "a0b", "a\n0b"),
-        ("a0b", (2..2, "\n"), "a0b", "a0\nb"),
-        ("a0b", (1..2, "\n*\r\n"), "a0b", "a\n0\nb"),
-        ("a0b", (1..2, "x\n*y"), "ax0yb", "ax\n0yb"),
-        ("01", (0..2, "*\n*"), "01", "0\n1"),
-        ("0", (0..1, "\n"), "", "\n"),
+    let rows: [(&str, &[Write], &str, &str); 8] = [
+        ("a0b", &[(1..1, "\n")], "a0b", "a\n0b"),
+        ("a0b", &[(2..2, "\n")], "a0b", "a0\nb"),
+        ("a0b", &[(1..2, "\n*\r\n")], "a0b", "a\n0\nb"),
+        ("a0b", &[(1..2, "x\n*y")], "ax0yb", "ax\n0yb"),
+        ("01", &[(0..2, "*\n*")], "01", "0\n1"),
+        ("0", &[(0..1, "\n")], "", "\n"),
+        (
+            "a0b1",
+            &[(1..1, "\r\n"), (5..5, "\n\r")],
+            "a0b1",
+            "a\n0b\n\n1",
+        ),
+        ("a0b1", &[(2..3, "\r\nc"), (0..1, "\r")], "0c1", "\n0\nc1"),
     ];
-    for (before, (range, text), one, many) in rows {
+    for (before, writes, one, many) in rows {
         for (lines, after) in [(FieldLines::ONE, one), (FieldLines::many(..), many)] {
             let mut field = Field::configured(controller(before), |field| field.lines(lines));
             let ids = |field: &Field| -> Vec<PlaceholderId> {
@@ -1296,9 +1500,14 @@ fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
                 value.placeholders().map(|chip| chip.id()).collect()
             };
             let had = ids(&field);
-            let (range, text) = (units(range.clone()), marked(text));
+            let writes: Vec<_> = writes
+                .iter()
+                .map(|(range, text)| (units(range.clone()), marked(text)))
+                .collect();
             field.edit(move |session| {
-                session.replace(range, &text).expect("in range");
+                for (range, text) in &writes {
+                    session.replace(*range, text).expect("in range");
+                }
             });
             field.harness.tick();
             let row = format!("{before:?} in {lines:?}");
@@ -1307,4 +1516,216 @@ fn a_break_an_input_method_writes_beside_a_chip_leaves_the_chip() {
             assert_eq!(field.platform_text(), marked(after), "{row}");
         }
     }
+}
+
+/// A session leaves the caret beside the text it wrote there, and at the text after a deletion. One
+/// that writes elsewhere, or only ends a composition, leaves it on the side it stood on.
+///
+/// Red-check: leave the caret at the text after what was written.
+/// ```diff
+/// src/text/text_store.rs
+/// -Beside::Written => edited(true),
+/// +Beside::Written => edited(false),
+/// ```
+/// Red-check: put the caret of a deletion beside the text before it.
+/// ```diff
+/// src/text/text_store.rs
+/// -Beside::Changed => edited(false),
+/// +Beside::Changed => edited(true),
+/// ```
+/// Red-check: turn the caret when a word is corrected at another place.
+/// ```diff
+/// src/text/text_store.rs
+/// -Beside::Kept(place) if wrote && held.is_caret_at(place) => held.affinity,
+/// +Beside::Kept(place) if false && held.is_caret_at(place) => held.affinity,
+/// ```
+/// Red-check: turn the caret when only the composition ends.
+/// ```diff
+/// src/text/text_store.rs
+/// -if !wrote && held.selects_as(selection) {
+/// +if false {
+/// ```
+/// Red-check: take a refused line break for written text.
+/// ```diff
+/// src/text/text_store.rs
+/// -replaced.record(&range, kept.len());
+/// +
+/// ```
+#[test]
+fn a_session_leaves_the_caret_beside_what_it_wrote() {
+    type Lock = fn(&mut dyn TextStoreEdit);
+    fn compose(session: &mut dyn TextStoreEdit) {
+        session.replace(units(2..2), "xy").expect("in range");
+        session
+            .set_composition(Some(composing(2..4)))
+            .expect("in range");
+        session.set_selection(caret(4)).expect("in range");
+    }
+    let rows: [(&str, &[Lock], usize, TextAffinity); 8] = [
+        (
+            "written",
+            &[|session| {
+                session.insert_at_selection("x").expect("in range");
+            }],
+            3,
+            TextAffinity::Upstream,
+        ),
+        (
+            "composed, then committed",
+            &[
+                compose,
+                |session| {
+                    session.set_selection(caret(2)).expect("in range");
+                },
+                |session| {
+                    session.replace(units(2..4), "xy").expect("in range");
+                    session.set_selection(caret(4)).expect("in range");
+                    session.set_composition(None).expect("in range");
+                },
+            ],
+            4,
+            TextAffinity::Upstream,
+        ),
+        (
+            "composed, then left as it is",
+            &[compose, |session| {
+                session.set_composition(None).expect("in range");
+            }],
+            4,
+            TextAffinity::Upstream,
+        ),
+        (
+            "deleted on",
+            &[|session| {
+                session.replace(units(2..3), "").expect("in range");
+                session.set_selection(caret(2)).expect("in range");
+            }],
+            2,
+            TextAffinity::Downstream,
+        ),
+        (
+            "written elsewhere",
+            &[|session| {
+                session.replace(units(4..4), "x").expect("in range");
+                session.set_selection(caret(2)).expect("in range");
+            }],
+            2,
+            TextAffinity::Downstream,
+        ),
+        (
+            "corrected before the caret",
+            &[
+                |session| {
+                    session.insert_at_selection("x").expect("in range");
+                },
+                |session| {
+                    session.replace(units(0..1), "yz").expect("in range");
+                    session.set_selection(caret(4)).expect("in range");
+                },
+            ],
+            4,
+            TextAffinity::Upstream,
+        ),
+        (
+            "breaks refused",
+            &[|session| {
+                session.replace(units(0..0), "\n\n").expect("in range");
+                session.replace(units(7..7), "x").expect("in range");
+                session.set_selection(caret(4)).expect("in range");
+            }],
+            2,
+            TextAffinity::Downstream,
+        ),
+        (
+            "moved",
+            &[|session| session.set_selection(caret(3)).expect("in range")],
+            3,
+            TextAffinity::Downstream,
+        ),
+    ];
+    for (what, locks, offset, affinity) in rows {
+        let mut field = Field::new("abcde");
+        field.controller.set_caret_byte_offset(2);
+        field.harness.tick();
+        for lock in locks {
+            field.edit(*lock);
+            field.harness.tick();
+        }
+        assert_eq!(
+            painted_caret(&field),
+            TextPosition::new(offset, affinity),
+            "{what}"
+        );
+    }
+}
+
+/// A placeholder put in the field has the caret beside it, as text has, and one taken out elsewhere
+/// leaves the caret on its side.
+///
+/// Red-check: leave the caret at the text after the placeholder.
+/// ```diff
+/// src/text/controller.rs
+/// -guard.selection.affinity = TextAffinity::Upstream;
+/// +guard.selection.affinity = TextAffinity::Downstream;
+/// ```
+/// Red-check: turn the caret when a placeholder goes elsewhere.
+/// ```diff
+/// src/text/controller.rs
+/// -let affinity = if caret == at || caret == at + MARK_LEN {
+/// +let affinity = if true {
+/// ```
+#[test]
+fn a_placeholder_leaves_the_caret_beside_it() {
+    let mut field = Field::new("ab");
+    field.controller.set_caret_byte_offset(1);
+    field
+        .controller
+        .insert_placeholder(Chip::new(1))
+        .expect("an id is left");
+    field.harness.tick();
+    let after = TextPosition::upstream(1 + MARK.len_utf8());
+    assert_eq!(painted_caret(&field), after);
+
+    let mut field = Field::new("1abc");
+    let end = marked("1ab").len();
+    field.controller.set_caret_byte_offset(end);
+    field.controller.insert_str("x");
+    let chip = field
+        .controller
+        .value()
+        .placeholders()
+        .map(|chip| chip.id())
+        .next();
+    let chip = chip.expect("the value holds the chip");
+    assert!(field.controller.remove_placeholder(chip));
+    field.harness.tick();
+    assert_eq!(painted_caret(&field), TextPosition::upstream(3));
+}
+
+/// The platform finds the caret where the field paints it, not at the other end of a run that
+/// turns there.
+///
+/// Red-check: answer the caret's place at the text after it.
+/// ```diff
+/// src/text/text_store.rs
+/// -if rendered.is_empty() && painted.offset == rendered.start {
+/// +if false {
+/// ```
+#[test]
+fn a_platform_finds_the_caret_where_it_is_painted() {
+    let mut field = Field::new("\u{5D0}\u{5D1}");
+    field.controller.set_caret_byte_offset(0);
+    field.controller.insert_str("abc");
+    field.harness.tick();
+    let left = |at: usize| {
+        let store = field.store();
+        let rect = store.read_now(move |session| session.rect_for_range(units(at..at)));
+        rect.expect("a free store reads at once")
+            .expect("the field is laid out")
+            .bounds
+            .left()
+    };
+    // The caret is at the left of the Hebrew, whose first letter is at its right.
+    let (after_abc, inside_hebrew) = (left(3), left(4));
+    assert!(after_abc < inside_hebrew, "{after_abc}, {inside_hebrew}");
 }

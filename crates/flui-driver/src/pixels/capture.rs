@@ -1,20 +1,19 @@
-//! A window's captures, stable captures, masks and baseline comparisons, as [`Window`] methods.
+//! A window's captures and stable captures, as [`Window`] methods.
 //!
 //! Each is a command of a trace: `os.screenshot` for a lane's capture, `pixels.capture` for the
-//! app's own, `pixels.capture_stable`, `pixels.expect_baseline`, and `pixels.check` for a watched
+//! app's own, `pixels.capture_stable`, and `pixels.check` for a watched
 //! window. The trace keeps the pixels compared as its evidence when it keeps captures
 //! (`TraceOptions::keep_captures`, `keep_text`), and counts them when it does not.
 
 use std::time::Duration;
 
-use flui_protocol::locator::LocateParams;
 use flui_protocol::method::{self, Method as _};
-use flui_protocol::tree::{Rect, WindowId};
+use flui_protocol::tree::WindowId;
 use flui_protocol::wait::Condition;
 use flui_protocol::window::{CaptureSource, Screenshot, ScreenshotParams};
 use serde::Serialize;
 
-use super::{Baselines, Capture, Comparison, DeviceRect, Image, Mask, Tolerance};
+use super::{Capture, DeviceRect, Image, Tolerance};
 use crate::driver::Driver;
 use crate::error::{Error, Result};
 use crate::window::Window;
@@ -33,60 +32,19 @@ pub const MAX_STABLE_CAPTURES: u32 = 64;
 /// The most frames [`Window::expect_stable_for`] watches.
 pub const MAX_STABLE_FRAMES: u32 = 600;
 
-/// How a baseline comparison captures and compares: see [`Window::expect_baseline`].
-#[derive(Debug, Clone, PartialEq)]
-#[must_use]
-pub struct BaselineOptions {
-    source: CaptureSource,
-    masks: Vec<Mask>,
-    tolerance: Tolerance,
-    timeout: Option<Duration>,
-}
-
-impl BaselineOptions {
-    /// Capturing from `source`, masking nothing, with the default tolerance and the session's
-    /// timeout for a stable capture.
-    pub fn new(source: CaptureSource) -> Self {
-        Self {
-            source,
-            masks: Vec::new(),
-            tolerance: Tolerance::default(),
-            timeout: None,
-        }
-    }
-
-    /// Masking `mask` too.
-    pub fn mask(mut self, mask: impl Into<Mask>) -> Self {
-        self.masks.push(mask.into());
-        self
-    }
-
-    /// Comparing within `tolerance`.
-    pub fn tolerance(mut self, tolerance: Tolerance) -> Self {
-        self.tolerance = tolerance;
-        self
-    }
-
-    /// Giving the capture `timeout` to become stable.
-    pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = Some(timeout);
-        self
-    }
-}
-
 /// A command's parameters as a trace writes them.
 #[derive(Serialize)]
-struct CaptureCommand<'a> {
-    window: WindowId,
+pub(super) struct CaptureCommand<'a> {
+    pub(super) window: WindowId,
     /// Where the pixels come from; none for a capture of a lane, whose method is named for it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<CaptureSource>,
+    pub(super) source: Option<CaptureSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    stable_ms: Option<u64>,
+    pub(super) stable_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    frames: Option<u32>,
+    pub(super) frames: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    baseline: Option<&'a str>,
+    pub(super) baseline: Option<&'a str>,
 }
 
 impl Window<'_> {
@@ -205,56 +163,6 @@ impl Window<'_> {
             message: "a stability check answered no capture".into(),
         })
     }
-
-    /// Compare a stable capture of the window with the baseline `name` in `baselines`, after
-    /// painting `options`' masks over both: see [`Baselines::compare`] for the files it reads
-    /// and writes.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Expectation`] naming the baseline and what came out instead (missing, another
-    /// size, differing pixels, written by an update) for any comparison but a match; as
-    /// [`Self::capture_stable`] and [`Baselines::compare`]; [`Error::NotFound`] for a mask whose
-    /// locator matches nothing.
-    pub fn expect_baseline(
-        &mut self,
-        baselines: &Baselines,
-        name: &str,
-        options: &BaselineOptions,
-    ) -> Result<Comparison> {
-        let id = self.id;
-        let timeout = options.timeout.unwrap_or(self.driver.timeout);
-        let command = CaptureCommand {
-            window: id,
-            source: Some(options.source),
-            stable_ms: Some(millis(timeout)),
-            frames: None,
-            baseline: Some(name),
-        };
-        let mut kept = None;
-        self.driver
-            .command(method_name::EXPECT_BASELINE, command, |driver, _| {
-                let scale = driver.window(id).placement()?.scale;
-                let masks = mask_rects(driver, id, &options.masks, scale)?;
-                let capture = stable(driver, id, options.source, timeout, &masks)?;
-                let comparison = baselines.compare(name, &capture, &masks, &options.tolerance)?;
-                driver.trace_evidence(capture.image());
-                let summary = comparison.to_string();
-                let passed = comparison.passed();
-                kept = Some(comparison);
-                if passed {
-                    Ok(summary)
-                } else {
-                    Err(Error::Expectation {
-                        expected: format!("the capture to match the baseline `{name}`"),
-                        actual: summary,
-                    })
-                }
-            })?;
-        kept.ok_or_else(|| Error::Protocol {
-            message: "a baseline comparison answered nothing".into(),
-        })
-    }
 }
 
 /// The names of the driver's pixel commands, until their rows join the protocol's table.
@@ -263,7 +171,6 @@ mod method_name {
     const APP: &str = "pixels.capture";
     pub(super) const CHECK: &str = "pixels.check";
     pub(super) const CAPTURE_STABLE: &str = "pixels.capture_stable";
-    pub(super) const EXPECT_BASELINE: &str = "pixels.expect_baseline";
 
     /// A capture from `source`. The app's own is not named by the method that takes it: a stable
     /// one is several calls, and what is kept of it is no answer of that method, so a replay
@@ -301,7 +208,7 @@ impl Meta {
     }
 }
 
-fn millis(duration: Duration) -> u64 {
+pub(super) fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -339,7 +246,7 @@ fn by_the_app(shot: Screenshot) -> Result<Capture> {
 
 /// A capture of window `id` once two consecutive ones are equal outside `masks`, which hide what
 /// is meant to move.
-fn stable(
+pub(super) fn stable(
     driver: &mut Driver,
     id: WindowId,
     source: CaptureSource,
@@ -385,61 +292,4 @@ fn next_frame(driver: &mut Driver, id: WindowId) -> Result<()> {
         crate::compose::wait_until(driver, id, Condition::Frames(1), FRAME_WAIT)?;
     }
     Ok(())
-}
-
-/// The device rectangles `masks` cover in window `id`, captured at `scale`.
-fn mask_rects(
-    driver: &mut Driver,
-    id: WindowId,
-    masks: &[Mask],
-    scale: f64,
-) -> Result<Vec<DeviceRect>> {
-    let mut rects = Vec::new();
-    for mask in masks {
-        match mask {
-            Mask::Locator(locator) => {
-                let found = driver.agent::<method::ElementLocate>(
-                    LocateParams::new(locator.clone().in_window(id)),
-                    Duration::ZERO,
-                )?;
-                if found.omitted > 0 {
-                    return Err(Error::invalid_argument(format!(
-                        "a mask's locator matches more elements than one read returns ({} left \
-                         out): narrow it",
-                        found.omitted
-                    )));
-                }
-                if found.matches.is_empty() {
-                    return Err(Error::not_found(format!(
-                        "a mask's locator matches nothing: {locator}"
-                    )));
-                }
-                for matched in &found.matches {
-                    let bounds = matched.node.surface_rect.ok_or_else(|| {
-                        Error::invalid_argument(format!(
-                            "{} has no bounds on the window's surface to mask",
-                            matched.element
-                        ))
-                    })?;
-                    rects.push(device_rect(bounds));
-                }
-            }
-            Mask::Region(region) => rects.push(DeviceRect::of_logical(*region, scale)?),
-        }
-    }
-    Ok(rects)
-}
-
-/// `bounds` on the surface, the part left of or above it cut off.
-fn device_rect(bounds: Rect) -> DeviceRect {
-    let cut = |edge: i32, size: u32| -> (u32, u32) {
-        if edge >= 0 {
-            (edge.unsigned_abs(), size)
-        } else {
-            (0, size.saturating_sub(edge.unsigned_abs()))
-        }
-    };
-    let (x, width) = cut(bounds.x, bounds.width);
-    let (y, height) = cut(bounds.y, bounds.height);
-    DeviceRect::new(x, y, width, height)
 }

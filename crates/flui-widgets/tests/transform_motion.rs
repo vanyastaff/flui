@@ -7,12 +7,15 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController, curves};
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Size};
-use flui_objects::{RenderAnimatedTransform, RenderContainer, RenderTransform};
+use flui_objects::{
+    RenderAnimatedMatrix, RenderAnimatedTransform, RenderContainer, RenderTransform, Scaling,
+    Shifting, Sliding, Turning,
+};
 use flui_painting::styling::Color;
 use flui_rendering::RenderObject;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::{Motion, RenderBox};
+use flui_rendering::traits::Motion;
 use flui_testing::scenario::{HeldPointer, Tester};
 use flui_view::environment::VsyncScope;
 use flui_view::navigation::RouteParseError;
@@ -21,7 +24,7 @@ use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 use flui_widgets::prelude::{Routable, RoutePath};
 use flui_widgets::{
     AnimatedContainer, AnimatedScale, ColoredBox, InteractiveViewer, MotionBuilder, Router,
-    RouterHandle, ScaleTransition, Semantics, SizedBox, TransformationController,
+    RouterHandle, Row, ScaleTransition, Semantics, SizedBox, TransformationController,
 };
 
 use crate::common::viewer_alternatives;
@@ -35,41 +38,33 @@ const RUN: Duration = Duration::from_millis(100);
 /// The viewer's square.
 const PAGE: f64 = 300.0;
 
-/// The motion each transform of the last frame states with its layer, in tree order. A
-/// transform painted as an offset states none.
+/// The motion each transform of the last frame states with its layer, one type of render object
+/// after another. A transform painted as an offset states none.
 pub(crate) fn stated_motions(t: &mut Tester) -> Vec<Motion> {
-    fn motion_of(effects: &flui_rendering::traits::PaintEffects) -> Option<Motion> {
-        // A stated track moves until the raster side reports it settled.
-        match &effects.track {
-            Some(_) => Some(Motion::Moving),
-            None => effects.transform.map(|transform| transform.motion()),
-        }
+    fn of<R: RenderObject<BoxProtocol>>(t: &mut Tester) -> Vec<Motion> {
+        t.frame()
+            .read_all::<R, Option<Motion>>(|node| {
+                let effects = RenderObject::<BoxProtocol>::paint_effects(node, ASKED_AT)?;
+                // A stated track moves until the raster side reports it settled.
+                match effects.track {
+                    Some(_) => Some(Motion::Moving),
+                    None => effects.transform.map(|transform| transform.motion()),
+                }
+            })
+            .into_iter()
+            .filter_map(|(_, motion)| motion)
+            .collect()
     }
-    let mut frame = t.frame();
-    let mut motions: Vec<Motion> = frame
-        .read_all::<RenderTransform, Option<Motion>>(|node| {
-            motion_of(&RenderBox::paint_effects(node, ASKED_AT))
-        })
-        .into_iter()
-        .filter_map(|(_, motion)| motion)
-        .collect();
-    motions.extend(
-        frame
-            .read_all::<Mounted<RenderContainer>, Option<Motion>>(|node| {
-                motion_of(&RenderObject::<BoxProtocol>::paint_effects(node, ASKED_AT))
-            })
-            .into_iter()
-            .filter_map(|(_, motion)| motion),
-    );
-    motions.extend(
-        frame
-            .read_all::<RenderAnimatedTransform, Option<Motion>>(|node| {
-                motion_of(&RenderBox::paint_effects(node, ASKED_AT))
-            })
-            .into_iter()
-            .filter_map(|(_, motion)| motion),
-    );
-    motions
+    [
+        of::<Mounted<RenderTransform>>(t),
+        of::<Mounted<RenderContainer>>(t),
+        of::<Mounted<RenderAnimatedMatrix>>(t),
+        of::<Mounted<RenderAnimatedTransform<Sliding>>>(t),
+        of::<Mounted<RenderAnimatedTransform<Scaling>>>(t),
+        of::<Mounted<RenderAnimatedTransform<Turning>>>(t),
+        of::<Mounted<RenderAnimatedTransform<Shifting>>>(t),
+    ]
+    .concat()
 }
 
 /// A linear container translated by `dx`, run over [`RUN`].
@@ -95,7 +90,7 @@ fn viewer(controller: &TransformationController) -> Semantics {
     )
 }
 
-/// A rebuilt transform states `Moving` while its run or gesture holds it and comes to rest
+/// A transform states `Moving` while its run or gesture holds it and comes to rest
 /// with it: `AnimatedContainer`'s run, the interactive viewer's contact released at no speed
 /// and its fling, and the reorderable list's lift. A translation at rest is an offset and
 /// states no motion.
@@ -186,6 +181,89 @@ pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
         !lifted.contains(&Motion::Moving) && lifted.contains(&Motion::AtRest),
         "the lifted scale is at rest: {lifted:?}"
     );
+}
+
+/// Two viewers of one controller show one place, so while a finger pans one of them both state
+/// that it moves, and both rest when it lets go.
+///
+/// Red-check: count only the first of what moves a scene.
+/// ```diff
+/// src/scroll/scene_gestures/controller.rs
+/// -        self.movers.get() > 0
+/// +        self.movers.get() > 1
+/// ```
+///
+/// Red-check: let go of a scene without a word to whoever draws it.
+/// ```diff
+/// src/scroll/scene_gestures/controller.rs
+/// -        if movers == 0 || self.leads {
+/// +        if self.leads {
+/// ```
+pub(crate) fn two_viewers_of_one_controller_move_and_rest_together() {
+    let controller = TransformationController::new();
+    let half = |name: &str| SizedBox::new(PAGE, PAGE).child(viewer(&controller).label(name));
+    let mut t = show(2.0 * PAGE, PAGE, Row::new((half("Left"), half("Right"))));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, seq::point(at(250.0, 150.0)));
+    for x in [230.0, 200.0, 170.0, 150.0] {
+        finger.move_to(&mut t, seq::point(at(x, 150.0)));
+    }
+    assert_eq!(stated_motions(&mut t), [Motion::Moving, Motion::Moving]);
+    t.pump_for(Duration::from_millis(300));
+    finger.release(&mut t);
+    t.pump();
+    assert_eq!(stated_motions(&mut t), [], "both translations are offsets");
+    t.settle();
+    t.finish();
+}
+
+/// A viewer that is given another controller under a finger moves that one from then on, and the
+/// one it had rests, for whoever else shows it; a viewer that is taken away leaves its own at rest.
+///
+/// Red-check: let the hold stay with the controller it was taken on.
+/// ```diff
+/// src/scroll/scene_gestures/state.rs
+/// -            if let Some(hold) = core.hold.take() {
+/// +            if let Some(hold) = None::<super::controller::SceneMove<R::Place>> {
+/// ```
+pub(crate) fn a_viewer_given_another_controller_leaves_the_first_at_rest() {
+    // A scale is stated at rest too, where a translation is an offset then: the two controllers
+    // are told apart.
+    let (first, second) = (
+        TransformationController::with_value(Matrix4::scaling(2.0, 2.0, 1.0)),
+        TransformationController::new(),
+    );
+    let half =
+        |controller: &TransformationController| SizedBox::new(PAGE, PAGE).child(viewer(controller));
+    let page = |held: &TransformationController| {
+        framed(2.0 * PAGE, PAGE, Row::new((half(held), half(&first))))
+    };
+    let mut t = Tester::mount(page(&first));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, seq::point(at(250.0, 150.0)));
+    for x in [230.0, 200.0, 170.0, 150.0] {
+        finger.move_to(&mut t, seq::point(at(x, 150.0)));
+    }
+    assert_eq!(stated_motions(&mut t), [Motion::Moving, Motion::Moving]);
+    let left = first.value();
+
+    t.replace_root(page(&second));
+    finger.move_to(&mut t, seq::point(at(120.0, 150.0)));
+    assert_eq!(first.value(), left);
+    assert_ne!(second.value(), Matrix4::IDENTITY);
+    assert_eq!(
+        stated_motions(&mut t),
+        [Motion::Moving, Motion::AtRest],
+        "the second moves and the first is at rest"
+    );
+
+    // The viewer under the finger goes away; the other shows its controller.
+    t.replace_root(framed(PAGE, PAGE, half(&second)));
+    t.pump();
+    assert_eq!(stated_motions(&mut t), []);
+    finger.release(&mut t);
+    t.settle();
+    t.finish();
 }
 
 // ---------------------------------------------------------------------------
@@ -289,7 +367,9 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
     t.pump_for(FRAME);
     assert_eq!(stated_motions(&mut t), [], "state: no moving layer is left");
     assert_eq!(
-        t.frame().render_all::<RenderAnimatedTransform>().len(),
+        t.frame()
+            .render_all::<Mounted<RenderAnimatedTransform<Scaling>>>()
+            .len(),
         0,
         "state: the reader left with its source"
     );
@@ -314,7 +394,9 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
     t.pump_for(FRAME);
     assert_eq!(stated_motions(&mut t), [], "route: no moving layer is left");
     assert_eq!(
-        t.frame().render_all::<RenderAnimatedTransform>().len(),
+        t.frame()
+            .render_all::<Mounted<RenderAnimatedTransform<Scaling>>>()
+            .len(),
         0,
         "route: the readers left with their route"
     );
@@ -346,7 +428,9 @@ pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
         "implicit: no moving layer is left"
     );
     assert_eq!(
-        t.frame().render_all::<RenderAnimatedTransform>().len(),
+        t.frame()
+            .render_all::<Mounted<RenderAnimatedTransform<Scaling>>>()
+            .len(),
         0,
         "implicit: the reader left with its source"
     );

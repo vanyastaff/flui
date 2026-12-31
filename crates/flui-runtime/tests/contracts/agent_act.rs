@@ -93,7 +93,7 @@ fn act(
     let call = host
         .lease(window, ClientRole::Driver)
         .expect("the driver's lease")
-        .call::<ElementPerformAction>(ActParams::new(target, ActionName::Invoke))
+        .call::<ElementPerformAction>(ActParams::new(target, ActionName::Invoke).timeout_ms(0))
         .expect("the inbox has room");
     answer(host, call)
 }

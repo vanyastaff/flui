@@ -19,7 +19,7 @@ const HALF_A_PIXEL: f64 = 0.5;
 
 /// Which instance of the scene shows a child of the view, and the logical size the child is laid
 /// out at: the child's surface spans the instance's UVs, so a hit at `uv` lands at
-/// `uv * size` in the child.
+/// `uv * size` in the child, and past a side where [`PbrMaterial::surface_point`](flui_painting::scene3d::PbrMaterial::surface_point) says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SurfaceBinding {
@@ -70,7 +70,7 @@ struct ChildSurface {
 /// the bound instance's material samples, so it keeps its state, focus and composited layers. The
 /// scene's depth decides which surface is seen where two overlap or cross, and a pointer meets the
 /// meshes nearest first: it enters the child of a bound instance
-/// at `uv * size`, and goes on to the mesh behind where that child is not hit, so what shows through
+/// at [`PbrMaterial::surface_point`](flui_painting::scene3d::PbrMaterial::surface_point), and goes on to the mesh behind where that child is not hit, so what shows through
 /// a child is what takes the pointer. The walk pushes the map of the plane the hit is in
 /// ([`Scene3d::surface_transform_at`]), so a drag that started on the surface follows the pointer over
 /// that face; over a curved mesh it goes on in the plane it started in. A child without a
@@ -224,10 +224,8 @@ impl RenderScene3dView {
             .iter()
             .rfind(|binding| binding.instance == hit.instance_index && binding.covers_area());
         if let Some(binding) = binding {
-            hit.surface_2d_point = Some(Point::new(
-                f64::from(hit.uv[0].clamp(0.0, 1.0)) * binding.size.width,
-                f64::from(hit.uv[1].clamp(0.0, 1.0)) * binding.size.height,
-            ));
+            let material = &scene.instances()[hit.instance_index].material;
+            hit.surface_2d_point = Some(material.surface_point(hit.uv, binding.size));
         }
         Some(hit)
     }
@@ -323,7 +321,7 @@ impl RenderBox for RenderScene3dView {
         if let Some(placed) = placed {
             *transform *= placed;
         }
-        *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+        transform.translate_within(child_offset.dx, child_offset.dy);
     }
 
     /// A child on a mesh turned away from the camera, or beside the view, is not there for
@@ -360,7 +358,7 @@ impl RenderBox for RenderScene3dView {
             // The child is entered where the hit lands on its surface, through the plane of the
             // triangle hit, so a drag goes on over the surface as the finger does over the mesh. An
             // offset takes the point hit alone where that plane does not: a triangle has none that
-            // its texture coordinates do not span, and past the edge of the surface the mesh shows
+            // its texture coordinates do not span, and past the edge of a surface that ends there the mesh shows
             // the edge. One that is not hit there lets the pointer through to the mesh behind, as a
             // child of a stack does.
             let transform = (self.shown)

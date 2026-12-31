@@ -109,6 +109,14 @@ path = "tests/inspect_allocation.rs"
 name = "heap_counting"
 path = "tests/heap_counting.rs"
 
+[[test]]
+name = "heap_held"
+path = "tests/heap_held.rs"
+
+[[bench]]
+name = "work_track"
+harness = false
+
 [features]
 default = []
 ## Keep creation sites (`CreationSite`) in release builds; debug builds always keep them.

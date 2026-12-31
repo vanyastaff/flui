@@ -495,8 +495,12 @@ mod tests {
     /// runs at once, contained on its own: the first panic does not keep the
     /// second from running, and it is the one reported.
     ///
-    /// Red-check: run the returned callbacks inside one `failure.run` — the
-    /// second never runs.
+    /// Red-check: run a returned callback bare; the second never runs.
+    /// ```diff
+    /// src/navigator/local_history.rs
+    /// -                failure.contain(|| callback());
+    /// +                callback();
+    /// ```
     #[test]
     fn a_closed_queue_runs_each_owed_removal_contained_alone() {
         let scheduler = UpdateScheduler::new();
@@ -520,6 +524,12 @@ mod tests {
     /// never run, and their captures dropped once.
     ///
     /// Red-check: run the callback when there is no queue — `ran` is 1.
+    /// ```diff
+    /// src/navigator/local_history.rs
+    ///  let Some(post_frame) = post_frame else {
+    /// -    failure.retire(callback);
+    /// +    failure.contain(|| callback());
+    /// ```
     #[test]
     fn no_queue_severs_the_owed_removal() {
         let ran = Rc::new(Cell::new(0));

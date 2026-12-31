@@ -7,9 +7,7 @@
 //!
 //! A tab is found by its label. Input reaches the window at its frames, so a
 //! run a tap starts is anchored on the frame that delivers the release, and a
-//! run started from outside on the next frame (`Tester::pump`). The one test
-//! that moves accessibility focus stays on the widget harness, its doc naming
-//! the read the tester lacks.
+//! run started from outside on the next frame (`Tester::pump`).
 
 use flui_sdk::view::LifecycleContext;
 
@@ -901,18 +899,20 @@ pub(crate) fn tab_controller_listener_writes_from_an_event_callback() {
 /// Red-check: make the tab's description `Description::new` in place of `Description::merging` (the
 /// label and the inner node stay nodes of their own, and the tab node
 /// carries no label).
+/// ```diff
+/// src/tabs.rs
+/// -        Description::merging(SemanticsRole::Tab)
+/// +        Description::new(SemanticsRole::Tab)
+/// ```
 ///
-/// Stays on the widget harness: the tester sends no accessibility focus
-/// action and reads no focus manager.
 pub fn a_tab_is_one_node_that_takes_its_contents_and_their_actions() {
-    use crate::common::{lay_out, tight};
+    use flui_protocol::wire::ActionName;
     use flui_sdk::widgets::Semantics;
-    use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
 
     let tapped = Rc::new(Cell::new(None));
     let record = Rc::clone(&tapped);
     let controller = TabController::new(2, 0);
-    let mut laid = lay_out(
+    let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
             TabBar::secondary(vec![
@@ -927,53 +927,38 @@ pub fn a_tab_is_one_node_that_takes_its_contents_and_their_actions() {
             .controller(controller.clone())
             .on_tap(move |_ctx, index| record.set(Some(index))),
         ),
-        tight(400.0, 48.0),
+        TestWindow::new(WindowSpec::new(400, 48)),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-    let tabs = tree.find_all(Role::Tab);
-    let labels: Vec<Option<String>> = tabs
-        .iter()
-        .map(|tab| tab.raw().label().map(str::to_owned))
+    let tabs: Vec<Option<String>> = t
+        .find_all(&find::role(Role::Tab).all())
+        .into_iter()
+        .map(|tab| tab.node.name)
         .collect();
+    assert_eq!(tabs, [Some("One".to_owned()), Some("Starred".to_owned())]);
+    let tree = t.platform().accessibility_tree();
+    let starred = tree.find_all_by_label("Starred");
     assert_eq!(
-        labels,
-        [Some("One".to_owned()), Some("Starred".to_owned())],
-        "{}",
-        tree.describe()
-    );
-    assert!(
-        tree.nodes()
-            .filter(|node| node.raw().label() == Some("Starred"))
-            .all(|node| node.raw().role() == Role::Tab),
+        starred.len(),
+        1,
         "the inner node folds into its tab\n{}",
         tree.describe()
     );
-    let second = tabs[1].id();
 
-    for action in [Action::Focus, Action::Click] {
-        laid.invoke_semantics_action(ActionRequest {
-            action,
-            target_tree: TreeId::ROOT,
-            target_node: second,
-            data: None,
-        })
-        .unwrap_or_else(|error| panic!("the tab takes {action:?}: {error}"));
-        laid.pump();
-    }
+    let second = find::role(Role::Tab).all().nth(1);
+    t.semantics_action(&second, ActionName::Focus);
+    t.pump();
     assert!(
-        laid.focus_manager().primary_focus().is_some(),
+        t.read(&second).focused,
         "focus on the tab's node focuses its well"
     );
+    t.semantics_action(&second, ActionName::Select);
     assert_eq!(
         tapped.get(),
         Some(1),
         "a click on the tab's node taps its well"
     );
     assert_eq!(controller.index(), 1);
+    t.finish();
 }
 
 /// The render objects of every tab's well and label, by id.
@@ -1027,6 +1012,22 @@ where
 /// Red-check: build the selected tab's description into a different view
 /// type than an unselected tab's (the tabs remount), or build the
 /// description while semantics are off (the tabs carry a semantics part).
+/// ```diff
+/// src/tabs.rs
+/// -    Expanded::new(ink_well).boxed()
+/// +    let shown = if selected {
+/// +        Center::new().child(ink_well).boxed()
+/// +    } else {
+/// +        ink_well.boxed()
+/// +    };
+/// +    Expanded::new(shown).boxed()
+/// ```
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+/// -        let next = ctx
+/// -            .collects_semantics()
+/// +        let next = (ctx.collects_semantics() || true)
+/// ```
 pub fn a_selection_change_keeps_every_tab_in_place() {
     let bar = |controller: &TabController| {
         Theme::new(

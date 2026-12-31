@@ -156,7 +156,7 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 
 use flui_foundation::{ClaimHandle, ClaimOutcome};
-use flui_platform::capability::{DockMenu, WayBack};
+use flui_platform::capability::{Bell, DockMenu, WayBack};
 use flui_platform::text::store::TextStoreHost;
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 
@@ -413,6 +413,14 @@ impl OwnerPlatform {
         self.platform.keep_dock_menu(menu);
     }
 
+    /// The desktop's bell, where it is rung through the connection to the window
+    /// server: X11, and Wayland under a compositor that offers
+    /// `xdg_system_bell_v1`. It rings nothing once the platform is gone.
+    #[must_use]
+    pub fn bell(&self) -> Option<Bell> {
+        self.platform.bell()
+    }
+
     /// Where the application `app` keeps its data on this platform.
     ///
     /// Every host but Android and headless answers with a store under the
@@ -428,6 +436,19 @@ impl OwnerPlatform {
     #[must_use]
     pub fn data_store(&self, app: &flui_platform::AppDataDir) -> Option<crate::storage::DataStore> {
         self.platform.data_store(OwnerThreadToken::new(), app)
+    }
+
+    /// The folder in which the application `app` keeps what may be lost, such
+    /// as the answers of its servers: its path is found on the thread that
+    /// asks it for one. `None` when an Activity reports no data path, and on a
+    /// headless host unless a test gives it a root.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn cache_folder(
+        &self,
+        app: &flui_platform::AppDataDir,
+    ) -> Option<crate::storage::CacheFolder> {
+        self.platform.cache_folder(OwnerThreadToken::new(), app)
     }
 
     /// The drag-and-drop transport (ADR-0312 §4): clones of the one

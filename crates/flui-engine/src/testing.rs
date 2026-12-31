@@ -10,13 +10,13 @@ use crate::error::Result;
 
 pub use crate::blit::SurfaceBlitter;
 pub use crate::device::encoder::FrameEncoder;
-pub use crate::device::timestamps::PassTime;
 pub use crate::painter::FramePainter;
 pub use crate::record::path_cache::{PathCache, TessellationKey};
 pub use crate::resources::external_textures::{
     ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,
     ExternalTextureEntry, ExternalTextureRegistry,
 };
+pub use flui_foundation::GpuPassTime;
 
 #[cfg(test)]
 pub(crate) use crate::surface::scripted::ScriptedConfigure;
@@ -115,14 +115,6 @@ pub fn measure_warm_render_graph<R>(
         ImageFilterPass::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
     ];
     let steps = [ChainStep::in_place((128, 128)); 3];
-    let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        crate::record::command_ir::LayerFilter::ColorMatrix(
-            flui_painting::paint::ColorMatrix::new([0.0; 20])
-        ),
-        crate::record::command_ir::LayerFilter::Gamma(
-            crate::record::command_ir::GammaDirection::SrgbToLinear,
-        ),
-    ];
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
@@ -143,7 +135,7 @@ pub fn measure_warm_render_graph<R>(
         let _ = builder.lone_shadow(tile, attachment, input.texture());
         let _ = builder.filter_chain(input, &passes, &steps, target);
         let content = builder.filter_input((96, 96));
-        let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
+        let _ = builder.composited_layer(content, target);
         let shown = [(); 24].map(|()| builder.filter_input((32, 32)).texture());
         builder.read_together(&shown, target);
         frame.finish(&mut pool).expect("valid frame graph");
@@ -180,9 +172,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         FrameGraph, PassKind, RenderGraph, TextureHandle, TransientBindings, TransientTextureDesc,
     };
     use crate::pixel_space::AttachmentOrigin;
-    use crate::record::command_ir::{
-        ChainStep, GammaDirection, ImageFilterPass, LayerFilter, MorphOp,
-    };
+    use crate::record::command_ir::{ChainStep, ImageFilterPass, MorphOp};
     use crate::record::stage_geometry::ShadowTile;
     use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
@@ -203,12 +193,6 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         ImageFilterPass::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
     ];
     let steps = [ChainStep::in_place((128, 128)); 3];
-    let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        LayerFilter::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
-        LayerFilter::Gamma(GammaDirection::SrgbToLinear),
-        LayerFilter::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
-        LayerFilter::Gamma(GammaDirection::LinearToSrgb),
-    ];
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
@@ -236,7 +220,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         // 1. FrameGraph lowering + compile + materialize + release of 200 transients:
         //    30 * 6 (filter input + 2 blur + 2 morph + 1 matrix)
         //  +  6 * 3 (nested path-shadow mask + two blurs)
-        //  +  1 * 2 (layer content + 1 fused 4-stage color chain) = 200 transients.
+        //  +  2 (two layer contents) = 200 transients.
         let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
         let target = builder.import_attachment("target");
         for idx in 0..30 {
@@ -246,8 +230,10 @@ pub fn measure_warm_frame_graph_200_transients<R>(
             }
             let _ = builder.filter_chain(input, &passes, &steps, target);
         }
-        let content = builder.filter_input((96, 96));
-        let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
+        for _ in 0..2 {
+            let content = builder.filter_input((96, 96));
+            let _ = builder.composited_layer(content, target);
+        }
         frame
             .finish(&mut frame_pool)
             .expect("valid 200-transient frame graph");
@@ -330,7 +316,7 @@ pub fn arm_pass_scopes(renderer: &crate::HeadlessRenderer, armed: bool) -> crate
 ///
 /// # Errors
 /// [`Error::FrameAlreadyActive`](crate::Error::FrameAlreadyActive) if a capture is active.
-pub fn take_pass_times(renderer: &crate::HeadlessRenderer) -> crate::Result<Vec<PassTime>> {
+pub fn take_pass_times(renderer: &crate::HeadlessRenderer) -> crate::Result<Vec<GpuPassTime>> {
     renderer.take_pass_times()
 }
 

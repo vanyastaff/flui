@@ -57,6 +57,11 @@ fn face(
 /// pixel that read one texel would be black or white.
 ///
 /// Red-check: answer 1 in `surface_levels`.
+/// ```diff
+/// src/replay/scene3d/pbr.rs
+/// -    (width.min(height).max(1).ilog2() + 1).min(MOST_SURFACE_LEVELS)
+/// +    (width.min(height).max(1).ilog2() + 1).min(1)
+/// ```
 #[test]
 fn a_live_surface_shown_small_is_the_mean_of_its_texels() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -82,6 +87,11 @@ fn a_live_surface_shown_small_is_the_mean_of_its_texels() {
 /// shows at their size, stay black and white.
 ///
 /// Red-check: set `MATERIAL_ANISOTROPY` to 1.
+/// ```diff
+/// src/replay/scene3d/bindings.rs
+/// -const MATERIAL_ANISOTROPY: u16 = 8;
+/// +const MATERIAL_ANISOTROPY: u16 = 1;
+/// ```
 #[test]
 fn a_turned_face_keeps_the_detail_it_does_not_shorten() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

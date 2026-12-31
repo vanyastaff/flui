@@ -19,9 +19,11 @@ use flui_testing::scenario::matcher::{self, Matcher};
 use flui_testing::scenario::{Find, Locator, TestError, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::*;
 use flui_widgets::{
-    ActivityIndicator, Column, EditableText, GestureDetector, ListView, RawButton, Semantics,
-    SizedBox, Text, TextEditingController,
+    Column, EditableText, GestureDetector, ListView, RawButton, Semantics, SizedBox, Text,
+    TextEditingController,
 };
+
+use crate::ticking::Ticking;
 
 /// A pad named "Pad" that counts its taps and its long presses.
 fn pad() -> (Tester, Rc<Cell<u32>>, Rc<Cell<u32>>) {
@@ -104,6 +106,7 @@ fn a_secondary_tap_is_a_right_click_and_a_tap_is_not() {
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .on_tap(move |_| tapped.set(tapped.get() + 1))
+                .essential_gestures("the gesture is under test")
                 .on_secondary_tap(move |_| clicked.set(clicked.get() + 1))
                 .child(SizedBox::new(80.0, 40.0)),
         ),
@@ -157,6 +160,7 @@ fn a_secondary_tap_has_no_semantic_form() {
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .on_tap(|_| {})
+                .essential_gestures("the gesture is under test")
                 .on_secondary_tap(move |_| clicked.set(clicked.get() + 1))
                 .child(SizedBox::new(80.0, 40.0)),
         ),
@@ -253,6 +257,7 @@ fn a_double_tap_is_one_gesture_of_two_taps() {
         Semantics::new().container(true).label("Pad").child(
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
+                .essential_gestures("the gesture is under test")
                 .on_double_tap(move |_| heard.set(heard.get() + 1))
                 .child(SizedBox::new(80.0, 40.0)),
         ),
@@ -608,7 +613,7 @@ fn settle_names_a_repeating_animation_and_freeze_at_holds_its_frame() {
     );
     t.finish();
 
-    let mut t = Tester::mount(ActivityIndicator::new().label("Loading"));
+    let mut t = Tester::mount(Ticking);
     let Err(TestError::NotSettled { diagnosis, .. }) =
         t.try_settle().map(|settled| settled.frame())
     else {

@@ -145,7 +145,7 @@ impl From<zbus::fdo::Error> for PortalError {
 /// the request go.
 struct DismissalState {
     dismissed: AtomicBool,
-    event: zruntime::Event,
+    event: zruntime::sync::Event,
 }
 
 /// The owner side of a request: dropping it tells the request's task that
@@ -171,7 +171,7 @@ impl Dismissal {
     pub(crate) fn pair() -> (DismissOnDrop, Self) {
         let state = Arc::new(DismissalState {
             dismissed: AtomicBool::new(false),
-            event: zruntime::Event::new(),
+            event: zruntime::sync::Event::new(),
         });
         (DismissOnDrop(Arc::clone(&state)), Self(state))
     }
@@ -503,7 +503,7 @@ fn lock<T: Send>(mutex: &CrossThreadMutex<T>) -> CrossThreadMutexGuard<'_, T> {
 /// The executor thread of one portal and the requests still running on it.
 struct Worker {
     runtime: zruntime::SharedRuntime,
-    stop: Arc<zruntime::Event>,
+    stop: Arc<zruntime::sync::Event>,
     bus: Arc<Bus>,
     /// Dropped as the worker stops: every request still showing something
     /// closes it, and every watch ends.
@@ -514,7 +514,7 @@ struct Worker {
 impl Worker {
     fn start(reach: Reach) -> std::io::Result<Self> {
         let runtime = zruntime::SharedRuntime::new()?;
-        let stop = Arc::new(zruntime::Event::new());
+        let stop = Arc::new(zruntime::sync::Event::new());
         let stopped = stop.listen();
         let driven = runtime.clone();
         std::thread::Builder::new()
@@ -762,9 +762,7 @@ pub(crate) fn providers(reach: Reach) -> Providers {
             Ok::<_, Unsupported>(Grants::new(grants::PortalGrants::new(grants(ctx)), ctx))
         }),
         spelling: Provision::provided(crate::spelling::linux::provide),
-        // A desktop beeps through its window server (the X11 bell, Wayland's
-        // `xdg_system_bell_v1`), whose connection is the core host's.
-        sounds: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+        sounds: Provision::provided(crate::sounds::provide),
         status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
             let portal = status_icons(ctx);
             let app = portal.reach.borrow().app_id.clone();

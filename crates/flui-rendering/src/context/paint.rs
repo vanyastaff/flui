@@ -52,8 +52,8 @@ use std::sync::Arc;
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
 use flui_foundation::{Arity, Optional, Single, Variable};
 use flui_layer::{
-    ColorTrack, DecorationMotionLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer,
-    LensTrack, MeshTrack, MotionTrack, TransformTrack,
+    ColorTrack, CrossingLayer, DecorationTrack, FollowerLayer, LayerFilter, LeaderLayer, LensTrack,
+    MeshTrack, MotionTrack, PictureMotionLayer, TransformTrack,
 };
 use flui_painting::paint::{BlendMode, Clip, Paint, Shader};
 use flui_painting::styling::{Color, MeshGradient};
@@ -103,7 +103,7 @@ pub enum FragmentOp {
     Measured(DamageExtent),
 
     /// The painter of what was drawn since the operation before read what it had drawn, counted it
-    /// after a bounded drawing, or drew on another canvas than the one it was lent
+    /// after a draw a measure cannot count, or drew on another canvas than the one it was lent
     /// (`Recorded::drawn_blind`): what it records in a paint may not be what it records in a
     /// measure, so only a paint tells how far it reaches.
     Unmeasured,
@@ -126,6 +126,10 @@ pub enum FragmentOp {
         offset: Offset,
     },
 
+    /// Splice point for child `index`'s subtree at its laid-out offset, under a transform layer that
+    /// holds the place ([`PaintContext::paint_child_in_own_space`]).
+    ChildInOwnSpace(usize),
+
     /// Opens an effect-layer scope (clip, shader mask, backdrop filter);
     /// balanced by a matching [`Self::Pop`]. Inline: no scope is larger than
     /// the [`DisplayList`] a run carries (asserted below), so it
@@ -135,6 +139,11 @@ pub enum FragmentOp {
     /// Opens a transform-layer scope; balanced by a matching [`Self::Pop`].
     /// Inline for the same reason as [`Self::Push`].
     PushTransform(PaintTransform),
+
+    /// Opens the scope of a transform layer that moves what is inside it by the offset; everything
+    /// inside is recorded that much back, so it shows where it stands. Balanced by a matching
+    /// [`Self::Pop`].
+    PushMove(Offset),
 
     /// Closes the innermost open scope.
     Pop,
@@ -189,10 +198,12 @@ pub enum FragmentScope {
     },
     /// Gives everything drawn inside the colour of a track, in place of its own (ADR-0439 §2).
     Tint(ColorTrack),
+    /// Planes that go through each other, or one of them, drawn in parts (ADR-0591 §2).
+    Crossing(CrossingLayer),
     /// Moves the points and colours of the mesh gradients drawn inside by a track (ADR-0439 §2).
     MoveMesh(MeshTrack),
-    /// Draws the moving decoration of a box in place of what is drawn inside (ADR-0439 §2).
-    MoveDecoration(DecorationMotionLayer),
+    /// Draws a picture that moves in place of what is drawn inside (ADR-0606).
+    MovePicture(PictureMotionLayer),
     /// Composites everything drawn inside as one group at the alpha of a track (ADR-0439 §2).
     Fade(Arc<MotionTrack>),
     /// Moves everything drawn inside by a track in the node's own space (ADR-0439 §2).
@@ -224,8 +235,8 @@ pub enum FragmentScope {
         bounds: Rect<f64>,
     },
     /// A leader (`RenderLeaderLayer`, and each place a text publishes): what its followers and
-    /// watches resolve against. Pushed whether or not anything is painted inside, since it is an
-    /// anchor and not an effect. Its offset is node-local.
+    /// watches resolve against. An anchor and not an effect, so nothing is painted inside. Its
+    /// offset is node-local.
     Leader(LeaderLayer),
     /// Follower-layer link tag (`RenderFollowerLayer`) — positions
     /// everything painted inside relative to whichever `Leader`
@@ -340,6 +351,38 @@ pub(crate) struct AbandonedRecording {
     pub(crate) paint_panics_too: bool,
 }
 
+// ============================================================================
+// SpareRuns
+// ============================================================================
+
+/// How many emptied runs [`SpareRuns`] keeps.
+const SPARE_RUNS: usize = 4;
+
+/// The emptied buffers of the runs the scene has taken in, for the next ones to be recorded into.
+///
+/// More than one is on its way at once: a node that draws after its children has recorded that run
+/// before the first of them paints, and each of them records its own meanwhile. Every buffer of a
+/// place (transforms, commands, payloads) has at least the room of the same one of the next place, so
+/// the first place is the one to record into, and what falls past the last is the least.
+#[derive(Debug, Default)]
+struct SpareRuns([DisplayList; SPARE_RUNS]);
+
+impl SpareRuns {
+    /// Keeps the room of `emptied`, whose commands the scene holds.
+    fn keep(&mut self, mut emptied: DisplayList) {
+        for place in &mut self.0 {
+            place.take_room(&mut emptied);
+        }
+    }
+
+    /// The buffer with the most room, one with none where nothing is kept.
+    fn take(&mut self) -> DisplayList {
+        let most = std::mem::take(&mut self.0[0]);
+        self.0.rotate_left(1);
+        most
+    }
+}
+
 /// Accumulates fragment ops for one render object's `paint` call.
 ///
 /// Constructed by the pipeline per node (origin = the node's position
@@ -358,6 +401,8 @@ pub struct FragmentRecorder {
     /// paints it interned, so a pass that hands one canvas from node to node
     /// allocates each paint it repeats once.
     canvas: RecordingCanvas,
+    /// What `canvas` is given room from when it starts a run: between runs it has none of its own.
+    spare: SpareRuns,
     /// Whether `canvas` holds an open run, translated to `origin`.
     open: bool,
     origin: Offset,
@@ -390,6 +435,7 @@ impl FragmentRecorder {
             ops: Vec::new(),
             start: 0,
             canvas: RecordingCanvas::new(),
+            spare: SpareRuns::default(),
             open: false,
             origin,
             anchor: None,
@@ -453,10 +499,10 @@ impl FragmentRecorder {
         self.start
     }
 
-    /// Gives the canvas `buffer`'s room for the next run it records
-    /// ([`RecordingCanvas::record_into`]): a run the scene has taken in.
+    /// Keeps the room of `buffer`, a run the scene has taken in, for the next runs
+    /// ([`RecordingCanvas::record_into`]).
     pub(crate) fn record_into(&mut self, buffer: DisplayList) {
-        self.canvas.record_into(buffer);
+        self.spare.keep(buffer);
     }
 
     /// Gives up the recording [`Self::begin`] started, after the node's
@@ -528,7 +574,10 @@ impl FragmentRecorder {
                 self.measuring.start_at(self.origin)
             }
             (true, false) => self.measuring.canvas(),
-            (false, true) => self.canvas.start_at(self.origin),
+            (false, true) => {
+                self.canvas.record_into(self.spare.take());
+                self.canvas.start_at(self.origin)
+            }
             (false, false) => self.canvas.canvas(),
         }
     }
@@ -571,7 +620,9 @@ impl FragmentRecorder {
         } else {
             let recorded = self.canvas.take();
             self.open = false;
-            if !recorded.list.is_empty() {
+            if recorded.list.is_empty() {
+                self.spare.keep(recorded.list);
+            } else {
                 self.ops.push(FragmentOp::Run(recorded.list));
             }
             (recorded.moves_with_start, recorded.drawn_blind)
@@ -597,6 +648,17 @@ impl FragmentRecorder {
         self.within([FragmentScope::Tint(track)], f);
     }
 
+    /// Records the picture of `layer`, which draws in place of the command recorded here: that one draws
+    /// nothing and tells where the picture is.
+    pub(crate) fn draw_moving_picture(&mut self, layer: PictureMotionLayer) {
+        let reach = layer.reach();
+        self.within([FragmentScope::MovePicture(layer)], |recorder| {
+            recorder.draw_within(reach, |canvas| {
+                canvas.draw_rect(reach, &Paint::fill(Color::TRANSPARENT));
+            });
+        });
+    }
+
     /// Records what `f` draws inside `scopes`, the outermost first.
     pub(crate) fn within(
         &mut self,
@@ -618,6 +680,22 @@ impl FragmentRecorder {
         self.seal();
         self.ops.push(FragmentOp::PushTransform(transform));
         self.open_scopes += 1;
+    }
+
+    /// Opens a space moved by `by`, and answers where the node stood in the one around it.
+    fn push_move(&mut self, by: Offset) -> Offset {
+        self.seal();
+        self.ops.push(FragmentOp::PushMove(by));
+        self.open_scopes += 1;
+        let stood = self.origin;
+        self.origin = stood - by;
+        stood
+    }
+
+    /// Closes the space [`Self::push_move`] opened, where it answered `stood`.
+    fn pop_move(&mut self, stood: Offset) {
+        self.pop_scope();
+        self.origin = stood;
     }
 
     /// Closes the innermost scope. A clip that nothing was recorded in leaves no operation: it would
@@ -653,6 +731,11 @@ impl FragmentRecorder {
         } else {
             self.ops.push(FragmentOp::Children(index..index + 1));
         }
+    }
+
+    fn child_in_own_space(&mut self, index: usize) {
+        self.seal();
+        self.ops.push(FragmentOp::ChildInOwnSpace(index));
     }
 
     /// Finishes recording, sealing any open run.
@@ -958,6 +1041,16 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Draws the planes recorded inside `f` by the places of their parts, whatever the order they are
+    /// recorded in: `layer` is the [space](CrossingLayer::space) around calls of this for its
+    /// [planes](CrossingLayer::plane), which hold all that is recorded in it. The clips of the parts are in
+    /// the coordinates of this node (ADR-0591 §2).
+    pub fn with_crossing(&mut self, layer: CrossingLayer, f: impl FnOnce(&mut Self)) {
+        self.rec.push_scope(FragmentScope::Crossing(layer));
+        f(self);
+        self.rec.pop_scope();
+    }
+
     /// Shows the mesh `track` has at each time in the box `rect`, cut to it, stated once and drawn by
     /// the raster side at each tick (ADR-0439 §2).
     pub fn draw_moving_mesh(&mut self, track: MeshTrack, rect: Rect<f64>) {
@@ -977,14 +1070,8 @@ impl<'a, A: Arity> PaintContext<'a, A> {
     /// Paints the decoration `track` has at each time into `rect`, stated once and drawn by the raster
     /// side at each tick (ADR-0439 §2).
     pub fn draw_moving_decoration(&mut self, track: DecorationTrack, rect: Rect<f64>) {
-        let layer = DecorationMotionLayer::new(track, rect, self.device_pixel_ratio());
-        let reach = layer.reach();
-        self.rec.push_scope(FragmentScope::MoveDecoration(layer));
-        // The layer draws in place of this, which tells where.
-        self.draw_within(reach, |canvas: &mut Canvas| {
-            canvas.draw_rect(reach, &Paint::fill(Color::TRANSPARENT));
-        });
-        self.rec.pop_scope();
+        let layer = PictureMotionLayer::decoration(track, rect, self.device_pixel_ratio());
+        self.rec.draw_moving_picture(layer);
     }
 
     /// Draws with `draw` ink of this node's own that moves by `motion`: recorded once and drawn by
@@ -1029,24 +1116,22 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
-    /// Wraps everything painted inside `f` in `leader`, whose offset is from this node's origin
-    /// (`RenderLeaderLayer`, and the places a text publishes).
+    /// Publishes `leader`, whose offset is from this node's origin (`RenderLeaderLayer`, and the
+    /// places a text publishes).
     ///
-    /// Pushed UNCONDITIONALLY, unlike [`Self::with_shader_mask`]/
-    /// [`Self::with_backdrop_filter`]: a leader is a coordinate anchor, not a visual effect, so one
-    /// with nothing inside still needs its own compositor layer.
-    pub fn with_leader(&mut self, leader: LeaderLayer, f: impl FnOnce(&mut Self)) {
+    /// A leader is a coordinate anchor and not an effect: it stands beside what the node paints
+    /// and holds none of it. Its layer moves what is inside it to its offset, where this node's
+    /// drawing already stands at its own place.
+    pub fn publish_leader(&mut self, leader: LeaderLayer) {
         self.rec.push_scope(FragmentScope::Leader(leader));
-        f(self);
         self.rec.pop_scope();
     }
 
     /// Wraps everything painted inside `f` in `follower`, publishing this
-    /// node's own paint-time size as the layer's `size` the same way
-    /// [`Self::with_leader`] does (`RenderFollowerLayer`).
+    /// node's own paint-time size as the layer's `size` (`RenderFollowerLayer`).
     ///
-    /// Also pushed UNCONDITIONALLY — the no-leader/hidden decision and the
-    /// resolved transform are both determined at composite time, not here.
+    /// Pushed unconditionally: whether it is hidden, and where it goes, are
+    /// decided at composite time, not here.
     pub fn with_follower(&mut self, follower: FollowerLayer, f: impl FnOnce(&mut Self)) {
         self.rec
             .push_scope(FragmentScope::Follower(follower.with_size(self.size)));
@@ -1113,6 +1198,29 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Paints everything recorded inside `f` where it would stand without this, in a space that
+    /// has moved by `by`: under one layer that holds `by`, and with none of it in the recordings.
+    ///
+    /// For content that scrolls. A child that stands still in the space keeps its recording from
+    /// one paint to the next, however far the space moved between them, and only the layer
+    /// changes (ADR-0622). A child that stands still in this node's own space, as a pinned header
+    /// does, moves in that one, and is painted again but for what is painted in a space of its own
+    /// ([`Self::paint_child_in_own_space`]).
+    ///
+    /// A painter that sets or reads the whole matrix of its canvas finds the place its node has in
+    /// the space there, not the one in the window.
+    pub fn in_moved_space(&mut self, by: Offset, f: impl FnOnce(&mut Self)) {
+        // Nothing stands elsewhere in a space that has not moved, so the first move of it keeps
+        // the recordings too.
+        if by == Offset::ZERO || !by.is_finite() {
+            f(self);
+            return;
+        }
+        let stood = self.rec.push_move(by);
+        f(self);
+        self.rec.pop_move(stood);
+    }
+
     /// Composites the recorded content, child markers and repaint boundaries
     /// included, as one group. One whose composite is the identity needs no layer.
     pub fn with_opacity(&mut self, opacity: PaintOpacity, f: impl FnOnce(&mut Self)) {
@@ -1146,6 +1254,23 @@ impl PaintContext<'_, Single> {
             self.rec.child(0, Some(offset));
         }
     }
+
+    /// Splices the single child at its laid-out offset, in a space of its own: one transform layer
+    /// holds its place, and none of it is in the recordings.
+    ///
+    /// For a child that moves in the space it is painted in while it stays as it is: what a sliver
+    /// keeps at the edge of a viewport moves against the content the viewport scrolls. The child
+    /// keeps its recording wherever it moves, and only the layer changes (ADR-0622 §5). It costs a
+    /// layer, so a child that moves with its siblings is better in a space with them.
+    ///
+    /// A repaint boundary and a child under a transform its parent gives have a layer of their own that
+    /// holds the place, and a child at the origin has none to hold: those are painted as by
+    /// [`Self::paint_child`].
+    pub fn paint_child_in_own_space(&mut self) {
+        if self.child_count > 0 {
+            self.rec.child_in_own_space(0);
+        }
+    }
 }
 
 impl PaintContext<'_, Optional> {
@@ -1169,6 +1294,14 @@ impl PaintContext<'_, Variable> {
     pub fn paint_child_at(&mut self, index: usize, offset: Offset) {
         if index < self.child_count {
             self.rec.child(index, Some(offset));
+        }
+    }
+
+    /// Splices child `index` at its laid-out offset, in a space of its own: see
+    /// [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
+    pub fn paint_child_in_own_space(&mut self, index: usize) {
+        if index < self.child_count {
+            self.rec.child_in_own_space(index);
         }
     }
 
@@ -1256,9 +1389,12 @@ mod tests {
                 FragmentOp::Unplaced => "unplaced",
                 FragmentOp::Measured(_) => "measured",
                 FragmentOp::Unmeasured => "unmeasured",
-                FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => "child",
+                FragmentOp::Children(_)
+                | FragmentOp::ChildAt { .. }
+                | FragmentOp::ChildInOwnSpace(_) => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",
+                FragmentOp::PushMove(_) => "push_move",
                 FragmentOp::Pop => "pop",
             })
             .collect();

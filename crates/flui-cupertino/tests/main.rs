@@ -42,6 +42,8 @@ mod performs;
 mod refresh_indicator;
 #[path = "selection_handles.rs"]
 mod selection_handles;
+#[path = "selection_popup.rs"]
+mod selection_popup;
 #[path = "selection_toolbar.rs"]
 mod selection_toolbar;
 
@@ -116,6 +118,18 @@ fn component_contracts() {
             selection_handles::a_caret_box_takes_the_touch_over_the_line,
         ),
         (
+            "selection_popup::a secondary click opens the macos menu on a desktop",
+            selection_popup::a_secondary_click_opens_the_macos_menu_on_a_desktop,
+        ),
+        (
+            "selection_popup::the menu follows a theme that changed between openings",
+            selection_popup::the_menu_follows_a_theme_that_changed_between_openings,
+        ),
+        (
+            "selection_popup::a phone keeps the plain menu",
+            selection_popup::a_phone_keeps_the_plain_menu,
+        ),
+        (
             "selection_toolbar::the toolbar is a rounded bar whose arrow points at the selection",
             selection_toolbar::the_toolbar_is_a_rounded_bar_whose_arrow_points_at_the_selection,
         ),
@@ -124,8 +138,24 @@ fn component_contracts() {
             selection_toolbar::a_narrow_toolbar_steps_between_pages_with_its_chevrons,
         ),
         (
+            "selection_toolbar::a page fades out before the next one shows",
+            selection_toolbar::a_page_fades_out_before_the_next_one_shows,
+        ),
+        (
             "selection_toolbar::a toolbar that covers the selection draws no arrow",
             selection_toolbar::a_toolbar_that_covers_the_selection_draws_no_arrow,
+        ),
+        (
+            "selection_toolbar::a toolbar pushed over the handle still points at the line",
+            selection_toolbar::a_toolbar_pushed_over_the_handle_still_points_at_the_line,
+        ),
+        (
+            "selection_toolbar::a pressed button is tinted while its tap is held",
+            selection_toolbar::a_pressed_button_is_tinted_while_its_tap_is_held,
+        ),
+        (
+            "selection_toolbar::a label wider than its page ends in an ellipsis",
+            selection_toolbar::a_label_wider_than_its_page_ends_in_an_ellipsis,
         ),
         (
             "bottom_tab_bar::every item mounts its icon and label",
@@ -180,6 +210,14 @@ fn component_contracts() {
             button::disabled_button_announces_disabled,
         ),
         (
+            "button::the focus ring follows the corners of the fill",
+            button::the_focus_ring_follows_the_corners_of_the_fill,
+        ),
+        (
+            "button::the title of a disabled button is grey in every style",
+            button::the_title_of_a_disabled_button_is_grey_in_every_style,
+        ),
+        (
             "button::the activation key presses a focused button and a disabled one takes no focus",
             button::the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_focus,
         ),
@@ -198,6 +236,10 @@ fn component_contracts() {
         (
             "nav_bar::leading middle and trailing all mount",
             nav_bar::leading_middle_and_trailing_all_mount,
+        ),
+        (
+            "nav_bar::the bar names the icons seen on its background",
+            nav_bar::the_bar_names_the_icons_seen_on_its_background,
         ),
         (
             "nav_bar::the middle announces as a level one heading",
@@ -337,6 +379,10 @@ fn navigation_contracts() {
         (
             "route::cupertino app page pops on an edge swipe through the tester",
             route::cupertino_app_page_pops_on_an_edge_swipe_through_the_tester,
+        ),
+        (
+            "route::the back swipe of a page is no finding and a card on it is",
+            route::the_back_swipe_of_a_page_is_no_finding_and_a_card_on_it_is,
         ),
         (
             "tab_scaffold::a tab that leaves with the focus gives it back",

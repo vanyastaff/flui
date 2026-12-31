@@ -90,6 +90,8 @@ pub struct AppConfig {
 
     /// Whether every window is kept out of captures; see [`Self::excluded_from_capture`].
     pub(crate) excluded_from_capture: bool,
+    /// What every window opens on; see [`Self::window_material`].
+    pub(crate) window_material: flui_platform::WindowMaterial,
 
     /// Initial content size, in logical pixels.
     pub(crate) size: flui_platform::WindowExtent,
@@ -197,6 +199,11 @@ pub struct AppConfig {
     /// with [`Self::storage_dir`].
     pub(crate) storage_dir: Option<flui_platform::AppDataDir>,
 
+    /// The most bytes the kept answers of servers take, set with
+    /// [`Self::kept_answers_limit`].
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    pub(crate) kept_answers_limit: u64,
+
     /// The storage name a window's placement is kept under, set with
     /// [`Self::restore_placement`].
     pub(crate) placement: Option<flui_platform::StorageName>,
@@ -251,6 +258,7 @@ impl Default for AppConfig {
             title: "FLUI App".to_string(),
             icon: None,
             excluded_from_capture: false,
+            window_material: flui_platform::WindowMaterial::Opaque,
             size: window_extent(800, 600),
             min_size: None,
             max_size: None,
@@ -281,6 +289,8 @@ impl Default for AppConfig {
             #[cfg(not(target_arch = "wasm32"))]
             services: Vec::new(),
             storage_dir: None,
+            #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+            kept_answers_limit: 256 * 1024 * 1024,
             placement: None,
             memory_reclaimers: MemoryReceivers::default(),
             fragment_programs: Vec::new(),
@@ -421,6 +431,18 @@ impl AppConfig {
         self
     }
 
+    /// Open every window of the application on `material`, which the window system draws behind it
+    /// and which shows where the content is transparent, where the window system has one
+    /// (`WindowCapabilities::material`): Mica on Windows 11, the window's background material on
+    /// macOS. Elsewhere, and unless asked, a window is opaque in [`Self::background`].
+    ///
+    /// One window takes another through its `WindowHandle`.
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    pub const fn window_material(mut self, material: flui_platform::WindowMaterial) -> Self {
+        self.window_material = material;
+        self
+    }
+
     /// Set the process-level identity used by native diagnostics sinks and the
     /// storage host.
     ///
@@ -527,6 +549,7 @@ impl AppConfig {
             .title(self.title.clone())
             .icon(self.icon.clone())
             .excluded_from_capture(self.excluded_from_capture)
+            .material(self.window_material)
             .size(self.size)
             .position(position)
             .resizable(self.resizable)
@@ -970,7 +993,9 @@ impl AppConfig {
     /// `flui build` sets from `flui.toml`); on Android, iOS and the Web, whose
     /// roots already belong to this application alone, a fixed name stands
     /// in when there is no identifier. With neither, or where the platform
-    /// has no data root, widgets get no storage.
+    /// has no data root, widgets get no storage. A desktop application with
+    /// neither still has its compiled pipelines kept by the engine, in a
+    /// directory it shares with every other FLUI application that names none.
     ///
     /// The host has one storage, read from the configuration the run starts
     /// with: every window shares it, a window opened through `Windows`
@@ -982,6 +1007,38 @@ impl AppConfig {
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
     pub fn storage_dir(mut self, dir: flui_platform::AppDataDir) -> Self {
         self.storage_dir = Some(dir);
+        self
+    }
+
+    /// Bound at `bytes` what the answers of servers take on the disk, 256 MiB
+    /// unless said; 0 keeps none (ADR-0612).
+    ///
+    /// Kept are the answers to requests that ask for it
+    /// ([`HttpRequest::keep`](flui_platform::http::HttpRequest::keep)), as the
+    /// pictures of `NetworkImage` do, so that the next start shows them without
+    /// the network. They lie in the system's folder for what may be lost, under
+    /// the name of [`Self::storage_dir`] or the application's identifier; a
+    /// desktop application with neither keeps none. Past the bound those used
+    /// longest ago go, and one answer takes an eighth of it at most. With 0
+    /// those of an earlier run go too, once a widget asks for the HTTP client.
+    /// [`Http::forget_kept`](flui_platform::http::Http::forget_kept)
+    /// removes them all. A browser keeps answers in a cache of its own, by its
+    /// own bound.
+    #[cfg(feature = "http")]
+    #[must_use = "the builder returns the updated configuration; assign or chain it"]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            unused_mut,
+            unused_variables,
+            reason = "a browser keeps answers in a cache of its own"
+        )
+    )]
+    pub fn kept_answers_limit(mut self, bytes: u64) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.kept_answers_limit = bytes;
+        }
         self
     }
 

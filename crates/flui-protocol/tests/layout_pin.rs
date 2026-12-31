@@ -280,6 +280,7 @@ fn a_pin_is_a_tree() {
     assert_eq!(read, [(0, Role::Window), (1, Role::Button)]);
     let elements: Vec<PinnedElement> = kept.elements().to_vec();
     assert_eq!(LayoutPin::from_elements(elements.clone()), Some(kept));
+    assert_eq!(LayoutPin::from_elements(Vec::new()), None, "no element");
     let refused = |edit: fn(&mut PinnedElement)| {
         let mut elements = elements.clone();
         edit(&mut elements[1]);
@@ -299,5 +300,30 @@ fn a_pin_is_a_tree() {
     assert_eq!(
         LayoutPin::of(&flui_protocol::tree::Tree::new(window, false)),
         None
+    );
+}
+
+/// A long identifier is told apart by more of it than a line shows, and a line says that it was cut.
+#[test]
+fn a_long_identifier_is_shown_cut_and_compared_beyond_the_cut() {
+    let long = "настройки/account/notifications/by-email/row-";
+    let of = |last: char| {
+        let mut row = button("Row", [0, 0, 20, 20]);
+        for node in row.iter_mut() {
+            node.identifier = Some(format!("{long}{last}{}", "x".repeat(1 << 20)));
+        }
+        pin(vec![row])
+    };
+    let kept = of('1').elements()[1].identifier.clone();
+    assert_eq!(kept.map(|it| it.chars().count()), Some(200));
+    let text = of('1')
+        .shifts_to(&of('2'))
+        .expect("another row")
+        .to_string();
+    let shown = long.chars().take(40).collect::<String>();
+    let shown = format!("[identifier={shown:?}…]");
+    assert!(
+        text.contains(&format!("appeared: button \"Row\" {shown}")),
+        "{text}"
     );
 }

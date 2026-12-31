@@ -1,7 +1,9 @@
 //! How a position answers for an offset chosen before layout changed the viewport or the content, and the
 //! page a viewport squeezed to no length opens on.
 
-use flui_rendering::view::{DimensionChangePolicy, ScrollPosition, ViewportOffset};
+use flui_rendering::view::{
+    DimensionChangePolicy, OffsetWriteCause, ScrollPosition, ViewportOffset,
+};
 
 /// A position of a viewport 400 long, on page 3 of pages half as long.
 fn half_pages() -> ScrollPosition {
@@ -127,4 +129,73 @@ fn a_collapsed_viewport_keeps_its_page_over_one_that_is_not_finite() {
         let _ = position.apply_viewport_dimension(400.0);
         assert_eq!(position.pixels(), 600.0, "{page}: back on page 3");
     }
+}
+
+/// A lazy sliver corrects by estimates, and may correct past an end the extents did not move. The
+/// layout is asked for again at the end. Where a bounce or a drag already stood past it, a correction
+/// goes no further, and one that comes back is kept whole.
+#[test]
+fn a_correction_past_an_end_that_did_not_move_stops_there() {
+    // Where the position stands, what a layout corrects it by, where it rests.
+    let cases = [
+        (450.0, 40.0, 490.0),
+        (450.0, 80.0, 500.0),
+        (30.0, -80.0, 0.0),
+        (540.0, 20.0, 540.0),
+        (540.0, -20.0, 520.0),
+        (-40.0, -20.0, -40.0),
+    ];
+    for (stands, by, rests) in cases {
+        let (mut position, writer) = ScrollPosition::with_writer(stands);
+        let _ = position.apply_viewport_dimension(300.0);
+        // The first extents clamp; the position is put past the end after them.
+        let _ = position.apply_content_dimensions(0.0, 500.0);
+        writer.set_pixels(stands, OffsetWriteCause::Programmatic);
+        assert!(position.apply_content_dimensions(0.0, 500.0));
+        assert_eq!(position.pixels(), stands, "the user stands where they are");
+
+        position.correct_by(by);
+        assert_eq!(
+            position.apply_content_dimensions(0.0, 500.0),
+            rests == stands + by,
+            "{stands} corrected by {by} asks for a layout when it was cut"
+        );
+        assert_eq!(position.pixels(), rests, "{stands} corrected by {by}");
+        assert!(position.apply_content_dimensions(0.0, 500.0));
+    }
+}
+
+/// A field applies its extents and then corrects its offset to show the caret, so the correction is
+/// still pending when the user drags past the end. The next layout leaves the offset where the finger
+/// holds it: what the user wrote is no correction's.
+#[test]
+fn an_offset_written_after_a_correction_is_the_users() {
+    let (mut position, writer) = ScrollPosition::with_writer(300.0);
+    let _ = position.apply_viewport_dimension(300.0);
+    let _ = position.apply_content_dimensions(0.0, 500.0);
+    position.correct_by(100.0);
+    writer.set_pixels(540.0, OffsetWriteCause::UserInput);
+    assert!(position.apply_content_dimensions(0.0, 500.0));
+    assert_eq!(position.pixels(), 540.0);
+}
+
+/// A viewport opened on a page the content does not reach is at the end of the content, also where the
+/// content ends as it did.
+///
+/// Red-check: take the page's offset for where the user stood.
+/// ```diff
+/// src/view/scroll_position.rs
+/// -                    && self.viewport_dimension == 0.0)
+/// +                    && self.viewport_dimension < 0.0)
+/// ```
+#[test]
+fn a_viewport_opened_on_a_page_past_the_content_is_at_its_end() {
+    let mut position = half_pages();
+    let _ = position.apply_content_dimensions(0.0, 0.0);
+    let _ = position.apply_viewport_dimension(0.0);
+    let _ = position.apply_content_dimensions(0.0, 0.0);
+    assert!(position.set_cached_page_while_collapsed(1.0));
+    let _ = position.apply_viewport_dimension(400.0);
+    let _ = position.apply_content_dimensions(0.0, 0.0);
+    assert_eq!(position.pixels(), 0.0);
 }

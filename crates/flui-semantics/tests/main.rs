@@ -27,14 +27,18 @@ mod derive;
 mod dirty_room;
 #[path = "fixture.rs"]
 mod fixture;
+mod gestures;
 #[path = "identifier.rs"]
 mod identifier;
 #[path = "identity_source.rs"]
 mod identity_source;
 #[path = "incremental_flush.rs"]
 mod incremental_flush;
+#[path = "inspect.rs"]
+mod inspect;
 #[path = "kept_nodes.rs"]
 mod kept_nodes;
+mod language;
 #[path = "locate.rs"]
 mod locate;
 #[path = "moved_content.rs"]

@@ -63,9 +63,8 @@ pub enum ReorderCause {
 pub struct ReorderPreview {
     /// Where the dragged item is.
     pub from: usize,
-    /// Where a drop now would move the item: the position of the item the
-    /// drag is over, counted in the order the list shows while it makes
-    /// room; `None` once the drag left the list.
+    /// Where a drop now would move the item: its position in the order the
+    /// list shows while it makes room; `None` once the drag left the list.
     pub over: Option<usize>,
 }
 

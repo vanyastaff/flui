@@ -4,12 +4,16 @@
 //! scrolls through it, and after each step the app was waited for this command asks it what the step
 //! cost (`perf.stop`: the frames, the views that built) and what is wrong with the screen it led to
 //! (`audit.screen`). A step the exploration hurries past is measured together with the one after it.
+//! Then the ways that led back are gone again and again, and the heap is read after each (`app.memory`).
 //! What comes back is one [`Report`]: a score, the failures with the steps that reach them, the steps
 //! whose frames ran late, the views that build because their parent did and are never skipped, the
-//! defects of the screens.
+//! defects of the screens, the ways there and back that leave memory behind.
 
 mod against;
 mod report;
+mod served;
+
+pub(super) use served::checker;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,22 +21,22 @@ use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flui_driver::explore::Tried;
-use flui_driver::{Driver, Explore, Launch};
-use flui_protocol::audit::{AuditParams, AuditReport};
-use flui_protocol::method::{AuditScreen, PerfStart, PerfStop};
-use flui_protocol::perf::{PerfReport, PerfStartParams, ViewCost};
+use flui_driver::explore::{Exploration, Progress, Tried};
+use flui_driver::{Driver, Explore, Interrupt, Launch};
+use flui_protocol::audit::{AuditParams, AuditReport, without_measures};
+use flui_protocol::check::CheckedWork;
+use flui_protocol::locator::Locator;
+use flui_protocol::method::{AuditScreen, PerfExplain, PerfStart, PerfStop};
+use flui_protocol::perf::{FrameCost, PerfExplainParams, PerfReport, PerfStartParams, ViewCost};
 use flui_protocol::session::WindowParams;
 use flui_protocol::tree::{ElementRef, WindowId};
 
 use self::against::{Earlier, Keep};
-use self::report::{
-    Audits, Defect, DefectKind, Frames, Report, Shown, SlowStep, ViewAt, without_measures,
-};
+use self::report::{Audits, Defect, DefectKind, Frames, Report, Shown, SlowStep, ViewAt};
 use crate::build::platform::BuildUnit;
 use crate::commands::drive::trace::printable;
 use crate::commands::run::BuildOf;
-use crate::commands::run::built_app::BuiltApp;
+use crate::commands::run::built_app::{BuiltApp, Heap};
 use crate::error::{CliError, CliResult};
 use crate::{interrupt, ui};
 
@@ -105,12 +109,19 @@ fn quoted(word: &str) -> String {
     }
 }
 
+/// What a span of frames came to.
+struct Measured {
+    report: PerfReport,
+    /// What the longest of its frames spent the most time of its own on, where the app told it.
+    longest: Option<CheckedWork>,
+}
+
 /// The app, as the check asks it about a window.
 trait Asked {
     /// Opens a span of frames; whether the app did.
     fn start(&mut self, window: WindowId) -> bool;
     /// Closes the span, for what it measured; `None` where the app has none or does not answer.
-    fn stop(&mut self, window: WindowId) -> Option<PerfReport>;
+    fn stop(&mut self, window: WindowId) -> Option<Measured>;
     /// What is wrong with the screen; `None` where the app does not answer.
     fn audit(&mut self, window: WindowId) -> Option<AuditReport>;
 }
@@ -120,11 +131,24 @@ impl Asked for Driver {
         let mut start = PerfStartParams::new(window);
         start.worst = Some(FRAMES_KEPT);
         start.views = Some(VIEWS_KEPT);
+        start.timeline = Some(true);
         self.call::<PerfStart>(start).is_ok()
     }
 
-    fn stop(&mut self, window: WindowId) -> Option<PerfReport> {
-        self.call::<PerfStop>(WindowParams::new(window)).ok()
+    fn stop(&mut self, window: WindowId) -> Option<Measured> {
+        // The time line goes with its span, so it is read first.
+        let told = self.call::<PerfExplain>(PerfExplainParams::new(window));
+        let report = self.call::<PerfStop>(WindowParams::new(window)).ok()?;
+        let longest = told.ok().and_then(|told| {
+            // The report's times are the owners' work alone, and so is the frame that it names.
+            let work = |frame: &FrameCost| frame.parts.work_ms();
+            let frames = told.slowest.into_iter();
+            let frame = frames.max_by(|one, other| work(one).total_cmp(&work(other)))?;
+            let most = frame.work.into_iter().next()?;
+            let (name, place) = (most.name, most.created_at);
+            Some(CheckedWork::new(most.kind, name, place, most.own_ms))
+        });
+        Some(Measured { report, longest })
     }
 
     fn audit(&mut self, window: WindowId) -> Option<AuditReport> {
@@ -275,7 +299,11 @@ impl Seen {
     }
 
     /// Takes in the frames and builds of `span`, closed after step `number`.
-    fn cost(&mut self, number: u32, span: Span, cost: PerfReport) {
+    fn cost(&mut self, number: u32, span: Span, measured: Measured) {
+        let Measured {
+            report: cost,
+            longest,
+        } = measured;
         let late_ms = self.frames.take(&cost, span.opened.elapsed());
         if late_ms > 0.0 || cost.dropped.is_some_and(|dropped| dropped > 0) {
             self.slow.push(SlowStep {
@@ -285,6 +313,7 @@ impl Seen {
                 late_ms,
                 frames: cost.frames,
                 dropped: cost.dropped,
+                longest,
                 costliest_view: cost.views.first().map(|view| ViewAt {
                     view: view.view.clone(),
                     created_at: view.created_at.clone(),
@@ -314,13 +343,88 @@ impl Seen {
     }
 }
 
+/// What a check does with an application that was built for it.
+#[derive(Debug)]
+struct Search<'a> {
+    seed: u64,
+    /// The most steps taken.
+    steps: u32,
+    /// The time after which no step is taken, and as long again at most for the ways there and back.
+    lasting: Duration,
+    /// What is left alone, and all within it.
+    avoid: &'a [Locator],
+    /// What the app is started with.
+    args: &'a [String],
+    /// The time each failure found is shortened for at most.
+    shortening: Duration,
+    /// The most failures it goes on for: those the check it is held against had must not end it before
+    /// it comes upon a new one.
+    failures: usize,
+}
+
+/// What a [`Search`] came to.
+struct Checked {
+    explored: Exploration,
+    shown: Shown,
+    lasted: Duration,
+}
+
+impl Search<'_> {
+    /// Explores `app` and looks at it after each step, until `stop` is raised at the latest.
+    fn of(
+        &self,
+        app: &BuiltApp,
+        stop: &Interrupt,
+        watch: impl FnMut(&Progress),
+    ) -> flui_driver::Result<Checked> {
+        let started = Instant::now();
+        let seen = RefCell::new(Seen::default());
+        let launch = || {
+            let fresh = app.launch().quiet().interruptible(stop);
+            Driver::launch(self.args.iter().fold(fresh, Launch::arg))
+        };
+        let mut explore = Explore::new(launch)
+            .seed(self.seed)
+            .steps(self.steps)
+            .lasting(self.lasting)
+            .shortening_for(self.shortening)
+            .repeating_for(self.lasting)
+            .failures(self.failures)
+            .interruptible(stop)
+            .watch(watch)
+            .see_each_step(|sight, driver| {
+                let after = sight.after.as_ref().map(After::of);
+                seen.borrow_mut().look(sight.window, after, driver);
+            });
+        if !self.avoid.is_empty() {
+            explore =
+                explore.avoid(|node| self.avoid.iter().any(|locator| locator.describes(node)));
+        }
+        let explored = explore.run()?;
+        let seen = seen.into_inner();
+        Ok(Checked {
+            explored,
+            shown: Shown {
+                frames: seen.frames,
+                slow: seen.slow,
+                views: seen.views.into_values().collect(),
+                defects: seen.defects.into_values().collect(),
+                defect_kinds: seen.defect_kinds.into_values().collect(),
+                audits: seen.audits,
+            },
+            lasted: started.elapsed(),
+        })
+    }
+}
+
 /// Checks the application of the project in the working directory.
 ///
 /// # Errors
 ///
 /// [`CliError::BuildFailed`]; [`CliError::Refused`] when the app does not start, when a file asked for
 /// cannot be read or kept, when the check found a
-/// failure (held against an earlier check, one that check had not, or a new kind of defect), and when
+/// failure (held against an earlier check, one that check had not, a new kind of defect or a way that keeps
+/// memory since), and when
 /// the score is under the one asked for.
 pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
     // Before the build, which takes minutes.
@@ -336,42 +440,36 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
     let app = BuiltApp::build(
         &unit,
         ui::policy().verbosity == ui::Verbosity::Verbose,
+        Heap::Counted,
         &BuildOf::Run,
     )?;
     if let Some(earlier) = &earlier {
         earlier.is_of(app.package(), app.name())?;
     }
-    let started = Instant::now();
-    let seen = RefCell::new(Seen::default());
     let spinner = ui::spinner();
     spinner.start("Checking");
-    let stop = interrupt::for_calls();
-    let launch = || {
-        let fresh = app.launch().quiet().interruptible(stop);
-        Driver::launch(asked.args.iter().fold(fresh, Launch::arg))
+    let search = Search {
+        seed: asked.seed,
+        steps: asked.steps,
+        lasting: asked.lasting,
+        avoid: &[],
+        args: &asked.args,
+        shortening: asked.lasting,
+        failures: FAILURES + earlier.as_ref().map_or(0, Earlier::failures),
     };
-    let explored = Explore::new(launch)
-        .seed(asked.seed)
-        .steps(asked.steps)
-        .lasting(asked.lasting)
-        .shortening_for(asked.lasting)
-        // Those the earlier check had must not end this one before it comes upon a new one.
-        .failures(FAILURES + earlier.as_ref().map_or(0, Earlier::failures))
-        .interruptible(stop)
-        .watch(|progress| {
-            spinner.say(match progress.shortening {
-                Some(steps) => format!("Shortening a failure: {steps} steps reach it"),
-                None => format!(
+    let checked = search
+        .of(&app, interrupt::for_calls(), |progress| {
+            spinner.say(match (progress.shortening, progress.rounds) {
+                (Some(steps), _) => format!("Shortening a failure: {steps} steps reach it"),
+                (None, rounds @ 1..) => {
+                    format!("Checking what stays in memory: {rounds} rounds there and back")
+                }
+                (None, 0) => format!(
                     "Checking: {} steps, {} screens",
                     progress.steps, progress.screens
                 ),
             });
         })
-        .see_each_step(|sight, driver| {
-            let after = sight.after.as_ref().map(After::of);
-            seen.borrow_mut().look(sight.window, after, driver);
-        })
-        .run()
         .map_err(|error| {
             if interrupt::is_ending() {
                 spinner.stop("Interrupted");
@@ -380,23 +478,15 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
             spinner.error("The app cannot be checked");
             CliError::Refused(printable(&error))
         })?;
-    let lasted = started.elapsed();
-    spinner.stop(format!("Checked in {:.0} s", lasted.as_secs_f64()));
-    let seen = seen.into_inner();
+    spinner.stop(format!("Checked in {:.0} s", checked.lasted.as_secs_f64()));
+    let explored = checked.explored;
     let mut report = Report::new(
         app.name(),
         app.package(),
         asked.repeated(),
-        lasted,
+        checked.lasted,
         &explored,
-        Shown {
-            frames: seen.frames,
-            slow: seen.slow,
-            views: seen.views.into_values().collect(),
-            defects: seen.defects.into_values().collect(),
-            defect_kinds: seen.defect_kinds.into_values().collect(),
-            audits: seen.audits,
-        },
+        checked.shown,
     );
     if let Some(earlier) = &earlier {
         report.hold_against(earlier);
@@ -501,6 +591,14 @@ mod tests {
         );
     }
 
+    /// `report` of an app that told no time line.
+    fn measured(report: PerfReport) -> Measured {
+        Measured {
+            report,
+            longest: None,
+        }
+    }
+
     fn open(actions: &[&str]) -> Span {
         Span {
             window: WindowId::nth(1).expect("a window"),
@@ -514,17 +612,17 @@ mod tests {
     #[test]
     fn a_span_is_charged_to_the_steps_taken_while_it_was_open() {
         let mut seen = Seen::default();
-        seen.cost(1, open(&["tap a"]), span(&[4.0]));
+        seen.cost(1, open(&["tap a"]), measured(span(&[4.0])));
         assert!(seen.slow.is_empty(), "no frame ran late: {:?}", seen.slow);
 
         let mut late = span(&[30.0]);
         late.dropped = None;
         late.views = vec![view("shop::Row", BuildCause::ParentUpdate, 2, Some("enum"))];
-        seen.cost(3, open(&["tap b", "tap c"]), late.clone());
+        seen.cost(3, open(&["tap b", "tap c"]), measured(late.clone()));
         late.views[0]
             .causes
             .push(CauseCount::new(BuildCause::StateChange, 1));
-        seen.cost(4, open(&["tap d"]), late);
+        seen.cost(4, open(&["tap d"]), measured(late));
         let [slow, _] = seen.slow.as_slice() else {
             panic!("two slow steps: {:?}", seen.slow);
         };
@@ -633,9 +731,9 @@ mod tests {
             self.open.insert(window)
         }
 
-        fn stop(&mut self, window: WindowId) -> Option<PerfReport> {
+        fn stop(&mut self, window: WindowId) -> Option<Measured> {
             self.asked.push(format!("stop {window}"));
-            self.open.remove(&window).then(|| span(&[30.0]))
+            self.open.remove(&window).then(|| measured(span(&[30.0])))
         }
 
         fn audit(&mut self, window: WindowId) -> Option<AuditReport> {

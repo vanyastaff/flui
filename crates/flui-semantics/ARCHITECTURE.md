@@ -51,7 +51,8 @@ second release changes nothing, and a slot at its last generation closes.
 `a_slot_at_its_last_generation_closes_at_its_release` pin it. Region actions use the same
 rooted-node and delivered-offer validation as render boundaries.
 
-A host authors three lists of regions, each a key namespace of its own: before its children, after
+A host authors four lists of regions, each a key namespace of its own: what is read in place of its label
+(`SemanticsRegions::label_parts`, ADR-0590 §2), before its children, after
 them, and among them (`SemanticsRegions::among_children`), where each entry names the slot of the
 child it is read before
 ([ADR-0452](../../docs/adr/ADR-0452-a-paragraph-lays-out-the-boxes-its-spans-embed-and-an-editing-value-holds-its-placeholders.md)
@@ -215,6 +216,11 @@ A scrollable's metrics (position, axis, extents) are one group: either side decl
 conflicts with the other declaring any, and a forced merge keeps the receiver's group whole or
 takes the contributor's whole. A node's place in a set merges per field ([Where a node sits in a
 set, a tree and a table](#where-a-node-sits-in-a-set-a-tree-and-a-table)).
+
+The language is of words, so the first one stated does not win (ADR-0590 §1). A node keeps its
+author's language, which holds for all it takes, apart from that of its words, and the latter
+survives a merge only where the words of both sides are in it (`src/configuration/language.rs`).
+
 A standard action changes one group of a node's attributes, its subject (`ActionSubject` in
 `src/action_subject.rs`): `Click` changes `toggled`, else `selected` (each where the published role
 announces it), else a click-only
@@ -604,13 +610,16 @@ left.
 lays out a field's text declares it as a `TextContent`: `TextRun`s, each one stretch of one line
 in one direction of at most 256 AccessKit characters (`u8` byte lengths on `char` boundaries),
 covering the value from its first byte, on lines that never go back, and a `TextRunSelection` in
-`(run, character)` positions. `TextRun::try_new` and `TextContent::try_new` check that model. The
+`(run, character)` positions. `TextRun::try_new`, `TextBlock::try_new` and `TextContent::of_blocks` check that model. The
 pipeline moves the runs' geometry into the window's space and gives each run a synthetic
 identity, which it keeps through an edit
 ([ADR-0487](../../docs/adr/ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md)): the runs are
 matched with the ones the field had by a diff of their texts and the edited ones between them in
 order, so only a run the edit added takes a new identity and only one it took away gives its own
-back. A text field publishes its runs as `TextRun` children after its own, linked
+back. The runs lie in blocks of whole lines (`TextBlock`), shared and never changed: a field of many lines
+describes again the block an edit falls in, and the owner compares the runs of the blocks that are new or
+have moved with the ones it published, and translates no run of another. A text field publishes its runs as
+`TextRun` children after its own, linked
 `next_on_line`/`previous_on_line` within a line, and its selection as `text_selection`; other
 roles publish none. Content without identities, as when the identity space is exhausted, is
 withheld whole, runs and selection together, and reported as `TextRunsWithheld`; the value
@@ -633,7 +642,9 @@ positions and editor bytes make a mix-up a type error.
 `a_direction_change_inside_a_line_reads_as_one_line`,
 `a_selection_is_read_only_from_the_fields_own_runs`,
 `runs_without_identities_are_withheld_and_reported`,
-`a_run_is_checked_against_accesskits_model` in `tests/text_runs.rs`;
+`a_run_is_checked_against_accesskits_model`,
+`an_edit_tells_of_the_runs_it_changed_and_of_the_ones_it_moved`,
+`a_text_that_comes_back_is_told_whole` in `tests/text_runs.rs`;
 `a_fields_runs_keep_their_identities_through_an_edit` in
 `crates/flui-widgets/tests/semantics.rs`; for `EditableText`, `a_screen_reader_moves_by_word_where_the_caret_steps`,
 `a_screen_reader_types_into_an_empty_field_and_selects_in_it`, `a_long_cluster_and_a_long_line_read_whole` and
@@ -1075,6 +1086,12 @@ panel), nor is one a clip hides whole, which is published hidden and no agent re
 An enabled element that takes no focus is `no_keyboard`, unless it publishes the keys that do the same, as a modal
 barrier names Escape, or a node above it publishes a menu and the key that opens it, as a selection toolbar does. A
 tab, an option or a check box with no handler is not judged.
+`same_name` and `covered` (`audit/crowding.rs`) compare controls with each other: by what is read of them, and
+by the room the ones over a control leave of it. Which of two is over the other the tree does not say where
+neither holds the other, so the caller answers it by a hit test.
+`no_alternative` (`audit_no_alternative`, ADR-0596) judges claims its caller reads from the detectors: an element, the
+gestures taken on it, and whether the detector holds it. The way from the element to the root answers each kind of
+gesture by the kinds of action it meets, up to a scroll view, a dialog or a popup, past which only a scroll answers.
 
 **Why.** WCAG 2.5.8 exempts a target set in a sentence or held to the line-height of the text
 around it, which is what a paragraph's link region is: no change to the link fixes a height the

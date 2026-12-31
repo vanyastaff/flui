@@ -7,8 +7,10 @@
 
 #[cfg(all(test, feature = "testing"))]
 use crate::filters::lut::CachedLutGpu;
+use flui_foundation::RasterStep;
+
 use crate::{
-    device::phases::{ContentPhases, Phase},
+    device::phases::{ContentPhases, trace_span},
     filters::lut::LutCache,
     graph::{FrameGraph, compile::CompileError, frame::FrameAttachment},
     record::command_ir::DrawItem,
@@ -62,12 +64,12 @@ impl ReplayResources {
         layer_pool: &mut TexturePool,
         content_phases: &mut ContentPhases,
     ) -> Result<(), CompileError> {
-        let _phase = Phase::Lower.span().entered();
+        let _phase = trace_span(RasterStep::Lower).entered();
         let started = web_time::Instant::now();
         let lowered = self
             .frame_graph
             .lower(items, root, format, max_extent, layer_pool);
-        content_phases.lower(started.elapsed());
+        content_phases.since(RasterStep::Lower, started);
         lowered
     }
 
@@ -95,9 +97,9 @@ impl ReplayResources {
         self.scene3d.held_live.truncate(from);
     }
 
-    /// Exclusive access to the LUT cache.
-    pub(crate) fn luts_mut(&mut self) -> &mut LutCache {
-        &mut self.luts
+    /// The frame's render graph, and the colour tables the filters it lowered look up.
+    pub(crate) fn graph_and_luts(&mut self) -> (&FrameGraph, &mut LutCache) {
+        (&self.frame_graph, &mut self.luts)
     }
 
     /// Fetch or upload the GPU texture for `lut` (bounded at `32` LRU entries).

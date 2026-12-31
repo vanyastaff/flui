@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
+- **Revised:** 2026-12-29: §4 points to ADR-0590, which tells a screen reader the language.
 - **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   §7 (the fallback order, whose Han list this makes one per language),
   [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md) §4 (the host's
@@ -82,6 +83,13 @@ itself, which only `Localizations` can give a language. A text then reads its di
 of one ancestor. Under a `Directionality` an application writes, or with a direction of its own, the
 language is one dependency more.
 
+`CustomPaint` gives it to its painters. `RenderCustomPaint` holds it as a `PainterLanguage`, and
+`CustomPaintContext::text` lends the text context with it, as the `default_language` of the
+`TextMeasurement`: it holds for a `TextPainter` that is set none. A change of it paints again a box one of
+whose painters has asked for the text context, whatever `should_repaint` answers, and marks nothing
+elsewhere. A text a painter laid out outside its paint and keeps is as it was laid out: its author names
+the language.
+
 The two are fields of that dependency (`FieldMask`): what reads the direction alone is not rebuilt when
 the language changes.
 
@@ -109,13 +117,11 @@ fontique tells more languages apart than those: Persian, Urdu, Marathi, Yiddish 
 their own in their script, and a key nobody wrote answers with none of the script's faces. So every such
 key is written, with the script's own list.
 
-### §4. A screen reader is not told
+### §4. A screen reader is told by another record
 
-A semantics node has one language, and a node merges the words of several texts: a language stated for a
-phrase would be read over the words beside it, and by the nodes below that name none. The right place is
-each run of the text the platform is given, which FLUI does not write yet
-([gaps](../gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback)). Until then an
-author who wants a phrase read in its language gives it a `Semantics` node of its own.
+The language of a text reaches the semantics tree by
+[ADR-0590](ADR-0590-a-reader-speaks-words-in-their-language-and-a-label-has-it-only-where-all-its-words-do.md):
+`Localizations` states its locale for all beneath it, and a text only a language that differs.
 
 ### Consequences
 
@@ -127,8 +133,8 @@ author who wants a phrase read in its language gives it a `Semantics` node of it
 - Bad, because the host is asked for its faces in its own locale only. Chinese on a phone in another
   language takes the host's list, and a Japanese line there can mix two faces where the first lacks a
   character. A pan-CJK face draws the right forms by `locl` all the same.
-- Bad, because a phrase drawn in its language is still read aloud in the page's (§4).
-- Bad, because a custom painter's text is told no language: its author names one in the style.
+- Bad, because every `CustomPaint` depends on the language, those included that write nothing: whether a
+  painter writes is known once it has painted.
 - Bad, because the list goes by the character's script: Bopomofo, and punctuation after a Latin word, keep
   the host's faces ([gaps](../gaps.md#locale-edge-layout-direction-per-app-language-system-fonts-and-fallback)).
 - Neutral, because lines break where they did: Parley reads the language only under looser rules than the
@@ -149,6 +155,11 @@ author who wants a phrase read in its language gives it a `Semantics` node of it
 - `texts_are_drawn_in_the_language_of_the_locale` (`crates/flui-widgets/tests/localizations.rs`) holds §2:
   a text and a field, a `Directionality` between, a direction of their own, a changed locale, and a reader
   of the direction that is not rebuilt.
+- `a_custom_painter_writes_in_the_language_of_the_locale` (there too) holds it for a painter,
+  `another_language_repaints_only_the_painter_that_wrote`
+  (`crates/flui-rendering/tests/custom_paint_text.rs`) what a change paints again, and
+  `a_measurement_gives_a_text_its_language` (`crates/flui-painting/tests/text_language.rs`) that no kept
+  layout answers in another language.
 - `size_of::<Option<TextLanguage>>() == 6`, `size_of::<TextStyle>() <= 80` and
   `size_of::<RenderParagraph>() <= 400`, with the perf baselines of the text scenarios, hold the cost.
 

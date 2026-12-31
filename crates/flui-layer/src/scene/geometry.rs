@@ -9,8 +9,10 @@
 //! bounds of a scope and a subtree (`Scope`): the device pixels of a filter and
 //! of a turned pixel, added once the bounds are mapped to the surface.
 
+mod by_part;
 mod camera;
 mod chain;
+mod effect_space;
 mod followers;
 mod links;
 mod over_page;
@@ -26,6 +28,7 @@ use smallvec::SmallVec;
 use self::chain::landed;
 pub(crate) use self::chain::map_out_spread;
 pub(crate) use self::chain::{Chain, ContentLanding, Steps};
+use self::effect_space::EffectSpace;
 pub use self::links::{ClipEdges, GridStep};
 pub(crate) use self::links::{Link, Links};
 pub(crate) use self::reach::Reach;
@@ -33,13 +36,14 @@ pub(crate) use self::scope::Scope;
 pub(crate) use self::to_surface::ToSurface;
 
 pub(crate) use self::followers::PaintOrder;
-use self::followers::{Unattached, Unresolved, product};
+use self::followers::{Unattached, Unresolved};
 use self::links::{Map, Moment, layer_links, standing};
+use super::bounds::SlotRuns;
 use super::content::{Entry, EntryIndex};
 use super::holders::Feature;
 use super::id::NodeKey;
+use super::table::Reader;
 use super::version::{Address, NodeRecord, VersionInner};
-use crate::damage::sweep::Sweep;
 use crate::layer::Layer;
 use crate::track::TrackTime;
 
@@ -59,20 +63,6 @@ struct OpenEffect<'v> {
     resolution: Option<Result<Matrix4, Unresolved>>,
 }
 
-/// The space under an effect, as the surface sees it.
-#[derive(Debug, Clone)]
-pub(crate) struct EffectSpace {
-    /// The map to the surface, with the tracks above the effect at the reader's time, or at
-    /// the place their sweeps are told from for one that reads them at any.
-    pub(crate) ctm: Matrix4,
-    /// How those tracks move it from there, on the surface: none for a reader at a time.
-    pub(crate) sweeps: Sweeps,
-}
-
-/// The motions of the tracks above a space, on the surface, outermost first; `None` for one
-/// that has no bound there.
-pub(crate) type Sweeps = SmallVec<[Option<Sweep>; 1]>;
-
 /// Reads one version's geometry.
 #[derive(Clone, Copy)]
 pub(crate) struct Geometry<'v> {
@@ -85,6 +75,20 @@ pub(crate) struct Geometry<'v> {
     clip_hides: bool,
     /// When its tracks are read. Bounds a version stores hold at any time whatever this says.
     moment: Moment,
+}
+
+/// Reads [`Geometry::slot_scope`] of children slotted near each other: keys minted together
+/// stand in one leaf of the version's table, which is found once for a run of them.
+pub(crate) struct SlotScopes<'v>(Reader<'v, NodeRecord>);
+
+impl SlotScopes<'_> {
+    /// What the child boundary `child` draws in its parent's space.
+    pub(crate) fn of(&mut self, child: NodeKey) -> Scope {
+        let record = (self.0.get(child.table_key()))
+            .filter(|record| record.is(child))
+            .expect("BUG: a slot's node is in its version");
+        Scope::slotted(record)
+    }
 }
 
 impl<'v> Geometry<'v> {
@@ -303,7 +307,16 @@ impl<'v> Geometry<'v> {
                 }
             },
         };
-        self.fold(key, structural, first_effect, whole, floor, filters, outer)
+        self.fold(
+            key,
+            structural,
+            first_effect,
+            whole,
+            floor,
+            filters,
+            outer,
+            None,
+        )
     }
 
     /// What the effect `entry` of `key` holds, in the space under its own
@@ -334,6 +347,7 @@ impl<'v> Geometry<'v> {
             // One inside serves both versions, whose chains differ, so it is
             // folded as a bound is stored, for a chain not known.
             ToSurface::STORED,
+            None,
         )
     }
 
@@ -359,9 +373,10 @@ impl<'v> Geometry<'v> {
     /// it: one pass keeps the effects open around the entry it reads, and a
     /// scope of any length costs the room of its nesting. An effect whose content
     /// alone says what it draws is taken whole, where that holds.
+    /// So is a run of slots, where `runs` holds those of `structural`, a whole content.
     #[expect(
         clippy::too_many_arguments,
-        reason = "the fold's slice, its floor and its outer map come from two callers that \
+        reason = "the fold's slice, its floor, its outer map and its runs come from callers that \
                   each fix them differently"
     )]
     fn fold(
@@ -373,6 +388,7 @@ impl<'v> Geometry<'v> {
         floor: usize,
         mut filters: Option<&mut FilterInputs>,
         outer: ToSurface,
+        runs: Option<&SlotRuns>,
     ) -> Scope {
         let content = self.record(key).content();
         let entries = content.entries();
@@ -401,7 +417,7 @@ impl<'v> Geometry<'v> {
             };
             *into = into.join(left.inside.through(&links, to));
         };
-        let mut nodes = self.version.nodes.reader();
+        let mut slots = self.slot_scopes();
         let kept = unfiltered && self.reads_as_kept(outer);
         let mut next_effect = first_effect;
         let mut at = 0;
@@ -463,12 +479,15 @@ impl<'v> Geometry<'v> {
                     next_effect += 1;
                 }
                 Entry::Slot { node, .. } => {
-                    let child = nodes
-                        .get(node.key().table_key())
-                        .filter(|record| record.is(node.key()))
-                        .expect("BUG: a slot's node is in its version");
+                    let run = runs.and_then(|runs| runs.at(at - 1));
+                    if let Some((covered, drawn)) = run {
+                        let into = open.last_mut().map_or(&mut whole, |open| &mut open.inside);
+                        *into = into.join(drawn);
+                        at += covered - 1;
+                        continue;
+                    }
                     let into = open.last_mut().map_or(&mut whole, |open| &mut open.inside);
-                    *into = into.join(Scope::slotted(child));
+                    *into = into.join(slots.of(node.key()));
                 }
                 // The structural entries hold no chunk.
                 Entry::Chunk { .. } => {}
@@ -484,6 +503,11 @@ impl<'v> Geometry<'v> {
     /// space, from its stored bounds.
     pub(crate) fn slot_scope(self, child: NodeKey) -> Scope {
         Scope::slotted(self.record(child))
+    }
+
+    /// [`Self::slot_scope`] of children slotted near each other, asked one after another.
+    pub(crate) fn slot_scopes(self) -> SlotScopes<'v> {
+        SlotScopes(self.version.nodes.reader())
     }
 
     /// Whether the child boundary `child` draws the same in its parent's
@@ -502,6 +526,22 @@ impl<'v> Geometry<'v> {
     /// children's stored bounds, and its filters' device kernel.
     pub(crate) fn subtree_scope(self, key: NodeKey) -> Scope {
         self.scope(key, None, None, ToSurface::STORED)
+    }
+
+    /// [`Self::subtree_scope`] of `key`, whose slots are read as `runs`, those of this version,
+    /// where one of them starts.
+    pub(crate) fn subtree_scope_over(self, key: NodeKey, runs: &SlotRuns) -> Scope {
+        let content = self.record(key).content();
+        self.fold(
+            key,
+            content.structural(),
+            0,
+            content.top_chunks(),
+            0,
+            None,
+            ToSurface::STORED,
+            Some(runs),
+        )
     }
 
     /// How many effects and slots [`Self::subtree_scope`] of `key` reads at most:
@@ -528,7 +568,7 @@ impl<'v> Geometry<'v> {
         {
             return self.effect_reach(&links, key, entry, self.effect_inside(key, entry));
         }
-        map_out_spread(&links, scope)
+        self.closer(map_out_spread(&links, scope), scope, key, Some(entry))
     }
 
     /// The links from the surface into the space that holds `entry` of
@@ -560,11 +600,11 @@ impl<'v> Geometry<'v> {
             if own.has_camera() {
                 let mut into = chain.clone();
                 self.effect_links(layer, at, &mut into, 0);
-                return map_out_spread(&into, inside);
+                return self.closer(map_out_spread(&into, inside), inside, key, Some(entry));
             }
         }
         let scope = inside.through(&own, ToSurface::through(chain));
-        map_out_spread(chain, scope)
+        self.closer(map_out_spread(chain, scope), scope, key, Some(entry))
     }
 
     /// The node whose content slots `key`.
@@ -585,32 +625,8 @@ impl<'v> Geometry<'v> {
         if self.node_links(key, &mut links, 0).is_err() {
             return Reach::Nothing;
         }
-        map_out_spread(&links, self.record(key).scope())
-    }
-
-    /// The map from the space under the effect at `at` (its own map applied)
-    /// to the surface, and how the tracks above it move it there; `None` when nothing there is
-    /// drawn.
-    pub(crate) fn effect_space(self, at: Address) -> Option<EffectSpace> {
-        let mut links = Links::new();
-        self.node_links(at.node, &mut links, 0).ok()?;
-        self.content_links(at.node, at.entry, &mut links, 0);
-        if let Some(layer) = self.record(at.node).content().effect_layer(at.entry) {
-            self.effect_links(layer, at, &mut links, 0);
-        }
-        let mut outside = Matrix4::IDENTITY;
-        let mut sweeps = Sweeps::new();
-        for link in links.steps() {
-            if let Link::Swept(motion) = link {
-                sweeps.push(motion.under(&outside));
-            } else if let Some(map) = links.map(link) {
-                map.after(&mut outside);
-            }
-        }
-        Some(EffectSpace {
-            ctm: product(&links).ok()?,
-            sweeps,
-        })
+        let scope = self.record(key).scope();
+        self.closer(map_out_spread(&links, scope), scope, key, None)
     }
 
     /// What each foreground image filter of `key` takes in, on the surface
@@ -621,7 +637,7 @@ impl<'v> Geometry<'v> {
         self,
         key: NodeKey,
         reads: &mut u64,
-    ) -> SmallVec<[(Address, EffectSpace, Reach); 4]> {
+    ) -> SmallVec<[(Address, EffectSpace<'v>, Reach); 4]> {
         let entries = self.record(key).content().entries().len();
         let mut filters = FilterInputs::new();
         self.scope(key, None, Some(&mut filters), ToSurface::STORED);

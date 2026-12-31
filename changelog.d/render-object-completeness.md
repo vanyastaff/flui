@@ -17,7 +17,7 @@
 - Make Baseline and Skeleton dry sizing agree with committed layout, and make
   Baseline's live and dry queries agree on its explicit authored line.
 - Include mandatory child gaps in Wrap's maximum intrinsic main extent.
-- Refuse unrepresentable positioned baseline sums in Wrap and IndexedStack.
+- Refuse unrepresentable positioned baseline sums in Wrap.
 - Remove zero-opacity and offstage sliver children from accessibility,
   including stale action routing after visibility changes.
 - Apply physical surfaces' child clip to accessible bounds and republish

@@ -39,19 +39,20 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Axis, EdgeInsets, Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
 use flui_interaction::pointer::HitTestBehavior;
-use flui_layer::ColorTrack;
+use flui_layer::{ColorTrack, DecorationTrack};
 use flui_painting::Alignment;
 use flui_painting::paint::Paint;
 use flui_painting::styling::{BoxDecoration, Color, DecorationPaintOptions};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, One, Reading, Render, RenderConfig, Room, Stated,
+    BoxLayout, Cx, Hit, Hooks, Kept, KidsOf, One, Pose, Reading, Render, RenderConfig, Room, Stated,
 };
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::{Motion, PaintTransform};
+use flui_rendering::traits::PaintTransform;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use crate::decoration_paint::paint_decoration;
+use crate::layout::transform_change;
 
 /// A render object that composes `Container`'s optional layers in one node.
 ///
@@ -106,53 +107,25 @@ pub struct RenderContainer {
     /// Shared with the `flui_widgets::Container` view that states it: the element keeps that view,
     /// so the decoration is held once, not once in the view and again here.
     #[affects(by = decoration_change)]
-    decoration: Option<Arc<BoxDecoration>>,
+    decoration: Stated<Option<Arc<BoxDecoration>>, DecorationTrack>,
     /// Ordered, 0 or more and rounded.
     #[affects(layout)]
     additional_constraints: Option<BoxConstraints>,
+    /// Shared with the view that states it: a [`PaintTransform`] inline would add 136 bytes to every
+    /// container, and most have none.
     #[affects(by = view_change)]
-    view: ShownThrough,
+    transform: Option<Arc<PaintTransform>>,
 }
 
-/// The matrix the container is shown through and whether it is under way, which decide together
-/// whether a layer carries it.
-#[derive(Debug, Clone, Default)]
-struct ShownThrough {
-    /// Shared with the view that states it: a [`Matrix4`] inline would add 128 bytes to every
-    /// container, and most have no transform.
-    matrix: Option<Arc<Matrix4>>,
-    motion: Motion,
-}
-
-impl ShownThrough {
-    fn transform(&self) -> Option<PaintTransform> {
-        let matrix = self.matrix.as_deref()?;
-        Some(PaintTransform::new(*matrix, self.motion))
-    }
-
-    fn has_layer(&self) -> bool {
-        self.transform()
-            .is_some_and(|transform| transform.needs_layer())
-    }
-}
-
-/// A layer that is there before and after is patched; one that comes or goes, and a move without a
-/// layer, are a paint. Semantics and coordinates follow the matrix alone.
-fn view_change(shown: &ShownThrough, next: &ShownThrough) -> RenderUpdateImpact {
-    let is_moved = shown.matrix != next.matrix;
-    let picture = match (shown.has_layer(), next.has_layer()) {
-        (true, true) if is_moved || shown.motion != next.motion => {
-            RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
-        }
-        (true, true) => RenderUpdateImpact::NONE,
-        (false, false) if !is_moved => RenderUpdateImpact::NONE,
-        _ => RenderUpdateImpact::PAINT,
-    };
-    if is_moved {
-        picture | RenderUpdateImpact::SEMANTICS
-    } else {
-        picture
-    }
+#[expect(clippy::ref_option, reason = "the derive lends the field as it is")]
+fn view_change(
+    shown: &Option<Arc<PaintTransform>>,
+    next: &Option<Arc<PaintTransform>>,
+) -> RenderUpdateImpact {
+    let [shown, next] = [shown, next].map(Option::as_deref);
+    let is_moved = shown.map(PaintTransform::matrix) != next.map(PaintTransform::matrix);
+    let pose = |transform: Option<&PaintTransform>| transform.copied().map(Pose::from);
+    transform_change(pose(shown).as_ref(), pose(next).as_ref(), is_moved)
 }
 
 /// A track without a colour draws nothing.
@@ -167,20 +140,16 @@ fn ground_change(
     }
 }
 
-/// The widths of a border are a part of the inset of the child.
-#[expect(clippy::ref_option, reason = "the derive lends the field as it is")]
+/// The widths of a border are a part of the inset of the child. A track without a decoration draws
+/// nothing.
 fn decoration_change(
-    shown: &Option<Arc<BoxDecoration>>,
-    next: &Option<Arc<BoxDecoration>>,
+    shown: Reading<'_, Option<Arc<BoxDecoration>>, DecorationTrack>,
+    next: Reading<'_, Option<Arc<BoxDecoration>>, DecorationTrack>,
 ) -> RenderUpdateImpact {
-    let border = |decoration: &Option<Arc<BoxDecoration>>| {
-        decoration
-            .as_deref()
-            .and_then(|decoration| decoration.border)
-    };
-    if shown == next {
+    let border = |decoration: &Option<Arc<BoxDecoration>>| decoration.as_deref()?.border;
+    if shown.value.is_none() && next.value.is_none() {
         RenderUpdateImpact::NONE
-    } else if border(shown) != border(next) {
+    } else if border(shown.value) != border(next.value) {
         RenderUpdateImpact::LAYOUT
     } else {
         RenderUpdateImpact::PAINT
@@ -260,7 +229,18 @@ impl RenderContainer {
     /// too.
     #[must_use]
     pub fn with_decoration(mut self, decoration: impl Into<Arc<BoxDecoration>>) -> Self {
-        self.decoration = Some(decoration.into());
+        let track = self.decoration.track().cloned();
+        self.decoration = Stated::new(Some(decoration.into())).with_track(track);
+        self
+    }
+
+    /// The same with the whole motion of the decoration, drawn in place of the
+    /// [one held](Self::with_decoration) until it settles, and only where one is: that is the one the
+    /// track rests at, and the container is laid out and hit by it, so a border that changes its
+    /// widths is no motion for a track. Otherwise as [`with_color_track`](Self::with_color_track).
+    #[must_use]
+    pub fn with_decoration_track(mut self, track: impl Into<Option<DecorationTrack>>) -> Self {
+        self.decoration = self.decoration.with_track(track.into());
         self
     }
 
@@ -277,18 +257,11 @@ impl RenderContainer {
         self
     }
 
-    /// The same shown through the matrix `transform`, its margin included.
+    /// The same shown through `transform`, its margin included. Whether a run or a gesture is
+    /// changing it is a part of the value (ADR-0425 §2).
     #[must_use]
-    pub fn with_transform(mut self, transform: impl Into<Arc<Matrix4>>) -> Self {
-        self.view.matrix = Some(transform.into());
-        self
-    }
-
-    /// The same with what is changing the transform: a run or a gesture, or nothing
-    /// ([`Motion::AtRest`], the default; ADR-0425 §2).
-    #[must_use]
-    pub const fn with_transform_motion(mut self, motion: Motion) -> Self {
-        self.view.motion = motion;
+    pub fn with_transform(mut self, transform: impl Into<Arc<PaintTransform>>) -> Self {
+        self.transform = Some(transform.into());
         self
     }
 
@@ -326,7 +299,14 @@ impl RenderContainer {
     /// The decoration, if any.
     #[must_use]
     pub fn decoration(&self) -> Option<&BoxDecoration> {
-        self.decoration.as_deref()
+        self.decoration.value().as_deref()
+    }
+
+    /// The track the decoration is drawn by: `None` without one or without a decoration, and once
+    /// the raster side drew it settled.
+    #[must_use]
+    pub fn drawn_decoration_track(&self) -> Option<&DecorationTrack> {
+        self.decoration().and(self.decoration.track())
     }
 
     /// The additional constraints, normalized, if any.
@@ -338,7 +318,7 @@ impl RenderContainer {
     /// The matrix the container is shown through, if any.
     #[must_use]
     pub fn transform(&self) -> Option<Matrix4> {
-        self.view.matrix.as_deref().copied()
+        self.transform.as_deref().map(|shown| *shown.matrix())
     }
 
     /// The area inside the margin of a container of `size`: the box of the `DecoratedBox` and the
@@ -361,7 +341,7 @@ impl RenderContainer {
     fn reaches_child(&self, size: Size, content: Option<Rect>, at: Offset) -> bool {
         let has_level = self.padding.is_some()
             || self.color().is_some()
-            || self.decoration.is_some()
+            || self.decoration().is_some()
             || self.additional_constraints.is_some()
             || self.alignment.is_some();
         (!has_level || is_inside(self.decorated(size), at))
@@ -389,7 +369,7 @@ impl Inspect for RenderContainer {
         out.field("padding", &self.padding.unwrap_or_default());
         out.field("margin", &self.margin);
         out.field("color", &self.color());
-        if let Some(decoration) = &self.decoration {
+        if let Some(decoration) = self.decoration.value() {
             #[expect(
                 deprecated,
                 reason = "BoxDecoration is a composite with no typed value"
@@ -397,7 +377,7 @@ impl Inspect for RenderContainer {
             out.value("decoration", Value::Debug(Untyped::new(decoration)));
         }
         out.field("hasConstraints", &self.additional_constraints.is_some());
-        out.field("hasTransform", &self.view.matrix.is_some());
+        out.field("hasTransform", &self.transform.is_some());
     }
 }
 
@@ -405,13 +385,15 @@ impl Render for RenderContainer {
     type Children = One<BoxProtocol, Kept>;
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
-        .transform(|shown| shown.node.view.transform())
+        .transform(|shown| shown.node.transform.as_deref().copied().map(Pose::from))
         // The order of the stack, where `DecoratedBox` encloses `ColoredBox`, which encloses the
         // content.
         .paint(|shown, ctx| {
             let node = shown.node;
             let area = node.decorated(shown.size);
-            if let Some(decoration) = node.decoration() {
+            if let Some(track) = node.drawn_decoration_track() {
+                ctx.draw_moving_decoration(track.clone(), area);
+            } else if let Some(decoration) = node.decoration() {
                 let options = DecorationPaintOptions::default();
                 paint_decoration(ctx, decoration, None, area, options);
             }
@@ -567,6 +549,6 @@ mod tests {
     #[test]
     fn a_container_without_a_transform_carries_no_matrix() {
         let size = size_of::<RenderContainer>();
-        assert!(size <= 320, "a RenderContainer takes {size} bytes");
+        assert!(size <= 200, "a RenderContainer takes {size} bytes");
     }
 }

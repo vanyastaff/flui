@@ -23,6 +23,13 @@ fn the_watchs_retries_are_bounded() {
 /// A session bus that never answers is asked once and then once per
 /// retry of its schedule, and the watch ends; the host's start hears of
 /// the first failure at once. Red-check: sleep a fixed pause and loop.
+/// ```diff linux
+/// src/preferences/linux.rs
+/// -        let Some(pause) = retries.pause_after(answered.into_inner()) else {
+/// -            return;
+/// -        };
+/// +        let pause = Duration::from_millis(1);
+/// ```
 #[test]
 fn a_bus_that_never_answers_is_asked_a_bounded_number_of_times() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -113,6 +120,12 @@ fn a_read_is_retried_a_bounded_number_of_times() {
 /// not reconnected a second for good; one on which the portal answered
 /// starts the schedule over. Red-check: start over after every ended
 /// connection.
+/// ```diff linux
+/// src/preferences/linux.rs
+/// -        if answered {
+/// +        if true {
+///              self.spent = 0;
+/// ```
 #[test]
 fn only_a_connection_the_portal_answered_on_starts_the_schedule_over() {
     let mut retries = ConnectRetry::new(Retries::new(Duration::from_secs(1), 3));
@@ -136,6 +149,17 @@ fn only_a_connection_the_portal_answered_on_starts_the_schedule_over() {
 /// On X11 the X resources say how text is smoothed, whatever the portal answers: a desktop that
 /// is not GNOME sets those and may still have a portal with GNOME's default. Every other
 /// preference is the portal's on both hosts. Red-check: answer what was read for both.
+/// ```diff linux
+/// src/preferences/linux.rs
+/// -            Self::Resources => {
+/// -                let mut parts = read.into_parts();
+/// -                parts.text_smoothing = None;
+/// -                parts
+/// -                    .try_into_preferences()
+/// -                    .expect("BUG: every other preference is as it was read")
+/// -            }
+/// +            Self::Resources => read,
+/// ```
 #[test]
 fn the_x_resources_and_not_the_portal_say_how_text_is_smoothed_on_x11() {
     let rest = SystemPreferences::default().with_energy_saver(Some(true));

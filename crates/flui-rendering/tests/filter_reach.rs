@@ -198,7 +198,7 @@ fn a_blurred_row_far_from_its_clip_is_left_out() {
                 )),
             );
         }
-        let above = box_node(RenderTransform::new(above));
+        let above = box_node(Mounted::new(RenderTransform::new(above)));
         let mut stage = Stage::of(above.child(root), Strips::default());
         // Three rows start inside the clip. A blur of 1 is on the shortest step, 16 px and two
         // units: the row at 60 px is within it, and the one at 80 px is not.
@@ -213,7 +213,7 @@ fn a_blurred_row_far_from_its_clip_is_left_out() {
         stage.owner.mark_needs_paint(stage.window);
         let _ = stage.tree();
         assert_eq!(stage.drawn().len(), 4);
-        assert_eq!(paints.get(), 4, "no clean row out of reach is walked");
+        assert_eq!(paints.get(), 0, "no clean row is walked");
     }
 }
 
@@ -224,10 +224,10 @@ fn a_blurred_row_far_from_its_clip_is_left_out() {
 #[test]
 fn a_growing_sigma_paints_its_boundary_once_a_step() {
     const STEPS: u32 = 5;
-    // The nodes a paint takes: the boundary, the filter and its strip; the window and the row in
-    // its own picture.
+    // The nodes a paint takes: the boundary, the filter and its strip; the window, whose row in its
+    // own picture is clean.
     const BOUNDARY: u32 = 3;
-    const WINDOW: u32 = 2;
+    const WINDOW: u32 = 1;
     let animated = |strips: &mut Strips| {
         box_node(Mounted::new(RenderRepaintBoundary)).child(blurred(0.0).child(strips.next()))
     };
@@ -257,7 +257,7 @@ fn a_growing_sigma_paints_its_boundary_once_a_step() {
         );
         assert_eq!(
             clipped.paints(),
-            [1 + window_paints, 1 + STEPS].map(|paints| paints as usize),
+            [1, 1 + STEPS].map(|paints| paints as usize),
             "over {frames} frames"
         );
     }
@@ -360,7 +360,7 @@ fn an_effect_opens_no_cull_that_is_shut() {
         assert_eq!(stage.frame(), [strip_at(0, 0.0)], "{what}");
         stage.owner.mark_needs_paint(stage.window);
         assert_eq!(stage.frame(), [strip_at(0, 0.0)], "{what}");
-        assert_eq!(stage.paints(), [2, 1], "{what}");
+        assert_eq!(stage.paints(), [1, 1], "{what}");
     }
 }
 

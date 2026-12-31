@@ -1211,6 +1211,15 @@ fn a_burst_of_frame_requests_on_a_hidden_window_is_one_frame() {
 /// it, runs no frame over half a second: nothing of the host wakes it on a
 /// clock of its own. Red-check: arm a periodic timer on the window that
 /// requests a frame, and the count grows.
+/// ```diff windows
+/// src/window/windows/proc.rs
+///                  WM_CREATE => {
+/// +                    let beat = windows::Win32::UI::WindowsAndMessaging::SetTimer;
+/// +                    beat(Some(hwnd), MODAL_DEADLINE_TIMER, 16, None);
+/// @@
+/// -                        ctx.pace_modal_loop(hwnd);
+/// +                        ctx.request_frame();
+/// ```
 fn an_unseen_window_with_nothing_asked_runs_no_frame() {
     let platform = platform();
     let hidden_window = open(&platform, hidden());
@@ -1466,6 +1475,51 @@ fn a_minimized_fullscreen_window_comes_back_fullscreen() {
     assert_eq!(window.state().mode, WindowMode::Normal);
 }
 
+/// The monitor a fullscreen window covers takes another resolution, while it
+/// is shown and while it is minimized: Win32 leaves the window at its old
+/// size, which stands in here as a rectangle the monitor no longer has.
+fn a_fullscreen_window_covers_a_monitor_that_changed() {
+    let platform = platform();
+    let window = open(&platform, options());
+    let hwnd = hwnd_of(&window);
+    apply(&window, WindowCommand::SetMode(WindowMode::Fullscreen));
+    let monitor = monitor_rect(&window);
+    let old_size = || {
+        // SAFETY: a plain call on this test's own live window.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                monitor.left,
+                monitor.top,
+                (monitor.right - monitor.left) / 2,
+                (monitor.bottom - monitor.top) / 2,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .expect("resize");
+        assert!(!covers_its_monitor(&window));
+    };
+    old_size();
+    send(&window, WM_DISPLAYCHANGE, 32, 0);
+    assert!(
+        !covers_its_monitor(&window),
+        "nothing moves inside the broadcast"
+    );
+    settle();
+    assert!(covers_its_monitor(&window), "shown");
+
+    old_size();
+    apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
+    send(&window, WM_DISPLAYCHANGE, 32, 0);
+    settle();
+    assert_eq!(window.state().mode, WindowMode::Minimized);
+    // SAFETY: as above.
+    let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    assert_eq!(window.state().mode, WindowMode::Fullscreen);
+    assert!(covers_its_monitor(&window), "restored");
+}
+
 // --- what the system changes under the window ------------------------------
 
 fn a_title_the_system_sets_reaches_the_snapshot() {
@@ -1663,8 +1717,18 @@ fn under_wine() -> bool {
 /// Kept out of captures from before it is first seen, and as commanded after;
 /// a window the system does not keep out says so.
 ///
-/// Red-check: leave the option to the command, ask for a black place, keep the
-/// capability of a window that was refused, or have Wine undo what it refused.
+/// Red-check: leave the option to the command, or ask for a black place. Under Wine, keeping
+/// the capability of a window that was refused, or undoing what was refused, fails it.
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -            if options.excluded_from_capture {
+/// +            if false {
+/// ```
+/// ```diff windows
+/// src/window/windows/capture.rs
+/// -        WDA_EXCLUDEFROMCAPTURE
+/// +        windows::Win32::UI::WindowsAndMessaging::WDA_MONITOR
+/// ```
 fn a_window_is_kept_out_of_captures() {
     let platform = platform();
     let affinity = |window: &Rc<dyn HostWindow>| {
@@ -1707,6 +1771,15 @@ fn a_window_is_kept_out_of_captures() {
 /// its screen on, and no longer once it lets go or closes.
 ///
 /// Red-check: ask for the display alone; leave the request open past the close.
+/// ```diff windows
+/// src/window/windows/screen.rs
+/// -        for kind in [PowerRequestSystemRequired, PowerRequestDisplayRequired] {
+/// +        for kind in [PowerRequestDisplayRequired] {
+/// ```
+/// ```diff windows
+/// src/window/windows/close.rs
+/// -        failure.contain(|| self.screen_on.let_go());
+/// ```
 fn a_window_keeps_the_display_lit() {
     let platform = platform();
     let window = open(&platform, options());
@@ -2351,8 +2424,8 @@ std::thread_local! {
 
 /// Note a message about to run a window procedure of the thread. A timer's
 /// message is left out: a timer is what would pace questions with no
-/// message behind them, as the red-check of
-/// [`an_idle_modal_loop_with_no_deadline_asks_nothing`] does.
+/// message behind them, as the break that
+/// [`an_idle_modal_loop_with_no_deadline_asks_nothing`] names does.
 fn note_message(message: u32) {
     if message != WM_TIMER {
         let _ = MESSAGES_AT.try_with(|at| {
@@ -2410,6 +2483,11 @@ fn count_messages(thread: u32) -> [HHOOK; 2] {
 /// update, a theme or DWM notice), each of which asks once. Red-check: answer
 /// "no deadline" with a timer at the frame pace, and the handler is asked
 /// every 16 ms of the half second with no message behind the questions.
+/// ```diff windows
+/// src/owner/modal_pace.rs
+/// -            return TimerChange::Kill;
+/// +            return TimerChange::Set(16);
+/// ```
 fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
     let asks = Rc::new(std::cell::RefCell::new(Vec::new()));
     let span = Arc::new(CrossThreadMutex::new(None));
@@ -2468,6 +2546,10 @@ fn an_idle_modal_loop_with_no_deadline_asks_nothing() {
 /// inside the loop: the turn ran the platform's code, after which the loop
 /// asks the deadlines again. Red-check: leave the owner window's procedure
 /// without telling the modal loops, and the frame comes only after the loop.
+/// ```diff windows
+/// src/owner/windows/control.rs
+/// -        let _ask_again = ModalLoops::ask_again_after(&(*pointer).modal_loops);
+/// ```
 fn a_deadline_a_turn_sets_during_an_idle_modal_loop_is_delivered_in_it() {
     let span = Arc::new(CrossThreadMutex::new(None));
     let deadline = Rc::new(Cell::new(None::<Instant>));
@@ -2574,10 +2656,8 @@ fn a_redraw_from_another_thread_is_painted_in_an_idle_modal_loop() {
 /// A screen reader's first question (`WM_GETOBJECT` for the UIA root) runs the
 /// activation listener inside AccessKit's own handling of it. A listener that
 /// publishes a whole tree there answers the question with it, and the window
-/// reports an assistive technology attached. Red-check: hand the publish to
-/// the adapter during the activation, which re-borrows the state AccessKit
-/// holds across it: the panic is contained, and the window reports itself
-/// inactive with AccessKit active.
+/// reports an assistive technology attached. The adapter is taken out for that call, so the
+/// publish is not handed to it: what is published is the answer.
 fn a_tree_published_inside_the_activation_answers_it() {
     use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
     use flui_semantics::platform::PlatformAccessibility;
@@ -2691,11 +2771,11 @@ fn win32_readback(hwnd: HWND) -> Readback {
 }
 
 /// The contract's material the desktop window manager draws behind `hwnd`:
-/// `DWMSBT_NONE` is `Opaque` and `DWMSBT_MAINWINDOW` (Mica) is `System`;
+/// `DWMSBT_AUTO` is `Opaque` and `DWMSBT_MAINWINDOW` (Mica) is `System`;
 /// another backdrop, or a build without the attribute, has no name here.
 fn system_backdrop(hwnd: HWND) -> Option<flui_platform::WindowMaterial> {
     use windows::Win32::Graphics::Dwm::{
-        DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWM_SYSTEMBACKDROP_TYPE, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
     };
     let mut backdrop = DWM_SYSTEMBACKDROP_TYPE::default();
     // SAFETY: a query of the live window; the out-parameter is a stack local
@@ -2709,7 +2789,7 @@ fn system_backdrop(hwnd: HWND) -> Option<flui_platform::WindowMaterial> {
         )
     };
     match (read.is_ok(), backdrop) {
-        (true, DWMSBT_NONE) => Some(flui_platform::WindowMaterial::Opaque),
+        (true, DWMSBT_AUTO) => Some(flui_platform::WindowMaterial::Opaque),
         (true, DWMSBT_MAINWINDOW) => Some(flui_platform::WindowMaterial::System),
         _ => None,
     }
@@ -3433,7 +3513,7 @@ fn a_window_shows_the_cursor_it_is_asked_for() {
     use flui_platform::{Cursor, CursorIcon, CursorImage};
     use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursor, GetIconInfo, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, IDC_IBEAM,
+        GetCursor, GetIconInfo, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, IDC_HELP, IDC_IBEAM,
         LoadCursorW, WM_MOUSEMOVE, WM_SETCURSOR,
     };
 
@@ -3461,6 +3541,7 @@ fn a_window_shows_the_cursor_it_is_asked_for() {
     // SAFETY: a system cursor by its ordinal, which the system owns.
     let system = |ordinal| unsafe { LoadCursorW(None, ordinal) }.expect("a system cursor");
     assert_eq!(shown(CursorIcon::Text.into()), system(IDC_IBEAM));
+    assert_eq!(shown(CursorIcon::Help.into()), system(IDC_HELP));
     assert!(shown(Cursor::Hidden).is_invalid(), "no cursor is shown");
 
     let image = CursorImage::try_new(8, 4, (6, 2), [255_u8; 8 * 4 * 4]).expect("its pixels");
@@ -4153,6 +4234,11 @@ fn a_locked_session_or_a_cloak_occludes_a_shown_window() {
 /// The messages are the ones the system sends each subscribed window, sent
 /// here by hand: no remote session is needed. Red-check: map
 /// `WTS_REMOTE_DISCONNECT` to no change, and the window stays seen.
+/// ```diff windows
+/// src/lifecycle/windows.rs
+/// -            WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => Some(SessionChange::Disconnected),
+/// +            WTS_CONSOLE_DISCONNECT => Some(SessionChange::Disconnected),
+/// ```
 fn a_disconnected_session_occludes_a_shown_window_until_it_connects() {
     let platform = platform();
     let window = open(&platform, options());
@@ -4527,6 +4613,10 @@ fn native_window_commands() {
         (
             "a_minimized_fullscreen_window_comes_back_fullscreen",
             a_minimized_fullscreen_window_comes_back_fullscreen,
+        ),
+        (
+            "a_fullscreen_window_covers_a_monitor_that_changed",
+            a_fullscreen_window_covers_a_monitor_that_changed,
         ),
         (
             "a_title_the_system_sets_reaches_the_snapshot",

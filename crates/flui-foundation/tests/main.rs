@@ -66,6 +66,9 @@ mod scalar;
 #[path = "geometry/lerp.rs"]
 mod lerp;
 
+#[path = "geometry/unit_quaternion.rs"]
+mod unit_quaternion;
+
 #[path = "geometry/matrix4_lerp.rs"]
 mod matrix4_lerp;
 
@@ -107,6 +110,7 @@ mod window_metrics;
 mod testing_kit;
 
 mod goals;
+mod pending_references;
 mod schedules;
 
 // The owner thread's seams carry no thread bound (ADR-0323 §4).
@@ -117,3 +121,6 @@ mod os_boundary;
 
 // A frame's raster counters sum field by field.
 mod raster_counters;
+
+#[path = "work_track.rs"]
+mod work_track;

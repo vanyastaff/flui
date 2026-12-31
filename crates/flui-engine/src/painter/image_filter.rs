@@ -6,7 +6,7 @@ use super::{
     FramePainter,
     bounds::{
         ContentBounds, backdrop_reads, layer_content_bounds, layer_geometric_bounds,
-        unclipped_geometric_bounds,
+        undamaged_geometric_bounds,
     },
     filter_demand::FilterDemand,
     filter_plan::{FilterPlan, FrameLimits, LayerReads, Unplanned},
@@ -113,14 +113,14 @@ impl FramePainter {
     }
 
     /// Draw what the layer `input` and `items` hold through `spec`, or give both back to the pool
-    /// where nothing of it shows or the frame cannot record it.
+    /// where nothing of it shows or the frame cannot record it. Answers whether it draws.
     pub(super) fn queue_image_filter(
         &mut self,
         spec: ImageFilterSpec,
         input: Box<DrawSegment>,
         items: Vec<DrawItem>,
         composite_clip: Option<GroupClip>,
-    ) {
+    ) -> bool {
         let passes = spec.into_passes();
         let plan = match self.image_filter_plan(&passes, &input, &items, composite_clip.as_ref()) {
             Ok(plan) => plan,
@@ -130,10 +130,10 @@ impl FramePainter {
                 }
                 self.segment_pool.recycle_draw_items(items);
                 self.segment_pool.park_segment(input);
-                return;
+                return false;
             }
         };
-        let content_bounds = match unclipped_geometric_bounds(&input, &items) {
+        let content_bounds = match undamaged_geometric_bounds(&input, &items) {
             ContentBounds::Bounded(bounds) => bounds,
             ContentBounds::Empty | ContentBounds::Unbounded => self.viewport_bounds(),
         };
@@ -154,8 +154,10 @@ impl FramePainter {
                 fb_origin: plan.input.origin,
                 fb_dim: plan.input.dim,
                 shown_as: None,
+                shared: None,
                 stage: None,
             })));
+        true
     }
 
     /// The plan of `passes` over a layer of `input` and `items`, cut to `composite_clip`.

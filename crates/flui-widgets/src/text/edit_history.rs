@@ -1,9 +1,10 @@
 //! What a field's undo and redo put back.
 //!
 //! The history follows the committed value. The controller tells it of a write at the two places a
-//! write is stored, so a key, a paste, an input method and assistive technology are undone alike
-//! and none of them records anything itself. While an input method composes, nothing is told: what
-//! the composition leaves when it ends is one step.
+//! write is stored, with how much was put in place of how much, which every write of the text records
+//! in `ControllerInner::since`: a key, a paste, an input method and assistive technology are undone
+//! alike. While an input method composes, nothing is told: what the composition leaves when it ends is
+//! one step.
 //!
 //! A step holds the placeholders of the text it took out and put in, with their ids and their
 //! contents, so an undo brings back the placeholder that was removed and not one like it.
@@ -21,6 +22,14 @@ const MOST_STEPS: usize = 1000;
 /// How many bytes the values of the steps keep ([`EditingText::bytes`]), the newest step aside: a
 /// step that took out a long text can still be undone.
 const MOST_BYTES: usize = 1 << 20;
+
+/// How long a stretch the writes of an edit put in place of how long a stretch, in bytes. Most of
+/// the two may be alike: a keyboard that corrects "cal" writes "call" over all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Replacement {
+    pub(super) removed: usize,
+    pub(super) inserted: usize,
+}
 
 /// One change of the value: `inserted` stands where `removed` stood.
 struct Step {
@@ -75,18 +84,20 @@ impl EditHistory {
         self.selection = selection;
     }
 
-    /// The committed value is `text` now, with `after` selected.
+    /// The committed value is `text` now, with `after` selected. `replacement` is what the writes
+    /// between the value the history knows and this one put in place of what, all together.
     pub(super) fn committed(
         &mut self,
         text: &EditingSnapshot,
         after: Selection,
+        replacement: Replacement,
         orphans: &mut Orphans,
     ) {
         let before = std::mem::replace(&mut self.selection, after);
         if self.text == *text {
             return;
         }
-        let step = Step::between(&self.text, text, before, after);
+        let step = Step::between(&self.text, text, before, after, replacement);
         orphans.let_go(std::mem::replace(&mut self.text, text.clone()));
         for step in self.redo.drain(..) {
             step.let_go(orphans);
@@ -154,7 +165,11 @@ impl Step {
         new_value: &EditingText,
         before: Selection,
         after: Selection,
+        replacement: Replacement,
     ) -> Self {
+        if let Some(step) = Self::typed_over(old_value, new_value, before, after, replacement) {
+            return step;
+        }
         let (old, new) = (old_value.as_str(), new_value.as_str());
         let selected = before.range().start.min(after.range().start);
         let shorter = old.len().min(new.len());
@@ -171,6 +186,13 @@ impl Step {
         }
         let removed = old_value.part(at..old.len() - tail);
         let inserted = new_value.part(at..new.len() - tail);
+        // A letter is typed, and a character deleted, by a write of it alone: one that put a word in
+        // place of a word is a replacement, however little of the text it changed.
+        let alone = replacement
+            == Replacement {
+                removed: removed.as_str().len(),
+                inserted: inserted.as_str().len(),
+            };
         let typed =
             removed.as_str().is_empty() && is_one_character(&inserted) && inserted.as_str() != "\n";
         let deleted = inserted.as_str().is_empty() && is_one_character(&removed);
@@ -180,8 +202,47 @@ impl Step {
             inserted,
             before,
             after,
-            grows: typed || deleted,
+            grows: alone && (typed || deleted),
         }
+    }
+
+    /// The change of a character typed over a selection, which the letters typed after it join.
+    /// It holds the whole of what was selected, also where a part of that is like the character:
+    /// what is typed next goes on from it. `None` for any other change.
+    fn typed_over(
+        old: &EditingText,
+        new: &EditingText,
+        before: Selection,
+        after: Selection,
+        replacement: Replacement,
+    ) -> Option<Self> {
+        let selected = before.range();
+        let written = selected.start..after.caret;
+        let written_there = Replacement {
+            removed: selected.len(),
+            inserted: written.len(),
+        };
+        // A caret that is not after what was typed there, or stands where all was deleted.
+        if selected.is_empty()
+            || after.caret <= selected.start
+            || after.anchor != after.caret
+            || replacement != written_there
+        {
+            return None;
+        }
+        let (head, tail) = old.alike(new);
+        if head < selected.start || tail < old.as_str().len() - selected.end {
+            return None;
+        }
+        let inserted = new.part(written);
+        (is_one_character(&inserted) && inserted.as_str() != "\n").then(|| Self {
+            at: selected.start,
+            removed: old.part(selected),
+            inserted,
+            before,
+            after,
+            grows: true,
+        })
     }
 
     fn bytes(&self) -> usize {
@@ -194,10 +255,11 @@ impl Step {
     }
 
     /// Joins `next` to this step where both are one run at one caret: letters typed one after
-    /// another up to the next word, or characters deleted one after another. `None` leaves `next`
+    /// another up to the next word, the first of them over a selection or not, or characters
+    /// deleted one after another. `None` leaves `next`
     /// a step of its own.
     fn join(&mut self, next: &Self) -> Option<()> {
-        if !(self.grows && next.grows) || self.after != next.before {
+        if !(self.grows && next.grows && self.after.selects_as(next.before)) {
             return None;
         }
         let is_space = |text: &str, last: bool| {
@@ -209,7 +271,8 @@ impl Step {
             character.is_some_and(char::is_whitespace)
         };
         let (removed, inserted) = (self.removed.as_str(), self.inserted.as_str());
-        if removed.is_empty() && next.removed.as_str().is_empty() {
+        let types = removed.is_empty() || !inserted.is_empty();
+        if types && next.removed.as_str().is_empty() {
             let typed = next.inserted.as_str();
             let begins_a_word = is_space(inserted, true) && !is_space(typed, false);
             if next.at != self.at + inserted.len() || begins_a_word {
@@ -265,7 +328,12 @@ mod tests {
         for at in [0, text.as_str().len() / 2, text.as_str().len()] {
             text.replace(at..at, "pasted", orphans);
             history.selected(Selection::collapsed(0));
-            history.committed(&text, Selection::collapsed(at + "pasted".len()), orphans);
+            let after = Selection::collapsed(at + "pasted".len());
+            let write = Replacement {
+                removed: 0,
+                inserted: "pasted".len(),
+            };
+            history.committed(&text, after, write, orphans);
         }
         assert_eq!(history.bytes, 3 * "pasted".len());
         while history.undo(orphans).is_some() {}

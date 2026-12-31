@@ -1,11 +1,11 @@
 //! [`Material`] — a piece of material: a colored, elevated, shaped surface.
 //!
-//! # Wraps the existing render object — no new paint code
+//! # A configuration of one render object
 //!
 //! `Material` is a thin configuration object over
 //! [`flui_sdk::rendering::objects::RenderPhysicalModel`]
 //! (`crates/flui-objects/src/proxy/physical_model.rs`), the render object
-//! that already implements clip, shadow and fill. Its elevation is a shadow
+//! that implements the clip, the shadow, the fill and the side. Its elevation is a shadow
 //! the canvas casts, not a lookup table of box shadows.
 //!
 //! Every [`MaterialShape`] is a rounded rectangle for a given size, so the
@@ -13,14 +13,16 @@
 //! ([`SurfaceOutline`](flui_sdk::rendering::objects::SurfaceOutline)): a hit
 //! test and a comparison of two shapes build no path.
 
+use std::cell::OnceCell;
+
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::PaintValue;
 use flui_sdk::painting::paint::Clip;
-use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{BorderSide, Color};
 use flui_sdk::rendering::BoxProtocol;
 use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::view::prelude::*;
-use flui_sdk::view::{Child, RenderView, impl_render_view};
+use flui_sdk::view::{Child, ConfiguredView, RenderObjectContext, impl_render_view};
 use flui_sdk::widgets::DefaultTextStyle;
 
 use crate::color_scheme::ColorScheme;
@@ -32,7 +34,7 @@ use crate::theme_data::ThemeData;
 ///
 /// See [`Material`]'s docs for what this crate does and does not implement
 /// (clipping + elevation + shadow + the theme's body text style: yes;
-/// ink-feature registry, implicit animation, `surfaceTintColor`: named
+/// ink-feature registry, implicit animation: named
 /// deferrals).
 ///
 /// ```
@@ -48,11 +50,10 @@ use crate::theme_data::ThemeData;
 ///
 /// # Responsibilities
 ///
-/// `Material` is responsible for four things:
-/// clipping to a shape, elevating on the Z axis with a shadow, giving its
-/// subtree the theme's body text style, and hosting ink effects
-/// (splashes/highlights) below its children. This crate ships the first
-/// three; see "Scope" below for the fourth.
+/// `Material` clips to a shape, casts the shadow of its elevation, draws a
+/// [side](Material::side) along the shape and gives its subtree the theme's
+/// body text style. It hosts no ink (splashes, highlights) below its
+/// children: see "Scope" below.
 ///
 /// # Surface color
 ///
@@ -73,19 +74,23 @@ use crate::theme_data::ThemeData;
 /// is not animated: `AnimatedTheme` already interpolates `text_theme` frame
 /// by frame, and a second animation would trail it.
 ///
-/// # `surfaceTintColor`: not ported
+/// # Shadow color
 ///
-/// `elevation_overlay.dart` (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/elevation_overlay.dart:31`) confirms
-/// `ElevationOverlay.applySurfaceTint` is still live in Flutter 3.50.1 — M3
-/// components didn't remove the mechanism, they mostly opt out of it by
-/// passing `surfaceTintColor: Colors.transparent` in their own
-/// `_TokenDefaults` (a per-component default, not a `Material`-level
-/// retirement). `Material.surfaceTintColor` also requires a `BuildContext`
-/// (`Theme.of(context)`) to resolve `useMaterial3`/elevation opacity, which
-/// this crate does not wire up — `Material` reads only the theme's
-/// `text_theme` and `color_scheme` slots. Not implementing `surfaceTintColor` is therefore a
-/// named deferral (not a "this API is gone" claim), most likely landing
-/// alongside a future button family's token defaults.
+/// The shadow an elevation casts is the theme's `color_scheme.shadow` until
+/// [`shadow_color`](Material::shadow_color) names another. The M3 tables give
+/// an app bar, a navigation bar, a dialog and a drawer a transparent shadow:
+/// they stand out by their container color, and those components pass
+/// [`Color::TRANSPARENT`].
+///
+/// # No surface tint
+///
+/// There is no counterpart of Flutter's `surfaceTintColor`, which mixes a
+/// color into the fill by the elevation. Material 3 replaced the mechanism
+/// with the surface container roles
+/// ([`ColorScheme::surface_container`](crate::ColorScheme::surface_container)
+/// and its neighbours), and Flutter's own M3 tables leave it transparent. A
+/// surface that should be tinted is given the [`color`](Material::color) it
+/// is to have.
 ///
 /// # Scope: no ink-features registry
 ///
@@ -106,7 +111,7 @@ use crate::theme_data::ThemeData;
 /// # Scope: no implicit shape/elevation animation
 ///
 /// Flutter's `_MaterialInterior` (`material.dart`) animates `elevation`,
-/// `shadowColor`, `surfaceTintColor`, and `shape` over
+/// `shadowColor` and `shape` over
 /// `Material.animationDuration` using an implicit `AnimatedWidget`-style
 /// tween. `Material` here applies every prop change immediately (paint-only,
 /// no interpolation) — a named divergence, not an oversight. It can be
@@ -118,7 +123,10 @@ pub struct Material {
     /// `None` paints the theme's `color_scheme.surface`, resolved in `build`.
     color: Option<PaintValue<Color>>,
     elevation: PaintValue<f64>,
+    /// `None` casts the shadow in the theme's `color_scheme.shadow`.
+    shadow_color: Option<PaintValue<Color>>,
     shape: MaterialShape,
+    side: PaintValue<BorderSide>,
     clip_behavior: Clip,
     child: Child,
     #[view(site)]
@@ -147,7 +155,9 @@ impl Material {
         Self {
             color: None,
             elevation: PaintValue::Fixed(0.0),
+            shadow_color: None,
             shape: MaterialShape::default(),
+            side: PaintValue::Fixed(BorderSide::NONE),
             clip_behavior: Clip::None,
             child: Child::empty(),
             site: CreationSite::here(),
@@ -177,11 +187,33 @@ impl Material {
         self
     }
 
+    /// Sets the color of the shadow the elevation casts, in place of the
+    /// theme's [`ColorScheme::shadow`](crate::ColorScheme::shadow).
+    /// [`Color::TRANSPARENT`] casts none at any elevation. A
+    /// [`PaintValue::Live`] value is read at paint, as [`color`](Self::color)'s
+    /// is.
+    #[must_use]
+    pub fn shadow_color(mut self, color: impl Into<PaintValue<Color>>) -> Self {
+        self.shadow_color = Some(color.into());
+        self
+    }
+
     /// Sets the surface shape (both the clip boundary and the shape the
     /// shadow is cast from).
     #[must_use]
     pub fn shape(mut self, shape: MaterialShape) -> Self {
         self.shape = shape;
+        self
+    }
+
+    /// Sets the line along the shape, painted over the fill and under the
+    /// child, whose focus ring covers it: an outlined
+    /// button's or chip's. None is painted unless given, and it takes no room
+    /// in layout. A [`PaintValue::Live`] value is read at paint, as
+    /// [`color`](Self::color)'s is.
+    #[must_use]
+    pub fn side(mut self, side: impl Into<PaintValue<BorderSide>>) -> Self {
+        self.side = side.into();
         self
     }
 
@@ -221,22 +253,34 @@ impl StatelessView for Material {
                     .map(|view| DefaultTextStyle::new(body, view)),
             );
         }
+        // Depends on the color scheme alone, so a change to another slot of the
+        // theme does not rebuild every surface. No `Theme` ancestor: the light
+        // baseline, as Flutter's `Theme.of` falls back to
+        // `ThemeData.fallback()`.
+        // Read at most once, and not at all by a surface that names both colors.
+        let scheme = OnceCell::new();
+        let scheme = || {
+            scheme.get_or_init(|| Theme::color_scheme_of(ctx).unwrap_or_else(ColorScheme::light))
+        };
         let color = match &self.color {
             Some(color) => color.clone(),
-            // Depends on the color scheme alone, so a change to another
-            // slot of the theme does not rebuild every surface.
-            // No `Theme` ancestor: the light baseline, as Flutter's `Theme.of`
-            // falls back to `ThemeData.fallback()`.
-            None => PaintValue::Fixed(
-                Theme::color_scheme_of(ctx)
-                    .unwrap_or_else(ColorScheme::light)
-                    .surface,
-            ),
+            None => PaintValue::Fixed(scheme().surface),
+        };
+        // A surface that stays flat casts nothing, so it does not depend on the
+        // scheme for its shadow.
+        let flat = matches!(self.elevation, PaintValue::Fixed(elevation)
+            if RenderPhysicalModel::shadow_elevation(elevation) == 0.0);
+        let shadow_color = match &self.shadow_color {
+            Some(color) => color.clone(),
+            None if flat => PaintValue::Fixed(Color::TRANSPARENT),
+            None => PaintValue::Fixed(scheme().shadow),
         };
         MaterialSurface {
             color,
             elevation: self.elevation.clone(),
+            shadow_color,
             shape: self.shape,
+            side: self.side.clone(),
             clip_behavior: self.clip_behavior,
             child,
         }
@@ -249,35 +293,28 @@ impl StatelessView for Material {
 struct MaterialSurface {
     color: PaintValue<Color>,
     elevation: PaintValue<f64>,
+    shadow_color: PaintValue<Color>,
     shape: MaterialShape,
+    side: PaintValue<BorderSide>,
     clip_behavior: Clip,
     child: Child,
 }
 
-impl RenderView for MaterialSurface {
+impl ConfiguredView for MaterialSurface {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderPhysicalModel;
+    type Render = RenderPhysicalModel;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_sdk::view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderPhysicalModel>,
+    ) -> RenderPhysicalModel {
         RenderPhysicalModel::new(self.color.clone())
             .with_elevation(self.elevation.clone())
+            .with_shadow_color(self.shadow_color.clone())
             .with_clip_behavior(self.clip_behavior)
             .with_outline(self.shape.outline())
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_sdk::view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_sdk::rendering::RenderUpdateImpact {
-        let mut impact = render_object.set_color(self.color.clone());
-        impact |= render_object.set_elevation(self.elevation.clone());
-        impact |= render_object.set_clip_behavior(self.clip_behavior);
-        impact |= render_object.set_outline(self.shape.outline());
-        impact
+            .with_side(self.side.clone())
     }
 
     flui_sdk::view::single_child_view_children!();

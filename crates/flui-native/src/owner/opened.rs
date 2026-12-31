@@ -4,8 +4,8 @@
 //! The contract bounds ([`Opened::bounded`]) and hands the count back; the host
 //! logs it here, at the site that bounds, so nothing the operating system
 //! offered is dropped unseen: a launch whose every item was dropped reports
-//! it too, and a second instance reports what it dropped before it forwards
-//! the rest.
+//! it too. A later launch that opens more than the running instance keeps is
+//! not handed on (`launch_arguments::handed_on`): it runs, and reports here.
 
 use flui_platform::{
     Launch, MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN, OpenTarget, Opened, OpenedFile, OpenedOverflow,

@@ -1,12 +1,15 @@
 //! `PipelineOwner::presented_placement` answers one node by the walk
 //! `presented_nodes` makes: the same gates, transform and clip.
 
-use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, Size};
-use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime, TransformTrack};
+use std::rc::Rc;
+
+use flui_animation::ConstantAnimation;
+use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect, Size};
+use flui_layer::{MotionTrack, Spring, SpringTrack, TrackTime};
 use flui_objects::{
-    RenderClipRect, RenderColoredBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
-    RenderOffstage, RenderPadding, RenderRepaintBoundary, RenderSizedOverflowBox,
-    RenderSliverToBoxAdapter, RenderTransform, RenderViewport,
+    RenderAnimatedTransform, RenderClipRect, RenderColoredBox, RenderFlex, RenderFollowerLayer,
+    RenderLeaderLayer, RenderOffstage, RenderPadding, RenderRepaintBoundary,
+    RenderSizedOverflowBox, RenderSliverToBoxAdapter, RenderViewport, Shifting,
 };
 use flui_painting::paint::Clip;
 use flui_rendering::layout::Mounted;
@@ -58,7 +61,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         (
             "a clip cuts its overflowing child",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderFlex::row())).child(
                     box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
                         20.0,
                     ))))
@@ -75,7 +78,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         (
             "a follower placed against its leader",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(
                         box_node(Mounted::new(RenderLeaderLayer::new(link)))
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
@@ -94,7 +97,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         (
             "a follower whose leader is not shown",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
                     .child(
                         box_node(Mounted::new(
@@ -109,7 +112,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         (
             "an offstage subtree",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
                     .child(
                         box_node(Mounted::new(RenderOffstage::new(true)))
@@ -207,7 +210,7 @@ fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
         box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(
                         box_node(Mounted::new(RenderLeaderLayer::new(link)))
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
@@ -258,10 +261,11 @@ fn a_tracked_node_is_presented_where_its_child_is() {
     let axis = |to: f64| {
         MotionTrack::from(SpringTrack::try_new(spring, start, 0.0, to, 0.25).expect("an axis"))
     };
-    let mut slid = RenderTransform::new(Matrix4::IDENTITY);
-    let _ = slid.set_track(Some(TransformTrack::translation(axis(30.0), axis(0.0))));
+    let slid =
+        RenderAnimatedTransform::<Shifting>::new(Rc::new(ConstantAnimation::new(Offset::ZERO)))
+            .with_track(Some((axis(30.0), axis(0.0))));
     let (owner, labels) = laid_out_and_painted(
-        box_node(slid)
+        box_node(Mounted::new(slid))
             .label("slid")
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     );

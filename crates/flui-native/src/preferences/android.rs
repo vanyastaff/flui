@@ -8,8 +8,9 @@
 //!   mean together;
 //! - [`text_weight`]: when the text-weight adjustment is read, and what its
 //!   sentinel means.
+//! - `answers`: what the answers make of the snapshot before them.
 //!
-//! The two rule modules make no JNI call, so every host checks them.
+//! The three rule modules make no JNI call, so every host checks them.
 
 #[cfg(target_os = "android")]
 pub(crate) use configuration::activity_preferences;
@@ -23,23 +24,18 @@ mod configuration {
     //! user surface (ADR-0378).
 
     use std::sync::Arc;
-    use std::time::Duration;
 
     use android_activity::AndroidApp;
     use flui_foundation::geometry::DevicePixelRatio;
-    use flui_platform::{
-        HourCycle, Locale, MotionPreference, NumberingSystem, RegionalFormats,
-        TextWeightPreference, Weekday,
-    };
+    use flui_platform::{HourCycle, NumberingSystem, Weekday};
     use jni::objects::JObject;
 
+    use super::answers::{Answers, unread};
     use super::text_weight;
     use crate::android_sdk::android::app::UiModeManagerApi34;
     use crate::android_sdk::android::content::Context;
-    use crate::android_sdk::android::content::res::{
-        Configuration, ConfigurationApi24, ConfigurationApi31, Resources,
-    };
-    use crate::android_sdk::android::os::PowerManager;
+    use crate::android_sdk::android::content::res::{Configuration, ConfigurationApi31};
+    use crate::android_sdk::android::os::{LocaleListApi24, PowerManager};
     use crate::android_sdk::android::provider::{SettingsGlobal, SettingsSecure, SettingsSystem};
     use crate::android_sdk::android::text::format::DateFormat;
     use crate::android_sdk::android::view::ViewConfiguration;
@@ -49,14 +45,12 @@ mod configuration {
     use crate::owner::android::activity::with_activity;
     use crate::owner::signal::OwnerSignal;
     use crate::preferences::{
-        locales,
         read::{NoticedPreferences, Retrying, Sample, SystemReads},
         regional,
     };
     use crate::version::gate::android::{AndroidApi, LocaleList, SystemContrast, TextWeight};
     use flui_platform::{
-        GestureGeometry, GesturePreferences, NativeTouchGeometry, PreferenceQueryError,
-        SystemPreferences,
+        GestureGeometry, NativeTouchGeometry, PreferenceQueryError, SystemPreferences,
     };
 
     /// The Android host's preference source: the Activity's configuration and
@@ -89,12 +83,8 @@ mod configuration {
     }
 
     impl SystemReads for ActivityReads {
-        fn read(&self, _: Option<&SystemPreferences>) -> Result<Sample, PlatformError> {
-            sample(&self.app, self.api)
-                .map(Sample::from)
-                .map_err(|error| PlatformError::Preferences {
-                    message: error.to_string(),
-                })
+        fn read(&self, previous: Option<&SystemPreferences>) -> Result<Sample, PlatformError> {
+            Ok(answers(&self.app, self.api).over(previous))
         }
 
         fn now(&self) -> web_time::Instant {
@@ -130,156 +120,74 @@ mod configuration {
         }
     }
 
-    struct Reading {
-        ratio: DevicePixelRatio,
-        touch_slop: i32,
-        double_tap_slop: i32,
-        min_fling: i32,
-        max_fling: i32,
-        double_tap: i32,
-        long_press: i32,
-        text_weight: Option<TextWeightPreference>,
-        motion: Option<MotionPreference>,
-        haptics: Option<bool>,
-        locales: Option<Vec<Locale>>,
-        high_contrast: Option<bool>,
-        regional: Option<RegionalFormats>,
-        energy_saver: Option<bool>,
+    /// Ask the Activity one thing. A Java exception it throws ends with this query, so the next
+    /// one starts clean.
+    fn ask<T>(
+        app: &AndroidApp,
+        query: impl FnOnce(&mut jni::Env<'_>, &JObject<'_>) -> jni::errors::Result<T>,
+    ) -> Result<T, PlatformError> {
+        with_activity(app, query).map_err(unread)
     }
 
-    enum ReadScope {
-        Geometry,
-        Preferences(AndroidApi),
+    /// The touch slops and fling velocities in physical pixels, and the density they are scaled by.
+    fn touch_geometry(app: &AndroidApp) -> Result<NativeTouchGeometry, PreferenceQueryError> {
+        let (density, touch_slop, double_tap_slop, min_fling, max_fling) =
+            with_activity(app, |env, activity| {
+                let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
+                let metrics = resources.get_display_metrics(env)?;
+                let config = ViewConfiguration::get(env, activity)?;
+                Ok((
+                    f64::from(metrics.density(env)?),
+                    config.get_scaled_touch_slop(env)?,
+                    config.get_scaled_double_tap_slop(env)?,
+                    config.get_scaled_minimum_fling_velocity(env)?,
+                    config.get_scaled_maximum_fling_velocity(env)?,
+                ))
+            })?;
+        let ratio = DevicePixelRatio::try_new(density)
+            .ok_or(flui_platform::InvalidPreference::PixelRatio)?;
+        NativeTouchGeometry::try_new(touch_slop, double_tap_slop, min_fling, max_fling, ratio)
+            .map_err(Into::into)
     }
 
-    fn read(app: &AndroidApp, scope: ReadScope) -> Result<Reading, PreferenceQueryError> {
-        with_activity(app, |env, activity| {
-            let context = env.as_cast::<Context<'_>>(activity)?;
-            let resources = context.get_resources(env)?;
-            let metrics = resources.get_display_metrics(env)?;
-            let density = f64::from(metrics.density(env)?);
-            let config = ViewConfiguration::get(env, activity)?;
-            let touch_slop = config.get_scaled_touch_slop(env)?;
-            let double_tap_slop = config.get_scaled_double_tap_slop(env)?;
-            let min_fling = config.get_scaled_minimum_fling_velocity(env)?;
-            let max_fling = config.get_scaled_maximum_fling_velocity(env)?;
-            let double_tap = ViewConfiguration::get_double_tap_timeout(env)?;
-            let long_press = ViewConfiguration::get_long_press_timeout(env)?;
-            let long_press = match scope {
-                ReadScope::Geometry => long_press,
-                ReadScope::Preferences(_) => long_press_timeout(env, activity, long_press)?,
-            };
-            let text_weight = match scope {
-                ReadScope::Geometry => None,
-                ReadScope::Preferences(api) => {
-                    text_weight::observe(api.since::<TextWeight>(), || {
-                        let configuration = resources.get_configuration(env)?;
-                        env.as_cast::<ConfigurationApi31<'_>>(&configuration)?
-                            .font_weight_adjustment(env)
-                    })?
-                }
-            };
-            let duration_scale_and_haptics = match scope {
-                ReadScope::Geometry => None,
-                ReadScope::Preferences(_) => {
-                    let resolver = context.get_content_resolver(env)?;
-                    // `Settings.System.HAPTIC_FEEDBACK_ENABLED`: the user's
-                    // "touch feedback" switch, 1 when on. Absent reads as on,
-                    // the platform default.
-                    let haptics_setting = SettingsSystem::HAPTIC_FEEDBACK_ENABLED(env)?;
-                    let haptics =
-                        SettingsSystem::get_int(env, &resolver, &haptics_setting, 1)? != 0;
-                    let setting = SettingsGlobal::ANIMATOR_DURATION_SCALE(env)?;
-                    let duration_scale =
-                        f64::from(SettingsGlobal::get_float(env, &resolver, &setting, 1.0)?);
-                    Some((duration_scale, haptics))
-                }
-            };
-            let languages_and_contrast = match scope {
-                ReadScope::Geometry => None,
-                ReadScope::Preferences(api) => Some((
-                    language_tags(env, &resources, api)?,
-                    contrast(env, activity, api)?,
-                )),
-            };
-            let regional = match scope {
-                ReadScope::Geometry => None,
-                ReadScope::Preferences(_) => Some(regional_formats(env, activity)?),
-            };
-            let energy_saver = match scope {
-                ReadScope::Geometry => None,
-                ReadScope::Preferences(_) => battery_saver(env, activity)?,
-            };
-            Ok((
-                density,
-                touch_slop,
-                double_tap_slop,
-                min_fling,
-                max_fling,
-                double_tap,
-                long_press,
-                text_weight,
-                duration_scale_and_haptics,
-                languages_and_contrast,
-                regional,
-                energy_saver,
-            ))
-        })
-        .and_then(
-            |(
-                density,
-                touch_slop,
-                double_tap_slop,
-                min_fling,
-                max_fling,
-                double_tap,
-                long_press,
-                text_weight,
-                duration_scale_and_haptics,
-                languages_and_contrast,
-                regional,
-                energy_saver,
-            )| {
-                let ratio = DevicePixelRatio::try_new(density)
-                    .ok_or(flui_platform::InvalidPreference::PixelRatio)?;
-                let (duration_scale, haptics) = duration_scale_and_haptics.unzip();
-                let (tags, high_contrast) = languages_and_contrast.unzip();
-                Ok(Reading {
-                    ratio,
-                    touch_slop,
-                    double_tap_slop,
-                    min_fling,
-                    max_fling,
-                    double_tap,
-                    long_press,
-                    text_weight,
-                    motion: duration_scale
-                        .map(MotionPreference::from_duration_scale)
-                        .transpose()?,
-                    haptics,
-                    locales: tags.and_then(|tags| locales::from_language_tags(tags.split(','))),
-                    high_contrast: high_contrast.flatten(),
-                    regional,
-                    energy_saver,
-                })
-            },
-        )
+    /// The animator duration scale, 1 where the setting is absent.
+    fn duration_scale(env: &mut jni::Env<'_>, activity: &JObject<'_>) -> jni::errors::Result<f64> {
+        let context = env.as_cast::<Context<'_>>(activity)?;
+        let resolver = context.get_content_resolver(env)?;
+        let setting = SettingsGlobal::ANIMATOR_DURATION_SCALE(env)?;
+        SettingsGlobal::get_float(env, &resolver, &setting, 1.0).map(f64::from)
     }
 
-    /// The configuration's preferred languages as comma-separated BCP 47 tags:
-    /// its `LocaleList` from API 24, its one `locale` below.
+    /// `Settings.System.HAPTIC_FEEDBACK_ENABLED`: the user's "touch feedback" switch, 1 when on.
+    /// Absent reads as on, the platform default.
+    fn haptic_feedback(
+        env: &mut jni::Env<'_>,
+        activity: &JObject<'_>,
+    ) -> jni::errors::Result<bool> {
+        let context = env.as_cast::<Context<'_>>(activity)?;
+        let resolver = context.get_content_resolver(env)?;
+        let setting = SettingsSystem::HAPTIC_FEEDBACK_ENABLED(env)?;
+        Ok(SettingsSystem::get_int(env, &resolver, &setting, 1)? != 0)
+    }
+
+    /// The user's preferred languages as comma-separated BCP 47 tags: the
+    /// process's `LocaleList` from API 24, the configuration's one `locale`
+    /// below.
+    ///
+    /// The configuration's own list is in another order: Android moves the
+    /// first language the resources of the package or the system speak ahead
+    /// of one they do not, and an application of FLUI keeps no language in
+    /// resources. `getDefault` keeps the user's order.
     fn language_tags(
         env: &mut jni::Env<'_>,
-        resources: &Resources<'_>,
+        activity: &JObject<'_>,
         api: AndroidApi,
     ) -> jni::errors::Result<String> {
-        let configuration = resources.get_configuration(env)?;
         let tags = if api.since::<LocaleList>().is_some() {
-            let locales = env
-                .as_cast::<ConfigurationApi24<'_>>(&configuration)?
-                .get_locales(env)?;
-            locales.to_language_tags(env)?
+            LocaleListApi24::get_default(env)?.to_language_tags(env)?
         } else {
+            let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
+            let configuration = resources.get_configuration(env)?;
             let locale = env
                 .as_cast::<Configuration<'_>>(&configuration)?
                 .locale(env)?;
@@ -309,74 +217,79 @@ mod configuration {
         power.is_power_save_mode(env).map(Some)
     }
 
-    /// High contrast from the system contrast level (API 34) and the
-    /// high-contrast-text setting. A setting this app may not read is no
-    /// observation of it rather than a failed read.
-    fn contrast(
+    /// The high-contrast-text setting; one this app may not read is no observation of it.
+    fn high_text(
+        env: &mut jni::Env<'_>,
+        activity: &JObject<'_>,
+    ) -> jni::errors::Result<Option<bool>> {
+        let resolver = env
+            .as_cast::<Context<'_>>(activity)?
+            .get_content_resolver(env)?;
+        let value = secure_int(env, &resolver, "high_text_contrast_enabled", 0)?;
+        Ok(value.map(|value| value != 0))
+    }
+
+    /// The system contrast level, which Android has from API 34.
+    fn contrast_level(
         env: &mut jni::Env<'_>,
         activity: &JObject<'_>,
         api: AndroidApi,
-    ) -> jni::errors::Result<Option<bool>> {
+    ) -> jni::errors::Result<Option<f32>> {
+        if api.since::<SystemContrast>().is_none() {
+            return Ok(None);
+        }
         let context = env.as_cast::<Context<'_>>(activity)?;
-        let resolver = context.get_content_resolver(env)?;
-        let high_text =
-            secure_int(env, &resolver, "high_text_contrast_enabled", 0)?.map(|value| value != 0);
-        let level = match api.since::<SystemContrast>() {
-            Some(_) => {
-                let service = env.new_string("uimode")?;
-                let modes = context.get_system_service(env, &service)?;
-                if modes.is_null() {
-                    None
-                } else {
-                    Some(
-                        env.as_cast::<UiModeManagerApi34<'_>>(&modes)?
-                            .get_contrast(env)?,
-                    )
-                }
-            }
-            None => None,
-        };
-        Ok(super::contrast::high_contrast(level, high_text))
+        let service = env.new_string("uimode")?;
+        let modes = context.get_system_service(env, &service)?;
+        if modes.is_null() {
+            return Ok(None);
+        }
+        env.as_cast::<UiModeManagerApi34<'_>>(&modes)?
+            .get_contrast(env)
+            .map(Some)
     }
 
-    /// The user's regional formats (ADR-0278 §3): the first weekday and the
-    /// numbering system Android 14's regional preferences set as the default
-    /// locale's `fw` and `nu` keywords, the calendar's first weekday below
-    /// that, and the 24-hour setting, which `DateFormat` answers with the
-    /// locale's own clock while the user has not chosen.
-    fn regional_formats(
+    /// The first weekday Android 14's regional preferences set as the default locale's `fw`
+    /// keyword, and the calendar's below that (ADR-0278 §3).
+    fn first_weekday(
         env: &mut jni::Env<'_>,
-        activity: &JObject<'_>,
-    ) -> jni::errors::Result<RegionalFormats> {
-        let mut formats = RegionalFormats::default();
+        _: &JObject<'_>,
+    ) -> jni::errors::Result<Option<Weekday>> {
         let locale = JavaLocale::get_default(env)?;
         let keyword = unicode_keyword(env, &locale, "fw")?
             .as_deref()
             .and_then(Weekday::from_unicode_value);
-        let first_weekday = if keyword.is_some() {
-            keyword
-        } else {
-            let calendar = Calendar::get_instance(env)?;
-            let day = calendar.get_first_day_of_week(env)?;
-            usize::try_from(day)
-                .ok()
-                .and_then(regional::sunday_first_weekday)
-        };
-        if let Some(day) = first_weekday {
-            formats = formats.with_first_weekday(day);
+        if keyword.is_some() {
+            return Ok(keyword);
         }
-        let twenty_four = DateFormat::is24hour_format(env, activity)?;
-        formats = formats.with_hour_cycle(if twenty_four {
+        let calendar = Calendar::get_instance(env)?;
+        let day = calendar.get_first_day_of_week(env)?;
+        Ok(usize::try_from(day)
+            .ok()
+            .and_then(regional::sunday_first_weekday))
+    }
+
+    /// The 24-hour setting, which `DateFormat` answers with the locale's own clock while the user
+    /// has not chosen.
+    fn hour_cycle(
+        env: &mut jni::Env<'_>,
+        activity: &JObject<'_>,
+    ) -> jni::errors::Result<HourCycle> {
+        Ok(if DateFormat::is24hour_format(env, activity)? {
             HourCycle::H23
         } else {
             HourCycle::H12
-        });
-        if let Some(numbering) = unicode_keyword(env, &locale, "nu")?
-            .and_then(|value| NumberingSystem::try_new(&value).ok())
-        {
-            formats = formats.with_numbering(numbering);
-        }
-        Ok(formats)
+        })
+    }
+
+    /// The numbering system the default locale's `nu` keyword names, if any.
+    fn numbering(
+        env: &mut jni::Env<'_>,
+        _: &JObject<'_>,
+    ) -> jni::errors::Result<Option<NumberingSystem>> {
+        let locale = JavaLocale::get_default(env)?;
+        Ok(unicode_keyword(env, &locale, "nu")?
+            .and_then(|value| NumberingSystem::try_new(&value).ok()))
     }
 
     /// The value `locale` carries for the Unicode extension key `key`, if any.
@@ -393,18 +306,18 @@ mod configuration {
         value.try_to_string(env).map(Some)
     }
 
-    /// The long-press timeout as the secure setting holds it, `fallback` while it
-    /// is unset or withheld. `ViewConfiguration` reads a copy the system pushes to
-    /// the app separately, which can still be old when the setting's observer fires.
-    fn long_press_timeout(
+    /// The long-press timeout as the secure setting holds it, `None` while it is unset or
+    /// withheld.
+    fn long_press_setting(
         env: &mut jni::Env<'_>,
         activity: &JObject<'_>,
-        fallback: i32,
-    ) -> jni::errors::Result<i32> {
+    ) -> jni::errors::Result<Option<i32>> {
+        const UNSET: i32 = i32::MIN;
         let resolver = env
             .as_cast::<Context<'_>>(activity)?
             .get_content_resolver(env)?;
-        Ok(secure_int(env, &resolver, "long_press_timeout", fallback)?.unwrap_or(fallback))
+        let value = secure_int(env, &resolver, "long_press_timeout", UNSET)?;
+        Ok(value.filter(|value| *value != UNSET))
     }
 
     /// The secure setting `key`, `default` while unset. A key Android withholds
@@ -455,61 +368,382 @@ mod configuration {
     }
 
     pub(crate) fn geometry(app: &AndroidApp) -> Result<GestureGeometry, PreferenceQueryError> {
-        let reading = read(app, ReadScope::Geometry)?;
-        GestureGeometry::from_native_touch(&native_geometry(&reading)?).map_err(Into::into)
+        GestureGeometry::from_native_touch(&touch_geometry(app)?).map_err(Into::into)
     }
 
-    fn native_geometry(reading: &Reading) -> Result<NativeTouchGeometry, PreferenceQueryError> {
-        NativeTouchGeometry::try_new(
-            reading.touch_slop,
-            reading.double_tap_slop,
-            reading.min_fling,
-            reading.max_fling,
-            reading.ratio,
-        )
-        .map_err(Into::into)
-    }
-
-    fn sample(
-        app: &AndroidApp,
-        api: AndroidApi,
-    ) -> Result<SystemPreferences, PreferenceQueryError> {
-        let reading = read(app, ReadScope::Preferences(api))?;
-        let duration = |value: i32| {
-            u64::try_from(value)
-                .map(Duration::from_millis)
-                .map_err(|_| {
-                    PreferenceQueryError::failed(
-                        "Android returned a negative gesture timeout".into(),
-                    )
+    /// Ask the Activity for every preference, each alone.
+    fn answers(app: &AndroidApp, api: AndroidApi) -> Answers {
+        Answers {
+            touch_geometry: touch_geometry(app).map_err(unread),
+            double_tap: ask(app, |env, _| ViewConfiguration::get_double_tap_timeout(env)),
+            long_press_setting: ask(app, long_press_setting),
+            long_press_pushed: ask(app, |env, _| ViewConfiguration::get_long_press_timeout(env)),
+            text_weight: ask(app, |env, activity| {
+                // Asked below the API that has the field too: an Activity out of reach is no answer.
+                let resources = env.as_cast::<Context<'_>>(activity)?.get_resources(env)?;
+                text_weight::observe(api.since::<TextWeight>(), || {
+                    let configuration = resources.get_configuration(env)?;
+                    env.as_cast::<ConfigurationApi31<'_>>(&configuration)?
+                        .font_weight_adjustment(env)
                 })
-        };
-        let gestures = GesturePreferences::default()
-            .with_double_tap_interval(duration(reading.double_tap)?)
-            .with_long_press_timeout(duration(reading.long_press)?)
-            .with_native_touch_geometry(native_geometry(&reading)?);
-        let mut preferences = SystemPreferences::default()
-            .with_gestures(gestures)
-            .with_energy_saver(reading.energy_saver);
-        if let Some(motion) = reading.motion {
-            preferences = preferences.with_motion(motion);
+            }),
+            duration_scale: ask(app, duration_scale),
+            haptics: ask(app, haptic_feedback),
+            language_tags: ask(app, |env, activity| language_tags(env, activity, api)),
+            high_text: ask(app, high_text),
+            contrast_level: ask(app, |env, activity| contrast_level(env, activity, api)),
+            first_weekday: ask(app, first_weekday),
+            hour_cycle: ask(app, hour_cycle),
+            numbering: ask(app, numbering),
+            energy_saver: ask(app, battery_saver),
         }
-        if let Some(haptics) = reading.haptics {
-            preferences = preferences.with_haptics(haptics);
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+#[forbid(unsafe_code)]
+mod answers {
+    //! What the Activity's answers make of the snapshot before them.
+
+    use std::time::Duration;
+
+    use flui_platform::{
+        GesturePreferences, HourCycle, MotionPreference, NativeTouchGeometry, NumberingSystem,
+        PreferenceParts, SystemPreferences, TextWeightPreference, Weekday,
+    };
+
+    use super::contrast::high_contrast;
+    use crate::error::PlatformError;
+    use crate::preferences::{locales, read::Sample};
+
+    type Answer<T> = Result<T, PlatformError>;
+
+    /// The Activity's answer to each question, `None` inside where the system has no observation.
+    pub(super) struct Answers {
+        pub(super) touch_geometry: Answer<NativeTouchGeometry>,
+        /// Milliseconds, as are both long-press answers.
+        pub(super) double_tap: Answer<i32>,
+        /// The secure setting, `None` while it is unset or withheld.
+        pub(super) long_press_setting: Answer<Option<i32>>,
+        /// What `ViewConfiguration` holds: a copy of the setting the system pushes to the app
+        /// separately, which can still be old when the setting's observer fires.
+        pub(super) long_press_pushed: Answer<i32>,
+        pub(super) text_weight: Answer<Option<TextWeightPreference>>,
+        pub(super) duration_scale: Answer<f64>,
+        pub(super) haptics: Answer<bool>,
+        /// BCP 47 tags, comma-separated.
+        pub(super) language_tags: Answer<String>,
+        pub(super) high_text: Answer<Option<bool>>,
+        /// `UiModeManager.getContrast`.
+        pub(super) contrast_level: Answer<Option<f32>>,
+        pub(super) first_weekday: Answer<Option<Weekday>>,
+        pub(super) hour_cycle: Answer<HourCycle>,
+        pub(super) numbering: Answer<Option<NumberingSystem>>,
+        pub(super) energy_saver: Answer<Option<bool>>,
+    }
+
+    /// A value that could not be read, or that the snapshot refuses.
+    pub(super) fn unread(error: impl std::fmt::Display) -> PlatformError {
+        PlatformError::Preferences {
+            message: error.to_string(),
         }
-        if let Some(high_contrast) = reading.high_contrast {
-            preferences = preferences.with_high_contrast(high_contrast);
+    }
+
+    impl Answers {
+        /// The snapshot after `previous`: an answer that failed, or that the snapshot refuses,
+        /// keeps the value `previous` has and makes the read incomplete, and the others stand
+        /// (ADR-0359 §5).
+        pub(super) fn over(self, previous: Option<&SystemPreferences>) -> Sample {
+            let mut sample = Sample::over(previous);
+            sample.take("touch geometry", self.touch_geometry, |values, geometry| {
+                Ok(gestures(values, |held| {
+                    held.with_native_touch_geometry(geometry)
+                }))
+            });
+            sample.take("double-tap timeout", self.double_tap, |values, timeout| {
+                let timeout = timeout_of(timeout)?;
+                Ok(gestures(values, |held| {
+                    held.with_double_tap_interval(timeout)
+                }))
+            });
+            let long_press = match self.long_press_setting {
+                Ok(Some(set)) => Ok(set),
+                Ok(None) => self.long_press_pushed,
+                Err(error) => Err(error),
+            };
+            sample.take("long-press timeout", long_press, |values, timeout| {
+                let timeout = timeout_of(timeout)?;
+                Ok(gestures(values, |held| {
+                    held.with_long_press_timeout(timeout)
+                }))
+            });
+            sample.take("text weight", self.text_weight, |values, weight| {
+                amend(values, |parts| parts.text_weight = weight)
+            });
+            sample.take("motion", self.duration_scale, |values, scale| {
+                MotionPreference::from_duration_scale(scale)
+                    .map(|motion| values.with_motion(motion))
+                    .map_err(unread)
+            });
+            sample.take("haptics", self.haptics, |values, on| {
+                Ok(values.with_haptics(on))
+            });
+            sample.take("locales", self.language_tags, |values, tags| {
+                let locales = locales::from_language_tags(tags.split(','));
+                amend(values, |parts| parts.locales = locales.map(Into::into))
+            });
+            let contrast = decided_contrast(self.contrast_level, self.high_text);
+            sample.take("high contrast", contrast, |values, high| {
+                amend(values, |parts| parts.high_contrast = high)
+            });
+            sample.take("first weekday", self.first_weekday, |values, day| {
+                amend(values, |parts| parts.regional.first_weekday = day)
+            });
+            sample.take("hour cycle", self.hour_cycle, |values, cycle| {
+                amend(values, |parts| parts.regional.hour_cycle = Some(cycle))
+            });
+            sample.take("numbering system", self.numbering, |values, numbering| {
+                amend(values, |parts| parts.regional.numbering = numbering)
+            });
+            sample.take("energy saver", self.energy_saver, |values, saves| {
+                Ok(values.with_energy_saver(saves))
+            });
+            sample
         }
-        if let Some(locales) = reading.locales {
-            preferences = preferences.with_locales(locales);
+    }
+
+    /// High contrast from two answers: one that asks for more decides it alone, whether or not the
+    /// other could be read.
+    fn decided_contrast(
+        level: Answer<Option<f32>>,
+        high_text: Answer<Option<bool>>,
+    ) -> Answer<Option<bool>> {
+        let read = high_contrast(
+            level.as_ref().ok().copied().flatten(),
+            high_text.as_ref().ok().copied().flatten(),
+        );
+        if read == Some(true) {
+            return Ok(read);
         }
-        if let Some(regional) = reading.regional {
-            preferences = preferences.with_regional(regional);
+        level?;
+        high_text?;
+        Ok(read)
+    }
+
+    fn gestures(
+        values: SystemPreferences,
+        change: impl FnOnce(GesturePreferences) -> GesturePreferences,
+    ) -> SystemPreferences {
+        let held = values.gestures().clone();
+        values.with_gestures(change(held))
+    }
+
+    /// `values` changed by `change`, which can take an observation back where the system has none
+    /// any more.
+    fn amend(
+        values: SystemPreferences,
+        change: impl FnOnce(&mut PreferenceParts),
+    ) -> Answer<SystemPreferences> {
+        let mut parts = values.into_parts();
+        change(&mut parts);
+        parts.try_into_preferences().map_err(unread)
+    }
+
+    fn timeout_of(milliseconds: i32) -> Answer<Duration> {
+        u64::try_from(milliseconds)
+            .map(Duration::from_millis)
+            .map_err(|_| unread("Android returned a negative gesture timeout"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use flui_foundation::geometry::DevicePixelRatio;
+
+        use super::*;
+
+        /// Every question answered, with values that differ from none and from each other's
+        /// in [`other`].
+        fn first() -> Answers {
+            Answers {
+                touch_geometry: Ok(slop(8)),
+                double_tap: Ok(300),
+                long_press_setting: Ok(Some(400)),
+                long_press_pushed: Err(unread("not asked for while the setting decides")),
+                text_weight: Ok(Some(TextWeightPreference::from_adjustment(300))),
+                duration_scale: Ok(0.0),
+                haptics: Ok(true),
+                language_tags: Ok("de-DE,fr-FR".to_owned()),
+                high_text: Ok(None),
+                contrast_level: Ok(Some(1.0)),
+                first_weekday: Ok(Some(Weekday::Monday)),
+                hour_cycle: Ok(HourCycle::H23),
+                numbering: NumberingSystem::try_new("arab").map(Some).map_err(unread),
+                energy_saver: Ok(Some(true)),
+            }
         }
-        Ok(match reading.text_weight {
-            Some(weight) => preferences.with_text_weight(weight),
-            None => preferences,
-        })
+
+        fn other() -> Answers {
+            Answers {
+                touch_geometry: Ok(slop(16)),
+                double_tap: Ok(500),
+                long_press_setting: Ok(None),
+                long_press_pushed: Ok(1000),
+                text_weight: Ok(None),
+                duration_scale: Ok(1.0),
+                haptics: Ok(false),
+                language_tags: Ok(String::new()),
+                high_text: Ok(None),
+                contrast_level: Ok(None),
+                first_weekday: Ok(None),
+                hour_cycle: Ok(HourCycle::H12),
+                numbering: Ok(None),
+                energy_saver: Ok(None),
+            }
+        }
+
+        fn slop(pixels: i32) -> NativeTouchGeometry {
+            let ratio = DevicePixelRatio::try_new(2.0).expect("a ratio");
+            NativeTouchGeometry::try_new(pixels, 100, 50, 8000, ratio).expect("a geometry")
+        }
+
+        /// The values of `answers` over `before`, and what they left unread.
+        fn read(
+            answers: Answers,
+            before: Option<&SystemPreferences>,
+        ) -> (SystemPreferences, Option<String>) {
+            answers.over(before).told().expect("some answer was read")
+        }
+
+        /// One answer that fails, whichever it is, keeps its own value and no other: the read is
+        /// owed again, and an answer that says "no observation" takes the old one back.
+        #[test]
+        fn an_answer_that_fails_keeps_its_value_and_lets_the_others_change() {
+            let (before, unread_first) = read(first(), None);
+            assert_eq!(unread_first, None);
+            let (after, unread_after) = read(other(), Some(&before));
+            assert_eq!(unread_after, None);
+            let after = after.into_parts();
+            assert_eq!(after.text_weight, None, "withdrawn");
+            assert_eq!(after.locales, None, "withdrawn");
+            assert_eq!(after.high_contrast, None, "withdrawn");
+            assert_eq!(after.energy_saver, None, "withdrawn");
+            assert_eq!(after.regional.first_weekday, None, "withdrawn");
+            assert_eq!(after.regional.numbering, None, "withdrawn");
+
+            macro_rules! kept {
+                ($($answer:ident: $($field:ident).+),+ $(,)?) => {$({
+                    let mut answers = other();
+                    answers.$answer = Err(unread("asked in vain"));
+                    let (values, missed) = read(answers, Some(&before));
+                    let missed = missed.expect(stringify!($answer));
+                    assert!(missed.contains("asked in vain"), "{missed}");
+                    let mut expected = after.clone();
+                    let held = before.clone().into_parts().$($field).+;
+                    assert_ne!(held, expected.$($field).+, stringify!($answer));
+                    expected.$($field).+ = held;
+                    assert_eq!(values.into_parts(), expected, stringify!($answer));
+                })+};
+            }
+            kept! {
+                touch_geometry: gestures.native_touch_geometry,
+                double_tap: gestures.double_tap_interval,
+                long_press_setting: gestures.long_press_timeout,
+                long_press_pushed: gestures.long_press_timeout,
+                text_weight: text_weight,
+                duration_scale: motion,
+                haptics: haptics,
+                language_tags: locales,
+                high_text: high_contrast,
+                contrast_level: high_contrast,
+                first_weekday: regional.first_weekday,
+                hour_cycle: regional.hour_cycle,
+                numbering: regional.numbering,
+                energy_saver: energy_saver,
+            }
+        }
+
+        /// A setting that asks for more contrast is heard while the other cannot be read, and one
+        /// that does not is no answer for both.
+        #[test]
+        fn one_contrast_answer_that_asks_for_more_decides_alone() {
+            let failed = || unread("asked in vain");
+            for (level, high_text, decided) in [
+                (Err(failed()), Ok(Some(true)), true),
+                (Ok(Some(0.5)), Err(failed()), true),
+                (Err(failed()), Ok(Some(false)), false),
+                (Ok(Some(0.0)), Err(failed()), false),
+            ] {
+                let answer = decided_contrast(level, high_text);
+                assert_eq!(answer.ok(), decided.then_some(Some(true)));
+            }
+        }
+
+        /// The first read holds what was read, and one that read nothing is a failed read, not a
+        /// snapshot of the values before.
+        #[test]
+        fn a_read_that_told_nothing_is_a_failed_one() {
+            let failed = || unread("asked in vain");
+            let nothing = || Answers {
+                touch_geometry: Err(failed()),
+                double_tap: Err(failed()),
+                long_press_setting: Err(failed()),
+                long_press_pushed: Err(failed()),
+                text_weight: Err(failed()),
+                duration_scale: Err(failed()),
+                haptics: Err(failed()),
+                language_tags: Err(failed()),
+                high_text: Err(failed()),
+                contrast_level: Err(failed()),
+                first_weekday: Err(failed()),
+                hour_cycle: Err(failed()),
+                numbering: Err(failed()),
+                energy_saver: Err(failed()),
+            };
+            let (before, _) = read(first(), None);
+            assert!(nothing().over(None).told().is_err());
+            assert!(nothing().over(Some(&before)).told().is_err());
+
+            let cold = Answers {
+                haptics: Ok(false),
+                ..nothing()
+            };
+            let (values, missed) = read(cold, None);
+            assert_eq!(values, SystemPreferences::default().with_haptics(false));
+            assert!(missed.is_some_and(|missed| missed.contains("energy saver: ")));
+        }
+
+        /// A timeout no duration holds, or a scale that is none, is as unread as one that failed.
+        #[test]
+        fn an_answer_the_snapshot_refuses_is_unread() {
+            let (before, _) = read(first(), None);
+            for (refused, value) in [
+                (
+                    Answers {
+                        double_tap: Ok(-1),
+                        ..first()
+                    },
+                    "double-tap timeout",
+                ),
+                (
+                    Answers {
+                        long_press_setting: Ok(Some(-1)),
+                        ..first()
+                    },
+                    "long-press timeout",
+                ),
+                (
+                    Answers {
+                        duration_scale: Ok(f64::NAN),
+                        ..first()
+                    },
+                    "motion",
+                ),
+            ] {
+                let (values, missed) = read(refused, Some(&before));
+                assert_eq!(values, before);
+                assert!(missed.is_some_and(|missed| missed.starts_with(value)));
+            }
+        }
     }
 }
 

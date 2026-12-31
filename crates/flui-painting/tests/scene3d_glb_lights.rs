@@ -56,7 +56,7 @@ fn spot(light: &str) -> SpotLight3d {
 ///
 /// Red-check: a light that keeps the direction it has in its own node
 /// ```diff
-/// src/scene3d/glb/lights.rs
+/// src/scene3d/model/light.rs
 /// -    let [x, y, z] = [-world.m[8], -world.m[9], -world.m[10]];
 /// +    let [x, y, z] = [0.0 * world.m[8], 0.0, -1.0_f64];
 /// ```
@@ -150,9 +150,9 @@ fn a_light_takes_the_extensions_defaults() {
 ///
 /// Red-check: a file with no light left dark
 /// ```diff
-/// src/scene3d/glb/lights.rs
-/// -    if lights.is_empty() {
-/// +    if lights.len() > usize::MAX / 2 {
+/// src/scene3d/model.rs
+/// -        if parts.lights.iter().any(shines) {
+/// +        if parts.lights.len() < usize::MAX {
 /// ```
 #[test]
 fn a_file_that_places_no_light_keeps_the_scenes_own() {
@@ -173,25 +173,24 @@ fn a_file_that_places_no_light_keeps_the_scenes_own() {
     }
 }
 
-/// A value no light can have refuses the file, as a node's transform does, and so do more lights
-/// than a file may place.
+/// A value no light can have refuses the file, though its node has no size and so no direction yet, and
+/// so do more lights than a file may place.
 ///
 /// Red-check: a light past the bound let in
 /// ```diff
 /// src/scene3d/glb/nodes.rs
-/// -            if self.placed_lights.len() >= MAX_SCENE_LIGHTS {
-/// +            if self.placed_lights.len() > MAX_SCENE_LIGHTS {
+/// -            if self.placed.lights.len() >= MAX_SCENE_LIGHTS {
+/// +            if self.placed.lights.len() > MAX_SCENE_LIGHTS {
 /// ```
 ///
 /// Red-check: a light handed on unchecked
 /// ```diff
-/// src/scene3d/glb/lights.rs
-/// -        if placed.is_finite() {
-/// +        if placed.is_finite() || light.intensity < 0.0 {
+/// src/scene3d/model.rs
+/// -            || !parts.lights.iter().all(is_sound)
 /// ```
 #[test]
 fn a_light_with_values_none_can_have_refuses_the_file() {
-    let node = node("");
+    let [node, sizeless] = [node(""), node(r#","scale":[0,0,0]"#)];
     for light in [
         r#"{"type":"point","intensity":-1}"#,
         r#"{"type":"directional","intensity":-1}"#,
@@ -203,11 +202,13 @@ fn a_light_with_values_none_can_have_refuses_the_file() {
         r#"{"type":"spot","spot":{"outerConeAngle":100}}"#,
         r#"{"type":"spot","spot":{"outerConeAngle":1e60}}"#,
     ] {
-        assert_eq!(
-            load(light, &[&node]).err(),
-            Some(GlbError::MalformedChunk),
-            "{light}"
-        );
+        for at in [&node, &sizeless] {
+            assert_eq!(
+                load(light, &[at]).err(),
+                Some(GlbError::MalformedChunk),
+                "{light} at {at}"
+            );
+        }
     }
     let point = r#"{"type":"point"}"#;
     let most = load(point, &vec![node.as_str(); 1_024]).expect("the most lights");

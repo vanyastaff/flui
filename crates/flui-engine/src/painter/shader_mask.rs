@@ -10,7 +10,7 @@ use crate::{
     record::{
         batches::{MAX_GRADIENT_STOPS, gradient_rule, validate_gradient_payload},
         clip_geometry::ValidatedAffine,
-        command_ir::RecordError,
+        command_ir::{Hides, RecordError},
     },
 };
 
@@ -85,20 +85,24 @@ impl FramePainter {
             }
             let matrix = glam::DMat4::from_cols_array(&self.current_transform_matrix().m);
             let affine = ValidatedAffine::try_new(matrix)?;
-            if affine.is_empty() {
+            let Some(inverse) = affine.inverted() else {
                 return Ok(());
-            }
+            };
             if let Shader::Fragment(frag) = shader {
                 // A program mask draws over the mask's bounds, not the whole
                 // working viewport, so `uv` is normalised over `bounds`
                 // (ADR-0467 §2).
-                let paint = Paint::fill(flui_painting::styling::Color::WHITE)
-                    .with_anti_alias(false)
-                    .with_blend_mode(blend);
-                self.draw_fragment_mask(bounds, frag, &paint);
+                let paint =
+                    Paint::fill(flui_painting::styling::Color::WHITE).with_anti_alias(false);
+                let is_mixed = self.mix_apart(blend, true, |painter| {
+                    painter.draw_fragment_mask(bounds, frag, Hides::TheLayerAroundToo, &paint);
+                });
+                if !is_mixed {
+                    let paint = paint.with_blend_mode(blend);
+                    self.draw_fragment_mask(bounds, frag, Hides::ItsLayer, &paint);
+                }
                 return self.recording_result();
             }
-            let inverse = ValidatedAffine::try_new(matrix.inverse())?;
             let viewport = self.filter_desired_output().map_err(|error| match error {
                 RecordError::Geometry(error) => crate::Error::InvalidGeometry(error),
                 _ => crate::Error::InvalidGeometry(GeometryError::Unrepresentable {
@@ -136,6 +140,7 @@ impl FramePainter {
         &mut self,
         bounds: Rect<f64>,
         shader: &flui_painting::paint::FragmentShader,
+        hides: Hides,
         paint: &Paint,
     ) {
         let mut target = crate::record::batches::RecordTarget {
@@ -150,6 +155,7 @@ impl FramePainter {
             &self.state,
             bounds,
             shader,
+            hides,
             paint,
         );
     }
@@ -169,8 +175,13 @@ mod tests {
     /// the mask refuses: a sweep whose span collapses when its angles narrow
     /// to `f32`.
     ///
-    /// Red-check: return `true` from `supported_mask_shader` for a gradient
-    /// with finite angles, and the sweep is admitted.
+    /// Red-check: drop `gradient_rule` from `supported_mask_shader`, and the sweep
+    /// is admitted.
+    ///
+    /// ```diff
+    /// src/painter/shader_mask.rs
+    /// -                && gradient_rule(shader).is_ok()
+    /// ```
     #[test]
     fn a_mask_refuses_the_gradients_a_fill_refuses() {
         let bounds = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);

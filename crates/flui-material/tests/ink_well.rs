@@ -7,20 +7,20 @@
 //! label, as an application's well shows content a reader can speak, so it is a named button.
 //!
 //! A gesture plays one input a frame on the window's clock, so a tap's release comes a frame
-//! after its press; the press timings below are read from the release on. One test stays on the
-//! widget harness: it reads the build counts of the frame that delivers an input, which the
-//! scenario tester's `Frame::report` does not cover (it reports the frames of the tester's last
-//! move of its clock).
+//! after its press; the press timings below are read from the release on.
 
 use crate::common;
 
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{lay_out, tight};
 use flui_material::{Checkbox, InkWell, Theme, ThemeData};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
+use flui_platform::capability::ProviderContext;
+use flui_platform::sound::{SoundCapability, SystemSound, SystemSounds};
+use flui_platform::testing::RecordedSounds;
+use flui_platform::{TargetPlatform, Unsupported};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::{ElementId, Node, Preorder, WindowId};
 use flui_protocol::wire::{ActionName, Role};
@@ -29,8 +29,8 @@ use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Center, GestureDetector, Semantics, SizedBox, Text, WidgetState, WidgetStates,
-    WidgetStatesController,
+    Center, GestureDetector, PressFeedbackMode, Semantics, SizedBox, Text, WidgetState,
+    WidgetStates, WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
@@ -379,6 +379,15 @@ fn logging(log: &TapLog, entry: &'static str) -> OnTap {
 ///
 /// Red-check: drop the node's focus annotation (the focused well loses
 /// `focusable`/`focused`) or its click (the enabled well offers none).
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+/// -        if let Some(focus) = focus {
+/// +        if let Some(focus) = focus.filter(|_| false) {
+/// ```
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+/// -                actions = actions.on_click_with(self.tap.click_arguments(), self.tap.click());
+/// ```
 pub fn ink_well_a11y_tree_matches_wrappers() {
     use flui_sdk::widgets::Column;
 
@@ -454,8 +463,14 @@ fn make_contact(t: &mut Tester, contact: Contact, x: f64, y: f64) {
 /// a long press and a cancel end as they do for the wrappers, and the inner
 /// well wins a contact over it while the outer one wins a contact beside it.
 ///
-/// Red-check: mount the node's tap without its arena admission (the drag
-/// taps the well, or the scrollable never wins).
+/// Red-check: leave the tap's recognizers off the node's listener (a tap on
+/// the well taps nothing).
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+///              .contact_recognizers()
+/// -            .recognizers(self.recognizers.recognizer_set(None));
+/// +            ;
+/// ```
 pub fn ink_well_contests_like_gesture_detector() {
     use flui_sdk::widgets::{Column, SingleChildScrollView};
 
@@ -542,9 +557,13 @@ pub fn ink_well_contests_like_gesture_detector() {
 /// that reaches it from a focused descendant stops at it instead of
 /// activating an enclosing binding.
 ///
-/// Red-check: give the node's bindings to a disabled well as they are (the
-/// descendant's Enter taps a disabled well), or drop them (it reaches the
-/// enclosing binding).
+/// Red-check: the node of a disabled well declares no bindings, and the
+/// descendant's Enter reaches the enclosing one.
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+/// -        let actions = self.actions.as_ref()?;
+/// +        let actions = self.actions.as_ref().filter(|_| self.operable())?;
+/// ```
 pub fn a_disabled_ink_well_is_disabled_in_every_part() {
     use flui_sdk::widgets::{
         Action as IntentAction, ActionOutcome, Actions, ActivateIntent, Focus, GestureDetector,
@@ -685,6 +704,11 @@ impl ViewState<ToggledWell> for ToggledWellState {
 ///
 /// Red-check: skip clearing the replaced controller in the node's
 /// `did_update_view`, and the first keeps `Disabled`.
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+/// -            failure.contain(|| replaced.write(WRITTEN, WidgetStates::NONE));
+/// +            let _ = replaced;
+/// ```
 pub fn a_replaced_controller_keeps_no_disabled() {
     let enabled = flui_testing::widgets::SharedSignal::new(false);
     let generation = flui_testing::widgets::SharedSignal::new(0_u32);
@@ -729,6 +753,14 @@ pub fn a_replaced_controller_keeps_no_disabled() {
 ///
 /// Red-check: leave the hold on the first controller in `did_update_view`
 /// (the second stays pressed after the delay).
+/// ```diff
+/// src/ink_well.rs
+/// -            if self.core.activation.borrow().hold.is_some() {
+/// -                let moved = self.states.hold_pressed();
+/// -                let outgoing = self.core.activation.borrow_mut().hold.replace(moved);
+/// -                drop(outgoing);
+/// -            }
+/// ```
 pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let generation = flui_testing::widgets::SharedSignal::new(0_u32);
@@ -823,8 +855,21 @@ pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
 /// with the well keeps the well alive.
 ///
 /// Red-check: drop the handler refresh from the well's `build` (the second
-/// tap calls the first handler), or let the state hold its tap through a
-/// strong cycle (the guard outlives the unmount).
+/// tap calls the first handler), or leak the core that holds the handlers
+/// (the guard outlives the unmount).
+/// ```diff
+/// src/ink_well.rs
+/// -        let replaced = self.core.handlers.replace(Handlers {
+/// -            press: view.press.clone(),
+/// -            seldom: view.seldom.clone(),
+/// -        });
+/// -        drop(replaced);
+/// ```
+/// ```diff
+/// src/ink_well.rs
+/// +        std::mem::forget(Rc::clone(&core));
+///          let tap = Rc::new(press_feedback(&core, self.presses()));
+/// ```
 pub fn a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted() {
     let generation = flui_testing::widgets::SharedSignal::new(0_u32);
     let shown = flui_testing::widgets::SharedSignal::new(true);
@@ -939,8 +984,15 @@ impl ViewState<SwitchedControl> for SwitchedControlState {
 /// is drawn in its new state from that frame's one build. A `Chip` reads no
 /// controller, so its rows hold the well's own seed of the switch it is given.
 ///
-/// Red-check: drop the `Disabled` seed of a control's `did_update_view`, and
-/// its frame runs one build more than the elements it builds.
+/// Red-check: drop the `Disabled` seed of a control's `did_update_view` (the button's),
+/// and its frame runs one build more than the elements it builds.
+/// ```diff
+/// src/button_style_button.rs
+/// -        if new_view.is_interactive() != old_view.is_interactive() {
+/// -            self.states
+/// -                .update(WidgetState::Disabled, !new_view.is_interactive());
+/// -        }
+/// ```
 ///
 /// Each control carries the name an application gives it, so the end of the test finds every
 /// control named.
@@ -1032,51 +1084,50 @@ pub fn a_control_turned_off_or_on_builds_each_element_once() {
 /// press-deactivation timer move the state layer and the wave at paint
 /// (ADR-0322 §3). A well back at rest attaches it again at the next hover.
 ///
-/// Red-check: rebuild the well from its states listener on every change, or
-/// from the deactivation timer when it settles.
-///
-/// Stays on the widget harness: it reads the builds of the frame that delivers each hover, press
-/// and release (`LaidOut::pump_report` after `dispatch_pointer_*`), and the scenario tester's
-/// `Frame::report` reports only the frames of its last move of the clock, not those an input
-/// act plays.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: reads the build report of the frame that delivers a pointer event"
-)]
+/// Red-check: rebuild the well from its states listener on every change, and the press
+/// builds.
+/// ```diff
+/// src/ripple.rs
+/// -        if !self.painted.get() && self.is_active() {
+/// +        if true {
+/// ```
 pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() {
     let states = WidgetStatesController::default();
-    let mut laid = lay_out(
+    let mut t = Tester::mount_in(
         themed(
             Center::new().child(
                 InkWell::new()
                     .on_tap(|_ctx| {})
                     .states_controller(states.clone())
-                    .child(SizedBox::new(80.0, 40.0)),
+                    .child(labelled(80.0, 40.0)),
             ),
         ),
-        tight(200.0, 100.0),
+        window(200, 100),
     );
-    laid.pump();
-    let frame = Duration::from_millis(16);
+    // The builds of an act: of the frame that delivers it and of the one after.
+    let builds = |t: &mut Tester, act: &dyn Fn(&mut Tester)| {
+        let window = t.measure(|t| {
+            act(t);
+            t.pump();
+        });
+        window.report().expect("the window stands").build.builds_run
+    };
+    let mouse = HeldPointer::mouse();
+    let on_the_well = LogicalPoint::new(100.0, 50.0);
 
-    laid.dispatch_pointer_hover(100.0, 50.0);
-    let hovered = laid.pump_report(frame).build;
+    let hovered = builds(&mut t, &|t| mouse.move_to(t, on_the_well));
     assert!(states.value().contains_state(WidgetState::Hovered));
     assert!(
-        hovered.builds_run >= 1,
-        "the first hover attaches the painter: {hovered:?}"
+        hovered >= 1,
+        "the first hover attaches the painter: {hovered} builds"
     );
 
-    let mut builds = Vec::new();
-    laid.dispatch_pointer_down(100.0, 50.0);
-    builds.push(("press", laid.pump_report(frame).build.builds_run));
-    laid.dispatch_pointer_up(100.0, 50.0);
-    builds.push(("release", laid.pump_report(frame).build.builds_run));
-    laid.dispatch_pointer_hover(5.0, 5.0);
-    builds.push(("leave", laid.pump_report(frame).build.builds_run));
+    let pressed = builds(&mut t, &|t| mouse.press(t, on_the_well));
+    let released = builds(&mut t, &|t| mouse.release(t));
+    let left = builds(&mut t, &|t| mouse.move_to(t, LogicalPoint::new(5.0, 5.0)));
     assert!(!states.value().contains_state(WidgetState::Hovered));
     assert_eq!(
-        builds,
+        [("press", pressed), ("release", released), ("leave", left)],
         [("press", 0), ("release", 0), ("leave", 0)],
         "a state change under an attached painter repaints without a build"
     );
@@ -1085,7 +1136,8 @@ pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() 
     // well rebuilds without its painter.
     let mut rebuilding_frames = 0;
     for _ in 0..120 {
-        if laid.pump_report(frame).build.builds_run > 0 {
+        t.pump();
+        if t.frame().report().build.builds_run > 0 {
             rebuilding_frames += 1;
         }
     }
@@ -1095,12 +1147,12 @@ pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() 
         "coming to rest rebuilds the well once, to detach the painter"
     );
 
-    laid.dispatch_pointer_hover(100.0, 50.0);
-    let again = laid.pump_report(frame).build;
+    let again = builds(&mut t, &|t| mouse.move_to(t, on_the_well));
     assert!(
-        again.builds_run >= 1,
-        "a well at rest attaches its painter again: {again:?}"
+        again >= 1,
+        "a well at rest attaches its painter again: {again} builds"
     );
+    t.finish();
 }
 
 /// A well is hit over its whole box, on its content or beside it: a tap on a part of the well
@@ -1111,6 +1163,11 @@ pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() 
 /// Red-check: let the well's node defer to its content (`HitTestBehavior::Translucent`), and
 /// the contact beside the label also reaches the listener behind. The detector behind still
 /// loses the tap to the well in the gesture arena, so its count alone cannot see the break.
+/// ```diff
+/// src/ink_well.rs
+/// -            .behavior(HitTestBehavior::Opaque)
+/// +            .behavior(HitTestBehavior::Translucent)
+/// ```
 pub fn a_well_is_hit_over_its_whole_box_and_hides_what_is_behind() {
     use flui_sdk::painting::Alignment;
     use flui_sdk::rendering::HitTestBehavior;
@@ -1196,6 +1253,10 @@ pub fn each_press_of_a_well_reaches_its_own_handler() {
         }
         t.pump_for(Duration::from_millis(400));
         assert_eq!(log.borrow().as_slice(), expected, "{name}");
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoAlternative,
+            "the well alone hears the double tap",
+        );
         t.finish();
     }
 }
@@ -1241,6 +1302,12 @@ pub fn a_well_with_only_another_press_is_enabled() {
             None,
             "a well without a tap handler offers no click"
         );
+        if name != "long press" {
+            t.expect_finding(
+                flui_protocol::audit::AuditRule::NoAlternative,
+                "the press is the well's one way",
+            );
+        }
         t.finish();
     }
 }
@@ -1277,6 +1344,10 @@ pub fn a_press_the_well_does_not_take_reaches_the_detector_around_it() {
         act(&mut t);
         t.pump_for(Duration::from_millis(400));
         assert_eq!(log.borrow().as_slice(), ["outer"], "{name}");
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoAlternative,
+            "only the presses are under test",
+        );
         t.finish();
     }
 }
@@ -1337,6 +1408,10 @@ pub fn a_rebuild_changes_the_presses_a_well_answers() {
         ],
         "each press reaches the well exactly while the view gives it a handler"
     );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoAlternative,
+        "only the presses are under test",
+    );
     t.finish();
 }
 
@@ -1385,5 +1460,68 @@ impl ViewState<PressesProbe> for PressesProbeState {
             .on_tap(move |_| tap.borrow_mut().push("outer tap"))
             .on_secondary_tap(move |_| secondary.borrow_mut().push("outer secondary"))
             .child(well)
+    }
+}
+
+/// What a well plays on `platform` for a tap, for Enter and for a long press.
+/// `modes` are the switches around the well, the innermost first.
+fn clicks_of(platform: TargetPlatform, modes: &[bool]) -> [Vec<SystemSound>; 3] {
+    let system = RecordedSounds::default();
+    let provided = system.clone();
+    let mut t = Tester::mount_in(
+        modes.iter().fold(
+            Center::new()
+                .child(
+                    InkWell::new()
+                        .on_tap(|_| ())
+                        .on_long_press(|_| ())
+                        .child(labelled(60.0, 40.0)),
+                )
+                .boxed(),
+            |inner, enabled| PressFeedbackMode::new(inner).enabled(*enabled).boxed(),
+        ),
+        TestWindow::new(WindowSpec::new(200, 200).platform(platform))
+            .capability::<SoundCapability>(move |_: &ProviderContext<'_>| {
+                Ok::<_, Unsupported>(SystemSounds::new(provided.clone()))
+            }),
+    );
+    t.tap(&find::text("Well"));
+    let tap = system.take_played();
+    t.press_keys_on(&find::text("Well"), &["Enter"]);
+    let key = system.take_played();
+    t.long_press(&find::text("Well"));
+    let long_press = system.take_played();
+    t.finish();
+    [tap, key, long_press]
+}
+
+/// Android clicks for a tap and for the key that stands for one, iOS for a long press, a desktop
+/// for neither (Flutter's `Feedback`), and nothing plays under a mode that switches it off,
+/// whatever a mode inside says.
+#[test]
+fn a_well_answers_a_press_with_the_click_of_its_platform() {
+    let click = || vec![SystemSound::Click];
+    for (platform, expected) in [
+        (TargetPlatform::Android, [click(), click(), vec![]]),
+        (TargetPlatform::iOS, [vec![], vec![], click()]),
+        (TargetPlatform::Windows, [vec![], vec![], vec![]]),
+    ] {
+        for (modes, enabled) in [
+            (&[][..], true),
+            (&[true], true),
+            (&[false], false),
+            (&[true, false], false),
+            (&[false, true], false),
+        ] {
+            assert_eq!(
+                clicks_of(platform, modes),
+                if enabled {
+                    expected.clone()
+                } else {
+                    [vec![], vec![], vec![]]
+                },
+                "{platform:?} under the modes {modes:?}, the innermost first"
+            );
+        }
     }
 }

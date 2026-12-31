@@ -6,8 +6,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use flui_driver::explore::{Exploration, Explore, Gesture, Mix, Step, Violation};
+use flui_driver::explore::{Exploration, Explore, Gesture, Growth, Mix, Step, Violation};
 use flui_driver::protocol::act::{ActOutcome, ActionabilityCheck, Effect, EffectKind};
+use flui_driver::protocol::app::{AppMemoryReading, HeapReading};
 use flui_driver::protocol::dialog::{
     Answerer, DialogId, DialogReading, OpenDialog, OpenQuestion, Question,
 };
@@ -21,7 +22,7 @@ use flui_driver::protocol::window::Windows;
 use flui_driver::protocol::wire::{ActionName, Role};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::trace::CodegenOptions;
-use flui_driver::{Driver, InputPath, Window};
+use flui_driver::{Driver, InputPath, TapParams, Window};
 use serde_json::{Value, json};
 
 /// What a press of a button does to the app.
@@ -47,6 +48,10 @@ struct App {
     closes: bool,
     /// How many more reads of a tree are answered before the app gives out, and how it does.
     gives_out: Option<(u32, GivesOut)>,
+    /// Whether it ends when it is asked what its heap holds.
+    ends_asked: bool,
+    /// What its heap holds, as it answers.
+    heap: HeapReading,
     press: Press,
 }
 
@@ -219,6 +224,10 @@ impl App {
                     )))
                 })
             }
+            _ if method == method::AppMemory::NAME && self.ends_asked => Reply::Close,
+            _ if method == method::AppMemory::NAME => {
+                Reply::Result(to(&AppMemoryReading::new(self.heap.clone())))
+            }
             _ => panic!("the exploration asked `{method}`"),
         })
     }
@@ -230,6 +239,47 @@ impl App {
         let failed = LogEntry::new(seq, LogEntryKind::CallbackPanic, false);
         entries.push(failed.message(format!("it broke at press {}", self.pressed)));
     }
+}
+
+const TAPS: Mix = Mix {
+    tap: 1,
+    double_tap: 0,
+    long_press: 0,
+    swipe: 0,
+    drag: 0,
+    type_text: 0,
+    press: 0,
+    command: 0,
+};
+
+/// [`explore`] for `steps`, and then the ways that lead back repeated for at most a minute. The app does not
+/// start again after `starts`.
+fn explore_and_repeat(
+    buttons: &'static [&'static str],
+    press: Press,
+    steps: u32,
+    starts: usize,
+) -> Exploration {
+    let agents = RefCell::new(Vec::new());
+    let explored = Explore::new(|| {
+        if agents.borrow().len() == starts {
+            return Err(flui_driver::Error::from_wire(refusal(
+                ErrorCode::NotFound,
+                "it does not start again",
+            )));
+        }
+        let (agent, driver) = start(buttons, false, press)?;
+        agents.borrow_mut().push(agent);
+        Ok(driver)
+    })
+    .mix(TAPS)
+    .patience(Duration::from_millis(20))
+    .steps(steps)
+    .repeating_for(Duration::from_mins(1))
+    .run()
+    .expect("the app is explored");
+    println!("{explored}");
+    explored
 }
 
 /// Explore, by taps alone, an app that opens with `buttons` and does `press` when one is pressed.
@@ -254,6 +304,14 @@ fn start(
         asks,
         closes: false,
         gives_out: None,
+        ends_asked: false,
+        heap: if buttons.contains(&"unread") {
+            HeapReading::NotMeasured {
+                reason: "it allocates by itself".to_owned(),
+            }
+        } else {
+            HeapReading::InUse { bytes: 1 << 20 }
+        },
         press,
     };
     let agent = ScriptedAgent::start(
@@ -266,6 +324,7 @@ fn start(
             method::SessionHolds::NAME,
             method::ElementLocator::NAME,
             method::ElementTap::NAME,
+            method::AppMemory::NAME,
         ],
         Box::new(move |method, params| {
             let answer = app.answer(method, params);
@@ -293,23 +352,13 @@ fn explore_app(
     press: Press,
     holds: impl Fn(&mut Window<'_>) -> Result<(), String>,
 ) -> Exploration {
-    let mix = Mix {
-        tap: 1,
-        double_tap: 0,
-        long_press: 0,
-        swipe: 0,
-        drag: 0,
-        type_text: 0,
-        press: 0,
-        command: 0,
-    };
     let agents = RefCell::new(Vec::new());
     let explored = Explore::new(|| {
         let (agent, driver) = start(buttons, asks, press)?;
         agents.borrow_mut().push(agent);
         Ok(driver)
     })
-    .mix(mix)
+    .mix(TAPS)
     .patience(Duration::from_millis(20))
     .steps(40)
     .holds("what the test asks", holds)
@@ -352,7 +401,7 @@ fn steps_follow_the_window_on_top() {
     let written = explored.found[0].to_test(&options).expect("a test");
     assert!(!written.contains("main_window"), "{written}");
     assert!(
-        written.contains("top_window()?.locate(Locator::identifier(\"break\")).tap()?;")
+        written.contains("top_window()?.act::<method::ElementTap>(TapParams::new(Locator::identifier(\"break\")))?;")
             && written.contains("for window in driver.windows()? {"),
         "{written}"
     );
@@ -630,9 +679,11 @@ fn a_step_that_could_not_be_taken_is_kept_where_it_counts() {
     let options = CodegenOptions::new("it_breaks", "launch()");
     let written = explored.found[0].to_test(&options).expect("a test");
     for line in [
-        "    let _ = driver.top_window()?.locate(Locator::identifier(\"gone\"))\
-         .timeout(std::time::Duration::from_millis(20)).tap();\n",
-        "    driver.top_window()?.locate(Locator::identifier(\"break\")).tap()?;\n",
+        "    let _ = driver.top_window()?.act::<method::ElementTap>\
+         (TapParams::new(Locator::identifier(\"gone\"))\
+         .options(GestureOptions::default().timeout_ms(20)));\n",
+        "    driver.top_window()?.act::<method::ElementTap>\
+         (TapParams::new(Locator::identifier(\"break\")))?;\n",
     ] {
         assert!(written.contains(line), "{line}: {written}");
     }
@@ -656,7 +707,10 @@ fn a_failure_met_while_a_step_waits_in_vain_is_not_its_doing() {
     let options = CodegenOptions::new("it_breaks", "launch()");
     let written = explored.found[0].to_test(&options).expect("a test");
     assert!(
-        written.contains("    let _ = driver.top_window()?.locate(Locator::identifier(\"gone\"))"),
+        written.contains(
+            "    let _ = driver.top_window()?.act::<method::ElementTap>\
+             (TapParams::new(Locator::identifier(\"gone\"))"
+        ),
         "{written}"
     );
 }
@@ -676,7 +730,9 @@ fn a_window_that_closes_as_it_settles_leaves_the_one_below() {
     let within = Duration::from_millis(20);
     let tap = |driver: &mut Driver, name: &str| {
         let button = flui_driver::Locator::identifier(name);
-        let tapped = driver.top_window()?.locate(button).tap();
+        let tapped = driver
+            .top_window()?
+            .act::<method::ElementTap>(TapParams::new(button));
         tapped.map(drop)
     };
     driver.settle(within).expect("one window settles");
@@ -770,4 +826,217 @@ fn what_the_steps_came_to_is_kept_when_they_fail_no_more() {
         };
         assert_eq!(*message, format!("broken for the time {}", failed - 3));
     }
+}
+
+fn words(steps: &[Step]) -> Vec<String> {
+    steps.iter().map(ToString::to_string).collect()
+}
+
+/// A page keeps 10,000 bytes each time it is opened and a dialog none: the page is told with what it keeps,
+/// the way there and back, and the dialog as what comes to rest. Both are gone in one run of the app.
+#[test]
+fn a_page_that_keeps_something_each_time_is_told_from_one_that_does_not() {
+    let press: Press = |app, name| {
+        match name {
+            "page" => {
+                app.windows.push((2, vec!["back"]));
+                if let HeapReading::InUse { bytes } = &mut app.heap {
+                    *bytes += 10_000;
+                }
+            }
+            "dialog" => app.windows.push((2, vec!["cancel"])),
+            _ => drop(app.windows.pop()),
+        }
+        None
+    };
+    let explored = explore_and_repeat(&["page", "dialog"], press, 20, usize::MAX);
+    assert!(explored.is_clean(), "{explored}");
+    let mut told: Vec<_> = (explored.repeated.iter())
+        .map(|repeated| (words(&repeated.round), repeated.growth, repeated.heap.len()))
+        .collect();
+    told.sort_by(|one, other| one.0.cmp(&other.0));
+    let page = Growth::Steady {
+        bytes_per_round: 10_000,
+    };
+    let round = |on: [&str; 2]| on.map(|on| format!("tap element #{on}")).to_vec();
+    assert_eq!(
+        told,
+        [
+            (round(["dialog", "cancel"]), Growth::Settled, 9),
+            (round(["page", "back"]), page, 17),
+        ],
+        "{explored}"
+    );
+    assert!(
+        explored
+            .to_string()
+            .contains("about 9.8 KiB stay each time: tap element #page, then tap element #back"),
+        "{explored}"
+    );
+}
+
+/// A page and a dialog that break as either is opened by the seventeenth press of a run or later.
+const BREAKS_LATE: Press = |app, name| {
+    match name {
+        "page" | "dialog" if app.pressed >= 17 => app.failed(1),
+        "page" => app.windows.push((2, vec!["back"])),
+        "dialog" => app.windows.push((2, vec!["cancel"])),
+        _ => drop(app.windows.pop()),
+    }
+    None
+};
+
+/// A failure met at the first step takes longer to shorten than the search has, and leaves it its time: the
+/// app is started again for a second one.
+#[test]
+fn a_failure_leaves_the_search_its_time() {
+    const LASTING: Duration = Duration::from_millis(400);
+    let agents = RefCell::new(Vec::new());
+    let explored = Explore::new(|| {
+        // The runs that shorten it, and see three times how it fails.
+        if !agents.borrow().is_empty() {
+            std::thread::sleep(LASTING / 2);
+        }
+        let (agent, driver) = start(&["fail"], false, |app, _| {
+            app.failed(1);
+            None
+        })?;
+        agents.borrow_mut().push(agent);
+        Ok(driver)
+    })
+    .mix(TAPS)
+    .patience(Duration::from_millis(20))
+    .failures(2)
+    .lasting(LASTING)
+    .run()
+    .expect("the app is explored");
+    let (_, steps) = only(&explored);
+    assert_eq!(steps.len(), 1, "{explored}");
+    assert!(explored.launches > 1, "{explored}");
+}
+
+/// A failure that only the ninth opening brings is found by the rounds, and shortened as any other.
+#[test]
+fn a_failure_the_rounds_come_upon_is_found() {
+    let explored = explore_and_repeat(&["page"], BREAKS_LATE, 6, usize::MAX);
+    assert!(explored.steps <= 6, "the search stays short of it");
+    let (violation, steps) = only(&explored);
+    assert!(
+        matches!(violation, Violation::Failed { .. }),
+        "{violation:?}"
+    );
+    assert_eq!(steps.len(), 17, "{explored}");
+    assert!(explored.repeated.is_empty(), "{explored}");
+    assert_eq!(explored.ways_back, 1, "{explored}");
+}
+
+/// It is found, with all the steps that led to it, though the app does not start again: neither to shorten
+/// it nor for the way that is left.
+#[test]
+fn a_failure_of_the_rounds_outlives_the_app() {
+    let buttons = &["page", "dialog"];
+    let explored = explore_and_repeat(buttons, BREAKS_LATE, 6, 2);
+    assert_eq!(
+        explored.launches, 1,
+        "the second start is that of the rounds"
+    );
+    let (violation, _) = only(&explored);
+    assert!(
+        matches!(violation, Violation::Failed { .. }),
+        "{violation:?}"
+    );
+    assert_eq!(explored.found[0].runs, 0, "it was not shortened");
+    let why = explored.cut_short.as_deref();
+    assert!(
+        why.is_some_and(|why| why.contains("does not start again")),
+        "{why:?}"
+    );
+}
+
+/// The way to where a round begins is gone first, and what a deeper page keeps is told with that way.
+#[test]
+fn a_round_that_begins_on_another_page_is_told_with_the_way_there() {
+    let press: Press = |app, name| {
+        match name {
+            "page" => app.windows.push((2, vec!["more", "back"])),
+            "more" => {
+                app.windows.push((3, vec!["close"]));
+                if let HeapReading::InUse { bytes } = &mut app.heap {
+                    *bytes += 10_000;
+                }
+            }
+            _ => drop(app.windows.pop()),
+        }
+        None
+    };
+    let explored = explore_and_repeat(&["page"], press, 20, usize::MAX);
+    assert_eq!(explored.repeated.len(), 2, "{explored}");
+    let deeper = (explored.repeated.iter())
+        .find(|repeated| !repeated.way.is_empty())
+        .expect("one begins on the page");
+    assert_eq!(words(&deeper.way), ["tap element #page"]);
+    assert_eq!(
+        words(&deeper.round),
+        ["tap element #more", "tap element #close"]
+    );
+    assert_eq!(deeper.keeps(), Some(10_000), "{explored}");
+}
+
+/// Two windows that open one another lead to what shows the same, and not back: the
+/// windows it leaves open are no leak.
+#[test]
+fn a_window_like_the_one_below_is_no_way_back() {
+    let press: Press = |app, name| {
+        let next = u32::try_from(app.windows.len()).expect("few windows") + 1;
+        let other = if name == "one" { "other" } else { "one" };
+        app.windows.push((next, vec![other]));
+        if let HeapReading::InUse { bytes } = &mut app.heap {
+            *bytes += 10_000;
+        }
+        None
+    };
+    let explored = explore_and_repeat(&["one"], press, 6, usize::MAX);
+    assert!(explored.is_clean(), "{explored}");
+    assert!(explored.ways_back > 0, "it looks like one: {explored}");
+    assert!(explored.repeated.is_empty(), "{explored}");
+}
+
+/// An app that ends as it is asked for its heap went wrong, as one that ends under a step does.
+#[test]
+fn an_app_that_ends_between_two_rounds_is_a_failure() {
+    let press: Press = |app, name| {
+        match name {
+            "page" => app.windows.push((2, vec!["back"])),
+            _ => drop(app.windows.pop()),
+        }
+        app.ends_asked = app.pressed == 8;
+        None
+    };
+    let explored = explore_and_repeat(&["page"], press, 6, usize::MAX);
+    let [found] = explored.found.as_slice() else {
+        panic!("one failure: {explored}");
+    };
+    assert!(
+        matches!(found.violation, Violation::Ended { .. }),
+        "{explored}"
+    );
+    assert_eq!(found.first, 8, "{explored}");
+}
+
+/// An app that does not say what its heap holds is not gone round in, and that is told with the reason.
+#[test]
+fn an_app_that_reads_no_heap_says_why() {
+    let press: Press = |app, name| {
+        match name {
+            "unread" => app.windows.push((2, vec!["back"])),
+            _ => drop(app.windows.pop()),
+        }
+        None
+    };
+    let explored = explore_and_repeat(&["unread"], press, 20, usize::MAX);
+    assert_eq!(
+        explored.unread_heap.as_deref(),
+        Some("it allocates by itself")
+    );
+    assert!(explored.repeated.is_empty(), "{explored}");
 }

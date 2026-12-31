@@ -3,6 +3,8 @@
 
 mod anchor;
 mod animated_default_text_style;
+mod default_text_breaks;
+mod default_text_limits;
 mod default_text_style;
 mod edit_history;
 mod editing_text;
@@ -10,12 +12,14 @@ mod inline_content;
 mod linked_text;
 mod placeholder_press;
 mod primary_selection;
+mod replaced;
 mod rich_text;
 mod selection_area;
 mod selection_menu;
 mod selection_style;
 mod spelling;
 mod text;
+mod text_cut;
 
 mod controller;
 mod editable_text;
@@ -27,6 +31,9 @@ pub use anchor::{
 };
 pub use animated_default_text_style::AnimatedDefaultTextStyle;
 pub use controller::TextEditingController;
+pub use default_text_breaks::DefaultTextBreaks;
+pub(crate) use default_text_breaks::TextBreaks;
+pub use default_text_limits::DefaultTextLimits;
 pub(crate) use default_text_style::AmbientText;
 pub use default_text_style::DefaultTextStyle;
 pub use editable_text::{
@@ -50,7 +57,7 @@ pub use selection_menu::{
     DefaultSelectionControls, MagnifierInfo, PlainMagnifier, PopupOrigin, SelectionMagnifier,
     SelectionMenu, SelectionMenuPolicy, SelectionPopup, ToolbarItems, ToolbarItemsController,
     ToolbarItemsState, ToolbarPageStep, ToolbarPages, ToolbarPagesState, ToolbarPlacement,
-    ToolbarPlacementWatch, ToolbarSide,
+    ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold, ToolbarUnfoldState,
 };
 pub(crate) use selection_menu::{
     MagnifierChoice, MenuHost, MenuOpening, MenuSettings, ShowSelectionMenu, ToolbarAnchors,
@@ -58,4 +65,5 @@ pub(crate) use selection_menu::{
 };
 pub use selection_style::{DefaultSelectionStyle, SelectionStyle};
 pub use text::Text;
+pub use text_cut::TextCut;
 pub use text_field::{RawTextField, RawTextFieldState};

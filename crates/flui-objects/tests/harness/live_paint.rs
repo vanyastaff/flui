@@ -145,8 +145,8 @@ fn follows_its_live_color<T: RenderBox<ParentData = BoxParentData> + Inspect>(
 /// Red-check: a detached text keeps listening to its colour.
 /// ```diff
 /// src/text/live_color.rs
-/// -            live.subscription.detach(&mut failure);
-/// +            let _ = live;
+/// -            subscription.detach();
+/// +            subscription.forget();
 /// ```
 pub(crate) fn harness_paragraph_follows_its_live_color() {
     let text = RenderParagraph::new(TextSpan::new("named"), TextDirection::Ltr);

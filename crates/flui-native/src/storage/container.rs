@@ -40,6 +40,8 @@ pub(crate) struct BaseDirs {
     pub(crate) data: Option<PathBuf>,
     /// The user's local data folder (`dirs::data_local_dir`).
     pub(crate) local: Option<PathBuf>,
+    /// The user's folder for what may be lost (`dirs::cache_dir`).
+    pub(crate) cache: Option<PathBuf>,
 }
 
 /// The process's container: its sandbox, and on Windows its package.
@@ -183,6 +185,33 @@ pub(crate) fn data_dirs_in(container: &Container, app: &str, base: &BaseDirs) ->
         roaming: roaming.join(app),
         local: local.join(app),
     })
+}
+
+/// The folder of the application `app` in `container` for what may be lost:
+/// no backup takes it, and the system may empty it. `None` when the platform
+/// names none.
+pub(crate) fn cache_dir_in(container: &Container, app: &str, base: &BaseDirs) -> Option<PathBuf> {
+    let folder = match container {
+        Container::Sandbox(Confinement::Flatpak(flatpak)) => flatpak
+            .cache_home()
+            .map(Path::to_path_buf)
+            .or_else(|| base.cache.clone())?,
+        Container::Sandbox(Confinement::AppSandbox(sandbox)) => {
+            sandbox.home().join("Library").join("Caches")
+        }
+        Container::Sandbox(_) if base.cache == base.local => {
+            // Windows has one folder for both, and the store there is copied
+            // whole into a package's (`migrate`).
+            return Some(base.cache.as_ref()?.join(format!("{app}.cache")));
+        }
+        Container::Sandbox(_) => base.cache.clone()?,
+        #[cfg(any(windows, test))]
+        Container::Package { family_name } => (base.local.clone()?)
+            .join("Packages")
+            .join(family_name)
+            .join("LocalCache"),
+    };
+    Some(folder.join(app))
 }
 
 /// The most files a store copied into a package's folders holds; a larger
@@ -587,8 +616,8 @@ mod tests {
     use flui_platform::sandbox::{Confinement, FlatpakInfo};
 
     use super::{
-        BaseDirs, Container, MAX_MIGRATED_FILES, MAX_SWEPT, Migrated, Staging, data_dirs_in,
-        lock_migration, migrate, migrate_with, migration_lock, roots_after_migration,
+        BaseDirs, Container, MAX_MIGRATED_FILES, MAX_SWEPT, Migrated, Staging, cache_dir_in,
+        data_dirs_in, lock_migration, migrate, migrate_with, migration_lock, roots_after_migration,
     };
     use crate::storage::DataDirs;
     use crate::storage::FileStore;
@@ -684,6 +713,7 @@ mod tests {
         let base = BaseDirs {
             data: Some(absolute("user/data")),
             local: Some(absolute("user/local")),
+            cache: None,
         };
         let unconfined = detected(Vec::new(), &FlatpakInfo::Absent);
         assert_eq!(
@@ -755,6 +785,70 @@ mod tests {
             None,
             "no local data folder, no package folder"
         );
+    }
+
+    #[test]
+    fn what_may_be_lost_lies_in_the_containers_own_cache_folder() {
+        let base = BaseDirs {
+            data: Some(absolute("user/data")),
+            local: Some(absolute("user/local")),
+            cache: Some(absolute("user/cache")),
+        };
+        let info = FlatpakInfo::Present("[Application]\nname=org.example.App\n".to_owned());
+        let sandbox_home = absolute("user/Library/Containers/com.example.app/Data");
+        for (container, folder) in [
+            (
+                detected(Vec::new(), &FlatpakInfo::Absent),
+                absolute("user/cache"),
+            ),
+            (
+                detected(Vec::new(), &info),
+                absolute("user/.var/app/org.example.App/cache"),
+            ),
+            (
+                detected(
+                    vec![("XDG_CACHE_HOME", absolute("elsewhere").into())],
+                    &info,
+                ),
+                absolute("elsewhere"),
+            ),
+            (
+                detected(
+                    vec![
+                        ("APP_SANDBOX_CONTAINER_ID", "com.example.app".into()),
+                        ("HOME", sandbox_home.clone().into()),
+                    ],
+                    &FlatpakInfo::Absent,
+                ),
+                sandbox_home.join("Library").join("Caches"),
+            ),
+            (
+                Container::Package {
+                    family_name: "Example.App_8wekyb3d8bbwe".into(),
+                },
+                absolute("user/local")
+                    .join("Packages")
+                    .join("Example.App_8wekyb3d8bbwe")
+                    .join("LocalCache"),
+            ),
+        ] {
+            assert_eq!(
+                cache_dir_in(&container, "app", &base),
+                Some(folder.join("app")),
+                "{container:?}"
+            );
+        }
+        let unconfined = detected(Vec::new(), &FlatpakInfo::Absent);
+        assert_eq!(cache_dir_in(&unconfined, "app", &BaseDirs::default()), None);
+
+        // Windows: a package's first start copies the store's folder whole.
+        let one_for_both = BaseDirs {
+            cache: base.local.clone(),
+            ..base
+        };
+        let cache = cache_dir_in(&unconfined, "app", &one_for_both).expect("a folder");
+        let store = data_dirs_in(&unconfined, "app", &one_for_both).expect("a folder");
+        assert!(!cache.starts_with(&store.local), "{cache:?}");
     }
 
     #[test]

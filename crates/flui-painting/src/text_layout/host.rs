@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::fallback_chain::FallbackChain;
 use super::font_resolve;
-use super::system_fallback::{SystemFallback, ask_contained};
+use super::system_fallback::{FaceRef, SystemFallback, ask_contained};
 
 /// The host's installed faces, found by one fontdb scan, with the generic
 /// families and the fallback lists FLUI picks for them.
@@ -34,6 +34,41 @@ struct HostGenerics {
     monospace: String,
     cursive: String,
     fantasy: String,
+}
+
+/// Where Android keeps its fonts, the system's own first: `fontdb` names no
+/// directory there.
+#[cfg(target_os = "android")]
+const ANDROID_FONTS: [&str; 3] = ["/system/fonts", "/product/fonts", "/system_ext/fonts"];
+
+/// Loads every font installed on the host into `db`.
+fn load_installed(db: &mut fontdb::Database) {
+    #[cfg(not(target_os = "android"))]
+    db.load_system_fonts();
+    #[cfg(target_os = "android")]
+    for directory in ANDROID_FONTS {
+        db.load_fonts_dir(directory);
+    }
+}
+
+/// Loads the files `system` names that `db` does not hold: a host may fall
+/// back on a font outside its font directories, as Android does on an emoji
+/// font it updated (`/data/fonts`).
+fn load_named(db: &mut fontdb::Database, system: &SystemFallback) {
+    use fontdb::Source;
+
+    let scripts = system.scripts.iter().flat_map(|(_, faces)| faces);
+    for face in scripts.chain(&system.emoji).chain(&system.common) {
+        let FaceRef::File { path, .. } = face else {
+            continue;
+        };
+        let held = db.faces().any(|face| {
+            matches!(&face.source, Source::File(file) | Source::SharedFile(file, _) if file == path)
+        });
+        if !held && let Err(error) = db.load_font_file(path) {
+            tracing::debug!(%error, "a font the host falls back on cannot be read");
+        }
+    }
 }
 
 impl HostFonts {
@@ -64,10 +99,11 @@ impl HostFonts {
     #[must_use]
     pub fn scan_with(ask: impl FnOnce(&str) -> SystemFallback) -> Self {
         let mut db = fontdb::Database::new();
-        db.load_system_fonts();
+        load_installed(&mut db);
         let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_owned());
         tracing::debug!(faces = db.len(), locale, "scanned the host's fonts");
         let system = ask_contained(ask, &locale);
+        load_named(&mut db, &system);
         Self::from_database(db, &locale).with_system_fallback(system)
     }
 
@@ -234,10 +270,10 @@ impl HostFonts {
                     .iter()
                     .chain(&self.system.common)
                     .any(|named| match named {
-                        super::system_fallback::FaceRef::Family(family) => {
+                        FaceRef::Family(family) => {
                             face.families.iter().any(|(name, _)| name == family)
                         }
-                        super::system_fallback::FaceRef::File { path, index } => {
+                        FaceRef::File { path, index } => {
                             face.index == *index
                                 && matches!(&face.source, fontdb::Source::File(file)
                                 | fontdb::Source::SharedFile(file, _) if file == path)
@@ -348,7 +384,7 @@ impl fmt::Debug for HostData {
 
 #[cfg(test)]
 mod locale_tests {
-    use super::{FallbackChain, HostFonts, SystemFallback};
+    use super::{FaceRef, FallbackChain, HostFonts, SystemFallback};
 
     /// An answer given for another locale than the host's picks FLUI's
     /// tables for that locale too, as a rescan does, so a Japanese answer
@@ -364,6 +400,36 @@ mod locale_tests {
             FallbackChain::platform("en-US"),
             "the locales pick different Han lists"
         );
+    }
+
+    /// A face the host falls back on is there to be drawn with where no font
+    /// directory holds its file, once however often it is named.
+    #[test]
+    fn a_file_the_host_names_is_loaded() {
+        const FAMILY: &str = "FLUI Probe Arabic";
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/fonts/probe-arabic-ligature.ttf"
+        );
+        let named = || {
+            vec![FaceRef::File {
+                path: path.into(),
+                index: 0,
+            }]
+        };
+        let host = HostFonts::scan_with(|locale| {
+            SystemFallback::none(locale)
+                .with_script(
+                    super::super::system_fallback::ScriptCode::from_bytes(*b"Arab"),
+                    named(),
+                )
+                .with_emoji(named())
+        });
+        let held = host
+            .db
+            .faces()
+            .filter(|face| face.families.iter().any(|(name, _)| name == FAMILY));
+        assert_eq!(held.count(), 1);
     }
 }
 
