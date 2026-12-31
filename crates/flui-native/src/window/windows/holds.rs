@@ -83,6 +83,12 @@ impl WindowContext {
         super::cursor::let_go(locked);
         if locked {
             self.step(hwnd, WindowStep::PointerLocked(false));
+            // `hold_pointer` hid the cursor via `SetCursor(None)` and Win32
+            // sends no `WM_SETCURSOR` until the mouse moves. Restore it
+            // immediately while the cursor is over this window's client area.
+            if self.delivery.hovered() {
+                let _ = self.show_cursor();
+            }
         }
         true
     }

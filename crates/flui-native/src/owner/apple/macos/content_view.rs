@@ -101,6 +101,10 @@ pub(crate) trait ViewInput {
     /// its page, for the popup.
     fn popup_event(&self, view: &ContentView<'_>, popup: OnPopup, event: &NSEvent);
 
+    /// The window lost key status: cancel active contacts and gestures on its
+    /// primary surface and reset held native input state.
+    fn focus_lost(&self, view: &ContentView<'_>);
+
     /// The popup `id` leaves the screen: what is held or touched on it ends as cancelled.
     fn popup_closed(&self, view: &ContentView<'_>, id: PopupId);
 
@@ -311,6 +315,10 @@ impl ContentView<'_> {
     /// The view's text input.
     pub(crate) fn text(&self) -> &dyn ViewText {
         &*self.context().text
+    }
+
+    pub(crate) fn focus_lost(&self) {
+        self.context().input.focus_lost(self);
     }
 
     /// The user pressed where no part of the application hears it: a title bar it draws, for the

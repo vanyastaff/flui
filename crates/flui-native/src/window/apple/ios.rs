@@ -1330,6 +1330,21 @@ impl FluiView {
             }
             let events = self.ivars().input.borrow_mut().touch(&touch, phase, event);
             for event in events {
+                match &event {
+                    PlatformInput::Pointer(PointerEvent::Enter(signal))
+                        if signal.pointer.kind
+                            == flui_platform::input::pointer::PointerKind::Mouse =>
+                    {
+                        self.delivery().report_hover(true);
+                    }
+                    PlatformInput::Pointer(PointerEvent::Leave(signal))
+                        if signal.pointer.kind
+                            == flui_platform::input::pointer::PointerKind::Mouse =>
+                    {
+                        self.delivery().report_hover(false);
+                    }
+                    _ => {}
+                }
                 let up = match &event {
                     PlatformInput::Pointer(PointerEvent::Up(up)) => up.press(),
                     _ => None,
@@ -1372,6 +1387,24 @@ impl FluiView {
         self.with_input_frame(|| {
             let mut any = false;
             for event in events {
+                if self.window().is_none() {
+                    break;
+                }
+                match &event {
+                    PlatformInput::Pointer(PointerEvent::Enter(signal))
+                        if signal.pointer.kind
+                            == flui_platform::input::pointer::PointerKind::Mouse =>
+                    {
+                        self.delivery().report_hover(true);
+                    }
+                    PlatformInput::Pointer(PointerEvent::Leave(signal))
+                        if signal.pointer.kind
+                            == flui_platform::input::pointer::PointerKind::Mouse =>
+                    {
+                        self.delivery().report_hover(false);
+                    }
+                    _ => {}
+                }
                 if self.window().is_none() {
                     break;
                 }
@@ -2428,6 +2461,9 @@ impl IOSWindow {
         {
             self.native.get(marker).view.stop_key_repeat();
             failure.contain(|| self.locks.withdraw(self.id, marker));
+        }
+        if matches!(observation, Background | Detached) {
+            failure.contain(|| self.delivery.report_hover(false));
         }
         // Execution, visibility and focus are published in one revision.
         failure.contain(|| self.delivery.publish_state());

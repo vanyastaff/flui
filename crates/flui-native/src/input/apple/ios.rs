@@ -111,11 +111,11 @@ impl ViewTouches for TouchInputState {
     }
 }
 
-/// The primary Pencil: its hover and its contact are one contact, which keeps
-/// the reserved identity one.
+/// The primary Pencil: its hover and its contact share one native contact.
 const PENCIL: NativeContact = NativeContact(0);
-/// The indirect pointer (a trackpad or mouse cursor): one contact for every
-/// `UITouch` UIKit makes for it.
+/// The indirect pointer (a trackpad or mouse cursor): keeps the reserved
+/// identity one (`RESERVED_POINTER`) so trackpad scrolls and locked raw motion
+/// share its `PointerId` before and after cursor hover opens.
 const CURSOR: NativeContact = NativeContact(1);
 /// The trackpad's pinch and rotation, one session. A touch's contact is
 /// its address, which is never 2.
@@ -151,7 +151,7 @@ impl Default for TouchInputState {
             None,
         );
         Self {
-            contacts: ContactRegistry::new(clock).with_reserved_contact(PENCIL),
+            contacts: ContactRegistry::new(clock).with_reserved_contact(CURSOR),
             pencil_touch: None,
             cursor_button: None,
             scrolling: ScrollPhases::default(),
