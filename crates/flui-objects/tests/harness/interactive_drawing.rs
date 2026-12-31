@@ -13,7 +13,7 @@ use flui_layer::testing::inspect::tints_at;
 use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, TrackTime};
 use flui_objects::{
     FocusRingStyle, PaintOrder, RenderColoredBox, RenderInteractive, RenderListener,
-    RenderRepaintBoundary,
+    RenderRepaintBoundary, SurfaceOutline,
 };
 use flui_painting::DrawOp;
 use flui_painting::paint::Paint;
@@ -147,7 +147,8 @@ pub(crate) fn harness_interactive_draws_under_its_child_or_over_it() {
         differs: false,
         ..Ink::new(INK)
     };
-    let ringed = |order| control(Some(&ink), order).with_focus_ring(Some(FocusRingStyle::BUILT_IN));
+    let ring = (FocusRingStyle::BUILT_IN, SurfaceOutline::RECTANGLE);
+    let ringed = |order| control(Some(&ink), order).with_focus_ring(Some(ring));
 
     let mut run = mount(ringed(PaintOrder::UnderChild));
     assert_eq!(fills(&run), [INK, CHILD]);
@@ -163,9 +164,9 @@ pub(crate) fn harness_interactive_draws_under_its_child_or_over_it() {
     let ink_at = (commands.iter())
         .position(|command| matches!(&command.op, DrawOp::Rect { paint, .. } if paint.color == INK))
         .expect("the ink");
-    let ring = commands.iter().skip(ink_at + 1);
+    let over = commands.iter().skip(ink_at + 1);
     assert!(
-        ring.into_iter()
+        over.into_iter()
             .any(|command| matches!(command.op, DrawOp::DRRect { .. } | DrawOp::RRect { .. })),
         "the ring over the ink: {commands:?}"
     );
