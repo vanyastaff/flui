@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use flui_driver::protocol::perf::short_type_name;
+use flui_driver::protocol::perf::{BudgetSource, short_type_name};
 use flui_driver::protocol::timeline::WorkKind;
 use flui_driver::time_line::{Bar, Lane, Segment, TimeLine};
 
@@ -116,6 +116,12 @@ impl Sheet {
         let all = [worked, self.tracks.inputs_from_to()];
         let all = all.into_iter().flatten();
         all.reduce(|(began, ended), (from, to)| (began.min(from), ended.max(to)))
+    }
+
+    /// How long the display shows a frame, in microseconds, where the app told it.
+    pub(crate) fn period_us(&self) -> Option<f64> {
+        let (budget, from) = self.read.budget_us();
+        (from == BudgetSource::Display).then_some(budget)
     }
 
     /// Whether it was opened from a file, with no app that could go on with it.

@@ -61,9 +61,6 @@ pub(crate) struct Desk {
     pub(crate) said: Signal<Said>,
     /// The last frames of the window.
     pub(crate) strip: Signal<Option<Strip>>,
-    /// How long the display of the strip's window shows a frame, in microseconds, by itself: it
-    /// stays as the frames go by.
-    pub(crate) period: Signal<Option<(Stage, u64)>>,
     /// Whether the panes follow the app's frames.
     pub(crate) live: Signal<bool>,
     /// Whether the strip of the frames stands still under the pointer, which could not meet a
@@ -130,7 +127,6 @@ impl Desk {
             app: ctx.signal("app".into()),
             said: ctx.signal(Said::OfNode(Rc::new([]))),
             strip: ctx.signal(None),
-            period: ctx.signal(None),
             live: ctx.signal(true),
             is_held: ctx.signal(false),
             window: ctx.signal(None),

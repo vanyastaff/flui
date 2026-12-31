@@ -432,6 +432,41 @@ fn a_row_of_a_table_chooses_its_longest_bar() {
     );
 }
 
+/// The slowest frames stand first, each with what kept it and how late that made it for the display.
+#[test]
+fn the_slowest_frame_stands_first_with_what_kept_it() {
+    let (mut app, mut t) = recording();
+    app.put_on_display(Duration::from_millis(25));
+    a_slow_frame_among_others(&mut app, &mut t);
+    let chart = t.rect(&find::id("work"));
+    t.perform(&tap_at(LogicalPoint::new(chart.x + 5.0, chart.y + 5.0)));
+    t.press_keys(&["Home"]);
+    t.tap(&find::id("table-Slowest"));
+    t.pump_for(Duration::from_millis(100));
+    let told = find::text_containing(" frames took longer than the 25.00 ms of the display");
+    let told = t.read(&told).name.unwrap_or_default();
+    assert!(told.starts_with("1 of "), "one was slow: {told}");
+
+    let first = row(&mut t, 0);
+    assert!(first.starts_with("build"), "{first}");
+    assert!(first.contains("Tally, 4"), "{first}");
+    assert!(first.contains(" ms late"), "{first}");
+    // Nothing draws the window of this app, so nobody knows how long that takes.
+    assert!(
+        first.ends_with(" - -") || first.ends_with("-\n-"),
+        "{first}"
+    );
+    assert!(
+        !row(&mut t, 1).contains(" late"),
+        "the next one was in time"
+    );
+
+    t.tap(&find::id("row-0"));
+    t.pump_for(Duration::from_millis(100));
+    let told = chosen(&mut t);
+    assert!(told.starts_with("build Tally, 4"), "{told}");
+}
+
 /// What row `at` of the table says: its kind, its name and its numbers.
 fn row(t: &mut Tester, at: usize) -> String {
     t.read(&find::id(format!("row-{at}")))
