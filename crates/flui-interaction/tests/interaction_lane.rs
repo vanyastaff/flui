@@ -998,7 +998,9 @@ fn assert_capture_wake_failure(active_unwind: bool) {
             .focused(true)
             .with_redraw_hook(|| panic!("capture wake failure")),
     );
-    let capability: Rc<dyn flui_platform::PlatformWindow> = window.clone();
+    let wake_window = Rc::clone(&window);
+    let capability: Rc<dyn Fn()> =
+        Rc::new(move || flui_platform::PlatformWindow::request_redraw(&*wake_window));
     flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&capability));
     let held = Rc::new(RefCell::new(None::<PointerCapture>));
     let store = held.clone();

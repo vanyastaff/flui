@@ -578,6 +578,7 @@ impl UiRuntime {
     /// Detach owned frontiers after the guarded measurement fixpoint returned.
     pub fn take_text_sizing_frontiers(&self) -> Vec<TextSizingWork> {
         let mut work = Vec::new();
+        let mut reopened_transactions = false;
         for presentation in self.presentations.iter() {
             let now = presentation.clock().now();
             presentation.pipeline().with_mut(|owner| {
@@ -601,7 +602,8 @@ impl UiRuntime {
                 drop(state);
                 presentation.pipeline().withdraw_layout();
                 presentation.text_input().set_transaction_open(false);
-                let _ = presentation.text_input().run_deferred_grants();
+                self.anchor_owed.set(true);
+                reopened_transactions = true;
                 continue;
             }
             let export = matches!(saved.wait, Wait::Exportable)
@@ -632,6 +634,12 @@ impl UiRuntime {
             if service {
                 presentation.service_completion_segment();
             }
+        }
+        // When checked out by `OwnerHost`, `RuntimeLease::return_to_owner` runs
+        // `finish_checkout()` under `enter()` and `FirstPanic` right after this call.
+        // Direct standalone callers have no checkout tail, so run the commit anchor here.
+        if reopened_transactions && !self.owner_checkout_active.get() {
+            self.enter(UiRuntime::run_commit_anchor);
         }
         work
     }
@@ -682,7 +690,8 @@ impl UiRuntime {
             ) {
                 presentation.pipeline().withdraw_layout();
                 presentation.text_input().set_transaction_open(false);
-                let _ = presentation.text_input().run_deferred_grants();
+                self.anchor_owed.set(true);
+                self.enter(UiRuntime::run_commit_anchor);
             }
         }
         accepted

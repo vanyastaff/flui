@@ -7167,3 +7167,67 @@ fn a_prepared_drag_starts_only_for_a_platform_that_asks() {
         assert!(f.owner.take_pending_os_drags().is_empty());
     });
 }
+
+#[test]
+fn escalated_drag_exiting_one_window_preserves_serialized_payload_for_other_windows() {
+    in_lane(|f| {
+        let pres_a = f.presentation;
+        let pres_b = PresentationId::new_gen(9, flui_foundation::generation::Generation::FIRST);
+        let win_b = WindowId::try_from_raw(9).expect("win 9");
+        f.owner.attach_presentation(pres_b, win_b, f.hit.clone());
+
+        let _spot_a = f.spot("A", 0.0, 50.0, Some(COPY));
+        let spot_b = f.spot("B", 50.0, 100.0, Some(COPY));
+        let session = f.start_with(
+            desktop(),
+            AllowedActions::new(COPY, COPY),
+            None,
+            vec![DragItem::new().with_text("live serialized payload")],
+        );
+
+        assert_eq!(moved(&session, -10.0), MoveOutcome::Escalating);
+        let mut os = enter_one(f);
+        let offer = f.offer_for(&os);
+        let offer_id = offer.id();
+
+        // Enter then exit window A: retiring window A's `Incoming` must not wipe
+        // the shared `SessionData`'s serialized slots.
+        f.deliver(
+            pres_a,
+            DragDropEvent::Entered {
+                offer: offer.clone(),
+                allowed: COPY,
+                position: Some(Point::new(25.0, 10.0)),
+            },
+        );
+        f.deliver(pres_a, DragDropEvent::Exited { id: offer_id });
+
+        // The OS session's provider (sharing `Rc<SessionData>`) must still read the payload.
+        let payload = (os.provider)(RepresentationIndex(0))
+            .expect("exiting one window must not wipe serialized payload of a live shared drag");
+        assert!(
+            matches!(payload, TransferPayload::Text(ref text) if text == "live serialized payload"),
+            "unexpected payload: {payload:?}"
+        );
+
+        // Entering and dropping on window B must still succeed against the live session.
+        f.deliver(
+            pres_b,
+            DragDropEvent::Entered {
+                offer,
+                allowed: COPY,
+                position: Some(Point::new(75.0, 10.0)),
+            },
+        );
+        f.deliver(
+            pres_b,
+            DragDropEvent::Dropped {
+                id: offer_id,
+                action: COPY,
+                position: Some(Point::new(75.0, 10.0)),
+            },
+        );
+        assert_eq!(count(&f.log, "B:dropped COPY"), 1);
+        let _ = (spot_b, session);
+    });
+}

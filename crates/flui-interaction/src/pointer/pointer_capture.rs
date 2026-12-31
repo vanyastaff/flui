@@ -6,7 +6,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_platform::{PlatformWindow, input::pointer::PointerSource};
+use flui_platform::input::pointer::PointerSource;
 
 use super::PointerTarget;
 
@@ -47,7 +47,7 @@ pub(crate) struct ContactCapture {
     sequence: u64,
     status: RefCell<CaptureStatus>,
     deliveries: Cell<usize>,
-    wake: Option<Weak<dyn PlatformWindow>>,
+    wake: Option<Weak<dyn Fn()>>,
     /// The target feeding the arena member that won the continuing contact
     /// (ADR-0208 rule 5). Later packets reach it alone.
     owner: RefCell<Option<PointerTarget>>,
@@ -76,7 +76,7 @@ impl ContactCapture {
     pub(crate) fn new(
         pointer: PointerSource,
         sequence: u64,
-        wake: Option<Weak<dyn PlatformWindow>>,
+        wake: Option<Weak<dyn Fn()>>,
     ) -> Rc<Self> {
         Rc::new(Self {
             pointer,
@@ -202,12 +202,12 @@ impl ContactCapture {
             }
             *status = CaptureStatus::Released(target);
         }
-        let Some(window) = self.wake.as_ref().and_then(Weak::upgrade) else {
+        let Some(wake) = self.wake.as_ref().and_then(Weak::upgrade) else {
             return;
         };
         let mut failure = crate::close::ClosePanic::new();
-        failure.invoke(|| window.request_redraw());
-        failure.retire(window);
+        failure.invoke(|| wake());
+        failure.retire(wake);
         failure.finish();
     }
 }

@@ -11,7 +11,7 @@ use std::{
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{IdExhausted, IdMint, InputSequenceId, MonotonicClock};
-use flui_platform::{EventTime, PlatformWindow};
+use flui_platform::EventTime;
 use smallvec::SmallVec;
 
 use crate::events::CancelReason;
@@ -391,7 +391,7 @@ pub(crate) struct ObserverHub {
     /// Observers replaced or removed during a pass, destroyed after the call
     /// in flight.
     outgoing: RefCell<Vec<Rc<dyn GestureObserver>>>,
-    wake: RefCell<Option<Weak<dyn PlatformWindow>>>,
+    wake: RefCell<Option<Weak<dyn Fn()>>>,
     /// The arena's clock, read when a verdict is committed.
     clock: Option<Rc<dyn MonotonicClock>>,
     /// The first failure of that clock, raised by the arena operation once
@@ -446,8 +446,8 @@ impl ObserverHub {
         self.queue.borrow_mut().push_back(observation);
     }
 
-    pub(crate) fn set_wake(&self, window: Weak<dyn PlatformWindow>) {
-        *self.wake.borrow_mut() = Some(window);
+    pub(crate) fn set_wake(&self, wake: Weak<dyn Fn()>) {
+        *self.wake.borrow_mut() = Some(wake);
     }
 
     #[cfg(feature = "testing")]
@@ -558,14 +558,14 @@ impl ObserverHub {
     }
 
     fn request_wake(&self) {
-        let window = self.wake.borrow().as_ref().and_then(Weak::upgrade);
-        if let Some(window) = window {
-            // The wake may release the window's other owners, so this
+        let wake = self.wake.borrow().as_ref().and_then(Weak::upgrade);
+        if let Some(wake) = wake {
+            // The wake may release the wake's other owners, so this
             // reference can be the last: its drop is contained too. Both
-            // failures are the window's, and `woke` discards them.
+            // failures are the wake's, and `woke` discards them.
             let mut woke = FirstPanic::new();
-            let _: Option<()> = woke.contain(|| window.request_redraw());
-            woke.retire(window);
+            let _: Option<()> = woke.contain(|| wake());
+            woke.retire(wake);
         }
     }
 }

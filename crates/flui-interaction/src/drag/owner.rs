@@ -34,7 +34,7 @@ use super::sessions::{
 };
 use super::tracker::{DragRecord, DropTracker, Dropped, OwedWithdrawal, single_action};
 use super::view::{DragScope, DragView};
-use crate::close::ClosePanic;
+use crate::close::{CloseMode, ClosePanic};
 use crate::events::PointerKind;
 use crate::pointer::mouse_tracker::WeakMouseTracker;
 use crate::pointer::{HitTestEntry, HitTestHandle, LocalPayloadTarget, PointerCapture};
@@ -238,7 +238,7 @@ fn retire_path(path: &mut [HitTestEntry], failure: &mut ClosePanic) {
 /// The drag machinery of one UI runtime.
 pub struct DragOwner {
     shared: Shared,
-    source: Rc<dyn DragTransport>,
+    source: std::cell::RefCell<Option<Rc<dyn DragTransport>>>,
     wake: OwnerWake,
 }
 
@@ -268,9 +268,13 @@ impl DragOwner {
     ) -> Self {
         Self {
             shared: Rc::new(std::cell::RefCell::new(DragSessions::new(nonce, runtime))),
-            source,
+            source: std::cell::RefCell::new(Some(source)),
             wake,
         }
+    }
+
+    fn source(&self) -> Option<Rc<dyn DragTransport>> {
+        self.source.borrow().clone()
     }
 
     /// This owner issuing session identities from `mint`, so a test can reach the
@@ -377,57 +381,115 @@ impl DragOwner {
     /// [`detach_presentation`](Self::detach_presentation), and each drop is told to its source as it
     /// stands: failed where its target was not done by then, since nobody is left to conclude it.
     pub fn stop(&self) {
-        let mut failure = ClosePanic::new();
+        self.stop_with_mode(CloseMode::Ordinary);
+    }
+
+    /// Stop the drag owner under `mode`: in [`CloseMode::PreservingFailure`],
+    /// optional application callbacks (`DragObserver::ended`,
+    /// `DropReceiver::drag_left`) are skipped while required OS drop
+    /// conclusions still run under containment (ADR-0281 §3).
+    pub fn stop_with_mode(&self, mode: CloseMode) {
+        let mut failure = ClosePanic::for_rejection(mode);
         self.shared.borrow_mut().stopped = true;
-        // With `stopped` set, no new presentation, session, or offer can be
-        // admitted; the bounded loop still drains any presentation discovered
-        // across live entries and incoming hovers even when an earlier failure
-        // is already held or the thread is unwinding.
-        for _ in 0..64 {
-            let open: Vec<PresentationId> = {
-                let state = self.shared.borrow();
-                let mut presentations: Vec<PresentationId> = state
-                    .presentations
-                    .iter()
-                    .map(|open| open.presentation)
-                    .collect();
-                for (_, entry) in &state.entries {
-                    if matches!(
-                        entry.phase,
-                        DragPhase::Armed
-                            | DragPhase::InWindow { .. }
-                            | DragPhase::EscalationPending
-                    ) {
-                        if !presentations.contains(&entry.source) {
-                            presentations.push(entry.source);
-                        }
-                        if !presentations.contains(&entry.over) {
-                            presentations.push(entry.over);
+        let preserving = mode == CloseMode::PreservingFailure || std::thread::panicking();
+        if !preserving {
+            // On an ordinary stop, with `stopped` set so no new presentation,
+            // session, or offer can be admitted, drain every presentation
+            // discovered across live entries and incoming hovers even when an
+            // earlier sibling callback fails. In `PreservingFailure` or during
+            // an active unwind, optional callbacks are skipped and only
+            // required OS drop conclusions run below (ADR-0281 §3).
+            for _ in 0..64 {
+                let open: Vec<PresentationId> = {
+                    let state = self.shared.borrow();
+                    let mut presentations: Vec<PresentationId> = state
+                        .presentations
+                        .iter()
+                        .map(|open| open.presentation)
+                        .collect();
+                    for (_, entry) in &state.entries {
+                        if matches!(
+                            entry.phase,
+                            DragPhase::Armed
+                                | DragPhase::InWindow { .. }
+                                | DragPhase::EscalationPending
+                        ) {
+                            if !presentations.contains(&entry.source) {
+                                presentations.push(entry.source);
+                            }
+                            if !presentations.contains(&entry.over) {
+                                presentations.push(entry.over);
+                            }
                         }
                     }
-                }
-                for incoming in &state.incoming {
-                    if !presentations.contains(&incoming.presentation) {
-                        presentations.push(incoming.presentation);
+                    for incoming in &state.incoming {
+                        if !presentations.contains(&incoming.presentation) {
+                            presentations.push(incoming.presentation);
+                        }
                     }
+                    presentations
+                };
+                if open.is_empty() {
+                    break;
                 }
-                presentations
-            };
-            if open.is_empty() {
-                break;
-            }
-            for presentation in open {
-                failure.invoke(|| self.detach_presentation(presentation));
+                for presentation in open {
+                    failure.invoke(|| self.detach_presentation(presentation));
+                }
             }
         }
         let offers = std::mem::take(&mut self.shared.borrow_mut().offers);
+        let source = self.source();
         for offer in offers {
             let requests = &offer.record.requests;
-            if requests.has_dropped() {
+            if requests.has_dropped()
+                && let Some(source) = &source
+            {
                 let conclusion = requests.conclusion().unwrap_or(DropConclusion::Failed);
-                failure.invoke(|| self.source.conclude_drop(offer.id, conclusion));
+                failure.invoke(|| source.conclude_drop(offer.id, conclusion));
             }
+            failure.retire(offer);
         }
+        failure.retire(source);
+        failure.finish();
+    }
+
+    /// Retire every remaining session, pending OS drag, incoming hover, offer,
+    /// surface, and transport handle under containment so dropping the owning
+    /// runtime never runs application destructors inside uncontrolled drop glue
+    /// (ADR-0281 §3).
+    pub fn retire(&self) {
+        let mut failure = ClosePanic::new();
+        let (presentations, pending, incoming, offers, entries) = {
+            let mut state = self.shared.borrow_mut();
+            state.stopped = true;
+            state.held = None;
+            (
+                std::mem::take(&mut state.presentations),
+                std::mem::take(&mut state.pending),
+                std::mem::take(&mut state.incoming),
+                std::mem::take(&mut state.offers),
+                std::mem::take(&mut state.entries),
+            )
+        };
+        let source = self.source.borrow_mut().take();
+        for surface in presentations {
+            failure.retire(surface);
+        }
+        for (_, pending_drag) in pending {
+            failure.retire(pending_drag);
+        }
+        // Retire incoming hovers before entries so `entries` holds the last
+        // strong `Rc<SessionData>` when no external view survives.
+        for hover in incoming {
+            retire_incoming(hover, &mut failure);
+        }
+        for offer in offers {
+            failure.retire(offer);
+        }
+        for (_, entry) in entries {
+            retire_entry(entry, &mut failure);
+        }
+        failure.retire(source);
         failure.finish();
     }
 
@@ -650,10 +712,11 @@ impl DragOwner {
                         })
                 }
             };
-            if active {
+            if active && let Some(source) = self.source() {
                 let ticked = failure
-                    .invoke(|| parts.with_view(&self.source, |view| tracker.tick(view, now)))
+                    .invoke(|| parts.with_view(&source, |view| tracker.tick(view, now)))
                     .unwrap_or_default();
+                failure.retire(source);
                 // Owed whether or not a receiver failed in the tick, and kept until it is passed on.
                 if let Some(owed) = tracker.owed_withdrawal()
                     && failure.invoke(|| self.accepting_gone(hovered)).is_some()
@@ -708,7 +771,7 @@ impl DragOwner {
                     }
                 }
             }
-            failure.retire(parts);
+            parts.retire(&mut failure);
         }
         failure.invoke(|| self.conclude_resolved_drops());
         failure.finish();
@@ -760,9 +823,8 @@ impl DragOwner {
                             .incoming_mut(presentation, id)
                             .is_some_and(|incoming| !incoming.dropped)
                 };
-                if waiting {
-                    self.source
-                        .update_drop_feedback(id, DropFeedback { accept: None });
+                if waiting && let Some(source) = self.source() {
+                    source.update_drop_feedback(id, DropFeedback { accept: None });
                 }
             }
         }
@@ -1335,12 +1397,18 @@ impl DragOwner {
         let replaced = tracker.owed_withdrawal();
         // A failed hover still answers the OS with the tracker's actual post-
         // update acceptance before the failure propagates.
+        let Some(source) = self.source() else {
+            let mut failure = path_failure;
+            for hit in hits {
+                failure.retire(hit);
+            }
+            parts.retire(&mut failure);
+            failure.finish();
+            return;
+        };
         let mut failure = path_failure;
-        let _ = failure.invoke(|| {
-            parts.with_view(&self.source, |view| {
-                tracker.update(hits, view, position, None)
-            })
-        });
+        let _ = failure
+            .invoke(|| parts.with_view(&source, |view| tracker.update(hits, view, position, None)));
         let accepted = tracker.accepted_action();
         let answers = {
             let mut state = self.shared.borrow_mut();
@@ -1351,8 +1419,7 @@ impl DragOwner {
         if answers
             && failure
                 .invoke(|| {
-                    self.source
-                        .update_drop_feedback(id, DropFeedback { accept: accepted });
+                    source.update_drop_feedback(id, DropFeedback { accept: accepted });
                 })
                 .is_some()
         {
@@ -1361,7 +1428,8 @@ impl DragOwner {
                 tracker.withdrawal_passed_on(replaced);
             }
         }
-        failure.retire(parts);
+        failure.retire(source);
+        parts.retire(&mut failure);
         failure.finish();
     }
 
@@ -1412,20 +1480,26 @@ impl DragOwner {
                 // Another window already took this drop: leave this window's
                 // receivers without clobbering the accepted drop's conclusion.
                 let mut failure = ClosePanic::new();
-                failure.invoke(|| {
-                    parts.with_view(&self.source, |view| tracker.finish(view, None));
-                });
-                failure.retire(parts);
+                if let Some(source) = self.source() {
+                    failure.invoke(|| {
+                        parts.with_view(&source, |view| tracker.finish(view, None));
+                    });
+                    failure.retire(source);
+                }
+                parts.retire(&mut failure);
                 failure.finish();
             }
             DropAction::Deliver(tracker, parts) => {
                 // A receiver failing with the drop does not keep the OS from hearing how it ended,
                 // and stays the failure that propagates.
                 let mut failure = ClosePanic::new();
-                failure.invoke(|| {
-                    parts.with_view(&self.source, |view| tracker.finish(view, Some(action)));
-                });
-                failure.retire(parts);
+                if let Some(source) = self.source() {
+                    failure.invoke(|| {
+                        parts.with_view(&source, |view| tracker.finish(view, Some(action)));
+                    });
+                    failure.retire(source);
+                }
+                parts.retire(&mut failure);
                 // The OS is told once every request the target made from the drop has resolved.
                 failure.invoke(|| self.conclude_resolved_drops());
                 failure.finish();
@@ -1447,8 +1521,8 @@ impl DragOwner {
         };
         if known {
             self.conclude_resolved_drops();
-        } else {
-            self.source.conclude_drop(id, DropConclusion::Failed);
+        } else if let Some(source) = self.source() {
+            source.conclude_drop(id, DropConclusion::Failed);
         }
     }
 
@@ -1473,15 +1547,18 @@ impl DragOwner {
             state.incoming.remove(index)
         };
         let mut failure = ClosePanic::new();
-        if !incoming.dropped {
+        if !incoming.dropped
+            && let Some(source) = self.source()
+        {
             failure.invoke(|| {
                 let parts = ViewParts::of_incoming(&incoming);
-                parts.with_view(&self.source, |view| incoming.tracker.finish(view, None));
+                parts.with_view(&source, |view| incoming.tracker.finish(view, None));
             });
+            failure.retire(source);
         }
         // The offer's data may be the last owner of user values: it retires
         // here, outside the table's borrow.
-        failure.invoke(|| drop(incoming));
+        retire_incoming(incoming, &mut failure);
         // The offer outlives its hover: a dropped one is concluded, and one
         // no window hovers forgotten, once no request of it is in flight.
         failure.invoke(|| self.conclude_resolved_drops());
@@ -1520,18 +1597,24 @@ impl DragOwner {
             (done, hovers)
         };
         let mut failure = ClosePanic::new();
+        let source = self.source();
         for incoming in hovers {
-            if !incoming.dropped {
+            if !incoming.dropped
+                && let Some(source) = &source
+            {
                 failure.invoke(|| {
                     let parts = ViewParts::of_incoming(&incoming);
-                    parts.with_view(&self.source, |view| incoming.tracker.finish(view, None));
+                    parts.with_view(source, |view| incoming.tracker.finish(view, None));
                 });
             }
-            failure.invoke(|| drop(incoming));
+            retire_incoming(incoming, &mut failure);
         }
         for (id, conclusion) in done {
-            failure.invoke(|| self.source.conclude_drop(id, conclusion));
+            if let Some(source) = &source {
+                failure.invoke(|| source.conclude_drop(id, conclusion));
+            }
         }
+        failure.retire(source);
         failure.finish();
     }
 }
@@ -1568,7 +1651,7 @@ impl Drop for StartGuard<'_> {
         };
         if let Some(entry) = removed {
             let mut failure = ClosePanic::new();
-            failure.invoke(|| drop(entry));
+            retire_entry(entry, &mut failure);
             failure.finish();
         }
     }
@@ -1582,6 +1665,19 @@ pub(super) struct ViewParts {
     scope: DragScope,
     allowed: TransferActions,
     pointer: PointerKind,
+}
+
+impl ViewParts {
+    pub(super) fn retire(self, failure: &mut ClosePanic) {
+        let Self {
+            data, offer, scope, ..
+        } = self;
+        if let Some(data) = data {
+            SessionData::retire(data, failure);
+        }
+        failure.retire(offer);
+        failure.retire(scope);
+    }
 }
 
 impl ViewParts {
@@ -1853,7 +1949,7 @@ impl DragHandle {
                 failure.invoke(|| conclude(&shared, slot, id, DragOutcome::Cancelled));
             }
         }
-        failure.retire(parts);
+        parts.retire(&mut failure);
         failure.finish();
         match outcome {
             Some(DragOutcome::Dropped { action }) => Some(action),
@@ -2012,7 +2108,11 @@ impl Drop for DragSession {
                 DragPhase::Concluded { .. } => {
                     let removed = state.entries.try_remove(self.slot);
                     drop(state);
-                    drop(removed);
+                    if let Some(removed) = removed {
+                        let mut failure = ClosePanic::new();
+                        retire_entry(removed, &mut failure);
+                        failure.finish();
+                    }
                     return;
                 }
             }
@@ -2249,7 +2349,7 @@ fn move_session(
                                         "drag hit targets unavailable; keeping the last targets"
                                     );
                                 });
-                                failure.retire(parts);
+                                parts.retire(&mut failure);
                                 failure.retire(running.observer);
                                 failure.finish();
                                 return Ok(MoveOutcome::Tracking(running.accepted));
@@ -2263,7 +2363,7 @@ fn move_session(
                                 "drag hit test unavailable; keeping the last targets"
                             );
                         });
-                        failure.retire(parts);
+                        parts.retire(&mut failure);
                         failure.retire(running.observer);
                         failure.finish();
                         return Ok(MoveOutcome::Tracking(running.accepted));
@@ -2357,7 +2457,7 @@ fn move_session(
         }
         failure.retire(observer);
     }
-    failure.retire(parts);
+    parts.retire(&mut failure);
     failure.finish();
     Ok(outcome.unwrap_or(MoveOutcome::Tracking(accepted)))
 }
@@ -2418,7 +2518,7 @@ fn release_session(
     // A re-entrant callback inside `move_session` may have escalated the
     // session into the OS: once the OS owns it, release ends nothing here.
     if running.stage_system {
-        failure.retire(running.parts);
+        running.parts.retire(&mut failure);
         failure.finish();
         return Ok(None);
     }
@@ -2448,7 +2548,7 @@ fn release_session(
         drop_outcome(&running.tracker, action)
     });
     failure.invoke(|| conclude(shared, slot, id, outcome));
-    failure.retire(running.parts);
+    running.parts.retire(&mut failure);
     failure.finish();
     Ok(Some(outcome))
 }
@@ -2499,7 +2599,7 @@ fn leave_hovered(shared: &Shared, slot: usize, id: DragSessionId) {
     {
         failure.invoke(|| cursor.show(drag_cursor(running.tracker.is_over_receiver(), accepted)));
     }
-    failure.retire(running.parts);
+    running.parts.retire(&mut failure);
     failure.finish();
 }
 
@@ -2533,7 +2633,7 @@ fn cancel_session(shared: &Shared, slot: usize, id: DragSessionId) {
     // An observer failing to hear the end does not replace a receiver's
     // earlier failure.
     failure.invoke(|| conclude(shared, slot, id, DragOutcome::Cancelled));
-    failure.retire(running.parts);
+    running.parts.retire(&mut failure);
     failure.finish();
 }
 
@@ -2578,8 +2678,48 @@ fn conclude(shared: &Shared, slot: usize, id: DragSessionId, outcome: DragOutcom
         failure.invoke(|| cursor.hide());
     }
     // The entry may hold the last owner of the drag's values.
-    failure.retire(removed);
+    if let Some(removed) = removed {
+        retire_entry(removed, &mut failure);
+    }
     failure.finish();
+}
+
+fn retire_entry(entry: Entry, failure: &mut ClosePanic) {
+    let Entry {
+        data,
+        window,
+        hit_test,
+        capture,
+        observer,
+        cursor,
+        tracker,
+        ..
+    } = entry;
+    tracker.retire(failure);
+    failure.retire(tracker);
+    failure.retire(observer);
+    SessionData::retire(data, failure);
+    failure.retire(capture);
+    failure.retire(cursor);
+    failure.retire(hit_test);
+    failure.retire(window);
+}
+
+fn retire_incoming(incoming: Incoming, failure: &mut ClosePanic) {
+    let Incoming {
+        offer,
+        scope,
+        data,
+        tracker,
+        ..
+    } = incoming;
+    tracker.retire(failure);
+    failure.retire(tracker);
+    if let Some(data) = data {
+        SessionData::retire(data, failure);
+    }
+    failure.retire(offer);
+    failure.retire(scope);
 }
 
 /// The end hook an OS session's backend holds. It ends the session once:

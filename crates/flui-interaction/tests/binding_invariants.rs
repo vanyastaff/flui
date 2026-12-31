@@ -953,7 +953,8 @@ fn closed_binding_skips_hover_refresh_and_public_entry_points() {
                 .focused(true)
                 .with_redraw_hook(count_redraw),
         );
-        set_pointer_capture_wake(&binding, Rc::downgrade(&window));
+        let wake: Rc<dyn Fn()> = Rc::new(move || window.request_redraw());
+        set_pointer_capture_wake(&binding, Rc::downgrade(&wake));
 
         let drag = DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
             .on_start(|_| {})

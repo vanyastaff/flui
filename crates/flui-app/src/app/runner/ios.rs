@@ -313,7 +313,9 @@ where
     // next rebuild, a surface's next attempt). CADisplayLink drives visible
     // frames; owner wakes also keep native service and the host's work
     // deliverable between those frames.
-    super::host::route_wake_deadline(move || APP_RUNTIME.with(|slot| slot.borrow().next_wake()));
+    super::host::route_wake_deadline(move || {
+        APP_RUNTIME.with(|slot| slot.try_borrow().ok().and_then(|state| state.next_wake()))
+    });
 
     // 1. The window's measured geometry; its GPU slot is attached once the UI
     // runtime is installed (step 4).

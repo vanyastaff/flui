@@ -1242,12 +1242,10 @@ impl AppRuntime {
     /// mechanism existed.
     ///
     /// **Design-for-N (N UI runtimes on one loop thread):** iterates every
-    /// resident slot, same discipline as [`Self::installed_ui_runtime_phase`] —
-    /// a UI runtime currently checked out for dispatch (`slot.ui_runtime` is `None`)
-    /// contributes nothing to this call, which is correct: this is only
-    /// ever consulted from a loop's wake hook, after every dispatch for this
-    /// iteration has already returned and every UI runtime slot is back in
-    /// place.
+    /// resident slot, same discipline as [`Self::installed_ui_runtime_phase`]:
+    /// a UI runtime currently checked out for dispatch contributes nothing
+    /// while the owner turn runs (for example if a nested OS modal loop queries
+    /// the wake deadline), and the loop asks again once the checkout returns.
     ///
     /// A runtime that runs no frames has its deadlines in
     /// [`Self::turn_deadline`]: a window nobody sees is given no frame to serve
@@ -1255,20 +1253,16 @@ impl AppRuntime {
     ///
     /// Folds logical runtime, native text-sizing, window placement, desktop
     /// presentation deadlines and the raster work each window's frames serve
-    /// (`RasterHost::wake_deadline`). Logical runtime checkout must have
-    /// returned; desktop pacing metadata remains readable while a native frame
-    /// driver is leased. The wake hook of every window loop asks it.
+    /// (`RasterHost::wake_deadline`). If logical runtime checkout is busy, its
+    /// logical contribution is omitted (`None`); desktop pacing metadata
+    /// remains readable while a native frame driver is leased. The wake hook of
+    /// every window loop asks it.
     #[must_use]
     pub(super) fn next_wake(&self) -> Option<web_time::Instant> {
-        // A floor whose window the raster thread has settled and asked for
-        // its frame is that window's to serve: each runtime reads the rule its
-        // builder installed (`build_lending_ui_runtime`), as its half of what
-        // keeps the application from being idle does.
-        let runtime = self
-            .installed_host
-            .logical()
-            .next_wake()
-            .expect("BUG: wake deadline read before owner checkout returned");
+        // No deadline while an owner turn holds a runtime checked out (for
+        // example when a nested OS modal loop queries the wake deadline): the
+        // loop asks again once the turn finishes.
+        let runtime = self.installed_host.logical().next_wake().ok().flatten();
         #[cfg(all(
             not(target_os = "android"),
             not(target_os = "ios"),

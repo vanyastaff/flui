@@ -642,7 +642,8 @@ fn disarm_wake_cannot_make_an_old_up_retire_a_replacement_contact() {
     let clock = ManualClock::new();
     let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
     let window: Rc<dyn flui_platform::PlatformWindow> = Rc::new(wake_window());
-    flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&window));
+    let wake: Rc<dyn Fn()> = Rc::new(move || window.request_redraw());
+    flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&wake));
     let notices = Rc::new(Cell::new(0));
     let captured = Rc::clone(&notices);
     let recognizer = LongPressGestureRecognizer::builder(binding.arena().clone())
@@ -700,7 +701,8 @@ fn a_release_during_the_deadline_is_still_a_long_press() {
         let clock = ManualClock::new();
         let binding = GestureBinding::with_clock(Rc::new(clock.clone()));
         let window: Rc<dyn flui_platform::PlatformWindow> = Rc::new(wake_window());
-        flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&window));
+        let wake: Rc<dyn Fn()> = Rc::new(move || window.request_redraw());
+        flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&wake));
         let heard = Rc::new(RefCell::new(Vec::new()));
         let note = |word: &'static str| {
             let heard = Rc::clone(&heard);
@@ -745,8 +747,9 @@ fn a_wake_failure_destroys_the_last_backend_owner_before_unwind() {
     let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let window: Rc<dyn flui_platform::PlatformWindow> =
         Rc::new(wake_window().keeping(FailingDrop(Arc::clone(&drops))));
-    flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&window));
-    let owner = Rc::new(RefCell::new(Some(window)));
+    let wake: Rc<dyn Fn()> = Rc::new(move || window.request_redraw());
+    flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&wake));
+    let owner = Rc::new(RefCell::new(Some(wake)));
     let released = Rc::clone(&owner);
     WAKE_ACTION.with(|action| {
         *action.borrow_mut() = Some(Box::new(move || {

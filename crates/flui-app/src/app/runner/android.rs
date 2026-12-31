@@ -121,7 +121,7 @@ where
         // rebuild, a surface's next attempt). What a stopped activity still
         // has to do is the owner's turn's (`AppRuntime::turn_deadline`).
         super::host::route_wake_deadline(move || {
-            APP_RUNTIME.with(|slot| slot.borrow().next_wake())
+            APP_RUNTIME.with(|slot| slot.try_borrow().ok().and_then(|state| state.next_wake()))
         });
 
         // 1. Open window (wraps the existing ANativeWindow). `Ready` is

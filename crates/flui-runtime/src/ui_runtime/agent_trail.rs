@@ -62,6 +62,8 @@ impl ActTrail {
 pub(super) fn input_waits(state: &PresentationState) -> bool {
     flui_interaction::__runtime::has_pending_deadlines_snapshot(state.gestures())
         || state.gestures().has_pending_motion()
+        || (state.frame_commit_state() == crate::epoch::FrameCommitState::Committed
+            && state.gestures().has_pending_hover_refresh())
         || !state.held_pointer_input().borrow().is_empty()
 }
 

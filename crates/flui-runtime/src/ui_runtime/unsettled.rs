@@ -93,7 +93,10 @@ impl UiRuntime {
             // it serves nothing.
             let has_motion = |presentation: &PresentationState| {
                 !presentation.closing_requested.get()
-                    && presentation.gestures().has_pending_motion()
+                    && (presentation.gestures().has_pending_motion()
+                        || (presentation.frame_commit_state()
+                            == crate::epoch::FrameCommitState::Committed
+                            && presentation.gestures().has_pending_hover_refresh()))
             };
             if self.has_pending_due_work() {
                 // Due work is the runtime's (a task's deadline) or a presentation's (a retry, a

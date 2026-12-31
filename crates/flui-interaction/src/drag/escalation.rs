@@ -143,7 +143,7 @@ pub(super) fn leave_window(
     if let Some(cursor) = cursor {
         failure.invoke(|| cursor.hide());
     }
-    failure.retire(parts);
+    parts.retire(failure);
 }
 
 /// The serialized representations an OS session offers: the first of each

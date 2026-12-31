@@ -382,7 +382,7 @@ pub struct InvalidSamplingWindow;
 /// render hit-test entries and route tokens remain on the separate data plane.
 pub struct GestureBinding {
     close: CloseCoordinator,
-    capture_wake: RefCell<Option<std::rc::Weak<dyn flui_platform::PlatformWindow>>>,
+    capture_wake: RefCell<Option<std::rc::Weak<dyn Fn()>>>,
     contacts: PointerSequences,
     moves: MoveCoalescer,
     scrolls: ScrollSequences,
@@ -643,6 +643,7 @@ impl GestureBinding {
         // Ending a latch schedules no frame of its own, so ask for one, also
         // when the dispatch that ended it failed, unless the binding closed.
         if frozen && !self.close.is_closed() && !self.is_hover_frozen() {
+            self.mouse_tracker.note_hover_unfrozen();
             let _: Option<()> = first.contain(|| self.request_hover_refresh());
         }
         drop(hold);
@@ -659,16 +660,20 @@ impl GestureBinding {
         }
     }
 
-    /// Ask the window for a frame, whose ambient refresh brings hover up to
-    /// date. Without a window there is no frame driver to ask.
+    /// Ask the presentation's frame requester for a frame, whose ambient
+    /// refresh brings hover up to date. Without a requester there is no frame
+    /// driver to ask.
     fn request_hover_refresh(&self) {
-        let window = self
+        let wake = self
             .capture_wake
             .borrow()
             .as_ref()
             .and_then(std::rc::Weak::upgrade);
-        if let Some(window) = window {
-            window.request_redraw();
+        if let Some(wake) = wake {
+            let mut failure = crate::close::ClosePanic::new();
+            failure.invoke(|| wake());
+            failure.retire(wake);
+            failure.finish();
         }
     }
 
@@ -696,12 +701,9 @@ impl GestureBinding {
     // ========================================================================
     // ========================================================================
 
-    pub(crate) fn set_pointer_capture_wake(
-        &self,
-        window: std::rc::Weak<dyn flui_platform::PlatformWindow>,
-    ) {
-        self.arena.arena().set_deadline_wake(window.clone());
-        *self.capture_wake.borrow_mut() = Some(window);
+    pub(crate) fn set_pointer_capture_wake(&self, wake: std::rc::Weak<dyn Fn()>) {
+        self.arena.arena().set_deadline_wake(wake.clone());
+        *self.capture_wake.borrow_mut() = Some(wake);
     }
 
     pub(crate) fn deadlines_with_recovery(
@@ -1307,10 +1309,23 @@ impl GestureBinding {
         count
     }
 
-    /// Check whether direct/coalesced or resampled motion still needs a frame.
+    /// Check whether direct/coalesced motion, resampled motion, or a released
+    /// pointer capture still needs a frame.
     #[inline]
     pub fn has_pending_motion(&self) -> bool {
-        self.moves.has_queued() || self.contacts.has_pending_samples()
+        self.moves.has_queued()
+            || self.contacts.has_pending_samples()
+            || self.contacts.has_release_request()
+    }
+
+    /// Whether hover unfroze and still owes an ambient refresh pass on the
+    /// next frame.
+    #[inline]
+    #[must_use]
+    pub fn has_pending_hover_refresh(&self) -> bool {
+        !self.close.is_closed()
+            && !self.is_hover_frozen()
+            && self.mouse_tracker.has_pending_refresh()
     }
 
     /// Get the number of queued motion events across both canonical paths.

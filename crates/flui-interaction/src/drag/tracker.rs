@@ -76,6 +76,23 @@ pub(crate) struct DropTracker {
     record: DragRecord,
 }
 
+impl DropTracker {
+    /// Retire every entered and accepting receiver individually under `failure`
+    /// so dropping the tracker cannot run two panicking receiver destructors
+    /// inside one unwind (ADR-0281 §3).
+    pub(crate) fn retire(&self, failure: &mut crate::close::ClosePanic) {
+        let (entered, accepting) = {
+            let mut state = self.state.borrow_mut();
+            state.ended = true;
+            (std::mem::take(&mut state.entered), state.accepting.take())
+        };
+        for entry in entered {
+            failure.retire(entry);
+        }
+        failure.retire(accepting);
+    }
+}
+
 #[derive(Default)]
 struct TrackerState {
     /// Innermost first, as of the last move.

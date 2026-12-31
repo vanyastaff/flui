@@ -224,3 +224,174 @@ pub(crate) fn a_failed_withdrawal_outranks_a_subscriber_failing_after_the_sink_a
         "withdrawal failure"
     );
 }
+
+/// Dropping a `UiRuntime` concludes any pending OS drop with `DropConclusion::Failed` and
+/// retires held drag items/observers individually under containment.
+pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entries() {
+    use std::cell::RefCell;
+
+    use flui_interaction::drag::{DragItem, DragObserver, DragStart};
+    use flui_platform::transfer::drag::AllowedActions;
+
+    struct PendingDropTransport {
+        conclusions: RefCell<Vec<(DataTransferId, DropConclusion)>>,
+        pending_sender: RefCell<Option<flui_platform::transfer::data::TransferCompleter>>,
+    }
+
+    impl DragTransport for PendingDropTransport {
+        fn request(
+            &self,
+            _id: DataTransferId,
+            _representation: RepresentationIndex,
+            _limits: TransferLimits,
+        ) -> TransferRequest {
+            let (request, completer) = TransferRequest::pending();
+            *self.pending_sender.borrow_mut() = Some(completer);
+            request
+        }
+
+        fn update_drop_feedback(&self, _id: DataTransferId, _feedback: DropFeedback) {}
+
+        fn conclude_drop(&self, id: DataTransferId, conclusion: DropConclusion) {
+            self.conclusions.borrow_mut().push((id, conclusion));
+        }
+    }
+
+    struct RequestsOnDrop;
+
+    impl DropReceiver for RequestsOnDrop {
+        fn drag_entered(&self, _drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
+            DropFeedback {
+                accept: Some(TransferActions::COPY),
+            }
+        }
+        fn drag_moved(&self, _drag: &DragView<'_>, _at: DragPoint) -> DropFeedback {
+            DropFeedback {
+                accept: Some(TransferActions::COPY),
+            }
+        }
+        fn drag_left(&self, _drag: &DragView<'_>) {}
+        fn dropped(&self, drag: &DragView<'_>, _at: DragPoint, _action: TransferActions) {
+            let _ = drag.request(&TransferFormat::Text, TransferLimits::default());
+        }
+    }
+
+    struct PanickingDrop(Rc<Cell<usize>>, &'static str);
+
+    impl Drop for PanickingDrop {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+            std::panic::panic_any(self.1);
+        }
+    }
+
+    struct PanickingObserver(Rc<Cell<usize>>);
+
+    impl DragObserver for PanickingObserver {}
+
+    impl Drop for PanickingObserver {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+            std::panic::panic_any("observer drop failed");
+        }
+    }
+
+    let transport = Rc::new(PendingDropTransport {
+        conclusions: RefCell::new(Vec::new()),
+        pending_sender: RefCell::new(None),
+    });
+    let ui_runtime = UiRuntime::try_new(
+        test_window(),
+        1.0,
+        crate::runtime_services::RuntimeHostServices::new(
+            Arc::new(|| {}),
+            Arc::new(AtomicBool::new(false)),
+            &flui_painting::FontCollection::new(),
+            flui_scheduler::ClockSource::Platform,
+        )
+        .with_data_transfer(Rc::clone(&transport) as Rc<dyn DragTransport>),
+    )
+    .expect("runtime");
+    ui_runtime
+        .attach_root_widget(&SizedBox::new(10.0, 10.0))
+        .expect("root attaches");
+
+    let presentation = ui_runtime.presentation_id();
+    let offer_id = DataTransferId::new_gen(7, Generation::FIRST);
+    let drops = Rc::new(Cell::new(0_usize));
+    let _session = ui_runtime.enter(|ui_runtime| {
+        let target = ui_runtime
+            .interaction_lane
+            .dispatch_handle()
+            .register_local_payload(Rc::new(DropReceiverSlot(Rc::new(RequestsOnDrop))))
+            .expect("active lane");
+        let representations: Arc<[_]> = Arc::from(vec![
+            flui_platform::transfer::data::RepresentationDescriptor {
+                format: TransferFormat::Text,
+                declared_len: None,
+            },
+        ]);
+        let offer = DataTransferOffer::new(offer_id, representations);
+        let mut hit = move |_position, _kind| {
+            let mut result = HitTestResult::new();
+            result.add(
+                HitTestEntry::new(flui_foundation::RenderId::new(1))
+                    .metadata(HitMetadata::new(target.clone())),
+            );
+            Some(result.path().to_vec())
+        };
+        ui_runtime.drag.deliver(
+            presentation,
+            DragDropEvent::Entered {
+                offer,
+                allowed: TransferActions::COPY,
+                position: Some(Point::new(5.0, 5.0)),
+            },
+            &mut hit,
+        );
+        ui_runtime.drag.deliver(
+            presentation,
+            DragDropEvent::Dropped {
+                id: offer_id,
+                action: TransferActions::COPY,
+                position: Some(Point::new(5.0, 5.0)),
+            },
+            &mut hit,
+        );
+
+        let first_payload = PanickingDrop(Rc::clone(&drops), "first item drop failed");
+        let second_payload = PanickingDrop(Rc::clone(&drops), "second item drop failed");
+        let first_item = DragItem::new().with_value(first_payload);
+        let second_item = DragItem::new().with_value(second_payload);
+        let start = DragStart::new(
+            presentation,
+            vec![first_item, second_item],
+            AllowedActions::within(TransferActions::COPY),
+        )
+        .observer(Rc::new(PanickingObserver(Rc::clone(&drops))));
+        ui_runtime
+            .drag
+            .handle()
+            .start(start)
+            .expect("drag session starts")
+    });
+
+    // Drop the runtime without calling `stop_presentations`; catch any resumed destructor panic.
+    let result = catch_unwind(AssertUnwindSafe(move || {
+        drop(ui_runtime);
+    }));
+    assert!(
+        result.is_err(),
+        "retiring panicking drag destructors surfaces the first panic rather than aborting"
+    );
+    assert_eq!(
+        *transport.conclusions.borrow(),
+        vec![(offer_id, DropConclusion::Failed)],
+        "UiRuntime::drop must conclude pending OS drops with Failed"
+    );
+    assert_eq!(
+        drops.get(),
+        3,
+        "all panicking drag item and observer destructors must run individually under containment"
+    );
+}
