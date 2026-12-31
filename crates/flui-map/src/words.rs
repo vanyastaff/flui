@@ -823,7 +823,9 @@ impl Word {
         // A little line is left at both ends, for what a rounding takes.
         let spare = 1.0;
         let half = wide / 2.0 + spare;
-        [0.0, -half, half].into_iter().find_map(|aside| {
+        // A whole word aside it is clear of one that crosses the street there.
+        [0.0, -1.0, 1.0, -2.0, 2.0].into_iter().find_map(|halves| {
+            let aside = halves * half;
             let (from, to) = (far + aside - half, far + aside + half);
             if from < 0.0 || to > length {
                 return None;
@@ -868,6 +870,7 @@ impl Word {
         let height = self.letters.center().y;
         let start = 1.0 - self.letters.left();
         let (text, at) = self.text.along(&under, start, height)?;
+        room.fill(&takes);
         let halo = (self.halo.as_ref()).and_then(|(width, _)| text.halo(*width));
         Some(Standing {
             middle,

@@ -288,6 +288,50 @@ fn the_greatest_places_have_room_first() {
     }
 }
 
+/// Where two streets cross in the middle of both, one has its name there and the other beside it.
+///
+/// Red-check: the name of a street takes no room.
+/// ```diff
+/// src/words.rs
+/// -        room.fill(&takes);
+/// ```
+#[test]
+fn the_names_of_streets_that_cross_do_not() {
+    let streets = vec![
+        street("Rua da Prata", &[[0, 2048], [4096, 2048]]),
+        street("Rua do Ouro", &[[2048, 0], [2048, 4096]]),
+        street("Rua Augusta", &[[0, 0], [4096, 4096]]),
+    ];
+    let mut world = world(
+        &[(0, 0, 0)],
+        (vec![], streets),
+        camera(0.0, 0.0, 1.0),
+        style,
+    );
+    until(&mut world, &["Rua Augusta", "Rua da Prata", "Rua do Ouro"]);
+    world.until_quiet();
+    let pens = |word: &Word| -> Vec<Offset<f64>> {
+        // Between its two ends, the way it is written.
+        let way = word.ways[0];
+        let half = word.place.width().hypot(word.place.height()) / 2.0;
+        (-8..=8)
+            .map(|step| word.middle() + way * (half * f64::from(step) / 8.0))
+            .collect()
+    };
+    let shown = words(&mut world);
+    for (at, one) in shown.iter().enumerate() {
+        for other in &shown[at + 1..] {
+            let (ones, others) = (pens(one), pens(other));
+            let pairs = ones
+                .iter()
+                .flat_map(|a| others.iter().map(move |b| (*a - *b).distance()));
+            let nearest = pairs.fold(f64::MAX, f64::min);
+            // Letters are 12 high.
+            assert!(nearest > 10.0, "{} and {}: {nearest}", one.says, other.says);
+        }
+    }
+}
+
 /// A map that is turned over keeps its places upright, and its streets are read from the other end.
 ///
 /// Red-check: a street is read the way it was drawn.
