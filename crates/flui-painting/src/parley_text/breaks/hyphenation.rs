@@ -170,14 +170,15 @@ mod patterns {
         let is_unknown =
             |c: char| says_where_a_line_ends(c) || matches!(c, FIRST_ACCENT..='\u{36f}');
         let at = offset_in(token, word);
-        let digit_beside = token[..at].ends_with(char::is_numeric)
-            || token[at + word.len()..].starts_with(char::is_numeric);
+        let says_so = |c: char| c.is_numeric() || says_where_a_line_ends(c);
+        let is_held =
+            token[..at].ends_with(says_so) || token[at + word.len()..].starts_with(says_so);
         // `JavaScript` is a name, and `SEHENSWÜRDIGKEITEN` a word.
         let mut cased = word.chars();
         let has_a_capital_after_a_small_letter =
             cased.any(char::is_lowercase) && cased.any(char::is_uppercase);
         word.chars().nth(SHORTEST - 1).is_some()
-            && !digit_beside
+            && !is_held
             && !has_a_capital_after_a_small_letter
             && !word.contains(is_unknown)
     }
@@ -207,7 +208,7 @@ mod patterns {
         fn an_address_a_name_and_a_word_its_author_parted_stay_whole() {
             let text = "https://example www.example.com someone@example /usr/local/share \
                 C:\\Windows snake_cased JavaScript hundred42 42hundred inter\u{ad}national \
-                never\u{2060}parted cafe\u{301}teria word";
+                never\u{2060}parted 한국\u{2060}company cafe\u{301}teria word";
             let found: Vec<_> = words(text).map(|word| &text[word]).collect();
             assert_eq!(found, Vec::<&str>::new());
         }

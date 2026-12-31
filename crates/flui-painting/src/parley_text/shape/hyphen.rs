@@ -32,7 +32,7 @@ pub(in crate::parley_text) struct Hyphenated<'a> {
 impl Hyphenated<'_> {
     /// Whether a line may end with a hyphen its text does not show elsewhere.
     fn may_show_one(self) -> bool {
-        self.breaks.parted_words() > 0
+        self.breaks.may_part_a_word()
             || (self.breaks.shows_soft_hyphens() && self.text.contains(SOFT_HYPHEN))
     }
 

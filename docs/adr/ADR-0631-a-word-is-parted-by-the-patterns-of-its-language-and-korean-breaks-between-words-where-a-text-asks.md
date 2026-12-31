@@ -64,7 +64,8 @@ all of it. Apple's text system has the same rule as `NSLineBreakStrategyHangulWo
 
 Hangul is taken for the letters of an alphabet, as LB27 of UAX #14 has it for Korean broken at its spaces. So a bracket
 and a particle stay with their word, those of East Asian width too: `K팝(대중음악)을` and `《기생충》은` are one word each,
-where the `keep-all` of ICU4X lets a line end before and after the brackets.
+where the `keep-all` of ICU4X lets a line end before and after the brackets. After `!` and `?` a line may end: the next
+sentence often follows without a space.
 
 A word wider than its line is cut under each of them.
 
@@ -89,7 +90,7 @@ beside a digit, with a soft hyphen, U+200B or U+2060 of its own, with an accent 
 (U+0301; no pattern has one), and each part of an address (`https://…`, `a.b@c`,
 `path/to/file`, `snake_case`).
 
-A word is letters of one script: between two (`한국company`) a line ends by UAX #14, with no hyphen. The scripts of
+A word is letters of one script, and where UAX #14 lets a line end already, as in `한국company`, no hyphen is shown. The scripts of
 India part a word with nothing to show it, as `hypher` says of its language, and so does a line of them.
 
 ### §4. The hyphen

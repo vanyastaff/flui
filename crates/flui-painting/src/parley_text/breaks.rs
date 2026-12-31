@@ -69,6 +69,16 @@ impl Breaks {
                 tailored.extend(Tailored::new(byte, kind));
             });
         }
+        if !tailored.is_empty() {
+            // Where a line may end without them it goes on to, and shows nothing (`ＳＫcompany`): each
+            // place is told once.
+            let mut told = line_segmenter().segment_str(text).peekable();
+            tailored.retain(|place| {
+                let byte = place.byte as usize;
+                while told.next_if(|&told| told < byte).is_some() {}
+                told.peek() != Some(&byte)
+            });
+        }
         let of_hyphens = tailored.len();
         kept_places(paragraph.word_break, text, |byte| {
             tailored.extend(Tailored::new(byte, Kind::Kept));
@@ -96,10 +106,17 @@ impl Breaks {
         !(self.0.as_ref()).is_some_and(|tailoring| tailoring.hides_soft_hyphens)
     }
 
-    /// At how many places inside a word a line may end, with a hyphen its text does not hold.
+    /// At how many places inside a word a line may end that its text says nothing of.
     pub(super) fn parted_words(&self) -> usize {
         let tailored = self.tailored().iter();
-        tailored.filter(|place| place.kind == Kind::Hyphen).count()
+        tailored.filter(|place| place.kind != Kind::Kept).count()
+    }
+
+    /// Whether a line may end inside a word with a hyphen its text does not hold.
+    pub(super) fn may_part_a_word(&self) -> bool {
+        self.tailored()
+            .iter()
+            .any(|place| place.kind == Kind::Hyphen)
     }
 
     /// Whether a line that ends at `byte` ends inside a word, with a hyphen its text does not hold.
@@ -235,19 +252,18 @@ fn kept_places(word_break: WordBreak, text: &str, mut found: impl FnMut(usize)) 
     }
 }
 
-/// Whether `c` belongs to the word beside it: a bracket or a quotation mark, or what ends a sentence and
-/// may be of a name (`야후!`).
+/// Whether `c` is a bracket or a quotation mark, which belongs to the word beside it. What ends a sentence is
+/// not: the next one often follows without a space (`좋아요!감사합니다`).
 fn closes_or_opens(c: char) -> bool {
     use icu_properties::props::GeneralCategory as Category;
     let category = Properties::get(c).general_category();
-    matches!(c, '!' | '?' | '！' | '？')
-        || matches!(
-            category,
-            Category::OpenPunctuation
-                | Category::ClosePunctuation
-                | Category::InitialPunctuation
-                | Category::FinalPunctuation
-        )
+    matches!(
+        category,
+        Category::OpenPunctuation
+            | Category::ClosePunctuation
+            | Category::InitialPunctuation
+            | Category::FinalPunctuation
+    )
 }
 
 fn is_hangul(c: char) -> bool {

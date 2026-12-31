@@ -355,6 +355,42 @@ fn a_word_beside_another_script_is_parted_alone() {
     assert_eq!(inked(&beside).len(), "中国phone".chars().count());
 }
 
+/// A wide letter is of the script of the word past it, and a line ends between the two by rule. The place
+/// is told once, so those after it are told too.
+///
+/// Red-check: tell of the place twice.
+/// ```diff
+/// src/parley_text/breaks.rs
+/// -                told.peek() != Some(&byte)
+/// +                told.peek() != Some(&byte) || true
+/// ```
+#[test]
+fn a_place_a_line_may_end_at_already_is_told_once() {
+    let mut ctx = TextContext::new(&fonts());
+    let text = "ＳＫcompany international 中文字中文字";
+    let last = "ＳＫcompany international ".len();
+    let set = || hyphenated(TextSpan::new(text), "en").with_word_break(WordBreak::KeepAll);
+    let mut dragged = set();
+    let whole = dragged.max_intrinsic_width(&mut ctx).expect("measures");
+    let mut ends = Vec::new();
+    for step in 0..30 {
+        let width = whole - f64::from(step) * whole / 40.0;
+        dragged.layout(&mut ctx, 0.0, width).expect("lays out");
+        ends.extend(dragged.line_metrics().iter().map(|line| line.end_index));
+        let mut fresh = set();
+        fresh
+            .layout(&mut keeping_nothing(&fonts()), 0.0, width)
+            .expect("lays out");
+        let lines = |painter: &TextPainter| format!("{:?}", painter.line_metrics());
+        assert_eq!(lines(&dragged), lines(&fresh), "{width}");
+    }
+    assert!(ends.contains(&"ＳＫcompany interna".len()), "{ends:?}");
+    assert!(
+        !ends.iter().any(|end| (last + 1..text.len()).contains(end)),
+        "{ends:?}"
+    );
+}
+
 /// The scripts of India part a word and show nothing there.
 #[test]
 fn a_word_of_an_indian_script_is_parted_without_a_hyphen() {
