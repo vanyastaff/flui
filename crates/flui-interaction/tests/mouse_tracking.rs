@@ -1628,6 +1628,29 @@ fn ambient_probe_preserves_left_and_readmitted_source() {
     ambient_probe_cannot_replace_reentrant_physical_observation(false, 2);
 }
 
+/// A refresh made inside the hit test of another one reads newer trees, so what it found stands
+/// and the outer answer is dropped.
+fn a_refresh_inside_the_probe_of_another_stands() {
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let tracker = MouseTracker::new();
+    let log = Log::default();
+    lane.enter(|| {
+        let fresh = path(&[(52, logging_region(&handle, "fresh", &log))]);
+        let stale = path(&[(53, logging_region(&handle, "stale", &log))]);
+        tracker.update_with_motion(
+            &hover(MOUSE, PointerKind::Mouse, Offset::new(5.0, 5.0), 1),
+            PointerMotionKind::Hover,
+            &HitTestResult::new(),
+        );
+        tracker.refresh_devices(None, |_, _, _| {
+            tracker.refresh_devices(None, |_, _, _| fresh.clone());
+            stale.clone()
+        });
+    });
+    assert_eq!(take(&log), ["enter fresh 2"]);
+}
+
 fn removed_cursor_owner_failure_keeps_default_publication_deliverable() {
     let tracker = MouseTracker::new();
     let failed = Rc::new(Cell::new(false));
@@ -2072,6 +2095,10 @@ fn mouse_tracking_ordering_and_cursor_deferral() {
             (
                 "ambient probe window-left readmission",
                 ambient_probe_preserves_left_and_readmitted_source,
+            ),
+            (
+                "a refresh inside the probe of another stands",
+                a_refresh_inside_the_probe_of_another_stands,
             ),
             (
                 "ambient refresh preserves latest physical cursor owner",

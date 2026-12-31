@@ -12,6 +12,7 @@ The module is **off by default** so it never lands in release builds.
 |----------|----------------|
 | This crate's own tests / benches / examples | Automatic via the self `dev-dependency` with `features = ["testing"]` |
 | Downstream crates | `flui-rendering = { features = ["testing"] }` |
+| `testing::strategy`, the `proptest` strategies | `features = ["strategy"]`, which turns `testing` on |
 
 ```bash
 cargo test -p flui-rendering
@@ -223,11 +224,12 @@ assert_eq!(run.box_geometry(run.root()), Size::new(200.0, 200.0));
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderStack};
+use flui_rendering::layout::Mounted;
 use flui_rendering::parent_data::StackParentData;
 use flui_rendering::testing::{RenderTester, Probe, box_node};
 
 let run = RenderTester::mount(
-    box_node(RenderStack::new())
+    box_node(Mounted::new(RenderStack::new()))
         .child(box_node(RenderColoredBox::red(80.0, 80.0)).label("base"))
         .child(
             box_node(RenderColoredBox::green(20.0, 20.0))
@@ -448,35 +450,32 @@ assert_eq!(run.paint_panics()[0].render_object, "PanicPaintBox");
 
 #### Reading an overflow answer
 
-Overflow is a flag on the render object, not an error variant, and `flui_rendering::testing`
-has no reader for it: the boxes that answer it live in `flui-objects`. A test reads the
-object's own `has_visual_overflow()` through the run's owner:
+Overflow is an answer of the last layout, not an error. A test reads it off a snapshot, as the
+fact `has_visual_overflow`:
 
 ```rust
 use flui_objects::{RenderColoredBox, RenderWrap};
+use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{Probe, RenderTester, box_node};
 use flui_foundation::geometry::Size;
 
 let run = RenderTester::mount(
-    box_node(RenderWrap::new())
-        .label("wrap")
+    box_node(Mounted::new(RenderWrap::new()))
         .child(box_node(RenderColoredBox::red(40.0, 100.0))),
 )
 .with_size(Size::new(50.0, 50.0))
 .run_layout();
 
-let wrap = run
-    .owner()
-    .render_object::<RenderWrap>(run.id("wrap"))
-    .expect("the labelled node is the wrap");
-assert!(wrap.has_visual_overflow());   // a child 100 high in a box of 50
+let snapshot = run.render_snapshot();
+let wrap = snapshot.find_by_kind("RenderWrap").unique()?;
+assert!(wrap.fact_as::<bool>("has_visual_overflow")?);   // a child 100 high in a box of 50
 ```
 
-A box whose clip follows an `OverflowClip` answers `true` before its first layout and after
-a layout that failed, that a descendant degraded or whose size the walk refused: it then
-clips to the size it keeps. The rows of
+A box answers `true` after a layout that a descendant degraded: it then clips to the size it
+keeps. The boxes that keep an `OverflowClip` answer `true`
+before their first layout and after one that failed too. The rows of
 [`flui-objects/tests/harness/shown.rs`](../../flui-objects/tests/harness/shown.rs) read the
-answer this way for each such box.
+answer for each such box.
 
 ### Dogfood integration tests
 

@@ -34,7 +34,7 @@ use flui_protocol::record::{
 use flui_protocol::session::ClientRole;
 use flui_protocol::{native_recording, tree::WindowId};
 use flui_scheduler::ClockSource;
-use flui_view::__runtime::LeaseLines;
+use flui_view::__runtime::{LeaseId, LeaseLines};
 use smallvec::SmallVec;
 
 use super::UiRuntime;
@@ -44,6 +44,7 @@ use super::agent_lease::hold;
 use super::agent_serve::{Answer, Serve, ServeContext};
 use crate::input_record::InputRecord;
 use crate::input_tap::{InputTap, InputTapHandle};
+use crate::presentation::PresentationState;
 use crate::recording_wire::{Privacy, record_to_wire, start_to_wire};
 
 /// The most recordings one UI runtime holds at once, over all its windows' leases. One past it
@@ -553,6 +554,8 @@ pub(crate) struct RecordingHold {
     number: RecordingNumber,
     queue: Arc<RecordQueue>,
     tap: InputTapHandle,
+    /// Whether its reader keeps the calls of its client beside the rows.
+    beside_calls: bool,
 }
 
 impl RecordingHold {
@@ -570,6 +573,7 @@ impl RecordingHold {
             number: _,
             queue,
             tap,
+            beside_calls: _,
         } = self;
         if let Err(incomplete) = tap.finish_alone() {
             // A subscriber is user code, and a stop is answered after this.
@@ -633,6 +637,22 @@ impl UiRuntime {
             .fold((0, 0), |(all, observed), (a, o)| (all + a, observed + o))
     }
 
+    /// Whether input is recorded by a reader that would not hear of a call of `lease` of `state`:
+    /// a tap of the application, a recording of another lease, or one of this lease made without
+    /// [`beside_calls`](RecordParams::beside_calls), which promises the calls of its own lease only.
+    pub(super) fn records_input_past_the_calls_of(
+        &self,
+        state: &PresentationState,
+        lease: LeaseId,
+    ) -> bool {
+        let beside_calls = Self::with_leases(state, |leases| {
+            (leases.recordings_of(lease).iter())
+                .filter(|hold| hold.beside_calls && hold.tap.is_registered())
+                .count()
+        });
+        self.input_taps.registered() > beside_calls.unwrap_or(0)
+    }
+
     /// Hands this runtime's recordings of the `native` layer (ADR-0288 §11) the lines of the
     /// host's native journal, which `lines` fans out. A host makes one [`NativeLines`] for its
     /// backend, installs the journal with it before it creates the platform, and attaches it to
@@ -655,6 +675,13 @@ impl Serve for method::RecordingStart {
             return Answer::Now(Err(refused));
         }
         let runtime = ctx.runtime;
+        if super::agent_emulation::emulates(runtime) {
+            return Answer::Now(Err(AgentError::RecordingAndEmulation {
+                reason: "a window of the application is emulated, which a recording's replay would not \
+                         know of; end the emulation first (emulation.set_preferences with no \
+                         preferences)",
+            }));
+        }
         let native_lines = if params.layers.contains(&RecordLayer::Native) {
             let Some(lines) = runtime.native_lines.borrow().clone() else {
                 return Answer::Now(Err(AgentError::NotSupported {
@@ -710,7 +737,12 @@ impl Serve for method::RecordingStart {
         if let Some(native) = &native_lines {
             native.join(&queue, privacy);
         }
-        let hold = RecordingHold { number, queue, tap };
+        let hold = RecordingHold {
+            number,
+            queue,
+            tap,
+            beside_calls: params.beside_calls,
+        };
         // The table holds it before the answer goes: an answer nobody takes leaves it writing to
         // the lease's stream, listed among the lease's holds.
         if let Err(error) = ctx.held.keep(hold) {

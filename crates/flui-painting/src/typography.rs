@@ -32,4 +32,4 @@ pub use text_language::{InvalidTextLanguage, TextLanguage};
 pub use text_metrics::*;
 pub use text_spans::*;
 pub use text_style::*;
-pub use text_wrap::TextWrap;
+pub use text_wrap::{TextWrap, WordBreak};

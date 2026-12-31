@@ -3,7 +3,8 @@
 use flui::painting::typography::{FontWeight, TextOverflow, TextStyle};
 use flui::prelude::*;
 
-use crate::desk::{Desk, Status};
+use super::skin::Toggle;
+use crate::desk::{Desk, Status, Tab};
 use crate::tree::{Listed, Stage, TreeKind};
 
 /// The bar over the panes.
@@ -18,8 +19,8 @@ impl StatelessView for Bar {
         Padding::symmetric(12.0, 6.0).child(
             Row::new((
                 Expanded::new(Standing { desk: desk() }),
+                TabChoice { desk: desk() },
                 WindowChoice { desk: desk() },
-                TreeChoice { desk: desk() },
                 Following { desk: desk() },
             ))
             .spacing(16.0)
@@ -73,7 +74,7 @@ impl StatelessView for WindowChoice {
         let now = self.desk.look.scene.get(ctx);
         let scene = now.scene().ok();
         let windows = scene.map_or(&[][..], |scene| &scene.windows);
-        let choices: Vec<FilterChip> = scene
+        let choices: Vec<Toggle> = scene
             .iter()
             .filter(|_| windows.len() > 1)
             .flat_map(|scene| {
@@ -87,32 +88,33 @@ impl StatelessView for WindowChoice {
             })
             .map(|(stage, is_read)| {
                 let desk = self.desk.clone();
-                FilterChip::new(Text::new(format!("Window {}", stage.window)))
+                Toggle::new(Text::new(format!("Window {}", stage.window)))
                     .identifier(format!("window-{}", stage.window))
                     .selected(is_read)
                     .on_selected(move |ctx, _| desk.look_into(ctx, stage))
             })
             .collect();
         Row::new(choices)
-            .spacing(6.0)
+            .spacing(2.0)
             .main_axis_size(MainAxisSize::Min)
     }
 }
 
 /// The four trees, and which of the widgets are listed.
 #[derive(Clone, PartialEq, StatelessView)]
-struct TreeChoice {
-    desk: Desk,
+pub(super) struct TreeChoice {
+    pub(super) desk: Desk,
 }
 
 impl StatelessView for TreeChoice {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let looked_at = self.desk.look.tree.get(ctx);
-        let mut choices: Vec<FilterChip> = TreeKind::ALL
-            .into_iter()
+        let mut choices: Vec<Toggle> = TreeKind::ALL
+            .iter()
+            .copied()
             .map(|kind| {
                 let desk = self.desk.clone();
-                FilterChip::new(Text::new(kind.name()))
+                Toggle::new(Text::new(kind.name()))
                     .identifier(format!("tree-{}", kind.name()))
                     .selected(kind == looked_at)
                     .on_selected(move |ctx, _| desk.look.list(ctx, kind))
@@ -121,7 +123,7 @@ impl StatelessView for TreeChoice {
         if looked_at == TreeKind::Widgets {
             let widgets = self.desk.look.widgets;
             choices.push(
-                FilterChip::new(Text::new("Library widgets"))
+                Toggle::new(Text::new("Library widgets"))
                     .identifier("library-widgets")
                     .selected(widgets.get(ctx) == Listed::All)
                     .on_selected(move |ctx, all| {
@@ -129,9 +131,8 @@ impl StatelessView for TreeChoice {
                     }),
             );
         }
-        Row::new(choices)
-            .spacing(6.0)
-            .main_axis_size(MainAxisSize::Min)
+        // They stand over the narrowest pane, which may not hold them all in a line.
+        Padding::symmetric(8.0, 5.0).child(Wrap::new(choices).spacing(2.0).run_spacing(2.0))
     }
 }
 
@@ -144,9 +145,35 @@ struct Following {
 impl StatelessView for Following {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let desk = self.desk.clone();
-        FilterChip::new(Text::new("Live"))
+        Toggle::new(Text::new("Live"))
+            .mark(Color::from_argb(0xFF56_C596))
             .identifier("live")
             .selected(self.desk.live.get(ctx))
             .on_selected(move |ctx, live| desk.follow_frames(ctx, live))
+    }
+}
+
+/// Which panes are shown: those that look at the window, or the time line of its work.
+#[derive(Clone, PartialEq, StatelessView)]
+struct TabChoice {
+    desk: Desk,
+}
+
+impl StatelessView for TabChoice {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let shown = self.desk.tab.get(ctx);
+        let choices: Vec<Toggle> = [(Tab::Inspect, "Inspect"), (Tab::Work, "Time line")]
+            .into_iter()
+            .map(|(tab, name)| {
+                let chosen = self.desk.tab;
+                Toggle::new(Text::new(name))
+                    .identifier(format!("tab-{name}"))
+                    .selected(tab == shown)
+                    .on_selected(move |ctx, _| chosen.set(ctx, tab))
+            })
+            .collect();
+        Row::new(choices)
+            .spacing(2.0)
+            .main_axis_size(MainAxisSize::Min)
     }
 }

@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    painter::{ChunkScope, ChunkStart},
+    painter::{Above, ChunkScope, ChunkStart},
     record::{
         budget::ScopeFault,
         cache::{CachePolicy, ChunkOrigin, ChunkSlot},
@@ -162,6 +162,7 @@ pub(crate) fn record_pass(
         counters: RasterCounters::default(),
         reads,
         left_out,
+        cull,
     };
     if let Some((_, placed, _)) = &page {
         recorder.backend.enter_layer(placed);
@@ -192,6 +193,8 @@ struct Recorder<'a, 'b> {
     counters: RasterCounters,
     reads: CachePolicy,
     left_out: &'a mut LeftOutTally,
+    /// What the pass is culled by, in the pixels of the window; `None` for the page of a popup.
+    cull: Option<Rect<f64>>,
 }
 impl Recorder<'_, '_> {
     /// Records what is drawn over the popups on the page of `view`'s, which is laid out over
@@ -285,9 +288,11 @@ impl Recorder<'_, '_> {
     /// Records `chunk`, or replays the recording the cache keeps of it.
     fn record_chunk(&mut self, site: Site<'_>, chunk: &Chunk) {
         let painter = self.backend.painter_mut();
+        let above = painter.go_beneath(chunk.commands());
         let ChunkStart::Record(scope) = painter.begin_chunk(chunk, self.reads) else {
             self.counters.recording_cache_hits =
                 self.counters.recording_cache_hits.saturating_add(1);
+            self.come_up(above);
             return;
         };
         let drawn_at = site.key().filter(|_| chunk.draws_a_native_view());
@@ -313,15 +318,25 @@ impl Recorder<'_, '_> {
             }
             Some(fault) => self.leave_out(site, fault, bounds),
         }
+        self.come_up(above);
     }
 
     /// Records `list`, of which no recording is kept, in a scope of its own (ADR-0463 §1).
     fn record_list(&mut self, site: Site<'_>, list: &DisplayList) {
+        let above = self.backend.painter_mut().go_beneath(list);
         let scope = self.backend.painter_mut().begin_list();
         dispatch_commands(list, self.backend);
         match scope.finish(self.backend.painter_mut(), None) {
             None => (self.backend.painter_mut()).note_recorded_chunk(list.bounds()),
             Some(kind) => self.leave_out(site, kind, list.bounds()),
+        }
+        self.come_up(above);
+    }
+
+    /// Puts back the panes a list was recorded beneath, if it was.
+    fn come_up(&mut self, above: Option<Above>) {
+        if let Some(above) = above {
+            self.backend.painter_mut().come_up(above);
         }
     }
 
@@ -340,7 +355,7 @@ impl Recorder<'_, '_> {
                 self.record_list(site, picture.picture());
                 return Step::Descend;
             }
-            Layer::DecorationMotion(layer) => {
+            Layer::PictureMotion(layer) => {
                 let at = self.backend.painter_mut().track_time();
                 self.record_list(site, &layer.picture_at(at));
                 return Step::SkipSubtree;
@@ -429,10 +444,9 @@ impl Recorder<'_, '_> {
         for half in [GroupHalf::Covered, GroupHalf::Drawn] {
             self.backend.painter_mut().begin_half(half);
             if self.enter(site, item) == Step::Descend {
-                // Not culled: the layer cuts what it holds to the pixels it may change. The room of
-                // the walk around this one is in use.
+                // Culled as the walk around it, whose room is in use.
                 let mut scratch = WalkScratch::default();
-                walk_scene_with_scratch(version, Some(at), None, &mut scratch, self);
+                walk_scene_with_scratch(version, Some(at), self.cull, &mut scratch, self);
                 self.exit(site, item);
             }
             self.backend.painter_mut().end_half();
@@ -474,8 +488,9 @@ impl Recorder<'_, '_> {
             for clip in &clips {
                 self.backend.enter_layer(clip);
             }
-            // Not culled: the clips cut what it holds to the pixels it may change.
-            walk_scene_with_scratch(version, Some(plane), None, &mut scratch, self);
+            // Culled as the walk around it: glass on the plane would read ink that shows nowhere, and
+            // a change of that ink damages nothing.
+            walk_scene_with_scratch(version, Some(plane), self.cull, &mut scratch, self);
             self.backend.flush_active_transform();
             for clip in clips.iter().rev() {
                 self.backend.exit_layer(clip);

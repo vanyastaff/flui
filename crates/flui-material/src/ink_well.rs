@@ -910,7 +910,7 @@ impl ViewState<InkWell> for InkWellState {
             node = node.semantics(description.clone());
         }
         if view.focus_indicator == FocusIndicator::Ring {
-            node = node.focus_ring();
+            node = node.focus_ring(view.shape.outline());
         }
         if interactive {
             node = node.tap(Rc::clone(&self.tap));

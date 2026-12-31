@@ -83,11 +83,11 @@ pub(super) const PAGE: Page = Page {
     stories: &[
         Story {
             name: "Folders with the first expanded: tap a folder to toggle it",
-            build: || folders(32.0, std::time::Duration::from_millis(150)),
+            build: || folders(44.0, std::time::Duration::from_millis(150)),
         },
         Story {
             name: "The same folders toggling at once",
-            build: || folders(32.0, std::time::Duration::ZERO),
+            build: || folders(44.0, std::time::Duration::ZERO),
         },
     ],
 };

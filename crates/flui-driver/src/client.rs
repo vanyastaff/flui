@@ -50,6 +50,10 @@ impl Connection for Driver {
         typed_call::<M>(self, params).map_err(|error| call_error(self, Some(window), error))
     }
 
+    fn give_back<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError> {
+        self.outlasting_interrupts(|driver| Connection::call::<M>(driver, params))
+    }
+
     fn wait(&mut self, condition: &Condition, limit: Duration) -> Result<WaitOutcome, CallError> {
         let window = self
             .connection_window()
@@ -76,6 +80,10 @@ impl Connection for Driver {
     fn now(&self) -> ClockReading {
         // The driver reads no frame number it could hold exact.
         ClockReading::new(self.clock(), self.virtual_clock())
+    }
+
+    fn is_withdrawn(&self) -> bool {
+        self.is_interrupted()
     }
 
     /// None of them: a device holds no exact frame to settle or audit at, and its ledger and its

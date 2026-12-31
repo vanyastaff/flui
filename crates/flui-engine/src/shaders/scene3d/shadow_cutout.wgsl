@@ -17,6 +17,7 @@ var base_color_tex: texture_2d<f32>;
 struct CutoutVertexInput {
     @location(0) position: vec3<f32>,
     @location(3) uv: vec2<f32>,
+    @location(14) color: vec4<f32>,
 }
 
 // Of a `MeshInstance`, stepped per instance.
@@ -34,6 +35,7 @@ struct CutoutVertexOutput {
     @location(0) uv: vec2<f32>,
     // x = the alpha every texel is multiplied by, y = the cutoff
     @location(1) @interpolate(flat) alpha: vec2<f32>,
+    @location(2) vertex_alpha: f32,
 }
 
 @vertex
@@ -42,6 +44,7 @@ fn vs_main(in: CutoutVertexInput, instance: CutoutInstanceInput) -> CutoutVertex
     let model = mat4x4<f32>(instance.model_col0, instance.model_col1, instance.model_col2, instance.model_col3);
     out.clip_pos = shadow_view.view_proj * (model * vec4<f32>(in.position, 1.0));
     out.uv = in.uv;
+    out.vertex_alpha = in.color.a;
     out.alpha = vec2<f32>(instance.base_alpha, instance.cutoff);
     return out;
 }
@@ -50,7 +53,7 @@ fn vs_main(in: CutoutVertexInput, instance: CutoutInstanceInput) -> CutoutVertex
 // the atlas would cast nothing. The comparison of the shadow averages what the texels missed.
 @fragment
 fn fs_main(in: CutoutVertexOutput) {
-    let alpha = textureSampleLevel(base_color_tex, mat_sampler, in.uv, 0.0).a * in.alpha.x;
+    let alpha = textureSampleLevel(base_color_tex, mat_sampler, in.uv, 0.0).a * in.alpha.x * in.vertex_alpha;
     if (alpha < in.alpha.y) {
         discard;
     }

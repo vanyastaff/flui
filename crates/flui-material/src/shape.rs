@@ -28,14 +28,8 @@ use flui_sdk::{
 /// change; a `ShapeBorder`-equivalent open trait is a larger, deliberately
 /// deferred design (see the crate-level scope note in `material.rs`).
 ///
-/// # Named deferral: `OutlinedBorder` sides
-///
-/// A full `ShapeBorder`/`OutlinedBorder` hierarchy also carries a
-/// `BorderSide` (stroke color/width/style) rendered on top of the fill.
-/// [`MaterialShape`] is fill-and-clip-only — no
-/// side is drawn. `Material.shape`'s border painting is deferred to when a
-/// component actually needs an outlined surface (M3's `OutlinedButton`,
-/// not yet built).
+/// A shape says nothing of a line along it: that is the surface's own
+/// [`Material::side`](crate::material::Material::side).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum MaterialShape {

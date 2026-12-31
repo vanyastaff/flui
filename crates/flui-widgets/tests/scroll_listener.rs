@@ -211,7 +211,7 @@ fn a_listener_hears_a_wheel_notch_as_a_scroll() {
     t.finish();
 }
 
-/// Content that grows or shrinks is heard as a change of extents after the frame that laid
+/// Content that grows or shrinks is heard as a change of extents after the frame that t
 /// it out, and an offset the new range clamps is heard to move.
 #[test]
 fn a_listener_hears_the_extents_change_and_the_clamp_that_follows() {
@@ -458,7 +458,7 @@ fn a_scroll_view_whose_controller_is_replaced_mid_scroll_is_heard_to_end() {
     t.settle();
     assert_scrolls_are_paired(&log);
     assert_eq!(*ends.borrow(), 1, "one end for the one start: {log:?}");
-    // The incoming controller's first layout is heard in the frame that laid it out.
+    // The incoming controller's first layout is heard in the frame that t it out.
     assert_eq!(
         changes(&log).last(),
         Some(&ScrollChange::ExtentsChanged),
@@ -817,28 +817,27 @@ impl std::fmt::Debug for ResizedState {
 }
 
 /// A callback that panics on the move an extents change clamped does not cost the change of
-/// extents after it: both are delivered, and the panic leaves once they are. It stays on the
-/// widget harness: the scenario tester has no step that hands back the panic it raised (the
-/// `lay_out` entry of `docs/gaps.md`).
+/// extents after it: both are delivered, and the panic leaves once they are.
 #[test]
 fn a_panicking_callback_does_not_cost_the_notification_beside_it() {
     let scroll = ScrollController::new();
     let log = heard();
     let extent = SharedSignal::new(2000.0);
-    let mut app = crate::common::lay_out(
+    let mut app = crate::common::in_window(
         Resized {
             extent: extent.clone(),
             scroll: scroll.clone(),
             log: Rc::clone(&log),
         },
-        crate::common::tight(SIDE, SIDE),
+        SIDE as u32,
+        SIDE as u32,
     );
-    app.tick();
+    app.pump();
     scroll.jump_to(1700.0).expect("no build is running");
     log.borrow_mut().clear();
 
     extent.update(|extent| *extent = 500.0);
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.tick()));
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.pump()));
     assert!(panicked.is_err(), "the callback's panic propagates");
     assert_eq!(
         changes(&log),
@@ -853,6 +852,7 @@ fn a_panicking_callback_does_not_cost_the_notification_beside_it() {
         changes(&log).last(),
         Some(&ScrollChange::Moved { delta: -200.0 })
     );
+    app.finish_unchecked("the contained panic poisoned the tester");
 }
 
 /// Two scroll views that share one controller share its position, and a listener over both
@@ -895,6 +895,11 @@ fn a_rebuilt_listener_calls_its_latest_callback() {
 /// scroll view's place.
 #[test]
 fn a_panic_at_the_end_of_a_scroll_view_taken_mid_scroll_is_not_swallowed() {
+    if crate::common::is_not_for_recomputation(
+        "a build panics once, so a reassemble builds what the error view stands for",
+    ) {
+        return;
+    }
     let scroll = ScrollController::new();
     let (upper, lower) = (heard(), heard());
     let absorb = SharedSignal::new(false);
@@ -1122,6 +1127,11 @@ fn a_scroll_view_heard_to_end_is_let_go_before_the_callback_runs() {
 /// later move of its controller is not heard.
 #[test]
 fn a_panic_at_the_start_of_a_scroll_view_taken_up_mid_scroll_lets_it_go() {
+    if crate::common::is_not_for_recomputation(
+        "a build panics once, so a reassemble builds what the error view stands for",
+    ) {
+        return;
+    }
     let scroll = ScrollController::new();
     let (upper, lower) = (heard(), heard());
     let absorb = SharedSignal::new(true);
@@ -1234,22 +1244,22 @@ impl std::fmt::Debug for LeavingState {
 /// Two listeners whose callbacks both panic on the end of a scroll view that is unmounted
 /// in the middle of an animation: both hear the end, the second panic does not meet the first
 /// in a destructor (which would abort), and the scroll view's disposal still ends the scroll on
-/// its position. On the widget harness: the scenario tester raises the panic a disposal
-/// contained and ends there.
+/// its position.
 #[test]
 fn two_callbacks_that_panic_as_a_scroll_view_leaves_do_not_stop_its_disposal() {
     let scroll = ScrollController::new();
     let logs = [heard(), heard()];
     let shown = SharedSignal::new(true);
-    let mut app = crate::common::lay_out(
+    let mut app = crate::common::in_window(
         Leaving {
             shown: shown.clone(),
             scroll: scroll.clone(),
             logs: logs.clone(),
         },
-        crate::common::tight(SIDE, SIDE),
+        SIDE as u32,
+        SIDE as u32,
     );
-    app.tick();
+    app.pump();
     scroll
         .animate_to(
             500.0,
@@ -1266,7 +1276,7 @@ fn two_callbacks_that_panic_as_a_scroll_view_leaves_do_not_stop_its_disposal() {
 
     shown.update(|shown| *shown = false);
     // The tree contains the panic the disposal raises; what the frame leaves is what counts.
-    app.tick();
+    app.pump();
     for log in &logs {
         assert_eq!(changes(log).last(), Some(&ScrollChange::Ended), "{log:?}");
     }
@@ -1274,6 +1284,7 @@ fn two_callbacks_that_panic_as_a_scroll_view_leaves_do_not_stop_its_disposal() {
         !scroll.position().is_scrolling(),
         "the disposal went on past the observers"
     );
+    app.finish();
 }
 
 /// A scroll view that a global key carries from one place in the tree to another.
@@ -1390,6 +1401,11 @@ fn a_scroll_view_carried_elsewhere_changes_who_hears_it() {
 /// scroll end.
 #[test]
 fn a_panic_in_the_middle_of_a_chain_reaches_no_listener_above_it() {
+    if crate::common::is_not_for_recomputation(
+        "a build panics once, so a reassemble builds what the error view stands for",
+    ) {
+        return;
+    }
     let scroll = ScrollController::new();
     let (top, middle, bottom) = (heard(), heard(), heard());
     let absorb = SharedSignal::new(true);
@@ -1448,7 +1464,7 @@ fn a_panic_in_the_middle_of_a_chain_reaches_no_listener_above_it() {
 /// Two scroll views share a controller under a listener whose callback panics on the end of
 /// a scroll. One of them is unmounted in the middle of an animation: the end reaches the
 /// listener through the position's activity, the frame goes on, and the listener still hears
-/// the scroll view that is left. On the widget harness for the reason the case above gives.
+/// the scroll view that is left.
 #[test]
 fn a_panic_on_an_end_heard_through_the_activity_does_not_stop_a_disposal() {
     let scroll = ScrollController::new();
@@ -1503,15 +1519,16 @@ fn a_panic_on_an_end_heard_through_the_activity_does_not_stop_a_disposal() {
             f.write_str("PairState")
         }
     }
-    let mut app = crate::common::lay_out(
+    let mut app = crate::common::in_window(
         Pair {
             both: both.clone(),
             scroll: scroll.clone(),
             log: Rc::clone(&log),
         },
-        crate::common::tight(SIDE, SIDE),
+        SIDE as u32,
+        SIDE as u32,
     );
-    app.tick();
+    app.pump();
     scroll
         .animate_to(
             500.0,
@@ -1525,17 +1542,18 @@ fn a_panic_on_an_end_heard_through_the_activity_does_not_stop_a_disposal() {
 
     both.update(|both| *both = false);
     // The tree contains the panic the disposal raises; what the frame leaves is what counts.
-    app.tick();
+    app.pump();
     assert_eq!(changes(&log).last(), Some(&ScrollChange::Ended), "{log:?}");
     assert!(!scroll.position().is_scrolling());
     log.borrow_mut().clear();
     scroll.jump_to(20.0).expect("no build is running");
-    app.tick();
+    app.pump();
     assert_eq!(scroll.pixels(), 20.0, "the scroll view that is left moves");
     assert!(
         matches!(changes(&log).as_slice(), [ScrollChange::Moved { .. }]),
         "and the listener still hears it: {log:?}"
     );
+    app.finish();
 }
 
 /// A notification carries the device pixel ratio of the presentation it is heard in: 3 on a

@@ -315,6 +315,10 @@ which the workspace has left. Invariants:
   (`8,8 344x32`), `EdgeInsets` (`8` or `top,right,bottom,left`) and every `Value` prints numbers
   in Rust's shortest round-trip form, and `geometry_text_parses_back_to_the_same_values` parses
   them back bit for bit. `Debug` is not an output format.
+- **What a hold finds changed waits in one store.** `testing::references` (ADR-0610) owns the policy of a
+  run that holds files, its log and the store of what differs, in the directory a variable names and in no
+  other. A slot belongs to one test and one reference; a hold replaces or withdraws its own alone, since
+  another test may hold the same file to something else. The reader is `flui-cli`'s.
 - **A seam record is a snapshot printed without what a process mints.** `testing::seam::Record`
   (the `testing` feature, ADR-0406 §1) prints the snapshot of an `InspectTree` a node a line
   in the snapshot's order: the kind, then the kept facts and fields as `name=value` in the

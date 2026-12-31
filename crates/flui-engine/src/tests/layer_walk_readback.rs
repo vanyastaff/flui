@@ -146,6 +146,14 @@ fn left_out_of(capture: &RetainedCapture) -> (u64, Option<LeftOut>) {
 ///
 /// Red-check: let `ChunkScope::finish` skip the rewind and the list's rect
 /// draws; let the budget latch the fault and the frame fails.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -            painter.rewind_to(&entry);
+/// ```
+/// ```diff
+/// src/record/budget.rs
+/// -        self.faults = FaultSlot::Open;
+/// ```
 #[test]
 fn a_list_that_faults_is_left_out_and_its_sibling_draws_at_its_position() {
     for kind in [LayerFault::Geometry, LayerFault::External] {
@@ -226,6 +234,16 @@ fn a_picture_layer_that_faults_is_left_out() {
 ///
 /// Red-check: answer `Step::Descend` for a refused entry and the red child
 /// draws; skip the entry scope's rewind and the transform's save stays open.
+/// ```diff
+/// src/layers/recorder.rs
+///             self.leave_out(site, kind, local);
+/// -            return Step::SkipSubtree;
+/// +            return Step::Descend;
+/// ```
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -            painter.rewind_to(&entry);
+/// ```
 #[test]
 fn an_effect_whose_input_is_refused_is_not_entered() {
     let nan = Matrix4::translation(f64::NAN, 0.0, 0.0);
@@ -291,6 +309,11 @@ fn an_effect_whose_input_is_refused_is_not_entered() {
 /// damage: a list wholly outside the window is not recorded.
 ///
 /// Red-check: walk a full frame with no cull and the list outside records.
+/// ```diff
+/// src/layers/recorder.rs
+/// -        None => Some(cull.unwrap_or_else(|| backend.painter().viewport_bounds())),
+/// +        None => cull,
+/// ```
 #[test]
 fn a_full_frame_does_not_enter_a_node_outside_the_window() {
     let Some(mut capture) = capture() else {
@@ -319,6 +342,15 @@ fn a_full_frame_does_not_enter_a_node_outside_the_window() {
 ///
 /// Red-check: count each pass's leave-out, and the frame reports two; keep
 /// the first pass's region alone, and it stops at the first rect.
+/// ```diff
+/// src/layers/recorder.rs
+/// -        if site.is_none_or(|at| self.sites.insert(at)) {
+/// +        if true {
+/// ```
+/// ```diff
+/// src/layers/recorder.rs
+/// -                left_out.bounds = union_of_pixels(left_out.bounds, bounds());
+/// ```
 #[test]
 fn a_list_two_damage_rects_reach_is_left_out_once() {
     let Some(mut capture) = capture() else {
@@ -374,6 +406,12 @@ fn a_list_two_damage_rects_reach_is_left_out_once() {
 ///
 /// Red-check: drop the `break` after a fault in `dispatch_commands`, and the
 /// clip path fails the frame.
+/// ```diff
+/// src/layers/routing.rs
+/// -        if dispatcher.painter().scope_faulted() {
+/// -            break;
+/// -        }
+/// ```
 #[test]
 fn a_list_records_nothing_after_its_fault() {
     use flui_painting::paint::Path;
@@ -391,8 +429,8 @@ fn a_list_records_nothing_after_its_fault() {
     );
     let mut path = Path::new();
     path.move_to(Point::new(0.0, 0.0));
-    for step in 0..600 {
-        path.line_to(Point::new(f64::from(step % 32), f64::from(step % 7)));
+    for step in 0..=crate::record::clip_chain::MAX_PATH_COMMANDS {
+        path.line_to(Point::new((step % 32) as f64, (step % 7) as f64));
     }
     canvas.clip_path(&path);
     canvas.draw_rect(
@@ -418,6 +456,10 @@ fn a_list_records_nothing_after_its_fault() {
 ///
 /// Red-check: drop `report_left_out` from `record_frame_content`, and no
 /// warning is counted.
+/// ```diff
+/// src/frame/protocol.rs
+/// -    crate::layers::recorder::report_left_out(&recorded);
+/// ```
 #[test]
 fn a_frame_that_left_a_list_out_warns_once() {
     use std::sync::Arc;
@@ -450,9 +492,12 @@ fn a_frame_that_left_a_list_out_warns_once() {
 /// the previously blank region with no scene change, and never loops
 /// (ADR-0463 §3).
 ///
-/// Red-check: drop `promote_owed_on_register` in `ExternalTextureRegistry`,
-/// and the frame after registering answers `NoDamage` while the region stays
-/// black.
+/// Red-check: queue no damage in `promote_owed_on_register`, and the frame
+/// after registering answers `NoDamage` while the region stays black.
+/// ```diff
+/// src/resources/external_textures.rs
+/// -                push_bounded_damage(self.ready_damage.entry(slot).or_default(), bounds);
+/// ```
 #[test]
 fn registering_a_missing_external_texture_redraws_its_owed_bounds() {
     use crate::executor::PresentOutcome;

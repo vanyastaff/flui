@@ -15,6 +15,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::RebuildReasons;
 use flui_foundation::panic::catch;
+use flui_foundation::work_track::{SubjectKey, WorkKind, WorkTrack};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use web_time::{Duration, Instant};
@@ -109,14 +110,19 @@ impl BuildProfile {
     }
 }
 
-/// The profiles that count a window's builds now.
+/// What measures a window's builds now: the profiles that count them, and the track that keeps
+/// their order.
 #[derive(Debug, Default)]
-pub(crate) struct BuildProfiles(RefCell<SmallVec<[Weak<BuildProfile>; 1]>>);
+pub(crate) struct BuildProfiles {
+    profiles: RefCell<SmallVec<[Weak<BuildProfile>; 1]>>,
+    /// The time line a perf span keeps of this window, where one does (ADR-0603 §2).
+    track: RefCell<Weak<WorkTrack>>,
+}
 
 impl BuildProfiles {
     fn add(&self) -> Rc<BuildProfile> {
         let profile = Rc::new(BuildProfile::default());
-        let mut profiles = self.0.borrow_mut();
+        let mut profiles = self.profiles.borrow_mut();
         profiles.retain(|earlier| earlier.strong_count() > 0);
         profiles.push(Rc::downgrade(&profile));
         profile
@@ -124,15 +130,31 @@ impl BuildProfiles {
 
     /// Whether somebody holds a profile.
     fn are_held(&self) -> bool {
-        self.0
+        self.profiles
             .borrow()
             .iter()
             .any(|profile| profile.strong_count() > 0)
     }
 
-    /// When a build that starts now started, for [`Self::built`]; `None` when nobody measures.
+    /// When a build that starts now started, for [`Self::built`] and [`Self::tracked`]; `None`
+    /// when nobody measures. One reading serves the totals and the time line, so the two agree.
     pub(super) fn start(&self) -> Option<Instant> {
-        self.are_held().then(Instant::now)
+        (self.are_held() || self.track.borrow().strong_count() > 0).then(Instant::now)
+    }
+
+    /// The build of `element` that began at `started` ended after `time`, by returning or by a
+    /// panic that was caught: the time line takes it either way.
+    pub(super) fn tracked(&self, element: &dyn ElementBase, started: Instant, time: Duration) {
+        let Some(track) = self.track.borrow().upgrade() else {
+            return;
+        };
+        let created_at = element.creation_site().location();
+        let subject = track.subject(
+            SubjectKey::Type(element.view_type_id(), created_at),
+            element.view_type_name(),
+            created_at,
+        );
+        track.record(WorkKind::Build, subject, started, time);
     }
 
     /// `element` built for `reasons` in `time`.
@@ -165,8 +187,12 @@ impl BuildProfiles {
 
     /// Counts in each profile somebody holds, with the list free: a view's own code runs in it.
     fn each(&self, count: impl Fn(&BuildProfile)) {
-        let held: SmallVec<[Rc<BuildProfile>; 1]> =
-            self.0.borrow().iter().filter_map(Weak::upgrade).collect();
+        let held: SmallVec<[Rc<BuildProfile>; 1]> = self
+            .profiles
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
         for profile in &held {
             count(profile);
         }
@@ -178,6 +204,12 @@ impl BuildOwner {
     #[must_use = "a dropped profile counts nothing"]
     pub fn profile_builds(&self) -> Rc<BuildProfile> {
         self.build_profiles.add()
+    }
+
+    /// Writes each build of this owner's tree into `track` while a strong handle of it lives
+    /// (ADR-0603 §2). A window has one time line: a later track takes the place of an earlier one.
+    pub fn track_work(&self, track: &Rc<WorkTrack>) {
+        *self.build_profiles.track.borrow_mut() = Rc::downgrade(track);
     }
 }
 
@@ -196,6 +228,6 @@ mod tests {
             drop(profile);
             assert!(profiles.start().is_none(), "no build is timed for nobody");
         }
-        assert_eq!(profiles.0.borrow().len(), 1);
+        assert_eq!(profiles.profiles.borrow().len(), 1);
     }
 }

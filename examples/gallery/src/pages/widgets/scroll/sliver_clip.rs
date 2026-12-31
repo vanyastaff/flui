@@ -11,7 +11,7 @@ shows!(SliverClipRect, SliverClipRRect);
 const HEADER: f64 = 40.0;
 
 /// The height of each of the clipped sliver's twelve rows.
-const ROW: f64 = 30.0;
+const ROW: f64 = 52.0;
 
 /// Where the rectangle's stories open: the clipped sliver's rows 3 and 4 lie under the header.
 const UNDER_THE_HEADER: f64 = HEADER + 2.0 * ROW;

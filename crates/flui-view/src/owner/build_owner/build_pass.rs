@@ -754,6 +754,10 @@ impl BuildOwner {
         });
 
         let time = started.map(|started| started.elapsed());
+        if let Some((started, time)) = started.zip(time) {
+            self.build_profiles
+                .tracked(element.element(), started, time);
+        }
 
         // The slot is whole again before anything else runs, whether the
         // build returned or unwound.

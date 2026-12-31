@@ -158,8 +158,13 @@ fn a_window_slot_attaches_unconfigured_and_its_first_size_configures_it() {
 /// stamped after it presents in full. A restore the backend refuses is held
 /// in the record and its generation still guards older frames.
 ///
-/// Red-check: let a restore keep the generation and the frame stamped before
-/// it renders against the new surface.
+/// Red-check: let a restore keep the generation, so the frame stamped before
+/// it is stamped for the new surface too.
+/// ```diff
+/// src/executor/sender.rs
+/// -            state.generation = previous.next();
+/// +            state.generation = previous;
+/// ```
 #[test]
 fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     let mut rig = rig();
@@ -248,6 +253,11 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
 ///
 /// Red-check: drop the swap mode from the executor's turn and the backend is
 /// never asked for `Newest`.
+/// ```diff
+/// src/executor/turn.rs
+/// -            swap_mode: state.swap_mode.take(),
+/// +            swap_mode: None,
+/// ```
 #[test]
 fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     let mut rig = rig();
@@ -296,6 +306,16 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
 /// Red-check: read the grant for every verdict, and the frame that showed
 /// nothing trips the armed panic; leave the read uncontained, and the turn
 /// unwinds with the frame unsettled.
+/// ```diff
+/// src/executor/turn.rs
+/// -        let granted = if ending.status == FrameStatus::Presented {
+/// +        let granted = if ending.status == FrameStatus::Presented || true {
+/// ```
+/// ```diff
+/// src/executor/turn.rs
+/// -            turn.ask(|backend, id| backend.present_grant(id)).flatten()
+/// +            turn.backend.present_grant(turn.slot.id)
+/// ```
 #[test]
 fn a_settlement_carries_the_grant_of_a_presented_frame_alone() {
     use flui_engine::{PresentGrant, PresentedMode, executor::PresentOutcome};
@@ -352,8 +372,13 @@ fn a_settlement_carries_the_grant_of_a_presented_frame_alone() {
 /// minted so frames stamped before the loss are refused, and the restore the
 /// owner sends clears the ask.
 ///
-/// Red-check: classify `SurfaceReplacementNeeded` as any other failure and the
+/// Red-check: keep the surface on `SurfaceReplacementNeeded` and the
 /// record never asks for a surface.
+/// ```diff
+/// src/executor/verdict.rs
+/// -        Error::SurfaceReplacementNeeded => (FrameStatus::NotShown, SurfaceLoss::Dropped),
+/// +        Error::SurfaceReplacementNeeded => (FrameStatus::NotShown, SurfaceLoss::Kept),
+/// ```
 #[test]
 fn a_dropped_surface_is_asked_of_the_owner_and_a_restore_answers_it() {
     let mut rig = rig();
@@ -396,6 +421,11 @@ fn a_dropped_surface_is_asked_of_the_owner_and_a_restore_answers_it() {
 ///
 /// Red-check: let the restore authorise its generation whatever size is
 /// pending or refused, and the frame renders into the old configuration.
+/// ```diff
+/// src/executor.rs
+/// -            let settled = state.generation == generation && state.surface.size.is_settled();
+/// +            let settled = state.generation == generation;
+/// ```
 #[test]
 fn a_restore_keeps_the_barrier_of_a_refused_size() {
     let mut rig = rig();
@@ -622,6 +652,11 @@ impl flui_engine::executor::RasterBackend for ReentersOwner {
 /// Red-check: let the restore authorise its send-time generation whatever was
 /// minted since, and the frame stamped with the required generation settles
 /// `SurfaceStale`.
+/// ```diff
+/// src/executor.rs
+/// -            let settled = state.generation == generation && state.surface.size.is_settled();
+/// +            let settled = state.surface.size.is_settled();
+/// ```
 #[test]
 fn a_restore_queued_before_a_surface_loss_does_not_rewind_the_generation() {
     let inner = ScriptedSlots::new();
@@ -744,6 +779,11 @@ fn a_window_the_rebuilt_device_cannot_present_to_asks_for_a_new_surface() {
 ///
 /// Red-check: keep the window surfaces through the adoption, and the record
 /// says `Held` while the backend presents to a surface of the old instance.
+/// ```diff
+/// src/executor.rs
+///              // and replaces the dropped surface.
+/// -            state.surface = state.surface.on(SurfaceEvent::SurfaceDropped);
+/// ```
 #[test]
 fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
     for restore_behind_retry in [false, true] {
@@ -1140,6 +1180,11 @@ fn a_rebuilt_device_answers_the_size_the_one_before_it_refused() {
 ///
 /// Red-check: mark `SurfaceDropped` only after an adoption that returned,
 /// and the record says `Held` over a surface of the old instance.
+/// ```diff
+/// src/executor.rs
+/// -        for slot in self.slots.iter().flatten().filter(|slot| slot.window) {
+/// +        for slot in self.slots.iter().flatten().filter(|slot| slot.window && was_adopted) {
+/// ```
 #[test]
 fn a_panicked_adoption_still_asks_every_window_for_a_surface() {
     let mut rig = rig();
@@ -1477,8 +1522,13 @@ fn turn_contained(rig: &mut Rig) {
 /// and the newest generation is applied by the next turn instead of being
 /// left unauthorised behind a size the record calls applied.
 ///
-/// Red-check: let any answer for the pending size apply it, and the frame
-/// stamped with the required generation settles `SurfaceStale`.
+/// Red-check: let any answer for the pending size apply it, and the record
+/// calls the newer send applied.
+/// ```diff
+/// src/executor/turn.rs
+/// -        if state.generation == self.generation {
+/// +        if state.generation == self.generation || true {
+/// ```
 #[test]
 fn a_resize_answer_is_matched_to_its_send_by_generation() {
     let resizes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1569,6 +1619,11 @@ fn a_resize_answer_is_matched_to_its_send_by_generation() {
 ///
 /// Red-check: drop the full repaint `render_immediate` owes and the frame after
 /// it repaints only its own damage.
+/// ```diff
+/// src/executor.rs
+/// -        held.owe_full(RESET);
+///          if !held.visibility.is_shown() || held.applied == SurfaceGeneration::ZERO {
+/// ```
 #[test]
 fn a_lent_scene_draws_once_and_the_next_frame_draws_in_full() {
     let mut rig = rig();
@@ -1615,6 +1670,10 @@ fn a_lent_scene_draws_once_and_the_next_frame_draws_in_full() {
 ///
 /// Red-check: leave the render's surface loss uncommitted and the record
 /// keeps `Held` with the old generation.
+/// ```diff
+/// src/executor.rs
+/// -                surface_lost(&mut held.inbox.lock(), &mut held.applied, loss);
+/// ```
 #[test]
 fn a_lent_render_commits_what_it_did_to_the_surface() {
     let lent = Scene::default();
@@ -1776,8 +1835,16 @@ mod debug_overlay_tests {
     /// `debug_overlay_dropped` on `flui.gpu` and drops only the overlay, so
     /// the frame still commits and presents (ADR-0459 §4).
     ///
-    /// Red-check: propagate `?` from the overlay pass in `FrameProtocol::run`
-    /// and the frame returns `Err` without committing or presenting.
+    /// Red-check: fail the frame when the overlay pass encodes nothing, and the
+    /// frame returns `Err` without committing or presenting.
+    /// ```diff
+    /// src/frame/protocol.rs
+    ///          if let Some(permit) = encoded_overlay.permit {
+    ///              permits.push(permit);
+    /// +        } else {
+    /// +            return Err(crate::error::Error::CompositeBackdropUnavailable);
+    ///          }
+    /// ```
     #[test]
     fn an_overlay_that_fails_to_draw_drops_the_overlay_not_the_frame() {
         let Some(renderer) = renderer_or_skip() else {
@@ -1846,7 +1913,17 @@ mod debug_overlay_tests {
     ///
     /// Red-check: build the overlay pipeline for the working format or emit
     /// unconverted sRGB values and validation fails or the target stores
-    /// double-encoded colours.
+    /// the wrong colours.
+    /// ```diff
+    /// src/blit/overlay.rs
+    /// -                let pipeline = self.try_overlay_pipeline(surface_format)?;
+    /// +                let pipeline = self.try_overlay_pipeline(wgpu::TextureFormat::Rgba8Unorm)?;
+    /// ```
+    /// ```diff
+    /// src/blit/overlay.rs
+    /// -            let color = pass_input.output.encode_premultiplied(DAMAGE_SRGB_PREMUL);
+    /// +            let color = DAMAGE_SRGB_PREMUL;
+    /// ```
     #[test]
     fn overlay_draws_on_an_hdr_and_a_non_working_format_target() {
         let Some(renderer) = renderer_or_skip() else {

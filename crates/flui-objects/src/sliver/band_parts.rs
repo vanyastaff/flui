@@ -7,7 +7,8 @@
 //!    the order the walk placed it, one the effect leaves without a place excepted. The list
 //!    hands over its placed children without the stuck header.
 //! 2. *Pinned.* The pinned residents outside the band are laid out and announced (ADR-0265),
-//!    without the index the sticky rule takes. Leaving it out is an economy: the sticky step
+//!    without the index the sticky rule takes. Leaving it out is an economy: where the pass is
+//!    not laid out again for a correction, the sticky step
 //!    lays the header out under the same constraints, which the pipeline answers from its cache,
 //!    places it last and shows it, and a slot both announced and shown is published once, so
 //!    the pinned step's layout of it would change nothing a reader sees.
@@ -15,6 +16,8 @@
 //!    this step alone when the band left it, stored in the offset index through the walk's own
 //!    extent rule, positioned at its stuck offset and shown last: it paints over the rows, is
 //!    hit before them and is read where it is painted.
+//!    A walk that returns a correction is laid out again, so the header outside the band is left
+//!    to that layout.
 //!
 //! No step commits on its own and one child is laid out by one rule: a header inside the band is
 //! the walk's, which this pass only moves; one outside it is the sticky step's, even when it is
@@ -125,6 +128,15 @@ impl BandParts<'_> {
                 obstruction: 0.0,
             });
         };
+        if outside && self.items.geometry.scroll_offset_correction.is_some() {
+            // The walk moved the anchor, so the viewport lays the list out again and the header is
+            // settled then: a header that moved the anchor back here would leave no correction to
+            // return, and the rows would stay where the walk put them before it.
+            return Ok(Stuck {
+                kept: Some(header),
+                obstruction: 0.0,
+            });
+        }
         if outside {
             let anchor = (
                 virtualizer
@@ -152,7 +164,12 @@ impl BandParts<'_> {
             slot,
             child_paint_offset(self.items.constraints, self.items.geometry, main, extent),
         );
-        pass.show(slot, None);
+        // Where its own offset is, it scrolls with the rows.
+        if main > virtualizer.offset_of(header) {
+            pass.show_in_own_space(slot);
+        } else {
+            pass.show(slot, None);
+        }
         Ok(Stuck {
             kept: Some(header),
             obstruction: extent,

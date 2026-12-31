@@ -6,6 +6,7 @@
   for §3 only, in the size of a surface's offscreen
 - **Revised:** 2026-12-29: §3, a surface has levels, and a material is read anisotropically; §4, a view has
   a child for each of several instances, and a child stands where its mesh shows it.
+- **Revised:** 2026-12-30: a hit past a side of a surface lands on what the material shows there (ADR-0609).
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   §3 (the decision this builds: a mesh's surface is a child subtree of the scene view),
   [ADR-0432](ADR-0432-a-frames-3d-scenes-record-on-an-encode-worker-and-bind-one-group-per-material.md)
@@ -176,7 +177,8 @@ scene it paints and the scene it raycasts are one value. Layout lays each child 
 `size`. Paint is `ctx.with_mesh_surface(id, size, zoom, paint_child)` for each and then
 `draw_scene3d(box, shown)`. A hit walks the meshes the ray meets (`Scene3d::raycast_all`), nearest first; on a bound instance it enters that
 instance's child under `Scene3d::surface_transform_at` of the hit, a projective
-entry whose inverse maps the pointer to `uv * size` in the child, and then reports the view hit, so a
+entry whose inverse maps the pointer to `PbrMaterial::surface_point`, `uv * size` on a mesh that shows the surface
+once (ADR-0609), in the child, and then reports the view hit, so a
 gesture recognizer in the child competes in the arena with the view's own `on_pick` and wins as the
 deeper detector. The widget's pick raycasts the scene with the same bindings, so a `SceneHit` that
 `on_pick` reports on a bound instance carries its `surface_2d_point` in the child's logical pixels.

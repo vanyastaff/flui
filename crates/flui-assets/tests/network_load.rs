@@ -12,7 +12,8 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::{DecodedImage, ImageDecodeError, ImageRequest};
 use flui_platform::executor::{Lane, SpawnError};
 use flui_platform::http::{
-    Http, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, StatusCode,
+    Http, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, Keep,
+    StatusCode,
 };
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 
@@ -86,6 +87,27 @@ fn decode_error_then_recovery() {
     );
     let limit = http.requests()[0].body_limit;
     assert_eq!(limit, 256 * 1024 * 1024, "the cache bounds the body");
+}
+
+/// Red-check: send it without a word, and a second start loads every picture again.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                .keep(keep),
+/// ```
+#[test]
+fn a_picture_may_come_from_what_the_host_keeps_unless_it_says_no() {
+    let http = ScriptedHttp::new();
+    http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
+    let lanes = ThreadLanes::new();
+    let load = |source: ImageSource| {
+        let cache = ImageCache::default();
+        block_on(cache.load(&source, &ImageRequest::full(), &lanes.services()))
+            .expect("the image loads");
+    };
+    load(ImageSource::network(URL, &http.handle()));
+    load(ImageSource::network(URL, &http.handle()).keep(Keep::Never));
+    let words: Vec<_> = http.requests().iter().map(|request| request.keep).collect();
+    assert_eq!(words, [Keep::OldFirst, Keep::Never]);
 }
 
 /// With no lanes the load runs where it is polled, and the client needs no
@@ -164,6 +186,10 @@ impl HttpClient for PanickingHttp {
     fn send(&self, _request: HttpRequest) -> HttpFuture<HttpResponse> {
         self.sends.fetch_add(1, Ordering::SeqCst);
         panic!("the client failed");
+    }
+
+    fn forget_kept(&self) -> HttpFuture<()> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn authority(&self) -> HttpAuthority {

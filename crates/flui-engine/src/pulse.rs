@@ -126,8 +126,11 @@ mod tests {
     /// last beat, and another thread's work is no beat.
     ///
     /// Red-check: count from the start of the wait alone, and the beat takes
-    /// nothing off it; keep one pulse for the process, and the other thread's
-    /// work is one.
+    /// nothing off it.
+    /// ```diff
+    /// src/pulse.rs
+    /// -            .max(self.last_beat())
+    /// ```
     #[test]
     fn a_wait_counts_from_the_threads_last_beat() {
         let pulse = Arc::new(Pulse::default());
@@ -164,6 +167,14 @@ mod tests {
     ///
     /// Red-check: leave the other's pulse out of `still_since`, and its beat
     /// forgives nothing; keep it past the wait, and it goes on to.
+    /// ```diff
+    /// src/pulse.rs
+    /// -            .max(awaited.unwrap_or(asked))
+    /// ```
+    /// ```diff
+    /// src/pulse.rs
+    /// -                *own.awaited.lock() = None;
+    /// ```
     #[test]
     fn a_thread_that_waits_for_another_lives_by_its_beats() {
         let (own, worker) = (Arc::new(Pulse::default()), Arc::new(Pulse::default()));

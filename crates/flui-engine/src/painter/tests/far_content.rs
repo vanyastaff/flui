@@ -48,7 +48,20 @@ fn filtered(passes: &[ImageFilterPass], clip: Option<Rect<f64>>, [x, y]: [f64; 2
 ///
 /// Red-check: leave out the frame of its own `FilterPlan` gives the input of a clamped
 /// blur, and the layer is dropped once its content is a viewport away; give it to a chain of one
-/// tiled blur alone, and the chain of two is.
+/// blur alone, and the chain of two is.
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -                (pass.moves_its_input() || smears || only_blur).then_some(index)
+/// +                (pass.moves_its_input() || only_blur).then_some(index)
+/// ```
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -                (pass.moves_its_input() || smears || only_blur).then_some(index)
+/// +                (pass.moves_its_input() || (smears && self.passes.len() == 1) || only_blur)
+/// +                    .then_some(index)
+/// ```
 #[test]
 fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
     let blur = |sigma, tile_mode| ImageFilterPass::Blur {
@@ -157,6 +170,19 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
 ///
 /// Red-check: answer every error of the input's frame with a layer that is not drawn, or leave
 /// `asks_for` out of the one that is.
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -            Err(RecordError::Geometry(GeometryError::Unrepresentable { .. }))
+/// -                if smeared && !demand.asks_for(read) =>
+/// +            Err(_) =>
+/// ```
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -                if smeared && !demand.asks_for(read) =>
+/// +                if smeared =>
+/// ```
 #[test]
 fn a_frame_past_the_texture_side_is_refused_under_a_clamped_blur() {
     let blur = ImageFilterPass::Blur {
@@ -199,6 +225,12 @@ fn a_frame_past_the_texture_side_is_refused_under_a_clamped_blur() {
 /// it: the layer is not drawn, and what follows it is.
 ///
 /// Red-check: answer the error of the input's frame whatever the steps ask for.
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -                if smeared && !demand.asks_for(read) =>
+/// +                if false =>
+/// ```
 #[test]
 fn a_clamped_blur_of_content_past_every_pixel_index_draws_nothing() {
     let blur = ImageFilterPass::Blur {
@@ -235,6 +267,15 @@ fn a_clamped_blur_of_content_past_every_pixel_index_draws_nothing() {
 ///
 /// Red-check: add the half size to the box's own place in `middleInPass` before the origin is taken
 /// from it.
+///
+/// ```diff
+/// src/shaders/include/sdf.wgsl
+/// -    let corner = roundedToFloat(map * bounds.xy + roundedToFloat(translate - origin));
+/// -    return corner + map * (0.5 * bounds.zw);
+/// +    return (map * (bounds.xy + 0.5 * bounds.zw) + translate) - origin;
+/// ```
+///
+/// Metal's compiler draws that picture by itself where a sum does not go through `roundedToFloat`.
 #[test]
 fn a_box_past_the_half_pixels_of_f32_keeps_its_sides() {
     let shown = |away: f64| {

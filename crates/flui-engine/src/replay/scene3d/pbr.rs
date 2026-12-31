@@ -328,7 +328,6 @@ fn record_draws(
         ),
         shadows.views(),
         drawn,
-        on.format.has_srgb_suffix() || matches!(on.format, wgpu::TextureFormat::Rgba16Float),
     );
     let region = scenes.frame_data.write(device, queue, region);
 

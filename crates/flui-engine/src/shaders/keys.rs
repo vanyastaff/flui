@@ -60,8 +60,9 @@ impl PipelineKey {
     /// The key a fill's tiles draw with under `mode` on a device of `sources`: `None` unless
     /// their coverage, which is worked out in the fragment stage, reaches the blender exactly.
     /// With two sources it does under every mode drawn in place but `Plus`, whose sum is
-    /// clamped; with one, under the `Absorbing` class of [`BlendMode::coverage_class`]. A fill
-    /// under another mode is drawn from triangles (ADR-0512 §4, ADR-0527 §4).
+    /// clamped; with one, under the `Absorbing` class of [`BlendMode::coverage_class`]. Under
+    /// another mode drawn in place a path is triangles; a mode that is not is a layer of a path
+    /// under `SrcOver` (ADR-0512 §4, ADR-0527 §4).
     pub(crate) fn for_tiles(mode: BlendMode, sources: BlendSources) -> Option<Self> {
         let is_exact = match mode.coverage_class() {
             CoverageClass::Absorbing => true,
@@ -143,7 +144,7 @@ impl BlendSources {
 
     /// Whether a shape, a path, a gradient or an image under `mode` is drawn in the pass of its
     /// neighbours. One under another mode is drawn apart and mixed with a copy of what is under
-    /// it (`DrawItem::AdvancedShape`).
+    /// it (`FramePainter::mix_apart`).
     pub(crate) const fn draws_in_place(self, mode: BlendMode) -> bool {
         match self {
             Self::One => !mode.is_advanced(),
@@ -162,6 +163,20 @@ impl BlendSources {
         }
     }
 }
+
+/// Whether `mode` lays a mask over a content: `Modulate`, which `ShaderMask` takes unless told, `DstIn` and
+/// `SrcIn`. A gradient without an edge is drawn under them by a pipeline of its own on a device with one blend
+/// source too (ADR-0527 §4). The other modes whose coverage does not fold stay with the portable
+/// compositor there: no widget draws a gradient under them, and each would cost twelve pipelines more.
+pub(crate) const fn lays_a_mask(mode: BlendMode) -> bool {
+    matches!(
+        mode,
+        BlendMode::Modulate | BlendMode::DstIn | BlendMode::SrcIn
+    )
+}
+
+// `Plus` holds alpha to 1 on a float target only in the portable compositor.
+const _: () = assert!(!lays_a_mask(BlendMode::Plus));
 
 /// Whether folding partial coverage into the source alpha gives a wrong
 /// result for `mode`: the `Saturating`, `Replacing` and `Masking`

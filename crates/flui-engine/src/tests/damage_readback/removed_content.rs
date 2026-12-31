@@ -186,6 +186,80 @@ fn a_removed_hairline_square_cap_under_a_non_uniform_scale_leaves_no_ink() {
     );
 }
 
+/// The corners of a removed stroke that is drawn a pixel wide leave no ink: a mitred one reaches
+/// past the path by no more than the pixel around it the damage has.
+#[test]
+fn a_removed_corner_of_a_hairline_leaves_no_ink() {
+    use flui_foundation::geometry::Point;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    for (width, scale, limit) in [(0.0, 1.0, 4.0), (0.0, 1.0, 20.0), (0.5, 0.5, 4.0)] {
+        // Half the width of the corner at 20 pixels from its tip: the longest miters the limit
+        // of 4 leaves, and those a lower one cuts.
+        for (half, clip) in [5.3, 8.0, 11.0, 14.0]
+            .into_iter()
+            .flat_map(|half| [None, Some(40.0), Some(39.5)].map(|clip| (half, clip)))
+        {
+            let (root, card) = (ContentToken::mint(), ContentToken::mint());
+            let corner = |canvas: &mut Canvas| {
+                let at = |x: f64, y: f64| Point::new(x / scale, y / scale);
+                let mut path = Path::new();
+                path.move_to(at(60.5 - half, 60.0));
+                path.line_to(at(60.5, 40.0));
+                path.line_to(at(60.5 + half, 60.0));
+                // Only what the corner reaches past its tip shows above the clip's edge.
+                if let Some(bottom) = clip {
+                    canvas.clip_rect(Rect::from_ltrb(0.0, 0.0, 120.0, bottom));
+                }
+                canvas.scale(scale, scale);
+                let line = Paint::stroke(Color::BLACK, width).with_stroke_miter_limit(limit);
+                canvas.draw_path(&path, &line);
+            };
+            let boundary = Boundary {
+                id: 2,
+                token: &card,
+                at: Offset::ZERO,
+                paint: &corner,
+            };
+            let before = scene(&root, &[boundary], None);
+            let after = scene(&root, &[], None);
+            let mut partial = renderer
+                .retained_capture((SIDE, SIDE))
+                .expect("capture target");
+            let mut differ = LayerDiffer::default();
+            let region = differ.diff(&before.tree, (SIDE, SIDE));
+            frame(&mut partial, &before, region, |plan| {
+                plan == FramePlan::Direct
+            });
+            warm(&mut partial, &before);
+            let drawn = mismatches(
+                &partial.read_rgba().expect("readback"),
+                &full_frame_pixels(&renderer, &after),
+                0,
+            );
+            assert!(
+                clip.is_some() || !drawn.is_empty(),
+                "precondition: the corner is drawn"
+            );
+            let region = differ.diff(&after.tree, (SIDE, SIDE));
+            frame(&mut partial, &after, region, |plan| {
+                matches!(plan, FramePlan::RetainedPartial(_))
+            });
+            let left = mismatches(
+                &partial.read_rgba().expect("readback"),
+                &full_frame_pixels(&renderer, &after),
+                0,
+            );
+            assert!(
+                left.is_empty(),
+                "width {width} at {scale}, limit {limit}, half {half}, clip {clip:?}: {left:?}"
+            );
+        }
+    }
+}
+
 /// Removed text leaves no ink behind when its glyphs stand far outside its
 /// line box: under a line height a third of the font size, ascenders and
 /// descenders reach well past half a line.

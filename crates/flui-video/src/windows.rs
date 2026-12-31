@@ -1,0 +1,755 @@
+//! The player of Windows: Media Foundation's media engine, which draws into a swap chain of its
+//! own.
+//!
+//! The engine does what a `<video>` element does and tells it by the same events, on a thread of
+//! its own. They come to the owner's thread through [`Mail`], and are read there as the browser's
+//! are: a report reads the engine as it is then, and not what the event says.
+
+#![expect(unsafe_code, reason = "Media Foundation is reached through COM")]
+
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use flui_foundation::geometry::Size;
+use flui_foundation::panic::{AfterPanic, os_entry};
+use flui_platform::capability::{CompletionSource, ProviderContext};
+use flui_platform::video::{
+    EngineClock, EngineVideo, Length, PicturePlace, SeekId, SeekTo, Stop, VideoCapability,
+    VideoEnd, VideoEngine, VideoFacts, VideoFailure, VideoFailureKind, VideoOrder, VideoSource,
+};
+use flui_platform::{Told, Unsupported, UnsupportedReason};
+use windows::Win32::Foundation::{CloseHandle, E_NOTIMPL, HWND, RECT};
+use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionVisual};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Media::MediaFoundation::{
+    IMFMediaEngine, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
+    MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT,
+    MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
+    MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, MF_MEDIA_ENGINE_EVENT_FORMATCHANGE,
+    MF_MEDIA_ENGINE_EVENT_LOADEDDATA, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
+    MF_MEDIA_ENGINE_EVENT_PAUSE, MF_MEDIA_ENGINE_EVENT_PLAYING, MF_MEDIA_ENGINE_EVENT_PROGRESS,
+    MF_MEDIA_ENGINE_EVENT_RATECHANGE, MF_MEDIA_ENGINE_EVENT_RESOURCELOST,
+    MF_MEDIA_ENGINE_EVENT_SEEKED, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, MF_MEDIA_ENGINE_EVENT_WAITING,
+    MF_MEDIA_ENGINE_READY, MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA,
+    MF_MEDIA_ENGINE_READY_HAVE_METADATA, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE,
+    MF_MEDIA_ENGINE_SEEK_MODE_NORMAL, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
+};
+use windows::core::{BSTR, HSTRING, IUnknown, Interface as _};
+use windows_numerics::Matrix3x2;
+
+use crate::mail::Mail;
+use failure::{failure, of_source};
+use library::{Library, Shared};
+
+mod failure;
+mod library;
+#[cfg(test)]
+mod tests;
+
+/// Videos in Media Foundation's media engines.
+pub(crate) struct Engines {
+    shared: Shared,
+    turns: CompletionSource,
+}
+
+impl Engines {
+    /// The engines of the UI runtime of `ctx`.
+    ///
+    /// # Errors
+    /// This Windows has no media features.
+    pub(crate) fn new(ctx: &ProviderContext<'_>) -> Result<Self, Unsupported> {
+        let engines = Self {
+            shared: Shared::clone(&ctx.runtime_local()),
+            turns: ctx.completions().clone(),
+        };
+        (engines.shared.library()).map_err(refused)?;
+        Ok(engines)
+    }
+
+    fn player(
+        &self,
+        end: VideoEnd,
+        source: &VideoSource,
+        order: VideoOrder,
+        from: Duration,
+    ) -> Result<Player, Unsupported> {
+        let library = (self.shared.library()).map_err(refused)?;
+        Ok(Player::begin(self, library, end, source, order, from))
+    }
+}
+
+impl fmt::Debug for Engines {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Engines").finish_non_exhaustive()
+    }
+}
+
+impl VideoEngine for Engines {
+    fn open(
+        &self,
+        end: VideoEnd,
+        source: &VideoSource,
+        order: &VideoOrder,
+        from: Duration,
+    ) -> Result<Box<dyn EngineVideo>, Unsupported> {
+        Ok(Box::new(self.player(end, source, *order, from)?))
+    }
+}
+
+/// The player goes with this. It has no film where the engine could not be made.
+struct Player(Option<Rc<Film>>);
+
+struct Film {
+    engine: IMFMediaEngine,
+    more: IMFMediaEngineEx,
+    end: VideoEnd,
+    order: Cell<VideoOrder>,
+    /// The seek the engine has not answered.
+    seek: Cell<Option<SeekId>>,
+    /// Where the picture is shown.
+    place: RefCell<Option<Place>>,
+    has_picture: Cell<bool>,
+    /// Where the clock was as the film started last, until it goes.
+    started_at: Cell<Option<f64>>,
+    time: Arc<TimeHeard>,
+    mail: Mail<MF_MEDIA_ENGINE_EVENT>,
+    turns: CompletionSource,
+    /// Let go after the engine.
+    _library: Rc<Library>,
+}
+
+struct Place {
+    device: IDCompositionDevice,
+    visual: IDCompositionVisual,
+    size: Size<f64>,
+    scale: f64,
+}
+
+/// The `#[implement]` expansion, in a module of its own so that the lints its generated code trips
+/// are expected here alone.
+#[expect(
+    clippy::ref_as_ptr,
+    clippy::inline_always,
+    raw_borrows_via_references,
+    reason = "code generated by windows-core's #[implement]"
+)]
+mod hearing {
+    use std::sync::Arc;
+
+    use windows::Win32::Media::MediaFoundation::{IMFMediaEngineNotify, MF_MEDIA_ENGINE_EVENT};
+    use windows::core::implement;
+
+    use super::TimeHeard;
+    use crate::mail::Mail;
+
+    /// Puts what the engine says into the mail.
+    #[implement(IMFMediaEngineNotify)]
+    pub(super) struct Hearing {
+        pub(super) mail: Mail<MF_MEDIA_ENGINE_EVENT>,
+        pub(super) time: Arc<TimeHeard>,
+    }
+}
+
+impl IMFMediaEngineNotify_Impl for hearing::Hearing_Impl {
+    fn EventNotify(&self, event: u32, _: usize, _: u32) -> windows::core::Result<()> {
+        os_entry("IMFMediaEngineNotify", (), AfterPanic::Answer(Ok), || {
+            let event = MF_MEDIA_ENGINE_EVENT(event.cast_signed());
+            let is_heard = if event == MF_MEDIA_ENGINE_EVENT_TIMEUPDATE {
+                self.time.is_due()
+            } else {
+                HEARD.contains(&event)
+            };
+            if is_heard {
+                self.mail.put(event);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// From when on the engine's word on the time is heard. It tells the time four times a second as
+/// long as a film plays, and to wake the owner for each would be for nothing.
+struct TimeHeard {
+    since: Instant,
+    /// In milliseconds from `since`.
+    from: AtomicU64,
+}
+
+impl TimeHeard {
+    fn never() -> Self {
+        Self {
+            since: Instant::now(),
+            from: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    /// It is heard once `time` went by, or never.
+    fn is_heard_after(&self, time: Option<Duration>) {
+        let from = time.and_then(|time| self.since.elapsed().checked_add(time));
+        let from = from.and_then(|from| u64::try_from(from.as_millis()).ok());
+        self.from.store(from.unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    fn is_due(&self) -> bool {
+        self.since.elapsed().as_millis() >= u128::from(self.from.load(Ordering::Relaxed))
+    }
+}
+
+/// What of the engine is heard. That a stream cannot be rendered is not: it names one stream of the
+/// film, and the film may go on without it.
+const HEARD: [MF_MEDIA_ENGINE_EVENT; 14] = [
+    MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
+    MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE,
+    MF_MEDIA_ENGINE_EVENT_FORMATCHANGE,
+    MF_MEDIA_ENGINE_EVENT_PROGRESS,
+    MF_MEDIA_ENGINE_EVENT_LOADEDDATA,
+    MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY,
+    MF_MEDIA_ENGINE_EVENT_PLAYING,
+    MF_MEDIA_ENGINE_EVENT_PAUSE,
+    MF_MEDIA_ENGINE_EVENT_WAITING,
+    MF_MEDIA_ENGINE_EVENT_ENDED,
+    MF_MEDIA_ENGINE_EVENT_SEEKED,
+    MF_MEDIA_ENGINE_EVENT_RATECHANGE,
+    MF_MEDIA_ENGINE_EVENT_ERROR,
+    MF_MEDIA_ENGINE_EVENT_RESOURCELOST,
+];
+
+impl Player {
+    fn begin(
+        engines: &Engines,
+        library: Rc<Library>,
+        end: VideoEnd,
+        source: &VideoSource,
+        order: VideoOrder,
+        from: Duration,
+    ) -> Self {
+        match Film::new(engines, library, end.clone(), order) {
+            Ok(film) => {
+                film.waits();
+                if let Err(failure) = film.begins(source, from) {
+                    end.failed(failure);
+                }
+                Self(Some(film))
+            }
+            Err(error) => {
+                end.lost(&error.to_string());
+                Self(None)
+            }
+        }
+    }
+}
+
+impl Film {
+    fn new(
+        engines: &Engines,
+        library: Rc<Library>,
+        end: VideoEnd,
+        order: VideoOrder,
+    ) -> windows::core::Result<Rc<Self>> {
+        let mail = Mail::default();
+        let time = Arc::new(TimeHeard::never());
+        let hearing: IMFMediaEngineNotify = hearing::Hearing {
+            mail: mail.clone(),
+            time: Arc::clone(&time),
+        }
+        .into();
+        let attributes = library.attributes(3)?;
+        // SAFETY: calls on objects of this thread, which take a reference of their own to what
+        // they are given.
+        let engine = unsafe {
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &hearing)?;
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &library.devices)?;
+            let format = DXGI_FORMAT_B8G8R8A8_UNORM.0.cast_unsigned();
+            attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format)?;
+            library.factory.CreateInstance(0, &attributes)?
+        };
+        let film = Rc::new(Self {
+            more: engine.cast()?,
+            engine,
+            end,
+            order: Cell::new(order),
+            seek: Cell::new(None),
+            place: RefCell::default(),
+            has_picture: Cell::new(false),
+            started_at: Cell::new(None),
+            time,
+            mail,
+            turns: engines.turns.clone(),
+            _library: library,
+        });
+        // SAFETY: a call on an object of this thread.
+        unsafe { film.more.EnableWindowlessSwapchainMode(true) }?;
+        Ok(film)
+    }
+
+    /// Reads what the engine tells, at the owner's turns, for as long as there is a film.
+    fn waits(self: &Rc<Self>) {
+        let film = Rc::downgrade(self);
+        self.mail.wait(&self.turns, move |told| {
+            for event in told {
+                let Some(film) = film.upgrade() else { return };
+                film.did(event);
+            }
+            if let Some(film) = film.upgrade() {
+                film.waits();
+            }
+        });
+    }
+
+    fn begins(&self, source: &VideoSource, from: Duration) -> Result<(), VideoFailure> {
+        let address = match source {
+            VideoSource::Address(address) => BSTR::from(address.as_str()),
+            VideoSource::File(path) => {
+                let whole = std::path::absolute(&**path).map_err(|error| {
+                    VideoFailure::new(VideoFailureKind::NotFound, error.to_string())
+                })?;
+                BSTR::from_wide(&HSTRING::from(whole.as_os_str()))
+            }
+            _ => return Err(of_source(&E_NOTIMPL.into())),
+        };
+        // SAFETY: calls on an object of this thread, which copies the address.
+        unsafe {
+            (self.engine.SetSource(&address)).map_err(|error| of_source(&error))?;
+            if !from.is_zero() {
+                // Kept by the engine until it knows the film.
+                let _ = self.engine.SetCurrentTime(from.as_secs_f64());
+            }
+        }
+        self.obeys();
+        Ok(())
+    }
+
+    /// Has the engine do as the order says.
+    fn obeys(&self) {
+        let (order, engine) = (self.order.get(), &self.engine);
+        // SAFETY: calls on an object of this thread, with plain values.
+        let _ = unsafe {
+            let _ = engine.SetLoop(order.goes_round);
+            let _ = engine.SetMuted(order.is_muted);
+            let _ = engine.SetVolume(order.volume.get());
+            // A new source takes the default speed.
+            let _ = engine.SetDefaultPlaybackRate(order.speed.get());
+            let _ = engine.SetPlaybackRate(order.speed.get());
+            match order.plays {
+                false => engine.Pause(),
+                // A start there is one from the beginning, which the contract asks for as a seek.
+                true if self.is_at_its_end() => {
+                    self.stands_at_its_end();
+                    Ok(())
+                }
+                true => engine.Play(),
+            }
+        };
+    }
+
+    /// Before a film goes round, its engine counts for some hundredths of a second past the end.
+    fn at(&self) -> f64 {
+        // SAFETY: calls on an object of this thread.
+        let (at, length) = unsafe { (self.engine.GetCurrentTime(), self.engine.GetDuration()) };
+        if self.is_at_its_end() {
+            length
+        } else {
+            // Of a number and none it is the number: the length may not be known.
+            at.min(length)
+        }
+    }
+
+    fn is_seeking(&self) -> bool {
+        // SAFETY: a call on an object of this thread.
+        unsafe { self.engine.IsSeeking() }.as_bool()
+    }
+
+    fn is_paused(&self) -> bool {
+        // SAFETY: a call on an object of this thread.
+        unsafe { self.engine.IsPaused() }.as_bool()
+    }
+
+    /// How much of the film is there, as an element of a browser counts it.
+    fn is_as_ready_as(&self, ready: MF_MEDIA_ENGINE_READY) -> bool {
+        // SAFETY: a call on an object of this thread.
+        i32::from(unsafe { self.engine.GetReadyState() }) >= ready.0
+    }
+
+    /// A film that is paused and sent to its end stands a little before it, and no event says that
+    /// it is there.
+    fn is_at_its_end(&self) -> bool {
+        /// The engine goes to five thousandths of a second before the end, and no further.
+        const NEAREST: f64 = 0.006;
+        // SAFETY: calls on an object of this thread.
+        unsafe {
+            !self.engine.GetLoop().as_bool()
+                && (self.engine.IsEnded().as_bool()
+                    || self.engine.GetCurrentTime() >= self.engine.GetDuration() - NEAREST)
+        }
+    }
+
+    /// Tells that the film is at its end, where the engine is there.
+    fn stands_at_its_end(&self) {
+        if self.is_at_its_end() && self.seek.get().is_none() {
+            let order = self.order.get().id;
+            self.end.stopped(order, Stop::Ended, self.clock());
+        }
+    }
+
+    fn clock(&self) -> EngineClock {
+        let at = Duration::try_from_secs_f64(self.at()).unwrap_or_default();
+        // The engine's own word that it seeks is not one that it stands: a start at another speed
+        // is a seek to it, whose end it does not tell.
+        let runs = !self.is_paused()
+            && !self.is_at_its_end()
+            && self.seek.get().is_none()
+            && self.is_as_ready_as(MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA);
+        if runs {
+            // SAFETY: a call on an object of this thread.
+            EngineClock::runs(at, unsafe { self.engine.GetPlaybackRate() })
+        } else {
+            EngineClock::stands(at)
+        }
+    }
+
+    /// Hears the time next where the end is to be: the engine comes there at times without a word,
+    /// with a film of a server mostly, and its clock goes on and on. Until the clock goes after a
+    /// start it is heard each time: a film at another speed says that it plays some tenths of a
+    /// second before.
+    fn hears_the_time(&self) {
+        /// What the engine gets to say that the film ended.
+        const PATIENCE: Duration = Duration::from_millis(150);
+        /// When a film is looked at again that waits for more of itself.
+        const PAUSE: Duration = Duration::from_secs(1);
+        let next = if self.is_paused() {
+            None
+        } else if self.started_at.get().is_some() {
+            Some(Duration::ZERO)
+        } else {
+            let speed = self.clock().speed;
+            if speed > 0.0 {
+                // SAFETY: a call on an object of this thread.
+                let left = unsafe { self.engine.GetDuration() } - self.at();
+                // There is no end to a stream that is live.
+                let left = Duration::try_from_secs_f64(left / speed).ok();
+                left.and_then(|left| left.checked_add(PATIENCE))
+            } else {
+                Some(PAUSE)
+            }
+        };
+        self.time.is_heard_after(next);
+    }
+
+    /// Tells the end where the engine went past it without a word, or begins the round, which it
+    /// tells as every other. A clock that is only near the end says nothing: a stream that is
+    /// still written waits there for more of itself.
+    fn ends_or_goes_round(&self) {
+        /// How far past the end the clock is not where the engine says that the film ended.
+        const PAST_AN_END: f64 = 0.1;
+        /// How far it is where the engine is late to begin a round, with a film of a server: up to
+        /// 0.3 s of ninety rounds.
+        const PAST_A_ROUND: f64 = 0.4;
+        // SAFETY: calls on an object of this thread.
+        let is_past = unsafe {
+            let farthest = if self.engine.GetLoop().as_bool() {
+                PAST_A_ROUND
+            } else {
+                PAST_AN_END
+            };
+            self.engine.GetCurrentTime() > self.engine.GetDuration() + farthest
+        };
+        if !is_past || self.seek.get().is_some() {
+            return;
+        }
+        // SAFETY: calls on an object of this thread, with a plain value.
+        let begins =
+            unsafe { self.engine.GetLoop().as_bool() && self.engine.SetCurrentTime(0.0).is_ok() };
+        if !begins {
+            self.stands_at_its_end();
+        }
+    }
+
+    fn did(&self, event: MF_MEDIA_ENGINE_EVENT) {
+        self.tells(event);
+        self.hears_the_time();
+    }
+
+    fn tells(&self, event: MF_MEDIA_ENGINE_EVENT) {
+        let order = self.order.get();
+        match event {
+            MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA
+            | MF_MEDIA_ENGINE_EVENT_DURATIONCHANGE
+            | MF_MEDIA_ENGINE_EVENT_PROGRESS => self.tell_facts(),
+            // The pictures come into another buffer.
+            MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
+                self.tell_facts();
+                self.or_lost(self.shows());
+            }
+            MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY => {
+                self.tell_facts();
+                self.has_picture.set(true);
+                self.or_lost(self.shows());
+                self.end.ready();
+            }
+            // A sound alone has no first picture.
+            MF_MEDIA_ENGINE_EVENT_LOADEDDATA => {
+                self.tell_facts();
+                // SAFETY: a call on an object of this thread.
+                if !unsafe { self.engine.HasVideo() }.as_bool() {
+                    self.end.ready();
+                }
+            }
+            MF_MEDIA_ENGINE_EVENT_PLAYING if !self.is_paused() => {
+                self.started_at.set(Some(self.at()));
+                self.end.running(order.id, self.clock());
+            }
+            MF_MEDIA_ENGINE_EVENT_WAITING if !self.is_paused() => {
+                self.started_at.set(None);
+                self.end.stopped(order.id, Stop::Waiting, self.clock());
+            }
+            MF_MEDIA_ENGINE_EVENT_ENDED => self.stands_at_its_end(),
+            MF_MEDIA_ENGINE_EVENT_PAUSE if self.is_at_its_end() => self.stands_at_its_end(),
+            MF_MEDIA_ENGINE_EVENT_PAUSE if self.is_paused() => {
+                let why = if order.plays {
+                    Stop::BySystem
+                } else {
+                    Stop::Asked
+                };
+                self.end.stopped(order.id, why, self.clock());
+            }
+            // The place is that of the last seek from the moment it is asked for.
+            MF_MEDIA_ENGINE_EVENT_SEEKED => {
+                match self.seek.take() {
+                    Some(seek) => self.end.sought(seek, self.clock()),
+                    // It went round.
+                    None => self.end.course(self.clock()),
+                }
+                self.stands_at_its_end();
+            }
+            MF_MEDIA_ENGINE_EVENT_RATECHANGE => self.end.course(self.clock()),
+            MF_MEDIA_ENGINE_EVENT_TIMEUPDATE => {
+                let at = self.at();
+                let started = self.started_at.get();
+                self.started_at
+                    .set(started.filter(|started| started.to_bits() == at.to_bits()));
+                self.end.course(self.clock());
+                self.ends_or_goes_round();
+            }
+            MF_MEDIA_ENGINE_EVENT_ERROR => {
+                // SAFETY: a call on an object of this thread.
+                let error = unsafe { self.engine.GetError() };
+                self.end.failed(failure(error.ok().as_ref()));
+            }
+            MF_MEDIA_ENGINE_EVENT_RESOURCELOST => self.end.lost("the graphics device went"),
+            _ => {}
+        }
+    }
+
+    fn or_lost(&self, done: windows::core::Result<()>) {
+        if let Err(error) = done {
+            self.end.lost(&error.to_string());
+        }
+    }
+
+    fn tell_facts(&self) {
+        if !self.is_as_ready_as(MF_MEDIA_ENGINE_READY_HAVE_METADATA) {
+            return;
+        }
+        let mut facts = VideoFacts::new();
+        // SAFETY: a call on an object of this thread.
+        let length = unsafe { self.engine.GetDuration() };
+        facts.length = if length == f64::INFINITY {
+            Told::Is(Length::Live)
+        } else {
+            let whole = Duration::try_from_secs_f64(length);
+            whole.map_or(Told::NotYet, |whole| Told::Is(Length::Whole(whole)))
+        };
+        facts.size = Told::Is(self.size().unwrap_or_default());
+        facts.buffered = self.buffered().map_or(Told::NotYet, Told::Is);
+        facts.has_volume = Told::Is(true);
+        self.end.facts(facts);
+    }
+
+    /// The size of the picture as it is shown: as wide as the film says its pixels are.
+    fn size(&self) -> Option<Size<f64>> {
+        let (mut width, mut height) = (0, 0);
+        let (mut across, mut down) = (0, 0);
+        // SAFETY: calls on an object of this thread, whose out-parameters are of this frame.
+        unsafe {
+            (self.engine)
+                .GetNativeVideoSize(Some(&raw mut width), Some(&raw mut height))
+                .ok()?;
+            (self.engine)
+                .GetVideoAspectRatio(Some(&raw mut across), Some(&raw mut down))
+                .ok()?;
+        }
+        let (width, height) = (f64::from(width), f64::from(height));
+        let wide = height * f64::from(across) / f64::from(down);
+        // A pixel that is as wide as high needs no other width than its own.
+        let is_square = !wide.is_finite() || (wide - width).abs() < 1.0;
+        Some(Size::new(if is_square { width } else { wide }, height))
+    }
+
+    /// The end of what there is without a gap from where the film is.
+    fn buffered(&self) -> Option<Duration> {
+        let at = self.at();
+        // SAFETY: calls on objects of this thread.
+        let end = unsafe {
+            let ranges = self.engine.GetBuffered().ok()?;
+            (0..ranges.GetLength()).find_map(|index| {
+                let (start, end) = (ranges.GetStart(index).ok()?, ranges.GetEnd(index).ok()?);
+                (start <= at + 0.1 && at <= end).then_some(end)
+            })
+        };
+        Duration::try_from_secs_f64(end?).ok()
+    }
+
+    /// The picture is in its place, once there are both.
+    fn shows(&self) -> windows::core::Result<()> {
+        let place = self.place.borrow();
+        let Some(place) = place.as_ref().filter(|_| self.has_picture.get()) else {
+            return Ok(());
+        };
+        // SAFETY: calls on objects of this thread. The handle is ours to close, and the surface
+        // that is made of it has its own hold on the swap chain.
+        unsafe {
+            let chain = self.more.GetVideoSwapchainHandle()?;
+            let surface = place.device.CreateSurfaceFromHandle(chain);
+            let _ = CloseHandle(chain);
+            place.visual.SetContent(&surface?)?;
+        }
+        self.lays_out(place)
+    }
+
+    /// The engine draws device pixels into a visual that counts in logical ones.
+    fn lays_out(&self, place: &Place) -> windows::core::Result<()> {
+        let pixels = |length: f64| (length * place.scale).ceil().max(1.0) as i32;
+        let whole = RECT {
+            left: 0,
+            top: 0,
+            right: pixels(place.size.width),
+            bottom: pixels(place.size.height),
+        };
+        let to_logical = Matrix3x2 {
+            M11: (1.0 / place.scale) as f32,
+            M22: (1.0 / place.scale) as f32,
+            ..Matrix3x2::default()
+        };
+        // SAFETY: calls on objects of this thread, which read the values for the call.
+        unsafe {
+            (self.more).UpdateVideoStream(None, Some(&raw const whole), None)?;
+            place.visual.SetTransform2(&raw const to_logical)?;
+            place.device.Commit()
+        }
+    }
+}
+
+impl EngineVideo for Player {
+    fn order(&self, order: &VideoOrder) {
+        let Some(film) = &self.0 else { return };
+        let before = film.order.replace(*order);
+        film.obeys();
+        // Where the engine does already what is asked, no event says so.
+        let is_paused = film.is_paused();
+        if order.plays && before.plays && !is_paused && !film.is_at_its_end() {
+            let clock = film.clock();
+            if clock.speed > 0.0 {
+                film.end.running(order.id, clock);
+            } else {
+                film.end.stopped(order.id, Stop::Waiting, clock);
+            }
+        } else if !order.plays && !before.plays && is_paused {
+            film.end.stopped(order.id, Stop::Asked, film.clock());
+        }
+    }
+
+    fn seek(&self, seek: SeekId, to: Duration, how: SeekTo) {
+        let Some(film) = &self.0 else { return };
+        let place = to.as_secs_f64();
+        let is_known = film.is_as_ready_as(MF_MEDIA_ENGINE_READY_HAVE_METADATA);
+        if !is_known {
+            // The engine begins there, and tells nobody.
+            // SAFETY: a call on an object of this thread.
+            let _ = unsafe { film.engine.SetCurrentTime(place) };
+            film.end.sought(seek, EngineClock::stands(to));
+            return;
+        }
+        let had_ended = film.is_at_its_end();
+        film.seek.set(Some(seek));
+        let mode = match how {
+            SeekTo::Near => MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE,
+            SeekTo::Exact => MF_MEDIA_ENGINE_SEEK_MODE_NORMAL,
+        };
+        // SAFETY: a call on an object of this thread.
+        let goes = unsafe { film.more.SetCurrentTimeEx(place, mode) }.is_ok() && film.is_seeking();
+        if had_ended && film.order.get().plays {
+            film.obeys();
+        }
+        // A stream that is live goes nowhere, and no event says so.
+        if !goes && film.seek.take().is_some() {
+            film.end.sought(seek, film.clock());
+            film.stands_at_its_end();
+        }
+    }
+
+    fn look(&self) {
+        if let Some(film) = &self.0 {
+            film.end.course(film.clock());
+        }
+    }
+
+    fn place(&self, place: Option<&PicturePlace>) {
+        type Native = (HWND, IDCompositionDevice, IDCompositionVisual);
+        let Some(film) = &self.0 else { return };
+        let to = match place {
+            None => None,
+            Some(place) => {
+                let native = place.container.get::<Native>().cloned();
+                let Some((_, device, visual)) = native else {
+                    return film.end.lost("the window is not composed of visuals");
+                };
+                Some(Place {
+                    device,
+                    visual,
+                    size: place.size,
+                    scale: place.scale,
+                })
+            }
+        };
+        if let Some(from) = film.place.replace(to) {
+            // SAFETY: calls on objects of this thread.
+            let _ = unsafe {
+                (from.visual.SetContent(None::<&IUnknown>)).and_then(|()| from.device.Commit())
+            };
+        }
+        film.or_lost(film.shows());
+    }
+
+    fn resized(&self, size: Size<f64>, scale: f64) {
+        let Some(film) = &self.0 else { return };
+        if let Some(place) = &mut *film.place.borrow_mut() {
+            (place.size, place.scale) = (size, scale);
+        }
+        let place = film.place.borrow();
+        if let Some(place) = place.as_ref().filter(|_| film.has_picture.get()) {
+            let _ = film.lays_out(place);
+        }
+    }
+}
+
+impl Drop for Film {
+    fn drop(&mut self) {
+        self.mail.close();
+        // SAFETY: calls on objects of this thread. The engine calls nobody after its shutdown.
+        unsafe {
+            if let Some(place) = self.place.take() {
+                let _ = place.visual.SetContent(None::<&IUnknown>);
+                let _ = place.device.Commit();
+            }
+            let _ = self.engine.Shutdown();
+        }
+    }
+}
+
+fn refused(why: UnsupportedReason) -> Unsupported {
+    Unsupported::of::<VideoCapability>(why)
+}

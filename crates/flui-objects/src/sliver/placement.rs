@@ -27,7 +27,7 @@
 //! the run its roster change starts, so an item a drag put down lands from
 //! where it was let go.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
@@ -98,6 +98,19 @@ impl Axes {
         .or_zero()
     }
 
+    /// The way back from [`of_physical`](Self::of_physical).
+    fn to_physical(self, constraints: &SliverConstraints) -> Offset {
+        let main = if right_way_up(constraints.axis_direction, constraints.growth_direction) {
+            self.main
+        } else {
+            -self.main
+        };
+        match constraints.axis_direction.axis() {
+            Axis::Vertical => Offset::new(self.cross, main),
+            Axis::Horizontal => Offset::new(main, self.cross),
+        }
+    }
+
     /// Finite on both axes; a non-finite displacement is dropped rather than
     /// published as geometry.
     fn or_zero(self) -> Self {
@@ -151,6 +164,33 @@ impl PlacementSlot {
     }
 }
 
+/// The children a sliver last placed in its band, each with how far it is shown from
+/// where it rests: an owner takes that off a child's painted place and learns
+/// where the child will be once its slide is over.
+///
+/// The owner makes one, keeps it, and hands it over with every
+/// [`Placement`]; the sliver fills it as it places its children. A child kept
+/// alive outside the band is not in it, and a layout that places no band leaves
+/// it as it was, so the owner checks an index against its own items.
+#[derive(Debug, Default)]
+pub struct PlacedBand(RefCell<Vec<(usize, Offset)>>);
+
+impl PlacedBand {
+    /// A band of nothing, until the first layout.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The `nth` child of the band: its logical index, and how far it is shown
+    /// from where it rests, in the sliver's own space (x right, y down).
+    /// Nothing stays borrowed, so the caller may run any code between two.
+    #[must_use]
+    pub fn get(&self, nth: usize) -> Option<(usize, Offset)> {
+        self.0.borrow().get(nth).copied()
+    }
+}
+
 /// What a lazy sliver needs to animate its children's placement: one
 /// [`PlacementSlot`] per logical index, the clock that runs every slide, how
 /// the clock moves, and the generation of the owner's roster.
@@ -164,6 +204,7 @@ pub struct Placement {
     motion: MotionSpec,
     slots: Rc<[Rc<PlacementSlot>]>,
     generation: u64,
+    band: Option<Rc<PlacedBand>>,
 }
 
 impl fmt::Debug for Placement {
@@ -194,7 +235,15 @@ impl Placement {
             motion,
             slots,
             generation,
+            band: None,
         }
+    }
+
+    /// Tell `band` what each layout placed, and how far from its rest.
+    #[must_use]
+    pub fn band(mut self, band: Rc<PlacedBand>) -> Self {
+        self.band = Some(band);
+        self
     }
 
     /// Whether `other` describes the same roster with the same motion, so
@@ -203,6 +252,7 @@ impl Placement {
         self.generation == other.generation
             && Rc::ptr_eq(&self.slots, &other.slots)
             && self.motion == other.motion
+            && self.band.as_ref().map(Rc::as_ptr) == other.band.as_ref().map(Rc::as_ptr)
     }
 
     /// The share of the current slide still ahead: `1` at its start, `0` at
@@ -444,6 +494,18 @@ impl PlacementTrack {
         }
 
         let remaining = placement.remaining();
+        if let Some(band) = &placement.band {
+            let mut band = band.0.borrow_mut();
+            band.clear();
+            band.extend(children.iter().map(|child| {
+                let (main, cross) = shown_at(placement, child, remaining);
+                let away = Axes {
+                    main: main - child.main,
+                    cross: cross - child.cross,
+                };
+                (child.logical, away.to_physical(constraints))
+            }));
+        }
         if remaining <= 0.0 {
             return;
         }

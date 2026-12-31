@@ -1,10 +1,40 @@
-//! Widget-level coverage for the accessibility semantics wrappers.
+//! Widget-level coverage for the accessibility semantics wrappers, on the scenario tester. On
+//! `lay_out` stay the tests that read each update as the window hands it to the platform, the alpha of
+//! an opacity layer, and a build owner or a pipeline set up by hand: the tester has no word for these.
 
 use crate::common::{lay_out, loose};
+use flui_foundation::geometry::Size;
+use flui_objects::{
+    RenderOpacity, RenderParagraph, RenderSemanticsAnnotations, RenderSliverSemanticsAnnotations,
+    RenderVisibility,
+};
+use flui_rendering::layout::Mounted;
 use flui_semantics::SemanticsRole;
-use flui_semantics::{ActionCall, ActionDecodeError, SemanticsAction};
+use flui_semantics::{ActionDecodeError, SemanticsAction};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{AuditRule, Tester};
 use flui_widgets::ScrollView;
 use flui_widgets::{MergeSemantics, Semantics, SizedBox};
+
+/// `root` alone in a window, as large as `within` lets it be.
+fn mounted(root: impl View, within: Constrain) -> Tester {
+    Tester::mount(within.child(root))
+}
+
+/// Show `root` in place of what `t` shows, as large as `within` lets it be.
+fn replace(t: &mut Tester, within: Constrain, root: impl View) {
+    t.replace_root(within.child(root));
+}
+
+/// Room for a view of at most `side` by `side`.
+fn up_to(side: f64) -> Constrain {
+    Constrain::loose(Size::new(side, side))
+}
+
+/// Room for a view of exactly `width` by `height`.
+fn exactly(width: f64, height: f64) -> Constrain {
+    Constrain::tight(Size::new(width, height))
+}
 
 struct CollectionChanges;
 impl accesskit_consumer::TreeChangeHandler for CollectionChanges {
@@ -342,28 +372,29 @@ pub(crate) fn rich_text_accessible_labels_follow_span_overrides_and_replacement(
                 .with_child(TextSpan::new(" A.").with_semantics_label(" Alice")),
         )
     };
-    let mut laid = lay_out(content("Doctor"), loose(300.0));
-    laid.enable_semantics();
-    laid.tick();
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    let original_size = laid.size(paragraph);
+    let mut t = mounted(content("Doctor"), up_to(300.0));
+    let paragraph = |t: &mut Tester| {
+        let paragraph = t.frame().only::<RenderParagraph>().expect("one");
+        (paragraph.render, paragraph.size)
+    };
+    let original = paragraph(&mut t);
     for label in ["Doctor", "Professor", "", "Doctor"] {
-        laid.pump_widget(content(label));
+        replace(&mut t, up_to(300.0), content(label));
         let expected = format!("{label} Alice");
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let tree = t.platform().accessibility_tree();
         assert!(
             tree.find_by_label(&expected).is_ok(),
             "authored span labels must reach the published tree: {}",
             tree.describe()
         );
         assert!(tree.find_by_label("Dr. A.").is_err());
-        assert_eq!(laid.find_by_render_type("RenderParagraph"), paragraph);
         assert_eq!(
-            laid.size(paragraph),
-            original_size,
+            paragraph(&mut t),
+            original,
             "labels do not change glyph geometry"
         );
     }
+    t.finish();
 }
 
 pub(crate) fn a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary() {
@@ -395,18 +426,17 @@ pub(crate) fn a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary() {
             ))),
         ))
     };
-    let mut laid = lay_out(content(false), loose(200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let covered = laid
-        .a11y_tree()
-        .expect("semantics enabled")
+    let mut t = mounted(content(false), up_to(200.0));
+    t.pump();
+    let covered = t
+        .platform()
+        .accessibility_tree()
         .find_by_label("covered sibling")
         .expect("premise: background is published")
         .id();
     for blocking in [false, true, false, true] {
-        laid.pump_widget(content(blocking));
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        replace(&mut t, up_to(200.0), content(blocking));
+        let tree = t.platform().accessibility_tree();
         assert_eq!(
             tree.find_by_label("covered sibling").is_ok(),
             !blocking,
@@ -421,7 +451,9 @@ pub(crate) fn a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary() {
             );
         }
         let before = calls.get();
-        let result = laid.invoke_semantics_action(request(Action::Click, covered, None));
+        let result = t
+            .platform()
+            .accessibility_action(request(Action::Click, covered, None));
         assert_eq!(
             result.is_ok(),
             !blocking,
@@ -429,6 +461,7 @@ pub(crate) fn a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary() {
         );
         assert_eq!(calls.get(), before + usize::from(!blocking));
     }
+    t.finish();
 }
 
 pub(crate) fn reading_ranks_reorder_published_siblings_after_local_updates() {
@@ -446,20 +479,20 @@ pub(crate) fn reading_ranks_reorder_published_siblings_after_local_updates() {
             .container(true)
             .child(Row::new((item("A", a), item("B", b))))
     };
-    let mut laid = lay_out(content(2, 1), loose(100.0));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = mounted(content(2, 1), up_to(100.0));
+    t.pump();
     for (a, b, expected) in [
         (2, 1, ["B", "A"]),
         (0, 1, ["A", "B"]),
         (3, 1, ["B", "A"]),
         (1, 1, ["A", "B"]),
     ] {
-        laid.pump_widget(content(a, b));
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        replace(&mut t, up_to(100.0), content(a, b));
+        let tree = t.platform().accessibility_tree();
         let labels: Vec<_> = tree.nodes().filter_map(|node| node.label()).collect();
         assert_eq!(labels, expected, "published reading order for A={a}, B={b}");
     }
+    t.finish();
 }
 
 pub(crate) fn sliver_fade_keeps_geometry_and_retargets_paint_and_semantics() {
@@ -568,28 +601,28 @@ pub(crate) fn sliver_annotations_update_and_exclude_without_adapting_geometry() 
                 ),),
         )
     };
-    let mut laid = lay_out(
-        content("section A", false),
-        crate::common::tight(100.0, 100.0),
-    );
-    laid.enable_semantics();
-    laid.tick();
-    let annotation = laid.find_by_render_type("RenderSliverSemanticsAnnotations");
+    let mut t = mounted(content("section A", false), exactly(100.0, 100.0));
+    let annotation = |t: &mut Tester| {
+        let mut frame = t.frame();
+        let annotation = frame.only::<Mounted<RenderSliverSemanticsAnnotations>>();
+        annotation.expect("one")
+    };
+    let first = annotation(&mut t).render;
     for (label, excluding) in [
         ("section A", false),
         ("section B", true),
         ("section C", false),
     ] {
-        laid.pump_widget(content(label, excluding));
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        replace(&mut t, exactly(100.0, 100.0), content(label, excluding));
+        let tree = t.platform().accessibility_tree();
         assert!(tree.find_by_label(label).is_ok(), "{}", tree.describe());
         assert_eq!(tree.find_by_label("section member").is_ok(), !excluding);
-        assert_eq!(
-            laid.find_by_render_type("RenderSliverSemanticsAnnotations"),
-            annotation
-        );
-        assert_eq!(laid.sliver_geometry(annotation).scroll_extent, 30.0);
+        let annotation = annotation(&mut t);
+        assert_eq!(annotation.render, first);
+        let sliver = annotation.sliver.expect("it is laid out");
+        assert_eq!(sliver.scroll_extent, 30.0);
     }
+    t.finish();
 }
 
 pub(crate) fn flow_repaint_and_delegate_replacement_update_accessible_children() {
@@ -656,45 +689,49 @@ pub(crate) fn flow_repaint_and_delegate_replacement_update_accessible_children()
             ),
         )
     };
-    let mut laid = lay_out(
+    let mut t = mounted(
         view(Delegate {
             selected: selected.clone(),
             opacity: opacity.clone(),
             notifier: notifier.clone(),
         }),
-        loose(100.0),
+        up_to(100.0),
     );
-    laid.enable_semantics();
-    laid.tick();
+    t.pump();
     for index in [0, 1, 0] {
         selected.set(index);
         notifier.notify_listeners();
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         assert_eq!(tree.find_by_label("first flow child").is_ok(), index == 0);
         assert_eq!(tree.find_by_label("second flow child").is_ok(), index == 1);
     }
     for alpha in [0.0, 0.234_567_89, 1.0] {
         opacity.set(alpha);
         notifier.notify_listeners();
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         assert_eq!(tree.find_by_label("first flow child").is_ok(), alpha > 0.0);
         assert!(tree.find_by_label("second flow child").is_err());
     }
-    laid.pump_widget(view(Delegate {
-        selected: Rc::new(Cell::new(1)),
-        opacity: Rc::new(Cell::new(1.0)),
-        notifier: Rc::new(ChangeNotifier::new()),
-    }));
+    replace(
+        &mut t,
+        up_to(100.0),
+        view(Delegate {
+            selected: Rc::new(Cell::new(1)),
+            opacity: Rc::new(Cell::new(1.0)),
+            notifier: Rc::new(ChangeNotifier::new()),
+        }),
+    );
     assert_eq!(
         notifier.len(),
         0,
         "replacement cancels the old repaint source"
     );
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let tree = t.platform().accessibility_tree();
     assert!(tree.find_by_label("first flow child").is_err());
     assert!(tree.find_by_label("second flow child").is_ok());
+    t.finish();
 }
 
 /// An agent reaches a custom painter's region on the hit rects it gave, where
@@ -822,19 +859,18 @@ pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_si
                 rebuild_semantics,
             })
     };
-    let mut laid = lay_out(view(40.0, "first", true), loose(200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let identity = laid
-        .a11y_tree()
-        .unwrap()
+    let mut t = mounted(view(40.0, "first", true), up_to(200.0));
+    t.pump();
+    let identity = t
+        .platform()
+        .accessibility_tree()
         .find_by_label("first")
         .unwrap()
         .id();
     for (width, label, rebuild_semantics) in [(40.0, "relabelled", true), (60.0, "resized", false)]
     {
-        laid.pump_widget(view(width, label, rebuild_semantics));
-        let tree = laid.a11y_tree().unwrap();
+        replace(&mut t, up_to(200.0), view(width, label, rebuild_semantics));
+        let tree = t.platform().accessibility_tree();
         let node = tree
             .find_by_label(label)
             .expect("current painter contributes accessible content");
@@ -851,6 +887,7 @@ pub(crate) fn custom_painter_regions_follow_semantics_only_updates_and_layout_si
             (width / 2.0, 20.0)
         );
     }
+    t.finish();
 }
 
 /// A field's text runs keep their identities through an edit, a run the edit adds takes a
@@ -976,7 +1013,7 @@ pub(crate) fn retained_visibility_hides_child_semantics_by_default() {
         (false, true, true),
         (true, true, true),
     ] {
-        let mut laid = lay_out(
+        let mut t = mounted(
             Visibility::new(
                 Semantics::new()
                     .container(true)
@@ -988,17 +1025,17 @@ pub(crate) fn retained_visibility_hides_child_semantics_by_default() {
             .maintain_animation(true)
             .maintain_size(true)
             .maintain_semantics(maintain_semantics),
-            loose(200.0),
+            up_to(200.0),
         );
-        laid.enable_semantics();
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         assert_eq!(
             tree.find_by_label("retained visibility child").is_ok(),
             announced,
             "visible={visible}, maintain_semantics={maintain_semantics}: {}",
             tree.describe()
         );
+        t.finish();
     }
 }
 
@@ -1032,14 +1069,13 @@ pub(crate) fn transparent_opacity_hides_semantics_unless_always_included() {
             .child(labelled("faded box"))
     };
     let (first_alpha, first_always, _) = SEQUENCE[0];
-    let mut laid = lay_out(boxed(first_alpha, first_always), loose(200.0));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = mounted(boxed(first_alpha, first_always), up_to(200.0));
+    t.pump();
     for (index, (alpha, always, announced)) in SEQUENCE.into_iter().enumerate() {
         if index > 0 {
-            laid.pump_widget(boxed(alpha, always));
+            replace(&mut t, up_to(200.0), boxed(alpha, always));
         }
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let tree = t.platform().accessibility_tree();
         assert_eq!(
             tree.find_by_label("faded box").is_ok(),
             announced,
@@ -1047,8 +1083,11 @@ pub(crate) fn transparent_opacity_hides_semantics_unless_always_included() {
             tree.describe()
         );
         assert_eq!(
-            laid.size(laid.root()),
-            crate::common::size(40.0, 20.0),
+            t.frame()
+                .only::<Mounted<RenderOpacity>>()
+                .expect("one")
+                .size,
+            Some(Size::new(40.0, 20.0)),
             "a transparent child is still laid out"
         );
     }
@@ -1061,17 +1100,15 @@ pub(crate) fn transparent_opacity_hides_semantics_unless_always_included() {
                 .child(SliverToBoxAdapter::new().child(labelled("faded sliver"))),),
         )
     };
-    let mut laid = lay_out(
-        sliver(first_alpha, first_always),
-        crate::common::tight(100.0, 100.0),
-    );
-    laid.enable_semantics();
-    laid.tick();
+    t.finish();
+
+    let mut t = mounted(sliver(first_alpha, first_always), exactly(100.0, 100.0));
+    t.pump();
     for (index, (alpha, always, announced)) in SEQUENCE.into_iter().enumerate() {
         if index > 0 {
-            laid.pump_widget(sliver(alpha, always));
+            replace(&mut t, exactly(100.0, 100.0), sliver(alpha, always));
         }
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let tree = t.platform().accessibility_tree();
         assert_eq!(
             tree.find_by_label("faded sliver").is_ok(),
             announced,
@@ -1079,6 +1116,7 @@ pub(crate) fn transparent_opacity_hides_semantics_unless_always_included() {
             tree.describe()
         );
     }
+    t.finish();
 }
 
 pub(crate) fn retained_visibility_updates_semantics_without_changing_layout() {
@@ -1097,9 +1135,8 @@ pub(crate) fn retained_visibility_updates_semantics_without_changing_layout() {
         .maintain_size(true)
         .maintain_semantics(maintain_semantics)
     };
-    let mut laid = lay_out(view(true, false), loose(200.0));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = mounted(view(true, false), up_to(200.0));
+    t.pump();
     for (visible, maintain_semantics, announced) in [
         (true, false, true),
         (false, false, false),
@@ -1110,16 +1147,18 @@ pub(crate) fn retained_visibility_updates_semantics_without_changing_layout() {
         (true, false, true),
         (false, false, false),
     ] {
-        laid.pump_widget(view(visible, maintain_semantics));
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        replace(&mut t, up_to(200.0), view(visible, maintain_semantics));
+        let tree = t.platform().accessibility_tree();
         assert_eq!(
             tree.find_by_label("retained visibility child").is_ok(),
             announced,
             "visible={visible}, maintain_semantics={maintain_semantics}: {}",
             tree.describe()
         );
-        assert_eq!(laid.size(laid.root()), crate::common::size(40.0, 20.0));
+        let kept = t.frame().only::<Mounted<RenderVisibility>>();
+        assert_eq!(kept.expect("one").size, Some(Size::new(40.0, 20.0)));
     }
+    t.finish();
 }
 
 // ===========================================================================
@@ -1151,13 +1190,12 @@ pub(crate) fn merge_semantics_collapses_its_descendants_in_the_a11y_tree() {
     };
 
     // Premise: unmerged, each child is its own node.
-    let mut apart = lay_out(
+    let mut apart = mounted(
         Column::new((labelled("first").boxed(), labelled("second").boxed())),
-        loose(200.0),
+        up_to(200.0),
     );
-    apart.enable_semantics();
     apart.pump();
-    let apart_tree = apart.a11y_tree().expect("semantics enabled");
+    let apart_tree = apart.platform().accessibility_tree();
     assert!(
         apart_tree.find_by_label("first").is_ok() && apart_tree.find_by_label("second").is_ok(),
         "premise: without merging, both labels are separately findable — \
@@ -1165,16 +1203,15 @@ pub(crate) fn merge_semantics_collapses_its_descendants_in_the_a11y_tree() {
         apart_tree.describe()
     );
 
-    let mut merged = lay_out(
+    let mut merged = mounted(
         MergeSemantics::new().child(Column::new((
             labelled("first").boxed(),
             labelled("second").boxed(),
         ))),
-        loose(200.0),
+        up_to(200.0),
     );
-    merged.enable_semantics();
     merged.pump();
-    let merged_tree = merged.a11y_tree().expect("semantics enabled");
+    let merged_tree = merged.platform().accessibility_tree();
 
     // The combined label is the assertion that distinguishes merging from
     // DESTROYING. "neither label is findable" plus "fewer nodes" would both
@@ -1199,6 +1236,8 @@ pub(crate) fn merge_semantics_collapses_its_descendants_in_the_a11y_tree() {
         merged_tree.len(),
         apart_tree.len()
     );
+    apart.finish();
+    merged.finish();
 }
 
 /// A fit change, which relayouts the box, moves the child's published
@@ -1215,11 +1254,10 @@ pub(crate) fn a_fitted_child_moved_by_a_fit_change_moves_its_semantics() {
                 .child(SizedBox::new(40.0, 40.0)),
         )
     };
-    let mut laid = lay_out(fitted(BoxFit::Contain), crate::common::tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let bounds = |laid: &crate::common::LaidOut| {
-        let tree = laid.a11y_tree().expect("semantics enabled");
+    let mut t = mounted(fitted(BoxFit::Contain), exactly(200.0, 200.0));
+    t.pump();
+    let bounds = |t: &mut Tester| {
+        let tree = t.platform().accessibility_tree();
         let node = tree
             .find_by_label("fitted")
             .expect("the fitted child is published");
@@ -1227,18 +1265,19 @@ pub(crate) fn a_fitted_child_moved_by_a_fit_change_moves_its_semantics() {
         (rect.x0, rect.x1)
     };
     assert_eq!(
-        bounds(&laid),
+        bounds(&mut t),
         (0.0, 200.0),
         "Contain: the child fills the box"
     );
 
-    laid.pump_widget(fitted(BoxFit::None));
-    laid.tick();
+    replace(&mut t, exactly(200.0, 200.0), fitted(BoxFit::None));
+    t.pump();
     assert_eq!(
-        bounds(&laid),
+        bounds(&mut t),
         (80.0, 120.0),
         "None: the child keeps its size, centred"
     );
+    t.finish();
 }
 /// Content painted in a viewport's cache extent, past its paint clip, is hidden
 /// only on the node it forms: on its own it forms a hidden node (an annotated
@@ -1278,10 +1317,10 @@ pub(crate) fn content_past_the_paint_clip_is_hidden_only_on_the_node_it_forms() 
     // Whether the published node labelled `label` is hidden, read from the
     // whole update: the reachable tree leaves a hidden node out.
     let hidden = |view: BoxedView, label: &str| {
-        let mut laid = lay_out(view, loose(200.0));
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let mut t = mounted(view, up_to(200.0));
+        t.pump();
+        let tree = t.platform().accessibility_tree();
+        t.finish();
         tree.raw()
             .nodes
             .iter()
@@ -1358,10 +1397,10 @@ pub(crate) fn content_past_the_paint_clip_is_hidden_only_on_the_node_it_forms() 
         ))
     };
     let hidden_nodes = {
-        let mut laid = lay_out(clipped(wrapper().boxed()), loose(200.0));
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let mut t = mounted(clipped(wrapper().boxed()), up_to(200.0));
+        t.pump();
+        let tree = t.platform().accessibility_tree();
+        t.finish();
         tree.raw()
             .nodes
             .iter()
@@ -1404,7 +1443,6 @@ pub(crate) fn content_past_the_paint_clip_is_hidden_only_on_the_node_it_forms() 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_semantics::{AccessibilityNodeId, SemanticsActionRequest};
 use flui_testing::a11y::{Action, ActionData, ActionRequest, NodeId, TreeId};
 use flui_testing::widgets::LaidOut;
 use flui_view::{SignalWriteExt as _, View};
@@ -1598,15 +1636,12 @@ pub(crate) fn a_covered_retained_form_stays_absent_after_a_late_controller_updat
 ///
 /// The tree is returned alongside its own description so a failing assertion
 /// can show what was actually there, matching this file's other a11y tests.
-fn pump_labelled(root: impl View) -> (LaidOut, flui_testing::a11y::A11yTree, NodeId) {
-    let mut laid = lay_out(root, loose(200.0));
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
+fn pump_labelled(root: impl View) -> (Tester, flui_testing::a11y::A11yTree, NodeId) {
+    let mut t = mounted(root, up_to(200.0));
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let node_id = labelled_node(&tree);
-    (laid, tree, node_id)
+    (t, tree, node_id)
 }
 
 /// The node carrying [`LABEL`] in `tree`.
@@ -1625,6 +1660,15 @@ fn labelled_node(tree: &flui_testing::a11y::A11yTree) -> NodeId {
 /// action builders to decorate.
 fn host() -> Semantics {
     Semantics::new().container(true).label(LABEL)
+}
+
+/// End a test whose handlers stand on [`host`], with no control for a key to reach.
+fn finish_bare(mut t: Tester) {
+    t.expect_finding(
+        AuditRule::NoKeyboard,
+        "the test puts its handlers on an annotation, which takes no focus",
+    );
+    t.finish();
 }
 
 /// The label every action test mounts under; unique within its own tree.
@@ -1650,7 +1694,7 @@ pub(crate) fn a_tap_handler_round_trips_from_a_platform_click_to_the_callback() 
     let activations = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&activations);
 
-    let (laid, tree, node_id) = pump_labelled(
+    let (mut t, tree, node_id) = pump_labelled(
         host()
             .on_click(move |_ctx| counted.set(counted.get() + 1))
             .child(SizedBox::new(40.0, 20.0)),
@@ -1665,7 +1709,8 @@ pub(crate) fn a_tap_handler_round_trips_from_a_platform_click_to_the_callback() 
         tree.describe()
     );
 
-    laid.invoke_semantics_action(request(Action::Click, node_id, None))
+    t.platform()
+        .accessibility_action(request(Action::Click, node_id, None))
         .expect("a click on a node advertising one must resolve");
 
     assert_eq!(
@@ -1673,6 +1718,7 @@ pub(crate) fn a_tap_handler_round_trips_from_a_platform_click_to_the_callback() 
         1,
         "the handler must have run exactly once"
     );
+    finish_bare(t);
 }
 
 /// The screen reader's cursor, moved by the platform, tells the subtrees it
@@ -1689,20 +1735,17 @@ pub(crate) fn the_assistive_cursor_entering_and_leaving_a_subtree_reaches_its_ha
             .label(label)
             .child(SizedBox::new(40.0, 20.0))
     };
-    let mut laid = lay_out(
+    let mut t = mounted(
         Row::new((
             host()
                 .on_assistive_focus_within(move |_ctx, within| record.borrow_mut().push(within))
                 .child(Row::new((item("first"), item("second")))),
             item("outside"),
         )),
-        loose(400.0),
+        up_to(400.0),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let node = |label: &str| {
         tree.find_by_label(label)
             .unwrap_or_else(|error| panic!("{label}: {error}\n{}", tree.describe()))
@@ -1718,15 +1761,16 @@ pub(crate) fn the_assistive_cursor_entering_and_leaving_a_subtree_reaches_its_ha
         ("off the tree", None, &[false]),
     ];
     for (step, target, expected) in steps {
-        laid.move_assistive_focus(target);
+        t.platform().move_assistive_focus(target);
         assert!(heard.borrow().is_empty(), "{step}: told before the frame");
-        laid.pump();
+        t.pump();
         assert_eq!(
             heard.borrow_mut().drain(..).collect::<Vec<_>>(),
             expected,
             "{step}"
         );
     }
+    t.finish();
 }
 
 /// An action handler receives the dispatch's `EventContext`: its signal write
@@ -1737,18 +1781,20 @@ pub(crate) fn an_action_handler_writes_a_signal_and_rebuilds_its_reader() {
             .on_increment(move |ctx| count.update(ctx, |n| *n += 1))
             .child(SizedBox::new(40.0, 20.0))
     });
-    let (mut laid, _tree, node_id) = pump_labelled(probe.view());
+    let (mut t, _tree, node_id) = pump_labelled(probe.view());
 
-    laid.invoke_semantics_action(request(Action::Increment, node_id, None))
+    t.platform()
+        .accessibility_action(request(Action::Increment, node_id, None))
         .expect("an increment on a node advertising one must resolve");
     assert_eq!(probe.value(), Ok(1), "the handler wrote through its ctx");
 
-    laid.tick();
+    t.pump();
     assert_eq!(
         probe.reads().last(),
         Some(&1),
         "the reader rebuilt with the write"
     );
+    t.finish();
 }
 
 /// A handler whose write is refused (its signal's slot is released) is
@@ -1760,10 +1806,11 @@ pub(crate) fn a_refused_write_in_an_action_handler_is_reported_not_panicked() {
             .on_increment(move |ctx| count.set(ctx, 1))
             .child(SizedBox::new(40.0, 20.0))
     });
-    let (laid, _tree, node_id) = pump_labelled(probe.view());
+    let (mut t, _tree, node_id) = pump_labelled(probe.view());
 
     let (outcome, log) = flui_testing::log_capture::capture(|| {
-        laid.invoke_semantics_action(request(Action::Decrement, node_id, None))
+        t.platform()
+            .accessibility_action(request(Action::Decrement, node_id, None))
     });
     outcome.expect("a decrement on a node advertising one must resolve");
     assert!(
@@ -1771,9 +1818,11 @@ pub(crate) fn a_refused_write_in_an_action_handler_is_reported_not_panicked() {
         "the refusal is logged at the dispatch boundary: {log}"
     );
 
-    laid.invoke_semantics_action(request(Action::Increment, node_id, None))
+    t.platform()
+        .accessibility_action(request(Action::Increment, node_id, None))
         .expect("the node still resolves after a refused write");
     assert_eq!(probe.value(), Ok(1), "the next action still wrote");
+    t.finish();
 }
 
 /// A handler is owner-local, so an action invoked with no UI runtime entered — a
@@ -1783,21 +1832,15 @@ pub(crate) fn a_refused_write_in_an_action_handler_is_reported_not_panicked() {
 pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning() {
     let activations = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&activations);
-    let (laid, _tree, node_id) = pump_labelled(
+    let (mut t, _tree, node_id) = pump_labelled(
         host()
             .on_click(move |_ctx| counted.set(counted.get() + 1))
             .child(SizedBox::new(40.0, 20.0)),
     );
 
-    let invocation = laid
-        .pipeline_owner()
-        .with(|owner| {
-            owner.resolve_semantics_action(SemanticsActionRequest {
-                node_id: AccessibilityNodeId::from_u64(node_id.0)
-                    .expect("an exported node id is non-zero"),
-                call: ActionCall::click(),
-            })
-        })
+    let invocation = t
+        .platform()
+        .resolve_accessibility_action(&request(Action::Click, node_id, None))
         .expect("the node advertises a tap");
     let (did, log) = flui_testing::log_capture::capture(|| invocation.invoke());
 
@@ -1808,13 +1851,15 @@ pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning
         "the drop is reported: {log}"
     );
 
-    laid.invoke_semantics_action(request(Action::Click, node_id, None))
+    t.platform()
+        .accessibility_action(request(Action::Click, node_id, None))
         .expect("the same node resolves inside its ui_runtime");
     assert_eq!(
         activations.get(),
         1,
         "inside the ui_runtime the handler runs"
     );
+    finish_bare(t);
 }
 
 /// A rebuild that hands the node a fresh closure — the ordinary case, a
@@ -1829,32 +1874,33 @@ pub(crate) fn rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_th
             .on_click(move |_ctx| ran.set(version))
             .child(SizedBox::new(40.0, 20.0))
     };
-    let (mut laid, _tree, node_id) = pump_labelled(tree_for(1));
-    let before = mounted_configuration(&laid);
+    let (mut t, _tree, node_id) = pump_labelled(tree_for(1));
+    let before = mounted_configuration(&mut t);
 
-    laid.pump_widget(tree_for(2));
-    let after = mounted_configuration(&laid);
+    replace(&mut t, up_to(200.0), tree_for(2));
+    let after = mounted_configuration(&mut t);
     assert!(
         before == after,
         "a rebuild that changes only the closure must keep the configuration \
          equal, or every rebuild describes this node's semantics again"
     );
 
-    laid.invoke_semantics_action(request(Action::Click, node_id, None))
+    t.platform()
+        .accessibility_action(request(Action::Click, node_id, None))
         .expect("the rebuilt node still resolves a click");
     assert_eq!(ran.get(), 2, "the rebuilt closure ran, not the first one");
+    finish_bare(t);
 }
 
 /// Unmounting a node releases its action table from the owner lane, so the
 /// state a handler captures is dropped with the node rather than kept until
-/// the UI runtime closes. The action is delivered through `Harness`, whose UI runtime
-/// entry is what lets the handler run at all.
+/// the UI runtime closes.
 pub(crate) fn unmounting_a_node_releases_its_action_table() {
     let captured = Rc::new(());
     let witness = Rc::downgrade(&captured);
     let activations = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&activations);
-    let mut harness = crate::common::harness::mount(
+    let mut t = Tester::mount(
         host()
             .on_click(move |_ctx| {
                 std::hint::black_box(&captured);
@@ -1862,13 +1908,9 @@ pub(crate) fn unmounting_a_node_releases_its_action_table() {
             })
             .child(SizedBox::new(40.0, 20.0)),
     );
-    harness.enable_semantics();
-    harness.tick();
-    let tree = harness
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-    harness
-        .invoke_semantics_action(request(Action::Click, labelled_node(&tree), None))
+    let tree = t.platform().accessibility_tree();
+    t.platform()
+        .accessibility_action(request(Action::Click, labelled_node(&tree), None))
         .expect("a click on a node advertising one must resolve");
     assert_eq!(
         activations.get(),
@@ -1876,12 +1918,13 @@ pub(crate) fn unmounting_a_node_releases_its_action_table() {
         "the handler ran inside the ui_runtime"
     );
 
-    harness.swap_root(SizedBox::shrink());
+    t.replace_root(SizedBox::shrink());
     assert!(
         witness.upgrade().is_none(),
         "the unmounted node's handler, and what it captured, must leave the \
          owner lane with the node"
     );
+    t.finish();
 }
 
 /// A node mounted with no owner advertises none of its actions: nothing
@@ -1904,16 +1947,17 @@ pub(crate) fn a_detached_mount_advertises_no_actions() {
 }
 
 /// The configuration the single `Semantics` wrapper has mounted.
-fn mounted_configuration(laid: &LaidOut) -> flui_semantics::SemanticsConfiguration {
-    let [id] = laid.find_semantics_wrappers()[..] else {
-        panic!("one Semantics wrapper is mounted");
+fn mounted_configuration(t: &mut Tester) -> flui_semantics::SemanticsConfiguration {
+    let mut wrappers = t
+        .frame()
+        .read_all::<Mounted<RenderSemanticsAnnotations>, _>(|wrapper| {
+            wrapper.configuration().configuration().into_owned()
+        });
+    wrappers.retain(|(_, configuration)| configuration.label() == Some(LABEL));
+    let [(_, configuration)] = &wrappers[..] else {
+        panic!("one wrapper is labelled {LABEL}");
     };
-    laid.pipeline_owner().with(|owner| {
-        owner
-            .render_object::<flui_rendering::layout::Mounted<flui_objects::RenderSemanticsAnnotations>>(id)
-            .map(|render| render.configuration().configuration().into_owned())
-            .expect("the wrapper is a RenderSemanticsAnnotations")
-    })
+    configuration.clone()
 }
 
 /// A set-value request that arrives without its text is refused, not emptied.
@@ -1926,13 +1970,15 @@ pub(crate) fn a_set_value_request_without_its_text_is_refused_rather_than_emptie
     let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
 
-    let (laid, _tree, node_id) = pump_labelled(
+    let (mut t, _tree, node_id) = pump_labelled(
         host()
             .on_set_value(move |_ctx, text| sink.borrow_mut().push(text.to_owned()))
             .child(SizedBox::new(40.0, 20.0)),
     );
 
-    let refused = laid.invoke_semantics_action(request(Action::SetValue, node_id, None));
+    let refused = t
+        .platform()
+        .accessibility_action(request(Action::SetValue, node_id, None));
     assert!(
         matches!(
             refused,
@@ -1947,6 +1993,7 @@ pub(crate) fn a_set_value_request_without_its_text_is_refused_rather_than_emptie
         "the handler must not run: an empty string is an edit the platform \
          never asked for",
     );
+    t.finish();
 }
 
 /// Platform actions preserve direction and exact values across queued delivery.
@@ -1979,26 +2026,24 @@ pub(crate) fn queued_directional_actions_and_numeric_values_reach_the_frame_prod
             })
             .child(SizedBox::new(40.0, 20.0))
     });
-    let (mut laid, _, node_id) = pump_labelled(expanded.view());
-    let listener = laid
-        .accessibility_action_listener()
-        .expect("production platform listener");
+    let (mut t, _, node_id) = pump_labelled(expanded.view());
+    let listener = t.platform().accessibility_listener();
     listener(request(Action::Expand, node_id, None));
     listener(request(Action::Expand, node_id, None));
-    laid.tick();
+    t.pump();
     assert_eq!(expanded.value(), Ok(1), "two expands must not toggle twice");
-    let tree = laid.a11y_tree().expect("published expanded frame");
+    let tree = t.platform().accessibility_tree();
     let node = tree.find_by_label(LABEL).expect("control remains live");
     assert_eq!(node.raw().is_expanded(), Some(true));
     assert!(node.supports_action(Action::Collapse));
     assert!(!node.supports_action(Action::Expand));
     listener(request(Action::Collapse, node_id, None));
     listener(request(Action::Collapse, node_id, None));
-    laid.tick();
+    t.pump();
     assert_eq!(expanded.value(), Ok(0), "two collapses remain collapsed");
     listener(request(Action::Click, node_id, None));
     listener(request(Action::Expand, node_id, None));
-    laid.tick();
+    t.pump();
     assert_eq!(
         expanded.value(),
         Ok(1),
@@ -2019,23 +2064,21 @@ pub(crate) fn queued_directional_actions_and_numeric_values_reach_the_frame_prod
             })
             .child(SizedBox::new(40.0, 20.0))
     });
-    let (mut laid, _, node_id) = pump_labelled(numeric.view());
-    let listener = laid
-        .accessibility_action_listener()
-        .expect("production platform listener");
+    let (mut t, _, node_id) = pump_labelled(numeric.view());
+    let listener = t.platform().accessibility_listener();
     listener(request(
         Action::SetValue,
         node_id,
         Some(ActionData::NumericValue(2.375)),
     ));
-    laid.tick();
+    t.pump();
     assert_eq!(
         value.get(),
         2.375,
         "the step must not round the requested value"
     );
     assert_eq!(numeric.value(), Ok(1));
-    let tree = laid.a11y_tree().expect("numeric frame republished");
+    let tree = t.platform().accessibility_tree();
     let node = tree
         .find_by_label(LABEL)
         .expect("range control remains live");
@@ -2049,7 +2092,7 @@ pub(crate) fn queued_directional_actions_and_numeric_values_reach_the_frame_prod
             node_id,
             Some(ActionData::NumericValue(rejected)),
         ));
-        laid.tick();
+        t.pump();
         assert_eq!(
             value.get(),
             2.375,
@@ -2066,18 +2109,19 @@ pub(crate) fn queued_directional_actions_and_numeric_values_reach_the_frame_prod
         node_id,
         Some(ActionData::NumericValue(10.0)),
     ));
-    laid.tick();
+    t.pump();
     assert_eq!(
         value.get(),
         10.0,
         "the next valid request survives rejected values"
     );
     assert_eq!(numeric.value(), Ok(2));
+    finish_bare(t);
 }
 
 /// Native range metadata cannot admit non-finite values or reversed bounds.
 pub(crate) fn numeric_range_admission_and_owner_payload_validation() {
-    use flui_semantics::{ActionCall, NumericRange, NumericRangeError};
+    use flui_semantics::{NumericRange, NumericRangeError};
     for (value, min, max, step, error) in [
         (f64::NAN, 0.0, 1.0, 1.0, NumericRangeError::NonFinite),
         (
@@ -2095,7 +2139,7 @@ pub(crate) fn numeric_range_admission_and_owner_payload_validation() {
     }
     let count = Rc::new(Cell::new(0));
     let changed = Rc::clone(&count);
-    let (laid, tree, node_id) = pump_labelled(
+    let (mut t, tree, node_id) = pump_labelled(
         host()
             .numeric_range(
                 NumericRange::try_new(4.0, 4.0, 4.0, 1.0).expect("zero-span range is valid"),
@@ -2111,27 +2155,25 @@ pub(crate) fn numeric_range_admission_and_owner_payload_validation() {
             .expect("range exists")
             .supports_action(Action::SetValue)
     );
-    for call in [
-        ActionCall::SetNumericValue(4.1),
-        ActionCall::SetValue("4.1".into()),
-        ActionCall::SetValue("four".into()),
+    for data in [
+        ActionData::NumericValue(4.1),
+        ActionData::Value("4.1".into()),
+        ActionData::Value("four".into()),
     ] {
-        let refused = laid.pipeline_owner().with(|owner| {
-            owner.resolve_semantics_action(SemanticsActionRequest::new(
-                AccessibilityNodeId::from_u64(node_id.0).expect("published identity"),
-                call,
-            ))
-        });
+        let refused = request(Action::SetValue, node_id, Some(data));
+        let refused = t.platform().resolve_accessibility_action(&refused);
         assert!(refused.is_err(), "malformed numeric request was admitted");
     }
     assert_eq!(count.get(), 0);
-    laid.invoke_semantics_action(request(
-        Action::SetValue,
-        node_id,
-        Some(ActionData::NumericValue(4.0)),
-    ))
-    .expect("exact zero-span value is admitted");
+    t.platform()
+        .accessibility_action(request(
+            Action::SetValue,
+            node_id,
+            Some(ActionData::NumericValue(4.0)),
+        ))
+        .expect("exact zero-span value is admitted");
     assert_eq!(count.get(), 1);
+    finish_bare(t);
 }
 
 /// A horizontal scrollable's item step is a character, as AccessKit defines
@@ -2140,7 +2182,7 @@ pub(crate) fn a_horizontal_item_scroll_moves_one_character() {
     use flui_widgets::{ScrollController, ScrollView, SingleChildScrollView};
 
     let scroll = ScrollController::new();
-    let (mut laid, tree, _host) = pump_labelled(
+    let (mut t, tree, _host) = pump_labelled(
         host().child(
             SingleChildScrollView::new()
                 .scroll_direction(flui_foundation::geometry::Axis::Horizontal)
@@ -2158,16 +2200,18 @@ pub(crate) fn a_horizontal_item_scroll_moves_one_character() {
             )
         })
         .id();
-    laid.invoke_semantics_action(request(
-        Action::ScrollRight,
-        scroller,
-        Some(flui_testing::a11y::ActionData::ScrollUnit(
-            flui_testing::a11y::ScrollUnit::Item,
-        )),
-    ))
-    .expect("an item scroll-right resolves");
-    laid.tick();
+    t.platform()
+        .accessibility_action(request(
+            Action::ScrollRight,
+            scroller,
+            Some(flui_testing::a11y::ActionData::ScrollUnit(
+                flui_testing::a11y::ScrollUnit::Item,
+            )),
+        ))
+        .expect("an item scroll-right resolves");
+    t.pump();
     assert_eq!(scroll.pixels(), 16.0, "an item step moves one character");
+    t.finish();
 }
 
 /// `MergeSemantics` over a scroll view folds the viewport into the merged
@@ -2195,7 +2239,7 @@ pub(crate) fn merge_semantics_over_a_scroll_view_keeps_its_position_slider() {
     ];
     for (name, view) in views {
         let scroll = ScrollController::new();
-        let (mut laid, tree, merged) = pump_labelled(
+        let (mut t, tree, merged) = pump_labelled(
             MergeSemantics::new()
                 .child(host().child(SizedBox::new(100.0, 100.0).child(view(scroll.clone())))),
         );
@@ -2224,10 +2268,12 @@ pub(crate) fn merge_semantics_over_a_scroll_view_keeps_its_position_slider() {
             "{name}: the position slider keeps its own node. Tree was:\n{}",
             tree.describe()
         );
-        laid.invoke_semantics_action(request(Action::ScrollDown, merged, None))
+        t.platform()
+            .accessibility_action(request(Action::ScrollDown, merged, None))
             .expect("scroll-down resolves on the merged node");
-        laid.tick();
+        t.pump();
         assert!(scroll.pixels() > 0.0, "{name}: scroll-down moved the view");
+        t.finish();
     }
 }
 
@@ -2242,7 +2288,7 @@ pub(crate) fn assistive_scroll_actions_move_a_scrollable() {
     scroll
         .update_dimensions(100.0, 0.0, 900.0)
         .expect("ordered extents");
-    let (mut laid, tree, _host) = pump_labelled(
+    let (mut t, tree, _host) = pump_labelled(
         host().child(
             SingleChildScrollView::new()
                 .controller(scroll.clone())
@@ -2266,60 +2312,65 @@ pub(crate) fn assistive_scroll_actions_move_a_scrollable() {
     assert_eq!(scroller.raw().role(), flui_testing::a11y::Role::ScrollView);
     let scroller = scroller.id();
 
-    laid.invoke_semantics_action(request(Action::ScrollDown, scroller, None))
+    t.platform()
+        .accessibility_action(request(Action::ScrollDown, scroller, None))
         .expect("scroll-down resolves");
-    laid.tick();
+    t.pump();
     let after_down = scroll.pixels();
     assert!(
         after_down > 0.0,
         "scroll-down moved the list, got {after_down}"
     );
 
-    laid.invoke_semantics_action(request(Action::ScrollUp, scroller, None))
+    t.platform()
+        .accessibility_action(request(Action::ScrollUp, scroller, None))
         .expect("scroll-up resolves");
-    laid.tick();
+    t.pump();
     assert_eq!(scroll.pixels(), 0.0, "scroll-up returns to the start");
 
     // An item step moves one wheel line (53 by default), not a page.
-    laid.invoke_semantics_action(request(
-        Action::ScrollDown,
-        scroller,
-        Some(flui_testing::a11y::ActionData::ScrollUnit(
-            flui_testing::a11y::ScrollUnit::Item,
-        )),
-    ))
-    .expect("an item scroll-down resolves");
-    laid.tick();
+    t.platform()
+        .accessibility_action(request(
+            Action::ScrollDown,
+            scroller,
+            Some(flui_testing::a11y::ActionData::ScrollUnit(
+                flui_testing::a11y::ScrollUnit::Item,
+            )),
+        ))
+        .expect("an item scroll-down resolves");
+    t.pump();
     assert!(
         after_down > 53.0,
         "the page step exceeds a line: {after_down}"
     );
     assert_eq!(scroll.pixels(), 53.0, "an item step moves one line");
-    laid.invoke_semantics_action(request(Action::ScrollUp, scroller, None))
+    t.platform()
+        .accessibility_action(request(Action::ScrollUp, scroller, None))
         .expect("scroll-up resolves");
-    laid.tick();
-    let adjustment = laid
-        .a11y_tree()
-        .expect("tree")
+    t.pump();
+    let adjustment = t
+        .platform()
+        .accessibility_tree()
         .nodes()
         .find(|node| node.supports_action(Action::SetValue) && node.raw().numeric_value().is_some())
         .expect("native scroll adjustment")
         .id();
-    laid.invoke_semantics_action(request(
-        Action::SetValue,
-        adjustment,
-        Some(flui_testing::a11y::ActionData::NumericValue(160.0)),
-    ))
-    .expect("native range action resolves on the concrete scrollable");
-    laid.tick();
+    t.platform()
+        .accessibility_action(request(
+            Action::SetValue,
+            adjustment,
+            Some(flui_testing::a11y::ActionData::NumericValue(160.0)),
+        ))
+        .expect("native range action resolves on the concrete scrollable");
+    t.pump();
     assert_eq!(scroll.pixels(), 160.0);
-    let republished = laid.a11y_tree().expect("live tree");
+    let republished = t.platform().accessibility_tree();
     let republished = republished
         .nodes()
         .find(|node| node.id() == scroller)
         .expect("same scroll node");
     assert!(republished.supports_action(Action::ScrollUp));
-    let published = laid.a11y_tree().expect("tree");
+    let published = t.platform().accessibility_tree();
     assert_eq!(
         published
             .nodes()
@@ -2329,6 +2380,7 @@ pub(crate) fn assistive_scroll_actions_move_a_scrollable() {
             .numeric_value(),
         Some(160.0)
     );
+    t.finish();
 }
 
 // ===========================================================================
@@ -2339,13 +2391,12 @@ pub(crate) fn assistive_scroll_actions_move_a_scrollable() {
 /// transformed ancestors reconstructed for a partial semantics pass.
 pub(crate) fn animated_slide_publishes_bounds_at_its_current_sample() {
     use flui_animation::Animatable;
-    use flui_animation::{Animation, AnimationController, Tween, Vsync};
+    use flui_animation::{Animation, AnimationController, Tween};
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::Matrix4;
     use flui_objects::TranslationFraction;
     use flui_painting::Alignment;
     use flui_view::ViewExt;
-    use flui_view::environment::VsyncScope;
     use flui_widgets::{Align, SlideTransition, Transform};
     use std::rc::Rc;
     use std::time::Duration;
@@ -2356,9 +2407,8 @@ pub(crate) fn animated_slide_publishes_bounds_at_its_current_sample() {
         (TextDirection::Ltr, true),
         (TextDirection::Rtl, true),
     ] {
-        let vsync = Vsync::new();
-        let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
-        let scalar: Rc<dyn Animation<f64>> = Rc::new(owner.controller().clone());
+        let controller = AnimationController::builder(Duration::from_secs(1)).build();
+        let scalar: Rc<dyn Animation<f64>> = Rc::new(controller.clone());
         let position = Rc::new(
             Tween::new(
                 TranslationFraction::ZERO,
@@ -2397,26 +2447,19 @@ pub(crate) fn animated_slide_publishes_bounds_at_its_current_sample() {
         } else {
             (slide.boxed(), 80.0, 80.0, 1.0, 1.0)
         };
-        let mut laid = crate::common::lay_out_animated(
-            VsyncScope::new(vsync.clone(), Align::new(Alignment::CENTER).child(content)),
-            crate::common::tight(200.0, 200.0),
-            vsync,
+        let mut t = mounted(
+            Align::new(Alignment::CENTER).child(content),
+            exactly(200.0, 200.0),
         );
-        laid.enable_semantics();
-        laid.tick();
+        t.pump();
         assert_rect_near(
-            effective_bounds(
-                &laid.a11y_tree().expect("semantics enabled"),
-                "Moving control",
-            ),
+            effective_bounds(&t.platform().accessibility_tree(), "Moving control"),
             (x, y, x + 40.0 * sx, y + 40.0 * sy),
             "initial control",
         );
-        owner.controller().forward().expect("fresh slide run");
-        laid.tick();
         for elapsed in [0.25, 0.5] {
-            laid.pump_for(Duration::from_millis(250));
-            assert!((owner.controller().value() - elapsed).abs() < 1e-9);
+            controller.set_value(elapsed).expect("no build runs");
+            t.pump();
             let dx = sx
                 * 80.0
                 * elapsed
@@ -2427,23 +2470,20 @@ pub(crate) fn animated_slide_publishes_bounds_at_its_current_sample() {
                 };
             let dy = sy * 40.0 * elapsed;
             assert_rect_near(
-                effective_bounds(
-                    &laid.a11y_tree().expect("moving semantics"),
-                    "Moving control",
-                ),
+                effective_bounds(&t.platform().accessibility_tree(), "Moving control"),
                 (x + dx, y + dy, x + 40.0 * sx + dx, y + 40.0 * sy + dy),
                 "current animation sample",
             );
         }
+        t.finish();
     }
 }
 
 pub(crate) fn animated_scale_and_rotation_publish_clipped_bounds() {
     use flui_animation::Animatable;
-    use flui_animation::{Animation, AnimationController, Tween, Vsync};
+    use flui_animation::{Animation, AnimationController, Tween};
     use flui_painting::Alignment;
     use flui_view::ViewExt;
-    use flui_view::environment::VsyncScope;
     use flui_widgets::{Align, ClipRect, RotationTransition, ScaleTransition, Transform};
     use std::rc::Rc;
     use std::time::Duration;
@@ -2454,9 +2494,8 @@ pub(crate) fn animated_scale_and_rotation_publish_clipped_bounds() {
         (true, false, (80.0, 60.0, 120.0, 140.0)),
         (true, true, (80.0, 80.0, 120.0, 120.0)),
     ] {
-        let vsync = Vsync::new();
-        let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
-        let scalar: Rc<dyn Animation<f64>> = Rc::new(owner.controller().clone());
+        let controller = AnimationController::builder(Duration::from_secs(1)).build();
+        let scalar: Rc<dyn Animation<f64>> = Rc::new(controller.clone());
         let child = Semantics::new()
             .container(true)
             .role(SemanticsRole::Button)
@@ -2476,35 +2515,24 @@ pub(crate) fn animated_scale_and_rotation_publish_clipped_bounds() {
         } else {
             transition
         };
-        let mut laid = crate::common::lay_out_animated(
-            VsyncScope::new(
-                vsync.clone(),
-                Align::new(Alignment::CENTER).child(Transform::scale(2.0, 2.0).child(content)),
-            ),
-            crate::common::tight(200.0, 200.0),
-            vsync,
+        let mut t = mounted(
+            Align::new(Alignment::CENTER).child(Transform::scale(2.0, 2.0).child(content)),
+            exactly(200.0, 200.0),
         );
-        laid.enable_semantics();
-        laid.tick();
+        t.pump();
         assert_rect_near(
-            effective_bounds(
-                &laid.a11y_tree().expect("initial semantics"),
-                "Projected control",
-            ),
+            effective_bounds(&t.platform().accessibility_tree(), "Projected control"),
             (60.0, 80.0, 140.0, 120.0),
             "scaled ancestor",
         );
-        owner.controller().forward().expect("fresh projected run");
-        laid.tick();
-        laid.pump_for(Duration::from_millis(500));
+        controller.set_value(0.5).expect("no build runs");
+        t.pump();
         assert_rect_near(
-            effective_bounds(
-                &laid.a11y_tree().expect("projected semantics"),
-                "Projected control",
-            ),
+            effective_bounds(&t.platform().accessibility_tree(), "Projected control"),
             expected,
             "rotated or scaled control under a transformed clip",
         );
+        t.finish();
     }
 }
 
@@ -2523,34 +2551,28 @@ pub(crate) fn unrepresentable_projected_bounds_are_withdrawn_and_recover() {
             ),
         )
     };
-    let mut laid = lay_out(view(1.0), crate::common::tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = mounted(view(1.0), exactly(200.0, 200.0));
+    t.pump();
     assert_rect_near(
-        effective_bounds(
-            &laid.a11y_tree().expect("initial semantics"),
-            "Finite projection",
-        ),
+        effective_bounds(&t.platform().accessibility_tree(), "Finite projection"),
         (80.0, 90.0, 120.0, 110.0),
         "initial finite projection",
     );
-    laid.pump_widget(view(f64::MAX));
+    replace(&mut t, exactly(200.0, 200.0), view(f64::MAX));
     assert!(
-        laid.a11y_tree()
-            .expect("overflow semantics")
+        t.platform()
+            .accessibility_tree()
             .find_by_label("Finite projection")
             .is_err(),
         "finite matrix entries whose corner arithmetic overflows cannot publish a bound"
     );
-    laid.pump_widget(view(1.0));
+    replace(&mut t, exactly(200.0, 200.0), view(1.0));
     assert_rect_near(
-        effective_bounds(
-            &laid.a11y_tree().expect("recovered semantics"),
-            "Finite projection",
-        ),
+        effective_bounds(&t.platform().accessibility_tree(), "Finite projection"),
         (80.0, 90.0, 120.0, 110.0),
         "recovered finite projection",
     );
+    t.finish();
 }
 
 /// Where an AccessKit adapter places the labelled node: its bounds under
@@ -2700,7 +2722,7 @@ pub(crate) fn published_bounds_are_physical_and_follow_the_scale_factor() {
 pub(crate) fn merged_custom_actions_each_reach_their_own_handler() {
     let ran = Rc::new(RefCell::new(Vec::new()));
     let (outer, inner) = (Rc::clone(&ran), Rc::clone(&ran));
-    let (laid, tree, node_id) = pump_labelled(
+    let (mut t, tree, node_id) = pump_labelled(
         host()
             .custom_action("Archive", move |_ctx| outer.borrow_mut().push("archive"))
             .child(
@@ -2725,18 +2747,20 @@ pub(crate) fn merged_custom_actions_each_reach_their_own_handler() {
     );
 
     for id in [2, 1] {
-        laid.invoke_semantics_action(request(
-            Action::CustomAction,
-            node_id,
-            Some(ActionData::CustomAction(id)),
-        ))
-        .expect("a published custom action resolves");
+        t.platform()
+            .accessibility_action(request(
+                Action::CustomAction,
+                node_id,
+                Some(ActionData::CustomAction(id)),
+            ))
+            .expect("a published custom action resolves");
     }
     assert_eq!(
         *ran.borrow(),
         ["delete", "archive"],
         "each ran its own handler"
     );
+    t.finish();
 }
 
 /// A `MergeSemantics` node runs the handler of the control whose state it
@@ -2817,7 +2841,7 @@ pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
     ] {
         let ran: Ran = Rc::new(RefCell::new(Vec::new()));
         let (first, second) = (part(&ran, first), part(&ran, second));
-        let (laid, tree, node_id) =
+        let (mut t, tree, node_id) =
             pump_labelled(MergeSemantics::new().child(host().child(Column::new((first, second)))));
         assert!(
             tree.find_by_label(LABEL)
@@ -2826,9 +2850,13 @@ pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
             "{why}: the merged node offers {action:?}. Tree was:\n{}",
             tree.describe()
         );
-        laid.invoke_semantics_action(request(action, node_id, None))
+        t.platform()
+            .accessibility_action(request(action, node_id, None))
             .expect("the merged action resolves");
         assert_eq!(*ran.borrow(), [runs], "{why}");
+        t.finish_unchecked(
+            "the parts stand on annotations, which no key reaches, a switch excepted",
+        );
     }
 
     // Two scrollables, one at an extent, which offers only the direction it
@@ -2854,7 +2882,7 @@ pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
         (false, Action::ScrollDown, Action::ScrollUp),
     ] {
         let ran: Ran = Rc::new(RefCell::new(Vec::new()));
-        let (laid, tree, node_id) =
+        let (mut t, tree, node_id) =
             pump_labelled(MergeSemantics::new().child(host().child(Column::new((
                 scrollable(&ran, "first", first_at_end),
                 scrollable(&ran, "second", !first_at_end),
@@ -2868,13 +2896,16 @@ pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
             tree.describe()
         );
         assert!(
-            laid.invoke_semantics_action(request(refused, node_id, None))
+            t.platform()
+                .accessibility_action(request(refused, node_id, None))
                 .is_err(),
             "a direction the first scrollable cannot move in is refused"
         );
-        laid.invoke_semantics_action(request(offered, node_id, None))
+        t.platform()
+            .accessibility_action(request(offered, node_id, None))
             .expect("the offered direction resolves");
         assert_eq!(*ran.borrow(), ["first"], "the first scrollable moves");
+        t.finish();
     }
 
     // A text write follows the value's owner: a part that declares the
@@ -2905,21 +2936,23 @@ pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
         } else {
             value
         };
-        let (laid, _tree, node_id) = pump_labelled(MergeSemantics::new().child(host().child(
+        let (mut t, _tree, node_id) = pump_labelled(MergeSemantics::new().child(host().child(
             Column::new((value.child(SizedBox::new(40.0, 20.0)), range(&written))),
         )));
-        laid.invoke_semantics_action(request(
-            Action::SetValue,
-            node_id,
-            Some(ActionData::Value("70".into())),
-        ))
-        .expect("the merged node takes a text write");
+        t.platform()
+            .accessibility_action(request(
+                Action::SetValue,
+                node_id,
+                Some(ActionData::Value("70".into())),
+            ))
+            .expect("the merged node takes a text write");
         let expected = if takes_text { "value 70" } else { "range 70" };
         assert_eq!(
             *written.borrow(),
             [expected],
             "a value part that takes text: {takes_text}"
         );
+        finish_bare(t);
     }
 }
 
@@ -2929,7 +2962,7 @@ pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
 pub(crate) fn a_repeated_custom_action_label_replaces_the_action() {
     let ran = Rc::new(RefCell::new(Vec::new()));
     let (first, second) = (Rc::clone(&ran), Rc::clone(&ran));
-    let (laid, tree, node_id) = pump_labelled(
+    let (mut t, tree, node_id) = pump_labelled(
         host()
             .custom_action("Delete", move |_ctx| first.borrow_mut().push("first"))
             .custom_action("Delete", move |_ctx| second.borrow_mut().push("second"))
@@ -2942,13 +2975,15 @@ pub(crate) fn a_repeated_custom_action_label_replaces_the_action() {
         .custom_actions()
         .len();
     assert_eq!(offered, 1, "one action per label");
-    laid.invoke_semantics_action(request(
-        Action::CustomAction,
-        node_id,
-        Some(ActionData::CustomAction(1)),
-    ))
-    .expect("the offered action resolves");
+    t.platform()
+        .accessibility_action(request(
+            Action::CustomAction,
+            node_id,
+            Some(ActionData::CustomAction(1)),
+        ))
+        .expect("the offered action resolves");
     assert_eq!(*ran.borrow(), ["second"]);
+    t.finish();
 }
 
 /// A gated custom action is offered while its gate holds and withdrawn when
@@ -2963,7 +2998,7 @@ pub(crate) fn a_gated_custom_action_follows_its_gate_without_a_rebuild() {
     let ran = Rc::new(Cell::new(0_u32));
     let gate = Rc::clone(&open);
     let counter = Rc::clone(&ran);
-    let (mut laid, tree, node_id) = pump_labelled(
+    let (mut t, tree, node_id) = pump_labelled(
         host()
             .custom_action_when(
                 "Go",
@@ -2973,17 +3008,17 @@ pub(crate) fn a_gated_custom_action_follows_its_gate_without_a_rebuild() {
             .refresh_on(signal.clone())
             .child(SizedBox::new(40.0, 20.0)),
     );
-    let offered = |laid: &LaidOut| {
-        laid.a11y_tree()
-            .expect("semantics enabled")
+    let offered = |t: &mut Tester| {
+        t.platform()
+            .accessibility_tree()
             .find_by_label(LABEL)
             .expect("the host is published")
             .raw()
             .custom_actions()
             .len()
     };
-    let go = |laid: &LaidOut| {
-        laid.invoke_semantics_action(request(
+    let go = |t: &mut Tester| {
+        t.platform().accessibility_action(request(
             Action::CustomAction,
             node_id,
             Some(ActionData::CustomAction(1)),
@@ -2999,27 +3034,28 @@ pub(crate) fn a_gated_custom_action_follows_its_gate_without_a_rebuild() {
         "a closed gate offers nothing"
     );
     assert!(
-        go(&laid).is_err(),
+        go(&mut t).is_err(),
         "and an agent's request does not resolve"
     );
 
     open.set(true);
     signal.notify_listeners();
-    laid.tick();
-    assert_eq!(offered(&laid), 1, "the signal alone offers it");
-    go(&laid).expect("the offered action resolves");
+    t.pump();
+    assert_eq!(offered(&mut t), 1, "the signal alone offers it");
+    go(&mut t).expect("the offered action resolves");
     assert_eq!(ran.get(), 1);
 
     // Closed, but the platform has not heard: the request still resolves to
     // the old offer and the gate refuses it at delivery.
     open.set(false);
-    let _ = go(&laid);
+    let _ = go(&mut t);
     assert_eq!(ran.get(), 1, "a closed gate runs nothing");
 
     signal.notify_listeners();
-    laid.tick();
-    assert_eq!(offered(&laid), 0, "the signal alone withdraws it");
-    assert!(go(&laid).is_err());
+    t.pump();
+    assert_eq!(offered(&mut t), 0, "the signal alone withdraws it");
+    assert!(go(&mut t).is_err());
+    t.finish();
 }
 
 /// A semantics diagnostic is reported with the pipeline checkout released: a
@@ -3142,11 +3178,11 @@ fn identified_node<'a>(
 
 /// `root` mounted alone, semantics on, one frame pumped.
 fn identifier_tree(root: impl View) -> flui_testing::a11y::A11yTree {
-    let mut laid = lay_out(root, loose(200.0));
-    laid.enable_semantics();
-    laid.pump();
-    laid.a11y_tree()
-        .expect("semantics enabled before the frame")
+    let mut t = mounted(root, up_to(200.0));
+    t.pump();
+    let tree = t.platform().accessibility_tree();
+    t.finish();
+    tree
 }
 
 /// Every control that builds its own semantics publishes the identifier its
@@ -3228,8 +3264,9 @@ pub(crate) fn controls_publish_their_identifier_on_the_node_they_form() {
             identifier: "query",
             role: Some(flui_testing::a11y::Role::TextInput),
             view: || {
-                RawTextField::new(TextEditingController::new())
-                    .identifier("query")
+                Semantics::new()
+                    .label("Search")
+                    .child(RawTextField::new(TextEditingController::new()).identifier("query"))
                     .boxed()
             },
         },
@@ -3240,10 +3277,10 @@ pub(crate) fn controls_publish_their_identifier_on_the_node_they_form() {
             view: || {
                 let range = flui_semantics::NumericRange::try_new(25.0, 0.0, 100.0, 10.0)
                     .expect("valid range");
-                Slider::new(range)
+                let slider = Slider::new(range)
                     .on_changed(|_ctx, _value| {})
-                    .identifier("volume")
-                    .boxed()
+                    .identifier("volume");
+                Semantics::new().label("Volume").child(slider).boxed()
             },
         },
     ];
@@ -3376,12 +3413,9 @@ pub(crate) fn authored_properties_and_relations_reach_the_published_node() {
             )
             .child(SizedBox::new(20.0, 10.0)),
     ));
-    let mut laid = lay_out(root, loose(200.0));
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
+    let mut t = mounted(root, up_to(200.0));
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let find = |label: &str| {
         tree.find_by_label(label)
             .unwrap_or_else(|error| panic!("{label}: {error}\n{}", tree.describe()))
@@ -3409,6 +3443,7 @@ pub(crate) fn authored_properties_and_relations_reach_the_published_node() {
     assert_eq!(slider.orientation(), Some(accesskit::Orientation::Vertical));
     assert_eq!(slider.role_description(), Some("fader"));
     assert_eq!(slider.numeric_value_jump(), Some(5.0));
+    t.finish();
 }
 
 /// A window collects semantics only while someone reads them, and a
@@ -3554,14 +3589,13 @@ fn placements<V: flui_view::View>(
     steps: &[f64],
     label: &str,
 ) -> Vec<Option<(f64, f64)>> {
-    let mut laid = lay_out(content(steps[0]), loose(400.0));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = mounted(content(steps[0]), up_to(400.0));
+    t.pump();
     let mut seen = Vec::with_capacity(steps.len());
     for &step in steps {
-        laid.pump_widget(content(step));
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        replace(&mut t, up_to(400.0), content(step));
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         seen.push(
             tree.find_by_label(label)
                 .ok()
@@ -3569,6 +3603,7 @@ fn placements<V: flui_view::View>(
                 .map(|rect| (rect.x0, rect.y0)),
         );
     }
+    t.finish();
     seen
 }
 
@@ -3763,8 +3798,8 @@ fn content_moved_out_of_its_row_and_back() {
 /// placed in the window for it: the space a moved node keeps its rects in is not
 /// the one a node built where it stands has.
 fn publishes_as_built_afresh<V: flui_view::View>(content: impl Fn(f64) -> V, steps: &[f64]) {
-    let published = |laid: &crate::common::LaidOut| {
-        let tree = laid.a11y_tree().expect("semantics enabled");
+    let published = |t: &mut Tester| {
+        let tree = t.platform().accessibility_tree();
         let mut nodes: Vec<_> = tree
             .nodes()
             .map(|node| {
@@ -3780,17 +3815,21 @@ fn publishes_as_built_afresh<V: flui_view::View>(content: impl Fn(f64) -> V, ste
         nodes.sort_by_key(|(id, _)| id.0);
         nodes
     };
-    let mut moved = lay_out(content(steps[0]), loose(400.0));
-    moved.enable_semantics();
-    moved.tick();
+    let mut moved = mounted(content(steps[0]), up_to(400.0));
+    moved.pump();
     for &step in &steps[1..] {
-        moved.pump_widget(content(step));
-        moved.tick();
-        let mut fresh = lay_out(content(step), loose(400.0));
-        fresh.enable_semantics();
-        fresh.tick();
-        assert_eq!(published(&moved), published(&fresh), "moved to {step}");
+        replace(&mut moved, up_to(400.0), content(step));
+        moved.pump();
+        let mut fresh = mounted(content(step), up_to(400.0));
+        fresh.pump();
+        assert_eq!(
+            published(&mut moved),
+            published(&mut fresh),
+            "moved to {step}"
+        );
+        fresh.finish();
     }
+    moved.finish();
 }
 
 fn reading_order_in_a_document_follows_the_move() {
@@ -3854,9 +3893,9 @@ fn a_transform_collapsed_to_scale_zero_grows_back() {
 /// ```
 /// ```diff
 /// /crates/flui-rendering/src/pipeline/owner/semantics/kept.rs
-/// -        let mut linear = transform.to_col_major_array();
-/// +        let _ = transform;
-/// +        let mut linear = [0.0_f64; 16];
+/// -    let mut linear = transform.m;
+/// +    let _ = transform;
+/// +    let mut linear = [0.0_f64; 16];
 /// ```
 pub(crate) fn a_moved_transform_moves_the_semantics_inside_it() {
     crate::common::cases::run_cases(
@@ -3906,12 +3945,11 @@ fn content(role: SemanticsRole, label: &'static str) -> Semantics {
 
 /// The published tree under `root`, as text.
 fn published(root: impl View) -> String {
-    let mut laid = lay_out(root, loose(200.0));
-    laid.enable_semantics();
-    laid.pump();
-    laid.a11y_tree()
-        .expect("semantics enabled before the frame")
-        .describe()
+    let mut t = mounted(root, up_to(200.0));
+    t.pump();
+    let tree = t.platform().accessibility_tree();
+    t.finish_unchecked("what is read is the published tree, and some rows leave a control unnamed");
+    tree.describe()
 }
 
 /// A control named by what it holds is one node with its contents' names
@@ -4050,19 +4088,16 @@ fn a_control_takes_the_content_roles_beneath_it_as_its_name() {
     // A tap target without a role over an inner control gives the control
     // its tap, inside a button as outside one: the check box is the node
     // that is pressed, and it keeps its name.
-    let mut laid = lay_out(
+    let mut t = mounted(
         node(SemanticsRole::Button).child(
             flui_widgets::GestureDetector::new()
                 .on_tap(|_| {})
                 .child(content(SemanticsRole::CheckBox, "Pin")),
         ),
-        loose(200.0),
+        up_to(200.0),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let pin = tree
         .find_by_label("Pin")
         .unwrap_or_else(|error| panic!("{error}"));
@@ -4073,6 +4108,7 @@ fn a_control_takes_the_content_roles_beneath_it_as_its_name() {
         tree.describe()
     );
     assert!(pin.supports_action(Action::Click), "{}", tree.describe());
+    finish_bare(t);
 }
 
 /// A pressable button over a labelled image is one node that is pressed by
@@ -4080,15 +4116,12 @@ fn a_control_takes_the_content_roles_beneath_it_as_its_name() {
 /// the name is the one that offers the click.
 #[test]
 fn a_button_over_a_labelled_image_is_pressed_by_its_name() {
-    let mut laid = lay_out(
+    let mut t = mounted(
         flui_widgets::RawButton::new(content(SemanticsRole::Image, "Add")).on_pressed(|_| {}),
-        loose(200.0),
+        up_to(200.0),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
+    t.pump();
+    let tree = t.platform().accessibility_tree();
 
     let add = tree
         .find_by_label("Add")
@@ -4101,6 +4134,7 @@ fn a_button_over_a_labelled_image_is_pressed_by_its_name() {
     );
     assert!(add.supports_action(Action::Click), "{}", tree.describe());
     assert!(add.child_ids().is_empty(), "{}", tree.describe());
+    t.finish();
 }
 
 /// A clip whose behavior switches between `Clip::None` and a clipping one
@@ -4128,29 +4162,28 @@ pub(crate) fn a_clip_behavior_switch_republishes_what_the_clip_hides() {
     use flui_rendering::view::ScrollPosition;
     use flui_widgets::{ClipRect, ShrinkWrappingViewport, SliverToBoxAdapter, Transform, Viewport};
 
-    fn published(laid: &crate::common::LaidOut) -> Vec<(accesskit::NodeId, accesskit::Node)> {
-        let mut nodes = laid
-            .a11y_tree()
-            .expect("semantics enabled")
-            .raw()
-            .nodes
-            .clone();
+    fn published(t: &mut Tester) -> Vec<(accesskit::NodeId, accesskit::Node)> {
+        let mut nodes = t.platform().accessibility_tree().raw().nodes.clone();
         nodes.sort_by_key(|(id, _)| id.0);
         nodes
     }
     fn follows_the_switch<V: flui_view::View>(name: &str, content: impl Fn(Clip) -> V) {
         let steps = [Clip::HardEdge, Clip::None, Clip::HardEdge];
-        let mut switched = lay_out(content(steps[0]), loose(400.0));
-        switched.enable_semantics();
-        switched.tick();
+        let mut switched = mounted(content(steps[0]), up_to(400.0));
+        switched.pump();
         for &step in &steps[1..] {
-            switched.pump_widget(content(step));
-            switched.tick();
-            let mut fresh = lay_out(content(step), loose(400.0));
-            fresh.enable_semantics();
-            fresh.tick();
-            assert_eq!(published(&switched), published(&fresh), "{name}: {step:?}");
+            replace(&mut switched, up_to(400.0), content(step));
+            switched.pump();
+            let mut fresh = mounted(content(step), up_to(400.0));
+            fresh.pump();
+            assert_eq!(
+                published(&mut switched),
+                published(&mut fresh),
+                "{name}: {step:?}"
+            );
+            fresh.finish();
         }
+        switched.finish();
     }
     let outside = || {
         Transform::translate(0.0, 200.0).child(
@@ -4206,10 +4239,9 @@ pub(crate) fn a_descendant_painted_past_its_holder_keeps_the_holder_unclipped() 
             ),
         ),),
     ));
-    let mut laid = lay_out(view, loose(400.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let mut t = mounted(view, up_to(400.0));
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let clips = |label: &str| {
         let id = tree
             .find_by_label(label)
@@ -4228,6 +4260,7 @@ pub(crate) fn a_descendant_painted_past_its_holder_keeps_the_holder_unclipped() 
         "the moved content is painted past the holder"
     );
     assert!(!clips("inner"), "and past the inner container");
+    t.finish();
 }
 
 /// Whoever asks a node for an action is told whether it was done, whichever kind of handler it reaches: a
@@ -4237,7 +4270,7 @@ fn an_action_answers_whether_its_handler_did_it() {
     use flui_widgets::ActionOutcome;
 
     for did in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
-        let (laid, _tree, node) = pump_labelled(
+        let (mut t, _tree, node) = pump_labelled(
             host()
                 .on_click(move |_| did)
                 .on_set_value(move |_, _: &str| did)
@@ -4254,8 +4287,11 @@ fn an_action_answers_whether_its_handler_did_it() {
             (Action::CustomAction, Some(ActionData::CustomAction(1)), did),
             (Action::ScrollIntoView, None, ActionOutcome::Performed),
         ] {
-            let answer = laid.invoke_semantics_action(request(action, node, data));
+            let answer = t
+                .platform()
+                .accessibility_action(request(action, node, data));
             assert_eq!(answer.expect("it is offered"), expected, "{action:?}");
         }
+        finish_bare(t);
     }
 }

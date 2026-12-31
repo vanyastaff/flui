@@ -121,6 +121,28 @@ pub trait TextInput: std::any::Any {
     #[cfg(target_os = "ios")]
     fn window_shown(&self) {}
 
+    /// The system's keyboard is given `event` of the hardware key at `usage`, pressed while the
+    /// field stood as `field`: what it types of it is told as that key's.
+    #[cfg(target_os = "ios")]
+    fn keyboard_given(
+        &self,
+        _usage: isize,
+        _event: &flui_platform::input::keyboard::KeyEvent,
+        _field: crate::input::apple::ios_keys::KeyboardField,
+    ) {
+    }
+
+    /// The hardware keyboard left the window: a release may not come.
+    #[cfg(target_os = "ios")]
+    fn keyboard_left(&self) {}
+
+    /// Whether the system's keyboard types into a field of the window now, on
+    /// the main thread.
+    #[cfg(target_os = "ios")]
+    fn keyboard_field(&self) -> crate::input::apple::ios_keys::KeyboardField {
+        crate::input::apple::ios_keys::KeyboardField::None
+    }
+
     /// The window's text as the Wayland seats' text inputs reach it;
     /// `None` for every other platform's.
     #[cfg(wayland_host)]

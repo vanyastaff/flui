@@ -2,7 +2,7 @@
 //! a coverage mask resolved for it.
 
 use super::{
-    DrawRun, DrawSegment, coverage::run_needs_portable, shader_fills::draws_over_a_region,
+    DrawRun, DrawSegment, coverage::run_needs_portable, shader_fills::keeps_coverage_apart,
 };
 use crate::{
     error::Result,
@@ -42,7 +42,7 @@ pub(super) fn reads_a_mask(
     let over_regions = match &run.kind {
         DrawRun::ShaderFill(range) => segment.shader_fills[range.clone()]
             .iter()
-            .all(draws_over_a_region),
+            .all(keeps_coverage_apart),
         _ => false,
     };
     !over_regions && run_clip(device, segment, run) == ClipForm::Mask

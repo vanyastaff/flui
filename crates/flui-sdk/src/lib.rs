@@ -230,7 +230,7 @@ pub mod platform {
 ///
 /// A third-party recognizer implements `GestureArenaMember` and
 /// `GestureRecognizer` (whose `takes_down` answers a `DownTake` for the
-/// Down its `add_pointer` would admit), joins the arena through `ArenaMembership` (with a
+/// Down its `add_pointer` would admit, and `gestures` the `PointerGestures` it takes), joins the arena through `ArenaMembership` (with a
 /// `MotionRole` when it moves) or `PrimaryContact`, composes with
 /// `GestureComposition` or a `SequencedBranch`, admits device kinds through
 /// `PointerKindSet`, and is mounted by `widgets::RawGestureDetector` through a
@@ -241,6 +241,7 @@ pub mod platform {
 pub mod interaction {
     pub use flui_interaction::events::PointerEvent;
     pub use flui_interaction::events::PointerEventExt;
+    pub use flui_interaction::focus::FocusCause;
     pub use flui_interaction::focus::FocusNode;
     pub use flui_interaction::focus::FocusNodeChangeCallback;
     pub use flui_interaction::focus::FocusRequestOutcome;
@@ -281,6 +282,7 @@ pub mod interaction {
     pub use flui_interaction::gesture::ObserverHandle;
     pub use flui_interaction::gesture::PanClaim;
     pub use flui_interaction::gesture::PhysicalEdge;
+    pub use flui_interaction::gesture::PointerGestures;
     pub use flui_interaction::gesture::PrimaryContact;
     pub use flui_interaction::gesture::RejectionReason;
     pub use flui_interaction::gesture::SequencedBranch;
@@ -358,26 +360,44 @@ pub mod interaction {
 /// operations; no package names it outside its tests.
 pub mod painting {
     pub use flui_layer::{ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack};
+    pub use flui_layer::{LineFigure, LineTrack, LitLine, LitPart, PhaseKeys, PhaseLeg};
     pub use flui_layer::{RepeatTrack, TrackError, TrackTime, TransformTrack};
     pub use flui_painting::Alignment;
     pub use flui_painting::AlignmentDirectional;
     pub use flui_painting::AlignmentGeometry;
+    pub use flui_painting::AreaMesh;
+    pub use flui_painting::AreaMeshBuilder;
+    pub use flui_painting::AreaMeshError;
     pub use flui_painting::BlurSigma;
     pub use flui_painting::BoxShadowSide;
     pub use flui_painting::Canvas;
     pub use flui_painting::DrawOp;
     pub use flui_painting::EdgePlacement;
+    pub use flui_painting::LineMark;
+    pub use flui_painting::LineMesh;
+    pub use flui_painting::LineMeshBuilder;
+    pub use flui_painting::LineMeshError;
+    pub use flui_painting::LinePattern;
+    pub use flui_painting::LinePatternError;
+    pub use flui_painting::LineStroke;
+    pub use flui_painting::LineWidth;
     pub use flui_painting::LiveValue;
     pub use flui_painting::PaintField;
     pub use flui_painting::PaintRecord;
     pub use flui_painting::PaintSource;
     pub use flui_painting::PaintValue;
     pub use flui_painting::RecordField;
+    pub use flui_painting::ShapedParagraph;
+    pub use flui_painting::TextConstraints;
+    pub use flui_painting::TextPainter;
     pub use flui_painting::TextSizing;
+    pub use flui_painting::WidthStops;
+    pub use flui_painting::WidthStopsError;
     pub use flui_painting::{paint, scene3d, styling, typography};
     pub use flui_rendering::delegates::CustomPaintContext;
     pub use flui_rendering::delegates::CustomPainter;
     pub use flui_rendering::delegates::InkMotion;
+    pub use flui_rendering::delegates::PainterLanguage;
     pub use flui_semantics::SemanticsRegion;
     pub use flui_semantics::SemanticsRegionKey;
 }
@@ -407,6 +427,7 @@ pub mod rendering {
         pub use flui_objects::HitShape;
         pub use flui_objects::MainAxisAlignment;
         pub use flui_objects::MainAxisSize;
+        pub use flui_objects::OverflowBarAlignment;
         pub use flui_objects::StackFit;
         pub use flui_objects::TrackSize;
         pub use flui_objects::WheelDiameterRatio;
@@ -450,6 +471,33 @@ pub mod semantics {
 /// has stayed unchanged across trains and has a second consumer (ADR-0088 §4).
 pub mod pipeline {
     pub use flui_rendering::view::ScrollDirection;
+}
+
+/// The loader and decoder of pictures behind `Image::network`, for a package that keeps pictures
+/// of its own: an [`ImageCache`](images::ImageCache) with its own budget and its own places, and
+/// what a load of it needs; and the application's HTTP client, for what is loaded beside pictures.
+/// Requires the `images` feature.
+#[cfg(feature = "images")]
+pub mod images {
+    pub use flui_assets::ImageCache;
+    pub use flui_assets::ImageCacheConfig;
+    pub use flui_assets::ImageLoad;
+    pub use flui_assets::ImageLoadError;
+    pub use flui_assets::ImageLoadErrorKind;
+    pub use flui_assets::ImageSource;
+    pub use flui_assets::LoadPriority;
+    pub use flui_assets::LoadServices;
+    pub use flui_assets::SharedPriority;
+    pub use flui_painting::paint::DecodedImage;
+    pub use flui_painting::paint::ImageRequest;
+    pub use flui_platform::http::Http;
+    pub use flui_platform::http::HttpCapability;
+    pub use flui_platform::http::HttpError;
+    pub use flui_platform::http::HttpRequest;
+    pub use flui_platform::http::HttpResponse;
+    pub use flui_platform::http::HttpUrl;
+    pub use flui_platform::http::Keep;
+    pub use flui_platform::http::StatusCode;
 }
 
 /// Development hooks the facade does not expose.

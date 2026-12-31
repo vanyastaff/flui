@@ -1,7 +1,7 @@
 //! A path's contours in tile space, and the scale that space has against the
 //! path's own.
 
-use flui_foundation::geometry::Point;
+use flui_foundation::geometry::{Matrix4, Point};
 use flui_painting::paint::{Path, PathCommand};
 use glam::{DVec2, dvec2};
 
@@ -16,14 +16,17 @@ const FLAT: f64 = 1.0 / 32.0;
 /// squeezed to a line of a thousandth of its length and is not drawn as tiles.
 const MAX_STRETCH: u8 = 10;
 
-/// The most the path's axes may lean from a right angle once transformed, as
-/// the cosine of the angle between them: 30 degrees. A turn, a mirror and a
-/// scale along the path's own axes lean nothing. A shear leans them, and so
-/// does a turn under an uneven scale; the box a pixel is given is then wider
-/// than the pixel, and at this lean a pixel beside an edge is off by an
-/// eighth (`a_leaned_fill_is_tiles_up_to_thirty_degrees`). Past it the fill
-/// is drawn from triangles.
+/// The most the axes of tile space may lean from a right angle once
+/// transformed, as the cosine of the angle between them: 30 degrees. A turn, a
+/// mirror and a scale along the path's own axes lean nothing. A shear leans
+/// them, and so does a turn under an uneven scale; the box a pixel is given is
+/// then wider than the pixel, and at this lean a pixel beside an edge is off by
+/// an eighth (`a_leaned_fill_stays_within_an_eighth_of_its_share`). Past it tile
+/// space takes most of the lean into itself ([`Lean`]).
 const MAX_LEAN: f64 = 0.5;
+
+/// The steps of a [`Lean`] to one: each is a number an `f32` holds.
+const LEAN_STEPS: f64 = 1024.0;
 
 /// The most edges the contours of one path may have.
 const MAX_EDGES: usize = 1 << 18;
@@ -36,6 +39,9 @@ const MAX_EDGES: usize = 1 << 18;
 /// a pixel's box then stays within [`MAX_HALF_BOX`](super::MAX_HALF_BOX) of its centre and so
 /// inside the reach of the tile that holds the centre. A path drawn at any
 /// transform of one scale has one set of tiles.
+///
+/// Where the transform leans the path's axes past [`MAX_LEAN`], tile space is
+/// that space leaned too ([`Lean`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TileScale {
     /// Tile units are `2^octave` to a unit of the path.
@@ -43,6 +49,76 @@ pub(crate) struct TileScale {
     /// How many times [`FLAT`] is halved: a transform that stretches the path
     /// along one direction makes a tile unit longer than two pixels there.
     stretch: u8,
+    lean: Lean,
+}
+
+/// How tile space leans against the path's own: what a transform that leans the
+/// path does to it already, so that the rest leaves the axes near a right angle
+/// and a pixel's box is near the pixel (ADR-0512 §1). In steps of [`LEAN_STEPS`],
+/// and at most one: the longer image of the two axes stays as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Lean {
+    None,
+    /// `x` takes this much of `y`.
+    Across(i16),
+    /// `y` takes this much of `x`.
+    Down(i16),
+}
+
+impl Lean {
+    /// What the axes `x` and `y` of a path are transformed to leaned by, so that
+    /// what is left is under a quarter of a right angle's.
+    fn of(x: DVec2, y: DVec2) -> Self {
+        let is_across = x.length_squared() >= y.length_squared();
+        let long = if is_across { x } else { y };
+        let lean = x.dot(y) / long.length_squared();
+        // How far the shorter axis stands from the longer one, by its length: the
+        // coarsest step that keeps to a half of it, so that a lean in motion keeps
+        // its tiles for a while.
+        let stands = x.perp_dot(y).abs() / long.length_squared();
+        let step = (stands.log2().floor() - 1.0).exp2().max(1.0 / LEAN_STEPS);
+        let steps = ((lean / step).round() * step * LEAN_STEPS) as i16;
+        if is_across {
+            Self::Across(steps)
+        } else {
+            Self::Down(steps)
+        }
+    }
+
+    /// How much of `y` its `x` takes, and of `x` its `y`: one of them is zero.
+    fn shares(self) -> DVec2 {
+        match self {
+            Self::None => DVec2::ZERO,
+            Self::Across(steps) => dvec2(f64::from(steps) / LEAN_STEPS, 0.0),
+            Self::Down(steps) => dvec2(0.0, f64::from(steps) / LEAN_STEPS),
+        }
+    }
+}
+
+/// How the tile space of a path leans, as the shaders read it
+/// (`pathUnleaned` of `include/path_lean.wgsl`): up to one for the share of `y` its
+/// `x` takes, and [`Self::DOWN`] beside the share of `x` its `y` takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DrawnLean(f32);
+
+impl DrawnLean {
+    const DOWN: f32 = 4.0;
+
+    pub(crate) const fn number(self) -> f32 {
+        self.0
+    }
+
+    /// The most a box of tile space reaches in the space it leans against, for each
+    /// unit it reaches in its own.
+    pub(crate) fn reach(self) -> f32 {
+        let is_across = self.0.abs() <= 1.0;
+        1.0 + (if is_across {
+            self.0
+        } else {
+            self.0 - Self::DOWN
+        })
+        .abs()
+    }
 }
 
 impl TileScale {
@@ -51,10 +127,18 @@ impl TileScale {
     /// as `[xx, xy, yx, yy]`.
     ///
     /// `None` where the transform is not finite, takes the path to a line or
-    /// a point, stretches it past [`MAX_STRETCH`], or leans its axes past
-    /// [`MAX_LEAN`].
+    /// a point, stretches it past [`MAX_STRETCH`], or leans its axes so far that
+    /// no [`Lean`] brings them within [`MAX_LEAN`].
     pub(crate) fn of(linear: [f64; 4]) -> Option<Self> {
-        let [xx, xy, yx, yy] = linear;
+        Self::leaned_by(Lean::None, linear).or_else(|| {
+            let [xx, xy, yx, yy] = linear;
+            Self::leaned_by(Lean::of(dvec2(xx, xy), dvec2(yx, yy)), linear)
+        })
+    }
+
+    /// The scale of the tile space that leans by `lean`, as [`Self::of`].
+    fn leaned_by(lean: Lean, linear: [f64; 4]) -> Option<Self> {
+        let [xx, xy, yx, yy] = unleaned(lean, linear);
         let det = xx * yy - yx * xy;
         // How far along the path's x and y a device pixel reaches: the rows
         // of the inverse.
@@ -66,8 +150,8 @@ impl TileScale {
         // the pixel reaches. Where the transform keeps the axes at a right
         // angle that is the pixel, turned; where it leans them, a rhombus
         // wider than the pixel by the lean.
-        let lean = (xx * yx + xy * yy).abs() / (xx.hypot(xy) * yx.hypot(yy));
-        if lean.is_nan() || lean > MAX_LEAN {
+        let left = (xx * yx + xy * yy).abs() / (xx.hypot(xy) * yx.hypot(yy));
+        if left.is_nan() || left > MAX_LEAN {
             return None;
         }
         let octave = (-reach.log2()).floor();
@@ -75,10 +159,14 @@ impl TileScale {
             return None;
         }
         // The longest a tile unit gets in device pixels: the transform's
-        // larger singular value over the octave.
-        let squares = xx * xx + xy * xy + yx * yx + yy * yy;
-        let spread = (squares * squares - 4.0 * det * det).max(0.0).sqrt();
-        let longest = f64::midpoint(squares, spread).sqrt() * (-octave).exp2();
+        // larger singular value over the octave. A stroke is outlined before
+        // its space is leaned, so the longer of the two counts.
+        let longest = |[xx, xy, yx, yy]: [f64; 4]| {
+            let squares = xx * xx + xy * xy + yx * yx + yy * yy;
+            let spread = (squares * squares - 4.0 * det * det).max(0.0).sqrt();
+            f64::midpoint(squares, spread).sqrt() * (-octave).exp2()
+        };
+        let longest = longest([xx, xy, yx, yy]).max(longest(linear));
         let stretch = (longest.log2().ceil() - 1.0).max(0.0);
         if stretch.is_nan() || stretch > f64::from(MAX_STRETCH) {
             return None;
@@ -86,7 +174,63 @@ impl TileScale {
         Some(Self {
             octave: octave as i16,
             stretch: stretch as u8,
+            lean,
         })
+    }
+
+    /// The scale of tiles twice as wide, for a path whose grid would have too many
+    /// cells: a pixel's box is half as wide in them, and a tile lists more pieces.
+    pub(crate) fn coarser(self) -> Self {
+        Self {
+            octave: self.octave - 1,
+            stretch: self.stretch + 1,
+            ..self
+        }
+    }
+
+    /// Where a point `from` the anchor of a path, in the path's space, lies in tile space.
+    fn place(self, from: DVec2) -> DVec2 {
+        self.leaned(from * self.units())
+    }
+
+    /// Where a point lies in tile space that lies at `at` in the same space before it leans.
+    pub(super) fn leaned(self, at: DVec2) -> DVec2 {
+        let shares = self.lean.shares();
+        dvec2(at.x + shares.x * at.y, at.y + shares.y * at.x)
+    }
+
+    /// What [`Self::leaned`] took to `at`.
+    pub(super) fn before_it_leans(self, at: DVec2) -> DVec2 {
+        let shares = self.lean.shares();
+        dvec2(at.x - shares.x * at.y, at.y - shares.y * at.x)
+    }
+
+    /// Whether tile space is the path's own, larger or smaller.
+    pub(super) fn is_upright(self) -> bool {
+        self.lean.shares() == DVec2::ZERO
+    }
+
+    /// [`Self::leaned`] as a matrix.
+    pub(crate) fn lean_matrix(self) -> Matrix4 {
+        let shares = self.lean.shares();
+        let mut matrix = Matrix4::IDENTITY;
+        (matrix.m[1], matrix.m[4]) = (shares.y, shares.x);
+        matrix
+    }
+
+    /// The lean as a shader reads it.
+    pub(crate) fn drawn_lean(self) -> DrawnLean {
+        let shares = self.lean.shares();
+        DrawnLean(match self.lean {
+            Lean::None | Lean::Across(_) => shares.x as f32,
+            Lean::Down(_) => DrawnLean::DOWN + shares.y as f32,
+        })
+    }
+
+    /// The linear part that takes tile space to the device, for the path's own, `linear`, as
+    /// [`Self::of`] takes it.
+    pub(crate) fn to_device(self, linear: [f64; 4]) -> [f64; 4] {
+        unleaned(self.lean, linear).map(|share| share / self.units())
     }
 
     /// Tile units to a unit of the path.
@@ -110,12 +254,24 @@ impl TileScale {
     /// same from the transform of its instance.
     #[cfg(test)]
     pub(crate) fn half_box(self, linear: [f64; 4]) -> [f32; 2] {
-        let [xx, xy, yx, yy] = linear;
+        let [xx, xy, yx, yy] = unleaned(self.lean, linear);
         let det = (xx * yy - yx * xy).abs();
         let units = self.units();
         [yy.hypot(yx), xy.hypot(xx)]
             .map(|reach| ((0.5 * units * reach / det) as f32).min(super::MAX_HALF_BOX))
     }
+}
+
+/// The linear part that takes to the device what `lean` leans the path's space to, for the path's
+/// own, `[xx, xy, yx, yy]`.
+fn unleaned(lean: Lean, [xx, xy, yx, yy]: [f64; 4]) -> [f64; 4] {
+    let shares = lean.shares();
+    [
+        xx - shares.y * yx,
+        xy - shares.y * yy,
+        yx - shares.x * xx,
+        yy - shares.x * xy,
+    ]
 }
 
 /// Where the tiles of `path` are laid out from: the start of its first
@@ -138,8 +294,7 @@ pub(crate) fn lay_out(
     anchor: DVec2,
     edges: &mut Vec<TileEdge>,
 ) -> Result<(), TileRefusal> {
-    let units = scale.units();
-    let point = |point: Point<f64>| (dvec2(point.x, point.y) - anchor) * units;
+    let point = |point: Point<f64>| scale.place(dvec2(point.x, point.y) - anchor);
     lay_out_commands(path.commands(), point, scale, edges)
 }
 
@@ -308,6 +463,49 @@ mod tests {
             .collect();
         assert!(scales.iter().all(|&scale| scale == scales[0]));
         assert_ne!(TileScale::of(turn(0.4, DVec2::splat(2.0))), Some(scales[0]));
+    }
+
+    /// Tile space leans with the path, so the axes a pixel's box lies along stay within 30 degrees
+    /// of a right angle however far the path's own lean, and the box within a tile's reach.
+    #[test]
+    fn any_lean_leaves_tile_space_near_a_right_angle() {
+        for step in 0..200 {
+            // From a square to a sliver a fiftieth as wide.
+            let stands = 0.98_f64.powi(step);
+            for turned in [0.0_f64, 0.4, 1.9] {
+                for length in [1.0, 0.37, 5.2] {
+                    let (sin, cos) = turned.sin_cos();
+                    let at = |x: f64, y: f64| [cos * x - sin * y, sin * x + cos * y];
+                    let lean = (1.0 - stands * stands).max(0.0).sqrt();
+                    let ([xx, xy], [yx, yy]) =
+                        (at(2.0, 0.0), at(2.0 * length * lean, 2.0 * length * stands));
+                    let m = [xx, xy, yx, yy];
+                    let scale = TileScale::of(m).expect("tiles");
+                    let [xx, xy, yx, yy] = scale.to_device(m);
+                    let left = (xx * yx + xy * yy) / (xx.hypot(xy) * yx.hypot(yy));
+                    assert!(left.abs() <= MAX_LEAN, "{stands} leaves {left}");
+                    let [x, y] = scale.half_box(m);
+                    assert!((0.25..=0.5).contains(&x.max(y)), "{x} by {y} at {stands}");
+                    // What tiles take to the device is what the path does.
+                    let point = dvec2(3.0, -2.0);
+                    let tile = scale.place(point);
+                    let shown = dvec2(xx * tile.x + yx * tile.y, xy * tile.x + yy * tile.y);
+                    let path = dvec2(m[0] * 3.0 - m[2] * 2.0, m[1] * 3.0 - m[3] * 2.0);
+                    assert!(shown.distance(path) < 1e-9, "{shown} for {path}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lean_in_motion_keeps_its_tiles_for_a_while() {
+        let scales: Vec<TileScale> = (0..200)
+            .map(|step| {
+                TileScale::of([1.0, 0.0, 1.0 + f64::from(step) * 0.01, 1.0]).expect("tiles")
+            })
+            .collect();
+        let changes = scales.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert!(changes <= 20, "{changes} cuts in 200 frames");
     }
 
     #[test]

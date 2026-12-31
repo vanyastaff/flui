@@ -39,6 +39,12 @@ mod tests {
     /// broken response.
     ///
     /// Red-check: encode every value as UTF-8 (a byte past `0x7F` doubles).
+    /// ```diff
+    /// src/http/header_text.rs
+    /// -    let value = bytes.unwrap_or_else(|_| value.as_bytes().to_vec());
+    /// +    let _ = bytes;
+    /// +    let value = value.as_bytes().to_vec();
+    /// ```
     #[test]
     fn a_value_keeps_its_bytes_both_ways() {
         let sent = HeaderValue::try_new(b"ol\xe9").expect("a value");

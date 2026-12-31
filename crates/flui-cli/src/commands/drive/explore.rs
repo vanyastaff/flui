@@ -10,7 +10,7 @@ use std::time::Duration;
 use clap::value_parser;
 use flui_driver::explore::{Exploration, Found, Mix, Progress};
 use flui_driver::trace::CodegenOptions;
-use flui_driver::{Driver, Explore, Launch, Locator};
+use flui_driver::{Driver, Explore, Launch, Locator, TextScale};
 use serde::Deserialize as _;
 use serde_json::json;
 
@@ -173,6 +173,7 @@ fn explore(asked: &Exploring, app: &BuiltApp) -> CliResult<Exploration> {
         .failures(usize::try_from(asked.failures).unwrap_or(usize::MAX))
         .interruptible(stop)
         .audits([])
+        .at_larger_text(TextScale::DOUBLE)
         .watch(|progress| spinner.say(told(progress)));
     if let Some(lasting) = asked.lasting {
         explore = explore.lasting(lasting);

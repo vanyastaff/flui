@@ -376,7 +376,13 @@ mod tests {
     /// A running loop whose handler declines the frame a past deadline asks
     /// for blocks after that one frame: the next turn arms nothing, has no
     /// redraw left, and waits for a wake. Red-check: deliver whenever the
-    /// answer is not later than `now`, which kept the loop at a zero timeout.
+    /// answer is not later than `now`, which keeps the loop at a zero timeout.
+    /// ```diff
+    /// src/owner/wake_deadline.rs
+    /// -        self.arm.deadline != deadline || frames != self.frames
+    /// +        let _ = (deadline, frames);
+    /// +        true
+    /// ```
     #[test]
     fn a_declined_frame_does_not_keep_the_loop_awake() {
         assert_eq!(
@@ -390,6 +396,14 @@ mod tests {
     /// the delivery waits as a redraw request for `Start`, and no turn polls
     /// at a zero timeout for it meanwhile. Red-check: let a delivered
     /// deadline bound the wait (the instant of `WakeTurn::Due`).
+    /// ```diff
+    /// src/owner/android/poll.rs
+    /// -        turn.wake.wait(),
+    /// +        match turn.wake {
+    /// +            WakeTurn::Due(at) => Some(at),
+    /// +            other => other.wait(),
+    /// +        },
+    /// ```
     #[test]
     fn a_deadline_delivered_while_stopped_blocks_the_loop() {
         assert_eq!(

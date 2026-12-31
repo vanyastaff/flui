@@ -1096,6 +1096,7 @@ impl ViewState<Scrollbar> for ScrollbarState {
                     }
                 }))
                 .behavior(HitTestBehavior::DeferToChild)
+                .gestures_offered_by("the scroll view it shows")
                 .drag(slot)
                 .on_tap_up(move |_ctx, details| tapped.track_tapped(details.local_position))
                 .child(CustomPaint::new().foreground_painter(painter).child(

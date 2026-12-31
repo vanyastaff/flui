@@ -103,6 +103,8 @@ fn background_work() {
         ],
     );
 }
+#[path = "activity_results.rs"]
+mod activity_results;
 #[path = "capability_seam.rs"]
 mod capability_seam;
 
@@ -353,6 +355,10 @@ mod owner_local_write_paths;
 #[path = "recompute.rs"]
 mod recompute;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "recompute_at_the_end.rs"]
+mod recompute_at_the_end;
+
 #[test]
 fn owner_local_write_paths() {
     run_table(
@@ -439,8 +445,12 @@ mod tester;
 mod tester_scenario;
 #[path = "tester_verbs.rs"]
 mod tester_verbs;
+#[path = "text_scale_audit.rs"]
+mod text_scale_audit;
 #[path = "text_store_kit.rs"]
 mod text_store_kit;
+#[path = "ticking.rs"]
+mod ticking;
 #[path = "timer.rs"]
 mod timer;
 mod trail;

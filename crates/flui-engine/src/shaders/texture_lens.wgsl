@@ -155,7 +155,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let across = dpdx(in.uv);
     let down = dpdy(in.uv);
     let lens = lensOf(in);
-    let shape = clip_table.entries[min(u32(in.tint.w), CLIP_ENTRIES - 1u)];
+    let shape = clipInTable(u32(in.tint.w));
     let corner = cornerOf(shape, in.world_pos);
     let rim = Rim(insideOf(shape, corner), outwardOf(shape, corner, lens.bevel));
     let color = bentBackdrop(in, lens, rim, across, down);

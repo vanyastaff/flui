@@ -8,9 +8,9 @@ use std::time::Duration;
 use flui_foundation::geometry::Size;
 use flui_foundation::{NativeViewId, Subscription};
 use flui_objects::SubtreeAnchor;
+use flui_platform::SubmitError;
 use flui_platform::native_view::{NativeViewError, NativeViewEvent, NativeViewSource};
 use flui_platform::video::{HeldVideo, Playing, Sight, VideoShowing, VideoState};
-use flui_platform::{SubmitError, WindowCapability};
 use flui_scheduler::{AsyncDriver, Instant, TaskToken, TimerHandle};
 use flui_view::prelude::*;
 use flui_view::{WindowHandle, WindowNativeView, WindowSubscription, WriterSource};
@@ -191,9 +191,6 @@ impl Picture {
         if let Ok((state, watching)) = watched {
             picture.is_window_seen.set(state.is_seen());
             picture.watching.set(Some(watching));
-            if let WindowCapability::Absent(why) = state.capabilities.native_views() {
-                picture.showing.refuse(why.into());
-            }
         }
         picture
     }

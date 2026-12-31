@@ -37,7 +37,7 @@ impl PipelineOwner {
 
     /// Marks as [`Self::mark_needs_layout`] does without waking a frame: `true`
     /// when the caller has to.
-    fn commit_needs_layout(&mut self, id: RenderId) -> bool {
+    pub(super) fn commit_needs_layout(&mut self, id: RenderId) -> bool {
         self.scheduler
             .commit_needs_layout(&mut self.render_tree, id, &mut |visited| {
                 self.layout_poison.unpoison(visited);

@@ -1112,6 +1112,14 @@ impl GestureBinding {
         if self.contacts.is_retiring_any() {
             return 0;
         }
+        // Most frames have no motion and no released capture to settle.
+        if matches!(mode, MotionFlush::Frame(_))
+            && !self.is_resampling_enabled()
+            && !self.moves.has_queued()
+            && !self.contacts.has_release_request()
+        {
+            return 0;
+        }
 
         let mut first_panic = match mode {
             MotionFlush::Frame(_) => self.drain_capture_losses(None),
@@ -2665,7 +2673,7 @@ impl GestureBinding {
     /// or replacement Down ends that generation under the existing stale-work
     /// policy and may settle it before admitting the newer transaction.
     fn drain_capture_losses(&self, ending: Option<PointerId>) -> FirstPanic {
-        if self.close.withholds_delivery() {
+        if self.close.withholds_delivery() || !self.contacts.has_release_request() {
             return FirstPanic::new();
         }
         let closing = self.close.is_closed() || self.contacts.is_retiring_all();
@@ -2725,6 +2733,9 @@ impl GestureBinding {
     /// this one have yet to hear the packet.
     fn settle_claims(&self) -> FirstPanic {
         let mut first = FirstPanic::new();
+        if !self.contacts.has_claim_debt() {
+            return first;
+        }
         for debt in self.contacts.claim_debts() {
             if self.in_flight.borrow().contains(&debt.contact.pointer.id)
                 || debt.capture.is_delivering()

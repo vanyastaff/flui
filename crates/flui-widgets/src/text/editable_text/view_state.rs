@@ -6,6 +6,7 @@ use std::{cell::Cell, rc::Rc};
 use flui_foundation::geometry::{Axis, Bounds};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{Listenable, TextDirection};
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::text_input::{ClipboardCapability, TextInputClient};
 use flui_platform::input::capabilities::PointerKindSet;
@@ -124,6 +125,7 @@ impl ViewState<EditableText> for EditableTextState {
         let focus_node_for_rebuild = Rc::clone(&self.observed_focus_node);
         let reveals_caret = Rc::clone(&self.reveals_caret);
         let contact = Rc::downgrade(&self.selection_drag);
+        let page_reveal = Rc::downgrade(&self.page_reveal);
         self.focus_listening = Some(self.focus_manager.listen(move |previous, current| {
             let focus_node = focus_node_for_rebuild.borrow();
             // Only rebuild when this node's focus state actually changed.
@@ -137,6 +139,10 @@ impl ViewState<EditableText> for EditableTextState {
                 if now_focused {
                     let pressed = contact.upgrade().is_some_and(|drag| drag.get().is_some());
                     reveals_caret.set(!pressed);
+                }
+                drop(focus_node);
+                if now_focused && let Some(page) = page_reveal.upgrade() {
+                    page.took_the_focus();
                 }
                 rebuild_notifier_for_focus.notify_listeners();
             }
@@ -153,6 +159,8 @@ impl ViewState<EditableText> for EditableTextState {
         //    reason — the IME cursor-area loop (ADR-0030) it drives is
         //    started/stopped by the same closure.
         self.post_frame_handle = ctx.post_frame_handle();
+        drop((self.page_reveal.post_frame).replace(self.post_frame_handle.clone()));
+        drop((self.page_reveal.pipeline).replace(self.pipeline_owner.clone()));
         let ime_handle_for_focus = self.ime_handle.clone();
         let post_frame_handle_for_focus = self.post_frame_handle.clone();
         let pipeline_owner_for_focus = self.pipeline_owner.clone();
@@ -162,6 +170,7 @@ impl ViewState<EditableText> for EditableTextState {
             .clone()
             .expect("BUG: init_state builds the text store before the IME listener");
         let ime_token_for_focus = Rc::clone(&self.ime_token);
+        let page_for_ime = Rc::clone(&self.page_reveal);
         let commit_for_focus = self.composition_commit();
         let cursor_area_alive_for_focus = Rc::clone(&self.cursor_area_alive);
         let platform_selection = Rc::clone(&self.platform_selection);
@@ -228,6 +237,7 @@ impl ViewState<EditableText> for EditableTextState {
                         store: Rc::downgrade(&store_for_ime),
                         alive,
                         last_sent,
+                        page: Rc::clone(&page_for_ime),
                         last_placement: Rc::new(Cell::new(
                             super::cursor_area::SeenPlacement::Unread,
                         )),
@@ -428,6 +438,7 @@ impl ViewState<EditableText> for EditableTextState {
             // new one has not changed since it was handed over. Its selection
             // is the one the primary selection holds now.
             calls.run(|| self.rebuild_notifier.notify_listeners());
+            calls.run(|| self.page_reveal.caret_changed());
             reclaim = true;
             calls.run(|| self.spelling.controller_replaced());
             // The input method's document is the replacement's too.
@@ -537,6 +548,7 @@ impl ViewState<EditableText> for EditableTextState {
 
                 if self.focus_node.has_primary_focus() {
                     calls.run(|| self.rebuild_notifier.notify_listeners());
+                    calls.run(|| self.page_reveal.took_the_focus());
                     if let Some(transition) = &self.ime_focus_transition {
                         calls.run(|| transition(true));
                         ime_reconciled = true;
@@ -707,6 +719,13 @@ impl ViewState<EditableText> for EditableTextState {
             .recognizer_when(&self.long_press.attachment, move |down| {
                 gestures && placeholders.is_the_fields(down)
             })
+            .recognizer_when(&self.drag_claim.attachment, move |_| gestures)
+            // The recognizer stays attached while the field admits no contact.
+            .told_gestures(if gestures {
+                PointerGestures::ALL
+            } else {
+                PointerGestures::NONE
+            })
             .child(crate::__private::AnchoredBox::new(
                 self.anchor.clone(),
                 AnimatedBuilder::new(
@@ -756,6 +775,8 @@ impl ViewState<EditableText> for EditableTextState {
             .controller(self.scroll.clone())
             .allowed_devices(PointerKindSet::TOUCH | PointerKindSet::TRACKPAD)
             .part_of_control()
+            // The caret does the same, and a reader is given the whole text.
+            .told_gestures(PointerGestures::NONE)
             .boxed()
     }
 
@@ -771,6 +792,7 @@ impl ViewState<EditableText> for EditableTextState {
         self.reports_edits.set(false);
         // The touch handles leave the overlay, and the long press its arena.
         self.long_press.dispose();
+        self.drag_claim.dispose();
         let handles = Rc::clone(&self.touch_handles);
         calls.run(|| {
             let mut failure = FirstPanic::new();

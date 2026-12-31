@@ -31,6 +31,7 @@
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
 
+use flui_rendering::layout::Mounted;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -118,10 +119,10 @@ struct Column {
 
 impl RenderView for Column {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFlex;
+    type RenderObject = Mounted<RenderFlex>;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderFlex::column()
+        Mounted::new(RenderFlex::column())
     }
 
     fn update_render_object(

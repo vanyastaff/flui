@@ -63,7 +63,8 @@
 - **Revised:** 2026-12-28: a child of the editable keeps its place in the text as its offset, and
   its readers take the scroll off (§5, step 4); the field hands its text with the placeholders'
   offsets and builds no spans, and what a chip's child keeps through an undo is stated by frame
-  (§11)
+  (§11). 2026-12-30: an end that a key takes to an end of the line is one in the text with no
+  host (§6)
 - **Sources:** `flutter/flutter@fd84ba6d` (3.50.4; `paragraph.dart`, `editable.dart`, `text.dart`,
   `text_painter.dart`, `widget_span.dart` and `editable_text.dart` are under
   `packages/flutter/lib/src/` in `rendering/`, `painting/` and `widgets/`),
@@ -983,8 +984,9 @@ pub(super) struct ScopeData {
   highlight in the frame it is shown in. An end that stands at a byte stays at that byte, in a text
   with widgets as in one without. An empty text between the ends has a part too, so the words it is
   given are highlighted as they are copied. Where a change can alter which texts lie between the
-  ends, as when a text joins the area, a chip moves, or the words of a text with chips change, the
-  parts are given anew after the frame, from the order of that frame.
+  ends, as when a text joins the area, a layout puts two texts in another order, a chip moves, or the
+  words of a text with chips or of one that has a part change, the parts are given anew after the
+  frame, from the order of that frame.
 - **`joined`** writes the parts of the presented texts in that order: a line break between two texts
   that have no host, a nested text's part at its placeholder with nothing before or after it, one
   space between two texts that one placeholder of a presented text presents, and no placeholder's

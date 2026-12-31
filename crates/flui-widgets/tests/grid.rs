@@ -11,6 +11,7 @@ use flui_objects::{RenderGrid, TrackSize};
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, AlignmentDirectional};
 use flui_protocol::audit::AuditRule;
+use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_testing::scenario::tree::nodes_below_window;
@@ -45,7 +46,7 @@ fn offsets(t: &mut Tester) -> Vec<Offset> {
 
 fn grid_size(t: &mut Tester) -> Size {
     t.frame()
-        .only::<RenderGrid>()
+        .only::<Mounted<RenderGrid>>()
         .expect("one grid")
         .size
         .expect("laid out")

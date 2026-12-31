@@ -575,6 +575,7 @@ fn follow(steps: &[Step], reached: &Reached) {
 
     for (at, &step) in steps.iter().enumerate() {
         let (before, history) = (model.field.clone(), model.undo.len());
+        let beside = controller.caret_position();
         told.set(0);
         both(step, &controller, &mut kept, &alive, &mut model, reached);
 
@@ -589,8 +590,12 @@ fn follow(steps: &[Step], reached: &Reached) {
             (!model.undo.is_empty(), !model.redo.is_empty()),
             "what can be undone and redone after {steps:?}"
         );
-        // An insertion says it happened though it put nothing in.
-        let changed = model.field != before || matches!(step, Step::Insert(_));
+        // An insertion says it happened though it put nothing in, and an undo and a redo say what
+        // can be undone now, though they may give back the same field.
+        let changed = model.field != before
+            || matches!(step, Step::Insert(_))
+            || matches!(step, Step::Undo | Step::Redo) && model.undo.len() != history
+            || controller.caret_position() != beside;
         assert_eq!(
             told.get(),
             usize::from(changed),
@@ -652,6 +657,19 @@ fn a_controller_does_what_the_model_of_editing_says() {
         redone: goals.must("a step was made again"),
         whole_history: goals.must("three steps and more were undone and made again"),
     };
+    // Letters typed over a selection and selected again are the field from before them, and the
+    // undo of them is told of all the same.
+    let given_back = [
+        Step::SetText("b"),
+        Step::Insert("ab"),
+        Step::Move(Way::Left),
+        Step::Extend(Way::WordLeft),
+        Step::Insert("b"),
+        Step::Insert("a"),
+        Step::Extend(Way::WordLeft),
+        Step::Undo,
+    ];
+    follow(&given_back, &reached);
     proptest!(ProptestConfig::with_cases(cases(4096)), |(steps in vec(step(), 1..48))| {
         follow(&steps, &reached);
     });

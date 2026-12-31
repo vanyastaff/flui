@@ -14,6 +14,9 @@
 //!   window with nothing to scroll it in.
 //! - [`SemanticsOwner::audit_no_keyboard`]: an interactive element that takes no focus and has no
 //!   keys elsewhere.
+//! - [`SemanticsOwner::audit_no_alternative`]: a gesture no action does the same as (`gestures`).
+//! - [`SemanticsOwner::audit_same_name`] and [`SemanticsOwner::audit_covered`]: controls a person cannot
+//!   tell apart by ear, or press apart (`crowding`).
 //! - [`SemanticsOwner::audit_focus_order`]: a step of Tab back to what is read earlier.
 //!
 //! An element is interactive when it advertises an action that operates it
@@ -75,6 +78,11 @@
 //! and its finding names the bounds it was cut from: a pointer reaches only the
 //! part shown, and nothing else catches the miss. That is the framework's
 //! "clipped by ancestor" case, which it also reports, as a warning.
+
+mod crowding;
+mod gestures;
+
+pub use gestures::GestureClaim;
 
 use accesskit::{NodeId, TreeId};
 use accesskit_consumer::{FilterResult, NodeRef, TreeState};
@@ -487,14 +495,9 @@ impl SemanticsOwner {
     #[must_use]
     pub fn read_element_at(&self, element: ElementId) -> Option<ElementId> {
         let filter = AgentFilter::of(self);
-        self.audit(|state, _| {
-            let node = state.node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)?;
-            std::iter::successors(Some(node), NodeRef::parent)
-                .find(|node| filter.apply(node) == FilterResult::Include)
-                .and_then(|node| element_id(&node))
-        })
-        .ok()
-        .flatten()
+        self.audit(|state, _| element_id(&read_node_at(state, filter, element)?))
+            .ok()
+            .flatten()
     }
 
     /// Runs `rule` over the published tree.
@@ -505,6 +508,13 @@ impl SemanticsOwner {
                 Published::Malformed => WireReadError::Malformed,
             })
     }
+}
+
+/// The node of `element` when an agent reads it, else of the nearest above it that one does.
+fn read_node_at(state: &TreeState, filter: AgentFilter, element: ElementId) -> Option<NodeRef<'_>> {
+    let node = state.node_by_tree_local_id(NodeId(element.as_u64()), TreeId::ROOT)?;
+    std::iter::successors(Some(node), NodeRef::parent)
+        .find(|node| filter.apply(node) == FilterResult::Include)
 }
 
 /// Bounds closer than this, in logical pixels, are the same: a region this

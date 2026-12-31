@@ -3,13 +3,13 @@
 //!
 //! Moving an item is a drag-and-drop session that never leaves the window
 //! ([`DragReach::Window`]): an item's handle starts it at once, and on touch
-//! and pen a long press on the item starts it too. Every item is a drop target
+//! and pen a long press on the item starts it too. The list is one drop target
 //! that takes only drags of its own list or grid, and edge autoscroll comes
 //! from the scrollable. The dragged item keeps its state while it is scrolled
 //! out of the built band: its drag holds the item alive.
 //!
 //! While a drag runs, the dragged item leaves a gap where a drop would put
-//! it, at the item the pointer is over, and the items between make room; what
+//! it, at the item that rests under the pointer, and the items between make room; what
 //! the drag shows lifts from the item's place
 //! ([`proxy_decorator`](ReorderableList::proxy_decorator)). A drop or
 //! a cancel lands the item in its place from where it was let go, and a move

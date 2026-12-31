@@ -63,7 +63,7 @@ impl Render for RenderMask {
                 ctx.with_opacity(through, |ctx| ctx.paint_child(MASK));
             });
         })
-        .line(|_, _| Line::Child)
+        .line(|_, _| Line::Of(CONTENT))
         .only_drawn(|_, slot| slot == MASK);
 }
 

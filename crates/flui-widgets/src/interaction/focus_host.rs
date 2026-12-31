@@ -437,7 +437,7 @@ impl RevealSlot {
             return;
         };
         if let Some(rect) = provider.rect() {
-            target.reveal(rect, render_id);
+            target.reveal(rect, 0.0, render_id);
         }
     }
 }

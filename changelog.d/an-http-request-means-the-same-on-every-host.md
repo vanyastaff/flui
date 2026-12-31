@@ -25,7 +25,7 @@
 - A client on Windows, macOS, iOS, Android and Linux follows redirects by one set of rules: at most
   20, never from `https` to `http`, and only with the headers that say what is asked for once
   another origin is reached.
-- The same clients keep no cookies and no cached answers between requests. WinHTTP kept cookies
+- The same clients keep no cookies between requests, and no answers unless a request asks for it. WinHTTP kept cookies
   for its session, and `NSURLSession` kept both.
 - A client opens at most six connections to a server that speaks HTTP/1.1, sends up to 32 requests
   at once over one that carries many, and runs on at most 64 threads, which it keeps for the next

@@ -1,11 +1,11 @@
 //! [`Material`] — a piece of material: a colored, elevated, shaped surface.
 //!
-//! # Wraps the existing render object — no new paint code
+//! # A configuration of one render object
 //!
 //! `Material` is a thin configuration object over
 //! [`flui_sdk::rendering::objects::RenderPhysicalModel`]
 //! (`crates/flui-objects/src/proxy/physical_model.rs`), the render object
-//! that already implements clip, shadow and fill. Its elevation is a shadow
+//! that implements the clip, the shadow, the fill and the side. Its elevation is a shadow
 //! the canvas casts, not a lookup table of box shadows.
 //!
 //! Every [`MaterialShape`] is a rounded rectangle for a given size, so the
@@ -18,7 +18,7 @@ use std::cell::OnceCell;
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::PaintValue;
 use flui_sdk::painting::paint::Clip;
-use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{BorderSide, Color};
 use flui_sdk::rendering::BoxProtocol;
 use flui_sdk::rendering::objects::RenderPhysicalModel;
 use flui_sdk::view::prelude::*;
@@ -50,11 +50,10 @@ use crate::theme_data::ThemeData;
 ///
 /// # Responsibilities
 ///
-/// `Material` is responsible for four things:
-/// clipping to a shape, elevating on the Z axis with a shadow, giving its
-/// subtree the theme's body text style, and hosting ink effects
-/// (splashes/highlights) below its children. This crate ships the first
-/// three; see "Scope" below for the fourth.
+/// `Material` clips to a shape, casts the shadow of its elevation, draws a
+/// [side](Material::side) along the shape and gives its subtree the theme's
+/// body text style. It hosts no ink (splashes, highlights) below its
+/// children: see "Scope" below.
 ///
 /// # Surface color
 ///
@@ -127,6 +126,7 @@ pub struct Material {
     /// `None` casts the shadow in the theme's `color_scheme.shadow`.
     shadow_color: Option<PaintValue<Color>>,
     shape: MaterialShape,
+    side: PaintValue<BorderSide>,
     clip_behavior: Clip,
     child: Child,
     #[view(site)]
@@ -157,6 +157,7 @@ impl Material {
             elevation: PaintValue::Fixed(0.0),
             shadow_color: None,
             shape: MaterialShape::default(),
+            side: PaintValue::Fixed(BorderSide::NONE),
             clip_behavior: Clip::None,
             child: Child::empty(),
             site: CreationSite::here(),
@@ -202,6 +203,17 @@ impl Material {
     #[must_use]
     pub fn shape(mut self, shape: MaterialShape) -> Self {
         self.shape = shape;
+        self
+    }
+
+    /// Sets the line along the shape, painted over the fill and under the
+    /// child, whose focus ring covers it: an outlined
+    /// button's or chip's. None is painted unless given, and it takes no room
+    /// in layout. A [`PaintValue::Live`] value is read at paint, as
+    /// [`color`](Self::color)'s is.
+    #[must_use]
+    pub fn side(mut self, side: impl Into<PaintValue<BorderSide>>) -> Self {
+        self.side = side.into();
         self
     }
 
@@ -269,6 +281,7 @@ impl StatelessView for Material {
             elevation: self.elevation.clone(),
             shadow_color,
             shape: self.shape,
+            side: self.side.clone(),
             clip_behavior: self.clip_behavior,
             child,
         }
@@ -283,6 +296,7 @@ struct MaterialSurface {
     elevation: PaintValue<f64>,
     shadow_color: PaintValue<Color>,
     shape: MaterialShape,
+    side: PaintValue<BorderSide>,
     clip_behavior: Clip,
     child: Child,
 }
@@ -301,6 +315,7 @@ impl ConfiguredView for MaterialSurface {
             .with_shadow_color(self.shadow_color.clone())
             .with_clip_behavior(self.clip_behavior)
             .with_outline(self.shape.outline())
+            .with_side(self.side.clone())
     }
 
     flui_sdk::view::single_child_view_children!();

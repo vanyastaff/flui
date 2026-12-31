@@ -430,6 +430,7 @@ mod tests {
         assert_eq!(Unchanged.union(Unchanged), Unchanged);
         assert_eq!(Unchanged.union(a), a);
         assert_eq!(a.union(Unchanged), a);
+        assert_ne!(a, b, "regions of other rects differ");
         assert_eq!(
             a.union(b),
             region(&[rect(0, 0, 10, 10), rect(20, 20, 30, 30)]),
@@ -482,6 +483,21 @@ mod tests {
             covering(Rect::from_ltrb(f64::NAN, 0.0, 10.0, 10.0), (100, 100)),
             Err(NonFiniteError),
             "a non-finite rect is an error, not an empty one"
+        );
+    }
+
+    #[test]
+    fn a_rect_past_one_side_of_the_surface_is_cut_there() {
+        let covering = |l, t, r, b| {
+            DamageRect::try_covering(Rect::from_ltrb(l, t, r, b), (100, 80))
+                .expect("finite")
+                .map(DamageRect::to_rect)
+        };
+        assert_eq!(covering(10.0, 200.0, 20.0, 300.0), None, "below");
+        assert_eq!(covering(200.0, 10.0, 300.0, 20.0), None, "beside");
+        assert_eq!(
+            covering(-5.0, -5.0, 150.0, 150.0),
+            Some(Rect::from_ltrb(0.0, 0.0, 100.0, 80.0))
         );
     }
 }

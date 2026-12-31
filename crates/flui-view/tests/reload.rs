@@ -852,7 +852,7 @@ fn an_adopted_render_views_element_moves_its_render_object() {
             .pipeline_owner()
             .expect("the binding has a pipeline")
             .with_mut(|owner| {
-                owner.rebox_render_object::<BoxProtocol, flui_objects::RenderFlex>(id)
+                 owner.rebox_render_object::<BoxProtocol, flui_rendering::layout::Mounted<flui_objects::RenderFlex>>(id)
             });
         assert!(
             !moved,

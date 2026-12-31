@@ -147,6 +147,10 @@ pub struct Synthesis {
     /// Synthetic oblique angle in whole degrees; `0` for none. A key skewed
     /// past [`Self::MAX_SKEW_DEGREES`] either way is not rasterized.
     pub skew_degrees: i8,
+    /// How far the shape reaches past the outline on every side, corners round, in parts of
+    /// [`Self::HALO_PARTS`] an em; `0` draws the glyph itself. It is what lies under a word on a
+    /// map (ADR-0626). A colour glyph has none.
+    pub halo: u8,
 }
 
 impl Synthesis {
@@ -156,7 +160,17 @@ impl Synthesis {
         Self {
             embolden_weight,
             skew_degrees,
+            halo: 0,
         }
+    }
+
+    /// How many parts of an em [`Self::halo`] is counted in: the widest halo is a third of an em.
+    pub const HALO_PARTS: f32 = 768.0;
+
+    /// How far the shape reaches past its outline at `size`, in the unit of `size`.
+    #[must_use]
+    pub fn halo_width(self, size: f32) -> f32 {
+        size * f32::from(self.halo) / Self::HALO_PARTS
     }
 
     /// The steepest skew a rasterizer draws. Near 90° the shear's tangent
@@ -289,6 +303,7 @@ impl GlyphKey {
             synthesis: Synthesis {
                 embolden_weight: 0,
                 skew_degrees: 0,
+                halo: 0,
             },
             foreground: None,
         }

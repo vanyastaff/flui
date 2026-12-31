@@ -265,6 +265,12 @@ impl Session {
             if self.answered.is_none() {
                 let Some(outcome) = running.poll(&mut self.leases, &mut self.payloads, now, waker)
                 else {
+                    if running.tells_queued() {
+                        let queued = running.id.clone();
+                        if let Some(bytes) = encode(&Line::Queued { queued }) {
+                            self.push(Frame::Line(bytes), false);
+                        }
+                    }
                     return;
                 };
                 self.answered = Some(outcome);
@@ -330,7 +336,7 @@ impl Session {
                 (Some(quiet_at), Some(until)) => Some(*quiet_at.min(until)),
                 (deadline, None) | (None, deadline) => *deadline,
             },
-            Phase::Open => self.running.as_ref().and_then(|running| running.deadline),
+            Phase::Open => self.running.as_ref().and_then(dispatch::Running::deadline),
             Phase::Closed => None,
         }
     }
@@ -482,6 +488,7 @@ impl Session {
         let Request {
             id,
             method: name,
+            tells_queued,
             params,
             ..
         } = request;
@@ -524,7 +531,12 @@ impl Session {
         } else {
             params
         };
-        self.waiting.push_back(Admitted { id, method, params });
+        self.waiting.push_back(Admitted {
+            id,
+            method,
+            tells_queued,
+            params,
+        });
     }
 
     /// A line longer than the protocol takes: before the hello, the conversation closes without

@@ -7,8 +7,8 @@ use super::window::CaptureWindow;
 use crate::pixel_space::RootRect;
 use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
-    CachedImageDraw, DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ResidentMeshDraw,
-    ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch, TexturedMeshVertex,
+    CachedImageDraw, DrawRun, DrawSegment, GradientForm, GradientRun, ResidentMeshBatch,
+    ResidentMeshDraw, ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch, TexturedMeshVertex,
 };
 use crate::record::effects::GradientStop;
 use crate::record::glyph_quad::{GlyphInstance, GlyphQuad, MappedQuad, UPRIGHT};
@@ -17,6 +17,7 @@ use crate::record::instancing::{
     ArcInstance, EllipticalRectInstance, LinearGradientInstance, PlacedGlyphInstance,
     RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
 };
+use crate::record::line_cache::LinePlace;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, farthest};
 use crate::record::vertex::Vertex;
 use crate::resources::generation::Generation;
@@ -225,6 +226,12 @@ impl ChunkRecording {
             .chain(tiled)
     }
 
+    /// Where the points of each line mesh the recording draws are, checked against `LineCache` on
+    /// splice.
+    pub(crate) fn line_placements(&self) -> impl Iterator<Item = LinePlace> + Clone + '_ {
+        (self.shader_fills.iter()).filter_map(|fill| fill.geometry.lines())
+    }
+
     /// The gradient stops this recording splices into a segment's stop table.
     pub(crate) fn gradient_stop_count(&self) -> usize {
         self.stops.len()
@@ -293,7 +300,7 @@ fn capture_gradient_runs(
     let mesh_base = u32::try_from(mesh_base).ok()?;
     tail.added(runs)?.capture(|run, range| {
         let mut run = run.over(relative(range, base)?);
-        if let Some(mesh) = &mut run.mesh {
+        if let GradientForm::Mesh(mesh) = &mut run.form {
             *mesh = mesh.start.checked_sub(mesh_base)?..mesh.end.checked_sub(mesh_base)?;
         }
         Some(run)

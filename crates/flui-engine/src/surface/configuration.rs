@@ -409,6 +409,11 @@ mod refusal_tests {
     ///
     /// Red-check: let any validation error refuse the mode, and the lost
     /// surface's error does.
+    /// ```diff
+    /// src/surface/configuration.rs
+    /// -        wgpu::Error::Validation { description, .. } if description.contains("present mode")
+    /// +        wgpu::Error::Validation { .. }
+    /// ```
     #[test]
     fn only_an_error_naming_the_present_mode_refuses_it() {
         let configure = |cause: &str| {

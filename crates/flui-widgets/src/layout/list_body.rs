@@ -1,34 +1,27 @@
-//! [`ListBody`] — sequential multi-child body layout.
+//! [`ListBody`]: its children one after another, each as wide as the body.
 
 use std::fmt;
 
-use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
-use flui_objects::RenderListBody;
+use flui_foundation::{CreationSite, TextDirection};
+use flui_objects::{CrossAxisAlignment, MainAxisSize, RenderFlex, VerticalDirection};
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::BoxedView;
-use flui_view::ViewSeq;
+use flui_view::{ConfiguredView, RenderObjectContext, ViewSeq};
 
 use crate::localization::{Directionality, resolve_horizontal_axis_direction};
 use crate::support::generic_render_view_element;
 
-/// Lays children out sequentially along one axis, stretching them in the cross
-/// axis.
+/// Lays its children out one after another along an axis, each as long as it needs and stretched
+/// across the body.
 ///
-/// Backed by `RenderListBody`. `ListBody` expects its parent to provide
-/// unbounded space along the main axis and a bounded cross axis, typically
-/// inside a matching scrollable.
+/// It is the flex a scrolling view holds: a [`Column`](crate::Column) or a [`Row`](crate::Row) as long
+/// as its children, with [`CrossAxisAlignment::Stretch`]. It is made for a parent without an end along
+/// the axis and with an end across it; without one across it the children keep their own width.
 ///
-/// Resolves its `AxisDirection` from the axis, `reverse` and the ambient
-/// text direction: a horizontal `ListBody` reads the ambient [`Directionality`]
-/// and picks `LeftToRight`/`RightToLeft` accordingly (defaulting to `Ltr` with
-/// no ancestor, matching every other FLUI widget that consults
-/// `Directionality`), then `reverse` flips the result to its opposite. A
-/// vertical `ListBody` never consults `Directionality` — `reverse` alone
-/// decides `TopToBottom` vs. `BottomToTop`. The read goes through
-/// [`RenderObjectContext::depend_on`](flui_view::RenderObjectContext::depend_on),
-/// so the render object re-pushes its configuration when the direction changes.
+/// A horizontal body begins at the reading edge of the ambient [`Directionality`], a vertical one at
+/// the top; [`reverse`](Self::reverse) begins it at the other end.
 #[derive(Clone)]
 pub struct ListBody<C = Vec<BoxedView>> {
     main_axis: Axis,
@@ -62,20 +55,6 @@ impl<C> ListBody<C> {
         self.reverse = reverse;
         self
     }
-
-    /// Resolve the render object's `AxisDirection`: only `Axis::Horizontal`
-    /// consults the ambient direction, so a vertical body registers no
-    /// `Directionality` dependency; `reverse` flips either axis's base
-    /// direction to its opposite.
-    fn resolve_axis_direction(&self, ctx: &flui_view::RenderObjectContext<'_>) -> AxisDirection {
-        match self.main_axis {
-            Axis::Horizontal => resolve_horizontal_axis_direction(
-                Directionality::of_render_object(ctx),
-                self.reverse,
-            ),
-            Axis::Vertical => AxisDirection::from_axis(Axis::Vertical, self.reverse),
-        }
-    }
 }
 
 impl<C: ViewSeq> fmt::Debug for ListBody<C> {
@@ -88,23 +67,32 @@ impl<C: ViewSeq> fmt::Debug for ListBody<C> {
     }
 }
 
-impl<C> flui_view::RenderView for ListBody<C>
+impl<C> ConfiguredView for ListBody<C>
 where
     C: ViewSeq + Clone + 'static,
 {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderListBody;
+    type Render = RenderFlex;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> RenderListBody {
-        RenderListBody::with_axis_direction(self.resolve_axis_direction(ctx))
-    }
-
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut RenderListBody,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_axis_direction(self.resolve_axis_direction(ctx))
+    fn configure(&self, ctx: &RenderObjectContext<'_>, _: Option<&RenderFlex>) -> RenderFlex {
+        // A vertical body does not read the direction, which would build it again at each change of it.
+        let flex = match self.main_axis {
+            Axis::Horizontal => {
+                let ambient = Directionality::of_render_object(ctx);
+                RenderFlex::row().with_text_direction(
+                    match resolve_horizontal_axis_direction(ambient, self.reverse) {
+                        AxisDirection::RightToLeft => TextDirection::Rtl,
+                        _ => TextDirection::Ltr,
+                    },
+                )
+            }
+            Axis::Vertical if self.reverse => {
+                RenderFlex::column().with_vertical_direction(VerticalDirection::Up)
+            }
+            Axis::Vertical => RenderFlex::column(),
+        };
+        flex.with_main_axis_size(MainAxisSize::Min)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
     }
 
     fn has_children(&self) -> bool {

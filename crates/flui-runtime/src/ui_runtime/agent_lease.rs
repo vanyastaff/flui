@@ -30,6 +30,7 @@ use flui_animation::PlaybackRate;
 use flui_foundation::IdMint;
 use flui_foundation::PresentationId;
 use flui_foundation::panic::{FirstPanic, catch, discard_payload, drop_contained};
+use flui_protocol::emulation::EmulatedPreferences;
 use flui_protocol::session::{ClientRole, WindowHolds};
 use flui_protocol::tree::WindowId;
 use flui_view::__runtime::{LeaseEnd, LeaseId, LeaseLines, Reply};
@@ -45,7 +46,7 @@ use super::agent_perf::PerfSpan;
 use super::agent_record::RecordingHold;
 use super::commands::{UiCommand, UiCommandSender};
 use super::{PendingActRead, PendingLayerRead, deliver_each};
-use crate::presentation::PresentationState;
+use crate::presentation::{PresentationState, emulated};
 
 /// The most observers' leases one window admits beside its driver's.
 pub(crate) const MAX_WINDOW_OBSERVERS: usize = 7;
@@ -207,6 +208,8 @@ pub(crate) struct DriverHolds {
     pub(super) clock: Option<PlaybackRate>,
     /// Whether it answers the window's dialogs in the system's place (ADR-0558 §2).
     pub(super) dialogs: bool,
+    /// Whether it set the preferences the window emulates (ADR-0605); the window keeps which.
+    pub(super) emulation: bool,
 }
 
 /// A lease taken out of its table, to be released.
@@ -278,6 +281,15 @@ impl Leases {
             )
     }
 
+    /// The recordings of lease `id`; none once it is out of the table.
+    pub(super) fn recordings_of(&self, id: LeaseId) -> &[RecordingHold] {
+        (self.driver.iter().filter(|lease| lease.id == id))
+            .map(|lease| &lease.holds.observed)
+            .chain((self.observers.iter().filter(|lease| lease.id == id)).map(|lease| &lease.holds))
+            .next()
+            .map_or(&[], |holds| &holds.recordings)
+    }
+
     /// The perf span of every lease that holds one, to take the frame that has passed.
     pub(super) fn spans_mut(&mut self) -> impl Iterator<Item = &mut PerfSpan> {
         self.driver
@@ -306,18 +318,24 @@ impl Leases {
     /// [`ObserverHolds`] named, and whether its report set the build status drawn; `None` once
     /// the lease is out of the table. Its held input is the window's input's, added by the
     /// caller.
-    fn record_of(&self, id: LeaseId, window: WindowId) -> Option<WindowHolds> {
-        let (observed, clock, dialogs) =
+    fn record_of(
+        &self,
+        id: LeaseId,
+        window: WindowId,
+        emulated: Option<EmulatedPreferences>,
+    ) -> Option<WindowHolds> {
+        let (observed, clock, dialogs, emulation) =
             if let Some(lease) = self.driver.as_ref().filter(|lease| lease.id == id) {
                 let DriverHolds {
                     observed,
                     clock,
                     dialogs,
+                    emulation,
                 } = &lease.holds;
-                (observed, *clock, *dialogs)
+                (observed, *clock, *dialogs, *emulation)
             } else {
                 let lease = self.observers.iter().find(|lease| lease.id == id)?;
-                (&lease.holds, None, false)
+                (&lease.holds, None, false, false)
             };
         let ObserverHolds {
             span,
@@ -331,6 +349,7 @@ impl Leases {
         holds.subscriptions = subscriptions.iter().map(Subscriber::number).collect();
         holds.build_status = self.overlay == Some(id);
         holds.dialogs = dialogs;
+        holds.emulated = emulated.filter(|_| emulation);
         Some(holds)
     }
 
@@ -534,8 +553,10 @@ impl UiRuntime {
     ) -> Option<WindowHolds> {
         let state = self.presentations.get(presentation)?;
         let window = window_of(presentation);
+        let emulated = super::agent_emulation::emulated_wire(state);
         let mut holds =
-            Self::with_leases(state, |leases| leases.record_of(lease, window)).flatten()?;
+            Self::with_leases(state, |leases| leases.record_of(lease, window, emulated))
+                .flatten()?;
         let (held, queued) = {
             let input = state.agent_input.borrow();
             (input.held_by(lease), input.has_work_of(lease))
@@ -587,19 +608,21 @@ impl UiRuntime {
 /// after the last release.
 ///
 /// The table is committed before any code it does not own runs (ADR-0287): the lease is out of
-/// it, and on a holder's end the window's clock runs at its own rate again and the build status
-/// the lease set is cleared, before anything else. Then, on a holder's end: a driver's held
+/// it, and on a holder's end the window's clock runs at its own rate again, the preferences are the
+/// host's in place of the ones the lease emulated and the build status it set is cleared, before
+/// anything else. Then, on a holder's end: a driver's held
 /// input is let go, the latest press first, and the gesture under way, with its queued
 /// injections and the acts asked through it answered `gone`; every request still parked through
 /// the lease (a wait, a layer read) is answered `gone`, and a reading an action of it owes is
-/// answered without it; a dialog the lease was to answer is shown by the system. Then the span; each
+/// answered without it; a dialog the lease was to answer is shown by the system; the root's host
+/// hears of the preferences. Then the span; each
 /// recording, which on a close is offered its rows and
 /// ends with its `end` row and on a holder's end goes with none, its reader gone with the holder;
 /// on a close `window.closed` in a stream that selects it; each subscription; the stream's end
 /// and its reader's wake; the frame demand the restored rate or the cleared status needs.
 ///
-/// `runtime` is `None` on a close, whose window takes no input and draws nothing more: the close
-/// answers the jobs parked on it `gone` after the leases end.
+/// `runtime` is `None` on a close, whose window takes no input and draws nothing more: an emulation is
+/// taken away with nobody told, and the close answers the jobs parked on it `gone` after the leases end.
 fn release_lease(
     runtime: Option<&UiRuntime>,
     state: &PresentationState,
@@ -609,7 +632,7 @@ fn release_lease(
     let id = taken.id();
     let clears_overlay =
         UiRuntime::with_leases(state, |leases| leases.clears_overlay(id)).unwrap_or(false);
-    let (end, lines, observed, clock, dialogs) = match taken {
+    let (end, lines, observed, clock, dialogs, emulation) = match taken {
         Taken::Driver(Lease {
             id: _,
             end,
@@ -619,14 +642,15 @@ fn release_lease(
                     observed,
                     clock,
                     dialogs,
+                    emulation,
                 },
-        }) => (end, lines, observed, Some(clock), dialogs),
+        }) => (end, lines, observed, Some(clock), dialogs, emulation),
         Taken::Observer(Lease {
             id: _,
             end,
             lines,
             holds,
-        }) => (end, lines, holds, None, false),
+        }) => (end, lines, holds, None, false, false),
     };
     if ending == Ending::Close {
         // The holder may still send its end: it finds the place spent and sends nothing.
@@ -639,9 +663,15 @@ fn release_lease(
     } = observed;
     let mut first = FirstPanic::new();
     let mut redraw = false;
+    let mut root = None;
     if let Some(runtime) = runtime {
         if let Some(Some(_rate)) = clock {
             redraw |= state.restore_own_motion_rate();
+        }
+        if emulation {
+            root = Some(runtime.emulate(state, emulated::EmulatedPreferences::default()));
+            state.mark_redraw_pending();
+            redraw = true;
         }
         if clears_overlay {
             redraw |= state.build_banner.clear();
@@ -654,6 +684,14 @@ fn release_lease(
             // The person answers what the client left: a provider, the application's or the system's, runs.
             first.contain(|| runtime.hand_dialog_to_system(state));
         }
+    }
+    if let Some(root) = root {
+        first.contain(|| root.notify());
+    } else if emulation {
+        // The window closes: it reads its host again and draws nothing of it.
+        state
+            .emulation
+            .set(emulated::EmulatedPreferences::default());
     }
     first.retire(span);
     for recording in recordings {

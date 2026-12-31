@@ -61,7 +61,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         (
             "a clip cuts its overflowing child",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderFlex::row())).child(
                     box_node(Mounted::new(RenderPadding::new(EdgeInsets::only_left(
                         20.0,
                     ))))
@@ -78,7 +78,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         (
             "a follower placed against its leader",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(
                         box_node(Mounted::new(RenderLeaderLayer::new(link)))
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),
@@ -97,7 +97,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         (
             "a follower whose leader is not shown",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
                     .child(
                         box_node(Mounted::new(
@@ -112,7 +112,7 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         (
             "an offstage subtree",
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("shown"))
                     .child(
                         box_node(Mounted::new(RenderOffstage::new(true)))
@@ -210,7 +210,7 @@ fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
         box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(
                         box_node(Mounted::new(RenderLeaderLayer::new(link)))
                             .child(box_node(RenderColoredBox::red(40.0, 40.0))),

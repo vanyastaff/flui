@@ -179,7 +179,7 @@ pub use animated::{
     AnimatedPaddingState, AnimatedPositioned, AnimatedPositionedState, AnimatedRotation,
     AnimatedRotationState, AnimatedScale, AnimatedScaleState, AnimatedSize, AnimatedSizeState,
     AnimatedSlide, AnimatedSlideState, AnimatedState, ColorMotion, MotionBuilder, MotionScope,
-    RepeatingMotion, RotationPath, TickerMode, TickerModeState,
+    RepeatingMotion, RepeatingPhase, RotationPath, TickerMode, TickerModeState,
 };
 // `FutureBuilder`/`StreamBuilder` and their snapshot vocabulary are defined in
 // `flui-view` beside their element state; the catalog is their path.
@@ -303,6 +303,18 @@ pub use router::{
 // `Routable` methods name: no semver guarantee.
 #[doc(hidden)]
 pub use router::__derive;
+/// The gestures of something that is looked at through a view, apart from what that is (ADR-0613).
+///
+/// [`SceneGestures`](scene::SceneGestures) knows fingers, wheels, keys, inertia and the bounds'
+/// rubber band. [`SceneRules`](scene::SceneRules) say what a place of the scene is and where a
+/// step leads, and [`SceneController`](scene::SceneController) holds the place. For a widget that
+/// is to be panned and zoomed, take [`InteractiveViewer`]: this is for whoever draws the scene.
+pub mod scene {
+    pub use crate::scroll::scene_gestures::{
+        DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute,
+        SceneRules, SceneStep, SceneStretch, Taken,
+    };
+}
 /// The arguments of an operation (ADR-0526): what an open field of an [`Intent`] takes, the
 /// [`ArgumentValues`](arguments::ArgumentValues) a call gives and the types `#[derive(Intent)]` writes its
 /// methods with. A namespace of its own, for whoever writes an intent or an argument by hand.
@@ -360,7 +372,7 @@ pub use scroll::{
 };
 pub use scroll::{
     InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, InteractiveViewer,
-    InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
+    PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
 };
 pub use semantics::{
     BlockSemantics, ExcludeSemantics, IndexedSemantics, MergeSemantics, Semantics, SliverSemantics,
@@ -373,24 +385,24 @@ pub use swipe::{
 };
 pub use text::{
     AnchoredText, AnimatedDefaultTextStyle, CaretHandle, DefaultSelectionControls,
-    DefaultSelectionStyle, DefaultTextLimits, DefaultTextStyle, DotHandles, EditRangeError,
-    EditableText, EditableTextState, EditingPlaceholder, EditingSegment, EditingSnapshot,
-    EditingText, FieldLines, HandleInfo, HandleSide, InlineContent, InlineContentBuilder,
-    InsertPlaceholderError, LeaderPart, LeaderParts, LinkedText, LongPressSelection, MagnifierInfo,
-    PlaceholderContent, PlaceholderHandle, PlaceholderId, PlainMagnifier, PopupOrigin,
-    RawTextField, RawTextFieldState, RichText, SelectError, SelectedText, SelectionArea,
-    SelectionChange, SelectionChangeCause, SelectionContainer, SelectionController,
-    SelectionHandles, SelectionInput, SelectionMagnifier, SelectionMenu, SelectionMenuPolicy,
-    SelectionPopup, SelectionStyle, SubmitCallback, Text, TextAnchor, TextAnchorGeometry,
-    TextAnchorObserver, TextAnchorObserverState, TextCut, TextEditingController, TextFollower,
-    ToolbarItems, ToolbarItemsController, ToolbarItemsState, ToolbarPageStep, ToolbarPages,
-    ToolbarPagesState, ToolbarPlacement, ToolbarPlacementWatch, ToolbarSide, ToolbarUnfold,
-    ToolbarUnfoldState,
+    DefaultSelectionStyle, DefaultTextBreaks, DefaultTextLimits, DefaultTextStyle, DotHandles,
+    EditRangeError, EditableText, EditableTextState, EditingPlaceholder, EditingSegment,
+    EditingSnapshot, EditingText, FieldLines, HandleInfo, HandleSide, InlineContent,
+    InlineContentBuilder, InsertPlaceholderError, LeaderPart, LeaderParts, LinkedText,
+    LongPressSelection, MagnifierInfo, PlaceholderContent, PlaceholderHandle, PlaceholderId,
+    PlainMagnifier, PopupOrigin, RawTextField, RawTextFieldState, RichText, SelectError,
+    SelectedText, SelectionArea, SelectionChange, SelectionChangeCause, SelectionContainer,
+    SelectionController, SelectionHandles, SelectionInput, SelectionMagnifier, SelectionMenu,
+    SelectionMenuPolicy, SelectionPopup, SelectionStyle, SubmitCallback, Text, TextAnchor,
+    TextAnchorGeometry, TextAnchorObserver, TextAnchorObserverState, TextCut,
+    TextEditingController, TextFollower, ToolbarItems, ToolbarItemsController, ToolbarItemsState,
+    ToolbarPageStep, ToolbarPages, ToolbarPagesState, ToolbarPlacement, ToolbarPlacementWatch,
+    ToolbarSide, ToolbarUnfold, ToolbarUnfoldState,
 };
 pub use transitions::{
     AlignTransition, AnimatedBuilder, AnimatedBuilderState, DecoratedBoxTransition, FadeTransition,
-    PositionedTransition, RotationTransition, ScaleTransition, SizeTransition, SlideTransition,
-    SliverFadeTransition,
+    MatrixTransition, PositionedTransition, RotationTransition, ScaleTransition, SizeTransition,
+    SlideTransition, SliverFadeTransition,
 };
 pub use value_listenable_builder::{ValueListenableBuilder, ValueListenableBuilderState};
 // The interactive-state vocabulary a widget's visual properties can vary
@@ -425,9 +437,9 @@ pub mod prelude {
         Column, ConstrainedBox, Container, ContentShape, CopySelectionTextIntent,
         CustomMultiChildLayout, CustomPaint, CustomScrollView, CustomSingleChildLayout,
         DecoratedBox, DecoratedSliver, DefaultFocusTraversal, DefaultFocusTraversalState,
-        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextLimits, DefaultTextStyle,
-        DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState, DotHandles,
-        DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
+        DefaultSelectionControls, DefaultSelectionStyle, DefaultTextBreaks, DefaultTextLimits,
+        DefaultTextStyle, DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState,
+        DotHandles, DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
         ExcludeSemantics, Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible,
         FlightDirection, Flow, Focus, FocusScope, FocusTraversalGroup, Form, FormField,
         FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox, Fullscreen,

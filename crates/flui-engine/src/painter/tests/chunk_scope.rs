@@ -51,7 +51,13 @@ fn depths(painter: &FramePainter) -> [usize; 5] {
 /// back, and the next sibling records and charges.
 ///
 /// Red-check: let `RecordingBudget::record_error` latch a layer-local error
-/// while the slot is open, and the sibling records nothing.
+/// too while the slot is open, and the latch holds the fault.
+/// ```diff
+/// src/record/budget.rs
+///  missing_texture,
+///  });
+/// -return;
+/// ```
 #[test]
 fn a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges() {
     let (device, queue) = test_device_and_queue();
@@ -105,8 +111,18 @@ fn a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges() {
 /// layer closes the layer without compositing it and restores the save, so
 /// the sibling draws untransformed into its parent's target.
 ///
-/// Red-check: skip `abandon_top` in the rewind and the frame ends with a
-/// layer open; skip the state's rewind and the sibling draws translated.
+/// Red-check: skip `abandon_top` in the rewind and a layer stays open; skip the
+/// state's rewind and the save stays.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -while self.compositor.depth() > entry.layers.depth {
+/// +while false && self.compositor.depth() > entry.layers.depth {
+/// ```
+/// ```diff
+/// src/painter/chunk_scope.rs
+///  let _ = self.current_segment.budget.close_faults();
+/// -self.state.rewind(&entry.state);
+/// ```
 #[test]
 fn a_fault_after_a_save_layer_takes_the_layer_back() {
     let (device, queue) = test_device_and_queue();
@@ -144,8 +160,13 @@ fn a_fault_after_a_save_layer_takes_the_layer_back() {
 /// shader fill) and then faulted takes that segment back from the draw
 /// order as the open one, truncated to its mark.
 ///
-/// Red-check: skip the search of the draw order in the rewind and the red
-/// box sealed before the fault draws.
+/// Red-check: skip the search of the draw order in the rewind, and the segment
+/// the scope began in is not open again after it.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -if let Some(at) = marked {
+/// +if let Some(at) = marked.filter(|_| false) {
+/// ```
 #[test]
 fn a_fault_after_a_seal_takes_the_marked_segment_back() {
     let (device, queue) = test_device_and_queue();
@@ -186,6 +207,11 @@ fn a_fault_after_a_seal_takes_the_marked_segment_back() {
 ///
 /// Red-check: leave the saved segments' slots open in `finish` and the list
 /// after the layer's restore opens a scope inside an open slot.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -let _ = saved.budget.close_faults();
+/// +let _ = saved;
+/// ```
 #[test]
 fn an_entered_effect_keeps_its_layer_and_closes_its_slot() {
     let (device, queue) = test_device_and_queue();
@@ -211,8 +237,13 @@ fn an_entered_effect_keeps_its_layer_and_closes_its_slot() {
 /// left open are closed, and its siblings draw untransformed into the
 /// parent's target.
 ///
-/// Red-check: skip `close_list` in `finish` and the frame ends with a layer
-/// and a save open.
+/// Red-check: skip `close_list` in `finish` and the layer and the save stay
+/// open.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -painter.close_list(&entry);
+/// +if false { painter.close_list(&entry); }
+/// ```
 #[test]
 fn an_unbalanced_list_is_closed_by_its_scope() {
     let (device, queue) = test_device_and_queue();
@@ -243,6 +274,14 @@ fn an_unbalanced_list_is_closed_by_its_scope() {
 ///
 /// Red-check: let `pop_transform` restore when the walk's stack holds no
 /// transform, and the enclosing save goes.
+/// ```diff
+/// src/layers/dispatcher/state_stack.rs
+///  self.painter.close_transform_layer(scope);
+/// -}
+/// +} else {
+/// +self.painter.restore();
+/// +}
+/// ```
 #[test]
 fn a_pop_without_a_push_leaves_the_save_depth_unchanged() {
     let (device, queue) = test_device_and_queue();
@@ -262,8 +301,27 @@ fn a_pop_without_a_push_leaves_the_save_depth_unchanged() {
 /// layer stay for the sibling after it (ADR-0463 §1).
 ///
 /// Red-check: drop `hold_floor` or `replace_floor` from `open_scope`, or the
-/// floor checks of `GpuStateStack::restore` and `restore_layer`, and the
-/// walk's save or layer closes inside the list.
+/// floor check of `GpuStateStack::restore` or of `restore_layer`, and the walk's
+/// save or layer closes inside the list.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -self.state.hold_floor(&state);
+/// ```
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -self.compositor.replace_floor(layers)
+/// +self.compositor.floor()
+/// ```
+/// ```diff
+/// src/record/state_stack.rs
+/// -if self.saved.len() <= self.floor {
+/// +if self.saved.is_empty() {
+/// ```
+/// ```diff
+/// src/painter/layer/restore.rs
+/// -if self.suppressed_layer_depth != 0 || self.compositor.depth() <= floor.depth {
+/// +if self.suppressed_layer_depth != 0 || self.compositor.depth() == 0 {
+/// ```
 #[test]
 fn a_list_with_extra_restores_keeps_the_walks_save_and_layer() {
     let (device, queue) = test_device_and_queue();
@@ -303,6 +361,14 @@ fn a_list_with_extra_restores_keeps_the_walks_save_and_layer() {
 /// Red-check: drop `walk_scopes.clear()` from `reset_frame_state` and a walk
 /// scope survives; drop its `close_faults` and the next list's scope opens
 /// inside the old one.
+/// ```diff
+/// src/painter.rs
+/// -self.walk_scopes.clear();
+/// ```
+/// ```diff
+/// src/painter.rs
+/// -let _ = self.current_segment.budget.close_faults();
+/// ```
 #[test]
 fn a_frame_begun_after_an_unwound_scope_starts_with_none_open() {
     let (device, queue) = test_device_and_queue();
@@ -325,7 +391,12 @@ fn a_frame_begun_after_an_unwound_scope_starts_with_none_open() {
 /// truncates it to the list's mark, not to nothing.
 ///
 /// Red-check: drain the draw order from the entry without taking the marked
-/// segment back, and the box drawn before the list goes with it.
+/// segment back, and the segment the list began in goes with it.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -if let Some(at) = marked {
+/// +if let Some(at) = marked.filter(|_| false) {
+/// ```
 #[test]
 fn content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made() {
     let (device, queue) = test_device_and_queue();
@@ -367,9 +438,14 @@ fn content_before_a_list_survives_the_rewind_of_a_seal_its_layer_made() {
 /// pixel, and in the second row a box of the list's own that shares none
 /// either.
 ///
-/// Red-check: join the runs where a segment is sealed, and the rewind cuts
-/// runs that are not the ones its mark counted: the picture's run takes in a
-/// second picture nobody drew, and replay slices past the pictures it has.
+/// Red-check: join the runs where a segment is sealed, and the rewind cuts runs
+/// that are not the ones its mark counted.
+/// ```diff
+/// src/record/batches.rs
+/// -let successor = self.pool.successor(self.segment.budget.clone());
+/// +crate::record::run_order::RunOrder::default().join(self.segment);
+/// +let successor = self.pool.successor(self.segment.budget.clone());
+/// ```
 #[test]
 fn runs_drawn_together_come_back_apart_from_a_rewind() {
     let (device, queue) = test_device_and_queue();
@@ -418,6 +494,13 @@ fn runs_drawn_together_come_back_apart_from_a_rewind() {
 ///
 /// Red-check: let `adopt_error_from` drop the child's held fault, and the
 /// list closes as if it recorded and draws.
+/// ```diff
+/// src/record/budget.rs
+/// -if let (FaultSlot::Open, FaultSlot::Held(fault)) = (&self.faults, &child.faults) {
+/// +if let (FaultSlot::Open, FaultSlot::Held(fault)) = (&self.faults, &child.faults)
+/// +&& false
+/// +{
+/// ```
 #[test]
 fn a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore() {
     let (device, queue) = test_device_and_queue();
@@ -446,22 +529,28 @@ fn a_fault_inside_a_lists_layer_reaches_the_list_through_its_restore() {
     assert_eq!(pixel_at(&rgba, SIZE, 48, 48), GREEN);
 }
 
-/// The rewind gives back every charge the list made, the image content it
-/// recorded through a sibling segment the image path kept included: the
+/// The rewind gives back every charge the list made, those of a layer in it
+/// included, here of an image under a mode the blender mixes with none: the
 /// budget is where it was, but for the capacity the entry's segment grew,
 /// which its arenas keep.
 ///
 /// Red-check: give back only what truncating the entry's segment releases,
-/// and the sibling's elements stay charged.
+/// and the elements of the layer stay charged.
+/// ```diff
+/// src/record/budget.rs
+/// -self.used_bytes = to.bytes;
+/// -self.used_elements = to.elements;
+/// +let _ = to;
+/// ```
 #[test]
-fn a_rewind_gives_back_what_a_kept_sibling_segment_charged() {
+fn a_rewind_gives_back_what_a_layer_in_the_list_charged() {
     let (device, queue) = test_device_and_queue();
     let _ = render_to_rgba(&device, &queue, SIZE, wgpu::Color::BLACK, |painter| {
         let before = painter.current_segment.budget.charges();
         let capacity = painter.current_segment.charged_footprint().0;
         let scope = painter.begin_list();
         let image = Image::from_rgba8(4, 4, vec![255; 64]);
-        let multiply = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Multiply);
+        let overlay = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Overlay);
         painter.draw_image_region(
             &image,
             Rect::from_xywh(0.0, 0.0, 4.0, 4.0),
@@ -469,7 +558,7 @@ fn a_rewind_gives_back_what_a_kept_sibling_segment_charged() {
             None,
             ImageRepeat::NoRepeat,
             None,
-            Some(&multiply),
+            Some(&overlay),
         );
         assert!(
             painter.current_segment.budget.used_elements() > before.elements,
@@ -502,9 +591,24 @@ fn a_rewind_gives_back_what_a_kept_sibling_segment_charged() {
 /// pixels (a projective group's before its warp, a mesh surface's own) or
 /// under a projective transform, which no corner bound holds.
 ///
-/// Red-check: map the bounds through the transform in force inside a
-/// projective group or a mesh surface, or under a projective transform, and
-/// each answers a rect of other pixels.
+/// Red-check: map the bounds through the transform in force under a projective
+/// transform, inside a projective group or inside a mesh surface, and each
+/// answers a rect of other pixels.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -.filter(|_| projective.is_none() && !super::layer::is_projective(&ctm))
+/// +.filter(|_| projective.is_none())
+/// ```
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -.filter(|_| projective.is_none() && !super::layer::is_projective(&ctm))
+/// +.filter(|_| !super::layer::is_projective(&ctm))
+/// ```
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -Some((state, compositor, size)) => frame_bounds(state, compositor, size, None),
+/// +Some((state, compositor, size)) => frame_bounds(state, compositor, size, local),
+/// ```
 #[test]
 fn left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others() {
     use flui_layer::{MeshSurfaceLayer, Motion, TransformLayer};
@@ -558,6 +662,10 @@ fn left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others() {
 ///
 /// Red-check: drop `self.glyph_atlas.release_scope()` in `rewind_to`, and the
 /// first rewound list's tile stays the frame's.
+/// ```diff
+/// src/painter/chunk_scope.rs
+/// -self.glyph_atlas.release_scope();
+/// ```
 #[test]
 fn a_rewound_chunk_releases_the_tiles_it_alone_read() {
     use flui_painting::FontCollection;

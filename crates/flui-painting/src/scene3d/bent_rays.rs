@@ -13,13 +13,13 @@ use super::{
 };
 
 impl MeshInstance3d {
-    /// Where `local_ray` first meets a triangle on one of `sides`, past every point whose UV `is_there`
+    /// Where `local_ray` first meets a triangle on one of `sides`, past every hit `is_there`
     /// refuses, before `transform`.
     pub(super) fn meet(
         &self,
         local_ray: Ray3d,
         sides: Sides,
-        is_there: impl Fn([f32; 2]) -> bool,
+        is_there: impl Fn(&MeshHit) -> bool,
     ) -> Option<MeshHit> {
         let (tree, indices) = (self.mesh.bvh(), self.mesh.indices());
         if let Some(shape) = BentShape::of(self) {
@@ -101,7 +101,7 @@ mod tests {
     use flui_foundation::geometry::Matrix4;
 
     use super::*;
-    use crate::scene3d::{Mesh3d, PbrMaterial, VertexJoints};
+    use crate::scene3d::{Mesh3d, MeshJoints, PbrMaterial, VertexJoints};
 
     /// Counts what a ray asks of a shape.
     struct Asked<'a> {
@@ -190,8 +190,9 @@ mod tests {
     #[test]
     fn the_box_of_a_node_holds_its_rounded_vertices() {
         let ball = Mesh3d::uv_sphere(1.0, 24, 16);
+        let vertices = ball.vertices().len() as u16;
         let share = |at: u16| f32::from(at % 97) + 1.0;
-        let joints = (0..ball.vertices().len() as u16).map(|at| VertexJoints {
+        let few = (0..vertices).map(|at| VertexJoints {
             joints: [0, 1, 2, 3],
             weights: [
                 share(at),
@@ -200,25 +201,32 @@ mod tests {
                 share(at.wrapping_mul(29)),
             ],
         });
-        let joints = joints.collect();
-        let ball = ball.with_joints(joints).expect("joints for each vertex");
+        // Equal shares round one way over and over.
+        let many = (0..vertices).map(|at| (0..16).map(move |joint| (joint + at, 1.0)));
         // A joint of no width takes all of the mesh to one point.
         let point = Matrix4::translation(3.1, -7.3, 911.7) * Matrix4::scaling(0.0, 0.0, 0.0);
-        let bent = MeshInstance3d::new(ball, PbrMaterial::default(), Matrix4::IDENTITY)
-            .posed(SkinPose3d::new([point; 4]));
-        let shape = BentShape::of(&bent).expect("a bent mesh");
+        let cases: [(MeshJoints, f32); 2] = [(few.collect(), 0.01), (many.collect(), 0.01)];
+        for (joints, wide) in cases {
+            let ball = ball.clone().with_joints(joints);
+            let ball = ball.expect("joints for each vertex");
+            let bent = MeshInstance3d::new(ball, PbrMaterial::default(), Matrix4::IDENTITY).posed(
+                SkinPose3d::new(std::iter::repeat_n(point, usize::from(vertices) + 16)),
+            );
+            let shape = BentShape::of(&bent).expect("a bent mesh");
+            let places = (0..u32::from(vertices)).map(|at| shape.position(at));
+            let places: Vec<_> = places.collect();
 
-        // Every node is at that point, so every one holds each vertex.
-        for node in 0..bent.mesh.bvh().node_count() as u32 {
-            let (low, high) = shape.node_box(node, bent.mesh.bounds());
-            assert!(high[2] - low[2] < 0.01, "{low:?} {high:?}");
-            for at in 0..bent.mesh.vertices().len() as u32 {
-                let place = shape.position(at);
-                let holds = |axis: usize| (low[axis]..=high[axis]).contains(&place[axis]);
-                assert!(
-                    (0..3).all(holds),
-                    "{node}, {at}: {place:?} in {low:?} {high:?}"
-                );
+            // Every node is at that point, so every one holds each vertex.
+            for node in 0..bent.mesh.bvh().node_count() as u32 {
+                let (low, high) = shape.node_box(node, bent.mesh.bounds());
+                assert!(high[2] - low[2] < wide, "{low:?} {high:?}");
+                for (at, place) in places.iter().enumerate() {
+                    let holds = |axis: usize| (low[axis]..=high[axis]).contains(&place[axis]);
+                    assert!(
+                        (0..3).all(holds),
+                        "{node}, {at}: {place:?} in {low:?} {high:?}"
+                    );
+                }
             }
         }
     }
@@ -234,7 +242,7 @@ mod tests {
     #[test]
     fn a_ray_past_a_bent_mesh_prepares_nothing() {
         let cube = Mesh3d::cube(1.0);
-        let joints = vec![VertexJoints::whole(0); cube.vertices().len()];
+        let joints = std::iter::repeat_n(VertexJoints::whole(0), cube.vertices().len()).collect();
         let cube = cube.with_joints(joints).expect("joints for each vertex");
         let bent = MeshInstance3d::new(cube, PbrMaterial::default(), Matrix4::IDENTITY)
             .posed(SkinPose3d::new([Matrix4::translation(5.0, 0.0, 0.0)]));

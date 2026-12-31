@@ -442,6 +442,9 @@ impl GestureRecognizer for ForcePressGestureRecognizer {
     fn takes_down(&self, down: PointerDispatch<'_>) -> Option<super::recognizer::DownTake> {
         is_primary_down(down.local).then_some(super::recognizer::DownTake::Press)
     }
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        flui_foundation::PointerGestures::FORCE_PRESS
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         if self.takes_down(down).is_none() {
             return;

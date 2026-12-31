@@ -28,6 +28,8 @@ workspace = true
 # their tests; see ARCHITECTURE.md for how it was measured.
 [dependencies]
 flui-platform = { workspace = true }
+# `images`, the loader of pictures; the optional crate `flui-widgets/images` links too.
+flui-assets = { workspace = true, optional = true }
 flui-animation = { workspace = true }
 flui-foundation = { workspace = true }
 flui-view = { workspace = true }
@@ -55,10 +57,15 @@ flui = { path = "../..", default-features = false }
 # The headless widget harness that mounts the custom recognizer in
 # `tests/surface/custom_recognizer.rs`; a dev edge only, like the packages'.
 flui-testing = { workspace = true }
+# The names of the points and pointers the scenario tester plays.
+flui-protocol = { workspace = true }
 # `hooks::PluginPipeline`'s unit tests mount render nodes by hand.
 flui-rendering = { workspace = true, features = ["testing"] }
 
 [features]
+# `images`: the loader and decoder of pictures behind `Image::network`, for a package that shows
+# pictures of its own, as `flui-map` does.
+images = ["dep:flui-assets", "flui-widgets/images"]
 animation-diagnostics = ["flui-animation/diagnostics"]
 # Embed an icon face in the application, so every `FontCollection` holds it
 # (flui-painting, ADR-0397). A package whose widgets draw with the family turns
@@ -69,6 +76,16 @@ cupertino-icons = ["flui-painting/cupertino-icons"]
 # Decode BC7, ETC2 and ASTC 4x4 KTX2 images on the CPU, so every `Ktx2Format`
 # shows on an adapter without the matching block compression (ADR-0431).
 ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
+# Read the meshes of a `.glb` or a `.gltf` that Draco packed (ADR-0618).
+draco = ["flui-painting/draco"]
+# The dictionaries that tell the words of Thai, Lao, Khmer and Burmese, by which their lines break, and of
+# Chinese and Japanese (ADR-0627).
+southeast-asian-words = ["flui-painting/southeast-asian-words"]
+chinese-japanese-words = ["flui-painting/chinese-japanese-words"]
+# The rules that part words with a hyphen under `Hyphens::Auto`: of English, or of every language there are
+# some of (ADR-0631).
+english-hyphenation = ["flui-painting/english-hyphenation"]
+hyphenation = ["flui-painting/hyphenation"]
 # Additive. Re-exports the handle-less input capabilities
 # (`platform::input_capabilities`) and the second haptic tier with its requests
 # and outcomes (`platform::haptics`) until every backend passes its conformance

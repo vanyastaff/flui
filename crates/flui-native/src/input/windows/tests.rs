@@ -80,6 +80,11 @@ fn two_windows_keep_their_own_input() {
 /// A window's input goes with the window: once it is destroyed, nothing reads
 /// it, and the state itself is dropped. Red-check: keep the entry in
 /// `InputWindows::forget`.
+/// ```diff windows
+/// src/input/windows/mod.rs
+/// -        let removed = self.windows.take(input.window.identity());
+/// -        drop(removed);
+/// ```
 #[test]
 fn a_windows_input_is_gone_once_it_is_destroyed() {
     let platform = WindowsPlatform::try_new().expect("platform");

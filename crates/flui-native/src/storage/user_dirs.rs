@@ -24,4 +24,9 @@ impl<O> crate::host::Storage<O> for UserDataDirs {
             super::data_dirs(app).map(DataStore::on_disk)
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cache_folder(_: &O, app: &AppDataDir) -> Option<super::CacheFolder> {
+        Some(super::CacheFolder::of_process(app.clone()))
+    }
 }

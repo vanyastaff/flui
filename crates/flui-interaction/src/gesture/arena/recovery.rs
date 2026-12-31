@@ -62,6 +62,7 @@ impl ArenaRecovery {
             .frames
             .borrow_mut()
             .last_mut()
+            .filter(|frame| !frame.pending.is_empty())
             .map(|frame| std::mem::take(&mut frame.pending));
         if let Some(pending) = pending {
             // Import authority before applying any preservation signal. Turning

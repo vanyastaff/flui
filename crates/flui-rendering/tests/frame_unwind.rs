@@ -100,7 +100,7 @@ struct Tree {
 
 fn tree(text: &TextContextHandle) -> Tree {
     let mut owner = PipelineOwner::new(text.clone());
-    let root = owner.set_root_render_object(Box::new(RenderStack::new()));
+    let root = owner.set_root_render_object(Box::new(Mounted::new(RenderStack::new())));
     let boundary = owner
         .insert_child_render_object::<BoxProtocol>(
             root,

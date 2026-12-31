@@ -19,7 +19,7 @@ use flui_painting::{
 };
 
 use self::{
-    page::{Hand, Ink, Item, Kind, SIDE, Shape, Under, boxes_a_turned_clip, ids, without},
+    page::{Hand, Ink, Item, Kind, SIDE, Shape, Step, Under, boxes_a_turned_clip, ids, without},
     stage::{Contents, Stage},
 };
 use super::support::renderer_or_skip;
@@ -233,6 +233,15 @@ fn under(id: usize, under: Under, items: Vec<Item>) -> Item {
 ///
 /// Red-check: let `segment_bounds` take a shape whole under `Reach::Geometry`, and the second frame
 /// carries the edges of the hidden text on.
+/// ```diff
+/// src/painter/bounds.rs
+/// -            held = held.union(PixelBox::from(drawn).within(scissor));
+/// +            held = held.union(if matches!(reach, Reach::Geometry) {
+/// +                PixelBox::from(drawn)
+/// +            } else {
+/// +                PixelBox::from(drawn).within(scissor)
+/// +            });
+/// ```
 #[test]
 fn a_filter_does_not_reach_for_text_its_clip_hides() {
     let page = |filter, beside| {
@@ -262,6 +271,11 @@ fn a_filter_does_not_reach_for_text_its_clip_hides() {
 ///
 /// Red-check: let `item_bounds` take a pane whole under `Reach::Geometry`, and the third frame draws
 /// what the pane holds in other colours.
+/// ```diff
+/// src/painter/bounds.rs
+/// -            Reach::Geometry => op.within_own_clips(),
+/// +            Reach::Geometry => Some(op.output_bounds),
+/// ```
 #[test]
 fn a_filter_does_not_reach_for_glass_its_clip_hides() {
     shows_one_picture_in_every_frame(|beside| {
@@ -269,7 +283,7 @@ fn a_filter_does_not_reach_for_glass_its_clip_hides() {
         let shown = ink(1, Shape::Rounded, shown, Color::RED);
         let glass = Under::Glass {
             area: Rect::from_ltrb(10.0, 60.0, 34.0, 80.0),
-            sigma: 2.5,
+            filter: [Some(Step::Blur(2.5, TileMode::Decal)), None, None],
             mode: BlendMode::SrcOver,
         };
         let cut = Under::Cut(Rect::from_ltrb(-7.0, -10.0, 40.0, 11.0), Clip::HardEdge);
@@ -302,6 +316,11 @@ fn shows_one_picture_in_every_frame(page: impl Fn(Color) -> Vec<Item>) {
 ///
 /// Red-check: take the width of the edge in `arc_instanced.wgsl` from `dpdx` and `dpdy` of
 /// `d_radial`, and the ends of the oval change where the box beside them does.
+/// ```diff
+/// src/shaders/arc_instanced.wgsl
+/// -    let d_radial = (from_centre - 1.0) / slopeOf(outward, across, down);
+/// +    let d_radial = (from_centre - 1.0) / max(length(vec2<f32>(dpdx(from_centre), dpdy(from_centre))), 1e-6);
+/// ```
 #[test]
 fn an_arc_has_one_edge_in_part_and_whole() {
     let Some(renderer) = renderer_or_skip() else {

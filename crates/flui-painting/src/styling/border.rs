@@ -17,6 +17,17 @@ pub enum BorderStyle {
     /// This is different from having a width of zero, as it affects
     /// how the border is rendered.
     None,
+
+    /// Draw the border as dashes twice as long as it is wide, three times when it is thinner than
+    /// three logical pixels, with gaps about as long. The gaps are fitted to the side, so a side
+    /// ends as it begins, and a square corner is a whole dash. A side with no room for a gap is a
+    /// solid line, and so is a border whose sides lie on one another, a round one of more than some
+    /// thousands of dashes and a straight side of more than half a million.
+    Dashed,
+
+    /// Draw the border as round dots as wide as it is, with gaps about as long, fitted as those of
+    /// [`Dashed`](Self::Dashed).
+    Dotted,
 }
 
 impl BorderStyle {
@@ -158,12 +169,12 @@ impl BorderSide {
 
     /// Returns true if this border side is effectively visible.
     ///
-    /// A border is visible if its style is solid and its width is greater than
+    /// A border is visible if its style is not none and its width is greater than
     /// 0.
     #[inline]
     #[must_use]
     pub fn is_visible(&self) -> bool {
-        self.style.is_solid() && self.width > 0.0
+        !self.style.is_none() && self.width > 0.0
     }
 }
 
@@ -173,8 +184,8 @@ where
 {
     /// Linearly interpolate between two border sides (`t` clamped to `0..=1`).
     ///
-    /// When the styles differ, a `None` side takes part as its own color
-    /// made fully transparent and the result is `Solid`, so a border fades
+    /// Two styles that both draw change places half way. A `None` side takes part as its own color
+    /// made fully transparent and the result has the style of the other, so a border fades
     /// in or out instead of vanishing at `t = 0.5`.
     #[inline]
     pub fn lerp(a: Self, b: Self, t: f64) -> Self {
@@ -224,14 +235,22 @@ where
                 stroke_align,
             };
         }
-        let visible = |side: &Self| match side.style {
-            BorderStyle::Solid => side.color,
-            BorderStyle::None => side.color.with_alpha(0),
+        let visible = |side: &Self| {
+            if side.style.is_none() {
+                side.color.with_alpha(0)
+            } else {
+                side.color
+            }
+        };
+        let style = if is_hidden(&b) || (t < 0.5 && !is_hidden(&a)) {
+            a.style
+        } else {
+            b.style
         };
         Self {
             color: Color::lerp(visible(&a), visible(&b), t),
             width,
-            style: BorderStyle::Solid,
+            style,
             stroke_align,
         }
     }

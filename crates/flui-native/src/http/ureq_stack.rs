@@ -37,7 +37,7 @@ use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use ureq::{Agent, Body, Error, SendBody};
 
 use super::blocking::coding::Decodes;
-use super::blocking::{Abort, BlockingClient, Connection, Head, Stack, Upload};
+use super::blocking::{Abort, BlockingClient, Connection, Head, KeptAnswers, Stack, Upload};
 
 /// The longest limit `ureq` is given on a connect: a longer one is none, and
 /// its clock cannot count to the longest there is.
@@ -60,7 +60,14 @@ impl UreqClient {
     /// A client with a pool of its own.
     #[must_use]
     pub fn new() -> Self {
-        Self(BlockingClient::new(Agents::new()))
+        Self(BlockingClient::new(Agents::new(), None))
+    }
+
+    /// The same, which keeps the answers a request asks to keep in `kept`
+    /// ([`HttpRequest::keep`]).
+    #[must_use]
+    pub fn keeping(kept: Arc<KeptAnswers>) -> Self {
+        Self(BlockingClient::new(Agents::new(), Some(kept)))
     }
 }
 
@@ -83,6 +90,10 @@ impl HttpClient for UreqClient {
 
     fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
         self.0.send(request)
+    }
+
+    fn forget_kept(&self) -> HttpFuture<()> {
+        self.0.forget_kept()
     }
 }
 

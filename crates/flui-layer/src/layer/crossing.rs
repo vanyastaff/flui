@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Offset, Rect};
 
 use super::ClipPathLayer;
 
@@ -79,6 +79,19 @@ impl CrossingLayer {
     #[must_use]
     pub fn parts(&self) -> &[PlanePart] {
         self.0.as_deref().unwrap_or_default()
+    }
+
+    /// The box over what the clips leave of a plane that is drawn in parts; `None` where none of them
+    /// is cut.
+    pub(crate) fn over_its_parts(&self) -> Option<Rect<f64>> {
+        let left = |part: &PlanePart| {
+            (part.clips.iter())
+                .map(ClipPathLayer::bounds)
+                .reduce(|left, clip| left.intersect(&clip).unwrap_or(Rect::ZERO))
+        };
+        (self.parts().iter())
+            .filter_map(left)
+            .reduce(|over, part| over.union(&part))
     }
 
     /// The same, with every clip moved by `offset`.

@@ -220,6 +220,7 @@ impl FramePainter {
                     .texture_cache_mut()
                     .retain(recording.image_placements())
                 && self.batcher.path_cache.retain(recording.path_placements())
+                && self.batcher.line_cache.retain(recording.line_placements())
             {
                 let active_clip = self.state.active_clip();
                 let clip_full =
@@ -408,11 +409,11 @@ impl FramePainter {
             "BUG: the segment a scope began in is open again after its rewind"
         );
         self.current_segment.rewind(&entry.mark);
-        // Every charge since the entry goes back, a kept sibling segment's
-        // included (it hands its budget to this one whole), but for the
+        // Every charge since the entry goes back, those of the layers in it
+        // included (each hands its charges to the segment around it), but for the
         // capacity the entry's segment's arenas keep, grown or trimmed.
         let kept = self.current_segment.charged_footprint().0;
-        self.current_segment.budget.rewind_charges(Charges {
+        self.current_segment.budget.set_charges(Charges {
             bytes: entry
                 .charges
                 .bytes

@@ -57,7 +57,7 @@ pub(super) mod built_app;
 mod dev_dylib;
 mod exploring;
 pub(crate) use dev_dylib::image_compile;
-pub(super) use exploring::{brief, failure_told, not_built, not_explored};
+pub(super) use exploring::{brief, failure_told, not_built, not_explored, screen_defect};
 mod app_output;
 mod image_session;
 mod kept_code;
