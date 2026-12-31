@@ -164,7 +164,7 @@ fn a_drags_data_is_served_by_its_type_until_nobody_can_ask() {
     // Another application reads after the session ended.
     drag.session_ended(Some(TransferActions::COPY));
     let served = drag.serve_type(text).expect("served");
-    assert_eq!(bytes_of(&served), b"moved");
+    assert_eq!(&*bytes_of(&served), b"moved");
 
     for over in [
         |drag: &OwnDrag| drag.session_ended(None),
@@ -194,4 +194,23 @@ fn a_drag_that_offers_its_identity_alone_is_of_the_application() {
     };
     assert!(drag(&[]).is_of_the_application());
     assert!(!drag(&[TransferFormat::Text]).is_of_the_application());
+}
+
+/// Another application reads the markup of a drag as UTF-8, under either name an offer gives it.
+///
+/// Red-check: write it without the mark.
+/// ```diff
+/// src/drag/apple/session.rs
+/// -        TransferPayload::Html(markup) => Cow::Owned(marked(markup.as_bytes())),
+/// +        TransferPayload::Html(markup) => Cow::Borrowed(markup.as_bytes()),
+/// ```
+#[test]
+fn the_markup_of_a_drag_says_that_it_is_utf_8() {
+    let custom = TransferPayload::Custom {
+        mime: "text/html".parse().expect("a media type"),
+        bytes: b"<b>x</b>".as_slice().into(),
+    };
+    for payload in [TransferPayload::Html("<b>x</b>".to_owned()), custom] {
+        assert_eq!(&*bytes_of(&payload), b"<meta charset='utf-8'><b>x</b>");
+    }
 }

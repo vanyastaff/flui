@@ -129,7 +129,7 @@ define_class!(
                 let AskIvars { name, owed } = ask.ivars();
                 let drag = MainThreadMarker::new().map(|main| self.drag(main));
                 if let Some(payload) = drag.and_then(|drag| drag.serve_type(name)) {
-                    owed.answer(&NSData::with_bytes(bytes_of(&payload)));
+                    owed.answer(&NSData::with_bytes(&bytes_of(&payload)));
                 }
             });
         }

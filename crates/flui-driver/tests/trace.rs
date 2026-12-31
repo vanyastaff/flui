@@ -1087,6 +1087,7 @@ fn every_text_field_of_the_wire_is_redacted_or_named_as_kept() {
         "silent",
         "steps",
         "test",
+        "unanswered",
         "what",
     ];
     let schema_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(

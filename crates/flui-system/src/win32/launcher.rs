@@ -59,7 +59,7 @@ use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWN
 use windows::core::{PCWSTR, w};
 
 use super::dialogs::shell_item;
-use super::verbatim::without_verbatim;
+use super::shell_form::shell_form;
 use super::{Owner, ShellThreads, os_code, wide};
 
 /// A file opened to be judged, and kept open while it is handed on.
@@ -251,13 +251,15 @@ impl LauncherBackend for WindowsLauncher {
 
     fn reveal_path(&self, path: PathBuf, answer: Resolver<LaunchResult>) {
         self.run(answer, move |system| {
-            system.reveal(&path).map_err(launch_error)
+            system.reveal(&shell_form(&path)).map_err(launch_error)
         });
     }
 
     fn trash_path(&self, path: PathBuf, answer: Resolver<LaunchResult>) {
         let owner = self.owner();
-        self.run(answer, move |system| trash(system, &path, owner));
+        self.run(answer, move |system| {
+            trash(system, &shell_form(&path), owner)
+        });
     }
 }
 
@@ -267,7 +269,7 @@ impl LauncherBackend for WindowsLauncher {
 /// (`\\?\UNC\server\share\…` is `\\server\share\…`), so the locality judge
 /// still refuses it.
 fn held_name(answered: &Path) -> PathBuf {
-    without_verbatim(answered)
+    shell_form(answered)
 }
 
 /// The process the foreground right goes to after `ShellExecuteExW`: the
@@ -678,5 +680,31 @@ mod tests {
             *refused.borrow(),
             Some(Ok(Err(LaunchError::Unsupported(_))))
         ));
+    }
+
+    /// `std::fs::canonicalize` answers `\\?\C:\…`, which the shell's parser
+    /// reads as a file that is not there.
+    #[test]
+    fn a_verbatim_path_is_revealed_and_trashed_by_the_name_the_shell_reads() {
+        let owner = TestOwner::new();
+        let ctx = owner.ctx(None);
+        let shell = Arc::new(FakeShell::holding(r"C:\unused"));
+        let system = Arc::clone(&shell) as Arc<dyn ShellSystem>;
+        let launcher = Launcher::new(
+            WindowsLauncher::over(system, Rc::new(ShellThreads::default()), None),
+            &ctx,
+        );
+        let asked = Path::new(r"\\?\C:\docs\report.pdf");
+        for request in [launcher.reveal_path(asked), launcher.trash_path(asked)] {
+            let answered: Rc<RefCell<Option<Result<LaunchResult, Abandoned>>>> = Rc::default();
+            let into = Rc::clone(&answered);
+            request.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
+            owner.turn_until(|| answered.borrow().is_some());
+            assert_eq!(*answered.borrow(), Some(Ok(Ok(()))));
+        }
+        assert_eq!(
+            *shell.paths.lock(),
+            [r"C:\docs\report.pdf", r"C:\docs\report.pdf"].map(std::path::PathBuf::from)
+        );
     }
 }

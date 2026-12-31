@@ -147,7 +147,7 @@ impl DragSession {
 
     fn data_of(&self, name: &str) -> Option<Retained<NSData>> {
         let payload = self.drag().serve_type(name)?;
-        Some(NSData::with_bytes(bytes_of(&payload)))
+        Some(NSData::with_bytes(&bytes_of(&payload)))
     }
 }
 

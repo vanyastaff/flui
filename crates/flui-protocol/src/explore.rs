@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use crate::audit::{AuditRule, NotChecked};
+use crate::emulation::TextScale;
 use crate::locator::Locator;
 
 /// The longest a client may have an application explored, in seconds.
@@ -145,7 +146,7 @@ pub struct ExploreReport {
     )]
     pub audits: u32,
     /// What is wrong with the screens it came by, by the rules of `audit.screen`, each kind of defect
-    /// once, in the order they were come upon. At most [`MAX_DEFECTS`].
+    /// once, in the order they were come upon, those only larger text shows last. At most [`MAX_DEFECTS`].
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
@@ -157,6 +158,13 @@ pub struct ExploreReport {
         serde(default, skip_serializing_if = "crate::skip::is_default")
     )]
     pub more_defects: u32,
+    /// The audits it did not answer, a line for those of the screens as they are and one for those with larger
+    /// text, each with why.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub unanswered: Vec<String>,
     /// The rules that did not run on some screen, or not over all of it, each with why it was so first: that such
     /// a rule names no defect is not that there is none.
     #[cfg_attr(
@@ -237,6 +245,13 @@ pub struct ScreenDefect {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub steps: Option<Vec<String>>,
+    /// How many times its size the text had: one of the steps set it. Absent where the application shows it as
+    /// it is.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub text_scale: Option<TextScale>,
     /// Whether a fresh start of the application showed it again by those steps. Where not, they are all that was
     /// done before it was seen, and may not do.
     pub is_seen_again: bool,
@@ -253,6 +268,7 @@ impl ScreenDefect {
             element: None,
             elements: 1,
             steps: Some(Vec::new()),
+            text_scale: None,
             is_seen_again: true,
         }
     }

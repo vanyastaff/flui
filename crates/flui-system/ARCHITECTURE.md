@@ -314,14 +314,15 @@ asks for hidden files adds `FOS_FORCESHOWHIDDEN`.
 
 A dialog and the box are owned by the widget's window, which is what makes them modal to it: a
 window whose handle names no Win32 window answers `NoWindow`, and nothing is shown unowned. The
-folder a dialog opens in is named to it as a shell item, and the shell's parser does not read a
-verbatim path, so `win32::verbatim` gives `\\?\C:\…` and `\\?\UNC\server\share\…` their plain form
-first, where that names the same file; the launcher hands the shell a final name the same way. A
-folder that is not there (the shell answers file or path not found, an invalid drive, a drive not
-ready, a share that does not answer) is left out and the dialog opens where the system would, as
-every host does with a remembered folder that has gone since. A folder the shell cannot name for
-another reason fails the request with the shell's code before anything is shown. The check is the
-shell's own, on the dialog's thread: no file system call runs on the owner thread (ADR-0360 §2).
+folder a dialog opens in is named to it as a shell item, and the shell's parser reads neither a
+verbatim path nor a `/`, so `win32::shell_form` gives `\\?\C:\…`, `\\?\UNC\server\share\…` and
+`C:/…` their plain form first, where that names the same file; the launcher and the share sheet hand
+over every path the same way. A folder that is not there (the shell answers file or path not found,
+an invalid drive, a drive not ready, a share that does not answer) is left out and the dialog opens
+where the system would, as every host does with a remembered folder that has gone since. A folder
+the shell cannot name for another reason fails the request with the shell's code before anything is
+shown. The check is the shell's own, on the dialog's thread: no file system call runs on the owner
+thread (ADR-0360 §2).
 
 The message box is `MessageBoxW`, which has one text, a caption and a fixed set of buttons. The
 detail goes below the message after an empty line; a request without a title gets an empty caption,
@@ -460,7 +461,9 @@ place nor become the controlling terminal), and what the descriptor holds is exa
 resolved to a file reference URL (`fileReferenceURL`, refusing `NotADocument` if none can be made),
 and `verify_opened_at_path` confirms that the leaf, its ancestor directories and the open
 descriptor's kind and link count are unchanged before judging: the name floor (`runs_when_opened`),
-an execute bit on a regular file, and a folder Launch Services calls an application
+an execute bit on a file whose type is no document's or that begins as a script, which Terminal may be
+the application of (the bit alone is on every file of an exFAT or FAT
+volume), and a folder Launch Services calls an application
 (`NSURLIsApplicationKey`) are `NotADocument`; only then is the file reference URL handed to
 `openURL:`, while the file is still open. Reveal is
 `activateFileViewerSelectingURLs:` once the path exists; trash is `NSFileManager`
@@ -624,6 +627,12 @@ container's, and the folders a container does not hold none. The system's name i
   and in upper case, a file name as written and in both cases, `*` for a filter of every file. The
   folder a dialog opens in is a hint the portal may not use, and the file chooser has no option
   for hidden files, so a request that asks for them keeps the user's own toggle.
+- An open judges the file it opened: a desktop entry by its final name, and a program by an execute
+  bit on contents that begin as one (ELF, or `#!`). The bit alone says nothing: Linux shows every file
+  of an exFAT or NTFS drive with it, and a copy made from there keeps it.
+- A file dialog the portal ended "in some other way" (response `2`) is a cancel: GTK's backend up to
+  1.15 and GNOME's up to 45 answer it for a dialog closed by Escape or its title bar. The portal
+  answers the same for a backend that failed, so such a failure reads as a cancel too.
 - A save's typed name with no extension is completed by the provider after the portal answered,
   with the first extension of the filter the portal reports as selected
   (`FileFilter::completes`): GTK's chooser, behind the portal on GNOME, answers the name as typed,

@@ -635,7 +635,8 @@ trait depends on `flui-platform` instead.
   `clipboard::patience` (the schedule on which the Win32 clipboard tries again
   to open a clipboard another process holds),
   `clipboard::cf_html` (the form HTML takes on Windows, in the clipboard and in
-  a drag), `drag::offers` (the offer table every data-transfer source mints its
+  a drag), `drag::file_drop` (the form a list of files takes there, `CF_HDROP`),
+  `drag::offers` (the offer table every data-transfer source mints its
   ids in, `TransferUri`,
   a URI list as the hosts that read paths or URIs write it, and what a media
   type offers and its bytes carry, shared
@@ -2649,8 +2650,10 @@ browser's accessibility tree itself (ADR-0255 decision 18; the tree is the host'
 element per AccessKit node, nested as the tree is, inside a
 `flui-semantics-host` in the window's semantics slot. The pure part runs on the Linux
 host: `aria::describe` maps a node to its element (`role`, the name as
-`aria-label` or as the element's text for a role named by its content,
-states, ranges, `data-flui-id` from `author_id`, relations such as
+`aria-label` or as the element's text for a role named by its content, a
+control's value after its label ("Size Large"), since ARIA says a value of
+its own only for a range and a field; states, ranges, a table's extent and a
+cell's place in it, `data-flui-id` from `author_id`, relations such as
 `aria-labelledby` and `aria-controls` as lists of the targets' element `id`s
 (a random scope per host, then the node's identifier; a node named directly
 emits no `aria-labelledby`, which would override its name), the box in its
@@ -2689,7 +2692,10 @@ and writes only what changed between two specs.
   itself for `click`, `focusin`, `contextmenu`, `input` and `scroll` of every
   element, so no element keeps a listener. An event that finds the mirror
   borrowed is the host's own and is dropped, and a `Focus` on the node the
-  tree already focuses is not echoed.
+  tree already focuses is not echoed. A `click` or a `contextmenu` on an
+  element whose node answers neither goes up to the nearest node that is
+  pressed or has a menu, and stops at a disabled control, a field and a
+  slider.
 - **Where the browser must act, the element is the native one.** A link with
   an address is an `<a href>`, so a screen reader reads and offers the
   address; a `click` on it never navigates, it is the node's action. A slider
@@ -2798,6 +2804,7 @@ and writes only what changed between two specs.
 Linux. In headless Chrome,
 `the_tree_reaches_the_dom_once_the_placeholder_is_activated`,
 `a_click_on_an_element_reaches_the_action_listener`,
+`a_click_on_the_text_of_a_card_presses_the_card`,
 `a_link_is_an_anchor_whose_click_is_the_node_s_action`,
 `moving_a_slider_s_input_asks_the_node_for_its_value`,
 `scrolling_a_scroller_asks_the_node_for_its_offset`,
@@ -3368,6 +3375,10 @@ just inside it still waits its own call to Win32, so the worst case is
   into it directly, so a write that cannot be made whole leaves the clipboard as
   it was; after `EmptyClipboard` only `SetClipboardData` itself can fail, which
   leaves the clipboard with what went before the refused format.
+- **A list of files goes in two formats.** A `text/uri-list` is written in the
+  format of its name, and its local files as `CF_HDROP` beside it, which
+  Explorer pastes (`drag::file_drop`); a read takes the list, else the files
+  another application copied.
 - **Two waits are another process's.** `OpenClipboard` fails while another
   window holds the clipboard (clipboard managers and `rdpclip.exe` open it
   after every change): the request tries again on `clipboard::patience`'s

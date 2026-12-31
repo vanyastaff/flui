@@ -24,6 +24,9 @@ const OPEN_FILES: Method = Method::asking_the_user(file_chooser_since(1), "OpenF
 const OPEN_FOLDERS: Method = Method::asking_the_user(file_chooser_since(3), "OpenFile");
 const SAVE_FILE: Method = Method::asking_the_user(file_chooser_since(1), "SaveFile");
 
+/// The portal's "the user interaction was ended in some other way".
+const ENDED_SOME_OTHER_WAY: u32 = 2;
+
 const fn file_chooser_since(version: u32) -> Interface {
     Interface::new("org.freedesktop.portal.FileChooser", version)
 }
@@ -93,6 +96,14 @@ impl PortalDialogs {
                         Err(error) => Err(error),
                     },
                     Ok(Response::Cancelled) => Ok(None),
+                    // The GTK backend up to 1.15 and GNOME's up to 45 answer
+                    // `2` for a dialog the user closed by Escape or its title
+                    // bar, as the portal does for a backend that failed: the
+                    // two cannot be told apart, and GTK takes `2` as a close too.
+                    Ok(Response::Ended(ENDED_SOME_OTHER_WAY)) => {
+                        tracing::debug!("a portal's file dialog ended without an answer");
+                        Ok(None)
+                    }
                     Ok(Response::Ended(code)) => Err(SystemFailure::PortalResponse(code).into()),
                     // Nobody waits: the resolver drops unanswered.
                     Ok(Response::Dismissed) => return,

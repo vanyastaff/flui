@@ -43,6 +43,33 @@ pub(crate) fn uti_for_mime(mime: &Mime) -> &str {
         .map_or(mime.as_str(), |(_, uti)| uti)
 }
 
+/// The one URI of a `text/uri-list` and the identifier the system's applications read it under, a
+/// file's or a link's; `None` for any other type and for a list of several.
+///
+/// The bytes of a list end its line, which no `NSURL` reads; the URI alone pastes into the Finder or a
+/// browser.
+#[cfg(any(apple_host, test))]
+#[must_use]
+pub(crate) fn one_uri<'a>(mime: &Mime, bytes: &'a [u8]) -> Option<(&'static str, &'a str)> {
+    if mime.essence() != "text/uri-list" {
+        return None;
+    }
+    let mut uris = std::str::from_utf8(bytes)
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let uri = uris.next()?;
+    let is_file = uri
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
+    uris.next().is_none().then_some(if is_file {
+        ("public.file-url", uri)
+    } else {
+        ("public.url", uri)
+    })
+}
+
 /// The identifier under which a drag offers a media type the table does not know. An item of a drag
 /// takes identifiers alone, whose alphabet is letters, digits, dots and hyphens, so every other byte,
 /// and a capital, is a hyphen and its two hexadecimal digits.
@@ -162,5 +189,29 @@ mod tests {
         for name in ["dev.flui.media-type.a-2", "dev.flui.media-type.-ff"] {
             assert_eq!(media_type_of(name), name);
         }
+    }
+
+    /// One file or link goes under the type the system's applications paste, without the line end a
+    /// list has; a list of several has no such type.
+    #[test]
+    fn a_list_of_one_is_a_file_or_a_link_of_the_systems_own() {
+        let list = Mime::new("text/uri-list");
+        for (bytes, expected) in [
+            (
+                "file:///a%20b\r\n",
+                Some(("public.file-url", "file:///a%20b")),
+            ),
+            (
+                "# a comment\r\nhttps://flui.dev/\r\n",
+                Some(("public.url", "https://flui.dev/")),
+            ),
+            ("FILE:///a", Some(("public.file-url", "FILE:///a"))),
+            ("file:///a\r\nfile:///b\r\n", None),
+            ("", None),
+        ] {
+            assert_eq!(one_uri(&list, bytes.as_bytes()), expected, "{bytes:?}");
+        }
+        assert_eq!(one_uri(&list, b"\xff"), None);
+        assert_eq!(one_uri(&Mime::new("text/plain"), b"file:///a"), None);
     }
 }

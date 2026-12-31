@@ -976,3 +976,51 @@ fn html_written_as_a_media_type_carries_the_header_of_html_format() {
     assert!(written.starts_with(b"Version:"), "{written:?}");
     assert_eq!(cf_html::decode(&written), Some("<b>hello</b>"));
 }
+
+/// A file copied here pastes in Explorer, which reads `CF_HDROP`, beside the
+/// list under its own name; one Explorer copied reads as a list.
+#[test]
+fn files_cross_the_clipboard_in_the_form_explorer_takes() {
+    use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+    use flui_platform::{ClipboardAsk, ClipboardFormat, ClipboardPayloadRead};
+
+    let _test = ClipboardTest::begin();
+    let clipboard = WindowsClipboard::new();
+    let files = u32::from(windows::Win32::System::Ole::CF_HDROP.0);
+    let list = |uris: &str| TransferPayload::Custom {
+        mime: Mime::new("text/uri-list"),
+        bytes: Arc::from(uris.as_bytes()),
+    };
+    let both = list("file:///C:/a%20b.txt\r\nhttps://flui.dev/\r\n");
+    let write = ClipboardWrite::text("a b").with(both.clone());
+    assert_eq!(write_entry_and_wait(&clipboard, write), Ok(()));
+    let written = try_inspect(ANSWER_WITHIN, move || copy_global(files))
+        .flatten()
+        .expect("the clipboard holds CF_HDROP");
+    let file = list("file:///C:/a%20b.txt\r\n");
+    assert_eq!(crate::drag::file_drop::decode(&written), Some(file.clone()));
+
+    let read = || -> ClipboardPayloadRead {
+        let owner = SettlingOwner::new();
+        let (mut done, answer) = owner.pending::<ClipboardPayloadRead>();
+        let asked = vec![ClipboardFormat::Media(Mime::new("text/uri-list"))];
+        clipboard.read(ClipboardAsk::new(asked, TransferLimits::default()), answer);
+        owner
+            .settle_within(&mut done, ANSWER_WITHIN)
+            .expect("the read settles")
+            .expect("not abandoned")
+    };
+    assert_eq!(read(), Ok(Some(both)));
+
+    let foreign = crate::drag::file_drop::encode(&file).expect("a local file");
+    submit(Task::Look(Box::new(move || {
+        let prepared = super::session::Prepared::try_new(files, &foreign).expect("memory");
+        // SAFETY: a look runs on the clipboard thread inside its open session,
+        // which is emptied here before the memory is handed over.
+        unsafe {
+            windows::Win32::System::DataExchange::EmptyClipboard().expect("emptied");
+            assert!(prepared.hand_over());
+        }
+    })));
+    assert_eq!(read(), Ok(Some(file)));
+}

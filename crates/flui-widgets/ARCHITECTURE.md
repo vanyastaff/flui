@@ -2394,6 +2394,18 @@ mode set on the form validating every field after any edit,
 `OnUserInteractionIfError`, and `Always` at mount and on every change:
 **Unasserted:** no test pins this.
 
+### A form submitted with errors takes the focus to the first
+
+**Choice:** `FormHandle::submit` validates, saves when every field passes, and otherwise focuses
+the first node Tab visits in a field that has an error. The order is the traversal scope's, not the
+one the fields joined the form in, so a field added later above the others comes first, and a field
+nothing can focus is passed over. The focus brings the field into view, and a screen reader reads the
+field it comes to with its error, which is the hint of the input;
+the error line, a live region, says nothing when the same error
+stands. Flutter's `FormState.validate` announces the first error and leaves the focus on the button.
+**Tests:** `a_form_submitted_with_errors_takes_the_focus_to_the_first`,
+`the_first_error_is_the_one_tab_visits_first`.
+
 ### A form is driven through `FormHandle` and `FormFieldHandle`, not a key
 
 The event methods `FormHandle::save`/`reset` and

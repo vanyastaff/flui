@@ -93,6 +93,8 @@ pub struct RawTextField {
     autofocus: bool,
     /// Forwarded to [`EditableText::invalid`].
     invalid: bool,
+    /// Forwarded to [`EditableText::semantic_hint`].
+    semantic_hint: Option<String>,
     /// Forwarded to [`EditableText::identifier`].
     identifier: Option<std::sync::Arc<str>>,
     /// Forwarded to [`EditableText::on_changed`].
@@ -124,6 +126,7 @@ impl std::fmt::Debug for RawTextField {
             .field("enabled", &self.enabled)
             .field("autofocus", &self.autofocus)
             .field("invalid", &self.invalid)
+            .field("semantic_hint", &self.semantic_hint)
             .field("identifier", &self.identifier)
             .field("on_changed", &self.on_changed.is_some())
             .field("on_submitted", &self.on_submitted.is_some())
@@ -151,6 +154,7 @@ impl RawTextField {
             enabled: true,
             autofocus: false,
             invalid: false,
+            semantic_hint: None,
             identifier: None,
             on_changed: None,
             on_submitted: None,
@@ -165,6 +169,14 @@ impl RawTextField {
     #[must_use]
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    /// What a screen reader says after the field's name and value: how to fill it in, or what is
+    /// wrong with it. Forwards to [`EditableText::semantic_hint`].
+    #[must_use]
+    pub fn semantic_hint(mut self, hint: impl Into<String>) -> Self {
+        self.semantic_hint = Some(hint.into());
         self
     }
 
@@ -364,6 +376,9 @@ impl ViewState<RawTextField> for RawTextFieldState {
             .invalid(view.invalid)
             .identifier_if(view.identifier.as_ref())
             .anchored(view.anchors.clone());
+        if let Some(hint) = &view.semantic_hint {
+            editable = editable.semantic_hint(hint.as_str());
+        }
         if let Some(height) = view.caret_height {
             editable = editable.caret_height(height);
         }

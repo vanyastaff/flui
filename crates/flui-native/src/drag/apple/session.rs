@@ -1,6 +1,7 @@
 //! A drag that starts in a window of the application, as plain state: what its pasteboard items
 //! hold, who serves its data, and how it ended.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use flui_foundation::panic::{FirstPanic, catch};
@@ -11,6 +12,7 @@ use flui_platform::transfer::data::{
 use flui_platform::transfer::drag::{OsDragEnd, OsDragEndHook, OsDragProvider, OsDragTerms};
 
 use crate::clipboard::apple::item_type_of;
+use crate::clipboard::apple::markup::marked;
 use crate::owner::panic_boundary::contain_owner_callback;
 
 /// One item of the drag's pasteboard.
@@ -86,11 +88,16 @@ fn uris(list: Option<&TransferPayload>) -> impl Iterator<Item = &str> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-/// The bytes a representation is written as.
-pub(super) fn bytes_of(payload: &TransferPayload) -> &[u8] {
+/// The bytes a representation is written as: markup behind the mark that says it is UTF-8, as the
+/// clipboard writes it.
+pub(super) fn bytes_of(payload: &TransferPayload) -> Cow<'_, [u8]> {
     match payload {
-        TransferPayload::Text(text) | TransferPayload::Html(text) => text.as_bytes(),
-        TransferPayload::Custom { bytes, .. } => bytes,
+        TransferPayload::Text(text) => Cow::Borrowed(text.as_bytes()),
+        TransferPayload::Html(markup) => Cow::Owned(marked(markup.as_bytes())),
+        TransferPayload::Custom { mime, bytes } if mime.essence() == "text/html" => {
+            Cow::Owned(marked(bytes))
+        }
+        TransferPayload::Custom { bytes, .. } => Cow::Borrowed(bytes),
     }
 }
 
