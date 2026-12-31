@@ -1055,7 +1055,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
         let group = CardScene3d::new().with_wboit(opacity < 1.0).with_card(card);
         let placement = SpatialPlacement::CardScene3d(Arc::new(group));
         target.frame(headroom, |painter| {
-            crate::painter::scene3d::record_spatial_draw(painter, rect, &placement, |_, _| {});
+            crate::tests::support::draw_placement(painter, rect, &placement, |_, _| {});
         })
     };
 
@@ -1173,7 +1173,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     let draw_mesh = |target: &mut Target, headroom: f32, scene: &Arc<Scene3d>| {
         let placement = SpatialPlacement::Scene3d(Arc::clone(scene));
         target.frame(headroom, |painter| {
-            crate::painter::scene3d::record_spatial_draw(painter, rect, &placement, |_, _| {});
+            crate::tests::support::draw_placement(painter, rect, &placement, |_, _| {});
         })
     };
 
@@ -1559,7 +1559,7 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
         epoch = epoch.next();
         painter.begin_frame().expect("begin card frame");
         painter.sample_images_for(4.0);
-        crate::painter::scene3d::record_spatial_draw(&mut painter, dst, placement, |_, _| {});
+        crate::tests::support::draw_placement(&mut painter, dst, placement, |_, _| {});
         let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
         let timed = ring.begin(&mut encoder, epoch).expect("ring entry");
         painter

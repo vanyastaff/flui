@@ -31,6 +31,7 @@ mod inked;
 mod line_mesh;
 mod paragraph;
 mod payload;
+mod recorded;
 
 pub use area_mesh::{AreaMesh, AreaMeshBuilder, AreaMeshError};
 pub use blur::BlurSigma;
@@ -408,7 +409,7 @@ impl DisplayList {
     #[must_use]
     pub fn physical_reach(&self) -> f64 {
         let reaches = self.payloads.iter().map(|entry| match entry {
-            StoredPayload::Lines(lines) => lines.stroke.width.physical_reach(),
+            StoredPayload::Lines(lines) => lines.read().stroke.width.physical_reach(),
             _ => 0.0,
         });
         reaches.fold(0.0, f64::max)
@@ -442,6 +443,17 @@ impl DisplayList {
         self.volatile
     }
 
+    /// Lets this program read display lists that another image recorded: a
+    /// library it loaded, with a copy of the framework of its own.
+    ///
+    /// A payload is read only where its kind is marked as recorded (ADR-0594),
+    /// and the image that recorded it holds its own marks, so a host that reads
+    /// the lists of another image calls this before the first of them. Its
+    /// binary then holds the drawing of every kind.
+    pub fn accept_from_other_images() {
+        StoredPayload::mark_every_kind();
+    }
+
     /// Maximum transitive 2D-in-3D surface nesting depth carried by commands
     /// in this list (`0` when no `DrawOp::Spatial` holds a live 2D surface).
     ///
@@ -452,12 +464,10 @@ impl DisplayList {
         self.payloads
             .iter()
             .map(|entry| match entry {
-                StoredPayload::Spatial(payload::SpatialPlacement::Scene3d(scene)) => {
-                    scene.max_surface_depth()
-                }
-                StoredPayload::Spatial(payload::SpatialPlacement::CardScene3d(group)) => {
-                    group.max_surface_depth()
-                }
+                StoredPayload::Spatial(spatial) => match spatial.read() {
+                    payload::SpatialPlacement::Scene3d(scene) => scene.max_surface_depth(),
+                    payload::SpatialPlacement::CardScene3d(group) => group.max_surface_depth(),
+                },
                 _ => 0,
             })
             .max()

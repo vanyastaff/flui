@@ -127,8 +127,8 @@ fn the_tiles_seen_are_asked_for_first_and_six_at_once() {
 ///
 /// ```diff
 /// src/loader.rs
-/// -                .filter(|tile| !wanted.contains(tile))
-/// +                .filter(|tile| wanted.is_empty() && !wanted.contains(tile))
+/// -            (under_way.extract_if(.., |tile, _| !is_wanted(tile))).collect()
+/// +            (under_way.extract_if(.., |tile, _| is_wanted(tile) && false)).collect()
 /// ```
 #[test]
 fn a_map_that_moved_drops_what_it_no_longer_wants() {

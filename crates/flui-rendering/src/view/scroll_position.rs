@@ -496,6 +496,8 @@ struct Inner {
 #[derive(Default)]
 struct ActivityState {
     is_scrolling: bool,
+    /// Whether a contact holds the content still, or one that did has not said yet what it goes on as.
+    is_held: bool,
     user_scroll_direction: super::ScrollDirection,
 }
 
@@ -905,6 +907,13 @@ impl ScrollPosition {
         self.inner.activity.borrow().is_scrolling
     }
 
+    /// Whether a contact that stopped the content holds it still: it goes on as a drag, or lifts and
+    /// lets the content come to rest. The place a held position stands at is nobody's choice yet.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.inner.activity.borrow().is_held
+    }
+
     /// The direction of the user's current scroll, `Idle` when none is
     /// underway.
     #[must_use]
@@ -1151,6 +1160,8 @@ impl ScrollOffsetWriter {
     pub fn set_is_scrolling(&self, is_scrolling: bool) {
         let inner = &self.inner;
         commit(&inner.activity, |activity, outbox| {
+            // A scroll that begins is what the contact went on as.
+            activity.is_held &= !is_scrolling;
             if activity.is_scrolling == is_scrolling {
                 return;
             }
@@ -1160,6 +1171,28 @@ impl ScrollOffsetWriter {
             }
             let inner = Rc::clone(inner);
             outbox.call(move || inner.activity_notifier.notify_listeners());
+        });
+    }
+
+    /// Record that a contact holds the content, before it stops what moves it: the listeners that
+    /// hear of the stop read [`ScrollPosition::is_held`]. A scroll that begins ends the hold.
+    pub fn hold(&self) {
+        self.inner.activity.borrow_mut().is_held = true;
+    }
+
+    /// Record that the contact let go. Activity listeners hear of it where the content stands still
+    /// from then on.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first panic of an activity listener, after every one ran.
+    pub fn release_hold(&self) {
+        let inner = &self.inner;
+        commit(&inner.activity, |activity, outbox| {
+            if std::mem::take(&mut activity.is_held) && !activity.is_scrolling {
+                let inner = Rc::clone(inner);
+                outbox.call(move || inner.activity_notifier.notify_listeners());
+            }
         });
     }
 

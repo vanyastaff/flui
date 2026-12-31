@@ -1,5 +1,5 @@
 //! [`InkWell`] — an M3 interactive surface: a state layer that tracks
-//! hover/focus/drag and a ripple for each press, painted under the child.
+//! hover/focus/drag and a ripple for each press, painted under the child or over it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,13 +20,12 @@ use flui_sdk::view::handler::event_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::__private::node::{
     ActionBinding, ActionBindings, ControlCursor, ControlTap, Description, InteractiveNode,
-    Pressable,
+    PaintOrder, Pressable,
 };
 use flui_sdk::widgets::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_sdk::widgets::{
-    Action, ActionOutcome, ActivateIntent, BoundPress, ButtonActivateIntent, CustomPaint,
-    MotionScope, PressFeedback, PressHold, WidgetState, WidgetStateProperty,
-    WidgetStatesController,
+    Action, ActionOutcome, ActivateIntent, BoundPress, ButtonActivateIntent, MotionScope,
+    PressFeedback, PressHold, SizedBox, WidgetState, WidgetStateProperty, WidgetStatesController,
 };
 
 use crate::ripple::{Alarm, Indication, IndicationPainter, IndicationStyle, RippleScope};
@@ -207,6 +206,7 @@ pub struct InkWell {
     states_controller: Option<WidgetStatesController>,
     focus_node: Option<Rc<FocusNode>>,
     focus_indicator: FocusIndicator,
+    ink: PaintOrder,
     /// What few wells set (the control they stand for, the presses beyond
     /// the tap), shared: a well that sets none pays one word for it.
     seldom: Option<Rc<SeldomParts>>,
@@ -240,16 +240,39 @@ impl InkWell {
             states_controller: None,
             focus_node: None,
             focus_indicator: FocusIndicator::Ring,
+            ink: PaintOrder::UnderChild,
             seldom: None,
             enabled: None,
             site: CreationSite::here(),
         }
     }
 
-    /// Sets the child the well paints its ink under.
+    /// Sets the child. The ink lies under it, unless [`ink_over_child`](Self::ink_over_child) says
+    /// otherwise.
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
         self.child = Some(BoxedView::new(child.into_view()));
+        self
+    }
+
+    /// Draws the ink over the child, for a child that paints its whole box: a photo, a filled
+    /// card. Under such a child nothing of the ink is seen.
+    ///
+    /// The ink covers all the child holds: text over a photo is tinted with it, and so is a control
+    /// inside the child. The focus ring stays over the ink. It takes the place of Flutter's `Ink`
+    /// and `Ink.image`, which move a decoration into the `Material` below for a well to draw over.
+    ///
+    /// ```
+    /// use flui_material::InkWell;
+    /// use flui_sdk::painting::styling::Color;
+    /// use flui_sdk::widgets::{ColoredBox, SizedBox};
+    ///
+    /// let photo = ColoredBox::new(Color::BLUE).child(SizedBox::new(120.0, 80.0));
+    /// let opens = InkWell::new().ink_over_child().child(photo).on_tap(|_ctx| {});
+    /// ```
+    #[must_use]
+    pub fn ink_over_child(mut self) -> Self {
+        self.ink = PaintOrder::OverChild;
         self
     }
 
@@ -869,16 +892,7 @@ impl ViewState<InkWell> for InkWellState {
         let indication = &self.core.indication;
         let active = indication.is_active();
         indication.set_painted(active);
-        let mut content = CustomPaint::new();
-        if active {
-            content = content.painter(IndicationPainter {
-                indication: Rc::clone(indication),
-                shape: view.shape,
-            });
-        }
-        if let Some(child) = &view.child {
-            content = content.child(child.clone());
-        }
+        let child = (view.child.clone()).unwrap_or_else(|| SizedBox::shrink().boxed());
 
         // `_actionMap` around the focus node (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:851-854`,
         // `flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:1388`): Enter, Space and Select on the focused well reach
@@ -892,7 +906,7 @@ impl ViewState<InkWell> for InkWellState {
         // `Hovered`, `Pressed` and `Disabled`, to the well's controller.
         // Its hit-test behaviour is the opaque mouse region's the well had:
         // hit over its whole box, enabled or not.
-        let mut node = InteractiveNode::new(content)
+        let mut node = InteractiveNode::new(child)
             .behavior(HitTestBehavior::Opaque)
             .cursor(ControlCursor::ADAPTIVE_CLICKABLE)
             .enabled(view.is_enabled())
@@ -911,6 +925,13 @@ impl ViewState<InkWell> for InkWellState {
         }
         if view.focus_indicator == FocusIndicator::Ring {
             node = node.focus_ring(view.shape.outline());
+        }
+        if active {
+            let painter = IndicationPainter {
+                indication: Rc::clone(indication),
+                shape: view.shape,
+            };
+            node = node.drawing(Rc::new(painter), view.ink);
         }
         if interactive {
             node = node.tap(Rc::clone(&self.tap));

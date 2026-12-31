@@ -29,8 +29,8 @@ pub use flui_painting::{
 /// Areas and lines a painter makes once and draws in any colour and width: [`Canvas::draw_area_mesh`]
 /// and [`Canvas::draw_line_mesh`].
 pub use flui_painting::{
-    AreaMesh, AreaMeshBuilder, AreaMeshError, LineMesh, LineMeshBuilder, LineMeshError, LineWidth,
-    WidthStops, WidthStopsError,
+    AreaMesh, AreaMeshBuilder, AreaMeshError, LineMark, LineMesh, LineMeshBuilder, LineMeshError,
+    LinePattern, LinePatternError, LineStroke, LineWidth, WidthStops, WidthStopsError,
 };
 pub use flui_painting::{
     BlurSigma, BorderBand, BoxShadowSide, Canvas, DisplayList, DrawCommand, DrawCommandBuf,

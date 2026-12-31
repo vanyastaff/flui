@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
 use glam::{DMat4, DVec2, Vec2Swizzles, dvec2};
 
-use crate::record::{clip_contour::on_grid, ink::PixelBox};
+use crate::record::{clip_contour::on_grid, ink::PixelBox, pixel_shift::PixelShift};
 
 /// One rounded box, or [`ClipSlot::NONE`]: an entry of a segment's clip table,
 /// and the uniform of a path batch.
@@ -338,6 +338,43 @@ impl ClipSlot {
     #[inline]
     pub(crate) const fn is_none(&self) -> bool {
         self.kind & Self::ROUNDED == 0
+    }
+
+    /// Whether it tells the centres of pixels, not the part of each it covers.
+    pub(crate) const fn is_hard(&self) -> bool {
+        self.kind & Self::HARD != 0
+    }
+
+    /// The shape `by` further right and down, each side within the rounding of an `f32`. A hard one tells a centre
+    /// on its side by that rounding, so it is not moved.
+    #[must_use]
+    pub(crate) fn shifted(self, by: PixelShift) -> Self {
+        debug_assert!(!self.is_hard(), "BUG: a hard shape is not moved");
+        if self.is_none() {
+            return self;
+        }
+        let [right, down] = by.parts();
+        let [across_x, down_x, across_y, down_y] = self.axes;
+        // How far it goes along each of its axes.
+        let along = [
+            across_x * right + across_y * down,
+            down_x * right + down_y * down,
+        ];
+        let moved = |sides: [f32; 2]| [sides[0] + along[0], sides[1] + along[1]];
+        let [scale_x, scale_y, offset_x, offset_y] = self.middle;
+        Self {
+            first: moved(self.first),
+            last: moved(self.last),
+            turn_down: self.turn_down.map(|turn| turn + along[1]),
+            turn_across: self.turn_across + along[0],
+            middle: [
+                scale_x,
+                scale_y,
+                offset_x - along[0] * scale_x,
+                offset_y - along[1] * scale_y,
+            ],
+            ..self
+        }
     }
 
     /// Whether the shape covers each pixel of `drawn`, a box of whole pixels, so
@@ -836,6 +873,73 @@ mod tests {
                 assert!(in_middle >= 2000, "{in_middle} pixels of {bounds:?}");
             }
         }
+    }
+
+    /// A shape moved by whole pixels is the one recorded there, whatever its corners are and however it is turned.
+    ///
+    /// Red-check: leave where the corners begin, or the middle, behind, or move it along the axes of the screen.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -turn_down: self.turn_down.map(|turn| turn + along[1]),
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -turn_across: self.turn_across + along[0],
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -offset_x - along[0] * scale_x,
+    /// +offset_x,
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -down_x * right + down_y * down,
+    /// +down,
+    /// ```
+    #[test]
+    fn a_shape_moves_by_whole_pixels() {
+        use crate::tests::support::Numbers;
+
+        let mut told = 0;
+        for seed in 1..=2000 {
+            let mut random = Numbers::new(seed);
+            let mut real = |bound: u32| f64::from(random.below(bound * 16)) / 16.0;
+            let bounds = Rect::from_ltrb(0.0, 0.0, 20.0 + real(60), 20.0 + real(60));
+            let [tl, tr, br, bl] = [(); 4].map(|()| Radius::elliptical(real(12), real(12)));
+            let turn = if real(2) < 1.0 { 0.0 } else { real(6) };
+            let squircle = real(2) < 0.5;
+            let by = [real(300).floor() - 150.0, real(300).floor() - 150.0];
+            let at = [real(99), real(99)];
+            let slot = |[x, y]: [f64; 2]| {
+                let place =
+                    DMat4::from_translation(glam::dvec3(x, y, 0.0)) * DMat4::from_rotation_z(turn);
+                if squircle {
+                    let shape = RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl);
+                    ClipSlot::rsuperellipse(shape, &place, false)
+                } else {
+                    let shape = RRect::from_rect_and_corners(bounds, tl, tr, br, bl);
+                    ClipSlot::rrect(shape, &place, false)
+                }
+            };
+            let (Some(shift), Some(here), Some(there)) = (
+                PixelShift::by(by.map(|by| by as i64)),
+                slot(at),
+                slot([at[0] + by[0], at[1] + by[1]]),
+            ) else {
+                continue;
+            };
+            let moved = here.shifted(shift);
+            assert_eq!(moved.kind, there.kind);
+            let numbers = |slot: ClipSlot| bytemuck::cast::<ClipSlot, [f32; 24]>(slot);
+            for (at, (one, other)) in std::iter::zip(numbers(moved), numbers(there)).enumerate() {
+                assert!(
+                    one == other || (one - other).abs() <= 1e-3,
+                    "seed {seed}, number {at}: {one} for {other}\n{moved:?}\n{there:?}"
+                );
+            }
+            told += 1;
+        }
+        assert!(told > 300, "{told} shapes");
     }
 
     #[test]

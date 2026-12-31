@@ -93,7 +93,7 @@ impl GpuReplay {
         }
         let holders = filters().filter_map(|op| match &op.shared.as_ref()?.input {
             SheetInput::Holds { frame, .. } => Some((op, *frame)),
-            SheetInput::Of(_) => None,
+            SheetInput::Of { .. } | SheetInput::Waits(_) => None,
         });
         for (at, (holder, frame)) in holders.enumerate() {
             let graph = ctx.replay_resources.frame_graph();

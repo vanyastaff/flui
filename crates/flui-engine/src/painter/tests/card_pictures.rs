@@ -19,7 +19,7 @@ fn recorded(placement: &SpatialPlacement) -> Vec<f64> {
     let mut painter =
         FramePainter::with_shared_device(device, queue, wgpu::TextureFormat::Rgba8Unorm, (64, 64));
     let mut scales = Vec::new();
-    crate::painter::scene3d::record_spatial_draw(
+    crate::tests::support::draw_placement(
         &mut painter,
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         placement,

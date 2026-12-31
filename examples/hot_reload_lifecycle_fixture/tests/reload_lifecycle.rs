@@ -52,6 +52,8 @@ use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_hot_reload::DynLib;
 use flui_hot_reload::PluginKind;
 use flui_hot_reload::ScenePlugin;
+use flui_layer::Entry;
+use flui_painting::DrawOp;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -338,5 +340,44 @@ fn a_built_scene_is_dropped_by_the_plugin_allocator_with_zero_host_heap_traffic(
         HeapCounts::default(),
         "building and dropping a plugin scene must neither allocate nor free on the host heap"
     );
+    plugin.unload();
+}
+
+/// The plugin records its scene with its own copy of the framework, which
+/// marks the payloads it records in itself (ADR-0594), and the host still
+/// reads them.
+///
+/// Red-check: a loaded plugin marks nothing in the host.
+///
+/// ```diff
+/// /crates/flui-hot-reload/src/host.rs
+/// -        DisplayList::accept_from_other_images();
+/// +        let _ = DisplayList::accept_from_other_images;
+/// ```
+#[test]
+fn the_host_reads_a_payload_the_plugin_recorded() {
+    let copy = TempPath::new("payload");
+    std::fs::copy(fixture_artifact_path(), copy.path()).expect("copy the fixture");
+    let plugin = ScenePlugin::load(copy.path()).expect("the fixture loads as a ScenePlugin");
+    #[expect(unsafe_code, reason = "`build_scene` is an `unsafe fn`")]
+    // SAFETY: nothing here clones a payload out of the scene, which drops before the unload.
+    let scene = unsafe { plugin.build_scene(64.0, 64.0) }.expect("the root builds a scene");
+
+    let corners: Vec<f64> = scene
+        .version()
+        .nodes()
+        .flat_map(|node| node.content().entries())
+        .filter_map(|entry| match entry {
+            Entry::Chunk { chunk, .. } => Some(chunk.commands()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|command| match command.op {
+            DrawOp::RRect { rrect, .. } => Some(command.payload(*rrect).top_left.x),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(corners, [8.0]);
+    drop(scene);
     plugin.unload();
 }

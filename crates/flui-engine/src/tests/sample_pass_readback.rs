@@ -1312,7 +1312,7 @@ fn a_scene_and_a_path_of_one_size_draw_through_one_colour() {
     let placement = SpatialPlacement::Scene3d(Arc::new(scene));
     let scene = |painter: &mut FramePainter| {
         let whole = Rect::from_xywh(0.0, 0.0, f64::from(SIZE), f64::from(SIZE));
-        crate::painter::scene3d::record_spatial_draw(painter, whole, &placement, |_, _| {});
+        crate::tests::support::draw_placement(painter, whole, &placement, |_, _| {});
     };
     // The wedge ends inside the quad, over a corner of it.
     let path = |painter: &mut FramePainter| {

@@ -2939,7 +2939,9 @@ keeps it; an owner writes `is_scrolling` and the user direction only there, a pr
 animation's raise included (`ScrollOwner::serve_controller_command`). Four writes end the
 activity where no owner acts: the state's own when the fling controller settles, when it retires
 an owner for a swapped controller and at dispose (`scrollable.rs`), and an `AnchoredDrag` that
-rests its child on an anchor after the drag moving it is gone (`anchored_drag.rs`). The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
+rests its child on an anchor after the drag moving it is gone (`anchored_drag.rs`). A finger that
+stops a scrollable holds it (`ScrollPosition::is_held`), until it lifts, goes on as a drag or loses it to another: a
+position that neither scrolls nor is held is at rest (`a_finger_that_catches_a_pager_is_told_to_hold_it`). The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
 reveal, a remainder, a release's own velocity), and every run that carries a scroll on reports
 that one: a spring started at zero velocity after a lift at rest, after a press that caught a run
 or after a key, and a run rebuilt for new extents, whose velocity is its spring's

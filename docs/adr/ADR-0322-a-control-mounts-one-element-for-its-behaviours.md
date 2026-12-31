@@ -8,6 +8,9 @@
 - **Superseded-by:** [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)
   for the node a control's description forms (§6, Accessibility): an annotation unless the
   control's Flutter counterpart is a container.
+- **Superseded-by:** [ADR-0593](ADR-0593-a-well-owns-its-ink-and-its-interactive-node-paints-it.md)
+  §2 for the clause that the node never takes a colour, a size or a shape (§1): a control gives it a
+  painter, of which it reads neither.
 - **Superseded-by:** [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)
   for the render object's creation and release (§4): the view creates it in the element's first build,
   after `init_state`, and gives it everything the view and the state configure, the handle a repaint

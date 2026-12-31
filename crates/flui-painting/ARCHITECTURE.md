@@ -177,6 +177,13 @@ without building it, is stored once (ADR-0333). `const` assertions in
 `src/display_list.rs` hold `DrawOp` at most 64 bytes and a stored command
 at most 72; `display_list_record` (criterion) measures the recording cost.
 
+A payload stands in its entry behind `Recorded` (`src/display_list/recorded.rs`), which marks the
+payload's kind when one is recorded and asks for the mark when one is read ([ADR-0594](../../docs/adr/ADR-0594-a-binary-holds-the-drawing-of-a-payload-only-where-the-program-records-one.md)).
+A program that records no scene, mesh gradient, vertex mesh or atlas carries none of the code that
+draws one, under whole-program optimisation. A new match over the kinds reads each payload by
+`Recorded::read`; a host that reads lists another image recorded calls
+`DisplayList::accept_from_other_images` first.
+
 A run is recorded into the buffers of the runs before it and kept in a list of its own.
 `DisplayList::refill` moves the commands out of a recording: where the kept list has no room for
 them it takes a buffer of exactly their number, so a scene grows by what its runs draw and the

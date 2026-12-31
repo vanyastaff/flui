@@ -1,10 +1,11 @@
 # ADR-0593: A well owns its ink, and its interactive node paints it
 
-- **Status:** Proposed (2026-12-29)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-29
-- **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §1 (the node
-  §2 gives a painter, against that section's text),
-  [ADR-0028](ADR-0028-design-system-decoupling-contract.md) (the ink substrate it puts below both
+- **Supersedes:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §1, only the
+  clause that the node never takes a colour, a size or a shape: it takes a painter, and reads none of
+  them (§2).
+- **Related:** [ADR-0028](ADR-0028-design-system-decoupling-contract.md) (the ink substrate it puts below both
   design systems), [ADR-0423](ADR-0423-a-controls-state-colours-are-read-at-paint.md) (the colours the
   ink reads), [ADR-0013](ADR-0013-render-object-attach-self-dirty-handle.md) (how a painter's change
   reaches its render object)
@@ -77,23 +78,23 @@ timing and the state layer's alphas are Material's opinion and stay in `flui-mat
 ```rust
 /// What the control draws beside its child.
 #[affects(part = paint)]
-backdrop: Option<Box<PainterPart>>,
+drawing: Option<Box<Drawing>>,
 
-pub struct PainterPart { painter: Rc<dyn CustomPainter>, order: PaintOrder, /* its subscription */ }
+struct Drawing { painter: PainterPart, order: PaintOrder }
 pub enum PaintOrder { UnderChild, OverChild }
 ```
 
-`InteractiveNode::painter(painter, order)` sets it, private to the catalogs as the node is. The order
-of painting is: the painter under the child, the child, the painter over it, the focus ring.
+`InteractiveNode::drawing(painter, order)` sets it, private to the catalogs as the node is. The
+order of painting is: the drawing under the child, the child, the drawing over it, the focus ring.
 
-- **`PainterPart` is what `RenderCustomPaint` does for one painter, moved into a type both hold**: that
-  object holds two, its background and its foreground. It subscribes to `CustomPainter::repaint`
-  through the gated `RenderSubscription`, since a painter's listenable is the application's code; it
-  keeps the report that the painter's motion tracks rest; and replacing a painter asks the new one
-  `should_repaint`, so a rebuild while ink shows paints nothing by itself.
-- **It is watched as a part's sources are**: listened to on attach, silenced on detach and on a
-  replacement, in that order, and told when tracks settle (`Mounted`, `Watches`). An `Rc<dyn
-  CustomPainter>` has no equality, so the part states its change by `should_repaint` and not by `==`.
+- **`PainterPart` is one painter with what a render object keeps for it**, and `RenderCustomPaint`
+  holds two of the same type. It subscribes to `CustomPainter::repaint` through the gated
+  `RenderSubscription`, since a painter's listenable is the application's code; it keeps the report
+  that the painter's motion tracks rest; and replacing a painter asks the new one `should_repaint`, so
+  a rebuild while ink shows paints nothing by itself.
+- **It is watched as a part's sources are** (`Mounted`, `Watches`): listened to on attach, silenced on
+  detach and on a replacement, and told when tracks settle. An `Rc<dyn CustomPainter>` has no equality,
+  so the part writes its `RenderConfig` by hand and states its change by `should_repaint`, not by `==`.
 - **The node asks a painter to paint and nothing else.** `CustomPainter::hit_test`, `mouse_cursor` and
   `semantics_regions` are the node's own answers and are not read from it.
 
@@ -132,8 +133,8 @@ it changes the text's colour.
 
 ### Consequences
 
-- Good, because a well falls from 3 elements and 2 render nodes to 2 and 1, by about 4 allocations and
-  700 bytes, on every button, row, tab and chip.
+- Good, because a well falls from 3 elements and 2 render nodes to 2 and 1, by 3 allocations and
+  689 bytes, and every button, row, tab and chip with it.
 - Good, because ink over a photo is one call, with no surface to add.
 - Good, because the surface stays a list of values, and a new control gets ink by mounting a well.
 - Bad, because ink cannot leave its well: a wave that spreads from an icon over the bar it stands in, as
@@ -150,7 +151,7 @@ it changes the text's colour.
 ### Confirmation
 
 - `perf_ink_well_over_text`: a well adds 2 elements and 1 render node, and its baseline file falls.
-- A readback row shows a wave over an opaque child with `ink_over_child`, and none without it.
+- A case shows a wave painted over an opaque child with `ink_over_child`, and under it without.
 - The scenarios of `crates/flui-material/tests/ink_ripple.rs` pass, with the painter read from the node.
 - `RenderInteractive`'s rows of the render object harness: a painter's `repaint` marks a paint while it is
   attached and nothing after it is detached or replaced; a painter that answers `false` to

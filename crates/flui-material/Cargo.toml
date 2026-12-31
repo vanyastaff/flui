@@ -52,6 +52,9 @@ flui-protocol = { workspace = true }
 flui-platform = { workspace = true }
 # A controller stays on its thread (`assert_not_impl_any!`).
 static_assertions = { workspace = true }
+# The goals of the model of the tabs, and its random cases.
+flui-foundation = { workspace = true, features = ["testing"] }
+proptest = { workspace = true }
 # Committed scene inspection includes ancestor transform and opacity layers.
 flui-layer = { workspace = true }
 # `RenderBox::paint_effects`, through which a test reads the motion a transform states
