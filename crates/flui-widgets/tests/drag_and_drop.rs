@@ -641,7 +641,7 @@ pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it
         .end_with(OsDragEnd::Dropped(TransferActions::COPY));
     lift_alice_to(&mut t, inside(DONE));
     t.pump();
-    assert!(!texts_at(&mut t, "feedback").is_empty());
+    assert_ne!(texts_at(&mut t, "feedback"), []);
     finger().move_to(&mut t, LogicalPoint::new(600.0, 30.0));
     settle(&mut t);
     let started = t.platform().os_drags().started();
@@ -726,7 +726,7 @@ pub(crate) fn a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window()
     t.pump_for(Duration::from_secs(1));
     settle(&mut t);
     assert_eq!(t.platform().os_drags().started().len(), 1);
-    assert!(texts_at(&mut t, "feedback").is_empty());
+    assert_eq!(texts_at(&mut t, "feedback"), []);
     t.platform()
         .os_drags()
         .finish(OsDragEnd::Dropped(TransferActions::COPY));
@@ -753,7 +753,7 @@ pub(crate) fn escape_cancels_a_drag_in_its_window() {
     escape(&mut t);
     t.pump();
     assert_eq!(shared.hover("Done"), DropHover::Idle);
-    assert!(texts_at(&mut t, "feedback").is_empty());
+    assert_eq!(texts_at(&mut t, "feedback"), []);
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Cancelled")
@@ -893,7 +893,7 @@ pub(crate) fn a_panicking_drop_callback_ends_the_drag_cancelled_and_the_next_dro
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Cancelled")
     );
-    assert!(texts_at(&mut t, "feedback").is_empty());
+    assert_eq!(texts_at(&mut t, "feedback"), []);
     assert_ne!(
         t.platform().cursor(),
         Cursor::Icon(CursorIcon::Grabbing),
