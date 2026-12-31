@@ -453,6 +453,10 @@ fn stop(thread: JoinHandle<()>) {
     while !thread.is_finished() {
         // SAFETY: the handle of a thread this owns, open until the join below.
         let _ = unsafe { CancelSynchronousIo(HANDLE(thread.as_raw_handle())) };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: Windows does not tell when a thread enters a call that can be cancelled"
+        )]
         thread::sleep(Duration::from_millis(2));
     }
     let _ = thread.join();
@@ -553,7 +557,7 @@ impl Session {
                 None => {
                     #[expect(
                         clippy::disallowed_methods,
-                        reason = "ADR-0634: a new browser is asked for its first tab, and this link reads answers alone"
+                        reason = "ADR-0634: a browser tells of its tabs only a link that follows every one, which this does not"
                     )]
                     thread::sleep(RETRY);
                 }

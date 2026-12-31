@@ -413,6 +413,10 @@ mod tests {
                     DispatchMessageW(&raw const message);
                 }
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the loop pumps messages and asks a condition, and no one wait covers both"
+            )]
             std::thread::sleep(Duration::from_millis(1));
         }
     }

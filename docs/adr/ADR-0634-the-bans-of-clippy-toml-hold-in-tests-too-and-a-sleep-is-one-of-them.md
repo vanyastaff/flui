@@ -74,7 +74,7 @@ compares the two and names the entries that differ.
 - Good, because a sleep is refused where it is written, by the check that refuses the other bans.
 - Good, because the reasons are read together with `grep "ADR-0634"`, and an expectation whose site found its event is
   an error until it is removed.
-- Good, because the end of `flui run` and of a spinner waits out no interval.
+- Good, because the end of a hot reload, of a spinner and of a check of the X11 guard waits out no interval.
 - Neutral, because a site that polls keeps polling: the reason records why, and does not make the wait better.
 - Bad, because the allowances stand until each crate is moved, and until then a new sleep in its tests is not refused.
 - Bad, because a pull request runs clippy for Linux alone: a site under another system's `cfg` is refused by the run

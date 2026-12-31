@@ -133,7 +133,7 @@ impl Cdp {
             }
             #[expect(
                 clippy::disallowed_methods,
-                reason = "ADR-0634: a new browser is asked for its first tab, and this link reads answers alone"
+                reason = "ADR-0634: a browser tells of its tabs only a link that follows every one, which this does not"
             )]
             std::thread::sleep(Duration::from_millis(100));
         };
