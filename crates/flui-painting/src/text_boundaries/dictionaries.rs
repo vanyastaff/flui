@@ -3,75 +3,103 @@
 //!
 //! `southeast-asian-words` brings those of Thai, Lao, Khmer and Burmese, which say where a line may
 //! end and where a word does; `chinese-japanese-words` the one of Chinese and Japanese, whose lines
-//! end between any two ideographs by rule, so it tells words alone. Parley is given [`Dictionaries`]
-//! too, so a line is broken, a word is selected and a caret steps by the same ones.
+//! end between any two ideographs by rule, so it tells words alone.
 
-use icu_provider::prelude::{DataError, DataProvider, DataRequest, DataResponse};
+use icu_properties::props::Script;
+use icu_provider::prelude::{
+    DataError, DataErrorKind, DataMarker, DataProvider, DataRequest, DataResponse,
+};
 #[cfg(any(feature = "southeast-asian-words", feature = "chinese-japanese-words"))]
 use icu_segmenter::provider::Baked;
 use icu_segmenter::provider::{SegmenterDictionaryAutoV2, SegmenterDictionaryExtendedV2};
 use parley::DictionaryProvider;
 use parley_data::Properties;
 
-/// The dictionaries this build holds.
-///
-/// Parley takes them in place of its own, which any crate of an application may turn on
-/// (`parley/complex-scripts`): what it breaks lines by is what this crate was built with.
-pub(crate) struct Dictionaries;
+/// Which dictionaries a segmenter is given.
+#[derive(Clone, Copy)]
+pub(crate) struct Dictionaries {
+    southeast_asian: bool,
+    chinese_japanese: bool,
+}
 
 impl Dictionaries {
-    /// What Parley is given for `text`: these, or nothing where no character of it has a word a
-    /// dictionary tells, since Parley loads all of them for each text it is given them for.
-    pub(crate) fn for_text(text: &str) -> Option<&'static dyn DictionaryProvider> {
-        let needs_one = may_need_one(text)
-            && text.contains(|c| Properties::get(c).needs_dictionary_word_break());
-        needs_one.then_some(&Self as &dyn DictionaryProvider)
+    /// All this build holds.
+    pub(super) const OF_THIS_BUILD: Self = Self {
+        southeast_asian: cfg!(feature = "southeast-asian-words"),
+        chinese_japanese: cfg!(feature = "chinese-japanese-words"),
+    };
+
+    /// Those of this build that say where a line may end.
+    pub(super) const OF_LINES: Self = Self {
+        chinese_japanese: false,
+        ..Self::OF_THIS_BUILD
+    };
+
+    #[cfg(test)]
+    pub(super) const NONE: Self = Self {
+        southeast_asian: false,
+        chinese_japanese: false,
+    };
+
+    /// What Parley is given to break the lines of `text`: [`OF_LINES`](Self::OF_LINES), or nothing
+    /// where they have no part in it.
+    ///
+    /// Parley takes them in place of its own, which any crate of an application may turn on
+    /// (`parley/complex-scripts`), so it breaks lines by what this crate was built with. It uses a
+    /// dictionary for the word flags of its clusters too, which this crate does not read, so it is
+    /// not given the one of Chinese and Japanese, which would double the time of its analysis.
+    pub(crate) fn for_lines_of(text: &str) -> Option<&'static dyn DictionaryProvider> {
+        text.contains(|c| needs_a_dictionary(c) && !is_chinese_or_japanese(c))
+            .then_some(&Self::OF_LINES as &dyn DictionaryProvider)
+    }
+
+    /// Whether the word `c` is in is told by a dictionary that is not here.
+    pub(super) fn lack(self, c: char) -> bool {
+        if !needs_a_dictionary(c) {
+            return false;
+        }
+        match Properties::get(c).script() {
+            Script::Han | Script::Hiragana => !self.chinese_japanese,
+            Script::Thai | Script::Lao | Script::Khmer | Script::Myanmar => !self.southeast_asian,
+            _ => true,
+        }
     }
 }
 
-/// Whether a dictionary may be asked for a character of `text`: those characters are of three
-/// bytes and of four.
-pub(super) fn may_need_one(text: &str) -> bool {
-    text.bytes().any(|byte| byte >= 0xE0)
+/// Whether the word `c` is in is told by a dictionary.
+pub(super) fn needs_a_dictionary(c: char) -> bool {
+    // Thai is the first of those scripts, and most text is before it.
+    c >= '\u{e00}' && Properties::get(c).needs_dictionary_word_break()
 }
 
-/// Answers for one kind of dictionary from the data compiled in with a feature, and refuses it as unknown
-/// otherwise, the one refusal Parley and ICU4X take for "no dictionary".
+fn is_chinese_or_japanese(c: char) -> bool {
+    matches!(Properties::get(c).script(), Script::Han | Script::Hiragana)
+}
+
+/// Answers for one kind of dictionary from the data compiled in with a feature, and refuses it as
+/// unknown otherwise, the one refusal Parley and ICU4X take for "no dictionary".
 macro_rules! dictionary {
-    ($marker:ty, $feature:literal) => {
+    ($marker:ty, $field:ident, $feature:literal) => {
         impl DataProvider<$marker> for Dictionaries {
             fn load(&self, request: DataRequest<'_>) -> Result<DataResponse<$marker>, DataError> {
                 #[cfg(feature = $feature)]
-                return DataProvider::<$marker>::load(&Baked, request);
-                #[cfg(not(feature = $feature))]
-                {
-                    use icu_provider::prelude::{DataErrorKind, DataMarker};
-                    Err(DataErrorKind::IdentifierNotFound
-                        .with_req(<$marker as DataMarker>::INFO, request))
+                if self.$field {
+                    return DataProvider::<$marker>::load(&Baked, request);
                 }
+                Err(DataErrorKind::IdentifierNotFound
+                    .with_req(<$marker as DataMarker>::INFO, request))
             }
         }
     };
 }
 
-dictionary!(SegmenterDictionaryExtendedV2, "southeast-asian-words");
-dictionary!(SegmenterDictionaryAutoV2, "chinese-japanese-words");
-
-/// Whether the word `c` is in is told by a dictionary, and this build holds none for its script.
-///
-/// ICU4X gives a run of such characters as one word, where UAX #29 ends one after each of them
-/// (WB999).
-pub(super) fn has_no_dictionary(c: char) -> bool {
-    use icu_properties::props::Script;
-
-    let properties = Properties::get(c);
-    let script = properties.script();
-    let is_held = (cfg!(feature = "chinese-japanese-words")
-        && matches!(script, Script::Han | Script::Hiragana))
-        || (cfg!(feature = "southeast-asian-words")
-            && matches!(
-                script,
-                Script::Thai | Script::Lao | Script::Khmer | Script::Myanmar
-            ));
-    properties.needs_dictionary_word_break() && !is_held
-}
+dictionary!(
+    SegmenterDictionaryExtendedV2,
+    southeast_asian,
+    "southeast-asian-words"
+);
+dictionary!(
+    SegmenterDictionaryAutoV2,
+    chinese_japanese,
+    "chinese-japanese-words"
+);

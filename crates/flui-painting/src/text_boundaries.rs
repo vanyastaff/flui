@@ -1,5 +1,5 @@
-//! Grapheme and word boundaries over ICU4X, the segmenters Parley marks its
-//! clusters with (ADR-0416 §6; `ARCHITECTURE.md`, mapping decision 15), and
+//! Grapheme and word boundaries over ICU4X, the segmenters Parley analyses a text
+//! with (ADR-0416 §6; `ARCHITECTURE.md`, mapping decision 15), and
 //! whether a line may end beside an object replacement character.
 //!
 //! Hit-testing and carets snap to these boundaries, and an editor that steps
@@ -22,10 +22,10 @@
 //! nothing before it changes the answer, and a query costs the length of its
 //! line, not of the text.
 //!
-//! The segmenters are the ones for non-complex scripts with the dictionaries of
-//! this build ([`dictionaries`], ADR-0627). A script whose dictionary it does not
-//! hold has a word segment for each grapheme, as UAX #29 says (WB999), and a line
-//! ends inside a run of Thai, Lao, Khmer or Burmese only where a word is cut.
+//! The words of a script without spaces are told by the dictionaries of this build
+//! ([`dictionaries`], ADR-0627). Where it does not hold the one a character asks for, each
+//! grapheme is a word segment, as UAX #29 says (WB999), and a line ends inside a run of Thai,
+//! Khmer or Burmese only where a word is cut. No word segment ends inside a grapheme.
 //!
 //! The grapheme segmenter is borrowed from compiled data in a `const` block. The
 //! word and the line segmenter hold a reference to each dictionary, which no
@@ -34,19 +34,17 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use icu_segmenter::iterators::GraphemeClusterBreakIterator;
-use icu_segmenter::options::{
-    LineBreakOptions, LineBreakStrictness, LineBreakWordOption, WordBreakInvariantOptions,
-};
-use icu_segmenter::scaffold::Utf8;
+use icu_segmenter::options::{LineBreakOptions, LineBreakStrictness, LineBreakWordOption};
 use icu_segmenter::{
     GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed, LineSegmenter,
-    LineSegmenterBorrowed, WordSegmenter, WordSegmenterBorrowed,
+    LineSegmenterBorrowed,
 };
 
 pub(crate) use dictionaries::Dictionaries;
+use words::Words;
 
 mod dictionaries;
+mod words;
 
 /// The character a placeholder is in a text, box or not.
 pub(crate) const OBJECT_REPLACEMENT: char = '\u{FFFC}';
@@ -55,25 +53,8 @@ fn grapheme_segmenter() -> GraphemeClusterSegmenterBorrowed<'static> {
     const { GraphemeClusterSegmenter::new() }
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "a dictionary fails to load only where the provider answers another error than an unknown one"
-)]
-fn word_segmenter() -> WordSegmenterBorrowed<'static> {
-    static WORDS: LazyLock<WordSegmenter> = LazyLock::new(|| {
-        let mut segmenter =
-            WordSegmenter::new_for_non_complex_scripts(WordBreakInvariantOptions::default())
-                .static_to_owned();
-        segmenter
-            .load_dictionary_unstable(&Dictionaries)
-            .expect("BUG: a dictionary this build lacks is refused as unknown");
-        segmenter
-    });
-    WORDS.as_borrowed()
-}
-
 /// The segmenter Parley's analysis runs over text whose style asks for no other
-/// (`SegmenterKey::DEFAULT` in `parley_engine`), with the same dictionaries.
+/// (`SegmenterKey::DEFAULT` in `parley_engine`), with the dictionaries it is given.
 #[expect(
     clippy::expect_used,
     reason = "a dictionary fails to load only where the provider answers another error than an unknown one"
@@ -85,7 +66,7 @@ pub(crate) fn line_segmenter() -> LineSegmenterBorrowed<'static> {
         options.word_option = Some(LineBreakWordOption::Normal);
         let mut segmenter = LineSegmenter::new_for_non_complex_scripts(options).static_to_owned();
         segmenter
-            .load_dictionary_unstable(&Dictionaries)
+            .load_dictionary_unstable(&Dictionaries::OF_LINES)
             .expect("BUG: a dictionary this build lacks is refused as unknown");
         segmenter
     });
@@ -171,48 +152,6 @@ fn around_object_replacements<'t>(
         }
         start = end;
         Some(first)
-    })
-}
-
-/// The word boundaries of `text`: those `boundaries`, ICU4X's segmentation of it, finds, and one
-/// before each grapheme whose words a dictionary tells that this build does not hold.
-///
-/// ICU4X joins a run of such graphemes into one segment, by which a double tap on a sentence of
-/// Chinese would select all of it. UAX #29 ends a word after each (WB999).
-fn through_unknown_words<'t>(
-    text: &'t str,
-    mut boundaries: impl Iterator<Item = usize> + 't,
-) -> impl Iterator<Item = usize> + 't {
-    let mut start = 0;
-    // The segment being cut: where it is, and those of its graphemes that are still to come.
-    let mut cutting: Option<(
-        Range<usize>,
-        GraphemeClusterBreakIterator<'static, 't, Utf8>,
-    )> = None;
-    std::iter::from_fn(move || {
-        loop {
-            if let Some((segment, graphemes)) = &mut cutting {
-                let starts = graphemes.map(|at| segment.start + at);
-                let cut = starts
-                    .filter(|at| segment.start < *at && *at < segment.end)
-                    .find(|&at| text[at..].starts_with(dictionaries::has_no_dictionary));
-                let end = segment.end;
-                if cut.is_none() {
-                    cutting = None;
-                }
-                return Some(cut.unwrap_or(end));
-            }
-            let end = boundaries.next()?;
-            let segment = start..end;
-            start = end;
-            let characters = &text[segment.clone()];
-            let is_known = !dictionaries::may_need_one(characters)
-                || !characters.contains(dictionaries::has_no_dictionary);
-            if is_known {
-                return Some(end);
-            }
-            cutting = Some((segment, grapheme_segmenter().segment_str(characters)));
-        }
     })
 }
 
@@ -327,7 +266,7 @@ pub fn word_segments_from(text: &str, at: usize) -> impl Iterator<Item = WordSeg
 
 fn word_segments_at(text: &str, from: usize) -> impl Iterator<Item = WordSegment> + '_ {
     let rest = &text[from..];
-    let words = through_unknown_words(rest, word_segmenter().segment_str(rest));
+    let words = Words::of_this_build().boundaries(rest);
     let boundaries = around_object_replacements(rest, words);
     pairs(boundaries).map(move |range| {
         let (start, end) = (from + range.start, from + range.end);

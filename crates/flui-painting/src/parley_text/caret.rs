@@ -856,7 +856,8 @@ mod tests {
     /// the same segmenter and agree: every segment start is a cluster Parley
     /// marks as a boundary, and no other cluster is. Fails if the segmenter
     /// FLUI builds differs from the one Parley marks clusters with (another
-    /// constructor, dictionary data on one side only).
+    /// constructor, the dictionary of Thai on one side only). Parley is not given the one of Chinese
+    /// and Japanese (`Dictionaries::OF_LINES`), so its flags do not tell those words.
     #[test]
     fn word_boundaries_agree_with_the_layouts_clusters() {
         let corpus = [
@@ -864,6 +865,7 @@ mod tests {
             "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{43c}\u{438}\u{440}! \
              \u{41a}\u{430}\u{43a} \u{434}\u{435}\u{43b}\u{430}?",
             "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}",
+            "ภาษาไทยมีคำ, ខ្ញុំចង់ទៅផ្សារ",
         ];
         let fonts = FontCollection::new();
         let mut context = TextContext::new(&fonts);

@@ -273,7 +273,7 @@ fn a_line_breaks_beside_an_object_replacement_character_as_uax_14_says() {
 /// and a word step passes. Fails if the segmenter is made without the dictionary.
 #[test]
 fn a_dictionary_tells_the_words_of_a_script_without_spaces() {
-    let cases: [(&str, &[&str]); 6] = [
+    let cases: [(&str, &[&str]); 8] = [
         // "hello" and the polite particle, "glad", "welcome".
         ("Thai", &["สวัสดี", "ครับ", "ยินดี", "ต้อนรับ"]),
         ("Lao", &["ພາສາ", "ລາວ"]),
@@ -281,6 +281,9 @@ fn a_dictionary_tells_the_words_of_a_script_without_spaces() {
         ("Burmese", &["မြန်မာ", "စာ"]),
         ("Chinese", &["中文", "文本", "测试"]),
         ("Japanese", &["東京", "に", "行き", "ます"]),
+        // ICU4X ends a word before each of these marks.
+        ("a voiced sound mark", &["か\u{3099}", "くせ", "い"]),
+        ("a variation selector", &["葛\u{E0100}", "城市"]),
     ];
     for (name, words) in cases {
         let text = words.concat();

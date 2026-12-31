@@ -636,7 +636,7 @@ impl TextContext {
         let mut builder = self
             .layout_ctx
             .ranged_builder(&mut self.font_ctx, &breaks, 1.0, false);
-        builder.set_dictionary_provider(Dictionaries::for_text(&breaks));
+        builder.set_dictionary_provider(Dictionaries::for_lines_of(&breaks));
         // The explicit direction is the paragraph's bidi base direction, as
         // SkParagraph's `TextDirection` is: Latin-first text under `Rtl` is
         // ordered as a right-to-left paragraph (mapping decision 12).

@@ -2147,7 +2147,7 @@ returns.
 - **Without its feature a character of such a script is a word**: a word jump and a double tap take one
   character with its marks (WB999). flui-painting's
   `a_dictionary_tells_the_words_of_a_script_without_spaces` and
-  `a_script_with_no_dictionary_has_a_word_for_each_character` pin both sides.
+  `without_a_dictionary_each_character_is_a_word` pin both sides.
 - **Every other script named here — Arabic (clusters-only, see the caveat
   below), Latin with apostrophes, emoji clusters — segments correctly** per
   UAX #29's own rules, which is the ceiling this crate claims for them; no
