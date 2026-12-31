@@ -173,7 +173,7 @@ pass walks everything, and it is emptied when semantics is turned off or the own
 
 A layout goes through every node between what changed and the nearest box whose size does not depend on it,
 and leaves most of them as they were. While the layouts since the last pass went through at most 64 nodes
-each (`MOST_LAID_OUT`) and none failed, the pass is told which ones, and a laid-out node is not a marked one:
+in all (`MOST_LAID_OUT`) and none failed, the pass is told which ones, and a laid-out node is not a marked one:
 it may stand like a node above a mark. It has to form nothing itself and to author no region, and to be as
 it was when a pass last described it (`Arrangement`): at the same rect, with the same children in the same
 order, each where it stood. The place comes from there and not from the record of the child, since a child

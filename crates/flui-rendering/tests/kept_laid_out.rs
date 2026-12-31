@@ -175,6 +175,31 @@ fn what_moves_against_its_page_is_published_where_it_stands() {
     }
 }
 
+/// Layouts that went through more nodes than are told one by one leave none of them out: the page is
+/// described as they left it.
+///
+/// Red-check: forget that the layouts are not known.
+/// ```diff
+/// src/pipeline/scheduler.rs
+/// -            _ => self.are_known = false,
+/// +            _ => {}
+/// ```
+#[test]
+fn a_layout_of_the_whole_page_is_published() {
+    let mut run = moving_page();
+    for to in [0.0, 0.0, 13.0] {
+        arrange(&mut run, "shifted", |it| {
+            it.child_offset = Some(Offset::new(0.0, to))
+        });
+        for name in ROWS.as_flattened() {
+            lay_out(&mut run, name, 10.0 + to);
+        }
+        run.pump();
+        assert_eq!(published(&run, "a1").1.top(), 1.0 + to);
+        assert_eq!(published(&run, "a1").1.height(), 10.0 + to);
+    }
+}
+
 /// Two children that stand in one place change their order by a layout alone, which leaves each as
 /// it was.
 ///
@@ -217,8 +242,8 @@ fn a_child_shown_in_place_of_another_takes_its_node_away() {
 /// Red-check: compare the clips of the first child for all of them.
 /// ```diff
 /// src/pipeline/owner/semantics/kept.rs
-/// -                && self.is_under_what_was_recorded(record)
-/// +                && self.shared.is_some()
+/// -            self.is_under_what_was_recorded(record)
+/// +            self.shared.is_some()
 /// ```
 #[test]
 fn a_clip_that_came_back_cuts_every_child_again() {
