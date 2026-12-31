@@ -409,8 +409,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Heights of a map of shapes, and styles in the JSON of MapLibre. The arrows of one-way streets ([ADR-0630](adr/ADR-0630-a-dash-and-an-arrow-are-a-pattern-that-the-gpu-lays-along-a-line-by-its-length.md)) do not make room for the names.
 - What the application draws on a map ([ADR-0632](adr/ADR-0632-what-an-application-draws-on-a-map-is-a-mesh-it-holds-and-near-places-are-grouped-once-for-every-zoom.md)) says nothing to assistive technology, but for the widgets of markers and groups. Places on both sides of the 180th meridian are in two groups.
 - Terrain, the place of the device, maps to take offline.
-- Two views of one map load and keep the tiles each for itself, and ask the server at once for up to six each.
-- A map does not hear that the system is short of memory, so the tiles it keeps beside those it shows (48 MiB at most on a phone) stay.
 - It has run against a real server in a window of Windows alone, on the faster of two cards: on Windows the engine takes the card of high performance and nothing asks for the other.
 - The node of a map, as of any `InteractiveViewer`, has a value that is adjusted, and is a slider for that. The markers and what is in a viewer are inside it, which ARIA lets a browser leave out. Chromium shows them; other browsers and the readers of each system are not checked.
 

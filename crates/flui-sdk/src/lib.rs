@@ -189,6 +189,8 @@ pub mod platform {
         pub use flui_platform::capability::ResultRequest;
         pub use flui_platform::capability::ResultTicket;
         pub use flui_platform::capability::ResultToken;
+        pub use flui_platform::capability::RuntimeCaches;
+        pub use flui_platform::capability::RuntimeCachesCapability;
         pub use flui_platform::capability::WindowRef;
     }
 

@@ -12,6 +12,7 @@ mod markers;
 mod over;
 #[path = "shapes.rs"]
 mod shapes;
+mod sharing;
 #[path = "tiles.rs"]
 mod tiles;
 #[path = "words.rs"]

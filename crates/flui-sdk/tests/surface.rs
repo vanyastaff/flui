@@ -197,7 +197,7 @@ mod measured {
         Activity as _, ActivityResult as _, DataRefused as _, IntentFrame as _,
         InvalidResultKey as _, JniFrame as _, ResultCode as _, ResultIntent as _, ResultKey as _,
         ResultOutcome as _, ResultRefused as _, ResultRequest as _, ResultTicket as _,
-        ResultToken as _,
+        ResultToken as _, RuntimeCaches as _, RuntimeCachesCapability as _,
     };
     use flui_sdk::platform::{
         AdmissionError as _, Brightness as _, ClipboardError as _, DurationScale as _,
@@ -869,6 +869,8 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::capability::ResultRequest;",
         "pub use flui_platform::capability::ResultTicket;",
         "pub use flui_platform::capability::ResultToken;",
+        "pub use flui_platform::capability::RuntimeCaches;",
+        "pub use flui_platform::capability::RuntimeCachesCapability;",
         "pub use flui_platform::capability::WindowRef;",
         "pub use flui_platform::haptics::ControlPoint;",
         "pub use flui_platform::haptics::HapticCapabilities;",
