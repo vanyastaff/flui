@@ -116,10 +116,10 @@ impl BuildOwner {
         }
     }
 
-    /// Builds what waits in the external inbox, as
+    /// Builds what waits, in the external inbox or as a mark of a source (ADR-0549), as
     /// [`Self::finalize_tree_and_build_what_waits`] does; whether anything did.
     pub(in crate::owner) fn build_what_waits(&mut self, tree: &mut ElementTree) -> bool {
-        let waits = self.external_inbox.has_pending();
+        let waits = self.has_unabsorbed_work();
         if waits {
             self.build_scope_impl(tree);
         }
@@ -247,7 +247,6 @@ impl BuildOwner {
             inactive_elements: &mut self.inactive_elements,
             retired: &mut self.retired,
             pending_dependency_changes: &mut self.pending_dependency_changes,
-            inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
             unmount_hooks: self.unmount_hooks.clone(),
             frame_wake: super::super::element_owner::FrameWake::Now(self.scheduler.request_frame()),

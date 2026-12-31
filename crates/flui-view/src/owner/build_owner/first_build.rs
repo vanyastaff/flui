@@ -14,7 +14,6 @@
 use super::build_pass::{BuildPlace, BuiltViews};
 use super::{BuildOwner, raise};
 use crate::RebuildReason;
-use crate::context::DependentRecord;
 use crate::tree::{ElementTree, InsertedChild};
 use crate::view::ChildViews;
 use flui_foundation::panic::FirstPanic;
@@ -61,7 +60,6 @@ impl BuildOwner {
         root_reasons: RebuildReasons,
         views: ChildViews,
         owed_frame: &mut bool,
-        records: &mut Vec<DependentRecord>,
     ) {
         if views.is_empty() {
             return;
@@ -83,7 +81,7 @@ impl BuildOwner {
         });
 
         let mut caught = FirstPanic::new();
-        let grown = caught.contain(|| self.grow(tree, &mut path, owed_frame, records));
+        let grown = caught.contain(|| self.grow(tree, &mut path, owed_frame));
         if grown.is_none() {
             // The child that did not mount, or whose build did not finish, if it is still there.
             let failed = path
@@ -102,13 +100,7 @@ impl BuildOwner {
         self.growing_path = path;
     }
 
-    fn grow(
-        &mut self,
-        tree: &mut ElementTree,
-        path: &mut GrowingPath,
-        owed_frame: &mut bool,
-        records: &mut Vec<DependentRecord>,
-    ) {
+    fn grow(&mut self, tree: &mut ElementTree, path: &mut GrowingPath, owed_frame: &mut bool) {
         while let Some(parent) = path.elements.last_mut() {
             let slot = parent.next;
             let Some(view) = parent.views.get(slot) else {
@@ -157,7 +149,6 @@ impl BuildOwner {
                 },
                 false,
                 owed_frame,
-                records,
             );
             let BuiltViews { views, time, .. } = match built {
                 Ok(built) => built,
@@ -174,7 +165,6 @@ impl BuildOwner {
                 }
             };
             self.note_built(tree, id, FIRST_BUILD, time);
-            self.record_reads(tree, records);
             self.refresh_provided_scope(tree, id);
             path.building = None;
 
@@ -215,13 +205,9 @@ impl BuildOwner {
             } else {
                 FIRST_BUILD
             };
-            self.dirty_reasons
-                .entry(id)
-                .or_insert_with(|| {
-                    self.dirty_elements.push(id, depth);
-                    reasons
-                })
-                .merge(reasons);
+            if self.dirty_reasons.add(id, reasons) {
+                self.dirty_elements.push(id, depth);
+            }
         }
     }
 }

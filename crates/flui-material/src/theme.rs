@@ -10,7 +10,9 @@ use std::rc::Rc;
 
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::view::prelude::*;
-use flui_sdk::view::{BoxedView, FieldMask, InheritedData, InheritedView, impl_inherited_view};
+use flui_sdk::view::{
+    BoxedView, FieldMask, Fields, InheritedView, Observable, impl_inherited_view,
+};
 use flui_sdk::widgets::{
     DefaultFocusRingStyle, DefaultSelectionStyle, InheritedTheme, InheritedThemeCapture,
 };
@@ -104,29 +106,28 @@ impl Theme {
         ctx.depend_on::<Self, _>(|t| Rc::clone(&t.data))
     }
 
-    /// Depend on **one slot group** of the nearest `Theme` (issue #1090):
-    /// `mask` is one or more `ThemeData::FIELD_*` constants (one per
-    /// `ThemeData` field, from `#[derive(InheritedData)]`), and this element
-    /// rebuilds only when a masked slot changes. `Theme::of` stays the
+    /// Depend on the `ThemeData` fields that `f` reads (issue #1090): each
+    /// [`Fields::get`] with a `ThemeData::FIELD_*` constant (one per field,
+    /// from `#[derive(Observable)]`) names its field, and this element
+    /// rebuilds only when one of those changes. `Theme::of` stays the
     /// whole-theme dependency. `None` without a `Theme` ancestor.
     pub fn depend_on_fields<R>(
         ctx: &dyn BuildContext,
-        mask: FieldMask<ThemeData>,
-        f: impl FnOnce(&ThemeData) -> R,
+        f: impl FnOnce(&Fields<'_, ThemeData>) -> R,
     ) -> Option<R> {
-        ctx.depend_on_field::<Self, _>(mask, |t| f(&t.data))
+        ctx.depend_on_fields::<Self, _>(f)
     }
 
     /// The color scheme, depending on `color_scheme` only.
     #[must_use]
     pub fn color_scheme_of(ctx: &dyn BuildContext) -> Option<crate::color_scheme::ColorScheme> {
-        Self::depend_on_fields(ctx, ThemeData::FIELD_COLOR_SCHEME, |d| d.color_scheme)
+        ctx.depend_on_field::<Self, _, _>(ThemeData::FIELD_COLOR_SCHEME, |scheme| *scheme)
     }
 
     /// The text theme, depending on `text_theme` only.
     #[must_use]
     pub fn text_theme_of(ctx: &dyn BuildContext) -> Option<crate::text_theme::TextTheme> {
-        Self::depend_on_fields(ctx, ThemeData::FIELD_TEXT_THEME, |d| d.text_theme.clone())
+        ctx.depend_on_field::<Self, _, _>(ThemeData::FIELD_TEXT_THEME, Clone::clone)
     }
 }
 
@@ -159,7 +160,7 @@ impl InheritedView for Theme {
         if Rc::ptr_eq(&self.data, &old.data) {
             return FieldMask::NONE;
         }
-        self.data.field_mask_diff(&old.data)
+        self.data.changed_fields(&old.data)
     }
 }
 

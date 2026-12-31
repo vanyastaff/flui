@@ -121,10 +121,11 @@ outside the region is admitted for no key. Pinned in this crate by
 ### Missing inherited providers remain ancestry dependencies
 
 A `depend_on` lookup that returns `None` still depends on the element's ancestry
-([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The ledger of
-inherited reads holds a miss as an edge of the element that names no provider, so no
-provider notifies through it. Deactivation drops every edge of the element and leaves
-the reactivation marker in their place; permanent teardown drops both.
+([ADR-0187](../../docs/adr/ADR-0187-missing-inherited-dependencies.md)). The reactive graph's
+ledger holds a miss as an edge of the element whose source is `ABSENT`, on the element's list
+alone, so no mark reaches it; a change of the types an element above publishes wakes it.
+Deactivation ends every lookup of the element, found or not, and its element keeps a flag that
+its activation takes; permanent teardown drops both (ADR-0549 §1).
 Lifecycle misses persist like lifecycle masks. Successful builds replace their
 missing reads; contained failures preserve the previously accepted ones and add
 new reads. `get` keeps its existing non-subscribing lookup contract.
@@ -412,9 +413,9 @@ its depth.
 out-of-frame external inbox (`ExternalBuildScheduler` /
 `RebuildHandle::schedule`) at the top of *every* pop, not only once before
 the first one. An id landing in the inbox while its own drain is still
-running joins that same `build_scope` call: `Occupied` in `dirty_reasons`
+running joins that same `build_scope` call: an id with an entry in `dirty_reasons`
 merges the new causes into whatever still-live entry holds the id (on the
-heap, or sitting in a deferred layout-builder scope bucket); `Vacant` inserts
+heap, or sitting in a deferred layout-builder scope bucket); one without an entry gets
 it fresh, keyed by the tree's *authoritative* depth (never the depth
 captured at `schedule` time), and routes it exactly as any other
 newly-dirtied id would be for the current drain target — a Global id landing
@@ -441,8 +442,8 @@ at every `build_scope` entry). The budget is genuinely per FRAME, not per
 layout-builder fixpoint's own `drain_prepared_build_target` calls, and
 `service_child_requests_impl`'s lazy-sliver "second build_scope" pass —
 reaches `build_scope_impl` directly instead of `build_scope`, so none of
-them re-runs the reset. A RE-ENTRY is a `Vacant`
-absorb for an element that already built in this pass (`LastBuild`, a number in its node): it
+them re-runs the reset. A RE-ENTRY is an absorb with no entry for an element that already
+built in this pass (`LastBuild`, a number in its node): it
 already completed a build in this `build_scope` call, so this landing is
 some element being notified again after that build, by itself, by a child,
 by the other half of an A↔B ping-pong, or by an element built later that
@@ -475,8 +476,8 @@ before the next pop" apart from a synchronous `schedule` call alone: by the
 time the drain gets back around to absorbing the inbox, the building
 element's build has already returned and its `dirty_reasons` entry has
 already been removed (ordinary post-build cleanup, not something this
-change added), so a re-entry — a `Vacant` landing for an id that already
-completed a build in this `build_scope` call — looks identical whether it
+change added), so a re-entry, a landing with no entry for an id that already
+completed a build in this `build_scope` call, looks identical whether it
 is that same element rescheduling itself, a child notifying its
 already-built parent, or one half of an A↔B ping-pong. FLUI therefore
 rebuilds a re-entered element once per re-entry: the first freely, the later
@@ -516,8 +517,8 @@ entry asks for a frame) for a saving with no measured cost — take it up
 only if a wake-count oracle ever shows the cost is real.
 
 **Decision 4 (a build pass owes its own wakes):**
-An entry the pass schedules through its `ElementOwner` (a provider notifying
-its dependents, a child scheduling itself during reconciliation, a lazy
+An entry the pass schedules through its `ElementOwner` (a provider marking its source,
+a child scheduling itself during reconciliation, a lazy
 sliver mounting a child) does not run the wake callback where it is
 scheduled: `FrameWake::AfterPass` records the wake as owed, and
 `drain_prepared_build_target` delivers it once every element is back in the
@@ -530,9 +531,9 @@ owed for the next request to retry. Pinned by
 
 **Decision 5 (a frame request made for user code never unwinds into it):**
 `RebuildHandle::schedule`, `BuildOwner::schedule_build_for`, the
-`ExternalBuildScheduler` behind signals, and an entry scheduled outside a
+`BuildAdmission` a signal write admits its mark through, and an entry scheduled outside a
 pass all run the wake callback contained: a failing hook is reported
-through `tracing` and retained, the entry stays queued, and the wake stays
+through `tracing` and retained, the entry or the mark stays pending, and the wake stays
 owed for the next request to retry. The hook is the binding's failure, not
 the caller's: a widget that schedules and then keeps working (a `Focus`
 listener that rebuilds and then calls `on_focus_change`, a `SelectionArea`
@@ -680,22 +681,36 @@ depth. Where the tables sit depends on provider depth alone: the layer at each m
 folds its chain into one table, once, the first time a provider four layers below it mounts, and
 every provider four to seven layers below it shares that table. A control whose own providers
 nest fewer than four deep copies no table, however many providers sit above it.
-`#[derive(InheritedData)]` generates `FieldMask` constants per field; `InheritedView::changed_fields`
-diffs old and new data per field; `depend_on_field(mask, …)` records a masked dependency, and a
-provider update rebuilds only dependents whose mask intersects the change. The whole-type read
-is the all-bits mask; an empty mask is promoted to a whole-provider dependency rather than
-silently opting out. There is no read path that does not record a dependency.
+`#[derive(Observable)]` generates one `FIELD_<NAME>: &'static FieldOf<Self, T>` constant per field
+and `Observable::changed_fields`, which diffs old and new data per field;
+`InheritedView::changed_fields` returns it. `depend_on_field(field, f)` records the field's bit and
+hands `f` that field; `depend_on_fields(f)` records the bits of the fields `f` asks for through
+`Fields::get`, and a lookup that asks for none is an edge with no field, which only a move of what
+it finds wakes (ADR-0549 §3). A provider update rebuilds only the dependents whose fields meet the
+change; `depend_on` reads the whole value and records every field. Each of these lookups records
+a dependency inside a build or a lifecycle hook; one outside them, and one that finds no provider,
+records none.
 
-**Typing.** Aspects are compile-time field masks and every public read depends. There is no blanket `Data: PartialEq` bound — the diff
-comes from the opt-in derive. Inherited field dependencies and signal reads have separate
-registries, feeding the same owner scheduler and depth-ordered build drain (ADR-0074 §5.5).
+A `Model<M>` of an `Observable` type is one source whose fields are its bits (ADR-0549 §2): a
+`Field` read records its bit and `Model::read` the bits its closure asked for, a field write
+marks that bit, and `ModelWriteExt::update` marks the fields its `Tracked` lent mutably, so no
+field changes unmarked. `ReadSignal<T>` reads a signal or a field through a `'static` projection
+and has no write. The three handles compare by slot and fields, never by the address of a
+`FieldOf`.
 
-**Cost.** The build owner keeps one ledger of the reads, `InheritedDependencies`: a read is one
-48-byte edge on the list of its provider and on the list of its reader. A provider that changed
-walks its readers in the order they came, and a build or a removal walks the few edges of its own
-element. An edge that begins or ends costs at most one lookup, of its provider in a table that
-holds only the providers something reads, however many readers that provider has. A memory notice
-closes the ledger up to the reads it holds.
+**Typing.** A field is a typed constant of its model and every public read depends. There is no
+blanket `Data: PartialEq` bound: the diff comes from the opt-in derive. A lookup and a signal read
+are edges of one ledger, the reactive
+graph's, where an element that publishes is a source (ADR-0549 §1, §3): a provider that changed
+marks its source, and the drain's fan-out wakes the readers whose fields meet the change before its
+next pop, as it does for a signal.
+
+**Cost.** A lookup is one 48-byte edge on the list of its provider's source and on the list of
+its reader, entered by their slots and found at the reader's cursor when a build looks up what its
+last build did, in that order. A mark is three stores and a push; the fan-out walks the marked
+source's readers once, in the order each first looked it up. A provider's release turns its edges
+into tombstones its readers free as they pass them, one store an edge. A memory notice closes the
+ledger up to the reads it holds.
 
 ### An element of any kind publishes values to its subtree
 
@@ -705,17 +720,18 @@ run right before each build and write `ProvidedValue`s into a `Provided` sink
 ([ADR-0322](../../docs/adr/ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §5).
 The element registers each value's type in its node's inherited scope, so `ctx.depend_on::<T, _>`
 resolves the nearest provider of `T` whichever kind of element it is, and an element's own reads
-resolve above it. Dependents are kept in the ledger that holds an inherited element's; a
+resolve above it. The element is a source of the reactive graph's ledger from the first run that
+stages a value, as an inherited element is from its mount; a
 publishing element gives each type one field of the dependent's `FieldSet`, so a value that
 changes wakes the readers of that value only.
 
 **Failure paths.** The hook writes into a staging list and every `update_should_notify` runs
 before anything is replaced: a panic in either leaves the published values as they were and is
 recorded as `LifecycleHook::Provide`. The replaced values drop after the new ones are published,
-the scope marked and the dependents scheduled (ADR-0287). The hook runs inside the reactive build
+the scope marked and the source marked (ADR-0287). The hook runs inside the reactive build
 phase of its element, so its signal reads belong to the build that follows. A run that publishes
 another set of types re-derives the scope of the element's subtree and wakes every descendant
-that read an inherited value.
+that looked a provider up.
 
 **Cost.** A replaced value drops and leaves its allocation, empty, to the element's next run, which
 keeps two: a value of a type the element published before takes one, so a rebuild that publishes
@@ -732,11 +748,11 @@ rebuild (`LayoutBuilder`, `SliverLayoutBuilder` and the persistent headers, whic
 child themselves, push from their update instead and read no inherited data). A view swap only
 marks the element dirty; every
 caller of an element update schedules a dirty child, so the push follows in the same drain, and a
-dependency notification reaches the same push. There the context carries the borrowed tree:
-`RenderObjectContext::depend_on::<I>` resolves the nearest `I` and records a whole-provider
-dependency (a missed provider records an ancestry miss) through the build's deferred sink, as
-`BuildContext::depend_on` does. The drain applies the sink under reset-on-build, so the
-dependencies of one push replace the previous push's and a provider the push no longer read is
+dependency change reaches the same push. There the context carries the borrowed tree:
+`RenderObjectContext::depend_on::<I>` resolves the nearest `I` and looks it up as an edge of the
+reactive graph's ledger (a missed provider is an ancestry miss), as `BuildContext::depend_on`
+does. The end of the build half drops what the push no longer read, so the dependencies of one
+push replace the previous push's and a provider the push no longer read is
 pruned: a widget that reads `Directionality` only for a directional alignment stops depending on
 it once its alignment is absolute.
 
@@ -760,21 +776,34 @@ element with the error view and records one `RecoveredPanic` with `LifecycleHook
 `ReaderSink`. `BuildContext` has `ReadScope` as a supertrait, so `sig.get(ctx)` resolves through
 the context's scope. The scope pairs the graph with `ElementReads`, a crate-private sink bound
 to one element: `make_build_ctx` mints it for the element about to build, and `LiveBuildContext`
-subscribes on every read.
-`begin_element_build`/`end_element_build` bracket every build in
-`build_or_recover` and `release_element` runs on every unmount, in every build: there is no
-`signals` feature. Writes are the sealed `SignalWriteExt` trait over a sealed `WriteTarget`
-(next section). The routing test is
+subscribes on every read. `BuildOwner::run_build_half` opens the element's build half
+(`Reactive::build_half`) before it calls into the element and ends it when the element is back
+in its slot, completed when the views came back and no `ErrorView` stands in for them;
+`begin_element_build`/`end_element_build` bracket every build in `build_or_recover` and arm only
+the build-time refusals, and `release_element` runs on every unmount, in every build: there is
+no `signals` feature. `first_state` and `armed_state_hook` hold a hook window
+(`Reactive::hook_window`) around a state's hook, inside which a signal read records nothing
+(`tests/signal_reads.rs::a_signal_read_in_a_lifecycle_hook_subscribes_nothing`). Writes are the
+sealed `SignalWriteExt` trait over a sealed `WriteTarget` (next section). The routing test is
 `tests/signal_reads.rs::a_read_in_build_subscribes_through_the_production_context`; the
 `Reactive`/`ElementReads` sink pair is pinned by `static_assertions` in the module's tests.
 
-**Membership cost and order.** Signal reader sets and their element-to-slot reverse index keep
-up to four entries inline. Larger sets use a membership index and insertion-ordered storage;
-removal leaves holes, compacted when holes reach the surviving population. A rebuild wave
-therefore does amortized linear dependency bookkeeping while preserving the inbox's peer
-scheduling order. Failed-build restoration, explicit release and unmount use these same sets.
+**The ledger (ADR-0549 §1).** Who reads a signal is one ledger of the graph
+(`reactive/ledger.rs`): a source at each slot, and a read is one edge on its source's list of
+readers, in the order each first read it, and on its reader's list, entered by the element's slot.
+No list is entered by a hash. A read finds its edge at the half's cursor, at the edge just read,
+or at the source's hint, and walks the reader's list only when the hint misses; the completed end
+of the half drops the edges the build no longer read and, when a first read was away from the
+cursor, links the reader's list again in the order read. A half that unwound gives each edge it
+read back what it held. A write marks its source (`Ledger::mark`, three stores and a push) and
+admits the mark through the owner's inbox (`BuildAdmission`), which moves the build premise and
+asks for a frame when the mark was fresh; a write no read names does nothing else. The drain's
+absorb runs the fan-out first (`Ledger::fan_out`), which wakes each reader that read before the
+last mark. A release leaves its source's edges as tombstones, freed when their reader passes them.
+`reactive/ledger.rs`'s `the_ledger_answers_as_a_model_of_its_reads_does` checks the ledger against
+a plain model over any sequence of builds, marks, fan-outs, releases, unmounts and memory notices;
 `tests/signal_reads.rs::changing_read_sets_preserves_peer_rebuild_order` exercises repeated
-reads, subscription changes in both directions, peer rebuild ordering and slot reuse.
+reads, read-set changes in both directions, the order peers rebuild in and slot reuse.
 
 ### Writes open through a WriterSource
 
@@ -801,7 +830,7 @@ token. Host code writes through `BuildOwner::writer_source` (`writer_source_for(
 cross-thread `UiCommand::SignalWrite` to the presentation that minted the slot), and
 the widget harness's `SignalProbe` serves tests. Only the `testing` feature reaches the graph
 itself (`BuildOwner::signal_graph`, which no build context reaches), for minting test signals
-and inspecting the reader registry; writing still needs a source. An event callback may
+and inspecting the ledger of readers; writing still needs a source. An event callback may
 return `()` or a write's `Result`; `EventOutcome::report` logs a refused write on
 `flui.signals` rather than dropping it silently. A state creates its signals in
 `StatefulView::create_state`, so no handle exists before its graph slot does.

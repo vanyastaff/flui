@@ -377,6 +377,13 @@ fn element_lifecycle_and_dependency_matrix() {
             ("provided_values::a_signal_read_in_provide_republishes_on_write", provided_values::a_signal_read_in_provide_republishes_on_write),
             ("provided_values::a_type_published_twice_keeps_the_last", provided_values::a_type_published_twice_keeps_the_last),
             ("provided_values::a_failure_after_provide_ends_the_build_phase", provided_values::a_failure_after_provide_ends_the_build_phase),
+            ("provided_values::a_reader_activated_again_runs_did_change_dependencies", provided_values::a_reader_activated_again_runs_did_change_dependencies),
+            ("provided_values::a_reader_woken_while_inactive_builds_when_it_is_activated", provided_values::a_reader_woken_while_inactive_builds_when_it_is_activated),
+            ("provided_values::a_scope_refresh_wakes_the_readers_that_looked_a_provider_up", provided_values::a_scope_refresh_wakes_the_readers_that_looked_a_provider_up),
+            ("provided_values::a_provide_change_builds_its_dependents_after_the_siblings_its_reconcile_queued", provided_values::a_provide_change_builds_its_dependents_after_the_siblings_its_reconcile_queued),
+            ("provided_values::the_first_provide_of_an_element_mints_its_source_in_the_armed_build", provided_values::the_first_provide_of_an_element_mints_its_source_in_the_armed_build),
+            ("provided_values::a_lookup_in_apply_view_stands_until_its_reader_is_deactivated", provided_values::a_lookup_in_apply_view_stands_until_its_reader_is_deactivated),
+            ("provided_values::a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves", provided_values::a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves),
             ("build_owner_tests::build_owners_have_isolated_focus_managers", build_owner_tests::build_owners_have_isolated_focus_managers as fn()),
             ("build_owner_tests::test_build_scope_processes_in_depth_order", build_owner_tests::test_build_scope_processes_in_depth_order as fn()),
             ("build_owner_tests::clean_binding_frames_report_no_builds", build_owner_tests::clean_binding_frames_report_no_builds as fn()),
@@ -514,6 +521,84 @@ fn signal_read_and_write_matrix() {
                 "signal_reads::a_partially_committed_panicking_update_rebuilds_its_mounted_reader",
                 signal_reads::a_partially_committed_panicking_update_rebuilds_its_mounted_reader
                     as fn(),
+            ),
+            (
+                "signal_reads::a_field_write_wakes_the_readers_of_that_field_alone",
+                signal_reads::a_field_write_wakes_the_readers_of_that_field_alone as fn(),
+            ),
+            (
+                "signal_reads::a_model_read_depends_on_the_fields_it_asked_for",
+                signal_reads::a_model_read_depends_on_the_fields_it_asked_for as fn(),
+            ),
+            (
+                "signal_reads::a_read_inside_a_read_of_one_model_succeeds_and_a_write_inside_it_is_refused",
+                signal_reads::a_read_inside_a_read_of_one_model_succeeds_and_a_write_inside_it_is_refused
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_tracked_update_that_panics_marks_the_fields_it_borrowed",
+                signal_reads::a_tracked_update_that_panics_marks_the_fields_it_borrowed as fn(),
+            ),
+            (
+                "signal_reads::a_field_and_a_read_signal_compare_by_slot_and_field",
+                signal_reads::a_field_and_a_read_signal_compare_by_slot_and_field as fn(),
+            ),
+            (
+                "signal_reads::an_uncompared_field_counts_as_changed_in_every_comparison",
+                signal_reads::an_uncompared_field_counts_as_changed_in_every_comparison as fn(),
+            ),
+            (
+                "signal_reads::a_field_less_visible_than_its_struct_has_its_constant_alone",
+                signal_reads::a_field_less_visible_than_its_struct_has_its_constant_alone as fn(),
+            ),
+            (
+                "signal_reads::a_field_named_as_a_method_of_its_model_has_its_constant_alone",
+                signal_reads::a_field_named_as_a_method_of_its_model_has_its_constant_alone
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_field_write_no_reader_names_asks_for_no_frame",
+                signal_reads::a_field_write_no_reader_names_asks_for_no_frame as fn(),
+            ),
+            (
+                "signal_reads::a_field_whose_last_reader_left_costs_one_frame_and_then_none",
+                signal_reads::a_field_whose_last_reader_left_costs_one_frame_and_then_none
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_write_nobody_reads_asks_for_no_frame",
+                signal_reads::a_write_nobody_reads_asks_for_no_frame as fn(),
+            ),
+            (
+                "signal_reads::a_write_after_the_last_reader_left_asks_for_no_frame",
+                signal_reads::a_write_after_the_last_reader_left_asks_for_no_frame as fn(),
+            ),
+            (
+                "signal_reads::a_pending_mark_is_pending_build_work",
+                signal_reads::a_pending_mark_is_pending_build_work as fn(),
+            ),
+            (
+                "signal_reads::a_signals_readers_build_ahead_of_the_inbox_ids_of_their_absorb",
+                signal_reads::a_signals_readers_build_ahead_of_the_inbox_ids_of_their_absorb
+                    as fn(),
+            ),
+            (
+                "signal_reads::the_readers_of_two_sources_build_in_the_order_the_sources_were_marked",
+                signal_reads::the_readers_of_two_sources_build_in_the_order_the_sources_were_marked
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_write_before_a_frame_request_that_panics_is_built_by_the_next_frame",
+                signal_reads::a_write_before_a_frame_request_that_panics_is_built_by_the_next_frame
+                    as fn(),
+            ),
+            (
+                "signal_reads::a_signal_read_in_a_lifecycle_hook_subscribes_nothing",
+                signal_reads::a_signal_read_in_a_lifecycle_hook_subscribes_nothing as fn(),
+            ),
+            (
+                "signal_reads::a_write_between_a_read_and_the_next_pop_wakes_the_reader",
+                signal_reads::a_write_between_a_read_and_the_next_pop_wakes_the_reader as fn(),
             ),
             (
                 "writer_source::writer_source_from_init_state_writes_and_rebuilds_the_reader",

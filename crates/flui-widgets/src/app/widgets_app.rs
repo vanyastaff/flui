@@ -297,21 +297,30 @@ impl WidgetsApp {
                 None => basic_locale_list_resolution(preferred, &[Locale::en_us()]),
             }
         };
-        // Only what the answer depends on, so that no other change rebuilds
+        // Only the fields the answer reads, so that no other change rebuilds
         // the application.
-        let preferred = MediaQueryData::FIELD_PREFERRED_LOCALES;
-        let declared = MediaQueryData::FIELD_APPLICATION_LOCALES;
-        let fields = match (explicit, &self.supported_locales) {
-            (Some(_), Some(_)) => return resolved(None, None),
-            (Some(_), None) => declared,
-            (None, Some(_)) => preferred,
-            (None, None) => preferred | declared,
-        };
-        MediaQuery::depend_on_fields(ctx, fields, |data| {
-            resolved(
-                data.preferred_locales.as_deref(),
-                data.application_locales.as_deref(),
-            )
+        if explicit.is_some() && self.supported_locales.is_some() {
+            return resolved(None, None);
+        }
+        MediaQuery::depend_on_fields(ctx, |fields| {
+            let preferred = explicit
+                .is_none()
+                .then(|| {
+                    fields
+                        .get(MediaQueryData::FIELD_PREFERRED_LOCALES)
+                        .as_deref()
+                })
+                .flatten();
+            let declared = self
+                .supported_locales
+                .is_none()
+                .then(|| {
+                    fields
+                        .get(MediaQueryData::FIELD_APPLICATION_LOCALES)
+                        .as_deref()
+                })
+                .flatten();
+            resolved(preferred, declared)
         })
         .unwrap_or_else(|| resolved(None, None))
     }

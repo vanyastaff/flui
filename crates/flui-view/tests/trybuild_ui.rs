@@ -19,12 +19,11 @@ fn ui_tests() {
     // lists the crate's own `View` impls, so adding one to flui-view means
     // regenerating it with `TRYBUILD=overwrite`.
     t.compile_fail("tests/ui/not_a_view.rs");
-    // ADR-0074 §5.5: the typed field selector cannot be bypassed.
-    t.compile_fail("tests/ui/field_mask_erase_is_private.rs");
     // The sealed-trait snapshot lists every missing `BuildContext` method
     // (E0046), so adding a method to the trait means regenerating it.
     t.compile_fail("tests/ui/build_context_is_sealed.rs");
-    // ADR-0085 §2: a read scope yields neither its graph nor its sink.
+    // ADR-0085 §2: a read scope yields neither its graph nor its sink, so an
+    // application cannot record an untyped field set as a dependency (ADR-0549 §1).
     t.compile_fail("tests/ui/scope_ref_exposes_no_graph.rs");
     // The build context lends no lock handle on the element tree or owner.
     t.compile_fail("tests/ui/build_context_lends_no_lock.rs");
@@ -41,8 +40,10 @@ fn ui_tests() {
     // A `#[view(...)]` the derive could not act on is refused, not ignored.
     t.compile_fail("tests/ui/view_attribute_placement.rs");
     t.compile_fail("tests/ui/view_key_field_is_not_a_key.rs");
-    // A provider's field that cannot be compared is reported at the field.
-    t.compile_fail("tests/ui/inherited_data_field_is_not_partial_eq.rs");
+    // A model's field that cannot be compared is reported at the field, and a field set
+    // carries 64 fields (ADR-0549 §3).
+    t.compile_fail("tests/ui/observable_field_is_not_partial_eq.rs");
+    t.compile_fail("tests/ui/observable_of_more_than_64_fields_is_refused.rs");
     // ADR-0448 §2: a `ViewValue` type holds no field that cannot compare by value.
     t.compile_fail("tests/ui/view_value_field_is_a_cell.rs");
     // Guards moved from doctests (issue #1269): each case's first line says what it holds.
@@ -52,7 +53,13 @@ fn ui_tests() {
     t.compile_fail("tests/ui/build_context_has_no_writer_source.rs");
     t.compile_fail("tests/ui/build_context_lends_no_graph.rs");
     t.compile_fail("tests/ui/build_context_reaches_no_capability.rs");
-    t.compile_fail("tests/ui/depend_on_field_takes_its_own_providers_mask.rs");
+    t.compile_fail("tests/ui/depend_on_field_takes_its_own_providers_field.rs");
+    t.compile_fail("tests/ui/field_of_another_model_is_refused.rs");
     t.compile_fail("tests/ui/field_mask_of_another_type_is_refused.rs");
+    // ADR-0549 §2: a read signal has no write, a tracked model no whole mutable borrow, and a
+    // model handle does not cross a thread.
+    t.compile_fail("tests/ui/read_signal_has_no_write.rs");
+    t.compile_fail("tests/ui/tracked_model_lends_no_whole_mutable_borrow.rs");
+    t.compile_fail("tests/ui/a_field_does_not_cross_a_thread.rs");
     t.compile_fail("tests/ui/scene_frame_is_unsafe.rs");
 }

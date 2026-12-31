@@ -33,7 +33,6 @@ use crate::{
         DuplicateGlobalKey, GlobalKeyRegistry, GlobalKeyReservations, LifecyclePanicHandoff,
         RebuildReason, RecoveredPanic, global_key_scope,
         global_key_scope::{GlobalKeyScope, OwnerTag},
-        inherited_dependencies::InheritedDependencies,
         layout_builder::LayoutBuilderRegistry,
     },
     tree::{BuildPassNumber, ElementNode},
@@ -56,6 +55,7 @@ mod hand_assembled;
 mod inactive_elements;
 mod layout_scopes;
 mod presentation_handles;
+mod provided_scope;
 mod reclaim;
 mod retired_elements;
 
@@ -65,7 +65,7 @@ pub use build_profile::{BuildProfile, ViewBuilds};
 pub(crate) use build_report::ElementCounts;
 use build_report::FrameBuildCounts;
 pub use build_report::{BuildTotals, FrameBuildReport};
-pub(crate) use external_scheduler::ExternalBuildScheduler;
+pub(crate) use external_scheduler::{BuildAdmission, ExternalBuildScheduler};
 pub(crate) use inactive_elements::InactiveElement;
 pub(crate) use layout_scopes::{BuildScopeQueues, BuildScopeTarget};
 
@@ -97,7 +97,7 @@ pub struct BuildOwner {
     ///
     /// `pub(crate)` for the [`ElementOwner`](super::ElementOwner)
     /// split-borrow.
-    pub(crate) dirty_reasons: FxHashMap<ElementId, RebuildReasons>,
+    pub(crate) dirty_reasons: super::DirtyReasons,
 
     /// GlobalKey registry: key hash -> element ID.
     ///
@@ -143,16 +143,14 @@ pub struct BuildOwner {
     /// behavior to call `ViewState::did_change_dependencies`) when the
     /// id is present, then removes the entry.
     ///
-    /// Populated by [`InheritedBehavior::on_view_updated`](crate::element::InheritedBehavior)
-    /// when `update_should_notify == true`. Cleared on element unmount
+    /// Populated by the drain's absorb for a reader the fan-out woke through a
+    /// lookup (ADR-0549 §1), by a scope refresh and by an activation. Cleared on element unmount
     /// (the dependent leaves the tree before its rebuild ever runs).
     ///
     /// `pub(crate)` for the [`ElementOwner`](super::ElementOwner)
     /// split-borrow.
     pub(crate) pending_dependency_changes: SlotSet<ElementId>,
 
-    /// Which element reads which inherited value, in both directions.
-    pub(crate) inherited_dependencies: InheritedDependencies,
     /// ADR-0074: the UI runtime's reactive graph. Constructed with the owner,
     /// re-pointed at the external inbox whenever the frame-request callback
     /// changes (`set_on_build_scheduled`).
@@ -213,11 +211,6 @@ pub struct BuildOwner {
     /// into, so a steady frame's drain allocates nothing.
     landed_builds: Vec<(ElementId, RebuildReasons)>,
 
-    /// The kept buffer each drain's builds record their inherited reads
-    /// into and the drain empties after every build, so a steady frame's
-    /// dependency bookkeeping allocates nothing.
-    dependent_records: Vec<crate::context::DependentRecord>,
-
     /// The kept path of the first build of a subtree, empty between builds,
     /// so mounting one row at a time allocates no path a row.
     growing_path: first_build::GrowingPath,
@@ -249,10 +242,10 @@ pub struct BuildOwner {
     ///
     /// A mid-drain absorb for an id already dirty (on the heap or in a
     /// deferred layout-builder-scope bucket) is always a free merge. A
-    /// Vacant absorb for an element that has NOT built in this pass is the first time it has come
-    /// up this frame and is also free — a page whose N unrelated elements
+    /// absorb with no entry for an element that has NOT built in this pass is the first time it has
+    /// come up this frame and is also free: a page whose N unrelated elements
     /// each get notified once in one frame performs N such absorbs, all
-    /// legitimate. A Vacant absorb for an element that ALREADY has is a
+    /// legitimate. A absorb with no entry for an element that ALREADY has is a
     /// RE-ENTRY — it built, its `dirty_reasons` entry was removed, and it
     /// landed in the inbox again before the next pop, whether from itself
     /// (a self-reschedule), from a child it just built notifying it back,
@@ -450,14 +443,13 @@ impl BuildOwner {
         let external_inbox = Arc::new(ExternalBuildInbox::default());
         let owner = Self {
             dirty_elements: DirtyQueue::default(),
-            dirty_reasons: FxHashMap::default(),
+            dirty_reasons: super::DirtyReasons::default(),
             global_keys: GlobalKeyRegistry::new(),
             global_key_reservations: Box::new(GlobalKeyReservations::new()),
             global_key_diagnostics: Vec::new(),
             inactive_elements: Vec::new(),
             retired: Retired::new(),
             pending_dependency_changes: SlotSet::new(),
-            inherited_dependencies: InheritedDependencies::default(),
             reactive: crate::reactive::Reactive::new(),
             keep_alive: super::KeepAliveHolds::default(),
             unmount_hooks: super::UnmountHooks::default(),
@@ -471,7 +463,6 @@ impl BuildOwner {
             scheduler: ExternalBuildScheduler::from_parts(Arc::clone(&external_inbox), None),
             external_inbox,
             landed_builds: Vec::new(),
-            dependent_records: Vec::new(),
             growing_path: first_build::GrowingPath::default(),
             mid_drain_absorbs_left: MAX_MID_DRAIN_ABSORBS,
             mid_drain_cap_streak: false,
@@ -501,10 +492,10 @@ impl BuildOwner {
             owner_tag,
             global_key_scope: None,
         };
-        // ADR-0074: writes must reach the inbox from the first frame, before any
+        // ADR-0549 §1: a write admits its mark through the inbox from the first frame, before any
         // binding installs a frame-request callback (`set_on_build_scheduled`
         // re-points the graph when one arrives).
-        owner.reactive.set_scheduler(owner.external_scheduler());
+        owner.reactive.set_admission(owner.build_admission());
         owner
     }
 
@@ -518,17 +509,12 @@ impl BuildOwner {
     /// only knows the sibling slot index cannot mis-order the drain.
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {
         self.external_inbox.note_local_admission();
-        let newly_queued = match self.dirty_reasons.entry(id) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(RebuildReasons::from_reason(reason));
-                self.dirty_elements.push(id, depth);
-                true
-            }
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                entry.get_mut().insert(reason);
-                false
-            }
-        };
+        let newly_queued = self
+            .dirty_reasons
+            .add(id, RebuildReasons::from_reason(reason));
+        if newly_queued {
+            self.dirty_elements.push(id, depth);
+        }
         self.external_inbox
             .request_frame_contained(newly_queued, self.scheduler.request_frame());
     }
@@ -567,7 +553,6 @@ impl BuildOwner {
             inactive_elements: &mut self.inactive_elements,
             retired: &mut self.retired,
             pending_dependency_changes: &mut self.pending_dependency_changes,
-            inherited_dependencies: &mut self.inherited_dependencies,
             keep_alive: self.keep_alive.clone(),
             unmount_hooks: self.unmount_hooks.clone(),
             frame_wake: super::element_owner::FrameWake::Now(self.scheduler.request_frame()),
@@ -620,29 +605,42 @@ impl BuildOwner {
     /// Observability for the `RebuildHandle` channel: a
     /// `schedule(reason)` from a worker thread is visible here before any frame runs.
     /// Returns a count, never a guard — the lock stays private.
+    ///
+    /// It counts queued ids. A signal's or a provider's change is a mark on its
+    /// source until the next drain's absorb wakes its readers (ADR-0549 §1), so
+    /// between the change and a drain it counts none of them.
     #[must_use]
     pub fn pending_external_builds(&self) -> usize {
         self.external_inbox.len()
     }
 
-    /// Return the exact causes currently queued for `element`.
+    /// Return the exact causes currently pending for `element`.
     ///
     /// The snapshot merges in-frame and out-of-frame scheduling, because a
     /// listener may enqueue another cause after an element was already placed
-    /// on the dirty heap. `None` means no rebuild is pending. The queue and its
-    /// lock stay private; callers cannot mutate scheduling state through this
-    /// diagnostic API.
+    /// on the dirty heap, and the reason each marked source it reads would wake
+    /// it for at the next absorb (ADR-0549 §1). `None` means no rebuild is
+    /// pending. The queue and its lock stay private; callers cannot mutate
+    /// scheduling state through this diagnostic API.
     #[must_use]
     pub fn pending_rebuild_reasons(&self, element: ElementId) -> Option<RebuildReasons> {
-        let mut pending = self.dirty_reasons.get(&element).copied();
+        let mut pending = self.dirty_reasons.get(element);
         let external = self.external_inbox.get(element);
-        if let Some(external) = external {
+        let marked = self.reactive.pending_reasons(element);
+        for more in [external, marked].into_iter().flatten() {
             match &mut pending {
-                Some(reasons) => reasons.merge(external),
-                None => pending = Some(external),
+                Some(reasons) => reasons.merge(more),
+                None => pending = Some(more),
             }
         }
         pending
+    }
+
+    /// Whether the next absorb takes work: an id in the inbox, or a mark on a
+    /// source of the reactive graph that its fan-out serves (ADR-0549 §1). The
+    /// one predicate of pending work outside the dirty queue.
+    pub(crate) fn has_unabsorbed_work(&self) -> bool {
+        self.external_inbox.has_pending() || self.reactive.has_marks()
     }
 
     /// Check if there are dirty elements.
@@ -657,7 +655,9 @@ impl BuildOwner {
             // entry IS dirty work, and a frame gate that ignored it skipped
             // the very frame the handle's own frame-request hook woke: the
             // schedule stalled until some unrelated dirty state arrived.
-            || self.external_inbox.has_pending()
+            // A mark on a source of the reactive graph is the same: the next
+            // absorb wakes its readers (ADR-0549 §1).
+            || self.has_unabsorbed_work()
     }
 
     /// Get the number of dirty elements.
@@ -1069,55 +1069,6 @@ mod tests {
 
         owner.build_scope_target(&mut tree, BuildScopeTarget::LayoutBuilder(inner));
         assert!(owner.pending_rebuild_reasons(descendant).is_none());
-    }
-
-    /// A stateless view whose build reads an inherited value, so each build
-    /// records one dependency.
-    #[derive(Clone, crate::StatelessView)]
-    struct ReadsHapticsMode;
-
-    impl crate::StatelessView for ReadsHapticsMode {
-        fn build(&self, ctx: &dyn crate::BuildContext) -> impl crate::IntoView {
-            let _ = crate::HapticsMode::is_enabled(ctx);
-            TestView
-        }
-    }
-
-    fn a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps() {
-        let mut owner = BuildOwner::new();
-        let mut tree = ElementTree::new();
-        let root = tree.mount_root(&TestView.boxed(), &mut owner.element_owner_mut());
-        settle_initial_builds(&mut tree, &mut owner);
-        let reader = tree.insert(
-            &ReadsHapticsMode.boxed(),
-            root,
-            0,
-            &mut owner.element_owner_mut(),
-        );
-        let rebuild = |tree: &mut ElementTree, owner: &mut BuildOwner| {
-            tree.mark_needs_build(reader);
-            owner.schedule_build_for(reader, 1, RebuildReason::StateChange);
-            owner.build_scope(tree);
-        };
-        rebuild(&mut tree, &mut owner);
-        assert!(
-            owner.dependent_records.capacity() > 0,
-            "the drain hands back the buffer its build recorded into"
-        );
-        let kept = owner.dependent_records.as_ptr();
-
-        for _ in 0..3 {
-            rebuild(&mut tree, &mut owner);
-            assert!(
-                owner.dependent_records.is_empty(),
-                "every record was applied before the drain ended"
-            );
-            assert_eq!(
-                owner.dependent_records.as_ptr(),
-                kept,
-                "a rebuild records into the same buffer, not a new one"
-            );
-        }
     }
 
     #[cfg(test)]
@@ -1662,6 +1613,43 @@ mod tests {
         );
     }
 
+    /// An inbox id whose element has left takes no entry, so the element that holds its slot
+    /// now keeps the reasons it is queued for and builds.
+    fn an_inbox_id_of_an_element_that_left_leaves_the_occupant_of_its_slot_queued() {
+        let mut owner = BuildOwner::new();
+        let mut tree = ElementTree::new();
+        let root = tree.mount_root(&TestView.boxed(), &mut owner.element_owner_mut());
+        settle_initial_builds(&mut tree, &mut owner);
+        let child = insert_child(&mut tree, &mut owner, root, 0);
+        settle_initial_builds(&mut tree, &mut owner);
+        // The child's slot under a generation no live element holds: what a handle of an element
+        // that held the slot names once that element has left.
+        let left = ElementId::new_gen(
+            child.index(),
+            child.generation().next().expect("a second generation"),
+        );
+        assert!(tree.get(left).is_none());
+
+        tree.mark_needs_build(child);
+        owner.schedule_build_for(child, 1, RebuildReason::StateChange);
+        owner.external_inbox.merge_transport(
+            left,
+            RebuildReasons::from_reason(RebuildReason::StateChange),
+        );
+        owner.build_scope(&mut tree);
+
+        assert!(owner.pending_rebuild_reasons(child).is_none());
+        assert!(
+            !tree
+                .get(child)
+                .expect("the child is mounted")
+                .element()
+                .is_dirty(),
+            "the child built"
+        );
+        assert_eq!(owner.dirty_count(), 0);
+    }
+
     fn mid_drain_absorb_budget_caps_a_self_rescheduler_and_rearms_after_a_clean_frame() {
         let mut owner = BuildOwner::new();
         let mut tree = ElementTree::new();
@@ -1783,12 +1771,12 @@ mod tests {
                 ("direct_build_scheduling_retries_a_failed_wake", direct_build_scheduling_retries_a_failed_wake as fn()),
                 ("a_panicking_report_of_a_failed_wake_does_not_unwind", a_panicking_report_of_a_failed_wake_does_not_unwind),
                 ("nested_scope_quarantines_work_until_its_own_drain", nested_scope_quarantines_work_until_its_own_drain as fn()),
-                ("a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps", a_rebuild_records_its_reads_into_the_buffer_the_owner_keeps as fn()),
                 ("queued_work_follows_a_live_global_key_reparent_across_build_scopes", queued_work_follows_a_live_global_key_reparent_across_build_scopes as fn()),
                 ("duplicate_global_key_across_owners_sharing_a_scope_fails_eagerly_and_leaves_first_tree_undisturbed", duplicate_global_key_across_owners_sharing_a_scope_fails_eagerly_and_leaves_first_tree_undisturbed as fn()),
                 ("mount_in_b_after_a_finalizes_is_fresh_mount_no_state_carryover", mount_in_b_after_a_finalizes_is_fresh_mount_no_state_carryover as fn()),
                 ("mid_drain_panic_after_a_cap_still_flushes_the_capped_id_to_the_inbox", mid_drain_panic_after_a_cap_still_flushes_the_capped_id_to_the_inbox as fn()),
                 ("mid_drain_absorb_budget_caps_a_self_rescheduler_and_rearms_after_a_clean_frame", mid_drain_absorb_budget_caps_a_self_rescheduler_and_rearms_after_a_clean_frame as fn()),
+                ("an_inbox_id_of_an_element_that_left_leaves_the_occupant_of_its_slot_queued", an_inbox_id_of_an_element_that_left_leaves_the_occupant_of_its_slot_queued as fn()),
             ],
         );
     }

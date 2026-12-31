@@ -5,10 +5,10 @@
 //! `&dyn BuildContext` cannot name the provider's view type, and each provider
 //! element is a concrete type of its own. This trait is what the two share.
 //!
-//! It only reads. Which element depends on which provider is the build owner's
-//! record (`InheritedDependencies`), which no public path changes: a dependency
-//! recorded with an empty field set would read a provider and never rebuild
-//! (ADR-0074 §5.5).
+//! It only reads. Who looked a provider up is the reactive graph's ledger,
+//! where the element that publishes is a source (ADR-0549 §3), and no public
+//! path writes it: a dependency recorded with an empty field set would read a
+//! provider and never rebuild (ADR-0074 §5.5).
 
 /// What a provider element publishes, without naming its view type.
 ///
@@ -39,6 +39,10 @@ pub struct ProvidedRef<'a> {
     /// one field per published type. `None` for an inherited view, whose
     /// dependents record the fields they name themselves.
     pub(crate) field: Option<crate::view::FieldSet>,
+    /// The provider's source in the reactive graph, which a lookup is an edge
+    /// to. `None` when the graph had closed before the provider first
+    /// published.
+    pub(crate) source: Option<crate::reactive::SignalSlot>,
 }
 
 impl std::fmt::Debug for ProvidedRef<'_> {

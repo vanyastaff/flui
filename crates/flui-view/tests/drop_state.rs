@@ -12,10 +12,9 @@ use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::{
-    AnimatedView, BoxedView, BuildContext, BuildContextExt, FieldMask, InheritedData,
-    InheritedView, IntoView, LifecycleContext, Provided, ProvidedValue, RebuildReason,
-    RenderObjectContext, RenderViewState, StatefulRenderView, StatefulView, StatelessView, ViewExt,
-    ViewState,
+    AnimatedView, BoxedView, BuildContext, BuildContextExt, FieldMask, InheritedView, IntoView,
+    LifecycleContext, Observable, Provided, ProvidedValue, RebuildReason, RenderObjectContext,
+    RenderViewState, StatefulRenderView, StatefulView, StatelessView, ViewExt, ViewState,
 };
 
 type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -281,7 +280,7 @@ fn destructors_that_panic_leave_the_removal_whole() {
 }
 
 /// What [`Shaded`] provides. Not `Clone`: the element reads it from the view it holds.
-#[derive(PartialEq, InheritedData)]
+#[derive(PartialEq, Observable)]
 struct Shade {
     tone: u32,
 }
@@ -310,7 +309,7 @@ impl InheritedView for Shaded {
     }
 
     fn changed_fields(&self, old: &Self) -> FieldMask<Shade> {
-        self.data().field_mask_diff(old.data())
+        self.data().changed_fields(old.data())
     }
 }
 
@@ -322,7 +321,7 @@ struct ReadsTone(Rc<Cell<Option<u32>>>);
 impl StatelessView for ReadsTone {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         self.0
-            .set(ctx.depend_on_field::<Shaded, _>(Shade::FIELD_TONE, |view| view.data().tone));
+            .set(ctx.depend_on_field::<Shaded, _, _>(Shade::FIELD_TONE, |tone| *tone));
         Nothing
     }
 }

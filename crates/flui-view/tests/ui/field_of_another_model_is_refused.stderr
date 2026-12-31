@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/field_of_another_model_is_refused.rs:17:16
+   |
+17 |     wants_size(Theme::FIELD_ACCENT);
+   |     ---------- ^^^^^^^^^^^^^^^^^^^ expected `&FieldOf<Size, u32>`, found `&FieldOf<Theme, u32>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected reference `&'static FieldOf<Size, u32>`
+              found reference `&'static FieldOf<Theme, u32>`
+note: function defined here
+  --> tests/ui/field_of_another_model_is_refused.rs:14:4
+   |
+14 | fn wants_size(_field: &'static FieldOf<Size, u32>) {}
+   |    ^^^^^^^^^^ -----------------------------------
