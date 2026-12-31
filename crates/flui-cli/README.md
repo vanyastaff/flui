@@ -93,7 +93,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 | `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with the view that took the time, the screen defects, the ways there and back that leave memory behind. See [Checking an app in one run](#checking-an-app-in-one-run). |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. `flui drive references` needs no app: it lists, shows, takes and refuses what the tests would change. See [From the command line](#from-the-command-line). |
-| `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step. See [Looking into a running app](#looking-into-a-running-app). |
+| `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step; with `--profile FILE`, a time line that was saved. See [Looking into a running app](#looking-into-a-running-app). |
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
@@ -627,6 +627,11 @@ call that is the only one its holder made stands beside it, and the way that too
 when it is first listed. "Events" lists every piece of work in the order they began. In the first and the
 last a click on a column's name sorts by it. A click on a row chooses the longest piece of work it stands
 for on the chart, and "Go to its frame" then shows its frame.
+
+"Save" writes what was recorded so far to a file. `flui inspect --profile FILE` opens it, here or on another
+machine, with no app: the same chart, tables and memory, all of the recording shown at first.
+`ui.perfetto.dev` and `chrome://tracing` open the same file. It holds the names of the app's types and the
+paths of its sources.
 
 It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
 frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A

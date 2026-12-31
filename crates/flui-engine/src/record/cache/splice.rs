@@ -689,7 +689,7 @@ fn kept_count(kept: &[usize], range: std::ops::Range<usize>) -> u32 {
 
 /// Whether recording `glyph` under `scissor` would have left it out: the
 /// cull of `batches/text.rs`.
-fn outside_scissor(glyph: &impl GlyphQuad, scissor: ScissorRect) -> bool {
+pub(crate) fn outside_scissor(glyph: &impl GlyphQuad, scissor: ScissorRect) -> bool {
     glyph
         .device_box()
         .is_none_or(|(x, y, w, h)| crate::record::batches::outside_scissor(scissor, x, y, w, h))

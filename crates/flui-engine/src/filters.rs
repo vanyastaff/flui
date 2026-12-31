@@ -1,10 +1,9 @@
 //! GPU passes that read a layer's offscreen texture and write a filtered one:
 //! blur, color matrix, a chain of colour filters, color LUT, morphology, affine
-//! resample, the image-source filter, the advanced blend composite, their
+//! resample, the image-source filter, their
 //! shared fullscreen pipeline and pass-encoding primitives, and the encoding
 //! of one step of a filter chain.
 
-pub(crate) mod advanced_blend;
 pub(crate) mod blur;
 pub(crate) mod color_chain;
 pub(crate) mod color_matrix;

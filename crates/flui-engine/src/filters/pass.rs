@@ -214,12 +214,10 @@ mod tests {
         let nearest = &filters.color_matrix().sampler;
         assert_eq!(nearest, &filters.color_chain().sampler);
         assert_eq!(nearest, &filters.morphology().sampler);
-        assert_eq!(nearest, &filters.advanced_blend().nearest_sampler);
 
         let linear = &filters.blur().sampler;
         assert_eq!(linear, &filters.lut().sampler);
         assert_eq!(linear, &filters.resample().sampler);
-        assert_eq!(linear, &filters.advanced_blend().linear_sampler);
         assert_ne!(nearest, linear);
     }
 

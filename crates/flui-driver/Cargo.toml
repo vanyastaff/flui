@@ -47,7 +47,7 @@ references = ["dep:base64", "dep:tempfile"]
 flui-protocol = { workspace = true, features = ["serde", "schemars"] }
 schemars = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 thiserror = { workspace = true }
 # Input a lane could not release when no caller was left to tell.
 tracing = { workspace = true }

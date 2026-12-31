@@ -1,12 +1,17 @@
 //! A person records the time line of the app's work and goes through its segments.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use flui::geometry::Rect;
+use flui::services::system::dialog::{PickedFile, SaveLocation};
+use flui::services::system::testing::{ScriptedFileDialogs, ScriptedLauncher, ScriptedSystem};
 use flui::testing::LogicalPoint;
 use flui::testing::scenario::gesture::tap_at;
-use flui::testing::scenario::matcher::{checked, exists, focused};
+use flui::testing::scenario::matcher::{checked, disabled, enabled, exists, focused, gone};
 use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_inspector::SavedTimeLine;
+use tempfile::TempDir;
 
 use crate::app::LookedInto;
 use crate::window::{eventually, filled, fills};
@@ -526,4 +531,121 @@ fn the_inputs_of_a_recording_are_on_its_time_line() {
     eventually(&mut t, &counted, exists);
     let told = t.read(&counted).name.unwrap_or_default();
     assert!(told.ends_with(" events, 2 inputs"), "{told}");
+}
+
+/// The app's and the inspector's windows, where the inspector's file dialogs are answered by a
+/// script, with the time line recording.
+fn recording_with_dialogs() -> (LookedInto, Tester, ScriptedFileDialogs) {
+    let dialogs = ScriptedFileDialogs::new();
+    let system = ScriptedSystem::new(ScriptedLauncher::new(), dialogs.clone());
+    let (app, inspector) = LookedInto::inspected();
+    let window = TestWindow::new(WindowSpec::new(1200, 700)).plugin(system);
+    let mut t = Tester::mount_in(inspector, window);
+    t.settle();
+    t.tap(&find::id("tab-Time line"));
+    t.tap(&find::id("record"));
+    eventually(&mut t, &find::text("0 segments, 0 events"), exists);
+    (app, t, dialogs)
+}
+
+/// The person who names `path` in the dialog.
+fn chooses(path: &Path) -> SaveLocation {
+    let file = PickedFile::try_new(path).expect("an absolute path");
+    SaveLocation::new(file, None)
+}
+
+/// What was recorded is written where the person says, and opened from there it is the same time
+/// line, all of it on the chart, with no app to record.
+#[test]
+fn a_recording_is_saved_to_a_file_and_shown_from_it() {
+    let (mut app, mut t, dialogs) = recording_with_dialogs();
+    some_frames(&mut app, &mut t);
+    t.tap(&find::id("record"));
+    t.pump_for(Duration::from_millis(600));
+    let told = |t: &mut Tester| {
+        let said = t.read(&find::text_containing(" segments, "));
+        said.name.unwrap_or_default()
+    };
+    let recorded = told(&mut t);
+
+    let dir = TempDir::new().expect("a directory");
+    let path = dir.path().join("slow.json");
+    dialogs.answer_next_save(Ok(Some(chooses(&path))));
+    t.tap(&find::id("Save"));
+    eventually(&mut t, &find::text_containing("slow.json"), exists);
+
+    let saved = SavedTimeLine::open(&path).expect("it was written");
+    let mut t = Tester::mount_in(saved, TestWindow::new(WindowSpec::new(1200, 700)));
+    t.settle();
+    assert_eq!(told(&mut t), recorded);
+    for control in ["record", "follow-work", "Save"] {
+        t.expect(&find::id(control), gone());
+    }
+    let chart = t.rect(&find::id("work"));
+    // Several frames are on it and none fills it, as the last one does while an app is followed.
+    let widest = filled(&mut t, chart)
+        .iter()
+        .map(Rect::width)
+        .fold(0.0, f64::max);
+    assert!(
+        widest > 0.0 && widest < chart.width / 2.0,
+        "all the frames are shown: {widest}"
+    );
+}
+
+/// Presses "Save" and waits for the dialog, which stays open.
+fn ask_where(t: &mut Tester, dialogs: &ScriptedFileDialogs, nth: usize) {
+    t.tap(&find::id("Save"));
+    let began = Instant::now();
+    while dialogs.requests().len() < nth {
+        assert!(began.elapsed() < Duration::from_secs(10), "no dialog came");
+        t.pump_for(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A dialog that was called off leaves nothing said, and one that failed says why. One is asked at
+/// a time.
+#[test]
+fn a_file_that_was_not_written_is_told() {
+    let (mut app, mut t, dialogs) = recording_with_dialogs();
+    work_until_charted(&mut app, &mut t);
+    let _held = dialogs.hold();
+    ask_where(&mut t, &dialogs, 1);
+    t.expect(&find::id("Save"), disabled());
+    assert!(dialogs.release_save(Ok(None)));
+    eventually(&mut t, &find::id("Save"), enabled);
+    t.expect(&find::text_containing("aved"), gone());
+
+    let dir = TempDir::new().expect("a directory");
+    let nowhere = dir.path().join("none").join("slow.json");
+    ask_where(&mut t, &dialogs, 2);
+    assert!(dialogs.release_save(Ok(Some(chooses(&nowhere)))));
+    eventually(&mut t, &find::text_containing("Not saved: "), exists);
+    t.expect(&find::id("Save"), enabled());
+}
+
+/// The saving is the window's: a person who goes to another tab once they said where, or records
+/// anew, is told what became of the file all the same.
+#[test]
+fn a_saving_outlives_the_tab_and_the_recording_it_began_in() {
+    let (mut app, mut t, dialogs) = recording_with_dialogs();
+    work_until_charted(&mut app, &mut t);
+    let _held = dialogs.hold();
+    ask_where(&mut t, &dialogs, 1);
+    let dir = TempDir::new().expect("a directory");
+    let nowhere = dir.path().join("none").join("slow.json");
+    assert!(dialogs.release_save(Ok(Some(chooses(&nowhere)))));
+
+    // The dialog holds the window's input until its answer is taken.
+    t.pump_for(Duration::from_millis(1));
+    t.tap(&find::id("tab-Inspect"));
+    t.pump_for(Duration::from_millis(100));
+    t.tap(&find::id("tab-Time line"));
+    t.tap(&find::id("record"));
+    t.pump_for(Duration::from_millis(600));
+    t.tap(&find::id("record"));
+    eventually(&mut t, &find::text("0 segments, 0 events"), exists);
+    let told = find::text_containing("The recording before: Not saved: ");
+    eventually(&mut t, &told, exists);
 }

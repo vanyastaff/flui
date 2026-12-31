@@ -308,10 +308,13 @@ The three viewports paint their children in `PaintContext::in_moved_space`, move
 offset the last layout used (`src/sliver/viewport/core.rs`,
 [ADR-0622](../../docs/adr/ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)).
 A row that the scroll moved is recorded at the place it was recorded at before, so a scroll records the rows its
-edges cut and changes one layer. A sliver paints and is hit tested where layout put it in the window; what it
-keeps still there (a pinned header) moves in the space and is painted again. The offset is taken modulo
+edges cut and changes one layer. A sliver paints and is hit tested where layout put it in the window. What it
+keeps still there moves in the space, so it is painted with `paint_child_in_own_space`: the headers that pin or
+float, and the stuck row of a list (`PartsBuilder::show_in_own_space`). A new sliver that holds something at the edge
+does the same, or each frame of a scroll paints it whole. The offset is taken modulo
 `MOVED_SPACE_EXTENT`, so that places keep their precision; across that step the rows are painted once more.
 `harness_viewport_holds_its_scroll_in_one_layer` covers the three types in four directions.
+`harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls` counts the paints of each header.
 
 ### A viewport is a repaint boundary
 

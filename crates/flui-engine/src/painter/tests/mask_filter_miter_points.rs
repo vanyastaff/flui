@@ -654,7 +654,7 @@ fn a_hairline_point_draws_one_device_pixel() {
 ///
 /// Red-check: drop the `draw_path` fallback in `shapes.rs` and unshaded
 /// stroked shapes or non-`SrcOver` filled shapes draw sharp; drop
-/// `FOREGROUND_IS_COVERAGE` in `advanced_blend.wgsl` and `Clear`, `Src`,
+/// the coverage in `texture_reading.wgsl` and `Clear`, `Src`,
 /// `SrcIn`, `SrcOut`, `DstIn`, `DstAtop`, `Modulate`, and `Plus` fail on the
 /// blurred fringe or wipe the tile's corners outside the halo.
 ///
@@ -670,9 +670,9 @@ fn a_hairline_point_draws_one_device_pixel() {
 /// ```
 ///
 /// ```diff
-/// src/shaders/advanced_blend.wgsl
-/// -    if (blend.mode & FOREGROUND_IS_COVERAGE) != 0u && mode <= BLEND_MODULATE {
-/// +    if false {
+/// src/shaders/texture_reading.wgsl
+/// -    if (in.far.z != 0.0) {
+/// +    if (false) {
 /// ```
 #[test]
 fn mask_filter_shapes_blur_strokes_and_every_blend_mode() {

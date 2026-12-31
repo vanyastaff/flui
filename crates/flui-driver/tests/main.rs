@@ -96,6 +96,7 @@ mod socket;
 mod spoken;
 mod steps;
 mod time_line;
+mod time_line_file;
 mod trace;
 mod trace_bounds;
 mod trace_codegen;

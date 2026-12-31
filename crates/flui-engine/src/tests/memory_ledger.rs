@@ -11,8 +11,8 @@ use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
     paint::{
-        BlendMode, BlurStyle, ColorMatrix, FilterAmount, FragmentProgram, Image, ImagePixels,
-        ImageShader, ImageSlot, MaskFilter, Paint, Path, Shader, TileMode,
+        BlurStyle, ColorMatrix, FilterAmount, FragmentProgram, Image, ImagePixels, ImageShader,
+        ImageSlot, MaskFilter, Paint, Path, Shader, TileMode,
     },
     scene3d::{Card3d, CardScene3d},
     styling::Color,
@@ -419,12 +419,31 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
     }
 }
 
+/// As many `scenes` of one card each, turned by `turn`.
+fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, turn: f64) {
+    let image = Image::from_rgba8(2, 2, vec![90; 16]);
+    let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+    let mut canvas = Canvas::new();
+    canvas.rotate(turn);
+    for _ in 0..scenes {
+        let card = Card3d::from_image(
+            image.clone(),
+            8.0,
+            8.0,
+            flui_foundation::geometry::Matrix4::identity(),
+        );
+        canvas.draw_card_scene3d(bounds, CardScene3d::new().with_card(card));
+    }
+    let list = canvas.finish();
+    let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+    crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
+}
+
 /// A frame admits what it binds draw by draw before it binds it: Direct3D 12 has room for a fixed
 /// number of bound resources, and a device that runs out of it is lost.
 ///
 /// Red-check: leave `reserve_prepared` out of `GpuReplay::prepare_image_fill`, of
-/// `GpuReplay::prepare_program_fill`, of
-/// `GpuReplay::flush_texture_batch_premultiplied_with_mode_and_clip`, of the quads of a layer, of
+/// `GpuReplay::prepare_program_fill`, of `GpuReplay::draw_picture_apart`, of the quads of a layer, of
 /// `ImageSourceFilter::upload`, of the filters of `flush_opacity_layer` or the shadows of
 /// `replay_path_shadows`, or of `GpuReplay::render_card_scene3d`, and the larger frame of its row is
 /// drawn.
@@ -439,9 +458,9 @@ fn two_shapes(painter: &mut crate::painter::FramePainter) {
 /// +        ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
 /// ```
 /// ```diff
-/// src/replay/flush.rs
-/// -        if let Err(refused) = resources.reserve_prepared(PreparedCost::objects(1)) {
-/// +        if let Err(refused) = resources.reserve_prepared(PreparedCost::objects(0)) {
+/// src/replay/scene3d/apart.rs
+/// -        ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
+/// +        ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
 /// ```
 /// ```diff
 /// src/replay/flush/external_images.rs
@@ -474,7 +493,7 @@ fn a_frame_admits_what_its_draws_bind() {
 
     // The kind, a count that fits 64 objects, and one that does not: a program with its images takes
     // two of them, since it binds six resources and the device has room for four an object.
-    let kinds: [(&str, usize, usize, Draws); 8] = [
+    let kinds: [(&str, usize, usize, Draws); 9] = [
         ("fragment programs", 8, 40, |painter, fills| {
             let program = FragmentProgram::try_new(
                 "admitted",
@@ -530,17 +549,15 @@ fn a_frame_admits_what_its_draws_bind() {
             }
         }),
         ("shadows of paths", 4, 20, |painter, shadows| {
-            let mut triangle = Path::new();
-            triangle.move_to(Point::new(8.0, 8.0));
-            triangle.line_to(Point::new(56.0, 16.0));
-            triangle.line_to(Point::new(24.0, 56.0));
-            triangle.close();
-            // The blender cannot take their coverage under this mode, so each has passes of its own.
+            // Each is as large as the page and no two are alike, so each has a texture and passes of its own.
             let blur = MaskFilter::blur(BlurStyle::Normal, 4.0).expect("a finite sigma");
-            let paint = Paint::fill(Color::BLACK)
-                .with_mask_filter(blur)
-                .with_blend_mode(BlendMode::SrcIn);
-            for _ in 0..shadows {
+            let paint = Paint::fill(Color::BLACK).with_mask_filter(blur);
+            for shadow in 0..shadows {
+                let mut triangle = Path::new();
+                triangle.move_to(Point::new(8.0, 8.0));
+                triangle.line_to(Point::new(56.0, 16.0 + shadow as f64));
+                triangle.line_to(Point::new(24.0, 56.0));
+                triangle.close();
                 painter.draw_path(&triangle, &paint);
             }
         }),
@@ -560,23 +577,13 @@ fn a_frame_admits_what_its_draws_bind() {
             let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
             crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
         }),
-        // Each binds its card and the picture it is composited by.
+        // Each binds its card and the picture it is shown by.
         ("3D scenes of a card", 8, 40, |painter, scenes| {
-            let image = Image::from_rgba8(2, 2, vec![90; 16]);
-            let mut canvas = Canvas::new();
-            for _ in 0..scenes {
-                let card = Card3d::from_image(
-                    image.clone(),
-                    8.0,
-                    8.0,
-                    flui_foundation::geometry::Matrix4::identity(),
-                );
-                let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
-                canvas.draw_card_scene3d(bounds, CardScene3d::new().with_card(card));
-            }
-            let list = canvas.finish();
-            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-            crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
+            scenes_of_a_card(painter, scenes, 0.0);
+        }),
+        // No segment shows one that is turned.
+        ("turned 3D scenes", 8, 40, |painter, scenes| {
+            scenes_of_a_card(painter, scenes, 0.1);
         }),
     ];
     for (kind, fits, too_many, draw) in kinds {

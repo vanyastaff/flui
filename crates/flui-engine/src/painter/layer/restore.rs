@@ -205,6 +205,7 @@ impl FramePainter {
             composite_bounds: region,
             clip_bounds,
             parent_scissor: self.state.current_scissor(),
+            reads: self.compositor.reads(self.size),
         };
         if try_elide_opacity_segment(&mut content.last, group) {
             let is_drawn = composite.group.alpha() > 0.0 && !content.last.is_empty();

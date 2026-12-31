@@ -12,6 +12,8 @@ use std::ops::Range;
 use flui_foundation::geometry::Rect;
 use smallvec::{SmallVec, smallvec};
 
+#[cfg(all(test, feature = "testing"))]
+use crate::record::content_place::place_apart;
 use crate::record::{
     backdrop_share::STARTING_PIXELS,
     batches::SegmentPool,
@@ -101,6 +103,13 @@ impl Sharing<'_> {
             pixels,
             sources: self.sources,
         };
+        #[cfg(all(test, feature = "testing"))]
+        if self.pool.places_contents_apart {
+            for item in &mut items[held.clone()] {
+                self.inside(item, pixels);
+            }
+            return place_apart(items, held, on, self.pool, &mut self.shown);
+        }
         // What lies inside a layer first: with nothing between its segments it is one, which may share.
         for item in &mut items[held.clone()] {
             self.inside(item, pixels);
@@ -312,8 +321,8 @@ fn texels_in(items: &[DrawItem], pixels: PixelBox) -> f64 {
 }
 
 /// Whether `layer` may draw with others: it is composited from its content alone,
-/// which is one segment, by a quad the segment around it can draw, and `on` holds some of it. A mask of a program is
-/// of the whole target. What lies inside the layer, whose quads that segment draws, goes along to the target it draws in.
+/// which is one segment, by a quad the segment around it can draw, and `on` holds some of it. What lies inside the
+/// layer, whose quads that segment draws, goes along to the target it draws in.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     layer.placed_quads(on).is_some()
         && layer.filters.is_empty()
@@ -325,7 +334,6 @@ fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
             DrawItem::PathShadow(op) => op.shown_as.is_some(),
             _ => false,
         })
-        && !layer.final_segment.holds_a_mask()
 }
 
 /// Has `layer` hold its target for others to draw in: the pixels of it that `on` holds, with nothing drawn past them.

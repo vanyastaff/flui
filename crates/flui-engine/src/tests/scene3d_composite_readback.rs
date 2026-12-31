@@ -229,12 +229,11 @@ fn a_sliding_scene_composites_pixel_exact() {
 /// A scene under a moving scale stays between the pixels: at half a pixel across, each
 /// pixel at a cell edge takes both neighbouring texels.
 ///
-/// Red-check: composite every scene with nearest sampling and an edge pixel takes one
-/// texel.
+/// Red-check: place its picture on whole pixels and an edge pixel takes one texel.
 /// ```diff
-/// src/replay/scene3d.rs
-/// -                    foreground_sampling: if op.pixel_exact {
-/// +                    foreground_sampling: if op.pixel_exact || true {
+/// src/replay/scene3d/apart.rs
+/// -[left, top],
+/// +[left.round(), top.round()],
 /// ```
 #[test]
 fn a_scene_under_a_moving_scale_composites_linear() {
