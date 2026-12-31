@@ -3,8 +3,8 @@
 
 use flui_foundation::{LayerFault, LeftOut, RasterCounters, geometry::Rect};
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRectLayer, CrossingLayer, EntryAddress, Layer, PopupView,
-    SceneVersion, TransformLayer,
+    BoundaryContent, Chunk, ClipRectLayer, CrossingLayer, EntryAddress, Layer, PlanePart,
+    PopupView, SceneVersion, TransformLayer,
 };
 use flui_painting::DisplayList;
 use flui_painting::paint::Clip;
@@ -486,13 +486,21 @@ impl Recorder<'_, '_> {
         parts.sort_by_key(|(_, part)| part.place());
         // The room of the walk around this one is in use.
         let mut scratch = WalkScratch::default();
-        for (at, part) in parts {
+        let mut held_texels = 0.0;
+        for (n, &(at, part)) in parts.iter().enumerate() {
             let (plane, picture) = &mut pictures[at];
+            if matches!(picture, PlanePicture::Unrecorded(_))
+                && held_texels >= self.backend.painter().most_held_texels()
+            {
+                *picture = PlanePicture::None;
+            }
             if let PlanePicture::Unrecorded(shown) = *picture {
                 self.backend.painter_mut().begin_picture(shown);
                 walk_scene_with_scratch(version, Some(*plane), self.cull, &mut scratch, self);
                 self.backend.flush_active_transform();
-                *picture = PlanePicture::Held(self.backend.painter_mut().end_picture());
+                let held = self.backend.painter_mut().end_picture();
+                held_texels += held.as_ref().map_or(0.0, HeldPicture::texels);
+                *picture = PlanePicture::Held(held);
             }
             let clips = part.clips().iter().cloned().map(Layer::from);
             let clips: Vec<_> = clips.collect();
@@ -515,6 +523,10 @@ impl Recorder<'_, '_> {
             for clip in clips.iter().rev() {
                 self.backend.exit_layer(clip);
             }
+            let is_the_last = parts[n + 1..].iter().all(|(later, _)| *later != at);
+            if let (true, PlanePicture::Held(Some(held))) = (is_the_last, &pictures[at].1) {
+                held_texels -= held.texels();
+            }
         }
         for (_, picture) in pictures {
             if let PlanePicture::Held(Some(held)) = picture {
@@ -535,7 +547,10 @@ impl Recorder<'_, '_> {
         let first = at.entry.get() + 1;
         let under = address(at.node, first);
         let is_alone = content.scope_end(first) == content.scope_end(at.entry.get());
+        let clips = || layer.parts().iter().flat_map(PlanePart::clips);
         let is_a_picture = is_alone
+            // Such a part is a layer of its own, whose items do not reach the picture of another.
+            && !clips().any(|clip| clip.clip_behavior().saves_layer())
             && (content.effect_layer(under.entry))
                 .is_some_and(|layer| painter.makes_a_picture(layer))
             // The plane is composited in two halves then (ADR-0577 §2).

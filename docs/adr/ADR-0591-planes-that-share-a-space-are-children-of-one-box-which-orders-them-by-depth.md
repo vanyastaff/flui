@@ -123,6 +123,8 @@ wrong at a cut: the contrast audit, two native views, and grouped glass (`docs/g
 
 A plane seen through a camera is a picture before it is composited (ADR-0437), and that picture is drawn once.
 The first part that shows draws it, and each later one shows it again by a quad under the clips of that part.
+It is held until the last of them. Where the pictures held so are as many texels as eight windows, a further
+plane is recorded for each of its parts.
 A plane under no camera is no picture: its draws go straight into the pass of the page, at full sharpness and
 with stripes of subpixels in its text. A picture of it would take a pass and lose both, so it is recorded for
 each of its parts. So is a plane that is composited in two halves around a native view (ADR-0577 §2).

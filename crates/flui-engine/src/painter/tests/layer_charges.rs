@@ -233,3 +233,39 @@ fn a_mixed_draw_is_drawn_in_the_deepest_layer() {
         );
     }
 }
+
+/// A picture of which no part shows gives back what it recorded.
+///
+/// Red-check: leave its charges.
+/// ```diff
+/// src/painter/held_picture.rs
+/// -budget.set_charges(budget.charges().since(picture.charged));
+/// +let _ = (budget, picture.charged);
+/// ```
+#[test]
+fn a_picture_that_is_not_shown_gives_back_what_it_recorded() {
+    let area = Rect::from_xywh(10.0, 10.0, 60.0, 60.0);
+    let mut stage = Stage::new(SIZE);
+    stage
+        .frame(|painter| {
+            let elements = |painter: &FramePainter| painter.current_segment.budget.used_elements();
+            let empty = elements(painter);
+            mesh(painter, area);
+            let before = elements(painter);
+            painter.begin_picture(None);
+            painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
+                sigma_x: 2.0,
+                sigma_y: 2.0,
+                correlation: 0.0,
+                tile_mode: TileMode::Decal,
+            });
+            (0..3).for_each(|_| mesh(painter, area));
+            painter.restore_layer();
+            let held = painter.end_picture().expect("it shows");
+            let recorded = elements(painter) - before;
+            assert!(recorded > before - empty, "{empty}, {before}, {recorded}");
+            painter.forget_picture(held);
+            assert!(elements(painter) - before < before - empty);
+        })
+        .expect("the frame renders");
+}

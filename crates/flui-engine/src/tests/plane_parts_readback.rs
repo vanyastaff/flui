@@ -236,3 +236,127 @@ fn more_parts_take_no_more_passes() {
     };
     assert_eq!([2, 5, 20].map(passes), [passes(1); 3]);
 }
+
+/// A path of five corners, the box from 60, 40 to `right`, 160: no upright box, which would be fitted to
+/// whole pixels.
+fn upright(right: f64, edge: Clip) -> ClipPathLayer {
+    let mut path = Path::new();
+    path.move_to(Point::new(60.0, 40.0));
+    for (x, y) in [(right, 40.0), (right, 160.0), (75.0, 160.0), (60.0, 145.0)] {
+        path.line_to(Point::new(x, y));
+    }
+    path.close();
+    ClipPathLayer::new(path, edge)
+}
+
+/// One plane under a camera that fills most of the window, in one colour.
+fn sheet(color: Color) -> Node {
+    let area = Rect::from_ltrb(-90.0, -90.0, 90.0, 90.0);
+    let map = TransformLayer::at_rest(seen([0.2, 0.3, 0.0], Some(500.0)));
+    let filled = picture(|canvas| canvas.draw_rect(area, &Paint::fill(color.with_alpha(200))));
+    Node(map.into(), vec![filled])
+}
+
+/// Whatever the clip of a part does at its edge, and where it is no clip at all.
+///
+/// Red-check: ask for no more of a picture than the box of its parts, take a part that is a layer of its own
+/// for one that shows a picture, or take a clip that does not cut for one that does.
+/// ```diff
+/// src/painter/held_picture.rs
+/// -region = around.unwrap_or(region);
+/// +let _ = around;
+/// ```
+/// ```diff
+/// src/layers/recorder.rs
+/// -&& !clips().any(|clip| clip.clip_behavior().saves_layer())
+/// +&& clips().count() < usize::MAX
+/// ```
+/// ```diff
+/// ../flui-layer/src/layer/crossing.rs
+/// -.filter(|clip| clip.is_clipping())
+/// ```
+#[test]
+fn a_part_is_cut_as_its_clip_says() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    for edge in [
+        Clip::None,
+        Clip::HardEdge,
+        Clip::AntiAlias,
+        Clip::AntiAliasWithSaveLayer,
+    ] {
+        let part = |place, right| PlanePart::new(place, vec![upright(right, edge)]);
+        let planes = vec![
+            (sheet(Color::RED), vec![part(0, 100.4), part(2, 100.4)]),
+            (sheet(Color::BLUE), vec![part(1, 120.4)]),
+        ];
+        let [one, each] = both_ways(planes).map(|nodes| drawn(&renderer, nodes).0);
+        let worst = one
+            .iter()
+            .zip(&each)
+            .map(|(one, other)| one.abs_diff(*other));
+        assert!(worst.max() <= Some(2), "{edge:?}");
+    }
+}
+
+/// The picture of a plane is no layer that a caller nested: a space is drawn in as many as before.
+///
+/// Red-check: count it.
+/// ```diff
+/// src/painter/held_picture.rs
+/// -self.compositor.gather_a_picture();
+/// ```
+#[test]
+fn a_space_is_drawn_as_deep_as_a_plane_alone() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let part = |place| PlanePart::new(place, vec![upright(110.0, Clip::HardEdge)]);
+    let [space, _] = both_ways(vec![(sheet(Color::RED), vec![part(0), part(1)])]);
+    let nested = (0..63).fold(space, |inside, _| {
+        vec![Node(OpacityLayer::new(0.99).into(), inside)]
+    });
+    let _ = drawn(&renderer, nested);
+}
+
+/// No more pictures are held at once than eight windows of them: a plane past those is drawn for each part.
+///
+/// Red-check: hold them all.
+/// ```diff
+/// src/layers/recorder.rs
+/// -&& held_texels >= self.backend.painter().most_held_texels()
+/// +&& held_texels < 0.0
+/// ```
+#[test]
+fn pictures_of_many_planes_are_not_all_held() {
+    let Some(renderer) = renderer_or_skip() else {
+        return;
+    };
+    let passes = |parts: u32| {
+        let planes = (0..16).map(|n| {
+            let color = Color::rgb(90, 120, 15 * n as u8).with_alpha(60);
+            let area = Rect::from_ltrb(-300.0, -300.0, 300.0, 300.0);
+            let filled = picture(|canvas| canvas.draw_rect(area, &Paint::fill(color)));
+            let map = TransformLayer::at_rest(seen([0.1, 0.02 * f64::from(n), 0.0], Some(900.0)));
+            let parts = (0..parts).map(|part| {
+                let top = f64::from(part * SIDE) / f64::from(parts);
+                let strip = Rect::from_ltrb(0.0, top, f64::from(SIDE), f64::from(SIDE));
+                let strip = ClipPathLayer::hard_edge(Path::rectangle(strip));
+                PlanePart::new(part * 16 + n, vec![strip])
+            });
+            (Node(map.into(), vec![filled]), parts.collect())
+        });
+        both_ways(planes.collect()).map(|nodes| drawn(&renderer, nodes))
+    };
+    let [one, each] = passes(2);
+    let worst = (one.0.iter().zip(&each.0)).map(|(one, other)| one.abs_diff(*other));
+    assert!(worst.max() <= Some(2));
+    let whole = passes(1)[0].1;
+    assert!(
+        whole < one.1 && one.1 < each.1,
+        "{whole}, {}, {}",
+        one.1,
+        each.1
+    );
+}

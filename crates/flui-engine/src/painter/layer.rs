@@ -290,7 +290,7 @@ impl FramePainter {
         let composite = half.map_or(composite, |half| {
             GroupComposite::new(composite.alpha(), half.blend())
         });
-        if self.suppressed_layer_depth != 0 || self.compositor.depth() >= 64 {
+        if self.suppressed_layer_depth != 0 || self.compositor.nested() >= 64 {
             self.suppressed_layer_depth = self.suppressed_layer_depth.saturating_add(1);
             self.current_segment
                 .budget
@@ -298,7 +298,7 @@ impl FramePainter {
                     resource: "effect nesting",
                     requested: self
                         .compositor
-                        .depth()
+                        .nested()
                         .saturating_add(self.suppressed_layer_depth),
                     limit: 64,
                 });
@@ -308,7 +308,7 @@ impl FramePainter {
     }
 
     /// Opens a layer whatever the depth it opens at.
-    fn open_layer(
+    pub(super) fn open_layer(
         &mut self,
         bounds: Option<Rect<f64>>,
         composite: GroupComposite,
@@ -360,6 +360,7 @@ impl FramePainter {
             image_filter,
             composite_clip,
             half,
+            gathers_a_picture: false,
             reads,
         });
     }

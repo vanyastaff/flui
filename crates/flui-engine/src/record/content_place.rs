@@ -31,7 +31,8 @@ use super::{
 /// attachment has pixels at the most, or those of one content; of shadows the tiles are counted, whose
 /// sheet may leave as many empty ([`lay_out`](super::sheet_layout::lay_out)). A target that several layers
 /// draw in comes beside them where a later segment shows it again: those that waited for a layer when that
-/// segment began, which `layer_share` bounds.
+/// segment began, which `layer_share` bounds. So does a picture shown in parts until its last part, which
+/// `FramePainter::most_held_texels` bounds.
 /// The pictures of the 3D scenes prepared ahead of the walk are held beside them all.
 pub(crate) fn place_contents(
     items: &mut Vec<DrawItem>,

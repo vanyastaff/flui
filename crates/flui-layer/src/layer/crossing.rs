@@ -87,6 +87,7 @@ impl CrossingLayer {
     pub fn over_its_parts(&self) -> Option<Rect<f64>> {
         let left = |part: &PlanePart| {
             (part.clips.iter())
+                .filter(|clip| clip.is_clipping())
                 .map(ClipPathLayer::bounds)
                 .reduce(|left, clip| left.intersect(&clip).unwrap_or(Rect::ZERO))
         };

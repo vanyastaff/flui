@@ -6,6 +6,7 @@ use flui_layer::{GroupComposite, Layer};
 
 use super::{FramePainter, image_filter::intersect_composite_clip, layer::LayerFilters};
 use crate::record::{
+    budget::Charges,
     command_ir::{DrawItem, FilterOp, LayerFilterChain, PictureId, PicturePart},
     plane_map::PlaneMap,
 };
@@ -19,6 +20,16 @@ pub(crate) struct HeldPicture {
     output: Rect<f64>,
     /// [`FilterOp::content_bounds`].
     content: Rect<f64>,
+    /// How many texels it holds until its last part shows.
+    texels: f64,
+    /// What recording it charged.
+    charged: Charges,
+}
+
+impl HeldPicture {
+    pub(crate) const fn texels(&self) -> f64 {
+        self.texels
+    }
 }
 
 impl FramePainter {
@@ -32,13 +43,29 @@ impl FramePainter {
         matches!(PlaneMap::of(&matrix), PlaneMap::Projective(_))
     }
 
+    /// How many texels the pictures of one space may hold before a plane is recorded for each part instead:
+    /// room for six that fill the window, as many as one circle is cut into (ADR-0591 §2), and two more.
+    pub(crate) fn most_held_texels(&self) -> f64 {
+        8.0 * f64::from(self.size.0) * f64::from(self.size.1)
+    }
+
     /// Records what follows, one layer that [`Self::makes_a_picture`], as a picture until [`Self::end_picture`]. No more
     /// than `shown` of it, in the space around it, is asked for, where that is given.
     pub(crate) fn begin_picture(&mut self, shown: Option<Rect<f64>>) {
-        let region = self.composite_region(shown);
+        let mut region = self.composite_region(shown);
+        if !region.is_empty() {
+            // The smooth edge of a part reaches into the pixels it ends in.
+            let around = region.inflate(1.0, 1.0).intersect(&self.clip_bounds());
+            region = around.unwrap_or(region);
+        }
         let filters = LayerFilters::Color(LayerFilterChain::new());
         let whole = GroupComposite::IDENTITY.isolated();
-        self.save_layer_impl(Some(region), whole, filters, None);
+        if self.suppressed_layer_depth != 0 {
+            self.save_layer_impl(Some(region), whole, filters, None);
+            return;
+        }
+        self.open_layer(Some(region), whole, filters, None, None);
+        self.compositor.gather_a_picture();
     }
 
     /// Ends the picture [`Self::begin_picture`] began, and answers it; `None` where nothing of it can show.
@@ -62,15 +89,17 @@ impl FramePainter {
                 return None;
             }
         };
-        self.current_segment
-            .budget
-            .set_charges(last.budget.charges());
+        let (around, all) = (self.current_segment.budget.charges(), last.budget.charges());
+        self.current_segment.budget.set_charges(all);
         self.park_unused(last);
         self.pictures += 1;
+        let (width, height) = op.makes().size();
         Some(HeldPicture {
             id: PictureId(self.pictures),
             output: op.output_support,
             content: op.content_bounds,
+            texels: f64::from(width) * f64::from(height),
+            charged: all.since(around),
             op: Some(op),
         })
     }
@@ -108,7 +137,12 @@ impl FramePainter {
 
     /// Gives back what draws `picture` where no part of it showed.
     pub(crate) fn forget_picture(&mut self, picture: HeldPicture) {
-        let undrawn = picture.op.map(DrawItem::Filter);
-        self.segment_pool.recycle_draw_items(undrawn);
+        let Some(undrawn) = picture.op else {
+            return;
+        };
+        self.segment_pool
+            .recycle_draw_items([DrawItem::Filter(undrawn)]);
+        let budget = &mut self.current_segment.budget;
+        budget.set_charges(budget.charges().since(picture.charged));
     }
 }
