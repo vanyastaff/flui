@@ -70,8 +70,8 @@ fn arrange(run: &mut FrameRun, name: &'static str, edit: impl FnOnce(&mut Semant
     run.owner_mut().mark_needs_layout(id);
 }
 
-fn shown_down_to(bottom: f64) -> Option<Rect<f64>> {
-    Some(Rect::from_ltrb(0.0, -100.0, 200.0, bottom))
+fn shown_down_to(bottom: f64) -> Rect<f64> {
+    Rect::from_ltrb(0.0, -100.0, 200.0, bottom)
 }
 
 fn lay_out(run: &mut FrameRun, name: &'static str, side: f64) {
@@ -159,7 +159,7 @@ fn layouts_at_random_are_what_a_whole_walk_publishes() {
                     0 => {
                         let bottom = [35.0, 40.0, 60.0, 500.0][next(4) as usize];
                         edit_container(&mut run, "holder", |holder| {
-                            holder.paint_clip = shown_down_to(bottom);
+                            holder.paint_clip = Some(shown_down_to(bottom));
                         });
                     }
                     1 => mark(
@@ -177,7 +177,9 @@ fn layouts_at_random_are_what_a_whole_walk_publishes() {
                     }
                     4 => {
                         let bottom = [35.0, 60.0, 500.0][next(3) as usize];
-                        arrange(&mut run, holds, |it| it.paint_clip = shown_down_to(bottom));
+                        arrange(&mut run, holds, |it| {
+                            it.paint_clip = Some(shown_down_to(bottom));
+                        });
                     }
                     5 => {
                         let left_out = next(2) as usize;
