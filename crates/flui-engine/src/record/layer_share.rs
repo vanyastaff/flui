@@ -113,9 +113,6 @@ impl Sharing<'_> {
         // What lies inside a layer first: with nothing between its segments it is one, which may share.
         for item in &mut items[held.clone()] {
             self.inside(item, pixels);
-            if let DrawItem::OpacityLayer(layer) = item {
-                layer.color_in_its_quad(on);
-            }
         }
         share_in(items, held.clone(), on, None);
         for item in &mut items[held.clone()] {
@@ -325,7 +322,6 @@ fn texels_in(items: &[DrawItem], pixels: PixelBox) -> f64 {
 /// layer, whose quads that segment draws, goes along to the target it draws in.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
     layer.placed_quads(on).is_some()
-        && layer.filters.is_empty()
         && pixels_of(layer.target()).meets(on.pixels)
         && layer.items.iter().all(|item| match item {
             DrawItem::OpacityLayer(inner) => !inner.shown_as.is_empty(),

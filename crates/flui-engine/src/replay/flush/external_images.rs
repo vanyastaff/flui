@@ -18,12 +18,13 @@ use crate::{
     pipelines::{
         external_yuv::{YuvConversionKey, conversion_buffer},
         samplers,
-        textures::{TextureCompositeKey, texture_bind_group},
+        textures::{ChainedQuadKey, TextureCompositeKey, texture_bind_group},
         variants::BlendKey,
     },
     record::{
         clip_chain::ClipForm,
         command_ir::{DrawSegment, ExternalImage, ExternalSource, ShownBackdrop, ShownContent},
+        image_source::QuadFilter,
         instancing::TextureInstance,
         texel_map::TexelMap,
     },
@@ -94,6 +95,8 @@ impl ShownImage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuadShader {
     Texels(TexelRoute),
+    /// The texels of a texture made in the frame, through several colour filters.
+    Chained,
     /// The two planes of a Y'CbCr image.
     Yuv,
     /// A pane of glass over its backdrop.
@@ -429,6 +432,8 @@ impl ExternalImages {
             QuadShader::Lens
         } else if shown.reads_beneath {
             QuadShader::Reading
+        } else if matches!(image.filter, Some(QuadFilter::Chain(_))) {
+            QuadShader::Chained
         } else {
             QuadShader::Texels(TexelRoute::Sampled)
         };
@@ -470,12 +475,15 @@ impl GpuReplay {
         // What can be refused comes first, so that a refusal leaves no quad in the shared batch.
         let beneath = self.make_room_beneath(segment, ctx)?;
         self.external_images.bind(images, beneath.as_ref(), ctx)?;
-        let filters = ImageFilters::upload(
-            images.iter().map(|image| image.filter),
-            ctx.device,
-            &ctx.pipelines.image_filter_layout,
-            ctx.resources,
-        )?;
+        let filters =
+            ImageFilters::upload(images.iter().map(|image| image.filter.as_ref()), |filter| {
+                let pipelines = &ctx.pipelines;
+                let layouts = [
+                    &pipelines.image_filter_layout,
+                    &pipelines.quad_filters_layout,
+                ];
+                filter.upload(ctx.device, layouts.map(|layout| &**layout), ctx.resources)
+            })?;
 
         self.texture_batch.clear();
         for (image, shown) in images.iter().zip(&self.external_images.shown) {
@@ -527,7 +535,7 @@ impl GpuReplay {
             (
                 self.external_images.read_through(at, image),
                 blend,
-                image.filter,
+                image.filter.as_ref(),
                 image.scissor,
             )
         };
@@ -555,6 +563,14 @@ impl GpuReplay {
                                 blend,
                                 route,
                                 filtered: filter.is_some(),
+                                samples,
+                                depth_use,
+                            },
+                        ),
+                        QuadShader::Chained => pipelines.chained_quad(
+                            device,
+                            ChainedQuadKey {
+                                blend,
                                 samples,
                                 depth_use,
                             },

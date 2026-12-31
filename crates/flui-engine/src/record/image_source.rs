@@ -1,16 +1,21 @@
 //! Decoded image filter parameters, shared by recording and both replay paths.
 
+use std::sync::Arc;
+
 use flui_painting::{
     paint::{BlendMode, ColorFilter, ColorMatrix},
     styling::Color,
 };
+use smallvec::SmallVec;
 
 use crate::{
     device::domain::PreparedCost,
     device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
     record::command_ir::{GammaDirection, ImageFilterPass, LayerFilter, LayerFilterChain},
     resources::GpuResources,
-    resources::uniform_pool::{DynamicUniformBinding, IMAGE_FILTER_UNIFORM_BYTES, RingBlock},
+    resources::uniform_pool::{
+        DynamicUniformBinding, IMAGE_FILTER_UNIFORM_BYTES, QUAD_FILTERS_UNIFORM_BYTES, RingBlock,
+    },
 };
 
 /// A uniform is also the batch identity: two draws only share a batch when all
@@ -137,13 +142,7 @@ impl ImageSourceFilter {
         value: &mut generated::image_source_filter_layout::ImageSourceFilter,
         matrix: &ColorMatrix,
     ) {
-        let matrix = matrix.values();
-        for row in 0..4 {
-            for column in 0..4 {
-                value.matrix[column][row] = matrix[row * 5 + column];
-            }
-            value.offset[row] = matrix[row * 5 + 4];
-        }
+        (value.matrix, value.offset) = columns_of(matrix);
     }
 
     /// Combines an interpolated premultiplied image sample (the source) with
@@ -164,6 +163,16 @@ impl ImageSourceFilter {
         layout: &wgpu::BindGroupLayout,
         resources: &mut GpuResources,
     ) -> crate::error::Result<DynamicUniformBinding> {
+        Self::admit(device, resources)?;
+        Ok(resources.uniform_pool_mut().alloc_block(
+            RingBlock::ImageFilter,
+            bytemuck::bytes_of(&self.0),
+            layout,
+        ))
+    }
+
+    /// Charges the upload of a filter, and refuses a `device` that cannot build the pipelines of one.
+    fn admit(device: &wgpu::Device, resources: &mut GpuResources) -> crate::error::Result<()> {
         for (resource, requested, limit) in Self::needs(device) {
             if requested > limit {
                 return Err(crate::Error::PreparedResourceLimit {
@@ -174,10 +183,103 @@ impl ImageSourceFilter {
             }
         }
         resources.reserve_prepared(PreparedCost::objects(1))?;
+        Ok(())
+    }
+
+    /// What `filters` do one after another: a blend and the matrix after it are one stage.
+    fn stages_of(mut filters: &[LayerFilter]) -> SmallVec<[Self; 2]> {
+        let mut stages = SmallVec::new();
+        while let [first, rest @ ..] = filters {
+            filters = rest;
+            stages.push(match (*first, rest) {
+                (
+                    LayerFilter::Mode { color, blend_mode },
+                    [LayerFilter::ColorMatrix(matrix), after @ ..],
+                ) => {
+                    filters = after;
+                    Self::mode_then_matrix(color, blend_mode, matrix)
+                }
+                (LayerFilter::Mode { color, blend_mode }, _) => Self::mode(color, blend_mode),
+                (LayerFilter::ColorMatrix(matrix), _) => Self::matrix(&matrix),
+                (LayerFilter::Gamma(direction), _) => Self::gamma(direction),
+            });
+        }
+        stages
+    }
+}
+
+/// The columns of `matrix` as a shader multiplies by them, and what it adds.
+pub(crate) fn columns_of(matrix: &ColorMatrix) -> ([[f32; 4]; 4], [f32; 4]) {
+    let rows = matrix.values();
+    let column = |column: usize| std::array::from_fn(|row| rows[row * 5 + column]);
+    (std::array::from_fn(column), column(4))
+}
+
+/// The most filters one quad applies, which `image_source_filters.wgsl` has room for.
+pub(crate) const MOST_QUAD_FILTERS: usize = 16;
+
+const _: () = assert!(super::filter_chain::MAX_STEPS <= MOST_QUAD_FILTERS);
+
+/// What the texels of a layer, of a filter's picture or of a backdrop pass through in the quad that shows them.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum QuadFilter {
+    One(ImageSourceFilter),
+    /// Several, in their order: at most [`MOST_QUAD_FILTERS`].
+    Chain(Arc<[ImageSourceFilter]>),
+}
+
+/// Matches `ImageSourceFilters` in `shaders/image_source_filters.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FilterStages {
+    count: u32,
+    _pad: [u32; 3],
+    stages: [generated::image_source_filter_layout::ImageSourceFilter; MOST_QUAD_FILTERS],
+}
+
+const _: () = {
+    assert!(size_of::<FilterStages>() as u64 == QUAD_FILTERS_UNIFORM_BYTES);
+    assert!(std::mem::offset_of!(FilterStages, stages) == 16);
+};
+
+impl QuadFilter {
+    /// `None` of no stage.
+    fn of(stages: &[ImageSourceFilter]) -> Option<Self> {
+        debug_assert!(
+            stages.len() <= MOST_QUAD_FILTERS,
+            "BUG: {} colour filters in one quad",
+            stages.len()
+        );
+        match stages {
+            [] => None,
+            [only] => Some(Self::One(*only)),
+            _ => Some(Self::Chain(stages.into())),
+        }
+    }
+
+    /// Uploads the filter for a draw that binds it at group 3, by the layout of its kind among `one` and `chain`.
+    pub(crate) fn upload(
+        &self,
+        device: &wgpu::Device,
+        [one, chain]: [&wgpu::BindGroupLayout; 2],
+        resources: &mut GpuResources,
+    ) -> crate::error::Result<DynamicUniformBinding> {
+        let stages = match self {
+            Self::One(filter) => return filter.upload(device, one, resources),
+            Self::Chain(stages) => stages,
+        };
+        ImageSourceFilter::admit(device, resources)?;
+        let mut value = FilterStages::zeroed();
+        value.count = stages.len() as u32;
+        for (place, ImageSourceFilter(stage)) in value.stages.iter_mut().zip(stages.iter()) {
+            *place = *stage;
+        }
+        // The shader reads `count` stages and no more.
+        let written = std::mem::offset_of!(FilterStages, stages) + size_of_val(&**stages);
         Ok(resources.uniform_pool_mut().alloc_block(
-            RingBlock::ImageFilter,
-            bytemuck::bytes_of(&self.0),
-            layout,
+            RingBlock::QuadFilters,
+            &bytemuck::bytes_of(&value)[..written],
+            chain,
         ))
     }
 }
@@ -186,13 +288,14 @@ impl ImageSourceFilter {
 /// the colour of its paint.
 ///
 /// A filter that comes to a product with one colour is that colour in the draw's own data, so the
-/// draw binds no filter and joins its neighbours' (ADR-0501 §4). The rest is [`Self::filter`].
+/// draw binds no filter and joins its neighbours' (ADR-0501 §4). The rest is [`Self::filter`]: one of a
+/// decoded image, and of a texture made in the frame a [`QuadFilter`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ImageColoring {
+pub(crate) struct ImageColoring<F = ImageSourceFilter> {
     /// Whether the sample gives its alpha alone, in all four channels.
     pub(crate) alpha_only: bool,
     /// The filter the sample, or its alpha, passes through before the product.
-    pub(crate) filter: Option<ImageSourceFilter>,
+    pub(crate) filter: Option<F>,
     /// The premultiplied colour it is multiplied by.
     pub(crate) tint: [f32; 4],
 }
@@ -241,7 +344,9 @@ impl ImageColoring {
         };
         painted.through(product, || ImageSourceFilter::sprite_blend(sprite, mode))
     }
+}
 
+impl<F> ImageColoring<F> {
     /// A quad that shows its texture times the premultiplied `tint`.
     pub(crate) fn tinted(tint: [f32; 4]) -> Self {
         Self {
@@ -257,69 +362,6 @@ impl ImageColoring {
         tint: [1.0; 4],
     };
 
-    /// A quad that shows its texture through `matrix`.
-    pub(crate) fn through_matrix(matrix: &ColorMatrix) -> Self {
-        Self {
-            filter: Some(ImageSourceFilter::matrix(matrix)),
-            ..Self::PLAIN
-        }
-    }
-
-    /// Takes from the end of `passes`, those of a pane, the matrix of colours its quad applies: the copy of the
-    /// backdrop holds every pixel the pane writes, so a matrix with no pass before it may colour transparency too.
-    pub(crate) fn take_matrix_of_a_pane(
-        passes: &mut smallvec::SmallVec<[ImageFilterPass; 1]>,
-    ) -> Option<Self> {
-        if let [ImageFilterPass::ColorMatrix(matrix)] = passes.as_slice() {
-            let coloring = Self::through_matrix(matrix);
-            passes.clear();
-            return Some(coloring);
-        }
-        Self::take_matrix_of(passes)
-    }
-
-    /// Takes from the end of `passes` the matrix of colours one quad applies to what the passes before it make,
-    /// `None` where they end with another or it is the only one. A matrix that colours transparency reads past what
-    /// they hold.
-    pub(crate) fn take_matrix_of<A: smallvec::Array<Item = ImageFilterPass>>(
-        passes: &mut smallvec::SmallVec<A>,
-    ) -> Option<Self> {
-        let [_, .., ImageFilterPass::ColorMatrix(matrix)] = passes.as_slice() else {
-            return None;
-        };
-        if matrix.modifies_transparent_black() {
-            return None;
-        }
-        let coloring = Self::through_matrix(matrix);
-        passes.pop();
-        Some(coloring)
-    }
-
-    /// Takes from the end of `filters`, those of a whole layer, what one quad does to the texels it
-    /// shows: the last, and with a matrix a blend before it. The rest run in passes.
-    pub(crate) fn take_last_of(filters: &mut LayerFilterChain) -> Self {
-        let (product, filter) = match filters.pop() {
-            None => return Self::PLAIN,
-            // A layer of a window with headroom holds colours past 1.0.
-            Some(LayerFilter::Mode { color, blend_mode }) => (
-                Product::of_destination(color, blend_mode, true),
-                ImageSourceFilter::mode(color, blend_mode),
-            ),
-            Some(LayerFilter::ColorMatrix(matrix)) => {
-                let filter = if let Some(&LayerFilter::Mode { color, blend_mode }) = filters.last()
-                {
-                    filters.pop();
-                    ImageSourceFilter::mode_then_matrix(color, blend_mode, &matrix)
-                } else {
-                    ImageSourceFilter::matrix(&matrix)
-                };
-                (None, filter)
-            }
-            Some(LayerFilter::Gamma(direction)) => (None, ImageSourceFilter::gamma(direction)),
-        };
-        Self::PLAIN.through(product, || filter)
-    }
-
     /// This at `opacity`.
     pub(crate) fn faded(self, opacity: f32) -> Self {
         Self {
@@ -328,7 +370,7 @@ impl ImageColoring {
         }
     }
 
-    fn through(self, product: Option<Product>, filter: impl FnOnce() -> ImageSourceFilter) -> Self {
+    fn through(self, product: Option<Product>, filter: impl FnOnce() -> F) -> Self {
         match product {
             Some(Product { alpha_only, factor }) => Self {
                 alpha_only,
@@ -340,6 +382,66 @@ impl ImageColoring {
                 ..self
             },
         }
+    }
+}
+
+impl ImageColoring<QuadFilter> {
+    /// What the quad that shows a layer does to its texels: all of the layer's `filters`, in their order.
+    pub(crate) fn of_layer(filters: &LayerFilterChain) -> Self {
+        let mut filters = filters.as_slice();
+        let (mut alpha_only, mut tint) = (false, [1.0; 4]);
+        if let [before @ .., LayerFilter::Mode { color, blend_mode }] = filters {
+            // A layer of a window with headroom holds colours past 1.0, and what a filter makes does not.
+            let product = Product::of_destination(*color, *blend_mode, before.is_empty());
+            // The alpha is taken before the filters, and the tint after them.
+            if let Some(product) = product.filter(|one| before.is_empty() || !one.alpha_only) {
+                (alpha_only, tint) = (product.alpha_only, product.factor);
+                filters = before;
+            }
+        }
+        Self {
+            alpha_only,
+            filter: QuadFilter::of(&ImageSourceFilter::stages_of(filters)),
+            tint,
+        }
+    }
+
+    fn through_matrices(matrices: &[ImageFilterPass]) -> Option<Self> {
+        let stages = matrices.iter().map(|pass| match pass {
+            ImageFilterPass::ColorMatrix(matrix) => ImageSourceFilter::matrix(matrix),
+            _ => panic!("BUG: a quad applies matrices of colours, not {pass:?}"),
+        });
+        let filter = Some(QuadFilter::of(&stages.collect::<SmallVec<[_; 2]>>())?);
+        Some(Self {
+            filter,
+            ..Self::PLAIN
+        })
+    }
+
+    /// Takes from the end of `passes`, those of a pane, the matrices of colours its quad applies: the copy of the
+    /// backdrop holds every pixel the pane writes, so with no other pass before them they may colour transparency too.
+    pub(crate) fn take_matrices_of_a_pane(
+        passes: &mut SmallVec<[ImageFilterPass; 1]>,
+    ) -> Option<Self> {
+        if (passes.iter()).all(|pass| matches!(pass, ImageFilterPass::ColorMatrix(_))) {
+            let coloring = Self::through_matrices(passes);
+            passes.clear();
+            return coloring;
+        }
+        Self::take_matrices_of(passes)
+    }
+
+    /// Takes from the end of `passes` the matrices of colours one quad applies to what the passes before them
+    /// make, `None` where they end with another. A matrix that colours transparency reads past what they hold, so
+    /// it stays a pass, and those before it do.
+    pub(crate) fn take_matrices_of<A: smallvec::Array<Item = ImageFilterPass>>(
+        passes: &mut SmallVec<A>,
+    ) -> Option<Self> {
+        let is_the_quads = |pass: &ImageFilterPass| matches!(pass, ImageFilterPass::ColorMatrix(matrix) if !matrix.modifies_transparent_black());
+        let last_pass = passes.iter().rposition(|pass| !is_the_quads(pass))?;
+        let coloring = Self::through_matrices(&passes[last_pass + 1..])?;
+        passes.truncate(last_pass + 1);
+        Some(coloring)
     }
 }
 
@@ -399,15 +501,28 @@ const _: () = assert!(
 
 /// The group an image's colour filter is bound at.
 pub(crate) fn layout(gpu: PipelineDevice<'_>) -> GroupLayout {
-    gpu.bind_group_layout(
+    layout_of(
+        gpu,
         "Image Source Filter Layout",
+        IMAGE_FILTER_UNIFORM_BYTES,
+    )
+}
+
+/// The group a quad's chain of colour filters is bound at.
+pub(crate) fn chain_layout(gpu: PipelineDevice<'_>) -> GroupLayout {
+    layout_of(gpu, "Quad Filters Layout", QUAD_FILTERS_UNIFORM_BYTES)
+}
+
+fn layout_of(gpu: PipelineDevice<'_>, label: &'static str, bytes: u64) -> GroupLayout {
+    gpu.bind_group_layout(
+        label,
         &[wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: true,
-                min_binding_size: std::num::NonZeroU64::new(IMAGE_FILTER_UNIFORM_BYTES),
+                min_binding_size: std::num::NonZeroU64::new(bytes),
             },
             count: None,
         }],

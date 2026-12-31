@@ -1,11 +1,11 @@
-//! GPU readback equivalence and render-pass reduction tests for the fused
-//! multi-stage [`LayerFilterChain`] pass (`filters::color_chain`).
+//! GPU readback equivalence and render-pass tests of a layer's
+//! [`LayerFilterChain`], which the quad that shows the layer applies.
 //!
-//! Each test renders a multi-stage chain through the fused `color_chain` path
+//! Each test renders a multi-stage chain in one quad
 //! and compares every pixel against an unfused reference that nests one
 //! single-stage `save_layer_with_filter` per filter, verifying:
 //! - pixel equivalence (`<= 1` LSB on `Rgba8Unorm`, `<= 1 / 255` on `Rgba16Float`),
-//! - `GpuWork::render_passes` reduction for 2, 4, 8, and 10 stage chains,
+//! - no pass of their own for 2, 4, 8 and 10 stages,
 //! - transparent pixels and non-transparent-preserving filters,
 //! - all 29 Porter-Duff and W3C blend modes,
 //! - out-of-gamut / HDR `Rgba16Float` inputs, and
@@ -212,7 +212,7 @@ fn ten_stage_mixed_chain() -> Vec<LayerFilter> {
 }
 
 #[test]
-fn fused_color_filter_chains_match_unfused_and_reduce_render_passes() {
+fn color_filter_chains_match_unfused_and_take_no_pass() {
     let (device, queue) = crate::tests::support::test_device_and_queue("ColorChain Equivalence");
     let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
@@ -232,7 +232,7 @@ fn fused_color_filter_chains_match_unfused_and_reduce_render_passes() {
         draw_test_quadrants,
     );
 
-    for &(len, expected_filter_passes) in &[(2usize, 1u64), (4, 1), (8, 1), (10, 2)] {
+    for len in [2usize, 4, 8, 10] {
         let slice = &full[..len];
         let (fused_px, fused_work) = render_chain_rgba8(
             &mut painter,
@@ -258,10 +258,9 @@ fn fused_color_filter_chains_match_unfused_and_reduce_render_passes() {
             1,
         );
 
-        let expected_passes = one_stage_work.render_passes + expected_filter_passes;
         assert_eq!(
-            fused_work.render_passes, expected_passes,
-            "the {len}-stage chain but for its last filter must emit {expected_filter_passes} fused filter pass(es) \
+            fused_work.render_passes, one_stage_work.render_passes,
+            "the {len}-stage chain takes no pass \
              (1-stage baseline={one_stage_work:?}, fused={fused_work:?})"
         );
         assert!(
@@ -561,7 +560,7 @@ fn quadrant_picture() -> flui_painting::DisplayList {
 }
 
 #[test]
-fn production_nested_color_filter_layers_collapse_and_fuse_into_one_pass() {
+fn production_nested_color_filter_layers_are_one_quads() {
     use flui_layer::SceneBuilder;
     use flui_painting::paint::ColorFilter;
 
@@ -628,15 +627,14 @@ fn production_nested_color_filter_layers_collapse_and_fuse_into_one_pass() {
         1,
     );
     assert_eq!(
-        nested_work.render_passes,
-        one_work.render_passes + 1,
-        "4 nested ColorFilterLayers must collapse, the first 3 into one pass and the last into the quad \
+        nested_work.render_passes, one_work.render_passes,
+        "4 nested ColorFilterLayers must collapse into the quad of one \
          (1-stage={one_work:?}, nested-4={nested_work:?})"
     );
 }
 
 #[test]
-fn production_composed_color_matrix_image_filter_fuses_into_one_pass() {
+fn production_composed_color_matrix_image_filter_takes_no_pass() {
     use flui_layer::SceneBuilder;
     use flui_painting::paint::{ColorAdjustment, ImageFilter};
 
@@ -699,9 +697,8 @@ fn production_composed_color_matrix_image_filter_fuses_into_one_pass() {
         1,
     );
     assert_eq!(
-        compose_work.render_passes,
-        one_work.render_passes + 1,
-        "ImageFilter::Compose of 3 colour matrices must fuse the first 2 into 1 filter pass \
+        compose_work.render_passes, one_work.render_passes,
+        "ImageFilter::Compose of 3 colour matrices must take no filter pass \
          (1-stage={one_work:?}, compose-3={compose_work:?})"
     );
 }

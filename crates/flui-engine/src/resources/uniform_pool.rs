@@ -60,6 +60,10 @@ pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4512;
 /// `record::image_source` lays out and asserts.
 pub(crate) const IMAGE_FILTER_UNIFORM_BYTES: u64 = 112;
 
+/// Size in bytes of `ImageSourceFilters` (`image_source_filters.wgsl`), which
+/// `record::image_source` lays out and asserts.
+pub(crate) const QUAD_FILTERS_UNIFORM_BYTES: u64 = 1808;
+
 /// Initial ring capacity (64 KiB = 256 aligned 256-byte slots): four clip tables, each bound
 /// whole.
 const INITIAL_RING_CAPACITY: u64 = 64 * 1024;
@@ -136,10 +140,13 @@ pub(crate) enum RingBlock {
     BackgroundClear,
     /// The colour filter of an image, `ImageSourceFilter`.
     ImageFilter,
+    /// The colour filters of a quad that shows a layer, a filter's picture or a backdrop,
+    /// `ImageSourceFilters`, of which a draw writes the stages it has.
+    QuadFilters,
 }
 
 impl RingBlock {
-    const COUNT: usize = 9;
+    const COUNT: usize = 10;
 
     /// The bytes the shader declares, which the binding covers.
     const fn size(self) -> u64 {
@@ -153,6 +160,7 @@ impl RingBlock {
             Self::ProgramHost => PROGRAM_HOST_UNIFORM_BYTES,
             Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
             Self::ImageFilter => IMAGE_FILTER_UNIFORM_BYTES,
+            Self::QuadFilters => QUAD_FILTERS_UNIFORM_BYTES,
         }
     }
 
@@ -167,6 +175,7 @@ impl RingBlock {
             Self::ProgramHost => "Dynamic Program Host Bind Group",
             Self::BackgroundClear => "Dynamic Background Clear Bind Group",
             Self::ImageFilter => "Dynamic Image Filter Bind Group",
+            Self::QuadFilters => "Dynamic Quad Filters Bind Group",
         }
     }
 }

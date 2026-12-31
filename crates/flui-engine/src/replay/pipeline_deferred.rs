@@ -11,7 +11,7 @@ use crate::{
         effects::GradientKind,
         fragment_program::FillOutput,
         runs::{EarlyZPipeline, RunPipeline},
-        textures::TextureCompositeKey,
+        textures::{ChainedQuadKey, TextureCompositeKey},
         variants::{BlendKey, ShapeGeometry, needs_portable},
     },
     record::image_source::ImageSourceFilter,
@@ -40,6 +40,9 @@ pub(crate) enum DeferredPipeline {
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at this count and stroke
     /// depth.
     ExternalYuv(Samples, DepthUse),
+    /// A quad that applies several colour filters under `SrcOver`. One under another mode, a half of a layer with
+    /// a native view, is built as a frame asks: next to no layer is.
+    ChainedQuad(ChainedQuadKey),
     /// A pane of glass that bends its backdrop, in a pass of these samples and stroke depth.
     Lens(Samples, DepthUse),
     /// A quad mixed with a copy of what is under it, in a pass of these samples and stroke depth.
@@ -227,6 +230,14 @@ impl DeferredPipeline {
         })
     }
 
+    const fn chained(blend: BlendKey, (samples, depth_use): (Samples, DepthUse)) -> Self {
+        Self::ChainedQuad(ChainedQuadKey {
+            blend,
+            samples,
+            depth_use,
+        })
+    }
+
     /// The entry that stands for every one that draws with this one's shaders: two entries with
     /// the same answer differ in the state of their pipelines or in a constant ([`Self::reads_no_clip`]), or
     /// one draws with the other's and some that no third entry has.
@@ -248,6 +259,7 @@ impl DeferredPipeline {
                 Self::filtered(OVER, key.route, PASSES[0])
             }
             Self::TextureComposite(key) => Self::composite(OVER, key.route, PASSES[0]),
+            Self::ChainedQuad(_) => Self::chained(OVER, PASSES[0]),
             Self::ExternalYuv(..) => Self::ExternalYuv(Samples::One, DepthUse::Absent),
             Self::Lens(..) => Self::Lens(Samples::One, DepthUse::Absent),
             Self::Reading(..) => Self::Reading(Samples::One, DepthUse::Absent),
@@ -282,6 +294,7 @@ impl DeferredPipeline {
     pub(crate) fn reads_no_clip(self) -> bool {
         match self {
             Self::TextureComposite(key) => key.blend == UNCLIPPED_OVER,
+            Self::ChainedQuad(key) => key.blend == UNCLIPPED_OVER,
             Self::Gradient(_, blend, ..) => blend == UNCLIPPED_OVER,
             Self::ImageShader { output, .. } => output == FillOutput::UnclippedOver,
             _ => false,
@@ -320,6 +333,11 @@ impl DeferredPipeline {
                     .map(|blend| filtered(blend, TexelRoute::Sampled))
                     .into_iter()
                     .flatten(),
+            );
+            list.extend(
+                [UNCLIPPED_OVER, OVER]
+                    .into_iter()
+                    .flat_map(|blend| EVERY_PASS.map(|pass| Self::chained(blend, pass))),
             );
         }
         // A live texture with straight alpha and a compressed one with an alpha channel draw
@@ -623,6 +641,7 @@ impl PipelineSet {
                 _ = self.gradient(device, kind, blend, samples, depth);
             }
             DeferredPipeline::TextureComposite(key) => _ = self.texture_composite(device, key),
+            DeferredPipeline::ChainedQuad(key) => _ = self.chained_quad(device, key),
             DeferredPipeline::ExternalYuv(samples, depth_use) => {
                 _ = self.external_yuv(device, samples, depth_use);
             }
@@ -887,8 +906,8 @@ mod tests {
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
     /// `SrcOver` of an image, of a gradient, of a line mesh and of an area mesh is there twice, under a clip and under
     /// none.
-    const UNLIKELY_ENTRIES: usize = 692;
-    const UNLIKELY_PIPELINES: u32 = 723;
+    const UNLIKELY_ENTRIES: usize = 700;
+    const UNLIKELY_PIPELINES: u32 = 731;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

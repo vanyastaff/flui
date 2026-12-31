@@ -5,7 +5,7 @@
 //! of one step of a filter chain.
 
 pub(crate) mod blur;
-pub(crate) mod color_chain;
+pub(crate) mod color_matrix;
 pub(crate) mod lut;
 pub(crate) mod morphology;
 pub(crate) mod pass;

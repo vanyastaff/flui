@@ -26,6 +26,12 @@ fn vivid() -> ColorMatrix {
     ColorMatrix::saturation(FilterAmount::new(1.8))
 }
 
+/// A table that changes no colour. No quad applies one, so what stands before it is drawn by passes.
+fn unchanged() -> ImageFilter {
+    let table = std::array::from_fn(|at| (at / 4) as u8);
+    ImageFilter::ColorLut(ColorLut::try_from_1d_rgba8(table).expect("a table"))
+}
+
 fn pane(painter: &mut FramePainter, area: Rect<f64>, filter: &ImageFilter, blend: BlendMode) {
     painter
         .record_backdrop_filter(area, filter, blend, None, None)
@@ -62,7 +68,7 @@ fn a_pane_colours_its_backdrop_as_a_pass_did() {
     for clip in 0..4 {
         for is_followed in [true, false] {
             for blend in [BlendMode::SrcOver, BlendMode::Multiply] {
-                let mut shown = |matrices: &[ColorMatrix]| -> Rendered {
+                let mut shown = |filter: &ImageFilter| -> Rendered {
                     let frame = stage.frame(|painter| {
                         ground(painter, SIZE);
                         painter.save();
@@ -82,7 +88,7 @@ fn a_pane_colours_its_backdrop_as_a_pass_did() {
                             ),
                             _ => {}
                         }
-                        pane(painter, area, &frosted(4.0, matrices), blend);
+                        pane(painter, area, filter, blend);
                         painter.restore();
                         if is_followed {
                             painter.draw_rect(
@@ -93,11 +99,14 @@ fn a_pane_colours_its_backdrop_as_a_pass_did() {
                     });
                     frame.expect("the frame renders")
                 };
-                let quad = shown(&[vivid()]);
-                let passes = shown(&[vivid(), ColorMatrix::identity()]);
-                let case = format!("clip {clip}, followed {is_followed}, {blend:?}");
-                let worst = farthest(&quad.pixels, &passes.pixels);
-                assert!(worst.0 <= 2, "{case}: {worst:?} apart");
+                for matrices in [&[vivid()][..], &[vivid(), ColorMatrix::grayscale()]] {
+                    let filter = frosted(4.0, matrices);
+                    let quad = shown(&filter);
+                    let passes = shown(&ImageFilter::Compose(vec![filter, unchanged()]));
+                    let case = format!("clip {clip}, followed {is_followed}, {blend:?}");
+                    let worst = farthest(&quad.pixels, &passes.pixels);
+                    assert!(worst.0 <= 2, "{case}, {matrices:?}: {worst:?} apart");
+                }
             }
         }
     }
@@ -139,23 +148,24 @@ fn a_page_of_coloured_panes_costs_the_passes_of_one() {
     let coloured = passes(frosted(3.0, &[vivid()]), false);
     let cut = passes(frosted(3.0, &[]), true);
     let both = passes(frosted(3.0, &[vivid()]), true);
-    assert_eq!([plain, coloured, cut, both], [4, 4, 5, 5]);
+    let thrice = passes(frosted(3.0, &[vivid(), vivid(), vivid()]), false);
+    assert_eq!([plain, coloured, cut, both, thrice], [4, 4, 5, 5, 4]);
 }
 
-/// The quad of a pane whose filter is one matrix of colours applies it to the copy of the backdrop as a pass between
+/// The quad of a pane whose filter is matrices of colours alone applies them to the copy of the backdrop as a pass between
 /// them did, at an edge of the window too, on a layer that is transparent under the pane, and where the matrix
 /// colours transparency.
 ///
 /// Red-check: leave the matrix out of the quad.
 /// ```diff
 /// src/record/image_source.rs
-/// -let coloring = Self::through_matrix(matrix);
+/// -let coloring = Self::through_matrices(passes);
 /// -passes.clear();
-/// +let coloring = Self::PLAIN;
+/// +let coloring = Some(Self::PLAIN);
 /// +passes.clear();
 /// ```
 #[test]
-fn a_pane_of_one_matrix_colours_the_copy_as_a_pass_did() {
+fn a_pane_of_matrices_colours_the_copy_as_passes_did() {
     let mut stage = Stage::new(SIZE);
     // Half of what is under it, and half a red of its own wherever that is.
     let mut veil = *ColorMatrix::identity().values();
@@ -174,9 +184,8 @@ fn a_pane_of_one_matrix_colours_the_copy_as_a_pass_did() {
     for (left, is_in_a_layer) in [(14.3, false), (-20.0, false), (14.3, true), (-20.0, true)] {
         let area = Rect::from_xywh(left, 11.0, 56.0, 40.5);
         for matrix in [vivid(), veil] {
-            let mut shown = |matrices: &[ColorMatrix]| -> Rendered {
-                let filters = matrices.iter().copied().map(ImageFilter::matrix);
-                let filter = ImageFilter::Compose(filters.collect());
+            let mut shown = |filters: Vec<ImageFilter>| -> Rendered {
+                let filter = ImageFilter::Compose(filters);
                 let frame = stage.frame(|painter| {
                     ground(painter, SIZE);
                     if is_in_a_layer {
@@ -197,16 +206,22 @@ fn a_pane_of_one_matrix_colours_the_copy_as_a_pass_did() {
                 });
                 frame.expect("the frame renders")
             };
-            let quad = shown(&[matrix]);
-            let passes = shown(&[matrix, ColorMatrix::identity()]);
-            let case = format!("from {left}, in a layer {is_in_a_layer}, {matrix:?}");
-            assert_eq!(
-                quad.work.render_passes + 1,
-                passes.work.render_passes,
-                "{case}"
-            );
-            let worst = farthest(&quad.pixels, &passes.pixels);
-            assert!(worst.0 <= 2, "{case}: {worst:?} apart");
+            for after in [None, Some(ColorMatrix::grayscale())] {
+                let filters = std::iter::once(matrix).chain(after);
+                let filters: Vec<_> = filters.map(ImageFilter::matrix).collect();
+                let steps = filters.len() as u64 + 1;
+                let quad = shown(filters.clone());
+                let passes = shown(filters.into_iter().chain([unchanged()]).collect());
+                let case =
+                    format!("from {left}, in a layer {is_in_a_layer}, {matrix:?}, {after:?}");
+                assert_eq!(
+                    quad.work.render_passes + steps,
+                    passes.work.render_passes,
+                    "{case}"
+                );
+                let worst = farthest(&quad.pixels, &passes.pixels);
+                assert!(worst.0 <= 2, "{case}: {worst:?} apart");
+            }
         }
     }
 }
@@ -239,7 +254,7 @@ fn panes_of_24_matrices_read_one_copy() {
 ///
 /// Red-check: the colour steps read their texture from its first texel
 /// ```diff
-/// src/filters/color_chain.rs
+/// src/filters/color_matrix.rs
 /// -shift: between.map_or([0; 2], Between::shift),
 /// +shift: [0; 2],
 /// ```

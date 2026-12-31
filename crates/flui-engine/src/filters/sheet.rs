@@ -5,7 +5,7 @@
 use smallvec::SmallVec;
 
 use super::{
-    blur, color_chain,
+    blur, color_matrix,
     lut::{self, LutCache},
     morphology,
     pass_set::Filters,
@@ -149,8 +149,8 @@ impl<'a> StepEncoder<'a> {
                 morphology::draw(morph, index, between, filters.morphology(), pool)
             }
             StepPasses::Resample(plan) => resample::draw(plan, between, filters.resample(), pool),
-            StepPasses::Color { filters: chain, .. } => {
-                color_chain::draw(chain, between, filters.color_chain(), pool)
+            StepPasses::ColorMatrix { matrix, .. } => {
+                color_matrix::draw(matrix, between, filters.color_matrix(), pool)
             }
             StepPasses::Lut { lut, .. } => {
                 let table = self.luts.get_or_upload(self.device, self.queue, lut);
