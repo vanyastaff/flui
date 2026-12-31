@@ -1,6 +1,7 @@
-//! The live input on the X server `DISPLAY` names; each case passes as
-//! untested where none answers.
+//! The live input on the X server `DISPLAY` names; each case is skipped
+//! where none answers.
 
+use flui_foundation::testing::capability::Capability;
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
@@ -110,8 +111,7 @@ fn target(input: &Rc<X11Input>, window: WindowRef, dropped: &Rc<Cell<bool>>) -> 
 /// the input held: the handler it lets go of may set a cursor as it drops.
 #[test]
 fn a_handler_dropped_with_its_entry_may_set_a_cursor() {
-    let Ok(connection) = X11Connection::connect() else {
-        eprintln!("no X server answers: nothing to run");
+    let Some(connection) = Capability::X11.offered(X11Connection::connect().ok()) else {
         return;
     };
     let input = X11Input::new(&connection, Rc::new(KeysAsTyped));
@@ -174,8 +174,7 @@ impl crate::owner::linux::x11::LoopText for PressesHeard {
 /// the keys the window holds are typed first.
 #[test]
 fn a_button_press_reaches_the_text_input_first() {
-    let Ok(connection) = X11Connection::connect() else {
-        eprintln!("no X server answers: nothing to run");
+    let Some(connection) = Capability::X11.offered(X11Connection::connect().ok()) else {
         return;
     };
     let heard = Rc::new(PressesHeard::default());
@@ -215,8 +214,7 @@ fn a_burst_of_keymap_changes_reads_the_keymap_once() {
         Key,
     }
 
-    let Ok(connection) = X11Connection::connect() else {
-        eprintln!("no X server answers: nothing to run");
+    let Some(connection) = Capability::X11.offered(X11Connection::connect().ok()) else {
         return;
     };
     let input = X11Input::new(&connection, Rc::new(KeysAsTyped));
@@ -242,8 +240,10 @@ fn a_burst_of_keymap_changes_reads_the_keymap_once() {
     assert_eq!(requests_made(), before, "a change reads nothing");
     input.settle();
     let one_read = requests_made() - before;
-    if one_read == 0 {
-        eprintln!("the X server has no XKB keymap to read: nothing to run");
+    if Capability::XkbcommonX11
+        .offered((one_read > 0).then_some(()))
+        .is_none()
+    {
         return;
     }
 
@@ -368,13 +368,15 @@ fn a_forwarded_key_reaches_its_window_as_the_input_method_made_it() {
 
     use crate::owner::linux::x11::{ForwardedKey, KeyTypist as _};
 
-    let Ok(connection) = X11Connection::connect() else {
-        eprintln!("no X server answers: nothing to run");
+    let Some(connection) = Capability::X11.offered(X11Connection::connect().ok()) else {
         return;
     };
     let input = X11Input::new(&connection, Rc::new(KeysAsTyped));
-    if input.with_state(|state| state.keyboard.is_none()) {
-        eprintln!("the server's keyboard does not read: nothing to run");
+    let reads = input.with_state(|state| state.keyboard.is_some());
+    if Capability::XkbcommonX11
+        .offered(reads.then_some(()))
+        .is_none()
+    {
         return;
     }
     let handler = Rc::new(KeysHeard::default());
@@ -438,8 +440,7 @@ fn a_device_a_gesture_brings_is_every_windows() {
     use x11rb::protocol::xinput::{ConnectionExt as _, Device, DeviceType, GesturePinchBeginEvent};
     use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
 
-    let Ok(connection) = X11Connection::connect() else {
-        eprintln!("no X server answers: nothing to run");
+    let Some(connection) = Capability::X11.offered(X11Connection::connect().ok()) else {
         return;
     };
     let xcb = connection.xcb();
@@ -452,8 +453,8 @@ fn a_device_a_gesture_brings_is_every_windows() {
             let mut infos = reply.infos.into_iter();
             infos.find(|info| info.type_ == DeviceType::MASTER_POINTER)
         });
-    let Some(master) = pointer.map(|info| info.deviceid) else {
-        eprintln!("the X server has no XInput 2 pointer: nothing to run");
+    // A server without XInput 2 has no such pointer.
+    let Some(master) = Capability::X11.offered(pointer.map(|info| info.deviceid)) else {
         return;
     };
     let open = |id: u64| {

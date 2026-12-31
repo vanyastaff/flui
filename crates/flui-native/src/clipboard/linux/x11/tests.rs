@@ -6,6 +6,7 @@
 //! tests skip without it.
 
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::testing::child;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -47,10 +48,7 @@ static SERVER: CrossThreadMutex<Option<RustConnection>> = CrossThreadMutex::new(
 /// to run against.
 fn server() -> Option<CrossThreadMutexGuard<'static, Option<RustConnection>>> {
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
-    if !present {
-        eprintln!("skipped: no X server (DISPLAY is not set); CI runs this under xvfb-run");
-        return None;
-    }
+    Capability::X11.offered(present.then_some(()))?;
     let mut server = SERVER.lock();
     if server.is_none() {
         let (connection, _) = RustConnection::connect(None).expect("the X server answers");
@@ -90,18 +88,17 @@ impl PrivateServer {
         let started = flui_platform::testing::xvfb::start(|command| {
             command.args(["-screen", "0", "640x480x24"]);
         });
-        match started {
-            Ok((server, display)) => Some(Self {
-                server,
-                display,
-                _one_at_a_time: one_at_a_time,
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("skipped: no Xvfb to start a server of the case's own");
-                None
-            }
+        let started = match started {
+            Ok(started) => Some(started),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => panic!("Xvfb starts: {error}"),
-        }
+        };
+        let (server, display) = Capability::Xvfb.offered(started)?;
+        Some(Self {
+            server,
+            display,
+            _one_at_a_time: one_at_a_time,
+        })
     }
 }
 

@@ -1141,6 +1141,7 @@ mod keyboard {
 
     #[cfg(all(test, wayland_host))]
     mod tests {
+        use flui_foundation::testing::capability::Capability;
         use flui_platform::EventTime;
         use flui_platform::input::keyboard::{Key, KeyPress, KeyState};
 
@@ -1180,8 +1181,10 @@ xkb_symbols \"flui\" {
         /// named as the keymap names its group.
         #[test]
         fn a_compositor_keymap_composes_dead_keys() {
-            if xkbcommon_dl::xkbcommon_option().is_none() {
-                eprintln!("skipped: libxkbcommon is not installed");
+            if Capability::Xkbcommon
+                .offered(xkbcommon_dl::xkbcommon_option())
+                .is_none()
+            {
                 return;
             }
             let source =
@@ -1217,8 +1220,10 @@ xkb_symbols \"flui\" {
         fn a_forwarded_key_is_its_keysym_on_the_key_that_makes_it() {
             use flui_platform::input::keyboard::{Code, Modifiers};
 
-            if xkbcommon_dl::xkbcommon_option().is_none() {
-                eprintln!("skipped: libxkbcommon is not installed");
+            if Capability::Xkbcommon
+                .offered(xkbcommon_dl::xkbcommon_option())
+                .is_none()
+            {
                 return;
             }
             let source =
@@ -1255,8 +1260,10 @@ xkb_symbols \"flui\" {
         /// compose sequence: the key typed after it is itself.
         #[test]
         fn a_key_held_but_not_typed_feeds_no_compose() {
-            if xkbcommon_dl::xkbcommon_option().is_none() {
-                eprintln!("skipped: libxkbcommon is not installed");
+            if Capability::Xkbcommon
+                .offered(xkbcommon_dl::xkbcommon_option())
+                .is_none()
+            {
                 return;
             }
             let source =
@@ -1293,8 +1300,10 @@ xkb_symbols \"flui\" { };
         /// does not define, are refused, and leaving releases the held ones.
         #[test]
         fn a_keyboard_holds_a_bounded_number_of_keys() {
-            if xkbcommon_dl::xkbcommon_option().is_none() {
-                eprintln!("skipped: libxkbcommon is not installed");
+            if Capability::Xkbcommon
+                .offered(xkbcommon_dl::xkbcommon_option())
+                .is_none()
+            {
                 return;
             }
             let source =

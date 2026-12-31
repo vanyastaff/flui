@@ -7,6 +7,7 @@
     reason = "zbus's `interface` expansion names std's `HashMap` for the `a{sv}` dictionaries it serializes"
 )]
 
+use flui_foundation::testing::capability::Capability;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -182,11 +183,7 @@ async fn portal(bus: &PrivateBus, heard: &Heard, answer: u32) -> Connection {
 }
 
 fn bus() -> Option<PrivateBus> {
-    let bus = PrivateBus::start();
-    if bus.is_none() {
-        eprintln!("skipped: no dbus-daemon to host the desktop's stand-ins");
-    }
-    bus
+    Capability::DbusDaemon.offered(PrivateBus::start())
 }
 
 /// The portal takes the request with the flag that keeps the session from

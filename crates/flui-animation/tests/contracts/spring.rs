@@ -976,13 +976,18 @@ fn assert_finite_and_resting(label: &str, sim: &SpringSimulation) {
 }
 
 /// `ω_d·t` passes `f64::MAX` long before an almost undamped, very stiff
-/// spring rests.
+/// spring rests, so there is no motion to sample; one that rests sooner has it.
 fn phase_past_f64_range() {
     let spring =
         SpringDescription::with_damping_ratio(1.0, 1e308, 1e-308).expect("admitted spring");
-    if let Ok(sim) = SpringSimulation::try_new(spring, 1.0, 0.0, 0.0, Tolerance::DEFAULT) {
-        assert_finite_and_resting("phase", &sim);
-    }
+    let refused = SpringSimulation::try_new(spring, 1.0, 0.0, 0.0, Tolerance::DEFAULT);
+    assert_eq!(refused.map(drop), Err(SimulationError::Overflow));
+
+    let spring =
+        SpringDescription::with_damping_ratio(1.0, 1e308, 1e-150).expect("admitted spring");
+    let sim = SpringSimulation::try_new(spring, 1.0, 0.0, 0.0, Tolerance::DEFAULT)
+        .expect("the phase at its rest is finite");
+    assert_finite_and_resting("phase", &sim);
 }
 
 /// The signed coefficients cancel, but their absolute sum overflows.
@@ -1081,6 +1086,12 @@ fn assert_fling_refusal_preserves_run(damping_ratio: f64) {
     assert!(next.is_complete());
 }
 
+/// Red-check: take a spring whose phase is not finite at its rest.
+/// ```diff
+/// src/simulation.rs
+/// -            representable(damped_omega * rest_secs)?;
+/// +            let _ = damped_omega;
+/// ```
 #[test]
 fn springs_at_the_edge_of_f64_stay_finite_and_rest() {
     crate::run_table(&[

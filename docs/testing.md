@@ -281,6 +281,15 @@ added as a step of the `checks` job runs in CI at once, since
 that job runs it. A command with no CI step only runs when someone remembers to
 run it by hand.
 
+### What a machine may lack
+
+A test that needs an X server, `Xvfb`, `dbus-daemon`, `libxkbcommon` or `libxkbcommon-x11` asks
+`flui_foundation::testing::capability::Capability`. On a developer's machine without it the test
+ends and prints `skipped: no x11`. On GitHub Actions the same test fails, so a job that lost its
+server does not stay green. A job that has no such thing says so in `FLUI_LACKS`, a list of names
+separated by commas (`x11`, `xvfb`, `dbus-daemon`, `xkbcommon`, `xkbcommon-x11`); a name the module does not know
+fails too. To see what CI would say of a machine, run the test with `GITHUB_ACTIONS=true`.
+
 ### Which compositor runs which Wayland case
 
 The native Wayland host's window cases (`wayland_window::`) run against the

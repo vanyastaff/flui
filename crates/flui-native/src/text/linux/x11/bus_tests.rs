@@ -13,6 +13,7 @@
     reason = "zbus's `interface` expansion names std's `HashMap` for the `a{sv}` dictionaries it serializes"
 )]
 
+use flui_foundation::testing::capability::Capability;
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -93,16 +94,15 @@ impl PrivateBus {
             .env("XDG_DATA_HOME", services.path())
             .stdout(Stdio::piped())
             .spawn();
-        let Ok(mut daemon) = daemon else {
-            eprintln!("skipped: no dbus-daemon to host a stand-in for IBus");
-            return None;
-        };
+        let mut daemon = Capability::DbusDaemon.offered(daemon.ok())?;
         let mut address = String::new();
-        BufReader::new(daemon.stdout.take()?)
+        // A daemon that started and names no address is broken, not missing.
+        BufReader::new(daemon.stdout.take().expect("its output is piped"))
             .read_line(&mut address)
-            .ok()?;
+            .expect("dbus-daemon prints its address");
         let address = address.trim().to_owned();
-        (!address.is_empty()).then_some(Self {
+        assert!(!address.is_empty(), "dbus-daemon ended with no address");
+        Some(Self {
             daemon,
             address,
             _services: services,

@@ -15,6 +15,7 @@
 //! assert_eq!(wakes.count(), 2);
 //! ```
 
+pub mod capability;
 pub mod child;
 pub mod goals;
 pub mod heap;

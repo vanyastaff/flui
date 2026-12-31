@@ -1761,6 +1761,7 @@ pub struct WindowRef {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::testing::capability::Capability;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
@@ -1800,7 +1801,7 @@ mod tests {
     /// portal's, or the one the settings manager of the screen names while it runs: one
     /// that ran first, changes its settings, is replaced by another or goes is followed
     /// each time, and a value nobody can use leaves the one before it.
-    /// Run on the X server `DISPLAY` names; passes as untested where none answers, or
+    /// Run on the X server `DISPLAY` names; skipped where none answers, or
     /// where a desktop's own manager runs, which the test would unseat.
     #[test]
     fn a_settings_manager_says_how_long_a_double_click_takes() {
@@ -1819,8 +1820,8 @@ mod tests {
         use crate::owner::linux::LinuxPreferences;
         use crate::owner::linux::x11::X11Loop;
 
-        let Ok((desktop, screen)) = RustConnection::connect(None) else {
-            eprintln!("no X server answers: nothing to run");
+        let Some((desktop, screen)) = Capability::X11.offered(RustConnection::connect(None).ok())
+        else {
             return;
         };
         let root = desktop.setup().roots[screen].root;
@@ -1832,8 +1833,9 @@ mod tests {
         let settings = atom("_XSETTINGS_SETTINGS".to_owned());
         let announced = atom("MANAGER".to_owned());
         let owned = desktop.get_selection_owner(selection).expect("asked");
-        if owned.reply().expect("answered").owner != x11rb::NONE {
-            eprintln!("a desktop's settings manager runs: nothing to run");
+        // A desktop's own settings manager is not to be replaced.
+        let bare = owned.reply().expect("answered").owner == x11rb::NONE;
+        if Capability::X11.offered(bare.then_some(())).is_none() {
             return;
         }
         let publish = |manager: u32, interval: i32| {
@@ -1944,8 +1946,7 @@ mod tests {
 
         use crate::platform::Platform as _;
 
-        let Ok(platform) = crate::X11Platform::try_new() else {
-            eprintln!("no X server answers: nothing to run");
+        let Some(platform) = Capability::X11.offered(crate::X11Platform::try_new().ok()) else {
             return;
         };
         let owner = platform.owner();
@@ -2045,7 +2046,7 @@ mod tests {
     /// off the connection, and nothing else would hear them. Here the server
     /// refused a request, the loop reports it, and the `tracing` subscriber
     /// (the application's code) panics; the configure behind it still marks
-    /// its window. On the X server `DISPLAY` names; passes as untested where
+    /// its window. On the X server `DISPLAY` names; skipped where
     /// none answers.
     #[test]
     fn a_failure_while_an_event_is_heard_leaves_the_rest_of_the_turn_heard() {
@@ -2073,8 +2074,7 @@ mod tests {
             fn exit(&self, _: &tracing::span::Id) {}
         }
 
-        let Ok(platform) = crate::X11Platform::try_new() else {
-            eprintln!("no X server answers: nothing to run");
+        let Some(platform) = Capability::X11.offered(crate::X11Platform::try_new().ok()) else {
             return;
         };
         let owner = platform.owner();
@@ -2120,7 +2120,7 @@ mod tests {
     /// is also a transfer's requestor) each keep what they asked for: the
     /// table selects their union, and one feature letting go keeps the
     /// other's events. Read back as the server holds this connection's mask
-    /// on the window, on the X server `DISPLAY` names; passes as untested
+    /// on the window, on the X server `DISPLAY` names; skipped
     /// where none answers.
     #[test]
     fn features_that_hear_one_peer_window_keep_each_others_events() {
@@ -2133,8 +2133,7 @@ mod tests {
         use super::PeerInterest::{DropSource, Transfer, WindowManager};
         use super::{PeerHeard, PeerSelect};
 
-        let Ok(platform) = crate::X11Platform::try_new() else {
-            eprintln!("no X server answers: nothing to run");
+        let Some(platform) = Capability::X11.offered(crate::X11Platform::try_new().ok()) else {
             return;
         };
         let peers = &platform.owner().peers;
@@ -2227,7 +2226,7 @@ mod tests {
     /// ends early (refused, failed, unwound) leaves the announcement to that
     /// turn, not to whatever else wakes the loop. Here the window was moved
     /// behind its back and the move heard, and a command reads it. On the X
-    /// server `DISPLAY` names; passes as untested where none answers. It runs
+    /// server `DISPLAY` names; skipped where none answers. It runs
     /// on a display no window manager holds, as CI's is: under one, the move
     /// is a request the manager decides, and nothing has moved when the
     /// command reads.
@@ -2237,8 +2236,7 @@ mod tests {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt as _};
 
-        let Ok(platform) = crate::X11Platform::try_new() else {
-            eprintln!("no X server answers: nothing to run");
+        let Some(platform) = Capability::X11.offered(crate::X11Platform::try_new().ok()) else {
             return;
         };
         let owner = platform.owner();
@@ -2312,7 +2310,7 @@ mod tests {
     /// however many of them named it, and a change of what the window
     /// manager supports is read once the same way. Counted in the requests
     /// the platform's connection makes, each of which takes the next
-    /// sequence number, on the X server `DISPLAY` names; passes as untested
+    /// sequence number, on the X server `DISPLAY` names; skipped
     /// where none answers.
     #[test]
     fn a_burst_of_state_events_reads_each_window_once() {
@@ -2321,8 +2319,7 @@ mod tests {
             self, ConnectionExt as _, FocusInEvent, PropertyNotifyEvent,
         };
 
-        let Ok(platform) = crate::X11Platform::try_new() else {
-            eprintln!("no X server answers: nothing to run");
+        let Some(platform) = Capability::X11.offered(crate::X11Platform::try_new().ok()) else {
             return;
         };
         let owner = platform.owner();
