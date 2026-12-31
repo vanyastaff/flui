@@ -51,6 +51,36 @@ pub fn a_tap_on_an_action_fires_its_handler() {
     t.finish();
 }
 
+/// An alert without a title is named for what it is, in the scope's language, before the
+/// text it holds; one with a title is named by it.
+pub fn a_dialog_without_a_title_is_named() {
+    let name = |dialog: AlertDialog, german: bool| -> Option<String> {
+        let themed = Theme::new(ThemeData::light(), dialog);
+        let root = if german {
+            crate::common::in_german(themed)
+        } else {
+            themed.boxed()
+        };
+        let mut t = Tester::mount_in(root, TestWindow::new(WindowSpec::new(1000, 1000)));
+        let found = t.read(&find::role(Role::Dialog)).name;
+        t.finish();
+        found
+    };
+    let untitled = || AlertDialog::new().content(Text::new("The file is gone."));
+    assert_eq!(
+        name(untitled(), false).as_deref(),
+        Some("Alert The file is gone.")
+    );
+    assert_eq!(
+        name(untitled(), true).as_deref(),
+        Some("Warnung The file is gone.")
+    );
+    assert_eq!(
+        name(AlertDialog::new().title(Text::new("Delete?")), false).as_deref(),
+        Some("Delete?")
+    );
+}
+
 /// Two actions whose labels are too long for one row in a phone's window.
 fn long_actions() -> Vec<BoxedView> {
     vec![

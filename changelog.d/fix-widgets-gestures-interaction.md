@@ -3,9 +3,6 @@
 - **`GestureAlternatives::new`** (`flui-widgets`): refuses two commands whose keys one key press
   matches (the same key, the other letter case, Shift ignored beside Shift required) with
   `GestureAlternativesError::DuplicateKey`, instead of performing both.
-- **`WidgetsLocalizations`** (`flui-widgets`): `search_results_found`, `no_results_found`,
-  `context_menu_button_label` and `page_label` are required, so a locale states every string; the
-  English ones are `DefaultWidgetsLocalizations`'.
 
 ### Removed
 

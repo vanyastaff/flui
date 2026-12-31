@@ -1,0 +1,5 @@
+error: inherits_in_the_source/en.toml: locale `en`: the source file inherits from nothing: it is what every other file falls back to
+ --> tests/message_catalog_ui/fail/inherits_in_the_source.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "inherits_in_the_source", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^

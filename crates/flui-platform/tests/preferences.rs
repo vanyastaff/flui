@@ -578,6 +578,275 @@ fn a_locale_runs_the_way_its_script_is_written() {
     }
 }
 
+/// Every two- and three-letter language subtag, in lower case.
+fn language_subtags() -> impl Iterator<Item = String> {
+    let letters = || (b'a'..=b'z').map(char::from);
+    let two = letters().flat_map(move |a| letters().map(move |b| format!("{a}{b}")));
+    let three = letters().flat_map(move |a| {
+        letters().flat_map(move |b| letters().map(move |c| format!("{a}{b}{c}")))
+    });
+    two.chain(three)
+}
+
+/// Every two-letter and three-digit region subtag.
+fn region_subtags() -> impl Iterator<Item = String> {
+    let letters = || (b'A'..=b'Z').map(char::from);
+    let two = letters().flat_map(move |a| letters().map(move |b| format!("{a}{b}")));
+    two.chain((0..1000).map(|code| format!("{code:03}")))
+}
+
+fn two_tags_have_one_language_through_the_aliases() {
+    use flui_platform::Locale;
+    let parsed_language = |tag: &str| -> String {
+        tag.parse::<Locale>()
+            .expect("a language subtag parses")
+            .language()
+            .to_owned()
+    };
+    // Every pair with a deprecated code or its replacement on one side.
+    let aliased = ["in", "id", "iw", "he", "ji", "yi"];
+    for left in aliased {
+        for right in language_subtags() {
+            assert_eq!(
+                Locale::same_language(left, &right),
+                parsed_language(left) == parsed_language(&right),
+                "{left} and {right}"
+            );
+            let left_tagged = format!("{left}-Latn-US");
+            let right_tagged = format!("{right}-DE");
+            assert_eq!(
+                Locale::same_language(&left_tagged, &right_tagged),
+                Locale::same_language(left, &right),
+                "{left_tagged} and {right_tagged}"
+            );
+        }
+    }
+    // A sample of the rest: each subtag against its neighbours.
+    let all: Vec<String> = language_subtags().step_by(97).collect();
+    for window in all.windows(2) {
+        let [left, right] = window else {
+            unreachable!()
+        };
+        assert!(Locale::same_language(left, left), "{left}");
+        assert_eq!(
+            Locale::same_language(left, right),
+            parsed_language(left) == parsed_language(right),
+            "{left} and {right}"
+        );
+    }
+}
+
+fn a_preferred_tag_is_one_the_parser_gives_back() {
+    use flui_platform::Locale;
+    let parses_to_itself = |tag: &str| {
+        tag.parse::<Locale>()
+            .is_ok_and(|locale| locale.to_string() == tag)
+    };
+    let check = |tag: &str| {
+        assert_eq!(
+            Locale::is_preferred_tag(tag),
+            parses_to_itself(tag) && tag.split('-').count() <= 3,
+            "{tag}"
+        );
+    };
+    for language in language_subtags() {
+        check(&language);
+        check(&format!("{language}-Latn"));
+        check(&format!("{language}-Hant-HK"));
+    }
+    for region in region_subtags() {
+        check(&format!("en-{region}"));
+        check(&format!("zh-Hant-{region}"));
+    }
+    // Deprecated codes parse to their replacements, so they are no pack's tag.
+    for tag in [
+        "iw", "in", "ji", "en-BU", "de-DD", "fr-FX", "pt-TP", "ar-YD", "fr-ZR",
+    ] {
+        assert!(!Locale::is_preferred_tag(tag), "{tag}");
+    }
+    // Another case, another separator, a variant and an extension, though
+    // `Locale` parses the last two to themselves.
+    for tag in [
+        "DE",
+        "de-at",
+        "de_AT",
+        "de-latn",
+        "de-AT-",
+        "-de",
+        "de--AT",
+        "",
+        "de-1996",
+        "en-US-u-nu-latn",
+        "de-Latn-AT-1996",
+        "x-private",
+        "i-klingon",
+        "deutsch",
+    ] {
+        assert!(!Locale::is_preferred_tag(tag), "{tag}");
+    }
+    assert!(parses_to_itself("de-1996") && parses_to_itself("en-US-u-nu-latn"));
+}
+
+fn a_declaration_is_read_by_one_parser() {
+    use flui_platform::LanguageList;
+    for (list, entries) in [
+        ("en", Some(&["en"][..])),
+        ("en,de", Some(&["en", "de"][..])),
+        (
+            "zh-Hant-HK,sr-Latn,es-419",
+            Some(&["zh-Hant-HK", "sr-Latn", "es-419"][..]),
+        ),
+        // Deprecated codes are what an older `flui.toml` may say.
+        ("iw,in", Some(&["iw", "in"][..])),
+        ("DE", None),
+        ("de_AT", None),
+        ("en, de", None),
+        ("en,", None),
+        ("", None),
+        ("de-1996", None),
+        ("en-US-u-nu-latn", None),
+    ] {
+        let parsed = LanguageList::parse(list);
+        assert_eq!(
+            parsed.map(|parsed| parsed.locales().count()),
+            entries.map(<[&str]>::len),
+            "{list}"
+        );
+        if let (Some(parsed), Some(entries)) = (parsed, entries) {
+            for entry in entries {
+                assert!(parsed.names(entry), "{list} names {entry}");
+            }
+        }
+    }
+    let declared = LanguageList::parse("iw,de-AT").expect("a list");
+    assert!(declared.names("he"));
+    assert!(declared.names("he-IL"));
+    assert!(declared.names("de"));
+    assert!(declared.names("de-CH"));
+    assert!(!declared.names("en"));
+    assert!(!declared.names("dea"));
+    let locales: Vec<String> = declared
+        .locales()
+        .map(|locale| locale.to_string())
+        .collect();
+    assert_eq!(locales, ["he", "de-AT"]);
+    const DECLARED: bool = match LanguageList::parse("en,de") {
+        Some(list) => list.names("de-AT"),
+        None => false,
+    };
+    const { assert!(DECLARED) };
+}
+
+fn a_locale_gives_its_unicode_keywords() {
+    use flui_platform::Locale;
+    let locale: Locale = "ar-EG-u-ca-islamic-civil-nu-latn-rg-dezzzz-x-nu-arab"
+        .parse()
+        .expect("a tag");
+    assert_eq!(locale.unicode_keyword("nu"), Some("latn"));
+    assert_eq!(locale.unicode_keyword("rg"), Some("dezzzz"));
+    assert_eq!(locale.unicode_keyword("ca"), Some("islamic-civil"));
+    assert_eq!(locale.unicode_keyword("hc"), None);
+    let plain: Locale = "de-CH".parse().expect("a tag");
+    assert_eq!(plain.unicode_keyword("nu"), None);
+    let private: Locale = "en-x-u-nu-latn".parse().expect("a tag");
+    assert_eq!(private.unicode_keyword("nu"), None);
+    let other_extension: Locale = "en-t-de-u-nu-thai".parse().expect("a tag");
+    assert_eq!(other_extension.unicode_keyword("nu"), Some("thai"));
+}
+
+fn the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales() {
+    use flui_platform::{Locale, RegionOverride, RegionalFormats};
+    let region = |code: &str| RegionOverride::try_new(code).expect("a region");
+    let list = |tags: &[&str]| -> Vec<Locale> {
+        tags.iter().map(|tag| tag.parse().expect("a tag")).collect()
+    };
+    let none = RegionalFormats::default();
+    let overridden = none.with_region(region("DK"));
+    let numeric = overridden.with_numeric_region(region("US"));
+    type Row<'a> = (
+        &'a str,
+        &'a RegionalFormats,
+        &'a str,
+        &'a [&'a str],
+        Option<&'a str>,
+    );
+    let rows: &[Row<'_>] = &[
+        (
+            "a numeric region over an override",
+            &numeric,
+            "en",
+            &["en-GB"],
+            Some("US"),
+        ),
+        (
+            "a numeric region over an empty list",
+            &numeric,
+            "de",
+            &[],
+            Some("US"),
+        ),
+        (
+            "an override whatever the list",
+            &overridden,
+            "en",
+            &["en-US"],
+            Some("DK"),
+        ),
+        (
+            "an override in another language",
+            &overridden,
+            "ja",
+            &["de-DE"],
+            Some("DK"),
+        ),
+        (
+            "the first locale's region for its language",
+            &none,
+            "de",
+            &["de-DE", "en-US"],
+            Some("DE"),
+        ),
+        (
+            "the first locale's region for another",
+            &none,
+            "en",
+            &["de-DE", "en-US"],
+            Some("DE"),
+        ),
+        (
+            "the first of the language that names one",
+            &none,
+            "en",
+            &["de", "en-IN"],
+            Some("IN"),
+        ),
+        (
+            "a deprecated code of the language",
+            &none,
+            "he",
+            &["de", "iw-IL"],
+            Some("IL"),
+        ),
+        (
+            "none for a list without a region",
+            &none,
+            "en",
+            &["de", "en"],
+            None,
+        ),
+        ("none for an empty list", &none, "en", &[], None),
+    ];
+    for (row, formats, language, preferred, expected) in rows {
+        let got = formats.number_region(language, &list(preferred));
+        assert_eq!(got.as_ref().map(RegionOverride::code), *expected, "{row}");
+    }
+    let locale: Locale = "en-US".parse().expect("a tag");
+    assert_eq!(
+        none.with_numeric_region(region("DE")).apply_to(&locale),
+        locale,
+        "a numeric region is no keyword"
+    );
+}
 #[test]
 fn preferences_contract() {
     crate::run_table(
@@ -642,6 +911,27 @@ fn preferences_contract() {
             (
                 "regional_values_read_back_their_unicode_names",
                 regional_values_read_back_their_unicode_names as fn(),
+            ),
+            (
+                "two_tags_have_one_language_through_the_aliases",
+                two_tags_have_one_language_through_the_aliases as fn(),
+            ),
+            (
+                "a_preferred_tag_is_one_the_parser_gives_back",
+                a_preferred_tag_is_one_the_parser_gives_back as fn(),
+            ),
+            (
+                "a_declaration_is_read_by_one_parser",
+                a_declaration_is_read_by_one_parser as fn(),
+            ),
+            (
+                "a_locale_gives_its_unicode_keywords",
+                a_locale_gives_its_unicode_keywords as fn(),
+            ),
+            (
+                "the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales",
+                the_number_region_is_the_numeric_region_the_override_or_the_first_preferred_locales
+                    as fn(),
             ),
         ],
     );

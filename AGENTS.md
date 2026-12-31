@@ -132,8 +132,9 @@ touched, in the foreground, and whoever coordinates runs the workspace-wide chec
   gives the numbers from before and after.
 - **Documents only:** the steps of the `checks` job in `ci.yml` (typos, taplo, lychee,
   `tools/prose-check.sh`, the shell steps). `docs/gaps.md`, `docs/platform-parity.md` and
-  `docs/version-map.md` are read by tests: `nextest run -p flui-native -p flui-cli` too. A relative link
-  stays inside the repository; lychee does not notice one that leaves it (ADR-0383 §4).
+  `docs/version-map.md` are read by tests: `nextest run -p flui-native -p flui-cli -p flui-macros`
+  too. A relative link stays inside the repository; lychee does not notice one that leaves it
+  (ADR-0383 §4).
 - **A pull request runs Linux alone** (ADR-0370); the rest runs over main every four hours (ADR-0493) or
   nightly. So a change to a native backend, a shader, a feature or a trybuild case is checked locally
   first, or on its branch with `gh workflow run CI --ref <branch>`

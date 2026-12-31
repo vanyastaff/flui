@@ -82,7 +82,7 @@ trait SceneRules: Clone + PartialEq + 'static {
     fn double_tap(&self, place: Self::Place) -> DoubleTap;
     /// How large the scene is shown, its bounds and its step, and the words for a size.
     fn reading(&self, place: Self::Place) -> SceneReading;
-    fn words(&self, value: f64) -> String;
+    fn words(&self, value: f64, messages: &Messages) -> String;
 }
 ```
 

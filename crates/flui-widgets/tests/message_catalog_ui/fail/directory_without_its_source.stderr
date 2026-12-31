@@ -1,0 +1,5 @@
+error: the catalog `Messages` has no file `en.toml` of its source locale
+ --> tests/message_catalog_ui/fail/directory_without_its_source.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "directory_without_its_source", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -1,0 +1,5 @@
+error: exact_selector_with_a_category/en.toml: locale `en`, message `rows`: the key `one` is a category, and `$count` selects with `select=exact`, which has integer keys and `*` alone
+ --> tests/message_catalog_ui/fail/exact_selector_with_a_category.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "exact_selector_with_a_category", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

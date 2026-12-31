@@ -24,7 +24,7 @@ use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 use super::plain_button_look;
 use crate::interaction::node::{ControlTap, InteractiveNode};
 use crate::interaction::{DragSlot, ExcludeFocus, GestureDetector};
-use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::localization::{Directionality, WidgetsMessages};
 use crate::{
     AnimatedSize, ExcludeSemantics, FadeTransition, MotionBuilder, Semantics,
     WidgetStatesController,
@@ -68,8 +68,8 @@ type PageButtonBuilder =
 ///
 /// A design package draws the page buttons with
 /// [`page_button`](Self::page_button); the toolbar gives them their role,
-/// their labels ([`back_button_label`](crate::WidgetsLocalizations::back_button_label)
-/// and [`more_button_label`](crate::WidgetsLocalizations::more_button_label))
+/// their labels ([`WidgetsMessages::BACK`](crate::WidgetsMessages::BACK)
+/// and [`WidgetsMessages::MORE`](crate::WidgetsMessages::MORE))
 /// and their tap, so every look steps and is heard alike.
 ///
 /// [`ToolbarItems`](crate::ToolbarItems) is the other form of a toolbar too
@@ -298,7 +298,6 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
     }
 
     fn build(&self, view: &ToolbarPages, ctx: &dyn BuildContext) -> impl IntoView {
-        let strings = BoxedWidgetsLocalizations::of(ctx);
         let fades =
             !view.transition.is_zero() && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
         self.pager.fades.set(fades);
@@ -319,9 +318,15 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
         // The back button leads, so assistive technology meets the buttons
         // in the order they stand.
         let mut children = Vec::with_capacity(view.items.len() + 2);
-        children.push(button(ToolbarPageStep::Back, strings.back_button_label()));
+        children.push(button(
+            ToolbarPageStep::Back,
+            &WidgetsMessages::BACK.resolve(ctx),
+        ));
         children.extend(view.items.iter().cloned());
-        children.push(button(ToolbarPageStep::Next, strings.more_button_label()));
+        children.push(button(
+            ToolbarPageStep::Next,
+            &WidgetsMessages::MORE.resolve(ctx),
+        ));
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
         let pager = Rc::clone(&self.pager);
         let row = GestureDetector::new()

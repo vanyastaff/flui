@@ -21,6 +21,7 @@ use flui_sdk::widgets::__private::node::{
 use flui_sdk::widgets::{
     Action, ActionOutcome, ActivateIntent, ButtonActivateIntent, Column, DefaultTextStyle,
     Expanded, IconTheme, IconThemeData, Padding, PreferredSizeView, Row, Semantics, SizedBox, Text,
+    WidgetsMessages,
 };
 
 use crate::bar_background::{BarBorder, bar_background, hairline_width};
@@ -150,9 +151,7 @@ type TabTapCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, usize)>;
 ///
 /// # Not implemented
 ///
-/// No item carries a localized hint of tab index and count, since the
-/// package has no localizations. The bar has no mouse-region or text-field
-/// tap-region wrappers.
+/// The bar has no mouse-region or text-field tap-region wrappers.
 ///
 /// Flutter reference: `flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/bottom_tab_bar.dart`.
 ///
@@ -386,7 +385,17 @@ impl StatelessView for CupertinoTabBar {
                 // AccessKit's click, which reaches the item's tap.
                 let mut node = InteractiveNode::new(content)
                     .behavior(HitTestBehavior::Opaque)
-                    .semantics(Description::new(SemanticsRole::Tab).selected(is_active));
+                    .semantics(
+                        Description::new(SemanticsRole::Tab)
+                            .selected(is_active)
+                            // Its place among the tabs, as Flutter 3.50.1 hints
+                            // `tabSemanticsLabel`.
+                            .hint(
+                                WidgetsMessages::tab_position(index + 1, self.items.len())
+                                    .resolve(ctx)
+                                    .into_shared(),
+                            ),
+                    );
                 if let Some(on_tap) = self.on_tap.clone() {
                     let select = Rc::new(SelectTab {
                         on_tap: on_tap.clone(),
@@ -404,8 +413,6 @@ impl StatelessView for CupertinoTabBar {
                         .focus_ring(SurfaceOutline::RECTANGLE);
                 }
 
-                // No localized `hint` (tab index and count): the package has no
-                // localizations.
                 Expanded::new(node).boxed()
             })
             .collect();

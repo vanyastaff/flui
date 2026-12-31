@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use flui_platform::Locale;
+use flui_platform::{LanguageList, Locale};
 
 use super::UiRuntime;
 
@@ -16,17 +16,19 @@ pub(super) fn declared() -> Option<Arc<[Locale]>> {
     locales_of(option_env!("FLUI_APP_LANGUAGES")?)
 }
 
-/// `languages`, joined with commas, as locales; `None` where one is no language
-/// tag. `flui` checked them, so only a value set by hand is refused.
+/// `languages`, joined with commas, as locales, read by the one parser of the
+/// declaration (`LanguageList`, ADR-0550 §4) that the message catalogs read
+/// too; `None` where the list is spelled another way than `flui` writes it,
+/// which the catalogs also read as no declaration.
 fn locales_of(languages: &str) -> Option<Arc<[Locale]>> {
-    languages
-        .split(',')
-        .map(str::parse)
-        .collect::<Result<Arc<[Locale]>, _>>()
-        .inspect_err(|error| {
-            tracing::warn!(%error, languages, "FLUI_APP_LANGUAGES names no list of languages; ignored");
-        })
-        .ok()
+    let Some(list) = LanguageList::parse(languages) else {
+        tracing::warn!(
+            languages,
+            "FLUI_APP_LANGUAGES names no list of languages as `flui` writes one; ignored"
+        );
+        return None;
+    };
+    Some(list.locales().collect())
 }
 
 impl UiRuntime {
@@ -139,5 +141,17 @@ mod tests {
         );
         assert_eq!(tags("en,,ar"), None);
         assert_eq!(tags(""), None);
+    }
+
+    /// A list in another spelling than `flui` writes declares nothing, for
+    /// the runtime as for the message catalogs (ADR-0550 §4).
+    #[test]
+    fn a_declaration_in_another_spelling_declares_nothing() {
+        for list in ["DE", "de_AT", "en, de", "en-us", "de-1996"] {
+            assert_eq!(locales_of(list), None, "{list}");
+        }
+        let declared = locales_of("iw,de-AT").expect("a list");
+        let tags: Vec<String> = declared.iter().map(ToString::to_string).collect();
+        assert_eq!(tags, ["he", "de-AT"]);
     }
 }

@@ -265,6 +265,8 @@ mod menu_entries;
 mod menu_page_actions;
 #[path = "mesh_gradient_box.rs"]
 mod mesh_gradient_box;
+#[path = "messages.rs"]
+mod messages;
 #[path = "modal_barrier.rs"]
 mod modal_barrier;
 #[path = "modal_route.rs"]

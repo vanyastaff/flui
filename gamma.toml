@@ -36,6 +36,8 @@ cargo-test-args = [
     "--skip",
     "routable_derive_ui",          # flui-widgets' routable_ui trybuild suite
     "--skip",
+    "message_catalog_ui",          # flui-widgets' message_catalog_ui trybuild suite
+    "--skip",
     "cli_create::generated_",
     # flui-cli's builds of a small application, each run by cargo. A skip names a module, so the
     # few tests beside them that run no cargo are left out too: a mutant of `image_session` or

@@ -15,9 +15,7 @@ use flui_semantics::SemanticsRole;
 use flui_view::prelude::*;
 use flui_view::{EventContext, RebuildHandle, RebuildReason};
 
-use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-};
+use crate::localization::WidgetsMessages;
 use crate::scroll::page_view::turn_target;
 use crate::scroll::{PageController, PageIntent};
 use crate::{
@@ -410,10 +408,7 @@ impl ViewState<PageIndicator> for PageIndicatorState {
             style,
             direction,
         });
-        let label = match BoxedWidgetsLocalizations::maybe_of(ctx) {
-            Some(localizations) => localizations.page_label(page + 1, count),
-            None => DefaultWidgetsLocalizations.page_label(page + 1, count),
-        };
+        let label = WidgetsMessages::page_position(page + 1, count).resolve(ctx);
         let semantics = Semantics::new().value(label);
         let Source::Controlled(controller) = &*self.live.source.borrow() else {
             return semantics.child(RepaintBoundary::new().child(paint)).boxed();

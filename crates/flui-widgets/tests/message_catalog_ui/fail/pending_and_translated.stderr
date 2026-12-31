@@ -1,0 +1,5 @@
+error: pending_and_translated/de.toml: locale `de`, message `back`: `pending` names a message this file or one it inherits from translates
+ --> tests/message_catalog_ui/fail/pending_and_translated.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "pending_and_translated", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^

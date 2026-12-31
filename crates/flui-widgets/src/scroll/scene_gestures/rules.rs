@@ -10,6 +10,7 @@ use flui_foundation::geometry::{Offset, Size};
 
 use super::input::ZoomIntent;
 use super::stretch::SceneStretch;
+use crate::Messages;
 
 /// The rules of a scene. Every function is pure: the gestures ask before they claim an input,
 /// and an answer they do not take changes nothing.
@@ -39,8 +40,8 @@ pub trait SceneRules: Clone + PartialEq + fmt::Debug + 'static {
     /// How large the scene is shown at `place`.
     fn reading(&self, place: Self::Place) -> SceneReading;
 
-    /// `value` of a reading in words, for assistive technology.
-    fn words(&self, value: f64) -> String;
+    /// `value` of a reading in words, for assistive technology, in the language of `messages`.
+    fn words(&self, value: f64, messages: &Messages) -> String;
 }
 
 /// One step of a gesture, in points of the view.

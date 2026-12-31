@@ -22,13 +22,12 @@ use super::{
     ImeFocusTransition, LongPressSelection, claim_primary,
 };
 use crate::interaction::focus_reveal::SharedRevealTarget;
-use crate::localization::BoxedWidgetsLocalizations;
 use crate::text::primary_selection::PrimarySelectionOwner;
 use crate::text::selection_area::handles::Look;
 use crate::text::selection_style::DefaultSelectionStyle;
 use crate::text::spelling::{Clock, SpellingLabels};
 use crate::text::text_store::{EditableTextStore, FieldParts};
-use crate::{AnimatedBuilder, ScrollView, Scrollable};
+use crate::{AnimatedBuilder, ScrollView, Scrollable, WidgetsMessages};
 use crate::{DefaultSelectionControls, DotHandles};
 
 impl ViewState<EditableText> for EditableTextState {
@@ -695,12 +694,12 @@ impl ViewState<EditableText> for EditableTextState {
             view.menu.clone()
         };
         (self.touch_handles).menu_configured(ctx, &menu, chain, &origin);
-        if let Some(localizations) = BoxedWidgetsLocalizations::maybe_of(ctx) {
-            self.spelling.set_labels(SpellingLabels {
-                learn: localizations.add_to_dictionary_button_label(),
-                ignore: localizations.ignore_spelling_button_label(),
-            });
-        }
+        self.spelling.set_labels(SpellingLabels {
+            learn: WidgetsMessages::ADD_TO_DICTIONARY
+                .resolve(ctx)
+                .into_shared(),
+            ignore: WidgetsMessages::IGNORE_SPELLING.resolve(ctx).into_shared(),
+        });
         let touch_handles = Rc::clone(&self.touch_handles);
         let anchored: Vec<_> = self.claims.leaders(&view.anchors).collect();
 

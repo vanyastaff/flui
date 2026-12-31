@@ -1,0 +1,13 @@
+# The German strings the material tests read, bound over WidgetsMessages.
+[messages]
+back = 'Zurück'
+delete = 'Löschen'
+select_all = 'Alle auswählen'
+select_row = 'Zeile {$row} auswählen'
+tab_position = '''
+.input {$index :integer}
+.input {$count :integer}
+{{Tab {$index} von {$count}}}'''
+loading = 'Wird geladen'
+alert_dialog = 'Warnung'
+open_navigation_menu = 'Navigationsmenü öffnen'

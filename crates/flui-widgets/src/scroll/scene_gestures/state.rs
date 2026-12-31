@@ -162,10 +162,11 @@ impl<R: SceneRules> ViewState<SceneGestures<R>> for SceneGesturesState<R> {
         // Place the scene's numeric zoom semantics above `Focus` so an
         // enclosing `Semantics::label(...)` merges onto the scene's own node
         // even when child content pans out of the view.
+        let messages = crate::Messages::of(ctx);
         AnimatedBuilder::new(core.readings.listenable(), move || {
             let reading = core.reading();
             core.readings.built_with(reading);
-            scene_semantics(&core, reading).child(actions.clone())
+            scene_semantics(&core, reading, &messages).child(actions.clone())
         })
     }
 }

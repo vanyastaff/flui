@@ -3,7 +3,7 @@
 - **Crate deletions ([ADR-0081](/docs/adr/ADR-0081-workspace-tiers-and-reach-facts.md)): where the
   items went.**
   - `flui::localizations::{GlobalWidgetsLocalizations, GlobalWidgetsLocalizationsDelegate}` →
-    `flui::widgets::…` (no feature needed).
+    gone: a locale's direction is `Locale::is_rtl` and its strings are `flui::widgets::WidgetsMessages`.
   - `flui_localizations::BoxedLocalizationsDelegate` → `flui_widgets::BoxedLocalizationsDelegate`
     (unchanged; the old crate re-exported it).
   - `flui_tree::{Arity, Leaf, Optional, Single, Exact, AtLeast, Range, Variable, Never}` →

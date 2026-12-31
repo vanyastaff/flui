@@ -28,9 +28,7 @@ use crate::interaction::actions::{ambient_action_chain, resolve};
 use crate::interaction::{
     Actions, Alternative, ControlSpec, GestureAlternatives, Shortcuts, ShowContextMenuIntent,
 };
-use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, Directionality, WidgetsLocalizations,
-};
+use crate::localization::Directionality;
 use crate::{
     Center, ColoredBox, Column, ContextMenuArea, Draggable, Expanded, GestureDetector, Listener,
     PanClaimRegion, Row, SizedBox, Text,
@@ -318,11 +316,7 @@ impl ViewState<ReorderRow> for ReorderRowState {
             child: content,
         };
 
-        let localizations = BoxedWidgetsLocalizations::maybe_of(ctx);
-        let strings: &dyn WidgetsLocalizations = localizations
-            .as_deref()
-            .map_or(&DefaultWidgetsLocalizations, |boxed| &**boxed);
-        let moves = moves(strings, &view, mounted.list.grid.get(), index, rtl);
+        let moves = moves(ctx, &view, mounted.list.grid.get(), index, rtl);
         // The menu, controls and assistive actions offer the moves that apply
         // now; the keys are bound for every move, and the action decides when
         // it runs from where the model has the row then.

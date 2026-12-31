@@ -10,8 +10,8 @@ use flui_semantics::SemanticsRole;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
-    BoxedLocalizationsDelegate, Column, GlobalWidgetsLocalizationsDelegate, ListView,
-    Localizations, MergeSemantics, Padding, SelectionArea, Semantics, SizedBox, Text,
+    Column, ListView, Localizations, MergeSemantics, Padding, SelectionArea, Semantics, SizedBox,
+    Text,
 };
 
 use flui_protocol::audit::AuditRule;
@@ -22,13 +22,10 @@ fn language(tag: &str) -> TextLanguage {
     tag.parse::<TextLanguage>().expect("a well-formed tag")
 }
 
-/// `child` under the resources of `locale`.
+/// `child` under the locale `locale`.
 fn localized(locale: &str, child: impl IntoView) -> Localizations {
     Localizations::new(
         Locale::try_new(locale, None::<&str>).expect("a valid locale"),
-        vec![BoxedLocalizationsDelegate::new(
-            GlobalWidgetsLocalizationsDelegate,
-        )],
         child,
     )
 }

@@ -23,7 +23,8 @@ use flui_sdk::painting::{
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    CustomPaint, Directionality, MotionScope, RepeatingMotion, RepeatingPhase,
+    CustomPaint, Directionality, Localized, MotionScope, RepeatingMotion, RepeatingPhase,
+    WidgetsMessages,
 };
 
 use super::{Fraction, GAP, STOP, STROKE, paint_bar, paint_linear_track, progress_semantics};
@@ -70,7 +71,7 @@ pub(super) const STILL_SPAN: (f64, f64) = (0.375, 0.625);
 #[derive(Debug, Clone, StatefulView)]
 pub struct LinearProgressIndicator {
     value: Option<f64>,
-    label: String,
+    label: Localized,
     #[view(site)]
     site: CreationSite,
 }
@@ -89,7 +90,7 @@ impl LinearProgressIndicator {
     pub fn new() -> Self {
         Self {
             value: None,
-            label: "Loading".to_owned(),
+            label: WidgetsMessages::LOADING.into(),
             site: CreationSite::here(),
         }
     }
@@ -105,7 +106,7 @@ impl LinearProgressIndicator {
 
     /// What assistive technology announces for the indicator.
     #[must_use]
-    pub fn label(mut self, label: impl Into<String>) -> Self {
+    pub fn label(mut self, label: impl Into<Localized>) -> Self {
         self.label = label.into();
         self
     }
@@ -242,7 +243,7 @@ impl ViewState<LinearProgressIndicator> for LinearProgressIndicatorState {
             bar: colors.primary,
             rtl: Directionality::maybe_of(ctx) == Some(TextDirection::Rtl),
         };
-        progress_semantics(&view.label, fraction).child(
+        progress_semantics(&view.label, fraction, ctx).child(
             CustomPaint::new()
                 .size(Size::new(WIDTH, STROKE))
                 .painter(painter),

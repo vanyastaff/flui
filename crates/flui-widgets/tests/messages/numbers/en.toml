@@ -1,0 +1,3 @@
+[messages]
+number = '{$value :integer}'
+fallback = '{$value :integer}'

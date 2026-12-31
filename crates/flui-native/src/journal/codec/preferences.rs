@@ -153,6 +153,7 @@ fn regional_to_wire(parts: RegionalParts) -> Option<Box<wire::Regional>> {
         measurement,
         numbering,
         region,
+        numeric_region,
     } = parts;
     Some(Box::new(wire::Regional {
         first_weekday: first_weekday.map(|day| day.unicode_value().to_owned()),
@@ -160,6 +161,7 @@ fn regional_to_wire(parts: RegionalParts) -> Option<Box<wire::Regional>> {
         measurement: measurement.map(|system| system.unicode_value().to_owned()),
         numbering: numbering.map(|numbering| numbering.unicode_value().to_owned()),
         region: region.map(|region| region.code().to_owned()),
+        numeric_region: numeric_region.map(|region| region.code().to_owned()),
     }))
 }
 
@@ -174,6 +176,7 @@ fn regional_from_wire(wire: Option<Box<wire::Regional>>) -> DtoResult<RegionalPa
         measurement,
         numbering,
         region,
+        numeric_region,
     } = *wire;
     Ok(RegionalParts {
         first_weekday: first_weekday
@@ -200,6 +203,11 @@ fn regional_from_wire(wire: Option<Box<wire::Regional>>) -> DtoResult<RegionalPa
             })
             .transpose()?,
         region: region
+            .map(|value| {
+                RegionOverride::try_new(&value).map_err(|error| invalid(error.to_string()))
+            })
+            .transpose()?,
+        numeric_region: numeric_region
             .map(|value| {
                 RegionOverride::try_new(&value).map_err(|error| invalid(error.to_string()))
             })

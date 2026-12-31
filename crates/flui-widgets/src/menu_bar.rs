@@ -20,6 +20,7 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 
 use crate::interaction::{GestureCommand, MenuEntry};
+use crate::localization::{Message, WidgetsMessages};
 use crate::popup_menu::MenuStyle;
 
 mod strip;
@@ -125,6 +126,19 @@ pub enum StandardMenu {
     Window,
     /// How the application is used.
     Help,
+}
+
+impl StandardMenu {
+    /// The menu's title, a message of the widgets' catalog.
+    pub(crate) fn title(self) -> Message {
+        match self {
+            Self::File => WidgetsMessages::MENU_FILE,
+            Self::Edit => WidgetsMessages::MENU_EDIT,
+            Self::View => WidgetsMessages::MENU_VIEW,
+            Self::Window => WidgetsMessages::MENU_WINDOW,
+            Self::Help => WidgetsMessages::MENU_HELP,
+        }
+    }
 }
 
 impl MenuBar {

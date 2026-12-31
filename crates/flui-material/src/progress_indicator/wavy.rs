@@ -24,7 +24,7 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{ActivityArc, CustomPaint, Directionality};
+use flui_sdk::widgets::{ActivityArc, CustomPaint, Directionality, Localized, WidgetsMessages};
 
 use super::circular::determinate_arcs;
 use super::linear::{self, Bars, STILL_SPAN};
@@ -90,7 +90,7 @@ fn amplitude_target(fraction: Option<f64>) -> f64 {
 #[derive(Debug, Clone, StatefulView)]
 pub struct LinearWavyProgressIndicator {
     value: Option<f64>,
-    label: String,
+    label: Localized,
     #[view(site)]
     site: CreationSite,
 }
@@ -107,7 +107,7 @@ pub struct LinearWavyProgressIndicator {
 #[derive(Debug, Clone, StatefulView)]
 pub struct CircularWavyProgressIndicator {
     value: Option<f64>,
-    label: String,
+    label: Localized,
     #[view(site)]
     site: CreationSite,
 }
@@ -128,7 +128,7 @@ macro_rules! wavy_builders {
             pub fn new() -> Self {
                 Self {
                     value: None,
-                    label: "Loading".to_owned(),
+                    label: WidgetsMessages::LOADING.into(),
                     site: CreationSite::here(),
                 }
             }
@@ -144,7 +144,7 @@ macro_rules! wavy_builders {
 
             /// What assistive technology announces for the indicator.
             #[must_use]
-            pub fn label(mut self, label: impl Into<String>) -> Self {
+            pub fn label(mut self, label: impl Into<Localized>) -> Self {
                 self.label = label.into();
                 self
             }
@@ -388,7 +388,7 @@ impl ViewState<LinearWavyProgressIndicator> for LinearWavyProgressIndicatorState
             track: colors.secondary_container,
             rtl: Directionality::maybe_of(ctx) == Some(TextDirection::Rtl),
         };
-        progress_semantics(&view.label, fraction).child(
+        progress_semantics(&view.label, fraction, ctx).child(
             CustomPaint::new()
                 .size(Size::new(linear::WIDTH, LINEAR_HEIGHT))
                 .painter(painter),
@@ -427,7 +427,7 @@ impl ViewState<CircularWavyProgressIndicator> for CircularWavyProgressIndicatorS
             active: colors.primary,
             track: colors.secondary_container,
         };
-        progress_semantics(&view.label, fraction).child(
+        progress_semantics(&view.label, fraction, ctx).child(
             CustomPaint::new()
                 .size(Size::new(CIRCULAR_SIDE, CIRCULAR_SIDE))
                 .painter(painter),

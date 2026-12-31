@@ -59,15 +59,15 @@ impl Clock {
 /// The labels of the two items that are no spelling.
 #[derive(Clone)]
 pub(in crate::text) struct SpellingLabels {
-    pub(in crate::text) learn: &'static str,
-    pub(in crate::text) ignore: &'static str,
+    pub(in crate::text) learn: Rc<str>,
+    pub(in crate::text) ignore: Rc<str>,
 }
 
 impl Default for SpellingLabels {
     fn default() -> Self {
         Self {
-            learn: "Add to dictionary",
-            ignore: "Ignore",
+            learn: Rc::from("Add to dictionary"),
+            ignore: Rc::from("Ignore"),
         }
     }
 }
@@ -190,10 +190,10 @@ impl FieldSpelling {
             .collect();
         if spelling.learns() {
             let learn = SpellingIntent::Learn(Rc::clone(&misspelled));
-            commands.push(GestureCommand::new(labels.learn, learn));
+            commands.push(GestureCommand::new(&*labels.learn, learn));
         }
         commands.push(GestureCommand::new(
-            labels.ignore,
+            &*labels.ignore,
             SpellingIntent::Ignore(misspelled),
         ));
         writer.write_for_press(press, |ctx| opening.open(ctx, commands));

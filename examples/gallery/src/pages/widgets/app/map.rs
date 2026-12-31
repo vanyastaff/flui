@@ -12,7 +12,8 @@ use flui::painting::{CustomPaintContext, CustomPainter, LinePattern};
 use flui::platform::http::HttpUrl;
 use flui::prelude::*;
 use flui::widgets::{
-    Alternative, ControlPlacement, ControlSpec, GestureAlternatives, GestureCommand, ZoomIntent,
+    Alternative, ControlPlacement, ControlSpec, GestureAlternatives, GestureCommand, Messages,
+    ZoomIntent,
 };
 
 use crate::page::{Page, Story};
@@ -331,7 +332,7 @@ impl SceneRules for Sideways {
         }
     }
 
-    fn words(&self, value: f64) -> String {
+    fn words(&self, value: f64, _messages: &Messages) -> String {
         format!("{value:.1} times as wide")
     }
 }

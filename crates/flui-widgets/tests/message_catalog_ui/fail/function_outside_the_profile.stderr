@@ -1,0 +1,5 @@
+error: function_outside_the_profile/en.toml: locale `en`, message `m`: the function `:number` is outside the profile (`:string`, `:integer`)
+ --> tests/message_catalog_ui/fail/function_outside_the_profile.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "function_outside_the_profile", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

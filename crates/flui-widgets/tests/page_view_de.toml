@@ -1,0 +1,4 @@
+# The German strings `page_view.rs` binds over WidgetsMessages.
+[messages]
+page_position = 'Seite {$page} von {$count}'
+scroll_position = 'Bildlaufposition'

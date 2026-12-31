@@ -1,0 +1,5 @@
+error: option_outside_the_profile/en.toml: locale `en`, message `m`: the option `signDisplay` of `:integer` is outside the profile (select, useGrouping)
+ --> tests/message_catalog_ui/fail/option_outside_the_profile.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "option_outside_the_profile", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

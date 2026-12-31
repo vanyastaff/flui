@@ -88,8 +88,7 @@ use crate::interaction::focus_reveal::{
     room_under,
 };
 use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-    axis_direction_from_axis_reverse_and_directionality,
+    MessageText, WidgetsMessages, axis_direction_from_axis_reverse_and_directionality,
 };
 use crate::scroll::config::CountedItems;
 use crate::scroll::drag_autoscroll::{DragAutoscroll, DragAutoscrollAnchor};
@@ -536,7 +535,7 @@ struct Applied {
     axis_direction: AxisDirection,
     owner: Rc<ScrollOwner>,
     move_to: Option<SemanticMove>,
-    position_label: &'static str,
+    position_label: MessageText,
     /// The behavior asked, `None` for [`DefaultScrollBehavior`], and the
     /// platform convention it was asked under.
     behavior: Option<Rc<dyn ScrollBehavior>>,
@@ -970,10 +969,7 @@ impl ViewState<Scrollable> for ScrollableState {
             );
             Some(move_to)
         };
-        let position_label = match BoxedWidgetsLocalizations::maybe_of(ctx) {
-            Some(localizations) => localizations.scroll_position_label(),
-            None => DefaultWidgetsLocalizations.scroll_position_label(),
-        };
+        let position_label = WidgetsMessages::SCROLL_POSITION.resolve(ctx);
         // The observer above hears of this scroll view only when no other
         // sits between them; an anchored drag is no scroll view.
         if view.anchored.is_some() {
@@ -1652,7 +1648,7 @@ impl ScrollableState {
             applied.axis_direction,
             move_to,
             &view.config,
-            applied.position_label,
+            applied.position_label.clone(),
         );
         let aside = view.steps_aside_when_it_fits;
         let viewport_semantics = viewport_semantics.silent_while_it_fits(aside);
@@ -2368,7 +2364,7 @@ fn scroll_semantics(
     direction: AxisDirection,
     move_to: SemanticMove,
     config: &ScrollViewConfig,
-    position_label: &'static str,
+    position_label: MessageText,
 ) -> (Semantics, Semantics) {
     let (axis, reversed) = (direction.axis(), direction.is_reversed());
     // AccessKit's item: a line when scrolling vertically, a character when scrolling horizontally.
@@ -2384,7 +2380,7 @@ fn scroll_semantics(
     // A control is named where its value and its focus are, on the position.
     let (view_label, position_label) = match (config.semantic_label.clone(), config.is_tab_stop) {
         (Some(label), true) => (None, label),
-        (label, _) => (label, position_label.to_owned()),
+        (label, _) => (label, String::from(position_label)),
     };
     if let Some(label) = view_label {
         semantics = semantics.label(label);

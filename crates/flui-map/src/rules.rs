@@ -1,10 +1,10 @@
 //! What a map answers the gestures: where a step leads, and how far the world goes.
 
 use flui_sdk::geometry::{EdgeInsets, Offset, Size};
-use flui_sdk::widgets::ZoomIntent;
 use flui_sdk::widgets::scene::{
     DoubleTap, SceneReading, SceneRules, SceneStep, SceneStretch, Taken,
 };
+use flui_sdk::widgets::{Messages, ZoomIntent};
 
 use crate::camera::{MapCamera, Zoom, ZoomRange};
 use crate::geo::GeoBounds;
@@ -186,7 +186,7 @@ impl SceneRules for MapRules {
         }
     }
 
-    fn words(&self, value: f64) -> String {
+    fn words(&self, value: f64, _messages: &Messages) -> String {
         format!("{}", (value * 10.0).round() / 10.0)
     }
 }

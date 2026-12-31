@@ -404,6 +404,20 @@ pub fn announced_as_progress() {
     t.finish_unchecked(RUNS);
 }
 
+/// The default label is the scope's: "Wird geladen" under a German `Localizations` that binds
+/// a pack of `WidgetsMessages`; the percentage, which the pack leaves out, is the source's.
+pub fn an_indicator_is_labelled_in_the_scopes_language() {
+    let mut t = Tester::mount_in(
+        crate::common::in_german(view(
+            TextDirection::Ltr,
+            LinearProgressIndicator::new().value(Some(0.4)),
+        )),
+        window(),
+    );
+    assert_eq!(announced(&mut t, "Wird geladen").as_deref(), Some("40%"));
+    t.finish();
+}
+
 /// Each case sets the motion policy before the indicator mounts or while it runs, then reads
 /// the parked bars, the window's tickers and the announcement.
 pub fn reduced_motion_keeps_visible_loading_without_continuation() {

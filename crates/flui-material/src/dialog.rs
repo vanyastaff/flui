@@ -19,6 +19,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, Column, ConstrainedBox, DefaultTextStyle, Flexible, IntrinsicWidth, MergeSemantics,
     OverflowBar, Padding, PageError, PageHandle, PopupRoute, RouteResult, SafeArea, Semantics,
+    WidgetsMessages,
 };
 use flui_sdk::{
     geometry::EdgeInsets,
@@ -290,6 +291,10 @@ impl StatelessView for Dialog {
         let mut semantics = Semantics::new().container(true).role(self.role).modal(true);
         if let Some(title) = &self.labelled_by {
             semantics = semantics.labelled_by(title.clone());
+        } else if self.role == SemanticsRole::AlertDialog {
+            // An alert without a title is named for what it is, as Flutter
+            // 3.50.1 names it by `alertDialogLabel`.
+            semantics = semantics.label(WidgetsMessages::ALERT_DIALOG.resolve(ctx));
         }
         let mut material = Material::new()
             .color(color)
@@ -382,10 +387,10 @@ const ACTION_SPACING: f64 = 8.0;
 ///   `constraints` through to the underlying [`Dialog`] — construct a
 ///   [`Dialog`] directly when any of those need to vary; `AlertDialog` is a
 ///   fixed M3 composition for now.
-/// - **A name for an untitled dialog** — `semanticLabel` and
-///   `MaterialLocalizations.alertDialogLabel`. The dialog node is modal and
-///   announced by role (`Dialog`, `AlertDialog`); an `AlertDialog` is named by
-///   its title (ADR-0205), a bare `Dialog` by nothing.
+/// - **`semanticLabel`**: the dialog node is modal and announced by role
+///   (`Dialog`, `AlertDialog`); an `AlertDialog` is named by its title
+///   (ADR-0205), or without one by `WidgetsMessages::ALERT_DIALOG` ("Alert"),
+///   and a bare `Dialog` by nothing. No label of the caller's replaces either.
 /// - **`AlertDialog.adaptive`** — the Cupertino/Material platform switch.
 #[derive(Clone, StatelessView)]
 pub struct AlertDialog {
@@ -581,7 +586,7 @@ const BARRIER_COLOR: Color = Color::from_argb(0x8A00_0000);
 /// Pushes `builder`'s content as a [`PopupRoute`] with the Material dialog
 /// defaults (not a generic route's `0x80000000` barrier): `barrierDismissible:
 /// true`, `barrierColor: Colors.black54` (`0x8A000000`), and the barrier named
-/// by the localized "Dismiss" (`WidgetsLocalizations::modal_barrier_dismiss_label`,
+/// by the localized "Dismiss" (`WidgetsMessages::DISMISS`,
 /// the default of every dismissible popup), as Flutter's `DialogRoute` names
 /// it `MaterialLocalizations.modalBarrierDismissLabel`. Under the Android, iOS
 /// and macOS conventions that barrier is a button for assistive technology

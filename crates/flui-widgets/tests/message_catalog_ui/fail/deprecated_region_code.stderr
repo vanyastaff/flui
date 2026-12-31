@@ -1,0 +1,5 @@
+error: deprecated_region_code/de-DD.toml: locale `de-DD`: `DD` of `de-DD` is a deprecated region code: write `DE`
+ --> tests/message_catalog_ui/fail/deprecated_region_code.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "deprecated_region_code", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^

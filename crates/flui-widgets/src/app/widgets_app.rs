@@ -72,8 +72,7 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 
 use crate::localization::{
-    BoxedLocalizationsDelegate, GlobalWidgetsLocalizationsDelegate, Localizations,
-    basic_locale_list_resolution,
+    BoundPack, BoxedLocalizationsDelegate, Localizations, basic_locale_list_resolution,
 };
 use crate::navigator::{Navigator, NavigatorHandle, PageRoute};
 use crate::router::{Routable, Router};
@@ -96,9 +95,9 @@ pub type AppBuilder = Rc<dyn Fn(&dyn BuildContext, Option<BoxedView>) -> BoxedVi
 ///
 /// Composition, outermost first:
 ///
-/// 1. [`Localizations`] — the resolved [`Locale`], the caller's delegates
-///    followed by the default widgets-localizations delegate, and the
-///    resolved [`Directionality`](crate::Directionality).
+/// 1. [`Localizations`]: the resolved [`Locale`], the caller's delegates and
+///    message packs, and the [`Directionality`](crate::Directionality) of the
+///    locale.
 /// 2. [`DefaultTextStyle`] — only when [`text_style`](Self::text_style) is
 ///    set.
 /// 3. The [`builder`](Self::builder) hook — only when set; receives the
@@ -130,6 +129,7 @@ pub struct WidgetsApp {
     locale: Option<Locale>,
     supported_locales: Option<Vec<Locale>>,
     localizations_delegates: Vec<BoxedLocalizationsDelegate>,
+    message_packs: Vec<BoundPack>,
     text_style: Option<TextStyle>,
     #[view(site)]
     site: CreationSite,
@@ -213,6 +213,7 @@ impl WidgetsApp {
             locale: None,
             supported_locales: None,
             localizations_delegates: Vec::new(),
+            message_packs: Vec::new(),
             text_style: None,
             site: CreationSite::here(),
         }
@@ -262,16 +263,22 @@ impl WidgetsApp {
         self
     }
 
-    /// The delegates producing this application's localized resources.
-    ///
-    /// [`GlobalWidgetsLocalizationsDelegate`],
-    /// which lays the application out in the direction of its language, is
-    /// appended **after** these, and only the first delegate of a given
-    /// resource type loads, so a caller-supplied `WidgetsLocalizations`
-    /// delegate stands in its place.
+    /// The delegates producing this application's localized resources that
+    /// are not messages, read with [`Localizations::of`]. The direction of
+    /// the application is its locale's.
     #[must_use]
     pub fn localizations_delegates(mut self, delegates: Vec<BoxedLocalizationsDelegate>) -> Self {
         self.localizations_delegates = delegates;
+        self
+    }
+
+    /// The message packs the application binds (ADR-0550 §7): its own
+    /// strings for a catalog's messages, or a language a catalog has no pack
+    /// for. A pack's messages are read before the catalog's own at its place
+    /// in the locale's chain.
+    #[must_use]
+    pub fn message_packs(mut self, packs: impl IntoIterator<Item = BoundPack>) -> Self {
+        self.message_packs = packs.into_iter().collect();
         self
     }
 
@@ -459,13 +466,10 @@ impl ViewState<WidgetsApp> for WidgetsAppState {
             .menu(PlainSelectionMenu)
             .boxed();
 
-        // The application-level `Localizations`: caller delegates
-        // first, the one that follows the language appended (first-of-type wins).
-        let mut delegates = view.localizations_delegates.clone();
-        delegates.push(BoxedLocalizationsDelegate::new(
-            GlobalWidgetsLocalizationsDelegate,
-        ));
-        Localizations::new(view.resolve_locale(ctx), delegates, content)
+        // The application-level `Localizations`.
+        Localizations::new(view.resolve_locale(ctx), content)
+            .delegates(view.localizations_delegates.iter().cloned())
+            .message_packs(view.message_packs.iter().copied())
     }
 }
 

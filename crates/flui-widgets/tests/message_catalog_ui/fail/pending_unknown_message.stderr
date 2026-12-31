@@ -1,0 +1,5 @@
+error: pending_unknown_message/de.toml: locale `de`, message `front`: `pending` names a message the source does not have
+ --> tests/message_catalog_ui/fail/pending_unknown_message.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "pending_unknown_message", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^

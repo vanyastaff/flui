@@ -120,8 +120,8 @@ const FOCUS_WIDTH: f64 = 3.5;
 ///   scroll views follow `DefaultScrollBehavior`.
 /// - `HeroControllerScope` is not needed: the navigator installs a default
 ///   hero controller.
-/// - `CupertinoLocalizations`: FLUI ships no Cupertino resource set, so the
-///   app adds no localizations delegate of its own.
+/// - `CupertinoLocalizations`: Cupertino's strings are messages of a catalog
+///   (ADR-0550 §8), so the app adds no localizations delegate of its own.
 /// - `Title`, `color`, restoration and debug overlays are not provided by the
 ///   `WidgetsApp` layer either.
 ///

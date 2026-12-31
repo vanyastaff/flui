@@ -37,9 +37,7 @@ use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{EventContext, RebuildHandle, WriterSource};
 
-use crate::localization::{
-    BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
-};
+use crate::localization::{Messages, WidgetsMessages};
 use crate::{DropTarget, GridView, ListView};
 
 use super::config::{Config, Layout};
@@ -195,8 +193,8 @@ pub(super) struct Shared {
     pub(super) rebuild: RebuildHandle,
     pub(super) writer: WriterSource,
     pub(super) announcer: RefCell<Option<Announcer>>,
-    /// The localizations the list was last built with, for its announcements.
-    pub(super) strings: RefCell<Option<Rc<BoxedWidgetsLocalizations>>>,
+    /// The messages the list was last built with, for its announcements.
+    pub(super) messages: RefCell<Option<Messages>>,
     /// The render tree the rows lay out in, for the size and place of a
     /// dragged row.
     pub(super) pipeline: RefCell<Option<WeakPipelineCell>>,
@@ -511,17 +509,16 @@ impl Shared {
         // Named before the app's model moves the item.
         let label = view.item_label.as_ref().map(|label| label(from));
         let message = {
-            let strings = self.strings.borrow();
-            match strings.as_deref() {
-                Some(strings) => {
-                    strings.reorder_item_moved(label.as_deref(), to + 1, view.item_count)
-                }
-                None => DefaultWidgetsLocalizations.reorder_item_moved(
-                    label.as_deref(),
-                    to + 1,
-                    view.item_count,
-                ),
-            }
+            let messages = self
+                .messages
+                .borrow()
+                .clone()
+                .unwrap_or_else(Messages::detached);
+            let (position, count) = (to + 1, view.item_count);
+            String::from(match label.as_deref() {
+                Some(item) => messages.text(WidgetsMessages::moved_item_to(item, position, count)),
+                None => messages.text(WidgetsMessages::moved_to(position, count)),
+            })
         };
         // The rows slide to the order the app's rebuild gives them.
         self.reshown();
@@ -555,7 +552,7 @@ impl Shared {
             rebuild: ctx.rebuild_handle(),
             writer: ctx.writer_source(),
             announcer: RefCell::new(None),
-            strings: RefCell::new(None),
+            messages: RefCell::new(None),
             pipeline: RefCell::new(None),
         })
     }
@@ -618,7 +615,7 @@ impl Shared {
     /// The list or grid of `view`'s rows in its scrollable, as one drop
     /// target around them.
     pub(super) fn build(self: &Rc<Self>, view: &Config, ctx: &dyn BuildContext) -> BoxedView {
-        *self.strings.borrow_mut() = BoxedWidgetsLocalizations::maybe_of(ctx);
+        *self.messages.borrow_mut() = Some(Messages::of(ctx));
         let _prev = self.view.replace(view.clone());
         let gap = self.gap(view);
         self.laid.set(gap);

@@ -26,15 +26,14 @@ use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::IconData;
 use flui_sdk::widgets::{
     BoundPress, ConstrainedBox, CustomPaint, DefaultTextLimits, DefaultTextStyle, Flexible, Icon,
-    IconTheme, IconThemeData, Intent, Opacity, Padding, Press, Row, WidgetState, WidgetStates,
-    WidgetsLocalizations,
+    IconTheme, IconThemeData, Intent, MessageText, Opacity, Padding, Press, Row, WidgetState,
+    WidgetStates, WidgetsMessages,
 };
 use flui_sdk::{
     geometry::{EdgeInsets, Point, Size},
     painting::styling::Color,
 };
 
-use crate::ambient_strings::localized;
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::InkWell;
 use crate::material::Material;
@@ -367,7 +366,7 @@ type FilterChipSelectCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>,
 ///   always renders the M3 default glyph (`cancel` for [`Chip`], `clear` for
 ///   [`FilterChip`]).
 /// - **`delete_button_tooltip_message`**: the delete button's tooltip and name are always the
-///   ambient [`WidgetsLocalizations::delete_button_tooltip`].
+///   ambient [`WidgetsMessages::DELETE`](flui_sdk::widgets::WidgetsMessages::DELETE).
 /// - **`focus_node`/`autofocus`** — [`InkWell`] itself has no `autofocus`
 ///   hook yet, matching every other selection-control's own deferred list.
 /// - **Avatar/delete-icon box constraints** — the avatar
@@ -561,7 +560,7 @@ impl Chip {
                 delete_icon_color,
                 enabled,
                 on_deleted,
-                localized(ctx, WidgetsLocalizations::delete_button_tooltip),
+                WidgetsMessages::DELETE.resolve(ctx),
             )
         });
 
@@ -854,7 +853,7 @@ impl StatelessView for FilterChip {
                 delete_icon_color,
                 enabled,
                 on_deleted,
-                localized(ctx, WidgetsLocalizations::delete_button_tooltip),
+                WidgetsMessages::DELETE.resolve(ctx),
             )
         });
 
@@ -918,12 +917,12 @@ fn delete_button(
     color: Color,
     enabled: bool,
     on_deleted: ChipTapCallback,
-    label: &'static str,
+    label: MessageText,
 ) -> BoxedView {
     let mut button = InkWell::new()
         .child(IconTheme::new(
             IconThemeData::default().size(CHIP_ICON_SIZE).color(color),
-            Icon::new(glyph).semantic_label(label),
+            Icon::new(glyph).semantic_label(label.clone()),
         ))
         .shape(MaterialShape::Stadium)
         .enabled(enabled)

@@ -14,6 +14,7 @@
   [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) (recordings mirror every
   preference field), [ADR-0271](ADR-0271-the-host-feed-asks-the-platform-which-faces-fall-back.md)
   (the font fallback follows the first preferred locale)
+- **Revised:** 2026-12-28 (§1's outline gains the numeric region, `number_region` and `Copy`, and the consequence that nothing formats a number names the catalogs that do (ADR-0550); the decisions stand)
 
 ## Context and problem statement
 
@@ -57,14 +58,16 @@ them beside the locale leaves resource resolution as it is.
 #[non_exhaustive] pub enum Weekday { Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday }
 #[non_exhaustive] pub enum HourCycle { H11, H12, H23, H24 }
 #[non_exhaustive] pub enum MeasurementSystem { Metric, UsCustomary, Imperial }
-pub struct NumberingSystem(/* 3..=8 ASCII alphanumerics, lowercase */);
+pub struct NumberingSystem(/* 3..=8 ASCII alphanumerics, lowercase, kept inline */);
 pub struct RegionOverride(/* two letters or three digits */);
 
-#[non_exhaustive]
+#[non_exhaustive] #[derive(Clone, Copy)]
 pub struct RegionalFormats { /* each field Option */ }
 impl RegionalFormats {
     pub fn apply_to(&self, locale: &Locale) -> Locale;
-    pub fn into_parts(self) -> RegionalParts;
+    pub const fn numeric_region(&self) -> Option<RegionOverride>;
+    pub fn number_region(&self, language: &str, preferred: &[Locale]) -> Option<RegionOverride>;
+    pub fn into_parts(self) -> RegionalParts; // its fields, `numeric_region` among them
 }
 impl SystemPreferences {
     pub const fn regional(&self) -> &RegionalFormats;
@@ -121,8 +124,8 @@ to. A field a host does not answer stays empty.
 - Good, because delegates keep matching the resolved locale exactly.
 - Bad, because a pattern the user typed (a custom Windows short date) is not carried. It is named
   in [System preferences missing or never run](../gaps.md#system-preferences-missing-or-never-run).
-- Bad, because nothing formats dates or numbers yet. The formatter is a later feature that takes
-  `apply_to`.
+- Bad, because nothing formats dates yet; numbers are formatted by the message catalogs
+  (ADR-0550 §6), and a date formatter is a later feature that takes `apply_to`.
 - Neutral, because a host that reports nothing leaves the formats empty, and a formatter then
   uses the locale's defaults.
 

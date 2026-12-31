@@ -15,10 +15,9 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Align, AnnotatedRegion, Center, Column, ConstrainedBox, DefaultTextLimits, DefaultTextStyle,
     Expanded, Flexible, Icon, IconData, IconTheme, IconThemeData, Padding, PageHandle, Positioned,
-    PreferredSizeView, Row, SafeArea, Semantics, SizedBox, Spacer, Stack, WidgetsLocalizations,
+    PreferredSizeView, Row, SafeArea, Semantics, SizedBox, Spacer, Stack, WidgetsMessages,
 };
 
-use crate::ambient_strings::localized;
 use crate::back_button::BackButton;
 use crate::drawer::DrawerHandle;
 use crate::icon_button::IconButton;
@@ -560,7 +559,7 @@ impl StatelessView for DrawerButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         // `menu` in the Material icons font.
         let menu = IconData::new(0xE5D2).with_font_family("Material Icons");
-        let label = localized(ctx, WidgetsLocalizations::open_navigation_menu_label);
+        let label = WidgetsMessages::OPEN_NAVIGATION_MENU.resolve(ctx);
         let (drawers, end) = (self.drawers.clone(), self.end);
         IconButton::new(Icon::new(menu).semantic_label(label)).on_pressed(move |_ctx| {
             if end {

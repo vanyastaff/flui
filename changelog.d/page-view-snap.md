@@ -7,7 +7,7 @@
   PageDown/PageUp, Space/Shift+Space, Home and End), `PageView::autofocus`,
   `PageView::allowed_devices` and `Scrollable::allowed_devices` (drags and presses of other pointer
   kinds are refused), `Scrollable::semantic_label`; assistive technology reads
-  `WidgetsLocalizations::page_label` ("Page N of M" by default).
+  `WidgetsMessages::page_position` ("Page N of M" in English).
 
 ### Changed
 

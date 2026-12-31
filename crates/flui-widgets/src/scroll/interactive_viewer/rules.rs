@@ -5,10 +5,10 @@ use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point, Rect, Size};
 use flui_painting::Alignment;
 
 use super::boundary::{contain_transform, gesture_transform, uniform_scale, wheel_transform};
-use crate::ZoomIntent;
 use crate::scroll::scene_gestures::{
     DoubleTap, SceneReading, SceneRules, SceneStep, SceneStretch, Taken,
 };
+use crate::{Messages, WidgetsMessages, ZoomIntent};
 
 /// One zoom step of a key, a double tap, a control or an assistive action:
 /// a factor of two.
@@ -161,13 +161,15 @@ impl SceneRules for MatrixRules {
         }
     }
 
-    fn words(&self, value: f64) -> String {
+    fn words(&self, value: f64, messages: &Messages) -> String {
         let percent = if value.is_finite() {
             (value * 100.0).round()
         } else {
             0.0
         };
-        format!("{percent}%")
+        messages
+            .text(WidgetsMessages::percent(whole_percent(percent)))
+            .to_string()
     }
 }
 
@@ -181,4 +183,14 @@ fn toward(moved: f64, wanted: f64) -> f64 {
     } else {
         moved.clamp(wanted, 0.0)
     }
+}
+
+/// A rounded percentage as the integer the `percent` message takes; `as`
+/// saturates outside `i64`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the value is rounded, and `as` saturates outside i64"
+)]
+fn whole_percent(percent: f64) -> i64 {
+    percent as i64
 }

@@ -165,7 +165,7 @@ mounted by `RawGestureDetector`, keeps its contact through a parent rebuild
 A package's behavioural widget takes a `GestureAlternatives` (ADR-0216). The types it names
 (`GestureAlternatives`, `Alternative`, `ControlSpec`, `MenuSpec`, `CompanionLink`,
 `GestureCommand`, `ShowContextMenuIntent` and the rest of that family) come through the whole
-`widgets` export, with `SingleActivator` for a command's keys and `WidgetsLocalizations` for the
+`widgets` export, with `SingleActivator` for a command's keys and `WidgetsMessages` for the
 labels the alternatives make themselves. A widget whose gestures perform several commands reaches
 each through `GestureCommand::handle` and checks a command's intent with
 `GestureCommand::performs`; a widget that drags along an axis leaves the window's system-gesture

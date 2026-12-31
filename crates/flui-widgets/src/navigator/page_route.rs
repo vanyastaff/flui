@@ -503,7 +503,7 @@ impl<T: 'static> PopupRoute<T> {
     /// Android, iOS and macOS the barrier is also a button for assistive
     /// technology, after the page in reading order, whose click pops the route
     /// the same way. The button is named by the localized "Dismiss"
-    /// ([`WidgetsLocalizations::modal_barrier_dismiss_label`]).
+    /// ([`WidgetsMessages::DISMISS`]).
     ///
     /// When `false`, the popup has to be answered: a tap on the barrier plays
     /// the system's alert where the system has one and the application
@@ -512,7 +512,7 @@ impl<T: 'static> PopupRoute<T> {
     /// asks nothing replaces the barrier with a silent one through
     /// [`barrier_builder`](Self::barrier_builder).
     ///
-    /// [`WidgetsLocalizations::modal_barrier_dismiss_label`]: crate::WidgetsLocalizations::modal_barrier_dismiss_label
+    /// [`WidgetsMessages::DISMISS`]: crate::WidgetsMessages::DISMISS
     #[must_use]
     pub fn barrier_dismissible(mut self, dismissible: bool) -> Self {
         self.modal = self.modal.barrier_dismissible(dismissible);
@@ -576,8 +576,8 @@ impl<T: 'static> PopupRoute<T> {
         self
     }
 
-    /// Name a dismissible barrier by another string of the
-    /// [`WidgetsLocalizations`](crate::WidgetsLocalizations) in scope where it
+    /// Name a dismissible barrier by another message of
+    /// [`WidgetsMessages`](crate::WidgetsMessages), resolved where it
     /// is built, as a menu's "Dismiss menu".
     #[must_use]
     pub(crate) fn barrier_name(mut self, name: BarrierName) -> Self {

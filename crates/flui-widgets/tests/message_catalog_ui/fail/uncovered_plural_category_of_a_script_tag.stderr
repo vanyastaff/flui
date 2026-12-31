@@ -1,0 +1,5 @@
+error: uncovered_plural_category_of_a_script_tag/sr-Latn.toml: locale `sr-Latn`, message `rows`: the plural category `few` has no key (`*` stands for `other` alone, and an exact key covers no category), by the rules of `sr` (selector `$count`)
+ --> tests/message_catalog_ui/fail/uncovered_plural_category_of_a_script_tag.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "uncovered_plural_category_of_a_script_tag", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -9,7 +9,7 @@ use flui_view::prelude::*;
 use super::input::ZoomIntent;
 use super::mounted::MountedScene;
 use super::rules::{SceneReading, SceneRules, SceneStep};
-use crate::Semantics;
+use crate::{Messages, Semantics};
 
 /// How far apart, as a share of a step, two readings are the same one: a zoom to a reading lands
 /// a rounding off it.
@@ -21,6 +21,7 @@ const SAME_READING: f64 = 1e-6;
 pub(super) fn scene_semantics<R: SceneRules>(
     core: &Rc<MountedScene<R>>,
     reading: SceneReading,
+    messages: &Messages,
 ) -> Semantics {
     let zoom = |way: ZoomIntent| {
         let core = Rc::clone(core);
@@ -33,7 +34,7 @@ pub(super) fn scene_semantics<R: SceneRules>(
         }
     };
     let mut semantics = Semantics::new()
-        .value(core.rules().words(reading.value))
+        .value(core.rules().words(reading.value, messages))
         .on_scroll_left(pan(Vec2::new(-1.0, 0.0)))
         .on_scroll_right(pan(Vec2::new(1.0, 0.0)))
         .on_scroll_up(pan(Vec2::new(0.0, -1.0)))

@@ -19,7 +19,7 @@ use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
 use super::plain_button_look;
 use crate::interaction::{ExcludeFocus, GestureDetector};
-use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::localization::{Directionality, WidgetsMessages};
 use crate::{ExcludeSemantics, Semantics};
 use flui_semantics::SemanticsRole;
 
@@ -160,9 +160,9 @@ impl ToolbarItems {
     }
 
     /// Builds the overflow button with `build`, in place of a plain one
-    /// labelled [`more_button_label`](crate::WidgetsLocalizations::more_button_label)
+    /// labelled [`WidgetsMessages::MORE`](crate::WidgetsMessages::MORE)
     /// in the row and
-    /// [`back_button_label`](crate::WidgetsLocalizations::back_button_label) over
+    /// [`WidgetsMessages::BACK`](crate::WidgetsMessages::BACK) over
     /// the column. It is built again when the toolbar expands or goes back;
     /// the button decides what choosing it does.
     #[must_use]
@@ -316,11 +316,10 @@ impl ViewState<ToolbarItems> for ToolbarItemsState {
 /// labelled for assistive technology, flipping the toolbar when chosen. It
 /// never takes the focus.
 fn plain_button(controller: &ToolbarItemsController, ctx: &dyn BuildContext) -> BoxedView {
-    let strings = BoxedWidgetsLocalizations::of(ctx);
     let (glyph, label) = if controller.is_expanded() {
-        ("\u{2039}", strings.back_button_label())
+        ("\u{2039}", WidgetsMessages::BACK.resolve(ctx))
     } else {
-        ("\u{22EF}", strings.more_button_label())
+        ("\u{22EF}", WidgetsMessages::MORE.resolve(ctx))
     };
     let controller = controller.clone();
     Semantics::new()

@@ -220,7 +220,7 @@ fn commit_root(presentation: &PresentationState, host: &SystemPreferences) -> Ro
         data.high_contrast = high_contrast.unwrap_or(false);
         data.motion = presentation.motion_policy();
         data.preferred_locales = host.locales().map(Into::into);
-        data.regional_formats = host.regional().clone();
+        data.regional_formats = *host.regional();
         // Both are finite sRGB with straight alpha in 0..=1, each
         // checked where the host built it.
         data.accent_color = host

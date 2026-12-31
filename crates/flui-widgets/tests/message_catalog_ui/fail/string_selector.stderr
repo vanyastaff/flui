@@ -1,0 +1,5 @@
+error: string_selector/en.toml: locale `en`, message `m`: the selector `$x` is not an `:integer`: a `.match` over a string is outside the profile
+ --> tests/message_catalog_ui/fail/string_selector.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "string_selector", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^

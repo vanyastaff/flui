@@ -1,0 +1,5 @@
+error: pending_in_the_source/en.toml: locale `en`: the source file lists nothing under `pending`: it is what a pending message is read from
+ --> tests/message_catalog_ui/fail/pending_in_the_source.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "pending_in_the_source", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^^^^^

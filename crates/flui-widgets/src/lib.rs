@@ -162,12 +162,19 @@ pub use magnifier::{
 };
 pub use native_view::{NativeView, NativeViewState};
 pub use scene3d_view::Scene3dView;
-// Ambient direction + localized-resource infrastructure — see
-// `localization`'s module docs for the sync-only-v1 limits.
+// Ambient direction, the locale of a subtree and its message catalogs
+// (ADR-0550).
+#[doc(hidden)]
+pub use flui_macros::pack_tables as __pack_tables;
+/// The macros of a message catalog (ADR-0550): `catalog!` compiles a directory of
+/// MessageFormat 2 sources, `pack!` one file an application binds.
+pub use flui_macros::{catalog, pack};
+#[doc(hidden)]
+pub use localization::messages::__catalog;
 pub use localization::{
-    BoxedLocalizationsDelegate, BoxedWidgetsLocalizations, DefaultWidgetsLocalizations,
-    DefaultWidgetsLocalizationsDelegate, Directionality, GlobalWidgetsLocalizations,
-    GlobalWidgetsLocalizationsDelegate, Localizations, LocalizationsDelegate, WidgetsLocalizations,
+    Arguments, BoundPack, BoxedLocalizationsDelegate, Catalog, CatalogDef, CatalogKey,
+    CatalogLocale, Directionality, Integer, Localizations, LocalizationsDelegate,
+    LocalizationsState, Localized, Message, MessageText, Messages, Pack, PackSize, WidgetsMessages,
     basic_locale_list_resolution,
 };
 
@@ -440,39 +447,38 @@ pub mod prelude {
         CustomMultiChildLayout, CustomPaint, CustomScrollView, CustomSingleChildLayout,
         DecoratedBox, DecoratedSliver, DefaultFocusTraversal, DefaultFocusTraversalState,
         DefaultSelectionControls, DefaultSelectionStyle, DefaultTextBreaks, DefaultTextLimits,
-        DefaultTextStyle, DefaultWidgetsLocalizations, Directionality, Disclosure, DisclosureState,
-        DotHandles, DragSlot, Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus,
-        ExcludeSemantics, Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible,
-        FlightDirection, Flow, Focus, FocusScope, FocusTraversalGroup, Form, FormField,
-        FormFieldHandle, FormHandle, FractionalTranslation, FractionallySizedBox, Fullscreen,
-        FutureBuilder, GeometryObserver, GestureDetector, Grid, GridCell, GridView, HandleInfo,
-        HandleSide, Hero, HeroController, HeroMode, HitSlop, HoldOrientation, Icon, IconData,
-        IconTheme, IconThemeData, IgnoreBaseline, IgnorePointer, Image, ImageFiltered,
-        ImageProvider, IndexedSemantics, IndexedStack, InheritedTheme, InlineContent,
-        InlineContentBuilder, Intent, IntrinsicHeight, IntrinsicWidth, KeepScreenOn, LayoutBuilder,
-        LayoutId, LeaderPart, LimitedBox, LinkedText, ListBody, ListView, Listener, Localizations,
-        LocalizationsDelegate, Mask, MergeSemantics, MeshGradientBox, MouseRegion, NativeView,
-        Nested, NextFocusAction, NextFocusIntent, Offstage, Opacity, Outlet, OverflowBar,
-        OverflowBox, Overlay, OverlayEntry, OverlayEntryId, OverlayHandle, Padding, PageController,
-        PageHandle, PageRoute, PageView, PanClaimRegion, PasteTextIntent, PhysicalModel,
-        PhysicalShape, Plane3d, PopScope, PopupRoute, Positioned, PreferredSize, PreferredSizeView,
-        PressFeedback, PressFeedbackMode, PreviousFocusAction, PreviousFocusIntent, RawButton,
-        RawTextField, RawTextFieldState, RawTextFormField, RepaintBoundary, RichText, RotatedBox,
-        Routable, Router, RouterHandle, Row, SafeArea, Scene3dView, ScrollController,
-        ScrollListener, ScrollView, Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea,
-        SelectionContainer, SelectionController, SelectionHandles, SelectionStyle, Semantics,
-        Shortcuts, ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox,
-        SizedOverflowBox, Slider, SliderState, SliverChildBuilderDelegate, SliverClipRRect,
-        SliverClipRect, SliverFadeTransition, SliverFillRemaining,
-        SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
-        SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverOffstage,
-        SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter, SliverVisibility, Space3d,
-        Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextAnchor,
-        TextAnchorObserver, TextCut, TextEditingController, TextFollower, TickerMode, Transform,
-        Transform3d, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
-        VisibilityGate, VisibilityObserver, WebPage, WebView, WidgetState, WidgetStateConstraint,
-        WidgetStateProperty, WidgetStates, WidgetStatesController, WidgetsApp,
-        WidgetsLocalizations, Wrap,
+        DefaultTextStyle, Directionality, Disclosure, DisclosureState, DotHandles, DragSlot,
+        Draggable, DropTarget, EditableText, EditableTextState, ExcludeFocus, ExcludeSemantics,
+        Expanded, ExpansionState, FirstThatFits, FittedBox, Flex, Flexible, FlightDirection, Flow,
+        Focus, FocusScope, FocusTraversalGroup, Form, FormField, FormFieldHandle, FormHandle,
+        FractionalTranslation, FractionallySizedBox, Fullscreen, FutureBuilder, GeometryObserver,
+        GestureDetector, Grid, GridCell, GridView, HandleInfo, HandleSide, Hero, HeroController,
+        HeroMode, HitSlop, HoldOrientation, Icon, IconData, IconTheme, IconThemeData,
+        IgnoreBaseline, IgnorePointer, Image, ImageFiltered, ImageProvider, IndexedSemantics,
+        IndexedStack, InheritedTheme, InlineContent, InlineContentBuilder, Intent, IntrinsicHeight,
+        IntrinsicWidth, KeepScreenOn, LayoutBuilder, LayoutId, LeaderPart, LimitedBox, LinkedText,
+        ListBody, ListView, Listener, Localizations, LocalizationsDelegate, Mask, MergeSemantics,
+        MeshGradientBox, MouseRegion, NativeView, Nested, NextFocusAction, NextFocusIntent,
+        Offstage, Opacity, Outlet, OverflowBar, OverflowBox, Overlay, OverlayEntry, OverlayEntryId,
+        OverlayHandle, Padding, PageController, PageHandle, PageRoute, PageView, PanClaimRegion,
+        PasteTextIntent, PhysicalModel, PhysicalShape, Plane3d, PopScope, PopupRoute, Positioned,
+        PreferredSize, PreferredSizeView, PressFeedback, PressFeedbackMode, PreviousFocusAction,
+        PreviousFocusIntent, RawButton, RawTextField, RawTextFieldState, RawTextFormField,
+        RepaintBoundary, RichText, RotatedBox, Routable, Router, RouterHandle, Row, SafeArea,
+        Scene3dView, ScrollController, ScrollListener, ScrollView, Scrollable, Scrollbar,
+        SelectAllTextIntent, SelectionArea, SelectionContainer, SelectionController,
+        SelectionHandles, SelectionStyle, Semantics, Shortcuts, ShrinkWrappingViewport,
+        SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider, SliderState,
+        SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect, SliverFadeTransition,
+        SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
+        SliverFillViewport, SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList,
+        SliverOffstage, SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter,
+        SliverVisibility, Space3d, Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell,
+        TableRow, Text, TextAnchor, TextAnchorObserver, TextCut, TextEditingController,
+        TextFollower, TickerMode, Transform, Transform3d, UnconstrainedBox, ValueListenableBuilder,
+        Viewport, Visibility, VisibilityGate, VisibilityObserver, WebPage, WebView, WidgetState,
+        WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
+        WidgetsApp, WidgetsMessages, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.
@@ -483,9 +489,7 @@ pub mod prelude {
 
     // Localization configuration.
     pub use crate::basic_locale_list_resolution;
-    pub use crate::{
-        BoxedLocalizationsDelegate, BoxedWidgetsLocalizations, DefaultWidgetsLocalizationsDelegate,
-    };
+    pub use crate::{BoxedLocalizationsDelegate, Localized, Message, Messages, catalog, pack};
 
     // The value types the widgets above take, from the crates that own them, so
     // an app author needs only this import.

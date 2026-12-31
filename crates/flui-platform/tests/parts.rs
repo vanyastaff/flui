@@ -36,7 +36,8 @@ fn preferences_round_trip_through_their_parts() {
                 .with_hour_cycle(HourCycle::H11)
                 .with_measurement(MeasurementSystem::Imperial)
                 .with_numbering(NumberingSystem::try_new("arab").expect("valid"))
-                .with_region(RegionOverride::try_new("GB").expect("valid")),
+                .with_region(RegionOverride::try_new("GB").expect("valid"))
+                .with_numeric_region(RegionOverride::try_new("US").expect("valid")),
         )
         .with_gestures(
             GesturePreferences::default()

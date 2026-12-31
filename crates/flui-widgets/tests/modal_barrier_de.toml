@@ -1,0 +1,4 @@
+# The German barrier names `modal_barrier.rs` binds over WidgetsMessages.
+[messages]
+dismiss = 'Schließen'
+dismiss_menu = 'Menü schließen'

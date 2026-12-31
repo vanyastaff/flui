@@ -149,9 +149,9 @@ fn resolve_theme(
 ///   has no arc tween yet, and the `Navigator`'s auto-installed default
 ///   controller already provides (linear) flights, so no hero-controller scope
 ///   is inserted here.
-/// - **`MaterialLocalizations`** — FLUI ships no Material resource set yet;
-///   when one lands its delegate is appended here. Caller delegates pass
-///   through to `WidgetsApp` unchanged.
+/// - **`MaterialLocalizations`**: Material's strings are messages of a catalog
+///   (ADR-0550 §8), resolved against the app's `Localizations` with no delegate,
+///   so the app adds none and caller delegates pass through to `WidgetsApp`.
 /// - **`Title`/`color`, restoration, debug overlays**
 ///   — deferred at the `WidgetsApp` layer; see its module docs.
 ///

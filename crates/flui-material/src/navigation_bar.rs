@@ -40,7 +40,7 @@ use flui_sdk::widgets::__private::node::Description;
 use flui_sdk::widgets::{
     Column, CustomPaint, Expanded, IconTheme, IconThemeData, IndexedStack, MotionBuilder, Padding,
     Row, SafeArea, Semantics, SizedBox, Stack, SymbolEffect, Text, WidgetState,
-    WidgetStateProperty, WidgetStates,
+    WidgetStateProperty, WidgetStates, WidgetsMessages,
 };
 
 use crate::color_scheme::ColorScheme;
@@ -247,9 +247,9 @@ impl std::fmt::Debug for NavigationDestination {
 /// label beneath it into that node (`Description::merging`), as
 /// Flutter's `MergeSemantics` around the destination does.
 ///
-/// **Named deferral**: the extra "Tab N of M" accessibility label
-/// needs a `MaterialLocalizations.tabLabel`-equivalent localized string
-/// table this crate does not have yet — not wired.
+/// Each destination also says its place among the tabs as its hint,
+/// `WidgetsMessages::tab_position` ("Tab 2 of 3" in English), where
+/// Flutter 3.50.1 adds `tabLabel` to the label: the name stays the label.
 ///
 /// # Deferred (named, not silently dropped)
 ///
@@ -532,6 +532,7 @@ fn build_destination(
     destination: &NavigationDestination,
     on_destination_selected: Option<&DestinationSelectedCallback>,
     motion: &MotionSpec,
+    position: Rc<str>,
 ) -> Expanded {
     let enabled = destination.enabled;
     let states = navigation_destination_states(selected, enabled);
@@ -601,8 +602,13 @@ fn build_destination(
     // `Semantics(selected:, enabled:)` around the destination's `InkWell` are
     // the well's own node here (ADR-0322 §1). Its switch is `enabled`, as the
     // well is interactive exactly when the destination is.
-    let ink_well =
-        ink_well.description(Description::merging(SemanticsRole::Tab).selected(selected));
+    let ink_well = ink_well.description(
+        Description::merging(SemanticsRole::Tab)
+            .selected(selected)
+            // Its place among the tabs as its hint, so its name stays its
+            // label, where Flutter 3.50.1 adds `tabLabel` to the label.
+            .hint(position),
+    );
 
     Expanded::new(ink_well)
 }
@@ -630,11 +636,13 @@ impl StatelessView for NavigationBar {
         let label_style_theme = nav_theme.and_then(|t| t.label_text_style.as_ref());
         let label_base = theme.text_theme.label_medium.clone().unwrap_or_default();
 
+        let count = self.destinations.len();
         let children: Vec<BoxedView> = self
             .destinations
             .iter()
             .enumerate()
             .map(|(index, destination)| {
+                let position = WidgetsMessages::tab_position(index + 1, count).resolve(ctx);
                 build_destination(
                     &colors,
                     indicator_color,
@@ -647,6 +655,7 @@ impl StatelessView for NavigationBar {
                     destination,
                     self.on_destination_selected.as_ref(),
                     &self.motion,
+                    position.into_shared(),
                 )
                 .boxed()
             })

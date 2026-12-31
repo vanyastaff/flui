@@ -468,3 +468,27 @@ pub fn partially_revealed_shows_still_ticks_for_its_progress() {
         t.finish();
     }
 }
+
+/// The indicator's label is the scope's: "Wird geladen" under a German `Localizations` that
+/// binds a pack of `WidgetsMessages`.
+pub fn an_indicator_is_labelled_in_the_scopes_language() {
+    use flui_sdk::platform::Locale;
+    use flui_sdk::widgets::{Localizations, Pack, WidgetsMessages, pack};
+
+    const GERMAN: Pack<WidgetsMessages> = pack!(WidgetsMessages, "de", "l10n/de.toml");
+    let mut t = Tester::mount_in(
+        Localizations::new(
+            Locale::try_new("de", None::<&str>).expect("valid German locale"),
+            Constrain::loose(Size::new(100.0, 100.0)).child(CupertinoActivityIndicator::new()),
+        )
+        .message_packs([GERMAN.bound()]),
+        TestWindow::default(),
+    );
+    let node = t.read(&find::text("Wird geladen"));
+    assert_eq!(
+        node.role,
+        flui_protocol::wire::Role::ProgressIndicator,
+        "{node:?}"
+    );
+    t.finish_unchecked("the indicator spins for as long as it is mounted");
+}

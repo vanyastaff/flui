@@ -18,8 +18,8 @@ use flui_widgets::scene::{
 };
 use flui_widgets::{
     Alternative, AnimatedBuilder, ControlPlacement, ControlSpec, GestureAlternatives,
-    GestureCommand, LayoutBuilder, MatrixTransition, NestedScroll, Row, ScrollEndReason, SizedBox,
-    Text, TickerMode, ZoomIntent,
+    GestureCommand, LayoutBuilder, MatrixTransition, Messages, NestedScroll, Row, ScrollEndReason,
+    SizedBox, Text, TickerMode, ZoomIntent,
 };
 
 use crate::nested_scroll::{Probe, Seen};
@@ -63,7 +63,7 @@ impl SceneRules for Strip {
         }
     }
 
-    fn words(&self, value: f64) -> String {
+    fn words(&self, value: f64, _messages: &Messages) -> String {
         value.to_string()
     }
 }

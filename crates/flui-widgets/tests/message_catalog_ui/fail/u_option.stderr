@@ -1,0 +1,5 @@
+error: u_option/en.toml: locale `en`, message `m`: the option `u:dir` of the `u:` namespace is outside the profile
+ --> tests/message_catalog_ui/fail/u_option.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "u_option", source = "en");
+  |                                      ^^^^^^^^^^

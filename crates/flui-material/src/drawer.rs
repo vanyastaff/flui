@@ -46,11 +46,10 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::view::{GlobalKey, impl_inherited_view};
 use flui_sdk::widgets::{
     Align, BlockSemantics, ColoredBox, ConstrainedBox, Directionality, DragSlot, FadeTransition,
-    GestureDetector, LayoutBuilder, Semantics, SizedBox, SlideTransition, Stack,
-    WidgetsLocalizations,
+    GestureDetector, LayoutBuilder, MessageText, Semantics, SizedBox, SlideTransition, Stack,
+    WidgetsMessages,
 };
 
-use crate::ambient_strings::localized;
 use crate::drawer_focus::DrawerFocus;
 use crate::horizontal_side::HorizontalSide;
 use crate::material::Material;
@@ -904,11 +903,11 @@ impl ViewState<DrawerController> for DrawerControllerState {
 
         let core = Rc::clone(&self.core);
         let view = view.clone();
-        let dismiss_label = localized(ctx, WidgetsLocalizations::modal_barrier_dismiss_label);
+        let dismiss_label = WidgetsMessages::DISMISS.resolve(ctx);
         LayoutBuilder::new(move |_ctx, constraints| {
             core.panel_width
                 .set(view.panel_width.min(constraints.max_width));
-            drawer_surface(&core, &view, side, drag_area_width, dismiss_label)
+            drawer_surface(&core, &view, side, drag_area_width, &dismiss_label)
         })
     }
 
@@ -925,7 +924,7 @@ fn drawer_surface(
     view: &DrawerController,
     side: HorizontalSide,
     drag_area_width: f64,
-    dismiss_label: &'static str,
+    dismiss_label: &MessageText,
 ) -> impl IntoView + use<> {
     let closed = core.is_closed();
     let content = if closed {
@@ -1001,7 +1000,7 @@ fn open_panel(
     core: &Rc<DrawerControllerCore>,
     view: &DrawerController,
     side: HorizontalSide,
-    dismiss_label: &'static str,
+    dismiss_label: &MessageText,
 ) -> impl IntoView {
     let animation: Rc<dyn Animation<f64>> = Rc::new(core.controller.clone());
     let mut scrim_detector = GestureDetector::new();

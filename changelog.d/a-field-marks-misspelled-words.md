@@ -7,5 +7,5 @@
   ([ADR-0566](/docs/adr/ADR-0566-a-field-marks-the-words-no-language-of-the-user-knows-and-asks-for-other-spellings-as-its-menu-opens.md)).
 - **`flui-platform`**: `text::spelling`, the contract of a spell checker: `Spelling`, `SpellChecker` and
   `SpellingCapability`, with a scripted checker in `testing`.
-- **`flui-widgets`**: `WidgetsLocalizations::add_to_dictionary_button_label` and `ignore_spelling_button_label`.
+- **`flui-widgets`**: the messages `WidgetsMessages::ADD_TO_DICTIONARY` and `IGNORE_SPELLING`.
 - **`flui-system`**: `ScriptedSystem::with_spelling`.

@@ -38,7 +38,7 @@ use crate::interaction::{
     Focus, GestureCommand, Listener, Menu, MenuItem, MouseRegion, SingleActivator, UnboundKeys,
     begins_with, latin_of_code, menu_items,
 };
-use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::localization::Directionality;
 use crate::navigator::anchored_page::AnchorRect;
 use crate::navigator::{Navigator, NavigatorHandle, PageRoute};
 use crate::popup_menu::{
@@ -792,9 +792,8 @@ impl ViewState<MenuBar> for MenuBarState {
     }
 
     fn build(&self, view: &MenuBar, ctx: &dyn BuildContext) -> impl IntoView {
-        let strings = BoxedWidgetsLocalizations::of(ctx);
         let in_system = self.bar.system.is_some();
-        let menus = view.arranged(in_system, |menu| Rc::from(strings.menu_title(menu)));
+        let menus = view.arranged(in_system, |menu| menu.title().resolve(ctx).into_shared());
         let chain = EnclosingActions::depend_on(ctx);
         let platform = PlatformConvention::of(ctx);
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);

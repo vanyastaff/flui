@@ -1,0 +1,5 @@
+error: too_many_variants/en.toml: locale `en`, message `m`: a `.match` has 65 variants, and the bound is 64
+ --> tests/message_catalog_ui/fail/too_many_variants.rs:3:38
+  |
+3 | flui_widgets::catalog!(pub Messages, "too_many_variants", source = "en");
+  |                                      ^^^^^^^^^^^^^^^^^^^
