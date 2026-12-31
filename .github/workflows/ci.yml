@@ -861,6 +861,8 @@ jobs:
         env:
           PART: ${{ matrix.part }}
           LANE: ${{ needs.plan.outputs.lane }}
+          # The page is built by nightly-platforms.yml's `web` job; the devices are run by hand.
+          FLUI_LACKS: web-build, android, ios-simulator
         run: |
           set -euo pipefail
           if [ "$PART" = workspace-2 ]; then
