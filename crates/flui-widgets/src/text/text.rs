@@ -6,7 +6,7 @@ use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{AnchoredText, RenderParagraph, SubtreeAnchor, TextLeader, TextLinkFocus};
 use flui_painting::typography::{
     Hyphens, InlineSpan, SharedText, TextAlign, TextIndent, TextLink, TextOverflow, TextSpan,
-    TextStyle, TextWrap,
+    TextStyle, TextWrap, WordBreak,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -93,6 +93,7 @@ pub struct Text {
     wrap: TextWrap,
     overflow: Option<TextOverflow>,
     hyphens: Hyphens,
+    word_break: WordBreak,
     indent: TextIndent,
     links: Option<Rc<ReachedLinks>>,
     anchors: AnchoredPlaces,
@@ -130,6 +131,7 @@ impl std::fmt::Debug for Text {
             .field("wrap", &self.wrap)
             .field("overflow", &self.overflow)
             .field("hyphens", &self.hyphens)
+            .field("word_break", &self.word_break)
             .field("indent", &self.indent)
             .field("links", &self.links.is_some())
             .field("anchors", &self.anchors)
@@ -166,6 +168,7 @@ impl Text {
             wrap: TextWrap::Wrap,
             overflow: None,
             hyphens: Hyphens::Manual,
+            word_break: WordBreak::Normal,
             indent: TextIndent::None,
             links: None,
             anchors: AnchoredPlaces::default(),
@@ -238,11 +241,23 @@ impl Text {
         self
     }
 
-    /// Whether a line that ends at a soft hyphen (U+00AD) shows one. Unset, it does
-    /// ([`Hyphens::Manual`]).
+    /// Which words a line may end inside of, and whether it shows a hyphen there. Unset, a line ends
+    /// at a soft hyphen (U+00AD) with a hyphen ([`Hyphens::Manual`]).
+    ///
+    /// With [`Hyphens::Auto`] a word is parted by the rules of its language, which an application
+    /// compiles in with the feature `english-hyphenation` or `hyphenation`.
     #[must_use]
     pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
         self.hyphens = hyphens;
+        self
+    }
+
+    /// Inside which words of East Asian scripts a line may end. Unset, inside each
+    /// ([`WordBreak::Normal`]); [`WordBreak::KeepHangul`] keeps the words of Korean whole, as its
+    /// headings and interfaces mostly have them.
+    #[must_use]
+    pub fn word_break(mut self, word_break: WordBreak) -> Self {
+        self.word_break = word_break;
         self
     }
 
@@ -347,6 +362,7 @@ impl PartialEq for Text {
             && self.wrap == other.wrap
             && self.overflow == other.overflow
             && self.hyphens == other.hyphens
+            && self.word_break == other.word_break
             && self.indent == other.indent
             && self.anchors == other.anchors
             && self.cut == other.cut
@@ -399,6 +415,7 @@ impl Text {
             wrap: self.wrap,
             overflow: self.overflow.or(limits.overflow).unwrap_or_default(),
             hyphens: self.hyphens,
+            word_break: self.word_break,
             indent: self.indent,
             text_sizing: sizing,
             font_weight_adjustment: weight,

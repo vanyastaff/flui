@@ -6,7 +6,9 @@ use std::rc::Rc;
 use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
 use flui_painting::styling::Color;
-use flui_painting::typography::{Hyphens, TextAlign, TextIndent, TextOverflow, TextWrap};
+use flui_painting::typography::{
+    Hyphens, TextAlign, TextIndent, TextOverflow, TextWrap, WordBreak,
+};
 use flui_painting::{PaintValue, TextSizing};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
@@ -57,6 +59,7 @@ pub struct RichText {
     pub(super) wrap: TextWrap,
     pub(super) overflow: TextOverflow,
     pub(super) hyphens: Hyphens,
+    pub(super) word_break: WordBreak,
     pub(super) indent: TextIndent,
     /// The sizing its spans are laid out at; `None` inherits the
     /// presentation's, which only [`Text`](crate::Text) asks for.
@@ -83,6 +86,7 @@ impl RichText {
             wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            word_break: WordBreak::Normal,
             indent: TextIndent::None,
             text_sizing: Some(TextSizing::fixed()),
             font_weight_adjustment: 0,
@@ -130,11 +134,23 @@ impl RichText {
         self
     }
 
-    /// Whether a line that ends at a soft hyphen (U+00AD) shows one. Unset, it does
-    /// ([`Hyphens::Manual`]).
+    /// Which words a line may end inside of, and whether it shows a hyphen there. Unset, a line ends
+    /// at a soft hyphen (U+00AD) with a hyphen ([`Hyphens::Manual`]).
+    ///
+    /// With [`Hyphens::Auto`] a word is parted by the rules of its language, which an application
+    /// compiles in with the feature `english-hyphenation` or `hyphenation`.
     #[must_use]
     pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
         self.hyphens = hyphens;
+        self
+    }
+
+    /// Inside which words of East Asian scripts a line may end. Unset, inside each
+    /// ([`WordBreak::Normal`]); [`WordBreak::KeepHangul`] keeps the words of Korean whole, as its
+    /// headings and interfaces mostly have them.
+    #[must_use]
+    pub fn word_break(mut self, word_break: WordBreak) -> Self {
+        self.word_break = word_break;
         self
     }
 
@@ -179,6 +195,7 @@ impl RichText {
             | paragraph.set_wrap(self.wrap)
             | paragraph.set_overflow(self.overflow)
             | paragraph.set_hyphens(self.hyphens)
+            | paragraph.set_word_break(self.word_break)
             | paragraph.set_indent(self.indent)
             | paragraph.set_text_sizing(self.text_sizing.clone())
             | paragraph.set_font_weight_adjustment(self.font_weight_adjustment)
