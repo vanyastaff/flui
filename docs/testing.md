@@ -1816,7 +1816,7 @@ of its own for is in its `Words`.
 
 - `orca::a_form_is_filled_in_by_ear` runs on an Xvfb, a session bus and an AT-SPI bus of its own,
   with keys through XTEST. It needs the `orca` package (the capability `orca`), and starts no second
-  Orca beside one the user already runs. The full
+  Orca beside one the user already runs. The full lane's `test` job runs it.
 - `nvda::a_form_is_filled_in_by_ear` runs on the desktop that takes the user's input
   (`FLUI_TEST_VISIBLE_DESKTOP=1`), with NVDA started from the portable copy whose `nvda.exe`
   `FLUI_NVDA` names, on settings of the test's own; without it the machine lacks `nvda`. A second

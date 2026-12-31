@@ -122,8 +122,9 @@ mod cases {
         bus: zbus::Connection,
         /// Appended to every text a case listens for.
         nonce: String,
-        /// A Weston answers on `WAYLAND_DISPLAY`.
-        wayland: bool,
+        /// Whether a Weston answers on `WAYLAND_DISPLAY`; why not, for the
+        /// cases of the Wayland window alone.
+        wayland: Result<(), String>,
         /// Stopped before the runtime directory they use is removed.
         _children: Children,
         _runtime: TempDir,
@@ -196,7 +197,11 @@ mod cases {
             let (server, display) = x_server();
             children.0.push(server);
             let session_address = format!("unix:path={}", runtime.0.join("bus").display());
-            let wayland = Capability::Weston.starts();
+            let wayland = Command::new("weston")
+                .arg("--help")
+                .output()
+                .map(drop)
+                .map_err(|error| error.to_string());
             // Set before the session bus starts, so a program it activates
             // runs in this session too.
             #[expect(
@@ -207,7 +212,7 @@ mod cases {
             // while it is set.
             unsafe {
                 std::env::set_var("DISPLAY", &display);
-                if wayland {
+                if wayland.is_ok() {
                     std::env::set_var("WAYLAND_DISPLAY", WESTON_SOCKET);
                 } else {
                     std::env::remove_var("WAYLAND_DISPLAY");
@@ -216,7 +221,7 @@ mod cases {
                 std::env::remove_var("AT_SPI_BUS_ADDRESS");
                 std::env::set_var("XDG_RUNTIME_DIR", &runtime.0);
             }
-            if wayland {
+            if wayland.is_ok() {
                 children.0.push(
                     // At scale 2, so the device pixels a node is placed in
                     // differ from the logical pixels it is laid out in.
@@ -849,7 +854,7 @@ mod cases {
     /// does: the adapter registers it by its root's name and serves its
     /// nodes.
     fn a_wayland_window_reads_back_its_tree(session: &Session) {
-        if !session.wayland {
+        if Capability::Weston.tried(session.wayland.as_ref()).is_none() {
             return;
         }
         let name = session.marked("Wayland");
@@ -1001,7 +1006,7 @@ mod cases {
         type Open = fn(&str) -> Fixture;
         let hosts: [(&str, Open); 2] = [("X11", Fixture::new), ("Wayland", Fixture::on_wayland)];
         for (host, open) in hosts {
-            if host == "Wayland" && !session.wayland {
+            if host == "Wayland" && Capability::Weston.tried(session.wayland.as_ref()).is_none() {
                 continue;
             }
             let mut fixture = open(&session.marked(&format!("{host} draft")));

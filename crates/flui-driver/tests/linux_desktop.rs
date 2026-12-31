@@ -63,12 +63,12 @@ fn dbus_send(bus: &str, args: &[&str]) -> Option<String> {
 impl Desktop {
     /// The desktop; `None`, where a program is missing, tells the test to end.
     pub fn start() -> Option<Self> {
+        let launcher = LAUNCHERS.iter().map(Path::new).find(|path| path.exists());
+        let launcher =
+            launcher.ok_or_else(|| "at-spi-bus-launcher is in no known place".to_owned());
         let asks = Command::new("dbus-send").arg("--help").output();
-        let launcher = LAUNCHERS
-            .iter()
-            .map(Path::new)
-            .find(|path| asks.is_ok() && path.exists());
-        let launcher = Capability::AtSpi.offered(launcher)?;
+        let asks = asks.map_err(|error| format!("dbus-send: {error}"));
+        let launcher = Capability::AtSpi.tried(asks.and(launcher))?;
         if !Capability::Xvfb.starts() || !Capability::DbusDaemon.starts() {
             return None;
         }
