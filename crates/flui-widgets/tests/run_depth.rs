@@ -12,7 +12,8 @@
 //! mounts no `Outlet` is reported once. A swipe over a shell asks the pages of
 //! every level below it. An `Outlet` of a middle level may leave its shell and
 //! come back: the edits made meanwhile show then, at every level below. A pop
-//! asks the same of the heap one, two and three levels deep.
+//! asks the same of the heap one, two and three levels deep, and a push no more
+//! than one of the same location in a Router with no nest.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -83,14 +84,36 @@ enum PhotoRoute {
 }
 
 thread_local! {
-    /// What each printing of a [`Hooked`] runs first, itself apart: a prefix
-    /// whose printing navigates.
+    /// What each comparison and printing of a [`Hooked`] runs first, itself apart: a
+    /// prefix that navigates.
     static HOOK: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Whether a comparison leaves [`HOOK`] to the printings.
+    static PRINTED_ONLY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A prefix parameter that runs [`HOOK`] when it is printed.
-#[derive(Debug, Clone, PartialEq)]
+/// A prefix parameter that runs [`HOOK`] when it is compared or printed.
+#[derive(Debug, Clone)]
 struct Hooked(u32);
+
+impl Hooked {
+    fn run_hook() {
+        if let Some(hook) = HOOK.take() {
+            hook();
+            HOOK.set(Some(hook));
+        }
+    }
+}
+
+impl PartialEq for Hooked {
+    fn eq(&self, other: &Self) -> bool {
+        if !PRINTED_ONLY.get() {
+            Self::run_hook();
+        }
+        self.0 == other.0
+    }
+}
+
+impl Eq for Hooked {}
 
 impl FromStr for Hooked {
     type Err = std::num::ParseIntError;
@@ -102,19 +125,25 @@ impl FromStr for Hooked {
 
 impl fmt::Display for Hooked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(hook) = HOOK.take() {
-            hook();
-            HOOK.set(Some(hook));
-        }
+        Self::run_hook();
         write!(f, "{}", self.0)
     }
 }
 
-/// Run `edit` with `hook` run by each printing of a [`Hooked`].
+/// Run `edit` with `hook` run by each comparison and printing of a [`Hooked`].
 fn hooked<T>(hook: impl Fn() + 'static, edit: impl FnOnce() -> T) -> T {
     HOOK.set(Some(Rc::new(hook)));
     let edited = edit();
     drop(HOOK.take());
+    edited
+}
+
+/// Run `edit` with `hook` run by each printing of a [`Hooked`], which building its
+/// page does, and by no comparison.
+fn hooked_when_printed<T>(hook: impl Fn() + 'static, edit: impl FnOnce() -> T) -> T {
+    PRINTED_ONLY.set(true);
+    let edited = hooked(hook, edit);
+    PRINTED_ONLY.set(false);
     edited
 }
 
@@ -930,7 +959,7 @@ fn a_push_whose_prefix_opens_an_equal_run_at_an_inner_level_joins_it() {
 }
 
 #[test]
-fn a_push_of_a_level_whose_prefix_navigates_at_each_printing_ends() {
+fn a_push_of_a_level_whose_prefix_navigates_each_time_it_runs_ends() {
     let mut app = App::open(vec![
         shop(1, ShopRoute::Front),
         shop(1, deal(ItemRoute::Overview)),
@@ -1005,13 +1034,13 @@ fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
     let replaces: Detour = |router| router.replace(sale(ShopRoute::Front));
     let covers: Detour = |router| router.push(AppRoute::Home);
     let front = vec![AppRoute::Home, sale(ShopRoute::Front)];
-    // The detour, how many printings take it, the stack it starts on and how
+    // The detour, how many runs of the hook take it, the stack it starts on and how
     // many entries that ends with.
     for (name, detour, times, stack, entries) in [
         ("opens the run", pushes, 1, vec![AppRoute::Home], Some(3)),
-        ("adds to the run at each printing", pushes, 100, front, None),
+        ("adds to the run each time", pushes, 100, front, None),
         (
-            "covers the run at each printing",
+            "covers the run each time",
             covers,
             100,
             vec![AppRoute::Home],
@@ -1040,7 +1069,7 @@ fn a_push_whose_prefix_moves_the_stack_ends_in_one_shell() {
             || router.push(sale(ShopRoute::Cart)),
         );
         assert_eq!(pushed, Ok(()), "{name}");
-        assert!(taken.get() > 0, "{name}: the prefix was printed");
+        assert!(taken.get() > 0, "{name}: the prefix ran its hook");
         app.settle();
         assert_eq!(app.current(), ["cart", "sale"], "{name}");
         let stack = router.stack();
@@ -1154,7 +1183,7 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     go_cut_short(&mut app, "cart", "/shop/1/deal/5");
     let router = handle(&app.seen.app);
     let pushed = Rc::new(RefCell::new(None));
-    let again = hooked(
+    let again = hooked_when_printed(
         {
             let (inner, pushed) = (router.clone(), Rc::clone(&pushed));
             move || {
@@ -1180,7 +1209,7 @@ fn an_edit_of_a_page_built_to_end_a_cut_sync_finds_the_level_in_step() {
     go_cut_short(&mut app, "cart", "/shop/1/deal/5");
     let router = handle(&app.seen.app);
     let popped = Rc::new(Cell::new(None));
-    let again = hooked(
+    let again = hooked_when_printed(
         {
             let (inner, popped) = (router.clone(), Rc::clone(&popped));
             move || {
@@ -1344,4 +1373,85 @@ fn perf_a_pop_asks_the_same_of_the_heap_one_to_three_runs_deep() {
     ];
     assert_ne!(pops[0], 0);
     assert_eq!(pops, [pops[0]; 3], "at depths 1, 2 and 3");
+}
+
+/// The locations of [`deep`]'s levels, in a Router with no nest.
+#[derive(Routable, Debug, Clone, PartialEq)]
+enum FlatRoute {
+    #[route("/")]
+    Home,
+    #[route("/shop/:shop/cart", returns = u32)]
+    Cart { shop: u32 },
+    #[route("/shop/:shop/item/:item/reviews")]
+    Reviews { shop: u32, item: u32 },
+    #[route("/shop/:shop/item/:item/photos/:id", returns = i32)]
+    Photo { shop: u32, item: u32, id: u32 },
+}
+
+/// What `push(route)` over `stack` asks of the heap in a Router with no nest,
+/// the edit alone.
+fn flat_push_allocations(stack: Vec<FlatRoute>, route: FlatRoute) -> u64 {
+    let seen = Rc::new(RefCell::new(None));
+    let app = {
+        let seen = Rc::clone(&seen);
+        Router::new(
+            FlatRoute::Home,
+            move |_: &FlatRoute, ctx: &dyn BuildContext| {
+                *seen.borrow_mut() = Router::<FlatRoute>::of(ctx).ok();
+                square()
+            },
+        )
+        .restore(Restore::new(stack))
+    };
+    let mut t = Tester::mount(app);
+    t.pump_for(FRAME);
+    let router = handle(&seen);
+    let (counts, pushed) = HeapCounts::during(|| router.push(route));
+    assert_eq!(pushed, Ok(()));
+    t.pump_for(FRAME);
+    t.finish();
+    counts.allocations
+}
+
+/// What `push(route)` over `stack` asks of the heap, the edit alone: the frame
+/// that builds the page is not counted.
+fn push_allocations(stack: Vec<AppRoute>, route: AppRoute) -> u64 {
+    let mut app = App::open(stack);
+    let router = handle(&app.seen.app);
+    let (counts, pushed) = HeapCounts::during(|| router.push(route));
+    assert_eq!(pushed, Ok(()));
+    app.settle();
+    app.t.finish();
+    counts.allocations
+}
+
+#[test]
+fn perf_a_push_at_any_depth_allocates_no_more_than_a_flat_push() {
+    assert!(CountingAllocator::is_installed());
+    let (cart, reviews, photo) = (
+        FlatRoute::Cart { shop: 1 },
+        FlatRoute::Reviews { shop: 1, item: 7 },
+        FlatRoute::Photo {
+            shop: 1,
+            item: 7,
+            id: 3,
+        },
+    );
+    let pushes = [
+        (2, shop(1, ShopRoute::Cart), cart),
+        (3, shop(1, item(7, ItemRoute::Reviews)), reviews),
+        (
+            4,
+            shop(1, item(7, photos(PhotoRoute::Photo { id: 3 }))),
+            photo,
+        ),
+    ];
+    for (entries, route, same) in pushes {
+        let nested = push_allocations(deep()[..entries].to_vec(), route.clone());
+        let flat = flat_push_allocations(vec![FlatRoute::Home; entries], same);
+        assert!(
+            nested <= flat,
+            "a push of {route:?}: {nested}, of the same location with no nest: {flat}"
+        );
+    }
 }
