@@ -1005,10 +1005,10 @@ pub(crate) fn a_capture_panicking_at_teardown_reaches_the_runtime_owner() {
         Poll::Pending
     );
 
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(host)))
+    let failure = flui_foundation::panic::catch(|| drop(host))
         .expect_err("the capture's panic reaches whoever drops the runtime");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"capture dropped at teardown")
     );
     assert_eq!(
@@ -1057,10 +1057,10 @@ pub(crate) fn a_provider_after_a_teardown_failure_is_kept_not_dropped() {
     });
     drop(clipboard);
 
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(host)))
+    let failure = flui_foundation::panic::catch(|| drop(host))
         .expect_err("the first teardown failure reaches whoever drops the runtime");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"capture dropped at teardown"),
         "the completion's failure comes first; the provider is kept, not dropped into a second panic"
     );
@@ -1210,12 +1210,10 @@ pub(crate) fn a_claim_whose_predecessor_panics_as_it_drops_is_withdrawn() {
             Some("first".to_owned())
         }
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        selection.claim(|| Some("second".to_owned()))
-    }))
-    .expect_err("the replaced capture's panic reaches the claimer");
+    let failure = flui_foundation::panic::catch(|| selection.claim(|| Some("second".to_owned())))
+        .expect_err("the replaced capture's panic reaches the claimer");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"capture dropped at teardown")
     );
     assert!(!first.is_current());
@@ -1236,10 +1234,8 @@ pub(crate) fn a_claim_whose_predecessor_panics_as_it_drops_is_withdrawn() {
             Some("first".to_owned())
         }
     });
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        selection.claim(|| Some("second".to_owned()))
-    }))
-    .expect_err("the replaced capture's panic reaches the claimer");
+    let _ = flui_foundation::panic::catch(|| selection.claim(|| Some("second".to_owned())))
+        .expect_err("the replaced capture's panic reaches the claimer");
     assert_eq!(
         scripted.text().as_deref(),
         Some("newer"),

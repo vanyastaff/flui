@@ -2,7 +2,6 @@
 //! locator, acts through the driver lease, and fails with what the window shows.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -44,12 +43,14 @@ impl ViewState<Counter> for CounterState {
 }
 
 fn panic_text(run: impl FnOnce()) -> String {
-    let payload = catch_unwind(AssertUnwindSafe(run)).expect_err("the expectation fails");
+    let payload = flui_foundation::panic::catch(run).expect_err("the expectation fails");
     payload
+        .payload()
         .downcast_ref::<String>()
         .cloned()
         .or_else(|| {
             payload
+                .payload()
                 .downcast_ref::<&str>()
                 .map(|text| (*text).to_owned())
         })
@@ -957,7 +958,7 @@ fn a_quit_whose_consultation_panics_still_lets_the_turn_write() {
     let _ = settle(&mut t, note(&opened).load()).expect("an empty storage loads");
 
     let turn = tracing::subscriber::with_default(FailsOnOwnerTurnEvents, || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.request_quit()))
+        flui_foundation::panic::catch(|| t.request_quit())
     });
     assert!(turn.is_err(), "the subscriber's panic reaches the test");
     assert!(
@@ -1424,7 +1425,7 @@ fn a_relaunch_after_a_kill_whose_teardown_panics_loses_the_held_write() {
         .set(Note("held".to_owned()))
         .expect("a loaded note takes a value");
     t.pump_for(Duration::from_secs(1));
-    let killed = catch_unwind(AssertUnwindSafe(|| t.relaunch_after_kill()));
+    let killed = flui_foundation::panic::catch(|| t.relaunch_after_kill());
     assert!(killed.is_err(), "the detach observer fails the teardown");
     drop(hold);
     assert_eq!(
@@ -1697,7 +1698,7 @@ fn a_session_end_writes_even_when_a_subscriber_panics() {
     let mut t = Tester::mount(view);
     let _ = settle(&mut t, note(&opened).load()).expect("an empty storage loads");
     let storage = t.storage().expect("a window keeps a storage").clone();
-    let ended = catch_unwind(AssertUnwindSafe(|| t.end_session()));
+    let ended = flui_foundation::panic::catch(|| t.end_session());
     assert!(ended.is_err(), "the subscriber's panic reaches the test");
     drop(t);
 
@@ -1733,7 +1734,7 @@ fn a_session_end_writes_even_when_committing_the_composition_panics() {
         }
     }));
     let storage = t.storage().expect("a window keeps a storage").clone();
-    let ended = catch_unwind(AssertUnwindSafe(|| t.end_session()));
+    let ended = flui_foundation::panic::catch(|| t.end_session());
     assert!(ended.is_err(), "the listener's panic reaches the test");
     assert!(
         opened

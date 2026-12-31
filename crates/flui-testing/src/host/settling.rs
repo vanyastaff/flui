@@ -472,10 +472,7 @@ fn wire_window(presentation: PresentationId) -> WindowId {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::Duration;
-
-    use flui_foundation::panic::payload_text;
 
     use super::super::{HeadlessHost, HeadlessWindow};
 
@@ -508,12 +505,9 @@ mod tests {
         host.failures
             .borrow_mut()
             .push("a frame of the window failed".to_owned());
-        let payload = catch_unwind(AssertUnwindSafe(|| host.owner_turn()))
+        let payload = flui_foundation::panic::catch(|| host.owner_turn())
             .expect_err("the turn raises the reported failure");
-        assert_eq!(
-            payload_text(&*payload),
-            Some("a frame of the window failed")
-        );
+        assert_eq!(payload.text(), Some("a frame of the window failed"));
         assert!(host.failures.borrow().is_empty(), "raised once");
     }
 }

@@ -1173,7 +1173,7 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
     }
     let mut failures = Vec::new();
     for (name, case) in cases {
-        if std::panic::catch_unwind(case).is_err() {
+        if flui_foundation::panic::catch(case).is_err() {
             failures.push(name);
         }
     }
@@ -2119,7 +2119,7 @@ fn painter_vertices_use_effective_colors_for_compositing() {
     ];
     let mut failures = Vec::new();
     for (name, case) in cases {
-        if std::panic::catch_unwind(case).is_err() {
+        if flui_foundation::panic::catch(case).is_err() {
             failures.push(name);
         }
     }
@@ -2133,7 +2133,7 @@ fn painter_vertices_use_effective_colors_for_compositing() {
 fn painter_solid_shaders_use_effective_colors_for_compositing() {
     let mut failures = Vec::new();
     for &(name, case) in solid_shader::CASES {
-        if std::panic::catch_unwind(case).is_err() {
+        if flui_foundation::panic::catch(case).is_err() {
             failures.push(name);
         }
     }

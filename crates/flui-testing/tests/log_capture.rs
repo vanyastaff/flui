@@ -31,7 +31,7 @@ fn fields_and_levels_survive_the_round_trip() {
 }
 
 fn a_panicking_body_still_tears_the_sink_down() {
-    let panicked = std::panic::catch_unwind(|| {
+    let panicked = flui_foundation::panic::catch(|| {
         capture(|| panic!("probe panic"));
     });
     assert!(panicked.is_err(), "the body's panic must propagate");

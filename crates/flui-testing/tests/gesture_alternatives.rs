@@ -3,7 +3,6 @@
 
 use flui_foundation::Subscription;
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -336,11 +335,12 @@ fn check(subject: Subject) -> GestureAlternativesCheck<u32> {
 
 /// The failure message of a check that must fail.
 fn failure(subject: Subject) -> String {
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         assert_gesture_alternatives(&check(subject));
-    }))
+    })
     .expect_err("a broken subject fails the check");
     payload
+        .payload()
         .downcast_ref::<String>()
         .cloned()
         .unwrap_or_default()

@@ -1386,9 +1386,9 @@ fn input_to_an_embedded_surface_records_and_replays_to_the_same_decisions() {
     // Replay resolves the recorded surface against the host's own: a host
     // that embedded none cannot replay the recording onto its window.
     let mut bare = host(&Rc::new(RefCell::new(Vec::new())));
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let refused = flui_foundation::panic::catch(|| {
         let _ = bare.replay(&recording);
-    }));
+    });
     assert!(
         refused.is_err(),
         "an unembedded surface is not replayed as the window"

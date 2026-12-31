@@ -192,7 +192,7 @@ fn an_occluded_window_draws_its_change_in_exactly_one_frame() {
     ];
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|case| std::panic::catch_unwind(|| run(case)).is_err())
+        .filter(|case| flui_foundation::panic::catch(|| run(case)).is_err())
         .map(|case| case.name)
         .collect();
     assert!(failed.is_empty(), "failing cases: {failed:?}");
@@ -628,9 +628,9 @@ fn a_moved_premise_asks_a_held_owed_frame_again() {
     let failed: Vec<&str> = rows
         .iter()
         .filter(|(name, in_hold, moved)| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 moved_premise_case(name, *in_hold, *moved);
-            }))
+            })
             .is_err()
         })
         .map(|(name, ..)| *name)
@@ -937,7 +937,7 @@ fn a_covered_window_owes_nothing_while_its_session_is_locked_or_asleep() {
     let failed: Vec<&str> = cases
         .iter()
         .filter(|(name, notices, owes)| {
-            std::panic::catch_unwind(|| session_case(name, notices, *owes)).is_err()
+            flui_foundation::panic::catch(|| session_case(name, notices, *owes)).is_err()
         })
         .map(|(name, ..)| *name)
         .collect();

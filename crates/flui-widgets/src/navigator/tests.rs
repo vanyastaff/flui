@@ -229,12 +229,7 @@ fn reentrant_flush_panics_with_bug() {
     history.force_flushing_for_test();
     let refused = flui_foundation::panic::catch(|| history.flush(true))
         .expect_err("a re-entered flush must panic");
-    let message = refused
-        .payload()
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| refused.payload().downcast_ref::<&str>().copied())
-        .unwrap_or_default();
+    let message = refused.text().unwrap_or_default();
     assert!(
         message.contains("BUG: flush_history_updates re-entered"),
         "reentrant_flush_panics_with_bug: unexpected diagnostic {message:?}"
@@ -407,7 +402,7 @@ fn a_flush_a_hook_cut_still_owes_the_popped_value() {
         top.panics_in = Some(cut);
         let (_, result) = history.push(top);
         drop(history.take_outcome());
-        let popped = std::panic::AssertUnwindSafe(|| history.pop(Some(boxed(5))));
+        let popped = || history.pop(Some(boxed(5)));
         assert!(
             flui_foundation::panic::catch(popped).is_err(),
             "the hook panics"
@@ -430,7 +425,7 @@ fn a_flush_a_hook_cut_still_owes_the_popped_value() {
     let mut top = Probe::new(&log);
     top.panics_in = Some(|event| matches!(event, Event::DidPop));
     let (_, result) = history.push(top);
-    let popped = std::panic::AssertUnwindSafe(|| history.pop(Some(boxed(5))));
+    let popped = || history.pop(Some(boxed(5)));
     assert!(
         flui_foundation::panic::catch(popped).is_err(),
         "the hook panics"

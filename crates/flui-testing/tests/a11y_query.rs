@@ -88,14 +88,15 @@ pub(crate) fn a_headless_frame_fails_on_an_attribute_its_role_does_not_support()
         PIPELINE.with(|cell| *cell.borrow_mut() = Some(laid.pipeline_owner()));
         let frame = std::panic::AssertUnwindSafe(|| laid.pump_for(Duration::from_millis(16)));
         let failure = match subscriber {
-            Some(subscriber) => {
-                tracing::subscriber::with_default(subscriber, || std::panic::catch_unwind(frame))
-            }
-            None => std::panic::catch_unwind(frame),
+            Some(subscriber) => tracing::subscriber::with_default(subscriber, || {
+                flui_foundation::panic::catch(frame)
+            }),
+            None => flui_foundation::panic::catch(frame),
         };
         PIPELINE.with(|cell| *cell.borrow_mut() = None);
         let failure = failure.expect_err("the frame left `selected` out of a button");
         let message = failure
+            .payload()
             .downcast_ref::<String>()
             .map_or_default(String::as_str);
         assert!(message.contains("attribute: Selected"), "{message}");

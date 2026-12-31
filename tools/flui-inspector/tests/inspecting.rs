@@ -51,6 +51,10 @@ fn click_marker(t: &mut Tester, name: &str) {
 /// Lets what the app told by now come, where a test expects that nothing comes of it.
 fn let_come(t: &mut Tester) {
     for _ in 0..10 {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: nothing is to come, and nothing tells that nothing will"
+        )]
         std::thread::sleep(Duration::from_millis(10));
         t.settle();
     }

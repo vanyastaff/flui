@@ -257,10 +257,7 @@ pub(crate) fn a_failed_hero_builder_restores_its_child_and_allows_a_fresh_flight
         let _push = laid.enter_owner_scope(|| navigator.push(page));
         let failure = flui_foundation::panic::catch(|| laid.pump_for(FRAME))
             .expect_err("the authored builder failure propagates");
-        assert_eq!(
-            failure.payload().downcast_ref::<&str>().copied(),
-            Some("authored Hero builder failure"),
-        );
+        assert_eq!(failure.text(), Some("authored Hero builder failure"),);
         laid.pump_for(FRAME);
         assert_eq!(shuttles(&owner), 0, "failed construction leaves no shuttle");
         laid.dispatch_pointer_down(200.0, 200.0);
@@ -334,10 +331,7 @@ pub(crate) fn hero_builder_cancellation_and_failure_account_for_the_matched_tail
             result.expect("observer replacement is a healthy cancellation");
         } else {
             let failure = result.expect_err("the first builder failure propagates after the tail");
-            assert_eq!(
-                failure.payload().downcast_ref::<&str>().copied(),
-                Some("first matched Hero builder failure")
-            );
+            assert_eq!(failure.text(), Some("first matched Hero builder failure"));
         }
         laid.pump_for(FRAME);
         assert_eq!(

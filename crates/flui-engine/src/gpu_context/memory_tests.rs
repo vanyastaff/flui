@@ -187,7 +187,7 @@ fn a_device_rebuild_keeps_the_applications_memory_budget() {
     assert_eq!(draw(&mut context), BUDGET, "the first painter");
 
     context.panic_in_next_frame();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(&mut context)));
+    let unwound = flui_foundation::panic::catch(|| draw(&mut context));
     assert!(unwound.is_err(), "the injected panic unwinds the frame");
     assert_eq!(context.memory().budget, BUDGET, "the kept ledger");
     assert_eq!(draw(&mut context), BUDGET, "the painter after the panic");

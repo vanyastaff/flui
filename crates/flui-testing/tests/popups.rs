@@ -153,7 +153,7 @@ fn every_popup_a_window_left_behind_is_told_of() {
     let _refused = open("refused");
     handle.set_mode(WindowMode::Normal).expect("restores");
     let pump = std::panic::AssertUnwindSafe(|| host.pump(TICK));
-    assert!(std::panic::catch_unwind(pump).is_err(), "it is raised");
+    assert!(flui_foundation::panic::catch(pump).is_err(), "it is raised");
     let _ = host.pump(TICK);
     let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
     assert_eq!(
@@ -208,9 +208,9 @@ fn a_failed_state_observer_costs_no_popup_its_report() {
         .subscribe(|_| std::panic::panic_any("a state"))
         .expect("the window is open");
     let pump = std::panic::AssertUnwindSafe(|| host.pump(TICK));
-    let raised = std::panic::catch_unwind(pump).expect_err("it is raised");
+    let raised = flui_foundation::panic::catch(pump).expect_err("it is raised");
     drop(observer);
-    assert_eq!(raised.downcast_ref(), Some(&"a popup"));
+    assert_eq!(raised.payload().downcast_ref(), Some(&"a popup"));
     let gone = PopupEvent::Dismissed(PopupDismissal::WindowChanged);
     assert_eq!(*heard.borrow(), [gone, gone]);
 }
@@ -282,7 +282,10 @@ fn a_press_elsewhere_survives_a_popup_that_fails_to_hear() {
     let down = make_down_event_for_id(id, at, PointerKind::Touch).expect("finite");
     let up = make_up_event_for_id(id, at, PointerKind::Touch).expect("finite");
     let press = std::panic::AssertUnwindSafe(|| host.dispatch(PlatformInput::Pointer(down)));
-    assert!(std::panic::catch_unwind(press).is_err(), "it is raised");
+    assert!(
+        flui_foundation::panic::catch(press).is_err(),
+        "it is raised"
+    );
     host.dispatch(PlatformInput::Pointer(up));
     assert_eq!(*heard.borrow(), ["top", "under", "press"]);
     assert!(later.borrow().is_some(), "opened as another went");

@@ -1848,11 +1848,11 @@ mod tests {
             .async_driver()
             .spawn_local(Box::pin(async { panic!("a task fails") }));
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&Dispatch::new(subscriber), || {
                 let _ = owner.drive_frame(Instant::now(), || {}, || {});
             });
-        }));
+        });
 
         assert!(outcome.is_err(), "the task's panic surfaces");
         assert_eq!(capture.runtimes(), [Some(runtime(7))]);

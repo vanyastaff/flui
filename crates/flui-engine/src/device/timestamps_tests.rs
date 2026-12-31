@@ -427,6 +427,10 @@ fn a_pass_that_draws_owes_its_end() {
         wgpu::TextureUsages::RENDER_ATTACHMENT,
     )
     .1;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0513 §1: the test draws with a pipeline of its own"
+    )]
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(
@@ -435,6 +439,10 @@ fn a_pass_that_draws_owes_its_end() {
                 .into(),
         ),
     });
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0513 §1: the test draws with a pipeline of its own"
+    )]
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: None,
@@ -952,12 +960,7 @@ pub(super) mod frame_tests {
         }
         for _ in 0..RING {
             capture.panic_after_next_record();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the test holds the raster frame's own panic"
-            )]
-            let unwound =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(&mut capture)));
+            let unwound = flui_foundation::panic::catch(|| draw(&mut capture));
             assert!(unwound.is_err(), "the injected panic unwinds the frame");
         }
         draw(&mut capture).expect("the next frame draws");

@@ -1282,7 +1282,6 @@ fn dropped_frame_text(report: &FrameFailureReport) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::Duration;
 
     use std::cell::{Cell, RefCell};
@@ -1381,13 +1380,14 @@ mod tests {
             .push("frame dropped: reported between pumps".to_owned());
         let before = flui_foundation::MonotonicClock::now(ui_runtime.clock());
 
-        let raised = catch_unwind(AssertUnwindSafe(|| {
-            ui_runtime.pump(Duration::from_millis(16))
-        }))
-        .expect_err("the leftover report is raised");
+        let raised = flui_foundation::panic::catch(|| ui_runtime.pump(Duration::from_millis(16)))
+            .expect_err("the leftover report is raised");
 
         assert_eq!(
-            raised.downcast_ref::<String>().map(String::as_str),
+            raised
+                .payload()
+                .downcast_ref::<String>()
+                .map(String::as_str),
             Some("frame dropped: reported between pumps")
         );
         assert_eq!(
@@ -1506,7 +1506,7 @@ mod tests {
                 reload.expect("the inbox takes the reload");
             }
             panics.set(true);
-            catch_unwind(AssertUnwindSafe(|| host.pump(Duration::ZERO)))
+            let _ = flui_foundation::panic::catch(|| host.pump(Duration::ZERO))
                 .expect_err("the renderer's panic is raised");
             assert!(host.sink().kept_image().expect("drawn").is_err());
 
@@ -1572,7 +1572,7 @@ mod tests {
             flui_platform::WindowExtent::try_new(Size::new(120.0, 90.0)).expect("a size"),
         );
         panics.set(true);
-        catch_unwind(AssertUnwindSafe(|| host.pump(Duration::ZERO)))
+        let _ = flui_foundation::panic::catch(|| host.pump(Duration::ZERO))
             .expect_err("the renderer's panic is raised");
         let Some(Err(refused)) = host.sink().kept_image() else {
             panic!("the window has no image");

@@ -459,6 +459,10 @@ mod tests {
         assert_eq!(refusal.load(&artifact, refuse), None);
         assert_eq!(refusal.load(&artifact, refuse), None);
         assert_eq!(opened.get(), 4, "not reopened inside the retry interval");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the retry interval is real time, and its end tells nobody"
+        )]
         std::thread::sleep(std::time::Duration::from_millis(60));
         assert_eq!(refusal.load(&artifact, refuse), None);
         assert_eq!(

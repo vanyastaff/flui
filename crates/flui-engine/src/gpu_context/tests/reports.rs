@@ -302,6 +302,10 @@ fn executor_frames_carry_queue_wait_raster_time_and_their_phases() {
             ),
         })
         .expect("send frame 1");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: the frame is to have waited, by the clock its report reads"
+    )]
     std::thread::sleep(std::time::Duration::from_micros(50));
     let _ = executor.step();
 

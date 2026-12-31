@@ -1784,12 +1784,13 @@ fn a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apar
         "a path is one step, and what it leaves pressed is held"
     );
 
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let refused = flui_foundation::panic::catch(|| {
         pen.play(&mut t, finger.path(point(10.0, 10.0)).down().up());
-    }))
+    })
     .expect_err("a pen plays no touch path");
     assert!(
-        flui_foundation::panic::payload_text(&*refused)
+        refused
+            .text()
             .is_some_and(|text| text.contains("cannot play a Touch path")),
         "the refusal names both devices"
     );

@@ -395,10 +395,7 @@ pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
         t.perform(&seq::press(Device::Touch, at(260.0, 30.0)));
     });
     let payload = tapped.expect_err("the tapped action's panic reaches the caller");
-    assert_eq!(
-        payload.payload().downcast_ref::<&str>().copied(),
-        Some("intentional Delete action panic")
-    );
+    assert_eq!(payload.text(), Some("intentional Delete action panic"));
     t.settle();
     assert!(near(content(&mut t), 0.0), "the tap closed the row first");
 
@@ -407,10 +404,7 @@ pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
         t.settle();
     });
     let payload = swiped.expect_err("the full swipe's panic reaches the frame");
-    assert_eq!(
-        payload.payload().downcast_ref::<&str>().copied(),
-        Some("intentional Delete action panic")
-    );
+    assert_eq!(payload.text(), Some("intentional Delete action panic"));
     t.settle();
     assert!(
         near(content(&mut t), 0.0),

@@ -286,9 +286,9 @@ fn an_unwound_capture_leaves_the_next_capture_drawing() {
         .expect("an empty tree captures");
     let built = renderer.context().builds();
     renderer.context().panic_in_next_frame();
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         let _pixels = renderer.render_layer_tree(&LayerTree::default(), (8, 8));
-    }));
+    });
     assert!(failed.is_err(), "the injected panic unwinds the capture");
     let pixels = renderer
         .render_layer_tree(&LayerTree::default(), (4, 4))

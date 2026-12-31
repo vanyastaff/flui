@@ -951,12 +951,8 @@ mod tests {
             caught.is_err(),
             "validator capture drop panic must propagate"
         );
-        let msg = caught
-            .unwrap_err()
-            .payload()
-            .downcast_ref::<&str>()
-            .copied()
-            .unwrap_or("");
+        let caught = caught.unwrap_err();
+        let msg = caught.text().unwrap_or("");
         assert!(
             msg.contains("intentional validator capture drop panic"),
             "must not fail earlier with RefCell BorrowError, got: {msg}"

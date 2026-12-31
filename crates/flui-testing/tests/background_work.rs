@@ -316,11 +316,11 @@ pub(crate) fn an_on_complete_panic_keeps_its_captures() {
         let _ = &capture;
         panic!("callback failed");
     });
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         let _ = host.pump(Duration::ZERO);
         let _ = host.pump(Duration::ZERO);
-    }));
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(host)));
+    });
+    let _ = flui_foundation::panic::catch(|| drop(host));
 }
 
 /// A future whose poll panics while it holds a capture that panics as it
@@ -360,7 +360,7 @@ pub(crate) fn a_future_whose_poll_panicked_is_kept_not_dropped() {
             .poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(())
     );
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(future)));
+    let dropped = flui_foundation::panic::catch(|| drop(future));
     assert!(
         dropped.is_ok(),
         "the failed future's captures are not dropped"

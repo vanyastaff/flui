@@ -3,13 +3,11 @@
 //! virtual clock moves the clock to that wake.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use flui_foundation::panic::payload_text;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
 use flui_platform::{WindowCommand, WindowFrame};
@@ -640,7 +638,7 @@ fn the_host_settle_and_wait_settled_agree_on_every_cause() {
     let mut failed = Vec::new();
     for row in &rows {
         let label = format!("{:?}/{:?}", row.reason, row.cleared_by);
-        if std::panic::catch_unwind(AssertUnwindSafe(|| check(row, &seen))).is_err() {
+        if flui_foundation::panic::catch(|| check(row, &seen)).is_err() {
             failed.push(label);
         }
     }
@@ -840,7 +838,7 @@ fn a_redraw_while_a_retry_is_armed_wakes_at_the_retry() {
     // The frame of a change fails, which arms its retry a refresh period on.
     host.leave_unshown(1, UnshownFrame::Failed);
     number.set(12);
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.pump(Duration::ZERO)));
+    let _ = flui_foundation::panic::catch(|| host.pump(Duration::ZERO));
     host.request_frame();
     // A host cause the next turn serves waits for the retry too.
     host.window()
@@ -941,7 +939,7 @@ fn a_pump_answers_its_settled_waits_behind_the_frame_s_failure() {
             number.set(12);
         }
 
-        let pumped = catch_unwind(AssertUnwindSafe(|| served.host.pump(Duration::ZERO)));
+        let pumped = flui_foundation::panic::catch(|| served.host.pump(Duration::ZERO));
         match pumped {
             Ok(_) => assert!(
                 !row.frame_fails,
@@ -954,7 +952,7 @@ fn a_pump_answers_its_settled_waits_behind_the_frame_s_failure() {
                     "{}: a reply's waker fails nothing",
                     row.name
                 );
-                let text = payload_text(&*payload);
+                let text = payload.text();
                 assert!(
                     text.is_some_and(|text| text != WAKER_PANIC),
                     "{}: the frame's failure, not the waker's: {text:?}",
@@ -1939,7 +1937,7 @@ fn a_retry_holds_only_its_own_window_s_causes() {
     // The retrying window's change fails its frame, which arms its retry a refresh period on.
     served.host.leave_unshown(1, UnshownFrame::Failed);
     number.set(12);
-    let _ = catch_unwind(AssertUnwindSafe(|| served.host.pump(Duration::ZERO)));
+    let _ = flui_foundation::panic::catch(|| served.host.pump(Duration::ZERO));
     spinning.set(true);
     let _ = served.host.pump(Duration::ZERO);
     served

@@ -1067,7 +1067,7 @@ fn shape_line() {
 fn run_gradient_cases(cases: &[(&str, fn())]) {
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if std::panic::catch_unwind(case).is_err() {
+        if flui_foundation::panic::catch(case).is_err() {
             failed.push(name);
         }
     }

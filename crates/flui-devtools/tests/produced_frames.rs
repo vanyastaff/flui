@@ -351,17 +351,12 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
         })
         .expect("attach offscreen slot");
     // Wait for attach turn to finish.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while sender
-        .slot_status(slot)
-        .is_none_or(|s| s.phase != flui_engine::executor::SlotPhase::Attached)
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for threaded RasterExecutor slot attach"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    flui_foundation::testing::eventually("the slot is attached", Duration::from_secs(5), || {
+        sender
+            .slot_status(slot)
+            .is_some_and(|status| status.phase == flui_engine::executor::SlotPhase::Attached)
+            .then_some(())
+    });
 
     let mut sink = ThreadedGpuSink {
         sender: sender.clone(),

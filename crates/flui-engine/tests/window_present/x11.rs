@@ -9,11 +9,11 @@ use std::process::Child;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_foundation::FrameStamp;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_foundation::testing::capability::Capability;
+use flui_foundation::testing::{self, capability::Capability};
 use flui_platform::{DisplayConnection, SurfaceTarget, SwapChainStatistics, testing::xvfb};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -228,7 +228,7 @@ impl Window {
             announced: CrossThreadMutex::default(),
             unwinds: AtomicBool::new(false),
         });
-        until("the window is viewable", || {
+        testing::eventually("the window is viewable", PATIENCE, || {
             let state = (window.reader.get_window_attributes(xid))
                 .expect("the request is sent")
                 .reply()
@@ -277,14 +277,16 @@ impl Window {
     /// Wait until the server shows `picture`.
     pub(super) fn shows(&self, picture: &Picture) {
         let mut last = None;
-        let started = Instant::now();
-        while started.elapsed() < PATIENCE {
+        let shows = testing::try_eventually(PATIENCE, || {
             let shown = self.picture();
             if shown == *picture {
-                return;
+                return Some(());
             }
             last = Some(shown);
-            std::thread::sleep(Duration::from_millis(2));
+            None
+        });
+        if shows.is_ok() {
+            return;
         }
         let shown = last.expect("the window was read");
         panic!(
@@ -322,17 +324,6 @@ impl Window {
     }
 }
 
-fn until<T>(what: &str, mut answer: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        if let Some(answer) = answer() {
-            return answer;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting until {what}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
 impl HasWindowHandle for Window {
     #[expect(
         unsafe_code,
@@ -361,6 +352,10 @@ impl SurfaceTarget for Window {
         if self.announced.lock().is_none() {
             return;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a present that should not be there is given time to show"
+        )]
         std::thread::sleep(WATCHED);
         let shown = self.picture();
         if let Some(announced) = self.announced.lock().as_mut() {

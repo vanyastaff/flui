@@ -116,6 +116,15 @@ mod tests {
 
     const PART: Duration = Duration::from_millis(30);
 
+    /// A part of a wait in which nobody gets on.
+    fn stand_still() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a pulse is read by the machine's clock, so a wait takes real time"
+        )]
+        std::thread::sleep(PART);
+    }
+
     /// How much of an owner's wait since `asked` the thread of `pulse` made good.
     fn forgiven(pulse: &Pulse, asked: Instant) -> Duration {
         let still = pulse.still_since(asked);
@@ -135,7 +144,7 @@ mod tests {
     fn a_wait_counts_from_the_threads_last_beat() {
         let pulse = Arc::new(Pulse::default());
         let asked = Instant::now();
-        std::thread::sleep(PART);
+        stand_still();
         beat();
         assert!(pulse.still_since(asked) >= PART, "not this thread's pulse");
 
@@ -149,7 +158,7 @@ mod tests {
             forgiven(&pulse, asked) >= PART,
             "what came before the beat is forgiven"
         );
-        std::thread::sleep(PART);
+        stand_still();
         assert!(
             pulse.still_since(asked) >= PART,
             "what comes after it is not"
@@ -189,13 +198,13 @@ mod tests {
         own.is_of_this_thread();
         standing_still_for(&worker, || {
             let asked = Instant::now();
-            std::thread::sleep(PART);
+            stand_still();
             assert!(own.still_since(asked) >= PART, "both are stuck");
             work();
             assert!(forgiven(&own, asked) >= PART, "the worker got on");
         });
         let asked = Instant::now();
-        std::thread::sleep(PART);
+        stand_still();
         work();
         assert!(
             own.still_since(asked) >= PART,

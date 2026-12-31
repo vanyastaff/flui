@@ -682,6 +682,10 @@ mod gradient_ramp_tests {
         );
         let mut resources = GpuResources::new(domain);
         let mut ledger = MemoryLedger::default();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0513 §1: the test binds a texture with a layout of its own"
+        )]
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Gradient Stop Test Layout"),
             entries: &[wgpu::BindGroupLayoutEntry {

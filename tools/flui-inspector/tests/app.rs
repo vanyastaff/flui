@@ -28,6 +28,7 @@ use flui_platform::{
 };
 use flui_runtime::snapshot::{WindowSnapshotAnswer, WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::agent_service::{HeadlessAgentService, HeadlessConversation};
+use flui_testing::eventually;
 use flui_testing::host::{
     HeadlessDevAgent, HeadlessHost, HeadlessWindow, HeadlessWindowId, HostClock,
 };
@@ -110,6 +111,10 @@ impl StatelessView for Tally {
         } = self.showing;
         // The frame clock is the test's, and the time line is timed by the machine's.
         self.clock.advance(toil);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the build takes as long as the test says, by the clock the time line reads"
+        )]
         std::thread::sleep(toil);
         let mut rows = vec![
             Text::new(format!("Count {count}")).boxed(),
@@ -373,9 +378,10 @@ impl LookedInto {
         // The turn that did it, then two frames that show it.
         for _ in 0..3 {
             run.turns.mark_unchanged();
-            while !run.turns.has_changed().expect("the app runs") {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            eventually("the app turns", Duration::from_secs(30), || {
+                let turned = run.turns.has_changed().expect("the app runs");
+                turned.then_some(())
+            });
         }
         answer
     }
@@ -499,6 +505,10 @@ fn run(
                 Err(_) => {}
             }
         } else {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: paces the frames as the socket's read timeout does once a client is there"
+            )]
             std::thread::sleep(Duration::from_millis(1));
         }
         if let Some((stream, conversation)) = &mut client {

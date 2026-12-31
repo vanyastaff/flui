@@ -785,7 +785,7 @@ fn foreground_filter_viewport_crop_contract() {
     );
     let mut failures = Vec::new();
     for c in cases() {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             let small = render_direct(&mut painter, c, 0.0, 32, true);
             let large = render_direct(&mut painter, c, 32.0, 96, true);
             let replay_small = render_recorded(&renderer, c, 0.0, 32);
@@ -848,7 +848,7 @@ fn foreground_filter_viewport_crop_contract() {
                     &[0, 0, 0, 255]
                 );
             }
-        }));
+        });
         if result.is_err() {
             failures.push(c.name);
         }
@@ -921,7 +921,7 @@ fn foreground_filter_chains_match_independent_nested_layers() {
     ];
     let mut failures = Vec::new();
     for (name, filters) in rows {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             let composed = renderer
                 .render_scene(&independent_chain_scene(&filters, false), (96, 96))
                 .expect("composed scene");
@@ -933,7 +933,7 @@ fn foreground_filter_chains_match_independent_nested_layers() {
                 nested.as_chunks::<4>().0.iter().any(|p| p[0] < 240),
                 "{name}: both routes lost source"
             );
-        }));
+        });
         if result.is_err() {
             failures.push(name);
         }
@@ -978,7 +978,7 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
         ("invalid chain pass", Filter::ChainSigma(f32::NAN)),
     ];
     for (name, filter) in invalid {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             let c = Case {
                 name,
                 rect: Rect::from_xywh(8.0, 8.0, 8.0, 8.0),
@@ -1023,7 +1023,7 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
                 &[0, 0, 0, 255],
                 "{name}: healthy next frame did not draw"
             );
-        }));
+        });
         if result.is_err() {
             failures.push(name);
         }
@@ -1119,7 +1119,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
             Scope::NestedOpacity,
         ),
     ] {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let c = Case {
                 name,
                 rect: Rect::from_xywh(-1000.0, -1000.0, 2032.0, 2032.0),
@@ -1177,7 +1177,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
                 &[0, 0, 0, 255],
                 "{name}: next frame must draw after the filter quota refusal"
             );
-        }));
+        });
         if outcome.is_err() {
             failures.push(name);
         }

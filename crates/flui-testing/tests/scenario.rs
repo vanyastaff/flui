@@ -379,9 +379,9 @@ fn a_scenario_drives_one_host_at_a_time() {
         matches!(second, Err(AlreadyDriven)),
         "a second host would move the first's time"
     );
-    let panicking = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let panicking = flui_foundation::panic::catch(|| {
         HeadlessHost::with_scenario(HeadlessWindow::new(10, 10), &scenario, &camera)
-    }));
+    });
     assert!(panicking.is_err(), "the panicking form refuses too");
     drop(first);
     let _third = HeadlessHost::try_with_scenario(HeadlessWindow::new(10, 10), &scenario, &camera)
@@ -390,7 +390,7 @@ fn a_scenario_drives_one_host_at_a_time() {
 
 #[test]
 fn a_failure_repeated_after_verify_is_new() {
-    let ended = std::panic::catch_unwind(|| {
+    let ended = flui_foundation::panic::catch(|| {
         let scenario = Scenario::new();
         let (mut host, camera, handle) = camera_on(&scenario);
         let first = land(handle.request_access());
@@ -407,7 +407,7 @@ fn a_failure_repeated_after_verify_is_new() {
         drop(camera);
     });
     let payload = ended.expect_err("the repeat was never verified");
-    let text = flui_foundation::panic::payload_text(&*payload).unwrap_or_default();
+    let text = payload.text().unwrap_or_default();
     assert!(text.contains("camera prompts"), "{text}");
 }
 
@@ -430,7 +430,7 @@ fn a_dropped_script_keeps_its_debts_when_a_requests_debug_panics() {
     let (held, resolver) = handle.completions.pending::<u32>();
     script.receive(Opaque, resolver);
 
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(script)));
+    let dropped = flui_foundation::panic::catch(|| drop(script));
     assert!(dropped.is_err(), "the Debug's panic is resumed");
     let failures = scenario.verify().expect_err("both debts were handed over");
     assert_eq!(
@@ -512,13 +512,13 @@ fn a_script_dropped_with_debts_hands_them_to_the_scenario() {
 
 #[test]
 fn a_scenario_dropped_unverified_with_debts_fails_the_test() {
-    let ended = std::panic::catch_unwind(|| {
+    let ended = flui_foundation::panic::catch(|| {
         let scenario = Scenario::new();
         let script: Script<u32, u32> = scenario.script("forgotten");
         script.answer_next(Answer::value(1));
     });
     let payload = ended.expect_err("an unverified debt panics as the scenario drops");
-    let text = flui_foundation::panic::payload_text(&*payload).unwrap_or_default();
+    let text = payload.text().unwrap_or_default();
     assert!(text.contains("forgotten"), "{text}");
 
     // Verified, the same debt is acknowledged and the drop is quiet.
@@ -537,12 +537,12 @@ fn a_panicking_release_answer_keeps_its_request_held_and_answers_the_rest() {
     let poisoned = land(handle.capture(2));
     let third = land(handle.capture(3));
 
-    let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let released = flui_foundation::panic::catch(|| {
         camera.captures.release_held(|request| match request {
             CameraRequest::Capture { width: 2 } => panic!("the test's answer failed"),
             _ => Ok(vec![]),
         })
-    }));
+    });
     assert!(released.is_err(), "the answer's panic is resumed");
     let _ = host.pump(Duration::ZERO);
     assert_eq!(taken(&first), Some(Ok(Ok(vec![]))));
@@ -762,7 +762,7 @@ fn a_panic_during_a_drain_is_kept_until_the_rest_are_answered() {
         let poisoned = land(handle.capture(2));
         let third = land(handle.capture(3));
 
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match let_go {
+        let failure = flui_foundation::panic::catch(|| match let_go {
             LetGo::Release => {
                 let _ = hold.release();
             }
@@ -771,14 +771,14 @@ fn a_panic_during_a_drain_is_kept_until_the_rest_are_answered() {
                 let _hold = hold;
                 panic!("the test failed first");
             }
-        }))
+        })
         .expect_err("a panic reaches the caller");
         let expected = match let_go {
             LetGo::Release | LetGo::Drop => "the drained answer failed",
             LetGo::DropWhileUnwinding => "the test failed first",
         };
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&expected),
             "{let_go:?}"
         );
@@ -893,10 +893,10 @@ fn a_panicking_drop_during_a_drain_leaves_the_script_answering() {
     let hold = camera.captures.hold();
     let first = land(handle.capture(1));
     let second = land(handle.capture(2));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.release()))
+    let failure = flui_foundation::panic::catch(|| hold.release())
         .expect_err("the drop's panic reaches whoever let go");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"a matcher's value panicked as it dropped")
     );
     let _ = host.pump(Duration::ZERO);
@@ -1110,7 +1110,7 @@ fn a_request_withdrawn_while_its_release_answer_is_made_is_not_counted() {
     let next = land(next);
     script.receive(2, resolver);
 
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         script.release_held(|request| {
             let armed = *request == 1;
             if armed {
@@ -1118,10 +1118,10 @@ fn a_request_withdrawn_while_its_release_answer_is_made_is_not_counted() {
             }
             Bomb { armed }
         })
-    }))
+    })
     .expect_err("the dropped answer's panic is resumed");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"an answer panicked as it dropped")
     );
     assert_eq!(script.withdrawn(), 1, "withdrawn while its answer was made");
@@ -1164,8 +1164,7 @@ fn an_answer_dropped_by_its_resolver_keeps_the_first_panic_and_the_next_request(
         let next = land(next);
 
         let caught = |run: &mut dyn FnMut()| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-                .expect_err("a panic reaches the caller")
+            flui_foundation::panic::catch(run).expect_err("a panic reaches the caller")
         };
         let failure = match answering {
             Answering::Receive => {
@@ -1199,7 +1198,7 @@ fn an_answer_dropped_by_its_resolver_keeps_the_first_panic_and_the_next_request(
             }
         };
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"the observer failed"),
             "{answering:?}: the observer's panic came first"
         );
@@ -1286,12 +1285,12 @@ fn a_matcher_capture_dropped_on_the_receive_path_keeps_the_request_and_the_first
         }),
         Answer::value(Ok(vec![1])),
     );
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         drop(handle.capture(1));
-    }))
+    })
     .expect_err("a panic reaches the caller");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"a matcher's value panicked as it dropped")
     );
     assert_eq!(*heard.borrow(), [(1, Some(Ok(vec![1])))]);
@@ -1327,12 +1326,12 @@ fn a_matcher_capture_dropped_on_the_receive_path_keeps_the_request_and_the_first
         }),
         Answer::value(Ok(vec![2])),
     );
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         drop(handle.capture(1));
-    }))
+    })
     .expect_err("the capture's panic reaches the caller");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"a matcher's value panicked as it dropped")
     );
     assert_eq!(
@@ -1405,12 +1404,12 @@ fn every_value_a_step_lets_go_of_drops_contained_before_the_answer() {
     );
     let (gone, resolver) = handle.completions.pending::<LoudAnswer>();
     drop(gone);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         script.receive(1, resolver);
-    }))
+    })
     .expect_err("the first panic reaches the caller");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"a matcher's value panicked as it dropped"),
         "the used step is let go before its answer is given"
     );
@@ -1447,13 +1446,13 @@ fn an_answers_drop_is_contained_before_the_request_lets_go() {
         }
         let (gone, resolver) = handle.completions.pending::<LoudAnswer>();
         drop(gone);
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             script.receive(LoudRequest(LOUD_REQUEST), resolver);
             let _ = host.pump(Duration::from_millis(10));
-        }))
+        })
         .expect_err("the answer's panic reaches the caller");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"an answer panicked as it dropped"),
             "delayed: {delayed}: the answer's drop came before the request's"
         );
@@ -1530,11 +1529,14 @@ fn a_request_being_answered_stays_in_the_script() {
         }),
         Answer::value(Ok(vec![9])),
     );
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         drop(handle.capture(1));
-    }))
+    })
     .expect_err("the matcher's panic reaches the caller");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"the matcher failed"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"the matcher failed")
+    );
     assert_eq!(camera.captures.held(), 2);
     assert!(camera.captures.release_oldest(Ok(vec![1])));
     assert_eq!(
@@ -1608,12 +1610,12 @@ fn the_last_handles_send_on_lets_go_drop_before_the_answer() {
         }),
         Answer::value(Ok(vec![2])),
     );
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         drop(handle.capture(1));
-    }))
+    })
     .expect_err("a panic reaches the caller");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"a captured value panicked as it dropped"),
         "the later step's matcher drops before the answer is given"
     );
@@ -1631,12 +1633,12 @@ fn the_last_handles_send_on_lets_go_drop_before_the_answer() {
         script.otherwise(|_| Ok(vec![7]));
         Ok(vec![0])
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         drop(handle.capture(1));
-    }))
+    })
     .expect_err("a panic reaches the caller");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"a captured value panicked as it dropped"),
         "the replaced standing answer drops before the answer is given"
     );
@@ -2075,7 +2077,7 @@ fn a_panicking_matcher_keeps_its_request_held() {
         Answer::value(Ok(vec![])),
     );
 
-    let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle.capture(5)));
+    let asked = flui_foundation::panic::catch(|| handle.capture(5));
     assert!(asked.is_err(), "the matcher's panic is resumed");
     let _ = host.pump(Duration::ZERO);
     assert_eq!(camera.captures.held(), 1, "the request is held, not lost");

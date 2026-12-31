@@ -1,12 +1,5 @@
 // A struct with only public fields is open, or says why it is closed (ADR-0556).
 #![warn(clippy::exhaustive_structs)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // No hand-written production `unsafe` in this crate but seven: surfaces come from wgpu's safe
 // `create_surface` over an owned `WindowTarget` (ADR-0063), and every GPU
 // handle is a wgpu value type. The exceptions are a surface on a layer of a Win32

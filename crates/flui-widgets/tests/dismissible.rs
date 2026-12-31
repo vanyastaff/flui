@@ -219,10 +219,7 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                     // moves, after the competing sibling: the sibling fails first and the
                     // updates are its accepted tail.
                     let payload = result.expect_err("the sibling's panic propagates");
-                    assert_eq!(
-                        payload.payload().downcast_ref::<&str>().copied(),
-                        Some("competing post-frame callback panic")
-                    );
+                    assert_eq!(payload.text(), Some("competing post-frame callback panic"));
                     assert!(
                         reports.is_empty(),
                         "unmount did not substitute an actor: {log}"
@@ -240,7 +237,7 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                     let result = flui_foundation::panic::catch(|| app.tick());
                     let payload = result.expect_err("the accepted updates run on the next frame");
                     assert_eq!(
-                        payload.payload().downcast_ref::<&str>().copied(),
+                        payload.text(),
                         Some("intentional dismissal capture retirement panic")
                     );
                     assert!(
@@ -1003,10 +1000,7 @@ pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
         assert_eq!(result.is_err(), panicking);
         if panicking {
             let payload = result.expect_err("the resize failure propagates");
-            assert_eq!(
-                payload.payload().downcast_ref::<&str>().copied(),
-                Some("intentional resize callback panic")
-            );
+            assert_eq!(payload.text(), Some("intentional resize callback panic"));
             assert_eq!(*delivered.borrow(), [(1, "resize")]);
             // The owner lane preserves the accepted tail for the next frame
             // when a callback fails; it does not run more effects in that frame.

@@ -291,9 +291,9 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
         BlendMode::Modulate,
     ] {
         for clip in EdgeClip::ALL {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if flui_foundation::panic::catch(|| {
                 assert_partial_coverage_feathers(clip, mode, feathering, folded);
-            }))
+            })
             .is_err()
             {
                 failures.push((mode, clip));
@@ -348,7 +348,7 @@ fn every_mode_drawn_in_place_matches_the_coverage_correct_definition(
                     None => blend_through_an_anti_aliased_clip(renderer, clip, mode),
                     Some(kind) => gradient_through_an_anti_aliased_clip(renderer, clip, mode, kind),
                 };
-                if std::panic::catch_unwind(|| {
+                if flui_foundation::panic::catch(|| {
                     assert_pixel(
                         samples.outside_the_clip,
                         coverage_correct(mode, 0.0),
@@ -860,7 +860,7 @@ fn a_fringe_over_a_translucent_destination_is_mixed_by_its_coverage(
                 let offset = (4 * 8 + x) * 4;
                 let actual = pixels[offset..offset + 4].try_into().expect("RGBA pixel");
                 let expected = coverage_correct_for(mode, source, destination, coverage);
-                if std::panic::catch_unwind(|| assert_pixel(actual, expected, "")).is_err() {
+                if flui_foundation::panic::catch(|| assert_pixel(actual, expected, "")).is_err() {
                     failures.push((mode, device, coverage, actual, to_rgba8(expected)));
                 }
             }
@@ -1042,9 +1042,7 @@ fn coverage_blend_reads_back_as_specified() {
     ];
     let mut failures = Vec::new();
     for (name, case) in cases {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(&native, &portable)))
-            .is_err()
-        {
+        if flui_foundation::panic::catch(|| case(&native, &portable)).is_err() {
             failures.push(name);
         }
     }

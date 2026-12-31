@@ -107,7 +107,8 @@ fn repeat_crop(repeat: flui_painting::paint::ImageRepeat, mode: BlendMode) {
 // Adapter startup and GPU readback are outside the recording deadline. This
 // lets the old infinite loop fail without attributing a slow adapter to tiling.
 fn bounded_repeat_child(name: &str) {
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use flui_foundation::testing::try_eventually;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")
@@ -132,39 +133,38 @@ fn bounded_repeat_child(name: &str) {
         ),
         (&recorded, Duration::from_secs(5), "repeat recording"),
     ] {
-        let deadline = Instant::now() + timeout;
-        while !marker.exists() {
-            if child.try_wait().expect("repeat child status").is_some() {
-                failure = Some(format!("{name}: child exited before {phase}"));
-                break;
+        let reached = try_eventually(timeout, || {
+            if marker.exists() {
+                return Some(true);
             }
-            if Instant::now() >= deadline {
-                failure = Some(format!("{name}: timed out during {phase}"));
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+            let ended = child.try_wait().expect("repeat child status");
+            ended.map(|_| marker.exists())
+        });
+        match reached {
+            Ok(true) => {}
+            Ok(false) => failure = Some(format!("{name}: child exited before {phase}")),
+            Err(never) => failure = Some(format!("{name}: {phase}: {never}")),
         }
         if failure.is_some() {
             break;
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("repeat child status") {
-            break Some(status);
-        }
-        if failure.is_some() || Instant::now() >= deadline {
-            child.kill().expect("stop bounded repeat child");
-            child.wait().expect("reap bounded repeat child");
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    let ended = match failure {
+        Some(_) => None,
+        None => try_eventually(Duration::from_secs(60), || {
+            child.try_wait().expect("repeat child status")
+        })
+        .ok(),
     };
+    if ended.is_none() {
+        child.kill().expect("stop bounded repeat child");
+        child.wait().expect("reap bounded repeat child");
+    }
     let _ = std::fs::remove_file(ready);
     let _ = std::fs::remove_file(recorded);
     assert!(failure.is_none(), "{failure:?}");
     assert!(
-        status.is_some_and(|status| status.success()),
+        ended.is_some_and(|status| status.success()),
         "{name}: child did not finish successfully"
     );
 }

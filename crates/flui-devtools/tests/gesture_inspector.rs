@@ -32,9 +32,9 @@ use flui_sdk::view::prelude::*;
 
 fn run_rows(rows: &[(&str, fn())]) {
     for &(name, row) in rows {
-        if let Err(payload) = std::panic::catch_unwind(row) {
+        if let Err(payload) = flui_foundation::panic::catch(row) {
             eprintln!("row `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }

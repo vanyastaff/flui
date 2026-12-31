@@ -421,6 +421,15 @@ mod tests {
 
     use super::*;
 
+    /// Takes as long as the work it stands for.
+    fn work_for(length: Duration) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a profile times the machine's clock, so the work of a test takes real time"
+        )]
+        std::thread::sleep(length);
+    }
+
     fn runtime(index: u32) -> UiRuntimeId {
         UiRuntimeId::new_gen(index, Generation::FIRST)
     }
@@ -471,7 +480,7 @@ mod tests {
                 if let Some(period_us) = period_us {
                     frame.record("period_us", period_us);
                 }
-                std::thread::sleep(takes);
+                work_for(takes);
             });
             profiler
                 .frame_stats()
@@ -550,7 +559,7 @@ mod tests {
             let _frame = tracing::debug_span!(target: "flui.frame", "frame").entered();
             for _ in 0..2 {
                 let _build = tracing::debug_span!(target: "flui.frame", "build").entered();
-                std::thread::sleep(Duration::from_millis(5));
+                work_for(Duration::from_millis(5));
             }
         });
 
@@ -697,7 +706,7 @@ mod tests {
     fn a_phase_keeps_its_offset_in_the_frame() {
         let profiler = profile(|| {
             let _frame = tracing::debug_span!(target: "flui.frame", "frame").entered();
-            std::thread::sleep(Duration::from_millis(30));
+            work_for(Duration::from_millis(30));
             drop(tracing::debug_span!(target: "flui.frame", "paint").entered());
         });
 

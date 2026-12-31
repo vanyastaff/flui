@@ -79,13 +79,6 @@
 //! ```
 
 #![deny(unsafe_code)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
 
@@ -108,6 +101,10 @@ pub mod host;
 pub mod motion;
 // The log capture lives in its subscriber's crate (`flui_log::testing`); this
 // path keeps its name for the kit's consumers.
+/// Waiting for what is outside the application, for a test whose crate reaches the foundation
+/// layer only through this kit.
+#[cfg(not(target_arch = "wasm32"))]
+pub use flui_foundation::testing::{NotInTime, eventually, try_eventually};
 pub use flui_log::testing as log_capture;
 pub mod ownership;
 pub mod perf;

@@ -420,7 +420,6 @@ fn targets_blend_alike(descriptor: &PipelineDescriptor<'_>) -> bool {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
 
     use super::{
@@ -561,9 +560,9 @@ mod tests {
             Compiler::of_system().expect("a test has one"),
         ));
         let heard = tracing::subscriber::with_default(support::PanickingSubscriber, || {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 build_of_samples(source.ahead(&device), 1);
-            }))
+            })
         });
         assert!(heard.is_err(), "the subscriber heard of it");
         assert_eq!(source.table().pipelines(), 1);
@@ -635,6 +634,10 @@ mod tests {
         const BEFORE: std::time::Duration = std::time::Duration::from_millis(20);
         let pulse = Arc::new(crate::pulse::Pulse::default());
         let asked = web_time::Instant::now();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a pulse is read by the machine's clock, so the wait takes real time"
+        )]
         std::thread::sleep(BEFORE);
         std::thread::scope(|threads| {
             threads.spawn(|| {

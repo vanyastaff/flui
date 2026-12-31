@@ -762,6 +762,14 @@ mod doorbell {
 
     use super::Doorbell;
 
+    fn waiter_comes_to_wait() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a thread that began to wait tells nobody"
+        )]
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
     #[test]
     fn doorbell_sub_tick_wait_paces_120hz_and_wakes_on_ring() {
         const ATTEMPTS: usize = 5;
@@ -792,6 +800,10 @@ mod doorbell {
             let bound = if cfg!(target_os = "macos") {
                 let start = Instant::now();
                 for _ in 0..9 {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the host's own sleep is what the bell is measured against"
+                    )]
                     std::thread::sleep(TRACK);
                 }
                 Duration::from_millis(120).max(start.elapsed() * 3 / 2)
@@ -855,7 +867,7 @@ mod doorbell {
         let waiter_bell = Arc::clone(&bell);
         let ring_start = Instant::now();
         let ringer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(2));
+            waiter_comes_to_wait();
             waiter_bell.ring();
         });
         bell.wait(Some(Duration::from_millis(500)));
@@ -870,7 +882,7 @@ mod doorbell {
         let waiter_bell = Arc::clone(&bell);
         let max_start = Instant::now();
         let ringer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(2));
+            waiter_comes_to_wait();
             waiter_bell.ring();
         });
         bell.wait(Some(Duration::MAX));
@@ -883,7 +895,7 @@ mod doorbell {
         // Unbounded `None` wait wakes on `ring()`.
         let waiter_bell = Arc::clone(&bell);
         let ringer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(2));
+            waiter_comes_to_wait();
             waiter_bell.ring();
         });
         bell.wait(None);

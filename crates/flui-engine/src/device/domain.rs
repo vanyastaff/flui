@@ -925,10 +925,7 @@ impl Drop for DeviceDomain {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-    };
+    use std::cell::Cell;
 
     use super::*;
 
@@ -1169,7 +1166,7 @@ mod tests {
             });
             let holds = CrossThreadMutex::new(Vec::new());
             let permit = Arc::new(ledger.reserve(cost).expect("initial charge"));
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 submit_and_track(
                     &ledger,
                     &holds,
@@ -1188,7 +1185,7 @@ mod tests {
                     },
                 )
                 .expect("submission admitted");
-            }));
+            });
             assert_eq!(outcome.is_err(), fail);
             assert_eq!(
                 ledger.state().used,
@@ -1255,17 +1252,17 @@ mod tests {
                 frame_submissions: 1,
             });
             let refused = Cell::new(None);
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 let _owner = SubmitsOnDrop {
                     ledger: &ledger,
                     submit_fails,
                     refused: &refused,
                 };
                 panic!("the first fault");
-            }));
+            });
             let first = outcome.expect_err("the frame unwinds");
             assert_eq!(
-                first.downcast_ref::<&str>().copied(),
+                first.payload().downcast_ref::<&str>().copied(),
                 Some("the first fault")
             );
             assert!(matches!(refused.take(), Some(DomainError::Lost)));
@@ -1293,7 +1290,7 @@ mod tests {
         let answers = Arc::new(CrossThreadMutex::new(Vec::new()));
         let payload = AsksOnDrop(Arc::clone(&ledger), Arc::clone(&gate), Arc::clone(&answers));
         let permit = Arc::new(ledger.reserve(PreparedCost::objects(1)).expect("room"));
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             submit_and_track(
                 &ledger,
                 &gate,
@@ -1303,9 +1300,12 @@ mod tests {
                 || -> () { panic!("submit fault") },
                 |_| std::panic::panic_any(payload),
             )
-        }));
+        });
         let first = outcome.expect_err("the submit's panic goes on");
-        assert_eq!(first.downcast_ref::<&str>().copied(), Some("submit fault"));
+        assert_eq!(
+            first.payload().downcast_ref::<&str>().copied(),
+            Some("submit fault")
+        );
         assert_eq!(*answers.lock(), [true, true], "refused, and the gate open");
     }
 
@@ -1320,7 +1320,7 @@ mod tests {
             let holds = CrossThreadMutex::new(Vec::new());
             let permit = Arc::new(ledger.reserve(cost).expect("initial charge"));
             let mut callback = None;
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 submit_and_track(
                     &ledger,
                     &holds,
@@ -1336,14 +1336,17 @@ mod tests {
                     },
                 )
                 .expect("submission admitted");
-            }));
+            });
             let payload = outcome.expect_err("injected GPU boundary failure");
             let expected = if submit_fault {
                 "submit fault"
             } else {
                 "registration fault"
             };
-            assert_eq!(payload.downcast_ref::<&str>().copied(), Some(expected));
+            assert_eq!(
+                payload.payload().downcast_ref::<&str>().copied(),
+                Some(expected)
+            );
             assert!(matches!(ledger.reserve(cost), Err(DomainError::Lost)));
             let callback = callback.expect("registration attempted even after submit panic");
             callback.complete();
@@ -1490,7 +1493,7 @@ mod tests {
             let lease = test_external_lease(&domain);
             let probe = lease.lifetime_probe();
             let mut callback = None;
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 submit_and_track(
                     &domain.ledger,
                     &domain.submit_gate,
@@ -1504,14 +1507,17 @@ mod tests {
                     },
                 )
                 .expect("submission admission");
-            }));
+            });
             let payload = outcome.expect_err("injected submit boundary failure");
             let expected = if submit_fault {
                 "submit fault"
             } else {
                 "registration fault"
             };
-            assert_eq!(payload.downcast_ref::<&str>().copied(), Some(expected));
+            assert_eq!(
+                payload.payload().downcast_ref::<&str>().copied(),
+                Some(expected)
+            );
             drop(payload);
             let callback = callback.expect("callback retained");
             callback.complete();

@@ -1,7 +1,7 @@
 //! Addressed input advances at the production realm frame and lifecycle boundaries.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+use std::panic::panic_any;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -339,11 +339,12 @@ fn assert_ime_motion_order(fail: bool) {
             );
         });
     };
-    let outcome = catch_unwind(AssertUnwindSafe(|| commit("x")));
+    let outcome = flui_foundation::panic::catch(|| commit("x"));
     if fail {
         assert_eq!(
             outcome
                 .expect_err("first motion failure propagates")
+                .payload()
                 .downcast_ref::<&str>(),
             Some(&"IME preceding motion failure")
         );
@@ -609,11 +610,12 @@ fn assert_keyboard_contact_prefix(fail: bool, reenter: bool, resampling: bool) {
             );
         });
     };
-    let outcome = catch_unwind(AssertUnwindSafe(key));
+    let outcome = flui_foundation::panic::catch(key);
     if fail {
         assert_eq!(
             outcome
                 .expect_err("first contact fails")
+                .payload()
                 .downcast_ref::<&str>(),
             Some(&"first contact failure")
         );
@@ -757,11 +759,11 @@ fn assert_motion_keyboard_order(
             );
         });
     };
-    let outcome = catch_unwind(AssertUnwindSafe(key));
+    let outcome = flui_foundation::panic::catch(key);
     if motion_fails || key_fails {
         let failure = outcome.expect_err("input failure propagates after accepted delivery");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&if motion_fails {
                 "causal motion failure"
             } else {
@@ -1189,10 +1191,10 @@ fn failing_frame_motion_still_delivers_the_sibling(secondary_panics: bool) {
                 .expect("finite test position"),
         );
     }
-    let failure = catch_unwind(AssertUnwindSafe(|| pump(&mut realm)))
+    let failure = flui_foundation::panic::catch(|| pump(&mut realm))
         .expect_err("the frame propagates its first input failure");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"primary motion failed")
     );
     assert_eq!(
@@ -1314,18 +1316,18 @@ fn pause_diagnostic_failure_still_drains_motion(cancel_panics: bool) {
     dispatch(&realm, primary, motion.clone());
     assert_eq!(hovers.get(), 0, "the mouse move is still queued");
     let diagnostics = Arc::new(AtomicUsize::new(0));
-    let failed = catch_unwind(AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         tracing::subscriber::with_default(PauseDiagnosticPanic(diagnostics.clone()), || {
             realm.enter(|realm| realm.update_host_lifecycle(AppLifecycleState::Paused));
         });
-    }))
+    })
     .expect_err("pause retains its first callback or diagnostic failure");
     let first = if cancel_panics {
         "pointer cancel failed"
     } else {
         "pause drain diagnostic failed"
     };
-    assert_eq!(failed.downcast_ref::<&str>(), Some(&first));
+    assert_eq!(failed.payload().downcast_ref::<&str>(), Some(&first));
     assert!(
         diagnostics.load(Ordering::SeqCst) > 0,
         "the real pause diagnostic reached the subscriber"

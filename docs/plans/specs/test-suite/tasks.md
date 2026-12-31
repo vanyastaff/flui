@@ -212,7 +212,7 @@
 | г (сделана) | `flui-view` (6) |
 | д (сделана) | `flui-runtime` (5) |
 | е (сделана) | `flui-widgets` (5) |
-| ж | `flui-testing` (1), `flui-devtools` (3), `flui-hot-reload` (2), `flui-engine` (8), `tools/flui-inspector` |
+| ж (сделана) | `flui-testing` (1), `flui-devtools` (3), `flui-hot-reload` (2), `flui-engine` (8), `tools/flui-inspector` |
 | з | `flui-system` (10), `flui-app` (16) |
 | и | `flui-cli` (21) |
 | к | `flui-driver` (29) |

@@ -17,11 +17,6 @@
 //! default subscriber slot, so nothing here can observe another module's
 //! capture.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
-
 /// Counts what each test thread asks of the heap, so `scenario_frame` holds `Tester::measure`
 /// to the counts it reports (ADR-0396 §1); the counters are per thread, so no module sees
 /// another's.
@@ -467,7 +462,7 @@ mod window_scale_factor;
 fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");

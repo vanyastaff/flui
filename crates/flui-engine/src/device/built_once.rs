@@ -217,7 +217,6 @@ impl<K: Eq + Hash + Send, T: Clone + Send> Interned<K, T> {
 
 #[cfg(all(test, feature = "testing", not(target_arch = "wasm32")))]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Barrier, mpsc};
     use std::thread;
@@ -225,6 +224,15 @@ mod tests {
 
     use super::{BuiltOnce, Found, Interned};
     use crate::{device::domain::DeviceDomain, pulse::Pulse, tests::support};
+
+    /// The threads that asked meanwhile come to their wait for the one that builds.
+    fn others_come_to_wait() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a thread that began to wait tells nobody"
+        )]
+        thread::sleep(Duration::from_millis(5));
+    }
 
     /// However many threads ask at once, one builds and the rest get what it built. The one that
     /// builds holds no lock: what it builds asks the same table for its own parts.
@@ -250,7 +258,7 @@ mod tests {
                     together.wait();
                     table.get_or_build("pipeline", || {
                         let (part, _) = table.get_or_build("shader", || 10);
-                        thread::sleep(Duration::from_millis(5));
+                        others_come_to_wait();
                         part + builds.fetch_add(1, Ordering::Relaxed)
                     })
                 })
@@ -339,13 +347,13 @@ mod tests {
         thread::scope(|threads| {
             let place = &place;
             threads.spawn(move || {
-                let unwound = catch_unwind(AssertUnwindSafe(|| {
+                let unwound = flui_foundation::panic::catch(|| {
                     place.get_or_build(|| {
                         began.send(()).expect("the test listens");
-                        thread::sleep(Duration::from_millis(5));
+                        others_come_to_wait();
                         panic!("injected panic in a build")
                     })
-                }));
+                });
                 assert!(unwound.is_err());
             });
             begun.recv().expect("the build begins");
@@ -376,7 +384,7 @@ mod tests {
                 threads.spawn(|| {
                     place.get_or_build(|| {
                         began.send(()).expect("the test listens");
-                        thread::sleep(Duration::from_millis(5));
+                        others_come_to_wait();
                     })
                 });
                 begun.recv().expect("the build begins");

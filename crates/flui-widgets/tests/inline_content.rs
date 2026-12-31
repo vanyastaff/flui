@@ -401,11 +401,7 @@ fn a_measured_placeholder_appended_as_a_span_is_a_layout_error() {
     for (name, content, expected) in cases {
         let failure = flui_foundation::panic::catch(|| mounted(Text::rich(content)).finish())
             .expect_err("the frame reports the layout that failed");
-        let message = failure
-            .payload()
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_default();
+        let message = failure.text().unwrap_or_default();
         assert!(message.contains(expected), "{name}: {message}");
     }
 }

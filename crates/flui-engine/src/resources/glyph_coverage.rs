@@ -250,10 +250,18 @@ mod tests {
     #[cfg(feature = "testing")]
     fn shader_coverage(table: &CoverageTable, inputs: &[[f32; 4]]) -> Vec<f32> {
         let (device, queue) = crate::tests::support::test_device_and_queue("Glyph Coverage Probe");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0513 §1: the test asks the glyph shaders from a compute pipeline of its own"
+        )]
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glyph coverage probe"),
             source: wgpu::ShaderSource::Wgsl(crate::shaders::GLYPH_COVERAGE_PROBE.wgsl()),
         });
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0513 §1: the test asks the glyph shaders from a compute pipeline of its own"
+        )]
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("glyph coverage probe"),
             layout: None,

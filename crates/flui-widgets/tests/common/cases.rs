@@ -12,12 +12,7 @@ pub fn run_cases(family: &str, cases: &[Case]) {
     for (name, case) in cases {
         let outcome = flui_foundation::panic::catch(|| child::part(name, case));
         if let Err(payload) = outcome {
-            let message = payload
-                .payload()
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.payload().downcast_ref::<&str>().copied())
-                .unwrap_or("<non-string panic payload>");
+            let message = payload.text().unwrap_or("<non-string panic payload>");
             failures.push(format!("  {name}: {message}"));
         }
     }

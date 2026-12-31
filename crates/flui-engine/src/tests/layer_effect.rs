@@ -1246,7 +1246,7 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
     let mut failed = Vec::new();
     for (name, shader) in invalid {
         for mode in [BlendMode::SrcOver, BlendMode::Darken] {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 let mut canvas = Canvas::new();
                 let mut paint = Paint::fill(Color::WHITE)
                     .with_anti_alias(false)
@@ -1267,7 +1267,7 @@ fn ordinary_and_advanced_gradient_numeric_refusals_recover(renderer: &HeadlessRe
                 expect_pixel(&frame, (16, 16), [255; 4]);
                 expect_pixel(&frame, (48, 48), [0, 255, 0, 255]);
                 expect_pixel(&capture(renderer, &valid), (16, 16), [0, 255, 0, 255]);
-            }));
+            });
             if outcome.is_err() {
                 failed.push(format!("{name}, {mode:?}"));
             }
@@ -1882,9 +1882,7 @@ fn layer_effects_capture_as_specified() {
     ];
     let failed: Vec<_> = rows
         .iter()
-        .filter(|(_, row)| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| row(&renderer))).is_err()
-        })
+        .filter(|(_, row)| flui_foundation::panic::catch(|| row(&renderer)).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "failed layer effect rows: {failed:?}");

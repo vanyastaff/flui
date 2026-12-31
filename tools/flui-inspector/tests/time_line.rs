@@ -631,12 +631,10 @@ fn a_recording_is_saved_to_a_file_and_shown_from_it() {
 /// Presses "Save" and waits for the dialog, which stays open.
 fn ask_where(t: &mut Tester, dialogs: &ScriptedFileDialogs, nth: usize) {
     t.tap(&find::id("Save"));
-    let began = Instant::now();
-    while dialogs.requests().len() < nth {
-        assert!(began.elapsed() < Duration::from_secs(10), "no dialog came");
+    flui_testing::eventually("the dialog came", Duration::from_secs(10), || {
         t.pump_for(Duration::from_millis(20));
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        (dialogs.requests().len() >= nth).then_some(())
+    });
 }
 
 /// A dialog that was called off leaves nothing said, and one that failed says why. One is asked at
