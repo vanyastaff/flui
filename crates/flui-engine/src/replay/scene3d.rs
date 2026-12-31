@@ -14,7 +14,7 @@ mod apart;
 mod batches;
 mod bent;
 mod bindings;
-mod cutouts;
+pub(crate) mod cutouts;
 mod dfg;
 mod environments;
 #[cfg(all(test, feature = "testing"))]

@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
 - **Revised:** 2026-12-30: §1 asks for the derivatives of each pixel and lets a cut-out reach past its edge, for two
-  gaps an Adreno showed
+  gaps an Adreno showed; 2026-12-31: §2 has no mask through Vulkan on an Intel under Windows, whose driver fails on it
 - **Supersedes:** [ADR-0583](ADR-0583-a-material-states-how-its-alpha-is-read-and-a-cut-out-settles-its-depth-before-it-is-shaded.md)
   §2 only for how the depth of a cut-out becomes samples, and
   [ADR-0585](ADR-0585-the-levels-of-a-cut-outs-texture-hold-how-much-of-it-is-there.md) §3 only for the same
@@ -40,7 +40,7 @@ showed through the other two. Which samples does a cut-out cover, and who says s
 
 ## Decision
 
-Chosen: option 4, with option 1 on OpenGL.
+Chosen: option 4, with option 1 on OpenGL and through Vulkan on an Intel under Windows.
 
 ### §1 A sample is covered by its own threshold
 
@@ -80,12 +80,17 @@ An edge seen from its other side has the way the alpha grows turned round, and a
 that part a pixel each sample goes to the one or to the other, at every level.
 Where the alpha of both is the same all over the pixel there is no side to tell, and both take the same samples.
 
-### §2 The depth is drawn by a mask, on OpenGL by an alpha
+### §2 The depth is drawn by a mask, and by an alpha where the driver takes none
 
 `fs_cutout_depth` answers the samples as `sample_mask`, and its pipeline has alpha to coverage off.
 `fs_cutout_depth_by_alpha` answers their number as an alpha, and is used where the backend is OpenGL, WebGL2
 included. A desktop's OpenGL has `gl_SampleMask`, and takes the path of WebGL2 so that a machine without a browser
 can test it.
+
+So does Intel's driver for Windows through Vulkan. Vulkan has the mask as an array of numbers, naga 31.0.1 writes a single one
+(`VUID-SampleMask-SampleMask-04359`; `spirv-val` refuses the module), and that driver ends the program as it builds the pipeline, with
+no error to catch. On that card Direct3D 12 draws the mask. The drivers of NVIDIA and Adreno and those of Mesa take the module as it is.
+The exception goes when naga writes the array.
 
 The light is drawn as before (ADR-0583 §2), where the depth is equal and a sample is covered.
 
