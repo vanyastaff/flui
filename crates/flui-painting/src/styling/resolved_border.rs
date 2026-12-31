@@ -9,7 +9,7 @@ use flui_foundation::geometry::{
 };
 
 use crate::display_list::BorderBand;
-use crate::styling::{Border, BorderSide, Color};
+use crate::styling::{Border, BorderSide, BorderStyle, Color};
 
 /// One side of a [`ResolvedBorder`]: the colour it paints and its width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +20,7 @@ pub(crate) struct ResolvedSide {
     /// How much of the width lies outside the box, in logical pixels: a whole number of device
     /// pixels, as what is left inside is.
     outside: f64,
+    pub(crate) style: BorderStyle,
 }
 
 impl ResolvedSide {
@@ -27,19 +28,21 @@ impl ResolvedSide {
         color: Color::TRANSPARENT,
         width: StrokeWidth::ZERO,
         outside: 0.0,
+        style: BorderStyle::None,
     };
 
-    /// A side paints when it is solid and has a positive finite width; such a side takes at least one
+    /// A side paints when it has a style and a positive finite width; such a side takes at least one
     /// device pixel. A missing side, a side whose style is none and a side whose width is not
     /// positive paint nothing and inset nothing, as they did before widths were resolved.
     fn resolve(side: Option<BorderSide>, ratio: DevicePixelRatio) -> Self {
         match side {
-            Some(side) if side.style.is_solid() && side.width > 0.0 && side.width.is_finite() => {
+            Some(side) if !side.style.is_none() && side.width > 0.0 && side.width.is_finite() => {
                 let width = resolve_stroke_width(side.width, ratio);
                 Self {
                     color: side.color,
                     width,
                     outside: outside(width, side.stroke_align, ratio),
+                    style: side.style,
                 }
             }
             _ => Self::NONE,
@@ -103,7 +106,7 @@ pub struct ResolvedBorder {
     pub(crate) right: ResolvedSide,
     pub(crate) bottom: ResolvedSide,
     pub(crate) left: ResolvedSide,
-    /// A solid side's authored width was not finite: the painters refuse the border, as the
+    /// The authored width of a side with a style was not finite: the painters refuse the border, as the
     /// canvas refuses any draw whose geometry is not finite.
     pub(crate) non_finite: bool,
 }
@@ -121,7 +124,7 @@ impl Border {
             non_finite: [self.top, self.right, self.bottom, self.left]
                 .into_iter()
                 .flatten()
-                .any(|side| side.style.is_solid() && !side.width.is_finite()),
+                .any(|side| !side.style.is_none() && !side.width.is_finite()),
         }
     }
 }
@@ -143,6 +146,13 @@ impl ResolvedBorder {
     /// The four sides, left, top, right, bottom.
     pub(crate) fn sides(&self) -> [ResolvedSide; 4] {
         [self.left, self.top, self.right, self.bottom]
+    }
+
+    /// Whether a side that paints is of dashes or dots.
+    pub(crate) fn is_broken(&self) -> bool {
+        self.sides()
+            .into_iter()
+            .any(|side| side.paints() && !side.style.is_solid())
     }
 
     /// The one side every side equals, when all four are alike and paint.

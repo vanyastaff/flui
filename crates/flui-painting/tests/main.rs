@@ -2025,6 +2025,22 @@ fn decoration_contract() {
                 decoration_unit::hidden_uniform_circle_borders_do_not_paint,
             ),
             (
+                "a_broken_border_is_a_line_in_the_middle_of_its_band",
+                decoration_unit::a_broken_border_is_a_line_in_the_middle_of_its_band,
+            ),
+            (
+                "a_broken_side_keeps_its_style_until_half_way",
+                decoration_unit::a_broken_side_keeps_its_style_until_half_way,
+            ),
+            (
+                "a_border_is_drawn_in_its_gradient",
+                decoration_unit::a_border_is_drawn_in_its_gradient,
+            ),
+            (
+                "the_gradient_of_a_border_blends_with_a_colour",
+                decoration_unit::the_gradient_of_a_border_blends_with_a_colour,
+            ),
+            (
                 "hidden_table_borders_do_not_paint",
                 decoration_unit::hidden_table_borders_do_not_paint,
             ),

@@ -11,6 +11,7 @@ pub(crate) mod support;
 #[cfg(feature = "testing")]
 mod area_mesh_readback;
 mod background_readback;
+mod broken_border_readback;
 mod camera_damage_readback;
 mod card_batching;
 mod clip_layer_readback;

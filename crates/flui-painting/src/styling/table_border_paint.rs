@@ -10,10 +10,14 @@
 //! [`TableBorder::border_radius`] rounds the outer border: the corners are handed to the box
 //! decoration's border painter as a fitted rounded rect.
 
-use crate::{paint::Paint, styling::TableBorder};
+use crate::{
+    paint::Paint,
+    styling::{BorderSide, TableBorder},
+};
 use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, resolve_stroke_width};
 
 use super::box_decoration_paint::{fitted_rrect, paint_border};
+use super::broken_border::{LineEnd, broken};
 use crate::canvas::Canvas;
 
 impl TableBorder {
@@ -42,9 +46,9 @@ impl TableBorder {
     ) {
         let border = self;
         let outer = border.outer_border().resolve(ratio);
-        if border.vertical_inside.style.is_solid() {
+        if !border.vertical_inside.style.is_none() {
             let width = resolve_stroke_width(border.vertical_inside.width, ratio);
-            let paint = Paint::stroke(border.vertical_inside.color, width.get());
+            let paint = interior(border.vertical_inside, width.get(), rect.height());
             for &x in columns {
                 canvas.draw_line(
                     Point::new(rect.min.x + x, rect.min.y),
@@ -54,11 +58,11 @@ impl TableBorder {
             }
         }
 
-        if border.horizontal_inside.style.is_solid() {
+        if !border.horizontal_inside.style.is_none() {
             let width = resolve_stroke_width(border.horizontal_inside.width, ratio);
-            let paint = Paint::stroke(border.horizontal_inside.color, width.get());
             let left = rect.min.x + outer.left.inside();
             let right = rect.max.x - outer.right.inside();
+            let paint = interior(border.horizontal_inside, width.get(), right - left);
             // The sides of a table narrower than both of them leave the line no room.
             for &y in rows.iter().filter(|_| left < right) {
                 canvas.draw_line(
@@ -72,6 +76,17 @@ impl TableBorder {
         // Outer border painted last (on top of the interior grid). Its corners
         // come from `border.border_radius` (square when zero).
         let outer_rrect = fitted_rrect(rect, border.border_radius);
-        paint_border(canvas, rect, Some(outer_rrect), &outer);
+        paint_border(canvas, rect, Some(outer_rrect), &outer, None);
     }
+}
+
+/// The paint of a line `length` long between two cells. A broken one ends half way through a gap, so
+/// one of a table that goes on past this rect goes on in step.
+fn interior(side: BorderSide, width: f64, length: f64) -> Paint {
+    broken(
+        Paint::stroke(side.color, width),
+        side.style,
+        length,
+        [LineEnd::HalfGap; 2],
+    )
 }

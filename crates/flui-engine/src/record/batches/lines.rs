@@ -1,7 +1,7 @@
 //! Lines: an oriented instance of the rect batch, or a path of one segment.
 
 use flui_foundation::geometry::{Point, Rect};
-use flui_painting::paint::{BlendMode, Paint, PaintStyle, Path};
+use flui_painting::paint::{BlendMode, Paint, PaintStyle, Path, StrokeCap};
 
 use super::{
     super::state_stack::{GpuStateStack, NotSnapped},
@@ -41,6 +41,12 @@ impl DrawBatcher {
             return;
         }
 
+        // Dashes parallel to an axis stand on whole pixels as the solid line does.
+        let fitted = Self::fitted_dashes(state, p1, p2, paint);
+        let (p1, p2, paint) = fitted
+            .as_ref()
+            .map_or((p1, p2, paint), |(p1, p2, paint)| (*p1, *p2, paint));
+
         // A line is always stroked whatever `paint.style` holds.
         let stroke: std::borrow::Cow<'_, Paint> = if paint.style == PaintStyle::Stroke {
             std::borrow::Cow::Borrowed(paint)
@@ -53,6 +59,41 @@ impl DrawBatcher {
         line.move_to(p1);
         line.line_to(p2);
         self.draw_path(target, state, &line, &stroke);
+    }
+
+    /// The dashed line from `p1` to `p2` where the solid one is drawn: with its ends and its two edges
+    /// on whole device pixels, and its dashes stretched as the line is. `None` for a line that is
+    /// not dashed, is parallel to no axis or is thinner than a pixel.
+    fn fitted_dashes(
+        state: &GpuStateStack,
+        p1: Point<f64>,
+        p2: Point<f64>,
+        paint: &Paint,
+    ) -> Option<(Point<f64>, Point<f64>, Paint)> {
+        let dashes = paint.dash_pattern.as_ref()?;
+        let cap = paint.stroke_cap;
+        let mut paint = paint.clone().with_stroke_cap(StrokeCap::Butt);
+        let ink = Self::axis_parallel_ink(p1, p2, &paint)?;
+        let placed = state.fit_edges(ink).ok()?.local();
+        let centre = placed.center();
+        let turned = |from: f64, to: f64, low: f64, high: f64| {
+            if from <= to { (low, high) } else { (high, low) }
+        };
+        let (from, to, length) = if p1.y == p2.y {
+            let (from, to) = turned(p1.x, p2.x, placed.left(), placed.right());
+            let ends = (Point::new(from, centre.y), Point::new(to, centre.y));
+            paint.stroke_width = placed.height();
+            (ends.0, ends.1, (p2.x - p1.x).abs())
+        } else {
+            let (from, to) = turned(p1.y, p2.y, placed.top(), placed.bottom());
+            let ends = (Point::new(centre.x, from), Point::new(centre.x, to));
+            paint.stroke_width = placed.width();
+            (ends.0, ends.1, (p2.y - p1.y).abs())
+        };
+        paint.stroke_cap = cap;
+        let stretch = ((to.x - from.x).abs() + (to.y - from.y).abs()) / length;
+        let intervals = dashes.intervals.iter().map(|on| on * stretch).collect();
+        Some((from, to, paint.with_dash(intervals, dashes.phase * stretch)))
     }
 
     fn try_draw_sdf_line(
