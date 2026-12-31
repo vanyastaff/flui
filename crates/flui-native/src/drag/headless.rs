@@ -133,6 +133,9 @@ impl DragTransport for DragDouble {
 
     fn update_drop_feedback(&self, id: DataTransferId, feedback: DropFeedback) {
         let mut inner = self.drags.borrow_mut();
+        if !inner.open.contains_key(&id) {
+            return;
+        }
         if let Some(over) = inner
             .session
             .as_mut()
@@ -147,6 +150,14 @@ impl DragTransport for DragDouble {
         let (concluded, dropped) = {
             let mut inner = self.drags.borrow_mut();
             inner.table.retire(id);
+            if let Some(over) = inner
+                .session
+                .as_mut()
+                .and_then(|session| session.over.as_mut())
+                .filter(|over| over.offer == id)
+            {
+                over.feedback = DropFeedback::default();
+            }
             let dropped = inner
                 .session
                 .as_ref()
@@ -451,6 +462,9 @@ impl HeadlessDragAndDrop {
             let event =
                 if let Some(over) = session.over.as_mut().filter(|over| over.window == window) {
                     over.position = position;
+                    if !open.contains_key(&over.offer) {
+                        return Ok(());
+                    }
                     DragDropEvent::Moved {
                         id: over.offer,
                         allowed,
@@ -460,8 +474,9 @@ impl HeadlessDragAndDrop {
                     if let Some(previous) = session.over.take() {
                         table.retire(previous.offer);
                         // Not the provider's last clone: the session holds one.
-                        open.remove(&previous.offer);
-                        left = Some((previous.window, previous.offer));
+                        if open.remove(&previous.offer).is_some() {
+                            left = Some((previous.window, previous.offer));
+                        }
                     }
                     let id = table.mint(Arc::clone(&session.representations));
                     open.insert(id, Rc::clone(&session.provider));
@@ -497,11 +512,10 @@ impl HeadlessDragAndDrop {
                 held: _,
             } = &mut *inner;
             let over = session.as_mut().and_then(|session| session.over.take());
-            over.map(|over| {
+            over.and_then(|over| {
                 table.retire(over.offer);
                 // Not the provider's last clone: the session holds one.
-                open.remove(&over.offer);
-                (over.window, over.offer)
+                open.remove(&over.offer).map(|_| (over.window, over.offer))
             })
         };
         if let Some((window, id)) = left {
@@ -522,12 +536,17 @@ impl HeadlessDragAndDrop {
     pub fn drop_here(&self) -> Result<Option<TransferActions>, DragError> {
         let over = {
             let mut inner = self.drags.borrow_mut();
-            let session = inner.session.as_mut().ok_or(DragError::SessionClosed)?;
+            let OsDrags { session, open, .. } = &mut *inner;
+            let session = session.as_mut().ok_or(DragError::SessionClosed)?;
             if session.dropped.is_some() {
                 return Err(DragError::SessionClosed);
             }
             let allowed = session.allowed;
-            let resolved = |over: &DragOver| over.feedback.resolve(allowed);
+            let resolved = |over: &DragOver| {
+                open.contains_key(&over.offer)
+                    .then(|| over.feedback.resolve(allowed))
+                    .flatten()
+            };
             session.over.as_ref().and_then(resolved).and_then(|action| {
                 let over = session.over.take()?;
                 session.dropped = Some((over.offer, action));

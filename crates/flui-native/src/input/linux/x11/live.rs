@@ -748,12 +748,21 @@ impl X11Input {
             let Some(place) = state.place(xid) else {
                 return Vec::new();
             };
-            state
-                .pointers
-                .motions(place.surface, place.scale, &motions)
-                .into_iter()
-                .map(|input| place.input(input))
-                .collect()
+            let mut out = Vec::new();
+            for (target_surface, input) in
+                state.pointers.motions(place.surface, place.scale, &motions)
+            {
+                match target_surface {
+                    None => out.extend(for_every_window(&state.windows, input)),
+                    Some(surface) if surface == place.surface => out.push(place.input(input)),
+                    Some(surface) => {
+                        if let Some(target) = state.place_of(surface) {
+                            out.push(target.input(input));
+                        }
+                    }
+                }
+            }
+            out
         })
     }
 

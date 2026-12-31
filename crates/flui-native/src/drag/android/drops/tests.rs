@@ -318,6 +318,39 @@ fn our_own_drag_ends_as_its_target_took_the_data() {
     );
 }
 
+fn concluding_a_hovering_offer_clears_hover() {
+    let mut drops = Drops::default();
+    let id = hovering(&mut drops, &["text/plain"]);
+    let key = java_key(id);
+    assert_eq!(drops.hover_key(), key);
+
+    let mut after = After::default();
+    let _ = drops.conclude(id, Failed, &mut after);
+    assert_eq!(
+        drops.hover_key(),
+        0,
+        "concluding a hovering offer must clear hover state"
+    );
+
+    let mut events = Vec::new();
+    drops.drag(ACTION_DRAG_LOCATION, (20.0, 20.0), &[], false, &mut events);
+    drops.drag(
+        super::ACTION_DRAG_EXITED,
+        (20.0, 20.0),
+        &[],
+        false,
+        &mut events,
+    );
+    assert!(
+        events.is_empty(),
+        "retired hovering offer must emit no Moved or Exited events: {events:?}"
+    );
+    assert!(
+        drops.take_drop(key, (20.0, 20.0), false).is_none(),
+        "retired hovering offer must not accept a drop"
+    );
+}
+
 #[test]
 fn android_drop_state() {
     crate::table_test::run_table(
@@ -338,6 +371,10 @@ fn android_drop_state() {
             (
                 "our_own_drag_ends_as_its_target_took_the_data",
                 our_own_drag_ends_as_its_target_took_the_data,
+            ),
+            (
+                "concluding_a_hovering_offer_clears_hover",
+                concluding_a_hovering_offer_clears_hover,
             ),
         ],
     );

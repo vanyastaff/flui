@@ -1574,8 +1574,8 @@ enum X11Reading {
 struct X11Decoder {
     pointers: x11::X11Pointers,
     devices: Vec<x11::DeviceDescription>,
-    /// The pinch's scale since it began, which XInput 2.4 reports.
-    pinch_scale: f64,
+    /// The pinch's scale since it began (`None` while no pinch is open), which XInput 2.4 reports.
+    pinch_scale: Option<f64>,
     /// The window's input context: IBus, Fcitx5 or XIM, translated into
     /// `zwp_text_input_v3`'s events.
     ime: ImeDriver,
@@ -1591,7 +1591,7 @@ impl X11Decoder {
         let mut decoder = Self {
             pointers: x11::X11Pointers::new(Self::clock()),
             devices: Vec::new(),
-            pinch_scale: 1.0,
+            pinch_scale: None,
             ime: ImeDriver::new(Ime::TextInputV3, None),
         };
         decoder.restart();
@@ -1612,6 +1612,7 @@ impl X11Decoder {
 
     fn restart(&mut self) {
         self.pointers = x11::X11Pointers::new(Self::clock());
+        self.pinch_scale = None;
         self.ime.restart();
         self.devices = vec![
             x11::DeviceDescription {
@@ -1664,25 +1665,40 @@ impl X11Decoder {
         let mut actions = Vec::new();
         match step.phase {
             StepPhase::Began => {
-                self.pinch_scale = 1.0;
-                actions.push(x11::XiAction::PinchBegin);
+                // XInput 2.4 reports one combined pinch gesture covering both scale and rotation:
+                // a second component beginning while a pinch is already open is a `PinchUpdate`.
+                let scale = if let Some(scale) = self.pinch_scale.as_mut() {
+                    scale
+                } else {
+                    actions.push(x11::XiAction::PinchBegin);
+                    self.pinch_scale.insert(1.0)
+                };
                 if factor != 1.0 || degrees != 0.0 {
-                    self.pinch_scale *= factor;
+                    *scale *= factor;
                     actions.push(x11::XiAction::PinchUpdate {
-                        scale: self.pinch_scale,
+                        scale: *scale,
                         rotation: degrees,
                     });
                 }
             }
             StepPhase::Changed => {
-                self.pinch_scale *= factor;
+                let scale = self.pinch_scale.get_or_insert(1.0);
+                *scale *= factor;
                 actions.push(x11::XiAction::PinchUpdate {
-                    scale: self.pinch_scale,
+                    scale: *scale,
                     rotation: degrees,
                 });
             }
-            StepPhase::Ended => actions.push(x11::XiAction::PinchEnd { cancelled: false }),
-            _ => actions.push(x11::XiAction::PinchEnd { cancelled: true }),
+            StepPhase::Ended => {
+                if self.pinch_scale.take().is_some() {
+                    actions.push(x11::XiAction::PinchEnd { cancelled: false });
+                }
+            }
+            _ => {
+                if self.pinch_scale.take().is_some() {
+                    actions.push(x11::XiAction::PinchEnd { cancelled: true });
+                }
+            }
         }
         actions
             .into_iter()
@@ -1834,7 +1850,9 @@ impl BackendUnderTest for X11Decoder {
                     inputs.extend(
                         self.pointers
                             .event(NativeSurface(1), DevicePixelRatio::ONE, &event)
-                            .inputs,
+                            .inputs
+                            .into_iter()
+                            .map(|(_, input)| input),
                     );
                 }
                 X11Reading::Composition(step) => self.ime.apply(step),

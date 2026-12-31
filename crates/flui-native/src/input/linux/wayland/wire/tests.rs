@@ -1219,3 +1219,168 @@ fn the_oldest_press_is_forgotten() {
     let kept = (presses.iter()).filter_map(|press| Some(assembly.press_named(*press)?.serial));
     assert_eq!(kept.collect::<Vec<u32>>(), (8..40).collect::<Vec<u32>>());
 }
+
+#[test]
+fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
+    use flui_platform::input::pointer::{PanZoomPhase, TouchpadHoldPhase, TouchpadSwipePhase};
+    const OTHER: NativeSurface = NativeSurface(2);
+
+    // 1. Overlapping PinchWire::Begin on same surface cancels and resets scale/rotation.
+    {
+        let mut assembly = seated();
+        let mut send = |ms: u32, event: SeatEvent| {
+            assembly.assemble(SeatWire {
+                time: at(ms),
+                event,
+            })
+        };
+        let _ = send(
+            1,
+            mouse(PointerWire::Enter {
+                surface: WINDOW,
+                x: 10.0,
+                y: 20.0,
+            }),
+        );
+        let mut phases = Vec::new();
+        for (ms, ev) in [
+            (2, pinch(PinchWire::Begin { surface: WINDOW })),
+            (
+                3,
+                pinch(PinchWire::Update {
+                    dx: 0.0,
+                    dy: 0.0,
+                    scale: 2.0,
+                    rotation: 30.0,
+                }),
+            ),
+            (4, pinch(PinchWire::Begin { surface: WINDOW })),
+            (
+                5,
+                pinch(PinchWire::Update {
+                    dx: 0.0,
+                    dy: 0.0,
+                    scale: 1.5,
+                    rotation: 0.0,
+                }),
+            ),
+        ] {
+            for routed in send(ms, ev) {
+                if let Routed::To(surface, PlatformInput::Pointer(PointerEvent::PanZoom(pz))) =
+                    routed
+                {
+                    phases.push((surface, pz.phase));
+                }
+            }
+        }
+        assert!(
+            matches!(
+                phases.as_slice(),
+                [
+                    (WINDOW, PanZoomPhase::Start),
+                    (WINDOW, PanZoomPhase::Update(_)),
+                    (WINDOW, PanZoomPhase::Cancelled),
+                    (WINDOW, PanZoomPhase::Start),
+                    (WINDOW, PanZoomPhase::Update(t)),
+                ] if (t.scale() - 1.5).abs() < 1e-6 && t.rotation().abs() < 1e-6
+            ),
+            "overlapping Wayland PinchBegin must cancel prior pinch and reset transform: {phases:?}"
+        );
+    }
+
+    // 2. Cross-surface Pinch/Swipe/Hold Begin must cancel prior surface before starting on OTHER.
+    {
+        let mut assembly = seated();
+        let mut send = |ms: u32, event: SeatEvent| {
+            assembly.assemble(SeatWire {
+                time: at(ms),
+                event,
+            })
+        };
+        let _ = send(
+            1,
+            mouse(PointerWire::Enter {
+                surface: WINDOW,
+                x: 10.0,
+                y: 20.0,
+            }),
+        );
+
+        let _ = send(2, pinch(PinchWire::Begin { surface: WINDOW }));
+        let cross_pinch = send(3, pinch(PinchWire::Begin { surface: OTHER }));
+        let pz: Vec<_> = cross_pinch
+            .into_iter()
+            .filter_map(|r| match r {
+                Routed::To(s, PlatformInput::Pointer(PointerEvent::PanZoom(p))) => {
+                    Some((s, matches!(p.phase, PanZoomPhase::Cancelled)))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pz,
+            vec![(WINDOW, true), (OTHER, false)],
+            "cross-surface PinchBegin must cancel WINDOW before starting on OTHER"
+        );
+
+        let _ = send(
+            4,
+            SeatEvent::Swipe {
+                device: PINCHER,
+                pointer: POINTER,
+                event: SwipeWire::Begin {
+                    surface: WINDOW,
+                    fingers: 3,
+                },
+            },
+        );
+        let cross_swipe = send(
+            5,
+            SeatEvent::Swipe {
+                device: PINCHER,
+                pointer: POINTER,
+                event: SwipeWire::Begin {
+                    surface: OTHER,
+                    fingers: 4,
+                },
+            },
+        );
+        let sw: Vec<_> = cross_swipe
+            .into_iter()
+            .filter_map(|r| match r {
+                Routed::To(s, PlatformInput::Pointer(PointerEvent::TouchpadSwipe(ev))) => {
+                    Some((s, ev.phase))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sw,
+            vec![
+                (WINDOW, TouchpadSwipePhase::Cancelled),
+                (OTHER, TouchpadSwipePhase::Start),
+            ],
+            "cross-surface SwipeBegin must cancel WINDOW before starting on OTHER"
+        );
+
+        let _ = send(6, holder(HoldWire::Begin { surface: WINDOW }));
+        let cross_hold = send(7, holder(HoldWire::Begin { surface: OTHER }));
+        let hd: Vec<_> = cross_hold
+            .into_iter()
+            .filter_map(|r| match r {
+                Routed::To(s, PlatformInput::Pointer(PointerEvent::TouchpadHold(ev))) => {
+                    Some((s, ev.phase))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            hd,
+            vec![
+                (WINDOW, TouchpadHoldPhase::Cancelled),
+                (OTHER, TouchpadHoldPhase::Begin),
+            ],
+            "cross-surface HoldBegin must cancel WINDOW before starting on OTHER"
+        );
+    }
+}

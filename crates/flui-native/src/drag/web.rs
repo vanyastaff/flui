@@ -458,6 +458,10 @@ impl WebTransfer {
         }
     }
 
+    fn is_live(&self, id: DataTransferId) -> bool {
+        self.offers.borrow().table.get(id).is_some()
+    }
+
     fn close_offer(&self, id: DataTransferId) {
         let removed = {
             let mut offers = self.offers.borrow_mut();
@@ -810,14 +814,32 @@ fn register(
                 let allowed = allowed_of(&data.effect_allowed(), carries_files);
                 let position = drag_position(&event);
                 let (input, id) = if let Some((id, _)) = hover.get() {
-                    (
-                        DragDropEvent::Moved {
+                    if !transfer.is_live(id) {
+                        if event.type_() == "dragover" {
+                            data.set_drop_effect("none");
+                            answer(&event, flui_platform::DispatchEventResult::default());
+                            return;
+                        }
+                        let offer = transfer.open_offer(offered_by(&data));
+                        let id = offer.id();
+                        (
+                            DragDropEvent::Entered {
+                                offer,
+                                allowed,
+                                position: Some(position),
+                            },
                             id,
-                            allowed,
-                            position,
-                        },
-                        id,
-                    )
+                        )
+                    } else {
+                        (
+                            DragDropEvent::Moved {
+                                id,
+                                allowed,
+                                position,
+                            },
+                            id,
+                        )
+                    }
                 } else {
                     let offer = transfer.open_offer(offered_by(&data));
                     let id = offer.id();
@@ -857,6 +879,9 @@ fn register(
                 let Some((id, _)) = hover.take() else {
                     return;
                 };
+                if !transfer.is_live(id) {
+                    return;
+                }
                 let result =
                     delivery.dispatch_input(PlatformInput::DragDrop(DragDropEvent::Exited { id }));
                 transfer.close_offer(id);
@@ -874,6 +899,13 @@ fn register(
                 let Some((id, allowed)) = hover.take() else {
                     return;
                 };
+                if !transfer.is_live(id) {
+                    transfer.landed.set(Some(TransferActions::empty()));
+                    if let Some(data) = transfer_of(&event) {
+                        data.set_drop_effect("none");
+                    }
+                    return;
+                }
                 let effect = drop_effect(transfer.feedback(id), allowed);
                 let action = action_of(effect);
                 let data = transfer_of(&event);
