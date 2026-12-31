@@ -33,6 +33,7 @@ const SCENARIOS: &[&str] = &[
     "list_10k_scroll_one_screen",
     "list_10k_scroll_warm",
     "list_10k_scroll_within_a_row",
+    "list_scroll_under_a_pinned_header",
     "moving_gradient_heading",
     "not_shown_retry",
     "raw_button_over_text",

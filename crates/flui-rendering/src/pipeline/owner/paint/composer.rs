@@ -16,6 +16,7 @@ use smallvec::SmallVec;
 
 use super::super::{PipelineOwner, counters::PaintCounts};
 use super::{
+    SplicedAt,
     effect_layers::{EffectSlots, scope_layer},
     kept_chunks::PreviousChunks,
     own_reach::OwnReach,
@@ -215,13 +216,15 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.counts.nodes_measured += 1;
     }
 
-    /// The children the operation at `at` splices, each at its laid-out place or at the one the
-    /// operation names; `None` for any other operation. They are read in place: an operation is
-    /// as large as a run, and most are this.
-    pub(super) fn children_at(&mut self, at: usize) -> Option<(Range<usize>, Option<Offset>)> {
+    /// The children the operation at `at` splices, and where; `None` for any other operation. They
+    /// are read in place: an operation is as large as a run, and most are this.
+    pub(super) fn children_at(&mut self, at: usize) -> Option<(Range<usize>, SplicedAt)> {
         match self.work.recorder.0.ops_mut().get(at)? {
-            FragmentOp::Children(slots) => Some((slots.clone(), None)),
-            &FragmentOp::ChildAt { index, offset } => Some((index..index + 1, Some(offset))),
+            FragmentOp::Children(slots) => Some((slots.clone(), SplicedAt::LaidOut)),
+            &FragmentOp::ChildAt { index, offset } => {
+                Some((index..index + 1, SplicedAt::Offset(offset)))
+            }
+            &FragmentOp::ChildInOwnSpace(index) => Some((index..index + 1, SplicedAt::OwnSpace)),
             _ => None,
         }
     }
@@ -238,6 +241,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let (slots, offset) = match inside.get(groups)? {
             FragmentOp::Children(slots) => (slots.clone(), None),
             &FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
+            &FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
             _ => return None,
         };
         let mut after = inside[groups + 1..].iter().take(groups + 1);
@@ -305,6 +309,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             | FragmentOp::Pop
             | FragmentOp::Children(_)
             | FragmentOp::ChildAt { .. }
+            | FragmentOp::ChildInOwnSpace(_)
             | FragmentOp::Measured(_)
             | FragmentOp::Unplaced
             | FragmentOp::Unmeasured => {}
