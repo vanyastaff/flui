@@ -103,3 +103,56 @@ pub(crate) fn clip_of(lens: &GlassLens, bounds: Rect<f64>) -> Result<ValidatedCl
         ValidatedClip::rsuperellipse(shape)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_foundation::geometry::Corners;
+    use flui_painting::paint::{FilterLength, RimLight, UnitAmount};
+    use glam::DVec3;
+
+    use super::*;
+
+    /// A pane 200 by 60 is as wide on the device as its map makes it, and so are its bevel, a fifth of the
+    /// shorter side, its depth and its light; under an uneven map they are those of the even one that keeps
+    /// the area.
+    #[test]
+    fn the_lengths_of_a_lens_are_scaled_by_the_map_of_its_pane() {
+        let light = RimLight::DEFAULT
+            .strength(UnitAmount::new(0.5))
+            .width(FilterLength::new(1.5));
+        let lens = GlassLens::new(8.0).light(light);
+        let bounds = Rect::from_ltrb(10.0, 20.0, 210.0, 80.0);
+        let turned = DMat4::from_rotation_z(0.5) * DMat4::from_scale(DVec3::new(2.0, 2.0, 1.0));
+        for (map, half_across) in [
+            (DMat4::from_scale(DVec3::new(2.0, 2.0, 1.0)), 60.0),
+            (turned, 60.0),
+            (DMat4::from_scale(DVec3::new(4.0, 1.0, 1.0)), 30.0),
+        ] {
+            let pane = PaneLens::over(&lens, bounds, &map).expect("a pane with an area");
+            let dispersion = lens.parts().dispersion.get();
+            let depth = (1.8_f32 * 24.0).min(half_across / (1.0 + dispersion));
+            let near = |is: f32, wanted: f32| (is - wanted).abs() < 1e-3;
+            assert!(near(pane.bevel, 24.0), "{pane:?}");
+            assert!(near(pane.depth, depth), "{pane:?}, {depth}");
+            assert!(near(pane.light_width, 3.0), "{pane:?}");
+            assert_eq!(pane.strength, 0.5);
+        }
+        let dark = GlassLens::new(8.0).light(light.width(FilterLength::new(0.0)));
+        let pane = PaneLens::over(&dark, bounds, &DMat4::IDENTITY).expect("a pane with an area");
+        assert_eq!(pane.strength, 0.0, "a light of no width");
+    }
+
+    #[test]
+    fn a_corner_takes_half_a_side_at_the_most() {
+        let bounds = Rect::from_ltrb(0.0, 0.0, 200.0, 60.0);
+        let corners = Corners {
+            top_left: Radius::circular(0.0),
+            top_right: Radius::circular(100.0),
+            bottom_right: Radius::circular(10.0),
+            bottom_left: Radius::elliptical(40.0, 80.0),
+        };
+        let radii = corners_of(&GlassLens::with_corners(corners), bounds);
+        let wanted = [(0.0, 0.0), (30.0, 30.0), (10.0, 10.0), (15.0, 30.0)];
+        assert_eq!(radii.map(|radius| (radius.x, radius.y)), wanted);
+    }
+}

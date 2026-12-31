@@ -59,6 +59,13 @@ fn a_server_line_is_read_by_its_keys_and_writes_back_the_same() {
             ServerLine::refusal(ErrorObject::new(ErrorCode::Version, "old")),
         ),
         (
+            "the word that a request is queued",
+            json!({"queued": 7}),
+            ServerLine::Queued {
+                queued: RequestId::Number(7),
+            },
+        ),
+        (
             "an event",
             json!({"event": "window.frame", "params": {"window": "w2", "frame": 7, "presented": true}}),
             ServerLine::Event(frame),
@@ -105,6 +112,11 @@ fn a_server_line_reads_past_what_it_does_not_know_and_says_what_is_wrong() {
         (
             "a hello and an event",
             r#"{"hello":{"protocol":"0.9","epoch":"3k7f2m9"},"event":"events.gap","params":{"missed":1}}"#,
+            "names several",
+        ),
+        (
+            "a queued request and an answer",
+            r#"{"queued":1,"id":1,"result":1}"#,
             "names several",
         ),
         (
@@ -182,6 +194,16 @@ fn a_client_line_round_trips() {
     assert_eq!(
         serde_json::from_value::<Request<Value>>(written).ok(),
         Some(meant)
+    );
+    let telling = Request::new(9_u64, "wait.until", json!({})).telling_queued();
+    let written = serde_json::to_value(&telling).expect("a request writes");
+    assert_eq!(
+        written,
+        json!({"id": 9, "method": "wait.until", "tells_queued": true, "params": {}})
+    );
+    assert_eq!(
+        serde_json::from_value::<Request<Value>>(written).ok(),
+        Some(telling)
     );
     // Absent params read as the default, a string id as text.
     assert_eq!(

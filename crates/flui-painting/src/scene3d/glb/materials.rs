@@ -16,7 +16,10 @@ use super::{
     json::{JsonObject, JsonValue, extension, whole_number},
     reference,
 };
-use crate::{paint::Image, styling::linear_to_srgb};
+use crate::{
+    paint::{Image, KTX2_MAGIC},
+    styling::linear_to_srgb,
+};
 
 /// How a file has a texture read, of what [`PbrMaterial`] can say. How it goes away is not taken: FLUI always mixes
 /// texels there.
@@ -191,9 +194,11 @@ impl Default for FileMaterial {
 
 /// The images `list` holds or names, and `None` for one that is not at hand or cannot be read. A view and a file
 /// many of them name are decoded once, however a URI spells the path.
+/// The pictures past [`MAX_PICTURE_BYTES`] are left out.
 fn read_images(list: &[JsonValue], buffers: &Buffers<'_>) -> Vec<Option<Image>> {
     let files = buffers.files();
     let mut decoded = BTreeMap::new();
+    let mut room = MAX_PICTURE_BYTES;
     let images = list.iter().map(|item| {
         let view = item.as_obj()?.get("bufferView");
         let view = view.and_then(JsonValue::as_usize);
@@ -201,15 +206,15 @@ fn read_images(list: &[JsonValue], buffers: &Buffers<'_>) -> Vec<Option<Image>> 
             (Some(view), _) => ImagePlace::View(view),
             (None, None) => return None,
             (None, Some(uri)) if reference::is_embedded(uri) => {
-                return image_of(&files.named(uri)?);
+                return image_of(&files.named(uri)?, &mut room);
             }
             (None, Some(uri)) => ImagePlace::Beside(files.path(uri)?),
         };
         let image = decoded
             .entry(place)
             .or_insert_with_key(|place| match place {
-                ImagePlace::View(view) => image_of(buffers.view(*view)?),
-                ImagePlace::Beside(path) => image_of(files.at(path)?),
+                ImagePlace::View(view) => image_of(buffers.view(*view)?, &mut room),
+                ImagePlace::Beside(path) => image_of(files.at(path)?, &mut room),
             });
         image.clone()
     });
@@ -224,11 +229,35 @@ enum ImagePlace {
     Beside(String),
 }
 
-fn image_of(bytes: &[u8]) -> Option<Image> {
-    let blocks = Image::from_ktx2_bytes(bytes).ok();
+/// The most bytes the pictures of a file may take together, four for each texel or as many as blocks have: 2 GiB, and
+/// 1 GiB where a program can address no more than four. A picture of a few kilobytes may stand for 256 MiB, and many
+/// images may each name it by a view of its own.
+const MAX_PICTURE_BYTES: u64 = if cfg!(target_pointer_width = "32") {
+    1 << 30
+} else {
+    1 << 31
+};
+
+/// The picture `bytes` are, which takes what it has decoded from `room` before it is, and `None` for one that cannot
+/// be read or takes more than there is.
+fn image_of(bytes: &[u8], room: &mut u64) -> Option<Image> {
+    let mut take = |size: u64| {
+        *room = room.checked_sub(size)?;
+        Some(())
+    };
+    if bytes.starts_with(&KTX2_MAGIC) {
+        take(bytes.len() as u64)?;
+        return Image::from_ktx2_bytes(bytes).ok();
+    }
     #[cfg(feature = "decode")]
-    let blocks = blocks.or_else(|| Image::decode_as_stored(bytes).ok());
-    blocks
+    {
+        let header = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format();
+        let (width, height) = header.ok()?.into_dimensions().ok()?;
+        take((u64::from(width) * u64::from(height)).saturating_mul(4))?;
+        Image::decode_as_stored(bytes).ok()
+    }
+    #[cfg(not(feature = "decode"))]
+    None
 }
 
 /// The image of the texture `item`: a plain one, or the `KTX2` one of `KHR_texture_basisu`.

@@ -18,6 +18,10 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+#[path = "along_a_line.rs"]
+mod along_a_line;
+#[path = "area_mesh.rs"]
+mod area_mesh;
 #[path = "caret_contract.rs"]
 mod caret_contract;
 
@@ -351,6 +355,8 @@ mod compile_fail;
 mod damage_extent;
 #[path = "decoration_unit.rs"]
 mod decoration_unit;
+#[path = "dictionary_lines.rs"]
+mod dictionary_lines;
 #[path = "flutter_text_corpus.rs"]
 mod flutter_text_corpus;
 
@@ -370,12 +376,16 @@ mod foreign_image;
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
+#[path = "glass_lens.rs"]
+mod glass_lens;
 #[path = "golden_store.rs"]
 mod golden_store;
 #[path = "host_faces_oracle.rs"]
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
 mod hue_lerp;
+#[path = "hyphenation.rs"]
+mod hyphenation;
 #[path = "image_decode.rs"]
 mod image_decode;
 #[path = "image_gain_map.rs"]
@@ -390,6 +400,8 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "line_mesh.rs"]
+mod line_mesh;
 #[path = "logical_anchors.rs"]
 mod logical_anchors;
 #[path = "long_text.rs"]
@@ -422,6 +434,8 @@ mod scene3d_contract;
 mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_draco.rs"]
+mod scene3d_glb_draco;
 #[path = "scene3d_glb_layout.rs"]
 mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
@@ -536,6 +550,10 @@ fn text_memory_contract() {
     run_cases(
         "text_memory",
         &[
+            (
+                "a_caret_places_every_line_in_a_few_blocks",
+                tm::a_caret_places_every_line_in_a_few_blocks,
+            ),
             (
                 "a_label_holds_what_its_line_shows",
                 tm::a_label_holds_what_its_line_shows,
@@ -672,6 +690,10 @@ fn text_overflow_contract() {
             (
                 "the_ellipsis_is_painted_as_the_root_is",
                 to::the_ellipsis_is_painted_as_the_root_is,
+            ),
+            (
+                "what_is_drawn_behind_hanging_space_is_measured",
+                to::what_is_drawn_behind_hanging_space_is_measured,
             ),
             (
                 "a_box_keeps_the_lines_it_is_high_for",
@@ -864,6 +886,10 @@ fn text_rewrap_contract() {
             (
                 "a_text_taken_to_another_box_is_what_a_fresh_one_is",
                 tr::a_text_taken_to_another_box_is_what_a_fresh_one_is,
+            ),
+            (
+                "an_ellipsis_that_hides_nothing_changes_nothing",
+                tr::an_ellipsis_that_hides_nothing_changes_nothing,
             ),
             (
                 "a_paragraph_nobody_reads_is_laid_out_by_addition",
@@ -2001,6 +2027,30 @@ fn decoration_contract() {
                 decoration_unit::hidden_uniform_circle_borders_do_not_paint,
             ),
             (
+                "a_long_broken_side_is_drawn_in_parts",
+                decoration_unit::a_long_broken_side_is_drawn_in_parts,
+            ),
+            (
+                "a_broken_border_needs_room_for_its_sides",
+                decoration_unit::a_broken_border_needs_room_for_its_sides,
+            ),
+            (
+                "a_broken_border_is_a_line_in_the_middle_of_its_band",
+                decoration_unit::a_broken_border_is_a_line_in_the_middle_of_its_band,
+            ),
+            (
+                "a_broken_side_keeps_its_style_until_half_way",
+                decoration_unit::a_broken_side_keeps_its_style_until_half_way,
+            ),
+            (
+                "a_border_is_drawn_in_its_gradient",
+                decoration_unit::a_border_is_drawn_in_its_gradient,
+            ),
+            (
+                "the_gradient_of_a_border_blends_with_a_colour",
+                decoration_unit::the_gradient_of_a_border_blends_with_a_colour,
+            ),
+            (
                 "hidden_table_borders_do_not_paint",
                 decoration_unit::hidden_table_borders_do_not_paint,
             ),
@@ -3033,6 +3083,10 @@ fn text_language_contract() {
                 "a_painter_is_set_a_language",
                 tl::a_painter_is_set_a_language,
             ),
+            (
+                "a_measurement_gives_a_text_its_language",
+                tl::a_measurement_gives_a_text_its_language,
+            ),
             #[cfg(feature = "serde")]
             (
                 "a_style_is_written_with_its_language",
@@ -3216,3 +3270,5 @@ fn text_indent_contract() {
         ],
     );
 }
+#[path = "word_break.rs"]
+mod word_break;

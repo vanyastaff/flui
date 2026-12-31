@@ -297,7 +297,7 @@ enum Commands {
     /// it answers does not hold.
     ///
     /// `flui drive references` asks no app: it lists, shows, takes and refuses what the tests of the
-    /// project in the working directory would change in its goldens and layouts.
+    /// project in the working directory would change in its references, the files they hold a result to.
     Drive(commands::drive::DriveArgs),
 
     /// Look into a running app in a window of its own
@@ -470,12 +470,12 @@ enum Commands {
         #[arg(long)]
         goldens: bool,
 
-        /// Take the frame of each golden that differs, or has no picture yet, as its picture, and the
-        /// layout of each screen held to a file as that file
+        /// Write each reference that differs or is missing, as its test draws it: the picture of a golden,
+        /// the layout of a screen, the baseline of a capture
         #[arg(long, conflicts_with_all = ["goldens", "watch"])]
         bless: bool,
 
-        /// Run no test: show each golden and layout that a run found to differ, with its numbers and
+        /// Run no test: show each reference that a run found to differ, with its numbers and
         /// files, and ask whether to accept or refuse it. Under CI or without a terminal, list them
         /// and exit 1 while any waits. What of the store cannot be read is told, and exits 1 too
         #[arg(long, conflicts_with_all = [
@@ -614,8 +614,8 @@ enum Commands {
     ///
     /// Builds the app, starts it and explores it by itself: taps, typing,
     /// scrolling. Prints a score from 0 to 100 and under it the failures with
-    /// the steps that reach them, the steps whose frames ran late with the view
-    /// that took the time, the defects of each screen, and the ways there and
+    /// the steps that reach them, the steps whose frames ran late with what
+    /// took the time, the defects of each screen, and the ways there and
     /// back that leave memory behind each time. Exits 1 when it found a
     /// failure.
     Check {

@@ -37,13 +37,9 @@ use crate::theme::Theme;
 /// `maximum_size`, `side`, `shape`. The M3 defaults set no `fixed_size`, so
 /// that field is left unset here.
 ///
-/// `side` is this button's whole reason to exist, and it resolves correctly
-/// (disabled `onSurface@12%`, focused `primary`, else `outline`, all at the
-/// default `1.0` stroke width) — but see
-/// [`ButtonStyle::side`](crate::ButtonStyle::side)'s doc comment: `Material`
-/// has no border-side painting path yet, so this crate `OutlinedButton` does
-/// not yet draw a visible outline. A pre-existing deferral (`shape.rs`), not
-/// one introduced here.
+/// `side` is this button's whole reason to exist: `onSurface` at 12 % while
+/// disabled, `primary` while the keyboard's focus is on it, else `outline`,
+/// one logical pixel wide.
 #[derive(Clone, StatelessView)]
 pub struct OutlinedButton {
     press: Option<Press>,

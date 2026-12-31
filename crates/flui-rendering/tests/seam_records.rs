@@ -830,7 +830,7 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
                 end: Some(8.0),
             }),
         ),
-        Box::new(MultiChildLayoutParentData::zero().with_id("title".to_owned())),
+        Box::new(MultiChildLayoutParentData::zero().with_id("title")),
         Box::new(SliverCrossAxisParentData::new(
             SliverCrossAxisAllocation::Content,
         )),

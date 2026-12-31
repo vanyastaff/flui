@@ -11,7 +11,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::common::{lay_out, tight};
 use flui_interaction::events::{PointerButton, PointerButtons};
 use flui_interaction::pointer::{TapOrigin, TapPhase, TapRegionEvent, TapRegionGroup, TapSide};
 use flui_painting::Alignment;
@@ -907,6 +906,7 @@ fn a_panicking_region_callback_still_runs_the_handler() {
     assert!(raised.is_err(), "the region's panic resumed: {raised:?}");
     assert_eq!(clicks.get(), 1, "the handler ran after the region panicked");
     assert_eq!(drain(&log), tap_lines("older", "Inside"));
+    t.finish_unchecked("the region's panic poisoned the tester");
 }
 
 /// An action that is no activation reaches no region, and its handler runs.
@@ -974,7 +974,7 @@ fn an_action_that_is_no_activation_reaches_no_region_and_runs() {
     t.finish();
 }
 
-/// The kit's door is the runtime's: an activation a `LaidOut` delivers reaches the regions as
+/// An activation that a test hands the window as assistive technology reaches the regions as
 /// the agent's does through the presentation's door.
 ///
 /// Fails if `flui_testing::a11y::invoke_semantics_action` resolves and invokes by hand again.
@@ -992,8 +992,8 @@ fn the_kit_door_tells_regions_as_the_runtime_door_does() {
     };
     let (clicks, menus) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32)));
 
-    let runtime_log = Log::default();
-    let mut t = Tester::mount(tree(&runtime_log, &clicks, &menus));
+    let verb_log = Log::default();
+    let mut t = Tester::mount(tree(&verb_log, &clicks, &menus));
     t.semantics_action(&find::text("Target"), ActionName::Invoke);
     t.expect_finding(
         flui_protocol::audit::AuditRule::NoKeyboard,
@@ -1001,24 +1001,28 @@ fn the_kit_door_tells_regions_as_the_runtime_door_does() {
     );
     t.finish();
 
-    let kit_log = Log::default();
-    let mut laid = lay_out(tree(&kit_log, &clicks, &menus), tight(800.0, 600.0));
-    laid.enable_semantics();
-    laid.pump();
-    let node = laid
-        .a11y_tree()
-        .expect("semantics is on")
+    let raw_log = Log::default();
+    let mut t = Tester::mount(tree(&raw_log, &clicks, &menus));
+    let node = t
+        .platform()
+        .accessibility_tree()
         .find_by_label("Target")
         .expect("the target is published")
         .id();
-    laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {
-        action: flui_testing::a11y::Action::Click,
-        target_tree: flui_testing::a11y::TreeId::ROOT,
-        target_node: node,
-        data: None,
-    })
-    .expect("the kit's door ran the action");
+    t.platform()
+        .accessibility_action(flui_testing::a11y::ActionRequest {
+            action: flui_testing::a11y::Action::Click,
+            target_tree: flui_testing::a11y::TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })
+        .expect("the window took the action");
 
-    assert_eq!(clicks.get(), 2, "both doors ran the handler");
-    assert_eq!(drain(&kit_log), drain(&runtime_log));
+    assert_eq!(clicks.get(), 2, "both ways ran the handler");
+    assert_eq!(drain(&raw_log), drain(&verb_log));
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "its detector stands alone, with no focus of its own",
+    );
+    t.finish();
 }

@@ -1,9 +1,10 @@
 # ADR-0586: A drag leaves its window on iOS when UIKit lifts the press it is on
 
-- **Status:** Proposed (2026-12-29)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-29
-- **Related:** [ADR-0211](ADR-0211-unified-drag-and-drop.md) §2, §9 and §11 (they decide an iOS session at its
-  start, which §1 replaces), [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) §3 (a hold hands
+- **Supersedes:** [ADR-0211](ADR-0211-unified-drag-and-drop.md) what decisions 2, 9 and 11 say of iOS: that a
+  session is decided at its start
+- **Related:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) §3 (a hold hands
   its press over past the slop, to which §3 adds the lift),
   [ADR-0312](ADR-0312-drag-and-drop-owns-the-transfer-transport-and-the-clipboard-stays-plain-text.md) §4 (who
   tells a source how its drop went), [ADR-0213](ADR-0213-input-capabilities.md) (`outgoing_drag`)

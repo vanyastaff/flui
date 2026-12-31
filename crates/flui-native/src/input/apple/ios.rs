@@ -17,7 +17,7 @@
 use std::time::Duration;
 
 use flui_platform::EventTime;
-use flui_platform::input::keyboard::Modifiers;
+use flui_platform::input::keyboard::{KeyEvent, Modifiers};
 use flui_platform::input::pointer::{
     MotionAcceleration, MotionDelta, PenOrientation, PenTool, PointerButton, PointerKind,
     ScrollInversion,
@@ -106,7 +106,7 @@ impl ViewTouches for TouchInputState {
         press: &UIPress,
         phase: crate::input::apple::ios_keys::PressPhase,
         mtm: MainThreadMarker,
-    ) -> Vec<PlatformInput> {
+    ) -> Option<(isize, KeyEvent)> {
         TouchInputState::press(self, press, phase, mtm)
     }
 }
@@ -164,16 +164,14 @@ impl Default for TouchInputState {
 }
 
 impl TouchInputState {
-    /// Translate a hardware keyboard `UIPress` into a `PlatformInput::Keyboard`.
+    /// The key event of a hardware keyboard `UIPress`, with its HID usage.
     pub(crate) fn press(
         &mut self,
         press: &UIPress,
         phase: crate::input::apple::ios_keys::PressPhase,
         mtm: MainThreadMarker,
-    ) -> Vec<PlatformInput> {
-        let Some(key) = press.key(mtm) else {
-            return Vec::new();
-        };
+    ) -> Option<(isize, KeyEvent)> {
+        let key = press.key(mtm)?;
         let reading_time = ReadingTime::coarse(NativeTime::UptimeSeconds(press.timestamp()));
         let time = self
             .contacts
@@ -193,7 +191,7 @@ impl TouchInputState {
             time,
             &mut self.pressed_as,
         );
-        vec![PlatformInput::Keyboard(event)]
+        Some((usage, event))
     }
 
     /// The recognizer is restricted to Stylus at registration; a mouse cannot
@@ -500,7 +498,19 @@ impl TouchInputState {
             )
             .into_vec();
         }
-        self.assemble(&reading)
+        let mut events = self.assemble(&reading);
+        // UIKit ends the cursor's hover as a button goes down, and begins it
+        // again only over the view: a button let go elsewhere leaves none.
+        if contact == CURSOR
+            && matches!(phase, TouchPhase::Up | TouchPhase::Cancel)
+            && let Some(view) = &view
+        {
+            let (at, size) = (touch.locationInView(Some(view)), view.bounds().size);
+            if crate::input::apple::indirect::is_outside((at.x, at.y), (size.width, size.height)) {
+                events.extend(self.assemble(&read(touch, ReadingAction::Leave)));
+            }
+        }
+        events
     }
 
     fn assemble(&mut self, reading: &NativeReading) -> Vec<PlatformInput> {

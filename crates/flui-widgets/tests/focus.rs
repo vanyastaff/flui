@@ -12,7 +12,8 @@ use flui_view::prelude::*;
 use flui_widgets::{Focus, FocusChangeHandler, FocusScope};
 use flui_widgets::{Positioned, SizedBox, Stack};
 
-use crate::common::harness::mount;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 fn traversal_field(node: &Rc<FocusNode>, x: f64, y: f64) -> BoxedView {
     Positioned::new(Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(node)))
@@ -45,7 +46,7 @@ pub(crate) fn traversal_groups_order_blocks_without_creating_focus_scopes() {
     ]))
     .policy(Rc::new(Reverse))
     .edge_behavior(TraversalEdgeBehavior::ParentScope);
-    let harness = mount(FocusScope::with_external_node(
+    let mut t = Tester::mount(FocusScope::with_external_node(
         Rc::clone(&scope),
         Stack::new(vec![
             traversal_field(&nodes[0], 0.0, 0.0),
@@ -57,7 +58,7 @@ pub(crate) fn traversal_groups_order_blocks_without_creating_focus_scopes() {
         Rc::ptr_eq(&nodes[1].enclosing_scope().expect("existing scope"), &scope),
         "a policy group does not introduce focus history or autofocus scope semantics"
     );
-    let manager = harness.focus_manager();
+    let manager = t.platform().focus_manager();
     let _ = nodes[0].request_focus();
     for index in [2, 1, 3, 0] {
         assert!(manager.dispatch_key_event(&tab_event(false)).is_handled());
@@ -73,6 +74,7 @@ pub(crate) fn traversal_groups_order_blocks_without_creating_focus_scopes() {
             "reverse group target {index}"
         );
     }
+    t.finish();
 }
 
 pub(crate) fn nested_scope_edges_visit_the_containing_group_and_reuse_policy_order() {
@@ -105,7 +107,7 @@ pub(crate) fn nested_scope_edges_visit_the_containing_group_and_reuse_policy_ord
             FocusScope::new(inner).edge_behavior(TraversalEdgeBehavior::ParentScope),
         )
         .edge_behavior(edge);
-        let harness = mount(Stack::new(vec![
+        let mut t = Tester::mount(Stack::new(vec![
             Positioned::new(outer)
                 .left(0.0)
                 .top(0.0)
@@ -115,7 +117,7 @@ pub(crate) fn nested_scope_edges_visit_the_containing_group_and_reuse_policy_ord
                 .boxed(),
             traversal_field(&outside, 100.0, 0.0),
         ]));
-        let manager = harness.focus_manager();
+        let manager = t.platform().focus_manager();
         let _ = source.request_focus();
         let result = manager.dispatch_key_event(&tab_event(false));
         assert_eq!(
@@ -134,6 +136,7 @@ pub(crate) fn nested_scope_edges_visit_the_containing_group_and_reuse_policy_ord
             }
             _ => unreachable!(),
         }
+        t.finish();
     }
 }
 
@@ -152,7 +155,7 @@ pub(crate) fn typed_focus_overrides_fall_back_after_target_invalidation() {
     .height(10.0)
     .into_view()
     .boxed();
-    let harness = mount(FocusScope::with_external_node(
+    let mut t = Tester::mount(FocusScope::with_external_node(
         scope,
         Stack::new(vec![
             first,
@@ -160,7 +163,7 @@ pub(crate) fn typed_focus_overrides_fall_back_after_target_invalidation() {
             traversal_field(&nodes[2], 40.0, 0.0),
         ]),
     ));
-    let manager = harness.focus_manager();
+    let manager = t.platform().focus_manager();
     let _ = nodes[0].request_focus();
     assert!(manager.dispatch_key_event(&tab_event(false)).is_handled());
     assert!(
@@ -189,6 +192,7 @@ pub(crate) fn typed_focus_overrides_fall_back_after_target_invalidation() {
         !foreign.has_primary_focus(),
         "an override cannot cross presentation ownership"
     );
+    t.finish();
 }
 
 pub(crate) fn arrow_traversal_prefers_the_beam_and_respects_group_edges() {
@@ -208,11 +212,11 @@ pub(crate) fn arrow_traversal_prefers_the_beam_and_respects_group_edges() {
         traversal_field(&beam, 80.0, 0.0),
     ]))
     .edge_behavior(TraversalEdgeBehavior::Stop);
-    let harness = mount(Stack::new(vec![
+    let mut t = Tester::mount(Stack::new(vec![
         group.into_view().boxed(),
         traversal_field(&outside, 120.0, 0.0),
     ]));
-    let manager = harness.focus_manager();
+    let manager = t.platform().focus_manager();
     let right = KeyEvent::new(
         KeyState::Down(KeyPress::First),
         Key::Named(NamedKey::ArrowRight),
@@ -241,6 +245,7 @@ pub(crate) fn arrow_traversal_prefers_the_beam_and_respects_group_edges() {
     );
     assert_eq!(manager.dispatch_key_event(&left), KeyEventResult::Handled);
     assert!(origin.has_primary_focus());
+    t.finish();
 }
 
 pub(crate) fn widget_scope_edge_configuration_reaches_the_tab_path() {
@@ -251,14 +256,14 @@ pub(crate) fn widget_scope_edge_configuration_reaches_the_tab_path() {
         TraversalEdgeBehavior::ClosedLoop,
     ] {
         let nodes = [FocusNode::new(), FocusNode::new()];
-        let harness = mount(
+        let mut t = Tester::mount(
             FocusScope::new(Stack::new(vec![
                 traversal_field(&nodes[0], 0.0, 0.0),
                 traversal_field(&nodes[1], 20.0, 0.0),
             ]))
             .edge_behavior(edge),
         );
-        let manager = harness.focus_manager();
+        let manager = t.platform().focus_manager();
         let _ = nodes[1].request_focus();
         let result = manager.dispatch_key_event(&tab_event(false));
         match edge {
@@ -279,25 +284,28 @@ pub(crate) fn widget_scope_edge_configuration_reaches_the_tab_path() {
             }
             _ => unreachable!("this row lists only the behaviors above"),
         }
+        t.finish();
     }
 
     // A page with nothing to focus holds the focus itself, and Tab takes it out of the view.
     let scope = FocusScopeNode::new();
     let page = SizedBox::new(10.0, 10.0);
-    let harness = mount(
+    let mut t = Tester::mount(
         FocusScope::with_external_node(Rc::clone(&scope), page)
             .edge_behavior(TraversalEdgeBehavior::LeaveView),
     );
     assert!(scope.set_first_focus() && scope.as_focus_node().has_primary_focus());
-    let result = harness
+    let result = t
+        .platform()
         .focus_manager()
         .dispatch_key_event(&tab_event(false));
     assert_eq!(result, KeyEventResult::SkipRemainingHandlers);
-    assert!(harness.focus_manager().primary_focus().is_none());
+    assert!(t.platform().focus_manager().primary_focus().is_none());
     // What the page shows later does not take it back.
     let late = FocusNode::new();
     let _late = scope.attach_node(&late).expect("a field of the page");
-    assert!(harness.focus_manager().primary_focus().is_none());
+    assert!(t.platform().focus_manager().primary_focus().is_none());
+    t.finish();
 }
 
 /// A root that can drop the focus subtree without changing its own type —
@@ -352,14 +360,14 @@ impl StatelessView for Host {
 pub(crate) fn a_focus_widget_attaches_under_the_nearest_scope_and_unmount_releases() {
     let scope = FocusScopeNode::with_debug_label("host-scope");
     let node = FocusNode::with_debug_label("host-node");
-    let mut harness = mount(Host {
+    let mut t = Tester::mount(Host {
         show: true,
         scope: Rc::clone(&scope),
         node: Rc::clone(&node),
         autofocus: true,
         on_focus_change: None,
     });
-    let manager = harness.focus_manager();
+    let manager = t.platform().focus_manager();
 
     assert_eq!(
         node.parent().map(|parent| parent.id()),
@@ -385,7 +393,7 @@ pub(crate) fn a_focus_widget_attaches_under_the_nearest_scope_and_unmount_releas
         Some(node.id())
     );
 
-    harness.swap_root(Host {
+    t.replace_root(Host {
         show: false,
         scope: Rc::clone(&scope),
         node: Rc::clone(&node),
@@ -404,6 +412,7 @@ pub(crate) fn a_focus_widget_attaches_under_the_nearest_scope_and_unmount_releas
         manager.primary_focus().is_none(),
         "a disposed focused widget releases the primary focus"
     );
+    t.finish();
 }
 
 /// A keyed focusable field: its key keeps its element, and so its widget-owned
@@ -467,8 +476,8 @@ fn focus_after_rebuild(
     after: &[&'static str],
 ) -> (Option<String>, Vec<Edge>) {
     let label = |node: Option<Rc<FocusNode>>| node.and_then(|n| n.debug_label().map(String::from));
-    let mut harness = mount(Fields(before.to_vec()));
-    let manager = harness.focus_manager();
+    let mut t = Tester::mount(Fields(before.to_vec()));
+    let manager = t.platform().focus_manager();
     while label(manager.primary_focus()).as_deref() != Some(focused) {
         assert!(manager.focus_next(), "Tab reaches {focused}");
     }
@@ -477,9 +486,11 @@ fn focus_after_rebuild(
     let _listener = manager.listen(move |old, new| {
         seen.borrow_mut().push((label(old), label(new)));
     });
-    harness.swap_root(Fields(after.to_vec()));
+    t.replace_root(Fields(after.to_vec()));
     let edges = edges.borrow().clone();
-    (label(manager.primary_focus()), edges)
+    let focused = label(manager.primary_focus());
+    t.finish();
+    (focused, edges)
 }
 
 pub(crate) fn rebuild_with_the_same_keys_keeps_focus() {
@@ -547,13 +558,13 @@ pub(crate) fn the_successor_rebuilds_in_the_frame_that_moved_focus() {
         fields.push(second.into_view().boxed());
         flui_widgets::Column::new(fields)
     });
-    let mut harness = mount(probe.view());
-    let manager = harness.focus_manager();
+    let mut t = Tester::mount(probe.view());
+    let manager = t.platform().focus_manager();
     assert!(manager.focus_next());
     assert_eq!(probe.reads(), [0]);
 
     show_first.set(false);
-    harness.swap_root(probe.view());
+    t.replace_root(probe.view());
     assert_eq!(
         probe.reads(),
         [0, 0, 1],
@@ -585,8 +596,10 @@ pub(crate) fn the_successor_rebuilds_in_the_frame_that_moved_focus() {
         fields.push(Field::new("c").into_view().boxed());
         flui_widgets::Column::new(fields)
     });
-    let mut harness = mount(probe.view());
-    let manager = harness.focus_manager();
+    t.finish();
+
+    let mut t = Tester::mount(probe.view());
+    let manager = t.platform().focus_manager();
     assert!(manager.focus_next());
     assert_eq!(label(manager.primary_focus()).as_deref(), Some("a"));
     let edges = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -597,19 +610,20 @@ pub(crate) fn the_successor_rebuilds_in_the_frame_that_moved_focus() {
     let pair = |old: &str, new: &str| (Some(old.to_owned()), Some(new.to_owned()));
 
     show_a.set(false);
-    harness.swap_root(probe.view());
+    t.replace_root(probe.view());
     assert!(!show_b.get(), "the successor's focus callback removed it");
     assert_eq!(
         *edges.borrow(),
         [pair("a", "b")],
         "the frame repeats once: the successor's own removal waits"
     );
-    harness.tick();
+    t.pump();
     assert_eq!(
         *edges.borrow(),
         [pair("a", "b"), pair("b", "c")],
         "the next frame moves focus on"
     );
+    t.finish();
 }
 
 // ------------------------------------------------------------------
@@ -646,8 +660,8 @@ pub(crate) mod event_context {
     use flui_widgets::Focus;
     use flui_widgets::SizedBox;
 
-    use crate::common::harness::mount;
     use crate::common::{ProbeSignals, SignalProbe};
+    use flui_testing::scenario::Tester;
 
     pub(crate) fn replacing_a_focused_node_delivers_a_writable_loss_and_new_gain() {
         let old_node = FocusNode::with_debug_label("old-signal-focus");
@@ -665,12 +679,12 @@ pub(crate) mod event_context {
                     count.set(ctx, u32::from(focused))
                 })
         });
-        let mut harness = mount(probe.view());
+        let mut t = Tester::mount(probe.view());
         let _ = old_node.request_focus();
         assert_eq!(probe.value(), Ok(1));
 
         *selected.borrow_mut() = Rc::clone(&new_node);
-        harness.swap_root(probe.view());
+        t.replace_root(probe.view());
         assert!(!old_node.has_focus());
         assert_eq!(probe.value(), Ok(0), "replacement delivered its loss");
         let _ = new_node.request_focus();
@@ -682,6 +696,7 @@ pub(crate) mod event_context {
             [true, false, true],
             "the retired node cannot notify its old widget"
         );
+        t.finish();
     }
 
     pub(crate) fn a_refused_write_in_a_focus_edge_is_reported_not_panicked() {
@@ -692,7 +707,7 @@ pub(crate) mod event_context {
                 .focus_node(Rc::clone(&probe_node))
                 .on_focus_change(move |ctx, _focused| released.set(ctx, 1))
         });
-        let _harness = mount(probe.view());
+        let _t = Tester::mount(probe.view());
 
         let (_, log) = flui_testing::log_capture::capture(|| node.request_focus());
 
@@ -706,24 +721,21 @@ pub(crate) mod event_context {
 
 /// An assistive focus request uses the actual mounted focus node, then publishes it.
 pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focus() {
-    use crate::common::{lay_out, loose};
     use flui_testing::a11y::{Action, ActionRequest, TreeId};
     use flui_widgets::Semantics;
 
     let node = FocusNode::with_debug_label("assistive-target");
-    let mut laid = lay_out(
+    let mut t = Tester::mount(
         Focus::new(
             Semantics::new()
                 .label("assistive target")
                 .child(SizedBox::new(10.0, 10.0)),
         )
         .focus_node(Rc::clone(&node)),
-        loose(100.0),
     );
-    laid.enable_semantics();
-    laid.pump();
+    t.pump();
     assert!(!node.has_primary_focus());
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let tree = t.platform().accessibility_tree();
     let target = tree
         .find_by_label("assistive target")
         .expect("named focus target");
@@ -731,21 +743,19 @@ pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focu
         target.supports_action(Action::Focus),
         "focusable control must expose the action"
     );
-    let listener = laid
-        .accessibility_action_listener()
-        .expect("production platform listener");
+    let listener = t.platform().accessibility_listener();
     listener(ActionRequest {
         action: Action::Focus,
         target_tree: TreeId::ROOT,
         target_node: target.id(),
         data: None,
     });
-    laid.tick();
+    t.pump();
     assert!(
         node.has_primary_focus(),
         "the actual FocusNode accepted assistive focus"
     );
-    let tree = laid.a11y_tree().expect("focused frame published");
+    let tree = t.platform().accessibility_tree();
     assert_eq!(
         tree.raw().focus,
         tree.find_by_label("assistive target")
@@ -754,7 +764,9 @@ pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focu
     );
 
     let refused = FocusNode::with_debug_label("disabled-assistive-target");
-    let mut disabled = lay_out(
+    t.finish();
+
+    let mut t = Tester::mount(
         Focus::new(
             Semantics::new()
                 .label("disabled target")
@@ -762,18 +774,15 @@ pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focu
         )
         .focus_node(Rc::clone(&refused))
         .can_request_focus(false),
-        loose(100.0),
     );
-    disabled.enable_semantics();
-    disabled.pump();
-    let tree = disabled.a11y_tree().expect("disabled tree published");
+    let tree = t.platform().accessibility_tree();
     let target = tree
         .find_by_label("disabled target")
         .expect("named disabled target");
     assert!(!target.supports_action(Action::Focus));
     assert!(
-        disabled
-            .invoke_semantics_action(ActionRequest {
+        t.platform()
+            .accessibility_action(ActionRequest {
                 action: Action::Focus,
                 target_tree: TreeId::ROOT,
                 target_node: target.id(),
@@ -782,6 +791,7 @@ pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focu
             .is_err()
     );
     assert!(!refused.has_primary_focus());
+    t.finish();
 }
 
 /// A rebuild that swaps a host's caller-owned node for one of its own while a
@@ -791,8 +801,6 @@ pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focu
 /// gain rebuilds the tree from inside the notification.
 pub(crate) fn a_refused_node_replacement_is_made_by_the_next_rebuild() {
     use std::cell::RefCell;
-
-    use crate::common::{LaidOut, lay_out, loose};
 
     type Host = Rc<dyn Fn() -> BoxedView>;
     fn field() -> SizedBox {
@@ -843,23 +851,22 @@ pub(crate) fn a_refused_node_replacement_is_made_by_the_next_rebuild() {
                 ])
             }
         };
-        let laid: Rc<RefCell<Option<LaidOut>>> =
-            Rc::new(RefCell::new(Some(lay_out(tree(&before), loose(100.0)))));
-        let manager = laid.borrow().as_ref().expect("mounted").focus_manager();
+        let mounted = Tester::mount(tree(&before));
+        let mounted = Rc::new(RefCell::new(mounted));
+        let manager = mounted.borrow_mut().platform().focus_manager();
         assert!(caller.is_attached(), "{label}: the caller's node is hosted");
 
         let armed = Rc::new(Cell::new(true));
-        let (listener_laid, listener_armed, listener_after, listener_tree) = (
-            Rc::clone(&laid),
+        let (listener_tester, listener_armed, listener_after, listener_tree) = (
+            Rc::clone(&mounted),
             Rc::clone(&armed),
             Rc::clone(&after),
             tree.clone(),
         );
-        let _listening = manager.listen(move |_, _| {
+        let listening = manager.listen(move |_, _| {
             if listener_armed.replace(false) {
-                let mut laid = listener_laid.borrow_mut();
-                let laid = laid.as_mut().expect("mounted");
-                laid.pump_widget(listener_tree(&listener_after));
+                let mut t = listener_tester.borrow_mut();
+                t.replace_root(listener_tree(&listener_after));
             }
         });
         let _ = trigger.request_focus();
@@ -869,13 +876,14 @@ pub(crate) fn a_refused_node_replacement_is_made_by_the_next_rebuild() {
             "{label}: the replacement was refused inside the notification"
         );
 
-        let mut laid = laid.borrow_mut();
-        let laid = laid.as_mut().expect("mounted");
-        laid.pump_widget(tree(&after));
+        mounted.borrow_mut().replace_root(tree(&after));
         assert!(
             !caller.is_attached(),
             "{label}: the next rebuild asking for the swap made it"
         );
+        drop(listening);
+        let t = Rc::try_unwrap(mounted).expect("the listener let it go");
+        t.into_inner().finish();
     }
 }
 
@@ -883,25 +891,22 @@ pub(crate) fn a_refused_node_replacement_is_made_by_the_next_rebuild() {
 /// on an assistive request: the request reaches the old element, which no
 /// longer owns the attachment.
 pub(crate) fn an_adopted_external_node_ignores_the_old_elements_focus_action() {
-    use crate::common::{lay_out, loose};
     use flui_testing::a11y::{Action, ActionRequest, TreeId};
     use flui_widgets::Semantics;
 
     let node = FocusNode::with_debug_label("adopted-target");
-    let mut laid = lay_out(
+    let mut t = Tester::mount(
         Focus::new(
             Semantics::new()
                 .label("adopted target")
                 .child(SizedBox::new(10.0, 10.0)),
         )
         .focus_node(Rc::clone(&node)),
-        loose(100.0),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let target = laid
-        .a11y_tree()
-        .expect("semantics enabled")
+    t.pump();
+    let target = t
+        .platform()
+        .accessibility_tree()
         .find_by_label("adopted target")
         .expect("named focus target")
         .id();
@@ -913,20 +918,19 @@ pub(crate) fn an_adopted_external_node_ignores_the_old_elements_focus_action() {
         .adopt_node(&node)
         .expect("a live node moves under another owner");
 
-    let listener = laid
-        .accessibility_action_listener()
-        .expect("production platform listener");
+    let listener = t.platform().accessibility_listener();
     listener(ActionRequest {
         action: Action::Focus,
         target_tree: TreeId::ROOT,
         target_node: target,
         data: None,
     });
-    laid.tick();
+    t.pump();
     assert!(
         !node.has_primary_focus(),
         "the old element focused a node another owner adopted"
     );
+    t.finish();
 }
 
 /// A `Focus` disposed after its caller-owned node was adopted elsewhere
@@ -934,7 +938,6 @@ pub(crate) fn an_adopted_external_node_ignores_the_old_elements_focus_action() {
 /// old host's focus or key handler alive, and a `Shortcuts` above must not
 /// resolve through the old host's actions chain.
 pub(crate) fn a_superseded_focus_takes_its_record_and_callbacks_when_disposed() {
-    use crate::common::{lay_out, loose};
     use flui_interaction::focus::KeyEventResult;
     use flui_platform::{
         EventTime,
@@ -987,9 +990,9 @@ pub(crate) fn a_superseded_focus_takes_its_record_and_callbacks_when_disposed() 
         .with_modifiers(Modifiers::CONTROL)
     };
 
-    let mut laid = lay_out(tree(true), loose(100.0));
-    laid.tick();
-    let manager = laid.focus_manager();
+    let mut t = Tester::mount(tree(true));
+    t.pump();
+    let manager = t.platform().focus_manager();
     let _ = node.request_focus();
     assert!(
         manager.dispatch_key_event(&ctrl_s()).is_handled(),
@@ -1005,8 +1008,8 @@ pub(crate) fn a_superseded_focus_takes_its_record_and_callbacks_when_disposed() 
     let _adopted = parent
         .adopt_node(&node)
         .expect("a live node moves under its caller");
-    laid.pump_widget(tree(false));
-    laid.tick();
+    t.replace_root(tree(false));
+    t.pump();
 
     assert_eq!(
         Rc::strong_count(&captured),
@@ -1026,6 +1029,7 @@ pub(crate) fn a_superseded_focus_takes_its_record_and_callbacks_when_disposed() 
         1,
         "the shortcut resolved through the disposed host's chain"
     );
+    t.finish();
 }
 
 /// Counts how often its state is created, which is how often the subtree
@@ -1115,17 +1119,18 @@ pub(crate) fn a_focus_keeps_its_subtree_when_it_stops_being_focusable() {
         ]
     };
     for (name, flip, mounts, view) in rows {
-        let mut harness = mount(view);
+        let mut t = Tester::mount(view);
         assert_eq!(mounts.get(), 1, "{name}: mounted once");
         for can in [false, true, false] {
             flip(can);
-            harness.tick();
+            t.pump();
             assert_eq!(
                 mounts.get(),
                 1,
                 "{name}: the subtree survives can_request_focus = {can}"
             );
         }
+        t.finish();
     }
 }
 
@@ -1167,19 +1172,23 @@ impl StatelessView for ControllerInBuild {
 /// +    if false && new_ref.should_skip_rebuild(core.view()) {
 /// ```
 pub(crate) fn the_first_focus_gain_does_not_rebuild_the_app_under_a_drag() {
-    use crate::common::{lay_out, tight};
-
-    let mut laid = lay_out(ControllerInBuild, tight(400.0, 300.0));
-    let row_top = |laid: &crate::common::LaidOut| {
-        let row = laid.find_text("row 3").expect("the fourth row is in view");
-        laid.absolute_offset(row).dy
+    let window = TestWindow::new(WindowSpec::new(400, 300));
+    let mut t = Tester::mount_in(ControllerInBuild, window);
+    let row_top = |t: &mut Tester| {
+        t.read(&find::text("row 3"))
+            .surface_rect
+            .expect("laid out")
+            .y
     };
-    laid.dispatch_pointer_down(200.0, 250.0);
-    let mut previous = row_top(&laid);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(200.0, 250.0));
+    let mut previous = row_top(&mut t);
     for step in 1..=8 {
-        laid.dispatch_pointer_move(200.0, 250.0 - 15.0 * f64::from(step));
-        laid.tick();
-        let top = row_top(&laid);
+        finger.move_to(
+            &mut t,
+            LogicalPoint::new(200.0, 250.0 - 15.0 * f64::from(step)),
+        );
+        let top = row_top(&mut t);
         if step > 1 {
             assert!(
                 top < previous,
@@ -1190,7 +1199,8 @@ pub(crate) fn the_first_focus_gain_does_not_rebuild_the_app_under_a_drag() {
         }
         previous = top;
     }
-    laid.dispatch_pointer_up(200.0, 130.0);
+    finger.release(&mut t);
+    t.finish();
 }
 
 /// A frame request that panics while focus moves still lets every focus
@@ -1303,7 +1313,6 @@ impl StatelessView for SettledField {
 /// ```
 pub(crate) fn a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_it() {
     use flui_protocol::wire::ActionName;
-    use flui_testing::scenario::{Tester, find};
 
     let page = FocusScopeNode::new();
     let mut t = Tester::mount(FocusScope::with_external_node(
@@ -1321,4 +1330,5 @@ pub(crate) fn a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_i
             "the field offers focus exactly while its page's scope takes it: {actions:?}"
         );
     }
+    t.finish();
 }

@@ -25,7 +25,8 @@ use super::CustomPaintContext;
 /// [`CustomPaintContext`], in the shape `RenderBox::paint` takes its
 /// `PaintContext`: the canvas, the size, the device pixel ratio, and a text loan on demand. A painter
 /// that calls [`CustomPaintContext::text`] is recorded with its node, so
-/// registering a font paints it again; one that never asks is not recorded.
+/// registering a font paints it again, and so does another language of the
+/// application; one that never asks is painted again by neither.
 ///
 /// # Example
 ///
@@ -84,7 +85,7 @@ pub trait CustomPainter: Any + Debug {
     ///
     /// Paint operations should remain inside the given area. Text is shaped
     /// through [`ctx.text()`](CustomPaintContext::text), which records the
-    /// node so that registering a font repaints it.
+    /// node so that registering a font, or another language, repaints it.
     ///
     /// A frame may call it more than once, to learn how far it draws and then
     /// to draw, so what it draws depends on the painter and `ctx` alone.
@@ -103,6 +104,7 @@ pub trait CustomPainter: Any + Debug {
     /// # Returns
     ///
     /// `true` if the painter should repaint, `false` otherwise.
+    /// A painter that shaped text is repainted for a font or a language whatever this says.
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool;
 
     /// An optional repaint [`Listenable`]: when it notifies, the hosting

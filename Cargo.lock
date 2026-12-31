@@ -1501,6 +1501,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "draco-core"
+version = "2.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49b16a244899f837fdaf088053be8d2848861d66eee6e9857e8f20b28323b7a3"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "drm"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1816,6 +1825,7 @@ dependencies = [
  "flui-interaction",
  "flui-layer",
  "flui-log",
+ "flui-map",
  "flui-material",
  "flui-native",
  "flui-objects",
@@ -2082,6 +2092,7 @@ dependencies = [
  "png",
  "reis",
  "roxmltree",
+ "rustc-hash 2.1.5",
  "rustix 1.1.7",
  "schemars",
  "serde",
@@ -2265,6 +2276,7 @@ dependencies = [
  "flui-interaction",
  "flui-platform",
  "flui-runtime",
+ "flui-system",
  "flui-testing",
  "rustc-hash 2.1.5",
  "serde_json",
@@ -2336,6 +2348,24 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "toml_edit",
+]
+
+[[package]]
+name = "flui-map"
+version = "0.1.0-dev"
+dependencies = [
+ "flui-foundation",
+ "flui-painting",
+ "flui-platform",
+ "flui-protocol",
+ "flui-scheduler",
+ "flui-sdk",
+ "flui-testing",
+ "image",
+ "rustc-hash 2.1.5",
+ "smallvec",
+ "thiserror 2.0.24",
+ "tracing",
 ]
 
 [[package]]
@@ -2486,13 +2516,16 @@ dependencies = [
  "color",
  "criterion",
  "cursor-icon",
+ "draco-core",
  "fast_image_resize",
  "fdeflate",
  "flui-foundation",
  "flui-painting",
  "fontdb",
  "glam",
+ "hypher",
  "icu_properties",
+ "icu_provider",
  "icu_segmenter",
  "image",
  "kurbo",
@@ -2501,6 +2534,7 @@ dependencies = [
  "moxcms",
  "naga 31.0.1",
  "parley",
+ "parley_data",
  "png",
  "proptest",
  "roxmltree",
@@ -2659,12 +2693,14 @@ version = "0.1.0-dev"
 dependencies = [
  "flui",
  "flui-animation",
+ "flui-assets",
  "flui-foundation",
  "flui-interaction",
  "flui-layer",
  "flui-objects",
  "flui-painting",
  "flui-platform",
+ "flui-protocol",
  "flui-rendering",
  "flui-scheduler",
  "flui-semantics",
@@ -3370,6 +3406,12 @@ checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
 ]
+
+[[package]]
+name = "hypher"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
 
 [[package]]
 name = "icu_collections"

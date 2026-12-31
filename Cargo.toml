@@ -47,6 +47,7 @@ members = [
     # pkg: official packages, built on flui-sdk alone (ADR-0088)
     "crates/flui-material",   # Material Design theming and the M3 widget catalog
     "crates/flui-cupertino",  # Cupertino theming and widget family
+    "crates/flui-map",        # A map of tiles with markers (ADR-0613)
     "crates/flui-devtools",   # Profiler, timeline and inspector counters
     "crates/flui-hot-reload", # Hot reload: the dlopen reload hooks (ADR-0311)
     "crates/flui-system",     # Capability crate: launcher and file dialogs (ADR-0154)
@@ -90,7 +91,7 @@ tiers = [
     "R",   # render machine: layer, rendering, objects, engine
     "K",   # spine and runtime: view, testing, widgets, runtime, sdk
     "H",   # hosts: platform backends, app runners, the CLI, the facade
-    "pkg", # official packages: material, cupertino, devtools, hot reload
+    "pkg", # official packages: material, cupertino, map, devtools, hot reload
 ]
 
 # The name of each tier letter, which docs/crates.md heads its sections with;
@@ -417,6 +418,7 @@ flui-webview = { path = "crates/flui-webview", version = "=0.1.0-dev" }
 flui-video = { path = "crates/flui-video", version = "=0.1.0-dev" }
 flui-material = { path = "crates/flui-material", version = "=0.1.0-dev" }
 flui-cupertino = { path = "crates/flui-cupertino", version = "=0.1.0-dev" }
+flui-map = { path = "crates/flui-map", version = "=0.1.0-dev" }
 flui-devtools = { path = "crates/flui-devtools", version = "=0.1.0-dev" }
 
 # === Shared GPU/Window dependencies ===
@@ -588,6 +590,12 @@ yazi = { version = "0.2.1", default-features = false, features = ["std"] }
 # `ktx2-software-decode` (ADR-0431): pure Rust, no_std with `alloc`, which
 # its Crunch decoders need to build.
 texture2ddecoder = { version = "0.1.2" }
+# The meshes of a glTF file packed by Draco, behind flui-painting's `draco` (ADR-0618): pure Rust that
+# forbids `unsafe`, without its encoder, its point clouds and the layouts older than the bitstream 2.2 of glTF.
+draco-core = { version = "2.7", default-features = false, features = [
+    "decoder",
+    "edgebreaker_valence_decode",
+] }
 # Host font discovery (ADR-0416 §7): one scan of the platform's font
 # directories, and fontconfig's configuration through a pure-Rust parser.
 fontdb = { version = "0.24", default-features = false, features = [
@@ -610,8 +618,17 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 parley = { version = "0.14.0", default-features = false, features = ["std"] }
 # ICU4X grapheme and word segmentation for hit-testing and word boundaries on
 # the Parley layout (ADR-0416 §6): the copy Parley already builds and
-# marks its clusters with, so no second one, and no dictionary or LSTM data.
-icu_segmenter = { version = "2.1.2", default-features = false, features = ["compiled_data"] }
+# marks its clusters with, so no second one. Its dictionaries are flui-painting's to turn on (ADR-0627).
+# `~2.4.0`, as Parley: the constructors a dictionary is given through may change in a minor version.
+icu_segmenter = { version = "~2.4.0", default-features = false, features = ["compiled_data"] }
+# Which dictionaries those segmenters and Parley are given (ADR-0627); `sync`, since the segmenters are
+# shared by every thread.
+icu_provider = { version = "2.4", default-features = false, features = ["sync"] }
+# Where words are parted with a hyphen (ADR-0631 §3): the patterns of TeX as automata. `alloc`, for a
+# word of over 45 bytes.
+hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english"] }
+# Which characters a dictionary is asked for: the table Parley reads.
+parley_data = { version = "0.14.0", default-features = false }
 static_assertions = "1.1"
 # Compile-fail suites (flui-painting, flui-view, flui-engine, flui-rendering):
 # each drives `tests/<dir>/*.rs` fixtures and pins the diagnostic text a
@@ -872,6 +889,7 @@ order = 5
 edge-exceptions = [
     { to = "flui-cupertino", exit = "ADR-0088", reason = "the optional `cupertino` catalog re-export" },
     { to = "flui-devtools", exit = "ADR-0088", reason = "the optional `devtools` re-export" },
+    { to = "flui-map", exit = "ADR-0088", reason = "the optional `map` re-export" },
     { to = "flui-material", exit = "ADR-0088", reason = "the optional `material` catalog re-export" },
 ]
 
@@ -908,6 +926,7 @@ flui-scheduler = { workspace = true }
 flui-testing = { workspace = true, optional = true }
 flui-material = { workspace = true, optional = true }
 flui-cupertino = { workspace = true, optional = true }
+flui-map = { workspace = true, optional = true }
 # Capability crates (ADR-0154 §8): the facade alone names them, each behind
 # the feature of its name under `flui::services`.
 flui-system = { workspace = true, optional = true }
@@ -988,6 +1007,9 @@ default = []
 # import site rather than a mystery empty namespace.
 material = ["dep:flui-material"]
 cupertino = ["dep:flui-cupertino"]
+# `map` gives `flui::map`, a map of the tiles of a server the application names, and the client
+# that loads them.
+map = ["dep:flui-map", "http"]
 
 # === Icon faces (ADR-0397) ===
 # Each embeds one icon face for an application that draws with the family
@@ -1000,6 +1022,16 @@ cupertino-icons = ["flui-painting/cupertino-icons"]
 # Decode BC7, ETC2 and ASTC 4x4 KTX2 images on the CPU, so every `Ktx2Format`
 # shows on an adapter without the matching block compression (ADR-0431).
 ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
+# Read the meshes of a `.glb` or a `.gltf` that Draco packed (ADR-0618).
+draco = ["flui-painting/draco"]
+# The dictionaries that tell the words of Thai, Lao, Khmer and Burmese, by which their lines break, and of
+# Chinese and Japanese (ADR-0627).
+southeast-asian-words = ["flui-painting/southeast-asian-words"]
+chinese-japanese-words = ["flui-painting/chinese-japanese-words"]
+# The rules that part words with a hyphen under `Hyphens::Auto`: of English, or of every language there are
+# some of (ADR-0631).
+english-hyphenation = ["flui-painting/english-hyphenation"]
+hyphenation = ["flui-painting/hyphenation"]
 
 # === Capability crates (ADR-0154 §8) ===
 # Off by default like every capability (ADR-0088 §6): `system` gives

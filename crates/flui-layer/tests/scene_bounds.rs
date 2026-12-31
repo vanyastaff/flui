@@ -597,7 +597,18 @@ pub(crate) fn a_long_list_keeps_its_bound_as_its_rows_change() {
         let mut rng = Rng(seed);
         let mut rects = vec![ROW; 300];
         let mut left = vec![0.0; rects.len()];
-        let own = |at| between(at).then(|| Effect::from(OpacityLayer::new(0.5)));
+        // Each stands out on a side of its own, so a run that took it for a row beside it
+        // would lose that side.
+        let own = |at| {
+            let (x, y) = match at {
+                90 => (0.0, -7_000.0),
+                109 => (0.0, 9_000.0),
+                200 => (-300.0, 0.0),
+                _ => (0.0, 0.0),
+            };
+            between(at)
+                .then(|| Effect::from(TransformLayer::at_rest(Matrix4::translation(x, y, 0.0))))
+        };
         let mut list = ListScene::showing(&rects, &over);
         list.patch([list.rows_under(&over, own)])
             .expect("a list of rows");
@@ -653,6 +664,88 @@ pub(crate) fn a_long_list_keeps_its_bound_as_its_rows_change() {
                 .collect();
             fresh.patch(moved).expect("a list of rows");
             assert_eq!(list.bounds(), fresh.bounds(), "{named}, step {step}");
+        }
+    }
+}
+
+/// The rows of a long list under one effect and those after it share a block of its runs: each
+/// draws where its own effects put it once a row alone at the top draws back.
+pub(crate) fn a_run_across_the_end_of_an_effect_keeps_both_sides() {
+    let mut list = ListScene::showing(&vec![ROW; 600], &[]);
+    let aside = Effect::from(TransformLayer::at_rest(Matrix4::translation(
+        -300.0, 0.0, 0.0,
+    )));
+    let mut content = BoundaryContent::builder();
+    for (at, &row) in list.rows.iter().enumerate() {
+        if at == 100 {
+            content.push_effect(aside.clone(), RenderId::new(1), 0);
+        } else if at == 500 {
+            content.pop_effect();
+        }
+        content.slot(row);
+    }
+    // The row that alone reaches so far stands after the effect, in the block it ends in.
+    let far = place(list.rows[505], 900.0, row_top(505));
+    list.patch([publish(list.list, content.finish()), far])
+        .expect("some rows under an effect");
+    let shown = |top| Bounds::Finite(Rect::from_ltrb(-300.0, top, 1_000.0, 12_000.0));
+    for _ in 0..3 {
+        list.show_row(10, Rect::from_ltrb(0.0, -800.0, 100.0, 20.0));
+        assert_eq!(list.bounds().bounds, shown(-600.0));
+        list.show_row(10, ROW);
+        assert_eq!(list.bounds().bounds, shown(0.0));
+    }
+}
+
+/// More long lists than have their runs kept, their widest rows drawing back in turn: each
+/// list's bound is that of its own rows, whichever list was read last where its runs stand.
+pub(crate) fn long_lists_past_those_kept_keep_their_own_bounds() {
+    const LISTS: usize = 11;
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let mut around = BoundaryContent::builder();
+    let mut lists = Vec::new();
+    // Lists of several lengths, each with a width of its own.
+    for at in 0..LISTS {
+        let list = writer.mint_node();
+        around.slot(list);
+        let across = 100.0 + row_top(at);
+        let rows: Vec<_> = (0..64 + at * 9).map(|_| writer.mint_node()).collect();
+        let mut content = BoundaryContent::builder();
+        for (at, &row) in rows.iter().enumerate() {
+            content.slot(row);
+            let version = writer.next_content_version().expect("a version");
+            let rect = Rect::from_ltrb(0.0, 0.0, across, 20.0);
+            writer.push(publish(row, row_content(rect, 0.0, version)));
+            writer.push(place(row, 0.0, row_top(at)));
+        }
+        writer.push(publish(list, content.finish()));
+        lists.push((list, rows, across));
+    }
+    writer.push(publish(root, around.finish()));
+    owner.apply(SURFACE).expect("the lists");
+    for round in 0..6 {
+        for (list, rows, across) in &lists {
+            for wider in [500.0, 0.0] {
+                let mut writer = owner.writer();
+                let version = writer.next_content_version().expect("a version");
+                let rect = Rect::from_ltrb(0.0, 0.0, across + wider, 20.0);
+                let row = rows[(round * 13) % rows.len()];
+                writer.push(publish(row, row_content(rect, 0.0, version)));
+                owner.apply(SURFACE).expect("the row repaints");
+                assert_eq!(
+                    bounds(owner.current(), *list).bounds,
+                    Bounds::Finite(Rect::from_ltrb(
+                        0.0,
+                        0.0,
+                        across + wider,
+                        row_top(rows.len())
+                    )),
+                    "round {round}, {} rows, {wider} wider",
+                    rows.len()
+                );
+            }
         }
     }
 }
@@ -847,8 +940,8 @@ pub(crate) fn a_patch_over_a_list_reads_only_what_it_has_to() {
         list.owner.apply(SURFACE).expect("the list scrolls");
         assert_eq!(
             list.owner.placed_chains() - chains,
-            2,
-            "{rows} rows of one list: its chain before and after"
+            1,
+            "{rows} rows of one list: its chain, the same before and after"
         );
 
         let folded = list.owner.bounds_reads();

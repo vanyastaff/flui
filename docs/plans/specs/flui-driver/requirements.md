@@ -30,7 +30,7 @@ platform. How it is built (crates, wire types, lanes) is the design's business.
 1. writes one Rust test that finds a button by its role and name, presses it and waits until the
    counter reads 1. The same function runs headless in CI on a virtual clock through
    `flui_testing::Headless`, and against the real app on Windows, macOS, Linux, an Android device,
-   the iOS Simulator and Chrome through `flui_driver::Device`, with no change but the connection;
+   the iOS Simulator and Chrome through `flui_driver::Driver`, with no change but the connection;
 2. chooses how input arrives: a semantics action, framework-level synthetic input or real OS
    input. Then reads from the result which path the input actually took and whether the app
    observed it;
@@ -94,7 +94,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   `flui_protocol::client::Connection`. The target kinds are headless (in-process,
   `flui_testing::Headless`; not a lane of `flui-driver`), Windows, macOS, Linux X11, Linux
   Wayland, Android device or emulator over `adb`, iOS Simulator and Chrome (each a
-  `flui_driver::Device`). Code written against one target compiles and runs against any other.
+  `flui_driver::Driver`). Code written against one target compiles and runs against any other.
 - **R2.** The driver launches an example or binary on any target (build, install, start) and can
   also attach to one already running. A launched target is ended when its session ends, including
   when the driver panics or is killed.
@@ -216,10 +216,9 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   id and source.
 - **R22.** Baseline comparison captures until two consecutive frames match. It masks regions by
   locator, compares with a per-pixel YIQ threshold plus a pixel-count or ratio budget, and keys
-  baselines by backend and OS. On failure it writes `.new` and `.diff` images. The update modes are
-  `none` (the default), `missing` (create absent baselines only), `changed` (rewrite failing ones)
-  and `all`, the same set Playwright uses. None of them runs implicitly in CI. A missing baseline
-  is a failure, never a pass, and a run that only created baselines still fails. Every comparison
+  baselines by backend and OS. A baseline is a reference of the project as a golden is: one policy says whether a run
+  writes it (`flui test --bless`) or holds to it, and what differs waits for a review (ADR-0610). A missing baseline
+  is a failure, never a pass, and a test that fails writes nothing into the repository. Every comparison
   records the renderer (adapter and backend), the font set and the scale factor, because
   environment drift is the main flake source Argos and Playwright document.
 - **R23.** Baseline-free predicates: colour at a point within tolerance, region differs from or
@@ -343,8 +342,8 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 ### Accessibility audit
 
 - **R38.** `audit.screen` is a driver method and a standard scenario. It checks:
-  - every interactive node has a name; siblings do not share a name or identical bounds unless the
-    app waives it (ATF's duplicate-text and duplicate-clickable-bounds checks);
+  - every interactive node has a name; no control is read right after another of the same role, name and
+    description, and none lies under others that leave no room to press it (ADR-0238 §10);
   - focus order visits every focusable node once, in reading order (direction-aware), with no
     cycles and no unreachable node;
   - interactive targets meet the target platform's minimum: 48×48 dp on Android, 44×44 pt on iOS,
@@ -403,8 +402,8 @@ of guessing from pixels.
   the measured numbers ("label is 6.0 px right of centre").
 - **R41.** **`audit.screen`** lints a window without assertions written in advance. It reports:
   - the text of a control a little above or below the middle of the box drawn around it;
-  - near-miss alignment: sibling edges, centres or baselines that differ by more than the tolerance
-    (0.5 px, shared with R40) and by at most 4 px;
+  - near-miss alignment: a neighbour off a line two others share, an edge, a centre or a baseline, by more
+    than the tolerance (0.5 px, shared with R40) and by at most 4 px;
   - text clipped or left out with no ellipsis, and content past the box that holds it;
   - content outside the window or the safe area;
   - text contrast below WCAG 2.2 AA: 4.5, or 3 for large text. Large text is 24 logical px, or
@@ -478,7 +477,7 @@ needs none of them. Everything comes in the box.
   command that installs it, never a silent download. The driver opens no network
   connection beyond loopback and the `adb` forward.
 - **R48.** What paid services sell is built in:
-  - **Visual and layout review:** `flui test --review` shows every golden and layout a run found to differ
+  - **Visual and layout review:** `flui test --review` shows every reference a run found to differ
     or to be new, but for the first golden of a crate, whose `goldens.toml` a bless writes, with its numbers and
     the files of before, after and difference, and each is
     accepted or refused alone, which writes the reference or leaves it (ADR-0610). `--page` writes the pictures
@@ -698,7 +697,6 @@ corrected three draft errors:
 
 It also added, from shipped tools:
 - finding outcomes (`needs_review`, `suppressed`) and a text-scale audit (R41, R41a);
-- Playwright's update modes (R22);
 - dropped and janky frames reported apart, with INP's phases and iteration rules (R37, R37a);
 - token budgets and narrowing hints for agents (R15, R16, R28a);
 - Windows isolation candidates that must pass a spike (R14b);

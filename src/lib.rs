@@ -100,6 +100,7 @@ returned request or poll `try_result` to obtain the window result."
 //! | `animation-diagnostics` | off | structured animation lifecycle events and CPU spans in `flui-animation` |
 //! | `material` | off | `flui::material` and the Material half of [`prelude`] |
 //! | `cupertino` | off | `flui::cupertino` |
+//! | `map` | off | `flui::map`: a map drawn by FLUI from the tiles of a server the application names, with `http` to load them |
 //! | `material-icons` | off | the Material Icons face in the binary, for an application that draws the family `"Material Icons"` with [`widgets::Icon`] without the `material` catalog, which brings the face itself |
 //! | `cupertino-icons` | off | the Cupertino Icons face (family `"CupertinoIcons"`) in the binary, for an application that draws that family with [`widgets::Icon`]; the `cupertino` catalog draws no glyph of it and does not bring it, as Flutter takes the face from the `cupertino_icons` package |
 //! | `system` | off | `flui::services::system`: `flui-system`'s OS shell services (dialogs, launching, sharing, shortcuts and the rest its crate documentation lists) |
@@ -187,6 +188,7 @@ fn main() -> Result<(), flui::LaunchError> {
 //! | [`app`] | `flui-app` | — | configuration, background work, close requests, frame failures |
 //! | `material` | `flui-material` | `material` | Material Design theming and widget catalog |
 //! | `cupertino` | `flui-cupertino` | `cupertino` | iOS-style theming and widget catalog |
+//! | `map` | `flui-map` | `map` | a map of tiles |
 //! | `native` | `flui-app` (`flui-native` behind it) | `native` | one operating system's window extensions |
 //! | `services` | `flui-system`, `flui-webview`, `flui-video` | `system`, `web-page`, `video` | OS services from capability crates; `services::system`, `services::web_page` and `services::video` |
 //! | `assets` | `flui-assets` | `images` | the decoded-image cache |
@@ -254,6 +256,10 @@ pub use flui_cupertino as cupertino;
 /// feature.
 #[cfg(feature = "devtools")]
 pub use flui_devtools as devtools;
+/// A map inside the interface, drawn from the tiles of a server (`flui-map`). Requires the `map`
+/// feature.
+#[cfg(feature = "map")]
+pub use flui_map as map;
 /// The values every layer shares: keys, listenables, the ids and errors the
 /// trees report, text direction and sizing, the application id and the typed
 /// self-description of a node.

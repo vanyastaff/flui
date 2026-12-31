@@ -8,7 +8,7 @@
 //! app's agent does not answer; one the run serves (`app.reload`, `app.process`, `app.explore`, `app.check`) goes to the
 //! run's own endpoint.
 //!
-//! What the tests of the project would change in its goldens and layouts (`flui drive references`) is
+//! What the tests of the project would change in its references (`flui drive references`) is
 //! answered from the project in the working directory, with no app and no session.
 //!
 //! What a call leaves in a window (a clock's rate, a recording, a contact down) is held by the
@@ -40,8 +40,8 @@ use flui_driver::pixels::{Image, encode_png};
 use flui_driver::{Driver, Error};
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{
-    AppLaunch, Change, Method as _, ServedBy, SessionAttach, SessionClose, SessionHolds,
-    WindowLayoutShifts,
+    AppLaunch, Change, Method as _, PerfExplain, ServedBy, SessionAttach, SessionClose,
+    SessionHolds, WindowLayoutShifts,
 };
 use flui_protocol::session::{ClientRole, Qualified, RunMark};
 use flui_protocol::window::{Pixels, Screenshot};
@@ -331,6 +331,13 @@ fn admit(row: &Row, params: Value, is_held: bool) -> CliResult<Arguments> {
                     .into(),
             );
         }
+        PerfExplain::NAME if !is_held => {
+            return no_session(
+                "a command holds no perf span to explain: the one it starts ends with it, unless `flui drive session \
+                 start` runs"
+                    .into(),
+            );
+        }
         SessionClose::NAME if !is_held => {
             return no_session(
                 "no drive session runs: each command ends its own, and `flui run` the app".into(),
@@ -505,6 +512,7 @@ mod tests {
             ),
             ("input.release_actions", json!({})),
             ("overlay.show_build_status", json!({ "state": "building" })),
+            ("perf.explain", json!({})),
             ("perf.read", json!({ "journal": "work" })),
             ("perf.start", json!({})),
             ("perf.stop", json!({})),
@@ -565,6 +573,7 @@ mod tests {
             ("session.attach", json!({}), "--session"),
             ("session.close", json!({}), "flui run"),
             ("session.holds", json!({}), "holds nothing"),
+            ("perf.explain", json!({}), "no perf span"),
         ] {
             let refused =
                 admit(row(method), params, false).expect_err("a session is not a command's");

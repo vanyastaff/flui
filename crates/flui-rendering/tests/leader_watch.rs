@@ -416,10 +416,12 @@ impl Drop for DropProbe {
 /// src/pipeline/owner/cell.rs
 /// -        if let Some(applied) = self.with_mut(|owner| owner.scene_applied(scene)) {
 /// -            applied.announce();
+/// -            self.with_mut(PipelineOwner::tell_unheard_tracks);
 /// -        }
 /// +        self.with_mut(|owner| {
 /// +            if let Some(applied) = owner.scene_applied(scene) {
 /// +                applied.announce();
+/// +                owner.tell_unheard_tracks();
 /// +            }
 /// +        });
 /// ```

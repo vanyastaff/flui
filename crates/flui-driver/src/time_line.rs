@@ -8,18 +8,27 @@
 //! line, on one axis for all three.
 
 mod breakdown;
+mod call_tree;
+mod explain;
+mod file;
+mod input;
+mod stages;
+mod step_names;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use flui_protocol::method::PerfRead;
 use flui_protocol::timeline::{
-    FrameFact, FrameFactKind, Timeline, TimelineJournal, TimelineParams, WorkEntry, WorkKind,
-    WorkSubject,
+    FrameFact, FrameFactKind, TimedSpan, Timeline, TimelineJournal, TimelineParams, WorkEntry,
+    WorkKind, WorkSubject,
 };
 use flui_protocol::tree::WindowId;
 
-pub use self::breakdown::{Breakdown, Share};
+pub use self::breakdown::{Breakdown, Longest, LongestStep, Placed, Share, StepShare};
+pub use self::call_tree::{CallNode, CallTree};
+pub use self::input::{Input, KEPT_INPUTS};
+pub use self::stages::Stages;
 use crate::{Driver, Result};
 
 /// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events. The
@@ -29,12 +38,22 @@ pub const KEPT_EVENTS: usize = 262_144;
 /// How many steps of the engine one segment keeps.
 pub const SEGMENT_STEPS: usize = 4096;
 
+/// The most memory the subjects take, their names and places included: past it the later ones are not
+/// kept, and a bar about one of them is about a type nobody named.
+const SUBJECT_BYTES: usize = 8 * 1024 * 1024;
+
 /// How many facts wait for a segment that was not read yet.
 const EARLY_FACTS: usize = 4096;
+
+/// The most memory they take, the names of their steps included.
+const EARLY_BYTES: usize = 8 * 1024 * 1024;
 
 /// How many answers one [`TimeLine::read`] asks a journal for: an app that writes faster than it
 /// is read is left to its work, and the next read goes on.
 const ANSWERS: usize = 64;
+
+/// The most entries the app answers with at once.
+const ANSWER_ENTRIES: u32 = 256;
 
 /// One piece of an owner's work.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,7 +79,7 @@ impl Bar {
 }
 
 /// Which of the engine's sets a [`Step`] is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Lane {
     /// A step of the raster, on its thread.
@@ -85,6 +104,14 @@ pub struct Step {
     pub spent_us: u64,
 }
 
+impl Step {
+    /// When it was done.
+    #[must_use]
+    pub const fn ended_us(&self) -> f64 {
+        self.began_us as f64 + self.spent_us as f64
+    }
+}
+
 /// One run of the window's owners, and what became of its frame so far.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Segment {
@@ -104,6 +131,16 @@ pub struct Segment {
     pub frame: Option<u64>,
     /// What the engine timed of its frame, a redraw of it included.
     pub steps: Vec<Step>,
+    /// What the GPU held for the window after its frame, where the app's backend counts it and a
+    /// client told this time line the frame's event.
+    pub gpu_memory_bytes: Option<u64>,
+    /// Whether what the app let go of may have said that its frame was handed over: with no epoch it
+    /// presented nothing, or nobody knows.
+    pub may_have_been_submitted: bool,
+    /// Whether the GPU did passes the first time it drew the frame that were not timed.
+    pub lacks_passes: bool,
+    /// How many sets came of the raster and of the GPU, those that told no step included.
+    pub sets: [u32; 2],
 }
 
 impl Segment {
@@ -118,10 +155,38 @@ impl Segment {
         let steps = self
             .steps
             .iter()
-            .map(|step| (step.began_us as f64, (step.began_us + step.spent_us) as f64));
+            .map(|step| (step.began_us as f64, step.ended_us()));
         bars.chain(steps)
             .reduce(|(began, ended), (from, to)| (began.min(from), ended.max(to)))
     }
+}
+
+/// A fact that waits for its segment.
+#[derive(Debug, Clone)]
+struct Early {
+    fact: FrameFact,
+    /// Whether facts were lost between it and the last one before it of a segment handed over.
+    has_gap: bool,
+}
+
+impl Early {
+    /// What it takes of [`EARLY_BYTES`].
+    fn bytes(&self) -> usize {
+        let spans = self.fact.spans.iter();
+        let spans = spans.map(|span| size_of::<TimedSpan>() + span.name.len());
+        size_of::<Self>() + spans.sum::<usize>()
+    }
+}
+
+/// How far [`TimeLine::read`] came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+#[non_exhaustive]
+pub enum Reach {
+    /// To the end of the three journals, as they were then.
+    End,
+    /// To the most it reads at once of one of them: there was more.
+    Limit,
 }
 
 /// The time line of one window as it was read so far.
@@ -132,14 +197,27 @@ impl Segment {
 pub struct TimeLine {
     window: WindowId,
     origin_us: Option<u64>,
+    /// The time the display gives the window to its next frame, as the last answer told it.
+    period_us: Option<u64>,
     segments: VecDeque<Arc<Segment>>,
     /// By their numbers, which rise along the journal.
     subjects: Arc<Vec<Arc<WorkSubject>>>,
+    /// What they take of [`SUBJECT_BYTES`].
+    subject_bytes: usize,
     /// The segment of each epoch that is still kept.
     epochs: BTreeMap<u64, u64>,
     /// Facts whose segment has not been read yet: the journals are read one after another, so a
     /// fact may come before the events it is about.
-    early: VecDeque<FrameFact>,
+    early: VecDeque<Early>,
+    /// What they take of [`EARLY_BYTES`].
+    early_bytes: usize,
+    step_names: step_names::StepNames,
+    /// What was told of frames whose segment is not known yet.
+    told_frames: VecDeque<input::ToldFrame>,
+    /// The last inputs, their times on the clock of the app's events.
+    inputs: VecDeque<Input>,
+    /// Events the app told that never came here.
+    untold: u64,
     /// The last entry read of the journals of work, frames and subjects.
     read: [Option<u64>; 3],
     /// The bars and the steps of the segments that are kept.
@@ -148,6 +226,12 @@ pub struct TimeLine {
     /// fact of that epoch or an earlier one that no kept segment has is about nothing here.
     forgotten: Option<u64>,
     dropped: u64,
+    /// The newest segment a fact said to have been handed over.
+    submitted: u64,
+    /// Whether facts were lost after the last one of a segment handed over.
+    has_gap: bool,
+    /// How far the last read came.
+    reach: Reach,
 }
 
 /// The subject numbered `number` among `subjects`, which are in the order of their numbers as
@@ -177,14 +261,24 @@ impl TimeLine {
         Self {
             window,
             origin_us: None,
+            period_us: None,
             segments: VecDeque::new(),
             subjects: Arc::default(),
+            subject_bytes: 0,
             epochs: BTreeMap::new(),
             early: VecDeque::new(),
+            early_bytes: 0,
+            step_names: step_names::StepNames::default(),
+            told_frames: VecDeque::new(),
+            inputs: VecDeque::new(),
+            untold: 0,
             read: [None; 3],
             events: 0,
             forgotten: None,
             dropped: 0,
+            submitted: 0,
+            has_gap: false,
+            reach: Reach::End,
         }
     }
 
@@ -234,34 +328,45 @@ impl TimeLine {
         }
     }
 
-    /// Reads what the three journals hold since the last read, and says whether anything came.
+    /// Reads what the three journals hold since the last read, and says whether that was all.
     /// The subjects are read last, so that every event read here has its name.
     ///
     /// # Errors
     ///
     /// What `perf.read` fails with: the lease holds no span that asked for a time line, or the
     /// window is gone.
-    pub fn read(&mut self, driver: &mut Driver) -> Result<bool> {
-        let mut came = false;
+    pub fn read(&mut self, driver: &mut Driver) -> Result<Reach> {
+        let mut reach = Reach::End;
+        self.reach = Reach::Limit;
         for journal in [
             TimelineJournal::Work,
             TimelineJournal::Frames,
             TimelineJournal::Subjects,
         ] {
-            for _ in 0..ANSWERS {
-                let mut params = TimelineParams::new(self.window, journal);
-                params.since = self.read_of(journal);
-                if !self.take(journal, driver.call::<PerfRead>(params)?) {
-                    break;
-                }
-                came = true;
+            let is_whole = self.read_one(journal, driver)?;
+            if !is_whole {
+                reach = Reach::Limit;
             }
         }
-        Ok(came)
+        self.reach = reach;
+        Ok(reach)
     }
 
-    /// Takes what the app answered of `journal`, and says whether it answered any entry: one that
-    /// did may have more.
+    /// Reads on in `journal`, and says whether it came to its end.
+    fn read_one(&mut self, journal: TimelineJournal, driver: &mut Driver) -> Result<bool> {
+        for _ in 0..ANSWERS {
+            let mut params = TimelineParams::new(self.window, journal).max_entries(ANSWER_ENTRIES);
+            params.since = self.read_of(journal);
+            let answer = driver.call::<PerfRead>(params)?;
+            let has_more = answer.has_more;
+            if !self.take(journal, answer) || !has_more {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Takes what the app answered of `journal`, and says whether it answered any entry.
     pub fn take(&mut self, journal: TimelineJournal, answer: Timeline) -> bool {
         let Timeline {
             work,
@@ -269,10 +374,12 @@ impl TimeLine {
             subjects,
             dropped,
             origin_us,
+            period_us,
             ..
         } = answer;
         self.origin_us = Some(origin_us);
-        self.dropped += dropped;
+        self.period_us = period_us;
+        self.dropped = self.dropped.saturating_add(dropped);
         let last = match journal {
             TimelineJournal::Work => {
                 let last = work.last().map(|entry| entry.seq);
@@ -284,14 +391,16 @@ impl TimeLine {
             }
             TimelineJournal::Frames => {
                 let last = frames.last().map(|fact| fact.seq);
+                self.has_gap |= dropped > 0;
                 for fact in frames {
+                    let is_submit = fact.kind == FrameFactKind::Submitted;
+                    let has_gap = is_submit && std::mem::take(&mut self.has_gap);
+                    let fact = Early { fact, has_gap };
                     if !self.apply(&fact) {
-                        self.early.push_back(fact);
+                        self.wait(fact);
                     }
                 }
-                while self.early.len() > EARLY_FACTS {
-                    self.early.pop_front();
-                }
+                self.forget_the_earliest();
                 last
             }
             TimelineJournal::Subjects => {
@@ -301,9 +410,17 @@ impl TimeLine {
                     for subject in subjects {
                         // A journal answers in the order of its numbers; one that came again,
                         // as after a read that failed halfway, is known already.
-                        if known.last().is_none_or(|last| last.seq < subject.seq) {
-                            known.push(Arc::new(subject));
+                        if known.last().is_some_and(|last| last.seq >= subject.seq) {
+                            continue;
                         }
+                        let place = subject.created_at.as_ref().map_or(0, String::len);
+                        self.subject_bytes = self
+                            .subject_bytes
+                            .saturating_add(size_of::<WorkSubject>() + subject.name.len() + place);
+                        if self.subject_bytes > SUBJECT_BYTES {
+                            break;
+                        }
+                        known.push(Arc::new(subject));
                     }
                 }
                 last
@@ -345,7 +462,7 @@ impl TimeLine {
         };
         let segment = Arc::make_mut(segment);
         segment.is_whole = last;
-        segment.lost += u64::from(lost);
+        segment.lost = segment.lost.saturating_add(u64::from(lost));
         segment.heap_bytes = heap_bytes.or(segment.heap_bytes);
         let before = segment.bars.len();
         // The lists have one length; an answer where they do not is read as far as all reach.
@@ -358,7 +475,8 @@ impl TimeLine {
         segment.bars.extend(
             events.map(|((((began_us, spent_us), kind), depth), subject)| Bar {
                 began_us,
-                spent_us,
+                // A time that is no number, or below none, is none.
+                spent_us: spent_us.max(0.0),
                 kind,
                 depth,
                 subject,
@@ -376,6 +494,7 @@ impl TimeLine {
                 break;
             };
             self.events -= gone.bars.len() + gone.steps.len();
+            self.forget_the_inputs_before(&gone);
             if let Some(epoch) = gone.epoch {
                 self.epochs.remove(&epoch);
                 self.forgotten = self.forgotten.max(Some(epoch));
@@ -383,14 +502,64 @@ impl TimeLine {
         }
     }
 
+    /// Keeps `early` for when its segment is read.
+    fn wait(&mut self, early: Early) {
+        self.early_bytes += early.bytes();
+        self.early.push_back(early);
+    }
+
+    /// Takes the oldest fact that waits.
+    fn next_early(&mut self) -> Option<Early> {
+        let next = self.early.pop_front()?;
+        self.early_bytes -= next.bytes();
+        Some(next)
+    }
+
+    /// Lets the oldest of the facts that wait go while there are more than [`EARLY_FACTS`], or
+    /// they take more than [`EARLY_BYTES`]: they are
+    /// lost as those the app let go of are.
+    fn forget_the_earliest(&mut self) {
+        while self.early.len() > EARLY_FACTS || self.early_bytes > EARLY_BYTES {
+            let Some(gone) = self.next_early() else {
+                break;
+            };
+            self.dropped = self.dropped.saturating_add(1);
+            if gone.fact.kind == FrameFactKind::Submitted {
+                let mut waiting = self.early.iter_mut();
+                let next = waiting.find(|early| early.fact.kind == FrameFactKind::Submitted);
+                *next.map_or(&mut self.has_gap, |next| &mut next.has_gap) = true;
+            }
+        }
+    }
+
+    /// Whether `segment`, which has no epoch, may have been handed over all the same: a fact that
+    /// would say so was lost.
+    fn may_have_been_submitted(&self, segment: &Segment) -> bool {
+        let is_last = segment.number > self.submitted;
+        segment.may_have_been_submitted || is_last && self.has_gap
+    }
+
+    /// Notes that `number` was handed over, the first since [`Self::submitted`] to be known of. Where
+    /// facts between the two were lost, so may have been the one of any segment between them.
+    fn note_submit(&mut self, number: u64, has_gap: bool) {
+        if has_gap {
+            let from = (self.segments).partition_point(|segment| segment.number <= self.submitted);
+            let to = (self.segments).partition_point(|segment| segment.number < number);
+            for segment in self.segments.iter_mut().take(to).skip(from) {
+                Arc::make_mut(segment).may_have_been_submitted = true;
+            }
+        }
+        self.submitted = self.submitted.max(number);
+    }
+
     /// Tries again the facts that came before their segment.
     fn learn_early(&mut self) {
         for _ in 0..self.early.len() {
-            let Some(fact) = self.early.pop_front() else {
+            let Some(fact) = self.next_early() else {
                 break;
             };
             if !self.apply(&fact) {
-                self.early.push_back(fact);
+                self.wait(fact);
             }
         }
     }
@@ -398,18 +567,26 @@ impl TimeLine {
     /// Writes `fact` on its segment and answers `true`, or `false` where the segment may still
     /// come. A fact of a segment that is kept no longer is about nothing here, and is done with:
     /// its number is behind the oldest kept, or its epoch is no later than the newest forgotten.
-    fn apply(&mut self, fact: &FrameFact) -> bool {
+    fn apply(&mut self, early: &Early) -> bool {
+        let Early { fact, has_gap } = early;
         let number = match (fact.kind, fact.segment) {
             (FrameFactKind::Submitted, Some(segment)) => segment,
             (FrameFactKind::Submitted, None) => return true,
-            _ => match self.epochs.get(&fact.epoch) {
-                Some(&segment) => segment,
-                None => return self.forgotten >= Some(fact.epoch),
-            },
+            _ => {
+                let Some(&segment) = self.epochs.get(&fact.epoch) else {
+                    // One before an epoch that is known will not be told of: its submit was lost.
+                    let newest = self.epochs.last_key_value().map(|(&epoch, _)| epoch);
+                    return self.forgotten.max(newest) >= Some(fact.epoch);
+                };
+                segment
+            }
         };
         let newest = self.segments.back().map_or(0, |segment| segment.number);
         if number > newest {
             return false;
+        }
+        if fact.kind == FrameFactKind::Submitted {
+            self.note_submit(number, *has_gap);
         }
         // Numbers rise along the segments.
         let Ok(at) = self
@@ -426,7 +603,13 @@ impl TimeLine {
                 segment.epoch = Some(fact.epoch);
                 self.epochs.insert(fact.epoch, number);
             }
-            FrameFactKind::Settled => segment.frame = fact.frame.or(segment.frame),
+            FrameFactKind::Settled => {
+                segment.frame = fact.frame.or(segment.frame);
+                let held = fact.frame.and_then(|frame| self.told_of_frame(frame));
+                if held.is_some() {
+                    Arc::make_mut(&mut self.segments[at]).gpu_memory_bytes = held;
+                }
+            }
             FrameFactKind::Steps | FrameFactKind::Passes => {
                 let lane = if fact.kind == FrameFactKind::Steps {
                     Lane::Raster
@@ -434,10 +617,12 @@ impl TimeLine {
                     Lane::Gpu
                 };
                 // A frame that tracks redraw at every tick gets a set at each, with no segment
-                // between them: past its room the later ones are not kept.
-                let mut drawn = segment.steps.iter().rev();
-                let last = drawn.find(|step| step.lane == lane);
-                let set = last.map_or(0, |last| last.set + 1);
+                // between them: past its room the later ones are not kept. A set counts though none
+                // of its steps came, so that a redraw is not taken for the first drawing.
+                let sets = &mut segment.sets[usize::from(lane == Lane::Gpu)];
+                let set = *sets;
+                *sets = sets.saturating_add(1);
+                segment.lacks_passes |= set == 0 && fact.complete == Some(false);
                 let room = SEGMENT_STEPS.saturating_sub(segment.steps.len());
                 let before = segment.steps.len();
                 segment
@@ -445,7 +630,7 @@ impl TimeLine {
                     .extend(fact.spans.iter().take(room).map(|span| Step {
                         lane,
                         set,
-                        name: span.name.as_str().into(),
+                        name: self.step_names.keep(&span.name),
                         began_us: span.began_us,
                         spent_us: span.spent_us,
                     }));

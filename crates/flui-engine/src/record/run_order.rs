@@ -186,7 +186,7 @@ impl RunOrder {
                 segment.holds_ink(&run.kind, ink),
                 "BUG: a run kept a box its draws have outgrown"
             );
-            copies += usize::from(matches!(run.kind, DrawRun::ReadingImage(_)));
+            copies += usize::from(run.takes_a_copy());
             let joins = joins(segment, &run.kind);
             let last = latest[kind].as_mut().filter(|last| {
                 let first = &segment.runs[last.place];
@@ -278,7 +278,7 @@ impl RunOrder {
 }
 
 /// Gives the draws of the run at `next`, of `ink`, to the run at `last`.
-fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
+pub(in crate::record) fn extend(runs: &mut [RecordedRun], last: usize, next: usize, ink: PixelBox) {
     let run = &runs[next];
     let (joining, steps) = (run.kind.clone(), run.single_coverage_steps);
     let slot = has_a_slot(run).then(|| run.clip.clone());
@@ -343,7 +343,7 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
             .all(|draw| draw.mode == BlendMode::SrcOver),
         DrawRun::ShaderFill(range) => segment.shader_fills[range.clone()]
             .iter()
-            .all(|fill| fill.blend == BlendMode::SrcOver && !fill.is_mask()),
+            .all(|fill| fill.blend == BlendMode::SrcOver),
         DrawRun::Rect(_)
         | DrawRun::EllipticalRect(_)
         | DrawRun::Arc(_)
@@ -352,7 +352,7 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
         | DrawRun::Glyph(_)
         | DrawRun::PlacedGlyph(_)
         | DrawRun::GradientGlyph(_) => true,
-        // Those one copy serves are in one run already (`CopyLevels`).
+        // `CopyLevels` has joined those that may be one run.
         DrawRun::ReadingImage(_) => false,
     }
 }
@@ -371,7 +371,7 @@ fn follows(last: &RecordedRun, next: &RecordedRun) -> bool {
 /// Whether one run can hold the draws of both: each is cut by its own scissor and slot, whatever
 /// their chains are, or both read the mask of one chain. The run then holds the chain of a draw
 /// with a slot, if it has one, which says that its draws are asked for theirs.
-fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
+pub(in crate::record) fn cut_alike(last: &RecordedRun, next: &RecordedRun) -> bool {
     match [last, next].map(|run| run.form == ClipForm::Mask) {
         [false, false] => true,
         [true, true] => last.clip == next.clip,

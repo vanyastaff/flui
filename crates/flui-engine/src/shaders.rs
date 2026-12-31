@@ -158,6 +158,9 @@ const WEIGHTED_MODES: ShaderText = wgsl_source!("include/weighted_modes.wgsl");
 /// The entry point that keeps the paint of a shader fill and its coverage apart.
 const FRAGMENT_ISOLATED: ShaderText = wgsl_source!("include/fragment_isolated.wgsl");
 
+/// The texel a read that shows one texel shows.
+const NEAREST: ShaderText = wgsl_source!("include/nearest.wgsl");
+
 /// The weights of the cubic kernels.
 const CUBIC: ShaderText = wgsl_source!("cubic.wgsl");
 
@@ -255,6 +258,7 @@ macro_rules! texture_shader {
     };
     (@image $read:ident, $source:ident) => {
         assembly![
+            NEAREST,
             CUBIC,
             CUBIC_FETCH,
             wgsl_source!("texture_instanced.wgsl"),
@@ -268,7 +272,7 @@ macro_rules! texture_shader {
         assembly![WEIGHTED_MODES, FRAGMENT_WEIGHTED]
     };
     // The filter blends by every mode, and declares their numbers.
-    (@weigh filtered) => {
+    (@weigh $filters:ident) => {
         FRAGMENT_WEIGHTED
     };
     (@source unfiltered) => {
@@ -276,6 +280,9 @@ macro_rules! texture_shader {
     };
     (@source filtered) => {
         composed_wgsl!("image_source_filter")
+    };
+    (@source chained) => {
+        composed_wgsl!("image_source_filters")
     };
     (@read sampled) => {
         wgsl_source!("texture_sampled.wgsl")
@@ -292,6 +299,7 @@ const GRADIENT_HEADER: ShaderText = wgsl_source!("gradients/header.wgsl");
 /// The colour of an image at each pixel of a shape, which another piece gives with its coverage.
 const IMAGE_FILL: ShaderText = assembly![
     CLIP_CARRIED,
+    NEAREST,
     CUBIC,
     CUBIC_FETCH,
     TILED_READ,
@@ -309,8 +317,17 @@ const PATH_PIECES: ShaderText = wgsl_source!("include/path_coverage.wgsl");
 /// [`PATH_PIECES`] with the sheet at group 3.
 const PATH_COVERAGE: ShaderText = assembly![wgsl_source!("include/path_sheet.wgsl"), PATH_PIECES];
 
+/// How the tile space of a path leans against the path's own.
+const PATH_LEAN: ShaderText = wgsl_source!("include/path_lean.wgsl");
+
 /// How a mesh's vertex colour combines with what its paint is.
 const VERTEX_BLEND: ShaderText = wgsl_source!("include/vertex_blend.wgsl");
+
+/// What a line mesh and an area mesh are drawn with (`line_mesh.wgsl`, `area_mesh.wgsl`).
+const MESH_PEN: ShaderText = wgsl_source!("include/mesh_pen.wgsl");
+
+/// Where a segment of a line mesh lies (`line_mesh.wgsl`, `line_pattern.wgsl`).
+const LINE_SEGMENT: ShaderText = wgsl_source!("include/line_segment.wgsl");
 
 /// What fills a path with one colour.
 const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
@@ -320,6 +337,7 @@ const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
 const PATH_FILL_GRADIENT: ShaderText = assembly![
     gradient_lookup!(2, 0),
     GRADIENT_HEADER,
+    PATH_LEAN,
     wgsl_source!("path_fill_gradient.wgsl"),
 ];
 
@@ -457,6 +475,9 @@ coverage_shaders! {
 
     /// [`TEXTURE_SAMPLED`] with a colour filter.
     TEXTURE_SAMPLED_FILTERED = texture_shader!(sampled, filtered);
+
+    /// [`TEXTURE_SAMPLED`] with several colour filters, one after another.
+    TEXTURE_SAMPLED_CHAINED = texture_shader!(sampled, chained);
 
     /// Images whose texels the shader weighs one by one.
     TEXTURE_WALKED = texture_shader!(walked, unfiltered);
@@ -731,6 +752,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     IMAGE_SHADER_TILES = assembly![
         IMAGE_FILL,
         PATH_COVERAGE,
+        PATH_LEAN,
         wgsl_source!("image_shader_tiles.wgsl"),
     ];
     /// A gradient over a vertex mesh (`pipelines::fragment_program`).
@@ -753,15 +775,40 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];
+    /// The segments of a line mesh (`pipelines::fragment_program`).
+    LINE_MESH = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
+        LINE_SEGMENT,
+        wgsl_source!("line_mesh.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
+    /// The segments of a line mesh by a pattern (`pipelines::fragment_program`, ADR-0630).
+    LINE_PATTERN = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
+        LINE_SEGMENT,
+        wgsl_source!("line_pattern.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
+    /// The triangles of an area mesh (`pipelines::fragment_program`).
+    AREA_MESH = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
+        wgsl_source!("area_mesh.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine or projective map (`filters::resample`).
     RESAMPLE = composed_wgsl!("effects/resample");
-    /// Advanced blend-mode composite (`filters::advanced_blend`).
-    ADVANCED_BLEND = composed_wgsl!("advanced_blend");
-    /// Fused multi-stage colour-filter chain (`filters::color_chain`).
-    COLOR_CHAIN = composed_wgsl!("effects/color_chain");
-    /// Per-pixel 5×4 colour-matrix filter (`filters::color_matrix`).
+    /// A matrix of colours over each texel (`filters::color_matrix`).
     COLOR_MATRIX = composed_wgsl!("effects/color_matrix");
     /// The `Depth32Float` pass of the shadows of every light (`scene3d`).
     SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
@@ -822,13 +869,20 @@ pub(crate) const FRAGMENT_PROGRAM_VERTICES_PREFIX: ShaderText = assembly![
 pub(crate) const FRAGMENT_PROGRAM_TILES_PREFIX: ShaderText = assembly![
     PROGRAM_HOST_BELOW,
     PATH_COVERAGE,
+    PATH_LEAN,
     wgsl_source!("fragment_program_tiles.wgsl"),
     PROGRAM_HOST,
 ];
 
 /// What the host of a program calls.
-const PROGRAM_HOST_BELOW: ShaderText =
-    assembly![CLIP_CARRIED, COVERAGE, CUBIC, CUBIC_FETCH, TILED_READ,];
+const PROGRAM_HOST_BELOW: ShaderText = assembly![
+    CLIP_CARRIED,
+    COVERAGE,
+    NEAREST,
+    CUBIC,
+    CUBIC_FETCH,
+    TILED_READ,
+];
 
 const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 
@@ -836,7 +890,7 @@ const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText =
     assembly![FRAGMENT_FOLDED, FRAGMENT_ISOLATED];
 
-/// The `clamp_plus` override of `ADVANCED_BLEND`, `TEXTURE_READING` and the portable coverage
+/// The `clamp_plus` override of `TEXTURE_READING` and the portable coverage
 /// composite for a pipeline that writes `format`: `Plus` clamps its sum to
 /// `1.0` on a unit-range target and keeps a sum above it on a float target
 /// (`Rgba16Float` extended-range output), where alpha alone stays clamped.
@@ -1151,17 +1205,17 @@ mod tests {
         }
     }
 
-    /// No shader copies a whole struct out of an array indexed at run time where the struct holds a matrix or
-    /// goes on to a function. The compiler of Adreno drivers (Galaxy S21, Android 15) crashes on the first, and
-    /// the application with it as soon as the warm-up reaches the pipeline; the second comes out with wrong
-    /// numbers. Read each member where it is used.
+    /// No shader copies a whole struct out of an array indexed at run time. The compiler of Adreno drivers
+    /// (Galaxy S21, Android 15) crashes where the struct holds a matrix, and the application with it as soon as
+    /// the warm-up reaches the pipeline; one that goes on to a function comes out with wrong numbers. Read each
+    /// member where it is used, by a reference where there are several.
     ///
-    /// Red-check: write `let stage = u.stages[i];` in `effects/color_chain.wgsl` and read its members.
+    /// Red-check: write `let stage = source_filters.stages[i];` in `image_source_filters.wgsl` and read its members.
     /// ```diff
-    /// src/shaders/effects/color_chain.wgsl
-    /// -        if u.stages[i].kind == 1u {
-    /// +        let stage = u.stages[i];
-    /// +        if stage.kind == 1u {
+    /// src/shaders/image_source_filters.wgsl
+    /// -        if source_filters.stages[i].kind == STAGE_MATRIX {
+    /// +        let stage = source_filters.stages[i];
+    /// +        if stage.kind == STAGE_MATRIX {
     /// ```
     ///
     /// ```diff
@@ -1171,39 +1225,7 @@ mod tests {
     /// ```
     #[test]
     fn no_shader_copies_a_struct_out_of_an_indexed_array() {
-        use wgpu::naga::{Block, Expression, Function, Handle, Module, Statement, TypeInner};
-
-        fn holds_a_matrix(module: &Module, ty: Handle<wgpu::naga::Type>) -> bool {
-            match &module.types[ty].inner {
-                TypeInner::Matrix { .. } => true,
-                TypeInner::Array { base, .. } => holds_a_matrix(module, *base),
-                TypeInner::Struct { members, .. } => {
-                    (members.iter()).any(|member| holds_a_matrix(module, member.ty))
-                }
-                _ => false,
-            }
-        }
-
-        // Whether `block`, or a block inside it, hands `value` to a call, or on to one by a variable or as
-        // what the function returns.
-        fn hands_on(block: &Block, value: Handle<Expression>) -> bool {
-            block.iter().any(|statement| match statement {
-                Statement::Call { arguments, .. } => arguments.contains(&value),
-                Statement::Store { value: kept, .. } => *kept == value,
-                Statement::Return { value: returned } => *returned == Some(value),
-                Statement::Block(inner) => hands_on(inner, value),
-                Statement::If { accept, reject, .. } => {
-                    hands_on(accept, value) || hands_on(reject, value)
-                }
-                Statement::Switch { cases, .. } => {
-                    cases.iter().any(|case| hands_on(&case.body, value))
-                }
-                Statement::Loop {
-                    body, continuing, ..
-                } => hands_on(body, value) || hands_on(continuing, value),
-                _ => false,
-            })
-        }
+        use wgpu::naga::{Expression, Function, Handle, Module, TypeInner};
 
         // The type `pointer` leads to within a global, and whether the way there has an index.
         fn pointee(
@@ -1243,7 +1265,7 @@ mod tests {
             let entries = module.entry_points.iter().map(|entry| &entry.function);
             let functions = module.functions.iter().map(|(_, function)| function);
             for function in functions.chain(entries) {
-                for (value, expression) in function.expressions.iter() {
+                for (_, expression) in function.expressions.iter() {
                     let Expression::Load { pointer } = *expression else {
                         continue;
                     };
@@ -1253,8 +1275,7 @@ mod tests {
                     indexed_loads += 1;
                     let is_whole = matches!(module.types[ty].inner, TypeInner::Struct { .. });
                     assert!(
-                        !(is_whole
-                            && (holds_a_matrix(&module, ty) || hands_on(&function.body, value))),
+                        !is_whole,
                         "{name} copies a `{}` out of an indexed array in `{}`",
                         module.types[ty].name.as_deref().unwrap_or("struct"),
                         function.name.as_deref().unwrap_or("an entry point"),

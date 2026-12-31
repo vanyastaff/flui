@@ -392,6 +392,14 @@ mod native_windows {
             dead_key_survives_a_transient_focus_loss,
         ),
         (
+            "a_control_chord_is_named_by_the_layout",
+            a_control_chord_is_named_by_the_layout,
+        ),
+        (
+            "print_screen_is_pressed_and_released",
+            print_screen_is_pressed_and_released,
+        ),
+        (
             "consumed_alt_space_withdraws_its_system_char",
             consumed_alt_space_withdraws_its_system_char,
         ),
@@ -2030,6 +2038,103 @@ mod native_windows {
     // arrives here and still reports Dead.
     fn dead_key_survives_a_transient_focus_loss() {
         dead_key_reports_dead(DeadKeyCase::FocusReturnsWhileHeld);
+    }
+
+    /// Print Screen, of which Windows sends the release alone, is a press and
+    /// a release; one a program sends whole is told once.
+    #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
+    fn print_screen_is_pressed_and_released() {
+        use flui_platform::input::keyboard::{Key, KeyPress, KeyState, NamedKey};
+
+        let platform = WindowsPlatform::try_new().expect("native Windows platform");
+        let window = open_shown(&platform);
+        let hwnd = hwnd_of(&window);
+        let told = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = Rc::clone(&told);
+        window.handler.react_to_input(move |event| {
+            if let Some(event) = event.as_keyboard()
+                && event.key == Key::Named(NamedKey::PrintScreen)
+            {
+                observed.borrow_mut().push(event.state);
+            }
+            DispatchEventResult::resolved(true, false)
+        });
+        let once = [KeyState::Down(KeyPress::First), KeyState::Up];
+        for messages in [&[WM_KEYUP][..], &[WM_KEYDOWN, WM_KEYUP]] {
+            for &message in messages {
+                let up = if message == WM_KEYUP { 0b11 << 30 } else { 0 };
+                let key = LPARAM(1 | (0x37 << 16) | (1 << 24) | up);
+                // SAFETY: integer key data for the fixture's own HWND on this
+                // thread's queue.
+                unsafe { PostMessageW(Some(hwnd), message, WPARAM(0x2C), key) }
+                    .expect("queue key message");
+                pump_translated(hwnd);
+            }
+            assert_eq!(*told.borrow(), once, "{messages:x?}");
+            told.borrow_mut().clear();
+        }
+        window.close_now();
+    }
+
+    /// A Control chord on a punctuation key is named by what the thread's
+    /// layout puts on the key: on a German layout the key right of "ü" is "+",
+    /// under Shift "*", and the one right of "l" is "ö". An accent that still waits
+    /// for its letter is no part of the name.
+    #[expect(unsafe_code, reason = "owned Win32 keyboard dispatch")]
+    fn a_control_chord_is_named_by_the_layout() {
+        let platform = WindowsPlatform::try_new().expect("native Windows platform");
+        let window = open_shown(&platform);
+        let hwnd = hwnd_of(&window);
+        let pressed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = Rc::clone(&pressed);
+        window.handler.react_to_input(move |event| {
+            if let Some(event) = event.as_keyboard()
+                && matches!(
+                    event.state,
+                    flui_platform::input::keyboard::KeyState::Down(_)
+                )
+            {
+                observed.borrow_mut().push(event.key.clone());
+            }
+            DispatchEventResult::resolved(true, false)
+        });
+        let _layout = ThreadLayout::activate("00000407");
+        let press = |vk: usize, scan: isize| {
+            let down = LPARAM(1 | (scan << 16));
+            // SAFETY: integer key data for the fixture's own HWND on this
+            // thread's queue.
+            unsafe { PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(vk), down) }
+                .expect("queue key message");
+            pump_translated(hwnd);
+        };
+        for (vk, scan, shift, after_accent, typed) in [
+            (0xBB_usize, 0x1B_isize, false, false, "+"),
+            (0xBB, 0x1B, true, false, "*"),
+            (0xC0, 0x27, false, false, "\u{f6}"),
+            (0x31, 0x02, false, false, "1"),
+            (0xBB, 0x1B, false, true, "+"),
+        ] {
+            // The accent of the dead key right of "ß" waits for a letter.
+            if after_accent {
+                press(0xDD, 0x0D);
+            }
+            let _held = ThreadKeyboardState::with_keys(&[
+                (VK_CONTROL, true),
+                (VK_LCONTROL, true),
+                (VK_SHIFT, shift),
+                (VK_LSHIFT, shift),
+                (VK_MENU, false),
+            ]);
+            press(vk, scan);
+            assert_eq!(
+                pressed.borrow_mut().pop(),
+                Some(flui_platform::input::keyboard::Key::character(typed)),
+                "Ctrl+{typed}"
+            );
+        }
+        // A space takes the accent, so no later key of the thread meets it.
+        press(0x20, 0x39);
+        window.close_now();
     }
 
     #[derive(Clone, Copy)]
@@ -4420,23 +4525,16 @@ mod native_windows {
                 GetCursorPos, GetForegroundWindow, SetCursorPos, WindowFromPoint,
             },
         };
-        struct Cursor(POINT);
-        impl Drop for Cursor {
-            fn drop(&mut self) {
-                // SAFETY: restore the position captured before this row.
-                let _ = unsafe { SetCursorPos(self.0.x, self.0.y) };
-            }
-        }
         /// One step of the session: the cursor to a client point, or input.
         enum Step {
             Cursor(i32, i32),
             Mouse(MOUSE_EVENT_FLAGS, i32),
             Key(VIRTUAL_KEY, KEYBD_EVENT_FLAGS),
         }
-        let mut original = POINT::default();
-        // SAFETY: an initialized point; nothing is retained.
-        unsafe { GetCursorPos(&raw mut original) }.expect("capture cursor for restoration");
-        let _restore = Cursor(original);
+        // A window that opened under the cursor journals moves before the row listens.
+        let Some(_cursor) = ParkedCursor::try_in_a_corner() else {
+            return;
+        };
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let (delivered, recordings) = record(Backend::Win32, || {
             let (window, _close) = open_pointer_target(&platform)?;

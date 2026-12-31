@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+use crate::common::in_window;
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, TextDirection, ValueKey};
@@ -16,7 +17,7 @@ use flui_painting::DrawOp;
 use flui_painting::styling::{
     BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, BoxDecoration, Color, TableBorder,
 };
-use flui_painting::typography::{TextBaseline, TextOverflow, TextStyle};
+use flui_painting::typography::{Hyphens, TextBaseline, TextOverflow, TextStyle};
 use flui_platform::{Locale, SystemPreferences};
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::context::{BoxIntrinsicsContext, BoxLayoutContext};
@@ -29,15 +30,15 @@ use flui_testing::a11y::{A11yNode, A11yTree, Role};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{Tester, find};
-use flui_testing::widgets::{LaidOut, lay_out, tight};
+
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
 use flui_view::{RebuildHandle, RebuildReason, RenderObjectContext, RenderView, impl_render_view};
 use flui_widgets::{
-    BoxedLocalizationsDelegate, ColoredBox, CustomScrollView, DefaultTextLimits, DefaultTextStyle,
-    DefaultWidgetsLocalizationsDelegate, Directionality, Focus, GestureDetector, Localizations,
-    Padding, RowExtent, ScrollController, ScrollView, SizedBox, SliverSemantics, SliverTable,
-    SliverToBoxAdapter, TableCell, TableRow, Text,
+    BoxedLocalizationsDelegate, ColoredBox, CustomScrollView, DefaultTextBreaks, DefaultTextLimits,
+    DefaultTextStyle, DefaultWidgetsLocalizationsDelegate, Directionality, Focus, GestureDetector,
+    Localizations, Padding, RowExtent, ScrollController, ScrollView, SizedBox, SliverSemantics,
+    SliverTable, SliverToBoxAdapter, TableCell, TableRow, Text,
 };
 
 const CONTENT: TrackSize = TrackSize::Intrinsic { flex: None };
@@ -57,6 +58,7 @@ struct Page {
     second: Cell<f64>,
     font_size: Cell<f64>,
     overflow: Cell<TextOverflow>,
+    hyphens: Cell<Hyphens>,
     max_lines: Cell<u32>,
     /// What the user adds to the weight of every text.
     weight: Cell<i32>,
@@ -80,6 +82,7 @@ impl Page {
             second: Cell::new(1.0),
             font_size: Cell::new(14.0),
             overflow: Cell::new(TextOverflow::Visible),
+            hyphens: Cell::new(Hyphens::Manual),
             max_lines: Cell::new(0),
             weight: Cell::new(0),
             locale: Cell::new("en"),
@@ -177,7 +180,11 @@ impl ViewState<Shown> for ShownState {
                     media,
                     DefaultTextStyle::new(
                         style,
-                        DefaultTextLimits::new(page.max_lines.get(), page.overflow.get(), scroll),
+                        DefaultTextLimits::new(
+                            page.max_lines.get(),
+                            page.overflow.get(),
+                            DefaultTextBreaks::new(scroll).hyphens(page.hyphens.get()),
+                        ),
                     ),
                 ),
             ),
@@ -598,7 +605,7 @@ fn a_replaced_value_that_panics_leaves_no_column_open() {
 /// Each value the cells are laid out by opens the columns again, and nothing else does.
 #[test]
 fn what_the_cells_are_laid_out_by_measures_them_again() {
-    let changes: [Change; 8] = [
+    let changes: [Change; 9] = [
         ("nothing", |_| {}, false),
         ("the line limit", |page| page.max_lines.set(1), false),
         ("the text style", |page| page.font_size.set(20.0), true),
@@ -607,6 +614,7 @@ fn what_the_cells_are_laid_out_by_measures_them_again() {
             |page| page.overflow.set(TextOverflow::Ellipsis),
             true,
         ),
+        ("the hyphens", |page| page.hyphens.set(Hyphens::Auto), true),
         ("the text weight", |page| page.weight.set(300), true),
         ("the locale", |page| page.locale.set("de"), true),
         (
@@ -804,12 +812,11 @@ fn the_semantics_tree_is_a_table_of_rows_of_cells() {
         }
         let controller = ScrollController::new();
         let page = CustomScrollView::new((table,)).controller(controller.clone());
-        let mut laid = lay_out(page, tight(400.0, 400.0));
-        laid.enable_semantics();
+        let mut t = in_window(page, 400, 400);
         controller.jump_to(20_000.0).expect("no build is running");
-        laid.tick();
-        laid.tick();
-        let tree = laid.a11y_tree().expect("semantics are enabled");
+        t.pump();
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let described = tree.describe();
         assert!(tree.find_all(Role::List).is_empty(), "{described}");
         let table = tree
@@ -850,6 +857,7 @@ fn the_semantics_tree_is_a_table_of_rows_of_cells() {
                 assert_eq!(row_cells[0].label(), Some(&*name), "{described}");
             }
         }
+        t.finish();
     }
 }
 
@@ -1025,12 +1033,11 @@ fn a_row_that_stays_is_announced_at_its_new_place() {
         };
         CustomScrollView::new((table,))
     };
-    let mut laid = lay_out(table(&["A", "B"], false), tight(400.0, 400.0));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = in_window(table(&["A", "B"], false), 400, 400);
+    t.pump();
     // Counted from zero, the table and its cell.
-    let place_of_b = |laid: &LaidOut| {
-        let tree = laid.a11y_tree().expect("semantics are enabled");
+    let place_of_b = |t: &mut Tester| {
+        let tree = t.platform().accessibility_tree();
         let table = tree.find_all(Role::Table)[0].row_count();
         let is_b = |node: &A11yNode<'_>| node.label() == Some("B");
         let cell = tree.nodes().find(is_b).expect("a cell").row_index();
@@ -1039,11 +1046,12 @@ fn a_row_that_stays_is_announced_at_its_new_place() {
         let row = rows.iter().find(|row| of_b(row)).expect("a row");
         (table, row.row_index(), cell)
     };
-    assert_eq!(place_of_b(&laid), (Some(2), Some(1), Some(1)));
-    laid.pump_widget(table(&["A", "B"], true));
-    assert_eq!(place_of_b(&laid), (Some(3), Some(2), Some(2)));
-    laid.pump_widget(table(&["New", "A", "B"], true));
-    assert_eq!(place_of_b(&laid), (Some(4), Some(3), Some(3)));
+    assert_eq!(place_of_b(&mut t), (Some(2), Some(1), Some(1)));
+    t.replace_root(table(&["A", "B"], true));
+    assert_eq!(place_of_b(&mut t), (Some(3), Some(2), Some(2)));
+    t.replace_root(table(&["New", "A", "B"], true));
+    assert_eq!(place_of_b(&mut t), (Some(4), Some(3), Some(3)));
+    t.finish();
 }
 
 /// A box whose layout fails while it `refuses`.
@@ -1113,7 +1121,7 @@ impl RenderView for Refusing {
 }
 impl_render_view!(Refusing);
 
-/// A frame in which a cell could not be measured leaves the columns open: what the rows were laid
+/// A frame in which a cell could not be measured leaves the columns open: what the rows were t
 /// out to before it says nothing of the record that they are to be measured by now. They close once
 /// each cell is measured.
 #[test]
@@ -1173,13 +1181,13 @@ fn a_table_does_not_merge_into_what_wraps_it() {
         TableRow::new(vec![Text::new(format!("Row {at}")).boxed()])
     });
     let section = SliverSemantics::new().label("Section").child(table);
-    let mut laid = lay_out(CustomScrollView::new((section,)), tight(400.0, 400.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics are enabled");
+    let mut t = in_window(CustomScrollView::new((section,)), 400, 400);
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let table = &tree.find_all(Role::Table)[0];
     assert_eq!(table.label(), None, "{}", tree.describe());
     assert_eq!(children(&tree, table).len(), 3);
+    t.finish();
 }
 
 /// The rows, and the header, keep their state when a header or `widest` cells come or go.
@@ -1202,12 +1210,13 @@ fn a_part_that_comes_or_goes_leaves_the_others_mounted() {
         }
         CustomScrollView::new((table,))
     };
-    let mut laid = lay_out(table(false, false), tight(400.0, 400.0));
+    let mut t = in_window(table(false, false), 400, 400);
     assert_eq!(*created.borrow(), [1]);
-    laid.pump_widget(table(true, false));
+    t.replace_root(table(true, false));
     assert_eq!(*created.borrow(), [1, 0], "a header came");
-    laid.pump_widget(table(true, true));
-    laid.pump_widget(table(true, false));
-    laid.pump_widget(table(false, false));
+    t.replace_root(table(true, true));
+    t.replace_root(table(true, false));
+    t.replace_root(table(false, false));
     assert_eq!(*created.borrow(), [1, 0]);
+    t.finish();
 }

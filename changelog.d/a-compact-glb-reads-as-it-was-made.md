@@ -6,7 +6,7 @@
 
 ### Changed
 
-- **`flui-painting`**: a `.glb` that requires an extension FLUI does not read, such as Draco compression, is refused
+- **`flui-painting`**: a `.glb` that requires an extension FLUI does not read is refused
   with the new `GlbError::UnreadExtension`, which names it. It was read as if the extension were not there.
 - **`flui-painting`**: texture coordinates in integers are shares of the largest only where their accessor is
   `normalized`, as glTF says. They were in every file.

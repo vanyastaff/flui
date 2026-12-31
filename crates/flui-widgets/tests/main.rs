@@ -153,6 +153,8 @@ mod editable_text_handles;
 mod editable_text_history;
 #[path = "editable_text_lines.rs"]
 mod editable_text_lines;
+#[path = "editable_text_page.rs"]
+mod editable_text_page;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -302,8 +304,12 @@ mod page_route;
 mod page_transitions;
 #[path = "page_view.rs"]
 mod page_view;
+#[path = "page_view_changes.rs"]
+mod page_view_changes;
 #[path = "page_view_events.rs"]
 mod page_view_events;
+#[path = "pages_model.rs"]
+mod pages_model;
 #[path = "parent_data_ancestry.rs"]
 mod parent_data_ancestry;
 #[path = "particles.rs"]
@@ -330,6 +336,8 @@ mod run_depth;
 mod run_popups;
 #[path = "scene3d_view.rs"]
 mod scene3d_view;
+#[path = "scene_gestures.rs"]
+mod scene_gestures;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
 #[path = "scroll.rs"]
@@ -374,6 +382,8 @@ mod selection_area_nested;
 )]
 #[path = "selection_menu.rs"]
 mod selection_menu;
+#[path = "selection_model.rs"]
+mod selection_model;
 #[path = "selection_toolbar_placement.rs"]
 mod selection_toolbar_placement;
 #[expect(

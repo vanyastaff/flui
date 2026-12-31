@@ -53,7 +53,7 @@ fn what_cannot_be_checked_is_refused_before_the_build() {
 }
 
 /// A counter that panics once it counts to three, and whose every build takes 80 ms, is checked. The
-/// report names the presses that break it, the step whose frame ran late with the view that took the
+/// report names the presses that break it, the step whose frame ran late with what took the
 /// time, and the button under the smallest target, and scores each: half the failures part for one
 /// failure, under half the speed part, the screen part less its defect.
 #[test]
@@ -114,6 +114,10 @@ fn a_check_names_the_failure_the_slow_step_and_the_defect() {
     let action = slow["action"].as_str().expect("the step's action");
     assert!(action.contains("Increment"), "{slow}");
     assert_eq!(slow["costliest_view"]["view"], "CounterView", "{slow}");
+    let longest = &slow["longest"];
+    assert_eq!(longest["kind"], "build", "{slow}");
+    let name = longest["name"].as_str().expect("what was built");
+    assert!(name.ends_with("CounterView"), "{slow}");
     let late = slow["late_ms"].as_f64().expect("the late time");
     assert!(late > 50.0, "{slow}");
 

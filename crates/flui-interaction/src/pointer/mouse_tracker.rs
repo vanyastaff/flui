@@ -80,9 +80,22 @@ type SurfaceRegion = (InputSurface, RegionId);
 /// so membership is a linear scan of inline storage.
 type RegionOrder = SmallVec<[RegionId; 8]>;
 
+/// The number of one admission: what a probe or a publication names the state it was taken from
+/// by, so that newer work is told from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Observation(u64);
+
+impl Observation {
+    /// Counts one further and answers the new number.
+    fn next(&mut self) -> Self {
+        self.0 = self.0.wrapping_add(1);
+        *self
+    }
+}
+
 /// One ambient probe: the source, its metadata and position, and the
 /// observation its result may commit against.
-type Probe = (TrackedSource, PointerSource, Offset<f64>, Rc<()>);
+type Probe = (TrackedSource, PointerSource, Offset<f64>, Observation);
 
 /// Annotations a transition no longer needs, retired after its callbacks.
 type Retired = SmallVec<[ResolvedMouseTrackerAnnotation; 2]>;
@@ -204,7 +217,7 @@ type Latched<C> = (C, OwnerLatch);
 #[derive(Debug, Clone)]
 struct DeviceState {
     /// Authority retained by ambient probes across their reentrant hit-test call.
-    observation: Rc<()>,
+    observation: Observation,
     /// Latest source metadata for callbacks.
     pointer: PointerSource,
     /// Last known position.
@@ -222,22 +235,14 @@ struct DeviceState {
 }
 
 impl DeviceState {
-    fn new(pointer: PointerSource, position: Offset<f64>) -> Self {
+    fn new(pointer: PointerSource, position: Offset<f64>, observation: Observation) -> Self {
         Self {
-            observation: Rc::new(()),
+            observation,
             pointer,
             last_position: position,
             active_order: RegionOrder::new(),
             current_cursor: ARROW,
             inside_window: true,
-        }
-    }
-
-    fn advance_observation(&mut self) {
-        // A retained probe must remain distinguishable from a newer admission.
-        // With no overlapping probe, the unique token can be reused.
-        if Rc::strong_count(&self.observation) > 1 {
-            self.observation = Rc::new(());
         }
     }
 }
@@ -267,7 +272,7 @@ pub type CursorChangeCallback = Rc<CursorChange>;
 pub type CursorChange = dyn Fn(PointerSource, &Cursor) + 'static;
 
 struct CursorPublication {
-    observation: Rc<()>,
+    observation: Observation,
     published: Cursor,
     pending: bool,
     in_flight: SmallVec<[CursorFlight; 1]>,
@@ -276,7 +281,7 @@ struct CursorPublication {
 impl Default for CursorPublication {
     fn default() -> Self {
         Self {
-            observation: Rc::default(),
+            observation: Observation(0),
             published: ARROW,
             pending: false,
             in_flight: SmallVec::new(),
@@ -285,20 +290,16 @@ impl Default for CursorPublication {
 }
 
 struct CursorFlight {
-    observation: Rc<()>,
+    observation: Observation,
     callback: std::rc::Weak<CursorChange>,
     cursor: Cursor,
 }
 
 impl CursorPublication {
-    fn observe(&mut self, cursor: &Cursor) -> Rc<()> {
-        // Only overlapping work needs another allocation; ordinary sequential
-        // mouse packets reuse the uniquely held observation identity.
-        if Rc::strong_count(&self.observation) > 1 {
-            self.observation = Rc::new(());
-        }
+    fn observe(&mut self, cursor: &Cursor) -> Observation {
+        // A newer publication, so that a callback of the one before settles nothing of it.
         self.pending |= self.published != *cursor;
-        Rc::clone(&self.observation)
+        self.observation.next()
     }
 }
 
@@ -353,6 +354,8 @@ struct MouseTrackerInner {
     /// appears, an annotation is registered or dropped, or a refresh's hit test fails. See
     /// [`MouseTracker::refresh_devices`].
     refreshed_at: Option<HitRevision>,
+    /// Numbers the admissions of every device, a returning one included.
+    observations: Observation,
 }
 
 impl MouseTrackerInner {
@@ -664,6 +667,7 @@ impl MouseTracker {
                 cursor_override: None,
                 override_tokens: IdMint::new(),
                 refreshed_at: None,
+                observations: Observation(0),
             })),
         }
     }
@@ -867,11 +871,12 @@ impl MouseTracker {
                     .get(&key)
                     .expect("BUG: a collected source is tracked");
                 let exit_callbacks = inner.exits_of(key.0, state);
+                let observation = inner.observations.next();
                 let state = inner
                     .devices
                     .get_mut(&key)
                     .expect("BUG: a collected source is tracked");
-                state.advance_observation();
+                state.observation = observation;
                 state.inside_window = false;
                 if state.active_order.is_empty() && state.current_cursor == ARROW {
                     continue;
@@ -930,14 +935,15 @@ impl MouseTracker {
         }
         // The position this records was never hit-tested: the next refresh must run.
         inner.refreshed_at = None;
+        let observation = inner.observations.next();
         let state = inner
             .devices
             .entry((surface, SourceKey::from_pointer(&pointer)))
-            .or_insert_with(|| DeviceState::new(pointer, position));
+            .or_insert_with(|| DeviceState::new(pointer, position, observation));
         state.pointer = pointer;
         state.last_position = position;
         state.inside_window = true;
-        state.advance_observation();
+        state.observation = observation;
     }
 
     /// Updates the hover state `surface` holds for the move's source.
@@ -1039,11 +1045,12 @@ impl MouseTracker {
             // The move's own hit test may have read a tree the next frame no longer holds, or
             // none at all while a frame held it: the next refresh runs.
             inner.refreshed_at = None;
+            let observation = inner.observations.next();
             let state = inner
                 .devices
                 .entry(device_id)
-                .or_insert_with(|| DeviceState::new(pointer, position));
-            state.advance_observation();
+                .or_insert_with(|| DeviceState::new(pointer, position, observation));
+            state.observation = observation;
             state.pointer = pointer;
             state.inside_window = true;
             state.last_position = position;
@@ -1175,24 +1182,25 @@ impl MouseTracker {
                     // sweep just exited. Its next real motion re-primes it.
                     .filter(|(_, state)| state.inside_window)
                     .map(|(id, state)| {
-                        let observation = Rc::clone(&state.observation);
+                        let observation = state.observation;
                         (*id, state.pointer, state.last_position, observation)
                     })
                     .collect()
             }
         };
 
-        let is_current = |device_id, observation: &Rc<()>| {
+        let is_current = |device_id, observation: Observation| {
             let inner = self.inner.borrow();
             !inner.closed
-                && inner.devices.get(&device_id).is_some_and(|state| {
-                    state.inside_window && Rc::ptr_eq(&state.observation, observation)
-                })
+                && inner
+                    .devices
+                    .get(&device_id)
+                    .is_some_and(|state| state.inside_window && state.observation == observation)
         };
 
         let mut failure = crate::close::ClosePanic::new();
         for (device_id, pointer, position, observation) in device_positions {
-            if !is_current(device_id, &observation) {
+            if !is_current(device_id, observation) {
                 continue;
             }
             let Some(resolution) = failure
@@ -1205,7 +1213,7 @@ impl MouseTracker {
 
             // User hit testing may admit newer work, even for the same source
             // at the same position. Only the captured admission can commit.
-            if !is_current(device_id, &observation) {
+            if !is_current(device_id, observation) {
                 for (_, annotation) in resolution.annotations {
                     annotation.retire_for_close(&mut failure);
                 }
@@ -1214,11 +1222,12 @@ impl MouseTracker {
 
             let work = {
                 let mut inner = self.inner.borrow_mut();
+                let observation = inner.observations.next();
                 inner
                     .devices
                     .get_mut(&device_id)
                     .expect("BUG: refresh checked the device before borrowing the tracker")
-                    .advance_observation();
+                    .observation = observation;
                 let shown = inner.shown(&resolution.cursor);
                 let transition =
                     inner.commit_hover(device_id, resolution.annotations, resolution.cursor);
@@ -1430,7 +1439,7 @@ struct DeviceWork {
     position: Offset<f64>,
     enter_callbacks: SmallVec<[Latched<MouseEnterCallback>; 4]>,
     exit_callbacks: SmallVec<[Latched<MouseExitCallback>; 4]>,
-    cursor_observation: Option<Rc<()>>,
+    cursor_observation: Option<Observation>,
     new_cursor: Cursor,
     /// Replaced and departed annotations whose captures retire after dispatch.
     retired_annotations: Retired,
@@ -1441,7 +1450,7 @@ impl DeviceWork {
     fn cursor(
         tracker: &Rc<RefCell<MouseTrackerInner>>,
         pointer: PointerSource,
-        observation: Rc<()>,
+        observation: Observation,
         shown: Cursor,
     ) -> Self {
         Self {
@@ -1501,7 +1510,7 @@ impl DeviceWork {
                 let mut inner = self.tracker.borrow_mut();
                 if !inner.closed
                     && inner.cursor_publication.pending
-                    && Rc::ptr_eq(&inner.cursor_publication.observation, &observation)
+                    && inner.cursor_publication.observation == observation
                 {
                     let callback = inner.cursor_change_callback.clone();
                     if let Some(callback) = &callback {
@@ -1515,7 +1524,7 @@ impl DeviceWork {
                             None
                         } else {
                             inner.cursor_publication.in_flight.push(CursorFlight {
-                                observation: Rc::clone(&observation),
+                                observation,
                                 callback: identity,
                                 cursor: self.new_cursor.clone(),
                             });
@@ -1538,11 +1547,11 @@ impl DeviceWork {
                         .cursor_publication
                         .in_flight
                         .iter()
-                        .position(|flight| Rc::ptr_eq(&flight.observation, &observation))
+                        .position(|flight| flight.observation == observation)
                     {
                         inner.cursor_publication.in_flight.remove(index);
                     }
-                    if Rc::ptr_eq(&inner.cursor_publication.observation, &observation) {
+                    if inner.cursor_publication.observation == observation {
                         if delivered.is_some() {
                             inner.cursor_publication.published = self.new_cursor.clone();
                             if inner

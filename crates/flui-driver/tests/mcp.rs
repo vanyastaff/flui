@@ -1858,8 +1858,8 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
     assert_eq!(more, format!("{left_out} more characters"));
 }
 
-/// Every method whose answer names a node of the tree or an entry of the trail writes it as lines, so
-/// none is added whose tool answers a model with their JSON.
+/// Every method whose answer names a node of the tree, an entry of the trail or a piece of a frame's work
+/// writes it as lines, so none is added whose tool answers a model with their JSON.
 #[test]
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
@@ -1870,6 +1870,7 @@ fn every_answer_that_holds_elements_is_written_as_lines() {
             "TrailEntry",
             "LayoutPart",
             "PinnedElement",
+            "WorkCost",
         ]
         .iter()
         .any(|part| schema["$defs"][part].is_object());
@@ -3030,6 +3031,14 @@ fn the_instructions_name_listed_tools_only() {
     assert!(
         !core.contains("app_reload") && !core.contains("app_trail"),
         "{core}"
+    );
+    let perf = said(Grant {
+        tiers: vec![Tier::Perf],
+        ..Grant::default()
+    });
+    assert!(
+        perf.contains("`perf_explain`") && !core.contains("perf_explain"),
+        "{perf}"
     );
     let control = said(Grant {
         tiers: vec![Tier::Control],

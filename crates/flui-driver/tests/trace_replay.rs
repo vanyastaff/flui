@@ -716,8 +716,12 @@ fn a_replay_compares_no_measure_of_a_perf_span() {
     let dir = trace_dir(&root, "span");
     record(&mut stepper(1), &dir, TraceOptions::new(&dir), |driver| {
         let window = driver.main_window()?.id();
-        driver.call_value("perf.start", json!({ "window": window }))?;
+        let asked = json!({ "window": window, "timeline": true });
+        driver.call_value("perf.start", asked)?;
         tap_once(driver)?;
+        driver.call_value("perf.explain", json!({ "window": window }))?;
+        let work = json!({ "window": window, "journal": "work" });
+        driver.call_value("perf.read", work)?;
         driver
             .call_value("perf.stop", json!({ "window": window }))
             .map(drop)
@@ -738,8 +742,16 @@ fn a_replay_compares_no_measure_of_a_perf_span() {
             });
             reports += 1;
         }
+        if let Some(answer) = row.pointer_mut("/result/ok")
+            && let Some(measured) = ["budget_ms", "origin_us"]
+                .iter()
+                .find(|name| answer.get(name).is_some())
+        {
+            *answer = json!({ *measured: 1, "frames": [], "of_another_run": true });
+            reports += 1;
+        }
     });
-    assert_eq!(reports, 1, "the span's stop reports it");
+    assert_eq!(reports, 3, "the span is explained, read and stopped");
     let trace = Trace::open(&dir).expect("it reads");
     let report = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
     assert!(report.matched(), "{report:?}");

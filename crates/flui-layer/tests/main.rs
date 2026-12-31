@@ -55,6 +55,8 @@ mod scene_effect_update;
 mod scene_links;
 #[path = "scene_reclaim.rs"]
 mod scene_reclaim;
+#[path = "splice.rs"]
+mod splice;
 #[path = "texture_registry.rs"]
 mod texture_registry;
 #[path = "track.rs"]
@@ -486,6 +488,10 @@ fn scene_patch_damage() {
                 d::a_place_damages_the_subtree_under_both_placements,
             ),
             (
+                "lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are",
+                d::lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are,
+            ),
+            (
                 "an_effect_chain_change_damages_every_slot_under_it",
                 d::an_effect_chain_change_damages_every_slot_under_it,
             ),
@@ -516,6 +522,10 @@ fn scene_patch_damage() {
             (
                 "an_unattached_leader_never_shadows_the_attached_one",
                 d::an_unattached_leader_never_shadows_the_attached_one,
+            ),
+            (
+                "a_layer_that_clips_nothing_keeps_the_damage_outside_it",
+                d::a_layer_that_clips_nothing_keeps_the_damage_outside_it,
             ),
             (
                 "a_follower_whose_leader_leaves_damages_both_places",
@@ -850,6 +860,14 @@ fn scene_bounds_follow_the_scene() {
                 b::a_long_list_keeps_its_bound_as_its_rows_change,
             ),
             (
+                "a_run_across_the_end_of_an_effect_keeps_both_sides",
+                b::a_run_across_the_end_of_an_effect_keeps_both_sides,
+            ),
+            (
+                "long_lists_past_those_kept_keep_their_own_bounds",
+                b::long_lists_past_those_kept_keep_their_own_bounds,
+            ),
+            (
                 "a_patch_over_a_list_reads_only_what_it_has_to",
                 b::a_patch_over_a_list_reads_only_what_it_has_to,
             ),
@@ -874,6 +892,12 @@ fn scene_bounds_follow_the_scene() {
 #[test]
 fn shared_chain_reads_damage_as_each_entry_read_alone() {
     scene_damage::shared_chain_reads_damage_as_each_entry_read_alone();
+}
+
+/// A placed boundary lands through the chain of its own parent (ADR-0304 §4).
+#[test]
+fn a_row_is_damaged_where_its_own_list_showed_it() {
+    scene_damage::a_row_is_damaged_where_its_own_list_showed_it();
 }
 
 /// A scene version resolves followers and leaders as the tree it flattens to
@@ -977,6 +1001,26 @@ fn a_clip_is_entered_in_a_pixel_beside_what_it_shows() {
 #[test]
 fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
     clipped_ink::a_pixel_that_shows_ink_through_a_clip_is_never_lost();
+}
+
+/// Nor one while a motion track turns or scales the two (ADR-0517).
+///
+/// Red-check: a clip in a motion cuts where the motion is told from alone
+/// ```diff
+/// src/scene/geometry/chain.rs
+/// -                    let past = self.carried + self.spans;
+/// +                    let past = self.carried;
+/// ```
+///
+/// Red-check: so does one above an effect that goes
+/// ```diff
+/// src/scene/geometry/chain.rs
+/// -            Link::Clip(..) => ctms.push((ctm, carried + spans)),
+/// +            Link::Clip(..) => ctms.push((ctm, carried)),
+/// ```
+#[test]
+fn a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost() {
+    clipped_ink::a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost();
 }
 
 /// A blur a clip cuts is spent there, beside ink that has no bound too (ADR-0517).
@@ -1141,6 +1185,30 @@ fn camera_damage() {
             (
                 "a_follower_through_a_camera_damages_where_it_is_shown",
                 d::a_follower_through_a_camera_damages_where_it_is_shown,
+            ),
+            (
+                "a_page_that_holds_a_card_damages_where_it_shows",
+                d::a_page_that_holds_a_card_damages_where_it_shows,
+            ),
+            (
+                "the_clips_around_a_card_page_cut_its_damage",
+                d::the_clips_around_a_card_page_cut_its_damage,
+            ),
+            (
+                "a_filter_on_a_card_takes_the_damage_it_reads",
+                d::a_filter_on_a_card_takes_the_damage_it_reads,
+            ),
+            (
+                "glass_on_a_plane_drawn_in_parts_takes_them_all",
+                d::glass_on_a_plane_drawn_in_parts_takes_them_all,
+            ),
+            (
+                "what_stands_beside_a_card_counts_with_the_page_alone",
+                d::what_stands_beside_a_card_counts_with_the_page_alone,
+            ),
+            (
+                "a_card_page_with_no_bound_damages_the_window",
+                d::a_card_page_with_no_bound_damages_the_window,
             ),
         ],
     );
@@ -1333,5 +1401,17 @@ fn updates_of_a_crowded_content_equal_it_built_anew() {
         scene_effect_update::Run::unshared(),
     ] {
         scene_effect_update::updates_of_a_crowded_content_equal_it_built_anew(&mut run);
+    }
+}
+
+/// An update of many effects is applied in the room of the last one
+/// ([`scene_effect_update::an_update_of_many_effects_is_applied_in_kept_room`]).
+#[test]
+fn an_update_of_many_effects_is_applied_in_kept_room() {
+    for mut run in [
+        scene_effect_update::Run::shared(),
+        scene_effect_update::Run::unshared(),
+    ] {
+        scene_effect_update::an_update_of_many_effects_is_applied_in_kept_room(&mut run);
     }
 }

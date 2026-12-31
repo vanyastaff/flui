@@ -186,8 +186,11 @@ impl State {
                     viewport_fraction.is_finite() && viewport_fraction > 0.0,
                     "BUG: set_dimension_policy admitted an unusable viewport_fraction"
                 );
-                // The offset below is a page's, not one layout corrected.
-                self.before_corrections = None;
+                // The offset below is a page's, not one layout corrected, and one squeezed to nothing
+                // stands at the start until its page is laid out, so the extents hold it.
+                self.before_corrections = (self.has_applied_viewport_dimension
+                    && self.viewport_dimension == 0.0)
+                    .then_some(self.pixels);
                 // The three-way branch on the *old* dimension:
                 // never established (null) is handled entirely by this
                 // `if`'s absence below (see the comment after it); `0.0`

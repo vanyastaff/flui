@@ -378,11 +378,10 @@ pub(super) struct ComposingState {
 /// straight/curly apostrophe inside a word (`"don't"`) and a letter-digit
 /// run (`"foo123"`) each stay one segment per the standard's own rules,
 /// and a run of plain whitespace is skipped as a whole rather than
-/// becoming its own stop. Clusters-only, not dictionary-based — CJK
-/// (segments per character/script-run, not per linguistic word) and
-/// Thai/Lao/Khmer/Myanmar (no boundary at all without a lexicon) are
-/// known limitations; see `flui-widgets/ARCHITECTURE.md`, "Word and grapheme
-/// movement use ICU4X (UAX #29), not dictionary segmentation".
+/// becoming its own stop. In a script written without spaces a word is what the dictionaries of the
+/// build tell, and one character with its marks where it has none; see
+/// `flui-widgets/ARCHITECTURE.md`, "Word and grapheme movement use ICU4X, with the dictionaries the
+/// application brings".
 ///
 /// Forward and backward are deliberately NOT mirror images of each other,
 /// matching the convention most editors already use: forward always
@@ -477,14 +476,14 @@ impl WeakController {
 }
 
 impl std::fmt::Debug for TextEditingController {
+    /// Names the type and nothing of what was typed, its length and selection included.
+    ///
+    /// A controller does not know that the field it serves is
+    /// [obscured](super::EditableText::obscure_text), and every widget and state that holds one
+    /// prints it, so a password would reach a log through any of them. [`Self::text`] is how a
+    /// caller that means to print the text asks for it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let guard = self.inner.borrow();
         f.debug_struct("TextEditingController")
-            .field("text", &guard.text)
-            .field("selection", &guard.selection)
-            .field("composing", &guard.composing)
-            // `notifier` is intentionally omitted: its Rc-backed listener list
-            // is noise in debug output and has no stable representation.
             .finish_non_exhaustive()
     }
 }

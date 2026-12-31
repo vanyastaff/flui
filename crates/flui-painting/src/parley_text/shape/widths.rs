@@ -10,8 +10,8 @@ use parley::{Alignment, Layout};
 
 use super::cutting::LinesInABox;
 use super::{
-    KeptLines, ParagraphLayout, Unpainted, allocated, break_width, is_balanced, narrowest_width,
-    one_break_per_crlf, trim_hard_breaks,
+    Hyphenated, KeptLines, ParagraphLayout, Unpainted, allocated, break_width, is_balanced,
+    narrowest_width, one_break_per_crlf, trim_hard_breaks,
 };
 use crate::parley_text::line_ends::{LineEnds, Lines};
 use crate::parley_text::stable_widths::StableWidths;
@@ -292,7 +292,11 @@ impl ParagraphLayout {
         let layout = self.shaping.layout()?;
         let read = || {
             let text = one_break_per_crlf(&self.shaping.text);
-            LineEnds::read(layout.clone(), &text, self.cutting.is_some()).map(Arc::new)
+            let of = Hyphenated {
+                text: &text,
+                breaks: &self.shaping.breaks,
+            };
+            LineEnds::read(layout.clone(), of, self.cutting.is_some()).map(Arc::new)
         };
         let ends = &self.shaping.ends;
         if ends.get().is_none() && self.shaping.moved.set(()).is_ok() {

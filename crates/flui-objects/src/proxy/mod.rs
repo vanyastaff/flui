@@ -72,6 +72,7 @@ pub use native_view::RenderNativeView;
 pub use opacity::*;
 pub use over_popups::RenderOverPopups;
 pub use paint_anchor::RenderPaintAnchor;
+pub(crate) use physical_model::decorated_corners;
 pub use physical_model::*;
 pub use popup::RenderPopup;
 pub use repaint_boundary::*;

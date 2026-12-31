@@ -159,7 +159,7 @@ pub(super) fn recording_quota_is_shared_by_isolated_layers() {
         painter.restore_layer();
     });
 }
-pub(super) fn advanced_sibling_segments_charge_one_frame_budget() {
+pub(super) fn draws_that_are_mixed_charge_one_frame_budget() {
     use flui_foundation::geometry::{Matrix4, Offset};
     use flui_painting::{
         paint::{BlendMode, Image, ImageRepeat, Paint, Shader, TileMode},
@@ -196,7 +196,7 @@ pub(super) fn advanced_sibling_segments_charge_one_frame_budget() {
         )
     };
 
-    // Each advanced gradient records into its own sibling, and every sibling
+    // Each such gradient records into a layer of its own, and every layer
     // charges the one frame budget.
     limited(&mut painter, 1_000_000);
     painter.draw_rect(rect, &gradient);
@@ -223,12 +223,13 @@ pub(super) fn advanced_sibling_segments_charge_one_frame_budget() {
     );
     painter.finish_frame();
 
-    // An advanced image, 9-patch or atlas records into a sibling the image
-    // path keeps (`try_record_sibling`), whose charges are the frame's.
+    // Under a mode the blender mixes, an image, a 9-patch and an atlas are draws of the
+    // open segment, and under another of a layer. Both charge the frame.
     let image = Image::from_rgba8(4, 4, vec![255; 64]);
     let multiply = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Multiply);
     let sprite = Rect::from_xywh(0.0, 0.0, 4.0, 4.0);
-    let draw = |painter: &mut FramePainter, kind: &str| match kind {
+    let overlay = Paint::fill(Color::WHITE).with_blend_mode(BlendMode::Overlay);
+    let draw = |painter: &mut FramePainter, (kind, paint): (&str, &Paint)| match kind {
         "image" => painter.draw_image_region(
             &image,
             sprite,
@@ -236,13 +237,13 @@ pub(super) fn advanced_sibling_segments_charge_one_frame_budget() {
             None,
             ImageRepeat::NoRepeat,
             None,
-            Some(&multiply),
+            Some(paint),
         ),
         "9-patch" => painter.draw_image_nine_slice_painted(
             &image,
             Rect::from_xywh(1.0, 1.0, 2.0, 2.0),
             rect,
-            Some(&multiply),
+            Some(paint),
         ),
         _ => painter.draw_atlas_painted(
             &image,
@@ -250,34 +251,38 @@ pub(super) fn advanced_sibling_segments_charge_one_frame_budget() {
             &[Matrix4::IDENTITY],
             None,
             BlendMode::Modulate,
-            Some(&multiply),
+            Some(paint),
         ),
     };
-    for kind in ["image", "9-patch", "atlas"] {
+    let kinds = ["image", "9-patch", "atlas"];
+    for kind in (kinds.iter()).flat_map(|kind| [(*kind, &multiply), (*kind, &overlay)]) {
         limited(&mut painter, 1_000_000);
         draw(&mut painter, kind);
         let one = painter.current_segment.budget.used_elements();
-        assert!(one > 0, "{kind}: an advanced draw charges the frame budget");
+        assert!(
+            one > 0,
+            "{kind:?}: an advanced draw charges the frame budget"
+        );
         draw(&mut painter, kind);
         assert_eq!(
             painter.current_segment.budget.used_elements(),
             2 * one,
-            "{kind}: a second advanced draw adds its charge to the first"
+            "{kind:?}: a second advanced draw adds its charge to the first"
         );
         painter.finish_frame();
 
         limited(&mut painter, one);
         draw(&mut painter, kind);
-        assert!(!refused(&painter), "{kind}: one draw fits its own charge");
+        assert!(!refused(&painter), "{kind:?}: one draw fits its own charge");
         draw(&mut painter, kind);
         assert!(
             refused(&painter),
-            "{kind}: the second draw exceeds the frame cap and fails the frame"
+            "{kind:?}: the second draw exceeds the frame cap and fails the frame"
         );
         painter.finish_frame();
     }
 
-    // A sibling the atlas discards (its second sprite has no finite
+    // An atlas that is discarded (its second sprite has no finite
     // placement) charges the frame nothing, and fails nothing.
     limited(&mut painter, 1_000_000);
     painter.draw_atlas_painted(
@@ -296,7 +301,7 @@ pub(super) fn advanced_sibling_segments_charge_one_frame_budget() {
     assert!(!refused(&painter), "a discarded draw fails nothing");
     painter.finish_frame();
 
-    // A sibling the image paths discard on a refused append still hands its
+    // An image draw discarded on a refused append still hands its
     // failure back.
     limited(&mut painter, 0);
     painter.draw_image_nine_slice_painted(

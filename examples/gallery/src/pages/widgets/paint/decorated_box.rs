@@ -80,6 +80,31 @@ const GRADIENTS: [(&str, Decoration); 3] = [
     }),
 ];
 
+/// A border in each of its styles, and in a gradient.
+const BORDERS: [(&str, Decoration); 4] = [
+    ("BorderStyle::Dashed", || {
+        BoxDecoration::new()
+            .set_border(Some(Border::all(line(2.0).with_style(BorderStyle::Dashed))))
+            .set_border_radius(Some(BorderRadius::circular(12.0)))
+    }),
+    ("BorderStyle::Dotted", || {
+        BoxDecoration::new()
+            .set_border(Some(Border::all(line(3.0).with_style(BorderStyle::Dotted))))
+    }),
+    ("set_border_gradient(..)", || {
+        BoxDecoration::new()
+            .set_border(Some(Border::all(line(4.0))))
+            .set_border_radius(Some(BorderRadius::circular(12.0)))
+            .set_border_gradient(Some(Gradient::Linear(LinearGradient::horizontal(ramp()))))
+    }),
+    ("dashes in a gradient", || {
+        BoxDecoration::new()
+            .set_shape(BoxShape::Circle)
+            .set_border(Some(Border::all(line(3.0).with_style(BorderStyle::Dashed))))
+            .set_border_gradient(Some(Gradient::Linear(LinearGradient::horizontal(ramp()))))
+    }),
+];
+
 /// The checkerboard as a decoration image.
 fn checker() -> DecorationImage {
     DecorationImage::new(stage::checker())
@@ -144,6 +169,10 @@ pub(super) const PAGE: Page = Page {
                     },
                 )
             },
+        },
+        Story {
+            name: "A border of dashes, of dots and in a gradient",
+            build: || stage::cases(200.0, &BORDERS, |decoration| decorated(decoration())),
         },
     ],
 };

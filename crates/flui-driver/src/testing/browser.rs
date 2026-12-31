@@ -19,7 +19,7 @@ use flui_protocol::envelope::{ClientLine, Greeting, ServerLine};
 use flui_protocol::session::Capabilities;
 use serde_json::{Value, json};
 
-use super::{Held, Reply, Script, announced, not_meant_for, only_run, scripted_hello};
+use super::{Held, Reply, Script, announced, not_meant_for, only_run, queued, scripted_hello};
 use crate::Driver;
 use crate::error::{Error, Result};
 use crate::lane::chrome::devtools::{MAX_MESSAGE, Session};
@@ -443,7 +443,11 @@ impl Page {
         if let Some(unmeant) = not_meant_for(only_run(), &request) {
             return vec![text(&ServerLine::answer(request.id, Err(unmeant)))];
         }
-        match (self.agent)(&request.method, &request.params) {
+        let mut lines = Vec::new();
+        if request.tells_queued {
+            lines.push(text(&queued(&request.id)));
+        }
+        lines.extend(match (self.agent)(&request.method, &request.params) {
             Reply::Result(result) => vec![text(&ServerLine::answer(request.id, Ok(result)))],
             Reply::Error(error) => vec![text(&ServerLine::answer(request.id, Err(error)))],
             Reply::ResultThenClose(result) => {
@@ -479,6 +483,7 @@ impl Page {
                 Vec::new()
             }
             Reply::Close => vec![None],
-        }
+        });
+        lines
     }
 }

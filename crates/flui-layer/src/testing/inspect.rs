@@ -7,7 +7,7 @@
 //! (pre-order, siblings in paint order, explicit stack), so a deep chain
 //! costs no Rust stack.
 
-use flui_foundation::geometry::{Matrix4, RRect, RSuperellipse, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, RRect, RSuperellipse, Rect};
 use flui_foundation::inspect::Inspect;
 use flui_painting::paint::{ImageFilter, Path};
 use flui_painting::styling::Color;
@@ -29,6 +29,28 @@ fn walk(tree: &LayerTree) -> impl Iterator<Item = (usize, &Layer)> + '_ {
 /// Every value `pick` returns, in pre-order.
 fn collect<'a, T>(tree: &'a LayerTree, mut pick: impl FnMut(&'a Layer) -> Option<T>) -> Vec<T> {
     walk(tree).filter_map(|(_, layer)| pick(layer)).collect()
+}
+
+/// Every value `pick` returns, in pre-order, given how far the `Transform` layers above that only
+/// move what is under them move it together, as the one a scrolled viewport holds its scroll in.
+/// The place of a boundary (an `Offset` layer) is not counted, and neither is a map that turns or
+/// scales.
+fn collect_moved<T>(tree: &LayerTree, pick: impl Fn(&Layer, Offset) -> Option<T>) -> Vec<T> {
+    let mut moves: Vec<(usize, Offset)> = Vec::new();
+    let mut picked = Vec::new();
+    for (depth, layer) in walk(tree) {
+        while moves.last().is_some_and(|&(above, _)| above >= depth) {
+            moves.pop();
+        }
+        let by = moves.last().map_or(Offset::ZERO, |&(_, by)| by);
+        picked.extend(pick(layer, by));
+        if let Layer::Transform(transform) = layer
+            && let Some((dx, dy)) = transform.transform().as_translation()
+        {
+            moves.push((depth, by + Offset::new(dx, dy)));
+        }
+    }
+    picked
 }
 
 /// The first value `pick` returns, in pre-order.
@@ -137,40 +159,42 @@ pub fn first_transform_matrix(tree: &LayerTree) -> Option<Matrix4> {
     })
 }
 
-/// Every `ClipRect` layer's rectangle, in pre-order.
+/// Every `ClipRect` layer's rectangle, in pre-order, moved by the translations above it.
 #[must_use]
 pub fn clip_rects(tree: &LayerTree) -> Vec<Rect> {
-    collect(tree, |layer| match layer {
-        Layer::ClipRect(clip) => Some(clip.clip_rect()),
+    collect_moved(tree, |layer, by| match layer {
+        Layer::ClipRect(clip) => Some(clip.clip_rect().translate_offset(by)),
         _ => None,
     })
 }
 
-/// Every `ClipRRect` layer's rounded rectangle, in pre-order.
+/// Every `ClipRRect` layer's rounded rectangle, in pre-order, moved by the translations above it.
 #[must_use]
 pub fn clip_rrects(tree: &LayerTree) -> Vec<RRect> {
-    collect(tree, |layer| match layer {
-        Layer::ClipRRect(clip) => Some(clip.clip_rrect()),
+    collect_moved(tree, |layer, by| match layer {
+        Layer::ClipRRect(clip) => Some(clip.clip_rrect().translate_offset(by)),
         _ => None,
     })
 }
 
 /// Every `ClipRRect` layer's rounded rectangle as the raster side draws it at `at`, in pre-order
 /// (ADR-0439 §2). [`TrackTime::REST`] reads every track at rest.
+/// It is moved by the translations above it.
 #[must_use]
 pub fn clip_rrects_at(tree: &LayerTree, at: TrackTime) -> Vec<RRect> {
-    collect(tree, |layer| match layer {
-        Layer::ClipRRect(clip) => Some(clip.clip_rrect_at(at)),
+    collect_moved(tree, |layer, by| match layer {
+        Layer::ClipRRect(clip) => Some(clip.clip_rrect_at(at).translate_offset(by)),
         _ => None,
     })
 }
 
 /// Every `ClipSuperellipse` layer's shape as the raster side draws it at `at`, in pre-order
 /// (ADR-0439 §2). [`TrackTime::REST`] reads every track at rest.
+/// It is moved by the translations above it.
 #[must_use]
 pub fn clip_superellipses_at(tree: &LayerTree, at: TrackTime) -> Vec<RSuperellipse> {
-    collect(tree, |layer| match layer {
-        Layer::ClipSuperellipse(clip) => Some(clip.clip_superellipse_at(at)),
+    collect_moved(tree, |layer, by| match layer {
+        Layer::ClipSuperellipse(clip) => Some(clip.clip_superellipse_at(at).translate_offset(by)),
         _ => None,
     })
 }
