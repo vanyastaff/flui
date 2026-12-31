@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_assets::{
     ImageCache, ImageCacheConfig, ImageLoadError, ImageLoadErrorKind, ImageSource, LoadServices,
@@ -288,37 +288,34 @@ fn handed_over() {
 
 /// Two waiters for one URL share one request. It stays in flight while
 /// either waits, and dropping the last one abandons it.
+///
+/// Red-check: a waiter that leaves takes the request with it.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                    if pending.subscribers == 0 {
+/// +                    if pending.subscribers <= 1 {
+/// ```
 #[test]
 fn an_image_request_lives_exactly_as_long_as_someone_waits_for_it() {
     let http = ScriptedHttp::new();
     http.hold(URL);
-    let lanes = ThreadLanes::new();
+    let lanes = QueuedLanes::new();
     let services = lanes.services();
     let source = ImageSource::network(URL, &http.handle());
     let registry = ImageCache::default();
     let first = registry.load(&source, &ImageRequest::full(), &services);
     let second = registry.load(&source, &ImageRequest::full(), &services);
-    eventually(|| http.requests_to(URL) == 1, "the shared request goes out");
+    lanes.run_until_idle();
+    assert_eq!(http.requests_to(URL), 1, "the shared request goes out");
 
     drop(first);
-    std::thread::sleep(Duration::from_millis(100));
+    lanes.run_until_idle();
     assert_eq!(http.abandoned(), 0, "the request stays while another waits");
     assert_eq!(http.requests_to(URL), 1, "one request for both waiters");
 
     drop(second);
-    eventually(
-        || http.abandoned() == 1,
-        "the last waiter's drop abandons it",
-    );
-}
-
-/// Waits up to five seconds for `done`.
-fn eventually(done: impl Fn() -> bool, what: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    lanes.run_until_idle();
+    assert_eq!(http.abandoned(), 1, "the last waiter's drop abandons it");
 }
 
 thread_local! {

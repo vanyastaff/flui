@@ -14,7 +14,8 @@
 //!
 //! The child is this test's own binary, told to run this test and nothing else. It starts the test
 //! **from the top**: what stands before the call runs in the child too, and what stands after it
-//! only in the parent. A child that finished its body says so with an exit code of its own, so a
+//! only in the parent: a panic of the body ends the child where it is caught, at the edge of the body.
+//! A child that finished its body says so with an exit code of its own, so a
 //! child that ran no test, or passed without reaching the body, is a failure.
 //!
 //! A test with several children names each with [`Child::case`], or runs a table of them with
@@ -44,6 +45,9 @@ const BETWEEN: char = '\u{1f}';
 /// The exit code of a child that finished its body. The harness exits 0 when its filter selects
 /// no test and 101 when a test fails.
 const FINISHED: i32 = 86;
+
+/// The exit code of a child whose body panicked, as the harness has it.
+const PANICKED: i32 = 101;
 
 /// The limit of a child that names none. It is for a hang, not for a slow machine.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -201,10 +205,12 @@ impl Child {
                 place.enter(body);
                 Ok(())
             }
-            Role::Is => {
-                place.enter(body);
-                std::process::exit(FINISHED)
-            }
+            Role::Is => match crate::panic::catch(|| place.enter(body)) {
+                Ok(()) => std::process::exit(FINISHED),
+                // Ended here, before the panic reaches the test: a catch or a destructor of what
+                // stands around the call would run in the child too.
+                Err(_caught) => std::process::exit(PANICKED),
+            },
             Role::Elsewhere => Ok(()),
         }
     }

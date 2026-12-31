@@ -447,6 +447,7 @@ fn a_turned_map_is_read_from_left_to_right() {
 /// ```
 #[test]
 fn a_name_stays_over_the_levels_and_goes_with_a_pan() {
+    const NEXT: &str = "https://words.test/1/1/1.mvt";
     let places = vec![place("Sintra", 1.0, [2048, 2048])];
     let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.9), style);
     until(&mut world, &["Sintra"]);
@@ -456,17 +457,18 @@ fn a_name_stays_over_the_levels_and_goes_with_a_pan() {
 
     // The same place in the next level: the first corner of its last tile.
     let corner = tile(&[("places", 4096, vec![place("Sintra", 1.0, [0, 0])])]);
-    (world.server).respond("https://words.test/1/1/1.mvt", ScriptedResponse::ok(corner));
+    (world.server).respond(NEXT, ScriptedResponse::ok(corner));
     // Its tiles are asked for from here on.
     world.map().jump_to(camera(0.0, 0.0, 2.05));
-    for _ in 0..60 {
-        world.t.pump();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-        let shown = words(&mut world);
+    // In every frame until the next level is here and has come in.
+    world.until("the next level is here", |world| {
+        let shown = words(world);
         assert_eq!(shown.len(), 1, "{shown:?}");
         assert_eq!(shown[0].color, INK);
         shown[0].stands_at(256.0, 256.0);
-    }
+        world.is_quiet()
+    });
+    assert_eq!(world.server.requests_to(NEXT), 1);
     world.map().jump_to(camera(0.0, 0.0, 1.9));
     world.until_quiet();
     let before = words(&mut world);

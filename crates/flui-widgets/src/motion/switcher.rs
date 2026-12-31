@@ -832,16 +832,11 @@ mod retirement_tests {
 
     #[test]
     fn switcher_entry_retirement_preserves_logical_cleanup() {
-        child::of_this_test().run(|| {
-            crate::support::test_cases::run_cases(
-                "switcher entry retirement",
-                &[
-                    ("healthy", healthy),
-                    ("child_failure", child_failure),
-                    ("transition_failure", transition_failure),
-                    ("incoming", incoming),
-                ],
-            );
-        });
+        child::of_this_test().rows(&[
+            ("healthy", healthy),
+            ("child_failure", child_failure),
+            ("transition_failure", transition_failure),
+            ("incoming", incoming),
+        ]);
     }
 }

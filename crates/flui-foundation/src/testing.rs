@@ -17,6 +17,8 @@
 
 pub mod capability;
 pub mod child;
+#[cfg(not(target_arch = "wasm32"))]
+mod eventually;
 pub mod goals;
 pub mod heap;
 pub mod references;
@@ -24,6 +26,9 @@ pub mod running;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schedules;
 pub mod seam;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use eventually::{NotInTime, eventually, try_eventually};
 
 use std::any::Any;
 use std::fmt;

@@ -6,11 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_foundation::testing::try_eventually;
 use flui_map::{Attribution, GeoPoint, Map, MapCamera, MapView, TileSource, Zoom};
 use flui_painting::DrawOp;
 use flui_platform::capability::ProviderContext;
 use flui_platform::http::HttpCapability;
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
+use flui_protocol::wait::{ClearedBy, UnsettledCause};
 use flui_sdk::geometry::Rect;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
@@ -20,6 +22,11 @@ use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 pub const VIEW: u32 = 512;
 /// The levels of the server.
 pub const LEVELS: u8 = 5;
+
+/// How long [`World::until`] waits: for a hang, not for a slow machine.
+const LIMIT: Duration = Duration::from_secs(30);
+/// How many frames it runs between two pauses while the application is busy with itself.
+const FRAMES_AT_ONCE: usize = 16;
 
 /// A tile as the server counts it: level, column, row.
 pub type Tile = (u8, u8, u8);
@@ -234,30 +241,46 @@ impl World {
     }
 
     /// Runs frames until `done` says so. The pictures are decoded on threads of their own, so
-    /// this waits for them too.
+    /// this waits for them too. `done` is asked after every frame, so it looks and does nothing else
+    /// that is wrong to do twice.
     #[track_caller]
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        for _ in 0..2000 {
-            if done(self) {
-                return;
+        let waited = try_eventually(LIMIT, || {
+            // Frames follow one another while the application itself has something to do. The pause
+            // is for the threads.
+            for _ in 0..FRAMES_AT_ONCE {
+                if done(self) {
+                    return Some(());
+                }
+                let waits_for_a_thread =
+                    (self.unsettled().iter()).all(|cause| cause.cleared_by == ClearedBy::Outside);
+                self.t.pump();
+                if waits_for_a_thread {
+                    break;
+                }
             }
-            self.t.pump();
-            std::thread::sleep(Duration::from_millis(1));
+            None
+        });
+        if let Err(never) = waited {
+            panic!("{what}: {never}; shown are {:#?}", self.seen());
         }
-        panic!("not in time: {what}; shown are {:#?}", self.seen());
     }
 
-    /// Waits until everything a view at rest asks for is here and has come in.
+    /// Waits until everything a view at rest asks for is here and has come in: nothing is asked for,
+    /// decoded, awaited or moving.
     #[track_caller]
     pub fn until_quiet(&mut self) {
-        let mut last = (0, Vec::new());
-        let mut same = 0;
-        self.until("the map is quiet", |world| {
-            let now = (world.server.requests().len(), world.seen());
-            same = if now == last { same + 1 } else { 0 };
-            last = now;
-            same > 40
-        });
+        self.until("the map is quiet", Self::is_quiet);
+    }
+
+    /// Whether it is so now.
+    pub fn is_quiet(&mut self) -> bool {
+        self.unsettled().is_empty()
+    }
+
+    /// What keeps the application busy now. Runs no frame.
+    fn unsettled(&mut self) -> Vec<UnsettledCause> {
+        self.t.freeze_at(Duration::ZERO).running().to_vec()
     }
 
     /// The pictures of the last frame, those on top last.

@@ -19,12 +19,6 @@ fn told() -> bool {
 
 /// What the test says when `child` does not finish `body`.
 fn failure(child: Child, body: impl FnOnce()) -> String {
-    // The catch is for the parent: the child ends at its panic, as a test without one would.
-    let body = || {
-        if catch(body).is_err() {
-            std::process::exit(101);
-        }
-    };
     let caught = catch(|| child.run(body)).expect_err("the child did not finish");
     caught.text().expect("it has a text").to_owned()
 }
@@ -47,6 +41,30 @@ fn a_child_starts_the_test_from_the_top_and_tells_why_it_failed() {
     assert!(said.contains("did not finish"), "{said}");
     assert!(said.contains("before the call"), "{said}");
     assert!(said.contains("in the child"), "{said}");
+}
+
+/// What stands around the call is the parent's alone, also where the body panics.
+///
+/// Red-check: the panic goes on through the test, which catches it in the child.
+/// ```diff
+/// src/testing/child.rs
+/// -                Err(_caught) => std::process::exit(PANICKED),
+/// +                Err(caught) => caught.raise(),
+/// ```
+#[test]
+fn a_panic_ends_the_child_at_the_edge_of_its_body() {
+    struct Around;
+    impl Drop for Around {
+        fn drop(&mut self) {
+            println!("around the call");
+        }
+    }
+    let said = {
+        let _around = Around;
+        failure(child::of_this_test(), || panic!("in the child"))
+    };
+    assert!(said.contains("did not finish"), "{said}");
+    assert!(!said.contains("around the call"), "{said}");
 }
 
 #[test]
