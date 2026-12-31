@@ -44,7 +44,7 @@ pass() { printf '%s' "$at        PASS [   0.0s] (1/2) $1 $2\n"; }
 
 expect "a test that passed" "" "$mac" macos a::one "$start$(pass flui-native m::a::one)"
 expect "the colours and the line end of a runner" "" "$mac" macos a::one \
-  "$at\033[32;1m        PASS\033[0m [   0.0s] (   1/2) \033[35;1mflui-native\033[0m \033[36ma\033[0m\033[36m::\033[0m\033[34;1mone\033[0m\r\n"
+  "$at\033[32;1m        PASS\033[0m [   0.0s] (   1/2) \033[35;1mflui-native\033[0m \033[36ma\033[0m\033[36m::\033[0m\033[34;1m""one\033[0m\r\n"
 expect "a test nothing ran" "macos: a::one" "$mac" macos a::one "$start$(pass flui-native a::two)"
 expect "a test that failed" "macos: a::one" "$mac" macos a::one "$start$at        FAIL [   0.0s] (1/2) flui-native a::one\n"
 expect "a test of a longer name" "macos: one" "$mac" macos one "$start$(pass flui-native a::not_one)"
