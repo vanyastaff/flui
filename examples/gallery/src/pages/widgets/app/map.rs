@@ -6,7 +6,7 @@ use flui::map::{
     Attribution, GeoPoint, Map, MapCamera, MapClusters, MapGeometry, MapMarker, MapPalette,
     MapShape, MapSource, MapStyle, MapView, TileSource, VectorSource, Zoom,
 };
-use flui::material::{FilledButton, OutlinedButton, Theme};
+use flui::material::{ButtonStyle, FilledButton, OutlinedButton, Theme};
 use flui::painting::paint::Paint;
 use flui::painting::{CustomPaintContext, CustomPainter, LinePattern};
 use flui::platform::http::HttpUrl;
@@ -138,6 +138,22 @@ impl ViewState<Towns> for TownsState {
     }
 }
 
+/// `place` in words, which tell two groups of as many shops apart.
+fn at(place: GeoPoint) -> String {
+    let north = if place.latitude() < 0.0 {
+        "south"
+    } else {
+        "north"
+    };
+    let east = if place.longitude() < 0.0 {
+        "west"
+    } else {
+        "east"
+    };
+    let (latitude, longitude) = (place.latitude().abs(), place.longitude().abs());
+    format!("{latitude:.4}° {north}, {longitude:.4}° {east}")
+}
+
 /// A courier's way and district, and the places of a town in groups that part as the map comes near.
 #[derive(Clone, StatefulView)]
 struct Delivery;
@@ -181,7 +197,7 @@ impl StatefulView for Delivery {
             map: Map::new(ctx, over(38.7180, -9.1420)),
             way: MapGeometry::line(places(way)).expect("five places"),
             district: MapGeometry::area(places(district)).expect("five places"),
-            shops: MapClusters::new(shops, 48.0),
+            shops: MapClusters::new(shops, 56.0),
         }
     }
 }
@@ -201,11 +217,28 @@ impl ViewState<Delivery> for DeliveryState {
             ])
             .clusters(&self.shops, move |shops| {
                 let (map, bounds) = (map.clone(), shops.bounds());
-                let words = match shops.alone() {
-                    Some(shop) => format!("Shop {shop}"),
-                    None => format!("{} shops", shops.count()),
+                let (shown, words) = match shops.alone() {
+                    Some(shop) => (String::from("•"), format!("Shop {shop}")),
+                    None => (
+                        shops.count().to_string(),
+                        format!("{} shops, {}", shops.count(), at(shops.place())),
+                    ),
                 };
-                FilledButton::new(Text::new(words))
+                // As large at any size of the text: the groups stand as far apart as this is wide.
+                let count = FittedBox::new()
+                    .fit(BoxFit::ScaleDown)
+                    .child(Text::new(shown));
+                let count = Semantics::new()
+                    .label(words)
+                    .exclude_semantics(true)
+                    .child(Padding::all(4.0).child(count));
+                FilledButton::new(count)
+                    .style(ButtonStyle {
+                        padding: Some(WidgetStateProperty::all(Some(EdgeInsets::ZERO))),
+                        minimum_size: Some(WidgetStateProperty::all(Some(Size::ZERO))),
+                        fixed_size: Some(WidgetStateProperty::all(Some(Size::new(40.0, 40.0)))),
+                        ..ButtonStyle::default()
+                    })
                     .on_pressed(move |_| map.show(bounds, EdgeInsets::all(48.0)))
             })
     }
