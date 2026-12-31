@@ -2,7 +2,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -58,15 +57,18 @@ fn failed_preparation_does_not_fabricate_a_frame() {
     assert!(scheduler.is_frame_scheduled());
     let pipeline_ran = Cell::new(false);
     let now = Instant::now();
-    let failed = catch_unwind(AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         owner.drive_frame(
             now,
             || panic!("preparation failed"),
             || pipeline_ran.set(true),
         )
-    }))
+    })
     .expect_err("preparation must fail");
-    assert_eq!(failed.downcast_ref::<&str>(), Some(&"preparation failed"));
+    assert_eq!(
+        failed.payload().downcast_ref::<&str>(),
+        Some(&"preparation failed")
+    );
     assert!(!pipeline_ran.get());
     assert!(!task_ran.get());
     assert!(!post_frame_ran.get());
@@ -116,7 +118,7 @@ fn callable_retirement_preserves_the_first_failure() {
             drops: Rc::clone(&pipeline_drops),
         };
         let now = Instant::now();
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner.drive_frame(
                 now,
                 move || {
@@ -126,10 +128,13 @@ fn callable_retirement_preserves_the_first_failure() {
                     std::hint::black_box(&pipeline);
                 },
             )
-        }))
+        })
         .expect_err("first callable retirement must fail");
         assert_eq!(
-            failure.downcast_ref::<String>().map(String::as_str),
+            failure
+                .payload()
+                .downcast_ref::<String>()
+                .map(String::as_str),
             Some("preparation retirement")
         );
         assert_eq!(preparation_drops.get(), 1);
@@ -167,7 +172,7 @@ fn invocation_failure_destroys_both_callable_envelopes() {
         let prepare_handle = &post_frame;
         let pipeline_handle = &post_frame;
         let now = Instant::now();
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner.drive_frame(
                 now,
                 move || {
@@ -189,14 +194,14 @@ fn invocation_failure_destroys_both_callable_envelopes() {
                     panic!("pipeline invocation");
                 },
             )
-        }))
+        })
         .expect_err("invocation must fail");
         let expected = if fail_preparation {
             "preparation invocation"
         } else {
             "pipeline invocation"
         };
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&expected));
+        assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&expected));
         assert_eq!(preparation_drops.get(), 1, "destroyed after the catch");
         assert_eq!(pipeline_drops.get(), 1, "destroyed after the catch");
         assert!(
@@ -257,7 +262,7 @@ fn terminal_release_closes_authority_and_destroys_the_result() {
         let sibling_scheduler = UpdateScheduler::new();
         let sibling = OwnerFrame::try_new(&sibling_scheduler).expect("independent owner");
         let now = Instant::now();
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             owner.drive_frame(
                 now,
                 || {},
@@ -267,11 +272,11 @@ fn terminal_release_closes_authority_and_destroys_the_result() {
                     ProducedResult(Rc::clone(&result_drops))
                 },
             )
-        }));
+        });
         if fail {
             let failure = result.err().expect("terminal failure escapes");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&"terminal capture retirement")
             );
             assert_eq!(

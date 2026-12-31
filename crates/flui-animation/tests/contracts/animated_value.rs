@@ -466,7 +466,7 @@ fn immediate_motion_does_not_reconstruct_the_displaced_sample() {
         driver.tick_all(&clock.frame(Duration::ZERO));
         driver.tick_all(&clock.frame(Duration::from_millis(250)));
         REFUSE_RECONSTRUCTION.with(|refuse| refuse.set(true));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             if snap {
                 owner.snap_to(Value(2.0)).unwrap();
             } else {
@@ -481,7 +481,7 @@ fn immediate_motion_does_not_reconstruct_the_displaced_sample() {
                     .unwrap();
                 assert!(run.is_complete());
             }
-        }));
+        });
         REFUSE_RECONSTRUCTION.with(|refuse| refuse.set(false));
         result.unwrap();
         assert!(old.is_canceled() && owner.is_settled());
@@ -564,14 +564,14 @@ fn displaced_exact_endpoints_share_failure_custody() {
         let listener = view.listen(Rc::new(move || {
             assert!(!delivery_fails, "admission delivery");
         }));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             owner
                 .animate_to(Value {
                     position: 2.0,
                     retirement: None,
                 })
                 .unwrap()
-        }));
+        });
         drop(listener);
         let expected_failure = if delivery_fails {
             Some("admission delivery")
@@ -585,10 +585,7 @@ fn displaced_exact_endpoints_share_failure_custody() {
         match (result, expected_failure) {
             (Ok(next), None) => assert!(next.is_pending()),
             (Err(payload), Some(expected)) => {
-                assert_eq!(
-                    flui_foundation::panic::payload_text(&*payload),
-                    Some(expected)
-                );
+                assert_eq!(payload.text(), Some(expected));
             }
             _ => panic!("endpoint retirement did not preserve first failure"),
         }
@@ -877,9 +874,9 @@ fn a_failed_component_keeps_the_whole_published_sample() {
     let published = (value.value(), value.velocity());
     fail.store(true, Ordering::Relaxed);
     assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             driver.tick_all(&clock.frame(Duration::from_millis(350)));
-        }))
+        })
         .is_err()
     );
     assert_eq!(
@@ -1170,15 +1167,12 @@ fn owner_retirement_joins_every_delivery_channel() {
             } else {
                 Duration::from_secs(1)
             };
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 driver.tick_all(&clock.frame(elapsed));
-            }));
+            });
             assert_eq!(outcome.is_err(), earlier_failure, "{channel}");
             if let Err(payload) = outcome {
-                assert_eq!(
-                    flui_foundation::panic::payload_text(&*payload),
-                    Some("owner retirement delivery failure")
-                );
+                assert_eq!(payload.text(), Some("owner retirement delivery failure"));
             }
             assert!(OWNER.with(|owner| owner.borrow().is_none()));
             assert!(registry.is_empty());
@@ -1278,12 +1272,9 @@ fn owner_retirement_keeps_its_first_destructor_failure() {
         Some(&registry),
     )
     .unwrap();
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(value)))
+    let failure = flui_foundation::panic::catch(|| drop(value))
         .expect_err("the first destructor failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("motion retirement failure")
-    );
+    assert_eq!(failure.text(), Some("motion retirement failure"));
     assert_eq!(motion_drops.load(Ordering::Relaxed), 1);
     assert_eq!(
         target_drops.get(),
@@ -1414,7 +1405,7 @@ fn grouped_registry_migration_commits_before_delivery() {
             } else {
                 next_driver.set_frame_requester(Some(Rc::new(check)));
             }
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 if matches!(delivery, Delivery::Immediate) {
                     VsyncUpdate::run(|update| {
                         update.rebind(&mut left, (!unbound).then_some(&next));
@@ -1431,19 +1422,13 @@ fn grouped_registry_migration_commits_before_delivery() {
                     drop(publication);
                     Ok(())
                 }
-            }));
+            });
             if matches!(delivery, Delivery::Unwind) {
                 let payload = result.unwrap_err();
-                assert_eq!(
-                    flui_foundation::panic::payload_text(payload.as_ref()),
-                    Some("owner restoration failure")
-                );
+                assert_eq!(payload.text(), Some("owner restoration failure"));
             } else if fails {
                 let payload = result.unwrap_err();
-                assert_eq!(
-                    flui_foundation::panic::payload_text(payload.as_ref()),
-                    Some("first migration delivery failure")
-                );
+                assert_eq!(payload.text(), Some("first migration delivery failure"));
             } else {
                 result.unwrap().unwrap();
             }
@@ -1595,11 +1580,11 @@ fn a_caught_preparation_panic_keeps_every_old_run() {
                 vector_hook: Rc::new(|| panic!("preparation failure")),
             };
             assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if restarted {
+                flui_foundation::panic::catch(|| if restarted {
                     update.restart(&mut right, failing, plain(4.0), curve(curves::LINEAR))
                 } else {
                     update.retarget(&mut right, failing, curve(curves::LINEAR))
-                }))
+                })
                 .is_err()
             );
             Ok(())
@@ -1654,7 +1639,7 @@ fn a_refused_optional_owner_releases_its_registry_seat() {
                 assert!(!panics, "optional admission failed");
             }),
         };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             MotionUpdate::run(|update| {
                 update.replace(
                     &mut appearing,
@@ -1665,7 +1650,7 @@ fn a_refused_optional_owner_releases_its_registry_seat() {
                 );
                 update.retarget(&mut owner, target, curve(curves::LINEAR))
             })
-        }));
+        });
         if panics {
             assert!(outcome.is_err());
         } else {
@@ -1721,7 +1706,7 @@ fn grouped_removal_commits_every_seat_before_cancellation() {
             assert!(result.is_err());
             check();
         });
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             MotionUpdate::run(|update| {
                 if keep_owners {
                     update.dispose(left.as_mut().unwrap());
@@ -1732,13 +1717,10 @@ fn grouped_removal_commits_every_seat_before_cancellation() {
                 }
                 Ok(())
             })
-        }));
+        });
         if fails {
             let payload = result.unwrap_err();
-            assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
-                Some("first grouped cancellation failure")
-            );
+            assert_eq!(payload.text(), Some("first grouped cancellation failure"));
         } else {
             result.unwrap().unwrap();
         }

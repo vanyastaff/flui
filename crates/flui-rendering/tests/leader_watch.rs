@@ -318,13 +318,13 @@ fn a_panicking_listener_keeps_the_next_delivery() {
     let (heard, _listening) = counted(&watch);
 
     scene.paint();
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.complete()));
+    let failed = flui_foundation::panic::catch(|| scene.complete());
     assert!(failed.is_err(), "the listener's panic resumes");
     assert_eq!(heard.get(), 1, "the listener after it still ran");
 
     scene.resize(30.0);
     scene.paint();
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.complete()));
+    let _ = flui_foundation::panic::catch(|| scene.complete());
     assert_eq!((heard.get(), height(&watch)), (2, Some(30.0)));
 }
 
@@ -1948,7 +1948,6 @@ fn closed_lane() -> flui_scheduler::PostFrameHandle {
 #[test]
 fn a_panic_while_watches_are_told_of_a_change_loses_none() {
     use crate::subscriber_panics::PanicsOnEventWith;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let mut row = RowOfLeaders::of(3, true);
     let _first = row.cell.watch_leader(row.links[0], closed_lane());
@@ -1973,7 +1972,7 @@ fn a_panic_while_watches_are_told_of_a_change_loses_none() {
     let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let unwound = tracing::subscriber::with_default(PanicsOnEventWith("link"), || {
         tracing::callsite::rebuild_interest_cache();
-        catch_unwind(AssertUnwindSafe(|| row.host.run_cell_frame(&row.cell)))
+        flui_foundation::panic::catch(|| row.host.run_cell_frame(&row.cell))
     });
     tracing::callsite::rebuild_interest_cache();
     assert!(unwound.is_err(), "the subscriber's panic continues");

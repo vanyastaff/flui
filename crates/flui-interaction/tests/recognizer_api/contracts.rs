@@ -3,7 +3,6 @@
 use flui_interaction::gesture::GestureContest;
 use std::{
     cell::{Cell, RefCell},
-    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     rc::{Rc, Weak},
     sync::{
         Arc,
@@ -195,13 +194,16 @@ fn cancellation_finishes_every_owner_before_first_panic_resumes() {
         first.fail_cancel.set(failures[0]);
         second.fail_cancel.set(failures[1]);
         log.borrow_mut().clear();
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             cancel_all([first.as_ref() as &dyn GestureRecognizer, second.as_ref()])
-        }))
+        })
         .expect_err("configured cancellation failure");
         let expected = if failures[0] { "first" } else { "second" };
         assert_eq!(
-            failure.downcast_ref::<String>().map(String::as_str),
+            failure
+                .payload()
+                .downcast_ref::<String>()
+                .map(String::as_str),
             Some(expected)
         );
         assert!(first.contact.current().is_none());
@@ -234,12 +236,15 @@ fn recognizer_set_preserves_first_failure_and_recovers() {
     first.fail_delivery.set(true);
     second.fail_delivery.set(true);
     let event = down(pointer(74));
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         set.dispatch(PointerDispatch::at_root(&event));
-    }))
+    })
     .expect_err("delivery failures");
     assert_eq!(
-        failure.downcast_ref::<String>().map(String::as_str),
+        failure
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str),
         Some("first")
     );
     assert_eq!(*log.borrow(), ["first", "second"]);
@@ -568,12 +573,15 @@ fn scale_clock_can_cancel_admission_and_preserve_reentrant_replacements() {
         let original =
             make_down_event_for_id(pointer(301), Offset::new(-200.0, 0.0), PointerKind::Touch)
                 .expect("finite original Down");
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             scale.add_pointer(PointerDispatch::at_root(&original));
-        }));
+        });
         if fail {
             let payload = result.expect_err("the original clock failure propagates");
-            assert_eq!(payload.downcast_ref::<&str>(), Some(&"scale clock failure"));
+            assert_eq!(
+                payload.payload().downcast_ref::<&str>(),
+                Some(&"scale clock failure")
+            );
         } else {
             result.expect("the clock can cancel through the public owner without a RefCell panic");
         }
@@ -645,13 +653,16 @@ fn diagnostic_panic_cannot_replace_first_delivery_failure_or_skip_a_peer() {
     let event = down(pointer(82));
     let failure =
         tracing::subscriber::with_default(DiagnosticPanic(diagnostic_calls.clone()), || {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 set.dispatch(PointerDispatch::at_root(&event));
-            }))
+            })
         })
         .expect_err("first delivery failure resumes");
     assert_eq!(
-        failure.downcast_ref::<String>().map(String::as_str),
+        failure
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str),
         Some("first")
     );
     assert_eq!(
@@ -800,16 +811,16 @@ fn public_recognizer_extension_contracts() {
     ];
     let mut first = None;
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(case)) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("public recognizer contract failed: {name}");
             if first.is_none() {
                 first = Some(payload);
             } else {
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
             }
         }
     }
     if let Some(payload) = first {
-        resume_unwind(payload);
+        payload.raise();
     }
 }

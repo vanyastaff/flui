@@ -84,13 +84,6 @@
 //! [`Lerp`]: flui_foundation::geometry::Lerp
 
 #![forbid(unsafe_code)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
 // Crate-local bars above the workspace lint table (a member using

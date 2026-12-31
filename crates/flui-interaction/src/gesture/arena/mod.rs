@@ -3251,9 +3251,9 @@ mod tests {
             ),
         ];
         for &(name, case) in cases {
-            if let Err(payload) = std::panic::catch_unwind(case) {
+            if let Err(payload) = flui_foundation::panic::catch(case) {
                 eprintln!("matrix case `{name}` failed");
-                std::panic::resume_unwind(payload);
+                payload.raise();
             }
         }
     }
@@ -3291,9 +3291,9 @@ mod tests {
             ("test_first_eager_winner_wins", test_first_eager_winner_wins),
         ];
         for &(name, case) in cases {
-            if let Err(payload) = std::panic::catch_unwind(case) {
+            if let Err(payload) = flui_foundation::panic::catch(case) {
                 eprintln!("matrix case `{name}` failed");
-                std::panic::resume_unwind(payload);
+                payload.raise();
             }
         }
     }
@@ -3331,10 +3331,10 @@ mod tests {
         arena.add(pointer, &loser);
         arena.close(pointer);
 
-        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             let candidate: Rc<dyn GestureArenaMember> = winner.clone();
             arena.resolve(pointer, Some(&candidate));
-        }));
+        });
 
         assert!(unwind.is_err(), "the earliest callback panic must resume");
         assert_eq!(

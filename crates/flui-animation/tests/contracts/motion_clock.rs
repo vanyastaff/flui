@@ -536,13 +536,13 @@ fn reduced_settle_retires_simulation_sources_after_delivery() {
         }));
         let mut clock = MotionClock::new();
         clock.set_override(MotionOverride::Reduce);
-        let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let settled = flui_foundation::panic::catch(|| {
             driver.tick_all(&clock.frame(Duration::ZERO));
-        }));
+        });
         assert_eq!(settled.is_err(), panic_listener || panic_drop);
         if let Err(payload) = settled {
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&if panic_listener {
                     "simulation listener panic"
                 } else {
@@ -742,13 +742,13 @@ fn reduced_settle_preserves_peer_delivery_and_reentrant_runs() {
         let mut other = peer.controller().forward().expect("peer run");
         let mut clock = MotionClock::new();
         clock.set_system_motion(MotionPreference::Reduce);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             driver.tick_all(&clock.frame(Duration::ZERO));
-        }));
+        });
         assert_eq!(result.is_err(), panic_first || panic_peer);
         if let Err(payload) = &result {
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&if panic_first {
                     "first settle callback panic"
                 } else {
@@ -1562,11 +1562,7 @@ fn finite_run_completes_once_after_gap(gap: Duration, playback: PlaybackRate) {
 
 fn panic_in_listener_keeps_the_clock_monotone() {
     use flui_foundation::Listenable;
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     let driver = VsyncDriver::new();
     let registry = driver.vsync().clone();
@@ -1589,15 +1585,12 @@ fn panic_in_listener_keeps_the_clock_monotone() {
     let _healthy_listener = healthy.controller().listen(Rc::new(move || {
         recorded.set(recorded.get() + 1);
     }));
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         driver.tick_all(&clock.frame(ms(250)));
-    }))
+    })
     .expect_err("listener failure crosses the frame boundary");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("first clock listener")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("first clock listener"));
+    drop(failure);
     assert_eq!(
         now_after(&mut clock, ms(100)),
         ms(250),

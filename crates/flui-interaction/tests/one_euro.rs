@@ -282,7 +282,7 @@ fn one_euro_admission_and_recovery() {
     ];
     let mut failures = Vec::new();
     for (name, case) in cases {
-        if std::panic::catch_unwind(*case).is_err() {
+        if flui_foundation::panic::catch(*case).is_err() {
             failures.push(*name);
         }
     }

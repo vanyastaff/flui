@@ -16,7 +16,6 @@
 //! panic itself still escapes to the caller.
 
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -145,16 +144,16 @@ fn async_future_poll_panic_closes_the_frame() {
         pending_before + 2
     );
 
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || {})
             .expect("live owner frame");
-    }))
+    })
     .expect_err("the panic must propagate");
 
     assert_recovered_from_panic(
         &scheduler,
-        &*payload,
+        payload.payload(),
         "async poll probe",
         frame_count_before,
         completion_future,
@@ -209,11 +208,11 @@ fn a_lone_panicking_task_requests_no_frame_after_the_abort() {
     let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
     let _panicking_token = owner.async_driver().spawn_local(Box::pin(PanicsOnPoll));
 
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || {})
             .expect("live owner frame");
-    }))
+    })
     .expect_err("the panic must propagate");
 
     assert_eq!(scheduler.phase(), SchedulerPhase::Idle);
@@ -229,11 +228,11 @@ fn post_frame_callbacks_run_in_the_clean_frame_after_a_panic() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
 
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || panic!("recovery probe"))
             .expect("live owner frame");
-    }));
+    });
 
     let post_frame_ran = Arc::new(AtomicUsize::new(0));
     let post_frame_ran_cb = Arc::clone(&post_frame_ran);
@@ -266,15 +265,15 @@ fn a_post_frame_callback_panic_still_resolves_completed_not_aborted() {
 
     scheduler.add_post_frame_callback(Box::new(|_timing| panic!("post-frame probe")));
 
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || {})
             .expect("live owner frame");
-    }))
+    })
     .expect_err("the post-frame callback's panic must still propagate");
 
     assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
+        payload.text(),
         Some("post-frame probe"),
         "the original panic must propagate"
     );
@@ -312,15 +311,15 @@ fn the_original_pipeline_panic_survives_a_panicking_completion_waker_during_abor
     let mut ctx = Context::from_waker(&panic_waker);
     assert!(Pin::new(&mut future).poll(&mut ctx).is_pending());
 
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || panic!("probe frame panic"))
             .expect("live owner frame")
-    }))
+    })
     .expect_err("a panic must still escape drive_frame");
 
     assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
+        payload.text(),
         Some("probe frame panic"),
         "the ORIGINAL pipeline panic must survive a panicking waker inside \
          abort_frame's own notify_frame_completion, not be displaced by it"
@@ -345,11 +344,11 @@ fn a_post_frame_panic_requests_the_frame_for_the_callbacks_behind_it() {
         tail.fetch_add(1, Ordering::SeqCst);
     }));
 
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || {})
             .expect("live owner frame");
-    }))
+    })
     .expect_err("the panic must propagate");
     assert_eq!(tail_ran.load(Ordering::SeqCst), 0, "the tail waits");
     assert!(

@@ -3,7 +3,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -129,7 +128,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| catch_unwind(*case).is_err())
+        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");
@@ -581,8 +580,8 @@ fn an_observer_panic_keeps_the_outcome_for_the_next_pass() {
         sink.borrow_mut().push((ticket, outcome));
     });
     let failure =
-        catch_unwind(AssertUnwindSafe(|| f.service())).expect_err("contained, then reported");
-    assert_eq!(panic_text(failure.as_ref()), "observer failed");
+        flui_foundation::panic::catch(|| f.service()).expect_err("contained, then reported");
+    assert_eq!(panic_text(failure.payload()), "observer failed");
     assert!(delivered.borrow().is_empty());
     f.service();
     assert_eq!(
@@ -612,8 +611,8 @@ fn an_observer_that_installs_a_replacement_then_panics_hands_over_the_head() {
             .replace(move |ticket, outcome| sink.borrow_mut().push((ticket, outcome)));
         panic!("after replacing");
     }));
-    let failure = catch_unwind(AssertUnwindSafe(|| f.service())).expect_err("reported");
-    assert_eq!(panic_text(failure.as_ref()), "after replacing");
+    let failure = flui_foundation::panic::catch(|| f.service()).expect_err("reported");
+    assert_eq!(panic_text(failure.payload()), "after replacing");
     assert_eq!(
         calls.get(),
         1,
@@ -655,8 +654,8 @@ fn a_replaced_observer_whose_drop_panics_does_not_stop_delivery() {
             .replace(move |ticket, outcome| sink.borrow_mut().push((ticket, outcome)));
     }));
     let failure =
-        catch_unwind(AssertUnwindSafe(|| f.service())).expect_err("the drop panic is reported");
-    assert_eq!(panic_text(failure.as_ref()), "observer capture dropped");
+        flui_foundation::panic::catch(|| f.service()).expect_err("the drop panic is reported");
+    assert_eq!(panic_text(failure.payload()), "observer capture dropped");
     let expected: Vec<_> = tickets
         .into_iter()
         .map(|ticket| (ticket, HapticOutcome::Submitted))
@@ -723,7 +722,7 @@ fn an_observer_panic_on_an_idle_presentation_is_retried_by_a_wake() {
         assert!(once.replace(true), "transient failure");
         sink.borrow_mut().push((ticket, outcome));
     });
-    let _ = catch_unwind(AssertUnwindSafe(|| f.service()));
+    let _ = flui_foundation::panic::catch(|| f.service());
     assert_eq!(
         f.host.next_wake(),
         Some(f.now()),
@@ -749,7 +748,7 @@ fn a_permanently_panicking_observer_stops_waking_after_the_bound() {
     });
     for _ in 0..3 {
         assert!(f.host.next_wake().is_some());
-        let _ = catch_unwind(AssertUnwindSafe(|| f.service()));
+        let _ = flui_foundation::panic::catch(|| f.service());
     }
     assert_eq!(calls.get(), 3);
     assert_eq!(
@@ -1002,9 +1001,9 @@ fn a_backend_panic_in_a_frame_keeps_every_other_request() {
             },
         )
         .collect();
-    let failure = catch_unwind(AssertUnwindSafe(|| host.frame_presented(host.frame_cut())))
+    let failure = flui_foundation::panic::catch(|| host.frame_presented(host.frame_cut()))
         .expect_err("the backend's panic propagates");
-    assert_eq!(panic_text(failure.as_ref()), "backend failed");
+    assert_eq!(panic_text(failure.payload()), "backend failed");
     RecoveryScope::boundary(|recovery| host.service(recovery));
     assert_eq!(
         *delivered.borrow(),
@@ -1037,8 +1036,8 @@ fn several_observers_each_receive_every_outcome_once() {
         sink.borrow_mut().push((ticket, outcome));
     });
     let second = f.observe();
-    let failure = catch_unwind(AssertUnwindSafe(|| f.service())).expect_err("reported");
-    assert_eq!(panic_text(failure.as_ref()), "first observer failed once");
+    let failure = flui_foundation::panic::catch(|| f.service()).expect_err("reported");
+    assert_eq!(panic_text(failure.payload()), "first observer failed once");
     assert!(
         second.borrow().is_empty(),
         "the failed pass ended at the head"
@@ -1064,7 +1063,7 @@ fn removing_an_observer_releases_the_head_it_held() {
     let failing = f.handle.observe(|_, _| panic!("always"));
     let healthy = f.observe();
     for _ in 0..3 {
-        let _ = catch_unwind(AssertUnwindSafe(|| f.service()));
+        let _ = flui_foundation::panic::catch(|| f.service());
     }
     f.service();
     assert_eq!(
@@ -1271,13 +1270,13 @@ fn reentrant_close_inside_deliver_finishes_final_delivery_for_all_observers() {
         host.frame_presented(host.frame_cut());
 
         let (result, log) = flui_testing::log_capture::capture(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 RecoveryScope::boundary(|recovery| host.service(recovery));
-            }))
+            })
         });
         let failure = result.expect_err("observer panic propagates");
         assert_eq!(
-            panic_text(failure.as_ref()),
+            panic_text(failure.payload()),
             "observer panicked after reentrant close"
         );
         assert!(
@@ -1378,12 +1377,12 @@ fn reentrant_close_inside_deliver_finishes_final_delivery_for_all_observers() {
             host_for_obs.frame_presented(cut1);
         });
 
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             RecoveryScope::boundary(|recovery| host.service(recovery));
-        }))
+        })
         .expect_err("actuator panic propagates");
         assert_eq!(
-            panic_text(failure.as_ref()),
+            panic_text(failure.payload()),
             "actuator panicked after deferred close"
         );
         assert_eq!(
@@ -1517,9 +1516,9 @@ fn submit_rechecks_state_after_refresh_period_and_rolls_back_on_request_frame_pa
     // Subcase 3: `request_frame` panics -> queued request is rolled back and never plays.
     {
         let f = fixture_with(|builder| builder.frame_requester(|| panic!("request_frame failed")));
-        let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             let _ = f.handle.perform(HapticFeedback::LightImpact, FRAME);
-        }));
+        });
         assert!(unwound.is_err());
         assert_eq!(
             f.host.next_wake(),
@@ -1588,13 +1587,13 @@ fn panicking_tracing_subscriber_in_close_withdraw_and_staged_drop_is_contained()
             panic!("observer failed in close");
         });
         let _ = resolved(&f, 1);
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&dispatch, || {
                 f.close();
             });
-        }))
+        })
         .expect_err("close preserves earlier observer failure");
-        assert_eq!(panic_text(failure.as_ref()), "observer failed in close");
+        assert_eq!(panic_text(failure.payload()), "observer failed in close");
         assert!(
             dropped.get(),
             "close must still retire observers when tracing::warn panics"
@@ -1606,16 +1605,16 @@ fn panicking_tracing_subscriber_in_close_withdraw_and_staged_drop_is_contained()
     {
         let f = fixture();
         let _ = resolved(&f, 2);
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&dispatch, || {
                 f.close();
             });
-        }))
+        })
         .expect_err("close reports tracing warn panic through recovery");
         assert!(
-            panic_text(failure.as_ref()).contains("tracing warn subscriber panicked"),
+            panic_text(failure.payload()).contains("tracing warn subscriber panicked"),
             "unexpected panic text: {}",
-            panic_text(failure.as_ref())
+            panic_text(failure.payload())
         );
     }
 
@@ -1682,14 +1681,14 @@ fn panicking_tracing_subscriber_in_close_withdraw_and_staged_drop_is_contained()
         let handle = host.handle();
         let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
         let _ = handle.perform(HapticFeedback::LightImpact, FRAME);
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&dispatch, || {
                 host.frame_presented(host.frame_cut());
             });
-        }))
+        })
         .expect_err("actuator panic must propagate cleanly without double-panic abort");
         assert_eq!(
-            panic_text(failure.as_ref()),
+            panic_text(failure.payload()),
             "actuator panicked after withdraw"
         );
     }

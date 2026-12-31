@@ -242,24 +242,19 @@ impl AnimationController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flui_foundation::panic::discard_payload;
     use std::time::Duration;
 
     #[test]
     fn delivering_guard_resets_delivering_flag_on_unwind() {
         let controller = AnimationController::builder(Duration::from_millis(100)).build();
         controller.inner.borrow_mut().delivering = true;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-        )]
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             let _guard = DeliveringGuard(&controller.inner);
             assert!(controller.inner.borrow().delivering);
             panic!("unwind inside delivery scope");
-        }));
+        });
         let payload = unwound.expect_err("closure panicked");
-        discard_payload(payload);
+        drop(payload);
         assert!(
             !controller.inner.borrow().delivering,
             "DeliveringGuard must clear delivering on unwind"

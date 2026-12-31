@@ -215,7 +215,7 @@ fn damping_ratio_refusal_does_not_unwind() {
             (1.0, value, 1.0, SimulationParameter::Stiffness),
             (1.0, 100.0, value, SimulationParameter::DampingRatio),
         ] {
-            let refused = std::panic::catch_unwind(|| {
+            let refused = flui_foundation::panic::catch(|| {
                 SpringDescription::with_damping_ratio(mass, stiffness, ratio)
             })
             .expect("invalid runtime spring parameters must return an error without unwinding");

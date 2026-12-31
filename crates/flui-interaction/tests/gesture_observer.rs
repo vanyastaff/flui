@@ -33,9 +33,9 @@ use flui_platform::input::pointer::CancelReason;
 
 fn run_rows(rows: &[(&str, fn())]) {
     for &(name, row) in rows {
-        if let Err(payload) = std::panic::catch_unwind(row) {
+        if let Err(payload) = flui_foundation::panic::catch(row) {
             eprintln!("row `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -843,11 +843,12 @@ fn a_failed_operation_still_reaches_observers() {
     let p = pointer(1);
     let _entry = arena.add(p, &winner);
     arena.close(p);
-    let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        arena.drain_deferred_resolutions()
-    }));
+    let drained = flui_foundation::panic::catch(|| arena.drain_deferred_resolutions());
     let payload = drained.expect_err("the winner's failure propagates");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"winner failure"));
+    assert_eq!(
+        payload.payload().downcast_ref::<&str>(),
+        Some(&"winner failure")
+    );
     assert_eq!(
         logged(&log),
         ["observed joined ?", "observed closed", "observed won ?"]
@@ -887,10 +888,13 @@ fn a_failing_clock_loses_no_committed_verdict() {
     entry.resolve(GestureDisposition::Accepted);
     log.borrow_mut().clear();
     clock.armed.store(true, Ordering::Relaxed);
-    let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| arena.close(p)));
+    let closed = flui_foundation::panic::catch(|| arena.close(p));
     clock.armed.store(false, Ordering::Relaxed);
     let payload = closed.expect_err("the clock's failure propagates");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"clock failure"));
+    assert_eq!(
+        payload.payload().downcast_ref::<&str>(),
+        Some(&"clock failure")
+    );
     assert_eq!(
         logged(&log),
         [
@@ -959,17 +963,17 @@ fn a_clock_failure_before_a_member_failure_is_the_one_raised() {
         }
         log.borrow_mut().clear();
         clock.armed.store(true, Ordering::Relaxed);
-        let decide = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let decide = flui_foundation::panic::catch(|| {
             if eager {
                 arena.close(p);
             } else {
                 entry.resolve(GestureDisposition::Accepted);
             }
-        }));
+        });
         clock.armed.store(false, Ordering::Relaxed);
         let payload = decide.expect_err("a failure propagates");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"clock failure"),
             "{name}: the earlier failure is raised"
         );

@@ -1,9 +1,5 @@
 //! Consumer contracts share one native integration test binary.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #[path = "cross_thread_lock.rs"]
 mod cross_thread_lock;
 
@@ -92,9 +88,9 @@ mod angle;
 pub(crate) fn run_table(cases: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failures.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failures.is_empty(), "failed numerical cases: {failures:?}");

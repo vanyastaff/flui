@@ -5,10 +5,6 @@
 //! Files stay in place so relative data paths keep working. Scaffolding
 //! shared across the modules lives in [`common`].
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 mod common;
 mod contract_matrices;
 
@@ -168,10 +164,10 @@ pub(crate) fn run_table(cases: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for &(name, case) in cases {
         if let Err(payload) =
-            std::panic::catch_unwind(|| flui_foundation::testing::child::part(name, case))
+            flui_foundation::panic::catch(|| flui_foundation::testing::child::part(name, case))
         {
             failures.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failures.is_empty(), "failed numerical cases: {failures:?}");

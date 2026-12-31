@@ -1657,15 +1657,15 @@ mod tests {
         });
 
         let outside = HitTestResult::new();
-        let panic = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let panic = flui_foundation::panic::catch(|| {
             lane.enter(|| {
                 tracker.update_with_motion(&event, PointerMotionKind::Hover, &outside);
             });
-        }));
+        });
 
         let payload = panic.expect_err("the first mouse callback panic must resume");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"first exit panic"),
             "a later payload cannot replace the first failure"
         );
@@ -1692,9 +1692,9 @@ mod tests {
             crate::ids::PointerId::try_from(1).expect("nonzero pointer"),
             PointerKind::Mouse,
         );
-        let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let panicked = flui_foundation::panic::catch(|| {
             let _override = tracker.override_cursor(pointer, CursorIcon::Grabbing);
-        }));
+        });
         assert!(
             panicked.is_err(),
             "panicking cursor callback must propagate from override_cursor"
@@ -1760,10 +1760,10 @@ mod tests {
             Some(&Cursor::Icon(CursorIcon::Pointer))
         );
 
-        let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let panicked = flui_foundation::panic::catch(|| {
             let _override = tracker.override_cursor(pointer, CursorIcon::Grabbing);
             panic!("drag callback failed");
-        }));
+        });
         assert!(panicked.is_err());
         assert_eq!(
             seen.borrow().last(),
@@ -1788,10 +1788,10 @@ mod tests {
         tracker_unobserved.set_cursor_change_callback(Rc::new(move |_pointer, cursor| {
             seen_u_cb.borrow_mut().push(cursor.clone());
         }));
-        let panicked = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let panicked = flui_foundation::panic::catch(|| {
             let _override = tracker_unobserved.override_cursor(pointer, CursorIcon::Grabbing);
             panic!("unobserved drag callback failed");
-        }));
+        });
         assert!(panicked.is_err());
         assert_eq!(
             seen_unobserved.borrow().last(),

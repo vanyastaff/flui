@@ -3,7 +3,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,7 +57,7 @@ const MOVE: TransferActions = TransferActions::MOVE;
 fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| catch_unwind(*case).is_err())
+        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");
@@ -1475,7 +1474,7 @@ fn a_drop_is_taken_with_all_its_target_asked_for() {
             );
             target.end(&f.source, before);
             let action = row.action;
-            let told = catch_unwind(AssertUnwindSafe(|| {
+            let told = flui_foundation::panic::catch(|| {
                 f.deliver(
                     f.presentation,
                     DragDropEvent::Dropped {
@@ -1484,7 +1483,7 @@ fn a_drop_is_taken_with_all_its_target_asked_for() {
                         position,
                     },
                 );
-            }));
+            });
             assert_eq!(told.is_err(), row.panics, "{}", row.what);
             target.end(&f.source, outstanding);
             target.end(&f.source, row.at_drop);
@@ -1786,7 +1785,7 @@ fn a_drop_is_judged_by_the_receiver_that_took_it() {
                     position,
                 },
             );
-            let dropped = catch_unwind(AssertUnwindSafe(|| {
+            let dropped = flui_foundation::panic::catch(|| {
                 f.deliver(
                     f.presentation,
                     DragDropEvent::Dropped {
@@ -1795,7 +1794,7 @@ fn a_drop_is_judged_by_the_receiver_that_took_it() {
                         position,
                     },
                 );
-            }));
+            });
             assert_eq!(dropped.is_err(), leaves.is_some(), "{what}");
             outer.end(&f.source, &[ends]);
             f.owner.tick(EventTime::from_nanos(1));
@@ -2033,9 +2032,7 @@ fn a_paste_whose_receiver_panics_ends_the_held_cut() {
             local: at(10.0),
             time: None,
         };
-        let pasted = catch_unwind(AssertUnwindSafe(|| {
-            drag_and_drop.paste(target.clone(), point)
-        }));
+        let pasted = flui_foundation::panic::catch(|| drag_and_drop.paste(target.clone(), point));
         assert!(pasted.is_err(), "the receiver's panic reaches the caller");
         assert_eq!(cut.outcome(), Some(DragOutcome::Cancelled));
         assert_eq!(
@@ -2085,10 +2082,10 @@ fn a_cancel_whose_observer_panics_keeps_the_first_failure() {
             )
             .expect("a valid drag starts");
         moved(&session, 10.0);
-        let payload = catch_unwind(AssertUnwindSafe(|| session.cancel()))
+        let payload = flui_foundation::panic::catch(|| session.cancel())
             .expect_err("the failure reaches the caller");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"receiver leave failure"),
             "the first failure is the one reported"
         );
@@ -2314,7 +2311,7 @@ fn a_panicking_hover_before_an_os_drop_still_concludes_it() {
                 position: Some(Point::new(5.0, 5.0)),
             },
         );
-        let dropped = catch_unwind(AssertUnwindSafe(|| {
+        let dropped = flui_foundation::panic::catch(|| {
             f.deliver(
                 f.presentation,
                 DragDropEvent::Dropped {
@@ -2323,7 +2320,7 @@ fn a_panicking_hover_before_an_os_drop_still_concludes_it() {
                     position: Some(Point::new(80.0, 5.0)),
                 },
             );
-        }));
+        });
         assert!(dropped.is_err(), "the receiver's panic reaches the caller");
         assert!(
             logged(&f.log).contains(&"B:left".to_owned()),
@@ -2351,7 +2348,7 @@ fn a_panicking_receiver_does_not_strand_the_others() {
         let session = f.start(Rc::clone(&w), AllowedActions::within(COPY));
         moved(&session, 10.0);
         *first.on_leave.borrow_mut() = Some(Box::new(|| panic!("receiver leave failure")));
-        let result = catch_unwind(AssertUnwindSafe(|| session.cancel()));
+        let result = flui_foundation::panic::catch(|| session.cancel());
         assert!(result.is_err(), "the first failure reaches the caller");
         let log = logged(&f.log);
         assert!(
@@ -2758,12 +2755,9 @@ fn a_withdrawal_that_fails_still_withdraws_the_other_answers() {
         f.source
             .fail_feedback
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let failure = catch_unwind(AssertUnwindSafe(|| f.owner.withdraw_unregistered_answers()))
+        let failure = flui_foundation::panic::catch(|| f.owner.withdraw_unregistered_answers())
             .expect_err("telling the OS fails");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("feedback failure")
-        );
+        assert_eq!(failure.text(), Some("feedback failure"));
         let feedback = f.source.feedback.borrow_mut().clone();
         for id in &ids {
             assert_eq!(
@@ -2821,12 +2815,9 @@ fn a_withdrawal_that_fails_in_a_tick_is_told_again() {
         f.source
             .fail_feedback
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let failure = catch_unwind(AssertUnwindSafe(|| f.owner.tick(time_at(10))))
+        let failure = flui_foundation::panic::catch(|| f.owner.tick(time_at(10)))
             .expect_err("telling the OS fails");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("feedback failure")
-        );
+        assert_eq!(failure.text(), Some("feedback failure"));
         assert_eq!(count(&f.log, "T:left"), 1, "{:?}", logged(&f.log));
         assert_eq!(withdrawals(), 1);
         assert_eq!(
@@ -2876,10 +2867,10 @@ fn a_move_the_os_never_heard_keeps_the_withdrawal_owed() {
                 .count()
         };
         fail_next();
-        catch_unwind(AssertUnwindSafe(|| f.owner.withdraw_unregistered_answers()))
+        let _ = flui_foundation::panic::catch(|| f.owner.withdraw_unregistered_answers())
             .expect_err("telling the OS fails");
         fail_next();
-        catch_unwind(AssertUnwindSafe(|| {
+        let _ = flui_foundation::panic::catch(|| {
             f.deliver(
                 f.presentation,
                 DragDropEvent::Moved {
@@ -2888,7 +2879,7 @@ fn a_move_the_os_never_heard_keeps_the_withdrawal_owed() {
                     position: Point::new(500.0, 500.0),
                 },
             );
-        }))
+        })
         .expect_err("the move's answer fails to reach the OS");
         let before = withdrawals();
         f.owner.withdraw_unregistered_answers();
@@ -2988,7 +2979,7 @@ fn a_receiver_panicking_in_spring_loading_is_contained() {
         session
             .pointer_moved(at(10.0), Some(time_at(0)))
             .expect("live");
-        let result = catch_unwind(AssertUnwindSafe(|| f.owner.tick(time_at(100))));
+        let result = flui_foundation::panic::catch(|| f.owner.tick(time_at(100)));
         assert!(result.is_err(), "the failure reaches the caller");
         assert_eq!(count(&f.log, "P:spring"), 1);
         assert_eq!(
@@ -3134,7 +3125,7 @@ fn autoscroll_frames_ask_innermost_first_until_one_scrolls() {
         session
             .pointer_moved(at(12.0), Some(time_at(80)))
             .expect("live");
-        let result = catch_unwind(AssertUnwindSafe(|| f.owner.tick(time_at(90))));
+        let result = flui_foundation::panic::catch(|| f.owner.tick(time_at(90)));
         assert!(result.is_err());
         assert_eq!(frames(&f.log), ["I:autoscroll 10ms", "O:autoscroll 10ms"]);
         session
@@ -3468,12 +3459,9 @@ fn an_os_end_whose_value_fails_to_drop_still_tells_the_observer() {
         } = enter_os(the_one_pending(f));
         drop(provider);
         drop(session);
-        let failure = catch_unwind(AssertUnwindSafe(|| on_end(OsDragEnd::Dropped(COPY))))
+        let failure = flui_foundation::panic::catch(|| on_end(OsDragEnd::Dropped(COPY)))
             .expect_err("the value's failure propagates");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("value dropped")
-        );
+        assert_eq!(failure.text(), Some("value dropped"));
         assert_eq!(
             count(
                 &f.log,
@@ -3505,7 +3493,7 @@ fn a_drop_whose_receiver_and_conclusion_fail_reports_the_receiver() {
                 position: Some(Point::new(5.0, 5.0)),
             },
         );
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             f.deliver(
                 f.presentation,
                 DragDropEvent::Dropped {
@@ -3514,12 +3502,9 @@ fn a_drop_whose_receiver_and_conclusion_fail_reports_the_receiver() {
                     position: None,
                 },
             );
-        }))
+        })
         .expect_err("the drop fails");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("drop failure")
-        );
+        assert_eq!(failure.text(), Some("drop failure"));
         assert_eq!(
             *f.source.concluded.borrow_mut(),
             [id],
@@ -5299,9 +5284,9 @@ fn escalation_pending_move_returns_escalating_and_release_clears_pending() {
         );
         assert_eq!(moved(&session, 10.0), MoveOutcome::Tracking(Some(COPY)));
         assert!(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = session.pointer_released(Offset::new(200.0, 10.0), None);
-            }))
+            })
             .is_err()
         );
         assert!(
@@ -5337,9 +5322,9 @@ fn panicking_cursor_in_start_does_not_leak_and_declined_paste_leave_panic_keeps_
             ))
             .hit_test(f.hit.clone());
         assert!(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = f.handle.start(start);
-            }))
+            })
             .is_err()
         );
         assert!(
@@ -5374,7 +5359,7 @@ fn panicking_cursor_in_start_does_not_leak_and_declined_paste_leave_panic_keeps_
         let held = drag_and_drop.hold(start, COPY).expect("held");
 
         assert!(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = drag_and_drop.paste(
                     decline_target,
                     DragPoint {
@@ -5383,7 +5368,7 @@ fn panicking_cursor_in_start_does_not_leak_and_declined_paste_leave_panic_keeps_
                         time: None,
                     },
                 );
-            }))
+            })
             .is_err()
         );
         assert_eq!(held.outcome(), None);
@@ -5454,9 +5439,9 @@ fn move_escalate_leave_hovered_and_accepting_gone_sync_phase_and_cursor() {
         fallible.fail.set(false);
 
         assert!(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = session.pointer_moved(at(60.0), None);
-            }))
+            })
             .is_err()
         );
         assert_eq!(
@@ -5522,9 +5507,9 @@ fn move_escalate_leave_hovered_and_accepting_gone_sync_phase_and_cursor() {
         );
 
         assert!(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = session.pointer_moved(at(60.0), None);
-            }))
+            })
             .is_err()
         );
         assert_eq!(
@@ -5577,9 +5562,9 @@ fn move_escalate_leave_hovered_and_accepting_gone_sync_phase_and_cursor() {
         shown.borrow_mut().clear();
 
         assert!(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = session.pointer_moved(Offset::new(200.0, 10.0), None);
-            }))
+            })
             .is_err()
         );
         assert_eq!(
@@ -5651,9 +5636,9 @@ fn move_escalate_leave_hovered_and_accepting_gone_sync_phase_and_cursor() {
         );
 
         assert!(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 f.owner.detach_presentation(sibling_pres);
-            }))
+            })
             .is_err()
         );
         assert_eq!(
@@ -6208,7 +6193,6 @@ fn multi_window_dropped_offer_exclusion_recheck_and_duplicate_dropped() {
 
 #[test]
 fn drag_cursor_handles_reentrant_show_hide_panic_and_superseded_token() {
-    use flui_foundation::panic::payload_text;
     use flui_interaction::drag::DragAndDrop;
     use flui_interaction::pointer::MouseTracker;
     use flui_platform::{
@@ -6393,11 +6377,11 @@ fn drag_cursor_handles_reentrant_show_hide_panic_and_superseded_token() {
         let session = dnd.start(start).expect("start drag");
         let _ = session.pointer_moved(Offset::new(75.0, 10.0), None);
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = session.pointer_moved(Offset::new(25.0, 10.0), None);
-        }));
+        });
         assert_eq!(
-            payload_text(failed.expect_err("cursor panic must unwind").as_ref()),
+            failed.expect_err("cursor panic must unwind").text(),
             Some("cursor-callback-panic")
         );
         drop(session);
@@ -6504,8 +6488,6 @@ fn drag_cursor_handles_reentrant_show_hide_panic_and_superseded_token() {
 
 #[test]
 fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() {
-    use flui_foundation::panic::payload_text;
-
     struct PanickingMeta {
         message: &'static str,
         drops: Rc<Cell<u32>>,
@@ -6710,11 +6692,11 @@ fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() 
                             position: Some(Point::new(10.0, 10.0)),
                         },
                     );
-                    catch_unwind(AssertUnwindSafe(|| {
+                    flui_foundation::panic::catch(|| {
                         let _ = f.owner.recheck_resting_offers(f.presentation, &mut |_, _| {
                             Some(make_panicking_entries(&drops))
                         });
-                    }))
+                    })
                 }
                 1 => {
                     let offer = f.text_offer();
@@ -6727,7 +6709,7 @@ fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() 
                             position: Some(Point::new(10.0, 10.0)),
                         },
                     );
-                    catch_unwind(AssertUnwindSafe(|| {
+                    flui_foundation::panic::catch(|| {
                         f.owner.deliver(
                             f.presentation,
                             DragDropEvent::Moved {
@@ -6737,7 +6719,7 @@ fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() 
                             },
                             &mut |_, _| Some(make_panicking_entries(&drops)),
                         );
-                    }))
+                    })
                 }
                 _ => {
                     struct MetaScene(Rc<Cell<u32>>);
@@ -6777,9 +6759,9 @@ fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() 
                             .observer(Rc::new(Observer(Rc::clone(&f.log)))),
                         )
                         .expect("start");
-                    let res = catch_unwind(AssertUnwindSafe(|| {
+                    let res = flui_foundation::panic::catch(|| {
                         let _ = session.pointer_moved(Offset::new(10.0, 10.0), None);
-                    }));
+                    });
                     assert_eq!(
                         count(&f.log, "observer:moved"),
                         1,
@@ -6789,7 +6771,7 @@ fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() 
                 }
             };
             let err = outcome.expect_err("first metadata panic must propagate without aborting");
-            assert_eq!(payload_text(err.as_ref()), Some("first-drag-meta"));
+            assert_eq!(err.text(), Some("first-drag-meta"));
             assert_eq!(
                 drops_check.get(),
                 2,
@@ -6874,9 +6856,9 @@ fn drag_owner_post_drop_quiescence_stop_coverage_and_hit_metadata_containment() 
             },
         );
 
-        let outcome = catch_unwind(AssertUnwindSafe(|| f.owner.stop()));
+        let outcome = flui_foundation::panic::catch(|| f.owner.stop());
         let err = outcome.expect_err("first callback panic during stop() must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("stop-leave-panic"));
+        assert_eq!(err.text(), Some("stop-leave-panic"));
         assert!(reentrant_refused.get());
         assert_eq!(
             count(&f.log, "UA:enter"),
@@ -7033,7 +7015,7 @@ fn a_lift_leaves_a_drag_that_is_not_its_own_in_the_window() {
 /// ```diff
 /// src/drag/lift.rs
 /// -        failure.invoke(|| observer.lifted());
-/// +        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer.lifted())));
+/// +        drop(flui_foundation::panic::catch((|| observer.lifted())));
 /// ```
 #[test]
 fn a_source_that_panics_at_the_lift_ends_its_drag() {
@@ -7056,9 +7038,12 @@ fn a_source_that_panics_at_the_lift_ends_its_drag() {
             .press(press)
             .observer(Rc::new(Panics(Rc::clone(&f.log))));
         let session = f.handle.start(start).expect("a valid drag starts");
-        let caught = catch_unwind(AssertUnwindSafe(|| lift(f, press).is_some()));
+        let caught = flui_foundation::panic::catch(|| lift(f, press).is_some());
         assert_eq!(
-            caught.expect_err("resumed").downcast_ref::<&str>(),
+            caught
+                .expect_err("resumed")
+                .payload()
+                .downcast_ref::<&str>(),
             Some(&"the source panics")
         );
         assert_eq!(logged(&f.log), ["ended Cancelled"]);
@@ -7081,7 +7066,7 @@ fn a_source_that_panics_at_the_lift_ends_its_drag() {
 /// ```diff
 /// src/drag/lift.rs
 /// -        let _ = first.contain(|| gestures.lift(press));
-/// +        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gestures.lift(press))));
+/// +        drop(flui_foundation::panic::catch((|| gestures.lift(press))));
 /// ```
 #[test]
 fn a_start_that_panics_in_the_arena_ends_its_drag() {
@@ -7130,11 +7115,14 @@ fn a_start_that_panics_in_the_arena_ends_its_drag() {
         let down = PointerEvent::Down(down.with_press(press));
         gestures.handle_pointer_event(&down, |_| HitTestResult::new());
 
-        let caught = catch_unwind(AssertUnwindSafe(|| {
+        let caught = flui_foundation::panic::catch(|| {
             f.owner.lift(f.presentation, press, &gestures).is_some()
-        }));
+        });
         assert_eq!(
-            caught.expect_err("resumed").downcast_ref::<&str>(),
+            caught
+                .expect_err("resumed")
+                .payload()
+                .downcast_ref::<&str>(),
             Some(&"the start panics")
         );
         assert_eq!(logged(&f.log), ["observer:ended Cancelled"]);

@@ -1116,7 +1116,7 @@ fn nonpositive_cubic_endpoint_slope() {
 /// Asserts that `make` panics, without running the payload's destructor
 /// outside the test's control.
 fn assert_panics<T>(what: &str, make: impl FnOnce() -> T + std::panic::UnwindSafe) {
-    let outcome = std::panic::catch_unwind(make);
+    let outcome = flui_foundation::panic::catch(make);
     assert!(outcome.is_err(), "{what}: `new` accepted invalid input");
 }
 

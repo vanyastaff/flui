@@ -358,9 +358,9 @@ pub(crate) fn local_marks_survive_a_failed_wake_and_coalesce() {
     let impact =
         flui_rendering::RenderUpdateImpact::PAINT | flui_rendering::RenderUpdateImpact::SEMANTICS;
     assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             handle.request_update(impact).expect("live attachment");
-        }))
+        })
         .is_err()
     );
 
@@ -547,12 +547,12 @@ pub(crate) fn local_drain_failure_preserves_the_phase_tail_and_next_frame() {
     log.captured_handle()
         .request_update(flui_rendering::RenderUpdateImpact::LAYOUT)
         .expect("admit layout and paint before their frame");
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owner.drain_pending_dirty();
-    }))
+    })
     .expect_err("canonical layout wake fails");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"local drain first failure")
     );
     assert!(
@@ -611,14 +611,16 @@ pub(crate) fn a_layout_mark_during_paint_is_diagnosed() {
     log.captured_handle()
         .mark_needs_paint()
         .expect("live attachment");
-    let painted =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.run_frame(&mut owner)));
+    let painted = flui_foundation::panic::catch(|| scene.run_frame(&mut owner));
 
     if cfg!(debug_assertions) {
         let Err(failure) = painted else {
             panic!("a debug build asserts against a layout mark during paint");
         };
-        let message = failure.downcast_ref::<String>().map_or("", String::as_str);
+        let message = failure
+            .payload()
+            .downcast_ref::<String>()
+            .map_or("", String::as_str);
         assert!(
             message.contains("requested layout during paint"),
             "unexpected panic: {message}"

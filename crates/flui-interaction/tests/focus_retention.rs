@@ -3,7 +3,6 @@
 //! later still destroys the captures (ADR-0127).
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
 
 use flui_interaction::__runtime::{CloseMode, close_focus};
@@ -356,13 +355,13 @@ fn commit_diagnostics_preserve_focus_round_and_queued_requests() {
             ));
         });
         let result = tracing::subscriber::with_default(CommitFocusDiagnostic, || {
-            catch_unwind(AssertUnwindSafe(|| first.request_focus()))
+            flui_foundation::panic::catch(|| first.request_focus())
         });
         COMMIT_DIAGNOSTIC.with(|slot| *slot.borrow_mut() = None);
         if diagnostic_fails || observer_fails {
             let payload = result.expect_err("failure resumes after committed rounds");
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&if diagnostic_fails {
                     "focus commit diagnostic failure"
                 } else {
@@ -663,17 +662,17 @@ fn directional_provider_failure_preserves_first_failure_and_recovery() {
                 assert!(!provider_fails, "first provider failure");
             })));
             let _ = nodes[0].request_focus();
-            let payload = catch_unwind(AssertUnwindSafe(|| navigate(&manager)))
+            let payload = flui_foundation::panic::catch(|| navigate(&manager))
                 .expect_err("failure propagates");
             assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
+                payload.text(),
                 Some(if provider_fails {
                     "first provider failure"
                 } else {
                     "competing provider retirement"
                 })
             );
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
             assert_eq!(drops.get(), 1, "the provider capture is destroyed once");
             assert!(
                 nodes[0].has_primary_focus(),
@@ -750,17 +749,17 @@ fn group_policy_replacement_preserves_failure_and_future_traversal() {
             TraversalEdgeBehavior::Stop,
         );
         let _ = nodes[0].request_focus();
-        let payload = catch_unwind(AssertUnwindSafe(|| manager.focus_next()))
+        let payload = flui_foundation::panic::catch(|| manager.focus_next())
             .expect_err("group failure propagates");
         assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
+            payload.text(),
             Some(if sorting_fails {
                 "first group sorting failure"
             } else {
                 "competing group retirement failure"
             })
         );
-        flui_foundation::panic::discard_payload(payload);
+        drop(payload);
         assert_eq!(drops.get(), 1, "the group policy capture is destroyed once");
         assert!(nodes[0].has_primary_focus());
         assert!(manager.focus_next());
@@ -906,15 +905,12 @@ fn subscription_withdrawal_propagates_the_capture_failure_and_recovers() {
     // unwinding — destructor panics during an unwind abort, and FLUI makes
     // no defence against them (ADR-0281) — so a withdrawal made inside an
     // unwind is not observable here and is not pinned.
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         drop(subscription);
-    }))
+    })
     .expect_err("the withdrawal propagates its capture destructor's failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("subscription capture")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("subscription capture"));
+    drop(failure);
     assert_eq!(drops.get(), 1, "the subscription capture is destroyed once");
     let calls = Rc::new(Cell::new(0));
     let observed = Rc::clone(&calls);
@@ -975,8 +971,8 @@ fn capture() -> (Rc<()>, Weak<()>) {
 }
 
 fn expect_failure(run: impl FnOnce()) {
-    let payload = catch_unwind(AssertUnwindSafe(run)).expect_err("the callback failure propagates");
-    flui_foundation::panic::discard_payload(payload);
+    let payload = flui_foundation::panic::catch(run).expect_err("the callback failure propagates");
+    drop(payload);
 }
 
 fn focus_listener_capture_dies_with_its_manager() {
@@ -1210,10 +1206,10 @@ fn assert_focus_notification_recovery(node_panics: bool, manager_panics: usize) 
         }));
     }
 
-    let payload = catch_unwind(AssertUnwindSafe(|| node.request_focus()))
+    let payload = flui_foundation::panic::catch(|| node.request_focus())
         .expect_err("the first listener failure propagates after the round");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&if node_panics {
             "first node failure"
         } else {
@@ -1284,9 +1280,9 @@ fn reentrant_listener_replacement_survives_a_failed_notification() {
     let _edges_listening = manager.listen(move |_, _| edge_log.borrow_mut().push("manager"));
 
     let payload =
-        catch_unwind(AssertUnwindSafe(|| node.request_focus())).expect_err("listener failed");
+        flui_foundation::panic::catch(|| node.request_focus()).expect_err("listener failed");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"reentrant listener failure")
     );
     assert_eq!(
@@ -1354,10 +1350,10 @@ fn assert_nested_close_preserves_observer_failure(panicking_retirement: bool) {
             manager_probe.upgrade().expect("live manager").close();
         }
     });
-    let payload = catch_unwind(AssertUnwindSafe(|| node.request_focus()))
+    let payload = flui_foundation::panic::catch(|| node.request_focus())
         .expect_err("earlier observer failure propagates");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"earlier observer failure")
     );
     assert!(manager.is_closed());
@@ -1456,11 +1452,11 @@ fn assert_queued_diagnostic_recovery(earlier_failure: bool) {
     });
     flui_testing::log_capture::disarm_interest_cache();
     let payload = tracing::subscriber::with_default(StaleFocusDiagnosticPanic, || {
-        catch_unwind(AssertUnwindSafe(|| first.request_focus()))
+        flui_foundation::panic::catch(|| first.request_focus())
     })
     .expect_err("first failure propagates after diagnostics and delivery");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&if earlier_failure {
             "earlier observer failure"
         } else {
@@ -1552,10 +1548,10 @@ fn assert_queued_retirement_recovery(earlier_failure: bool) {
             new.as_ref().map(|node| node.id()),
         ));
     });
-    let payload = catch_unwind(AssertUnwindSafe(|| first.request_focus()))
+    let payload = flui_foundation::panic::catch(|| first.request_focus())
         .expect_err("first failure propagates after queued retirement");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&if earlier_failure {
             "earlier observer failure"
         } else {
@@ -1667,10 +1663,10 @@ fn assert_queued_focus_recovery(from_node: bool, competing: bool) {
             new.as_ref().map(|node| node.id()),
         ));
     });
-    let payload = catch_unwind(AssertUnwindSafe(|| nodes[0].request_focus()))
+    let payload = flui_foundation::panic::catch(|| nodes[0].request_focus())
         .expect_err("first listener failure propagates after delivery");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"first queued focus failure")
     );
     let last_id = nodes[2].id();
@@ -1838,9 +1834,9 @@ fn caught_callback_failures_leave_captures_with_their_owner() {
     ];
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failed.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failed.is_empty(), "failed cases: {failed:?}");
@@ -1861,9 +1857,9 @@ fn manager_listener_withdrawal_preserves_a_caught_failure() {
     ];
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failed.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failed.is_empty(), "failed cases: {failed:?}");
@@ -1931,9 +1927,12 @@ fn manager_withdrawal_after_failure(withdrawal: usize) {
         later.borrow_mut().replace(listening);
     }
 
-    let failure = catch_unwind(AssertUnwindSafe(|| node.request_focus()))
+    let failure = flui_foundation::panic::catch(|| node.request_focus())
         .expect_err("first failure propagates");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first observer"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"first observer")
+    );
     assert_eq!(
         retired.get(),
         1,
@@ -1989,9 +1988,9 @@ fn scoped_global_key_registration_contracts() {
     ];
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failed.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failed.is_empty(), "failed cases: {failed:?}");
@@ -2185,9 +2184,9 @@ fn scoped_keys_retire_outside_borrows_and_recover() {
     let drops = Rc::new(Cell::new(0));
     let token = hostile_key_registration(&manager, Rc::clone(&drops));
     let failure =
-        catch_unwind(AssertUnwindSafe(|| drop(token))).expect_err("retirement panic propagates");
+        flui_foundation::panic::catch(|| drop(token)).expect_err("retirement panic propagates");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"key capture retirement")
     );
     assert_eq!(drops.get(), 1);
@@ -2202,12 +2201,15 @@ fn scoped_keys_preserve_an_active_unwind() {
     let manager = FocusManager::new();
     let drops = Rc::new(Cell::new(0));
     let token = hostile_key_registration(&manager, Rc::clone(&drops));
-    let failure = catch_unwind(AssertUnwindSafe(move || {
+    let failure = flui_foundation::panic::catch(move || {
         let _token = token;
         panic!("earlier unwind");
-    }))
+    })
     .expect_err("earlier unwind propagates");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"earlier unwind"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"earlier unwind")
+    );
     assert_eq!(
         drops.get(),
         1,
@@ -2247,9 +2249,12 @@ fn scoped_keys_preserve_a_caught_observer_failure() {
         drop(retired);
         panic!("competing observer");
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| node.request_focus()))
+    let failure = flui_foundation::panic::catch(|| node.request_focus())
         .expect_err("first observer propagates");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first observer"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"first observer")
+    );
     assert_eq!(
         drops.get(),
         1,
@@ -2291,11 +2296,12 @@ fn scoped_keys_can_withdraw_the_current_failing_callback() {
         }))
         .expect("live owner");
     *installed.borrow_mut() = Some(registration);
-    let failure = catch_unwind(AssertUnwindSafe(|| {
-        manager.dispatch_key_event(&key_event())
-    }))
-    .expect_err("callback failure propagates");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first key callback"));
+    let failure = flui_foundation::panic::catch(|| manager.dispatch_key_event(&key_event()))
+        .expect_err("callback failure propagates");
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"first key callback")
+    );
     assert_eq!(
         drops.get(),
         1,
@@ -2356,10 +2362,10 @@ fn nested_key_dispatch_after_focus_failure(key_panics: bool) {
             .expect("live owner")
             .dispatch_key_event(&key_event());
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| node.request_focus()))
+    let failure = flui_foundation::panic::catch(|| node.request_focus())
         .expect_err("first focus failure propagates");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"first focus observer")
     );
     assert_eq!(

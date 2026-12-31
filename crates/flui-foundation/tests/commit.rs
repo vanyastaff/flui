@@ -2,10 +2,9 @@
 //! the change owes runs after the borrow is released (ADR-0287).
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use flui_foundation::panic::{Obligation, PanicRecovery, commit, commit_into, payload_text};
+use flui_foundation::panic::{Obligation, PanicRecovery, commit, commit_into};
 use flui_foundation::testing::CountingWaker;
 use flui_foundation::{IdExhausted, TicketSource};
 
@@ -22,10 +21,6 @@ impl Drop for Destroyed {
             panic!("{message}");
         }
     }
-}
-
-fn caught_text(payload: &(dyn std::any::Any + Send)) -> Option<String> {
-    payload_text(payload).map(str::to_owned)
 }
 
 /// A queued call runs after the borrow ends and sees the committed state.
@@ -79,7 +74,7 @@ fn the_first_failure_propagates_after_every_item_ran() {
     let drops = Rc::new(Cell::new(0));
     let ran = Rc::new(Cell::new(0));
     let (counted, released) = (Rc::clone(&ran), Rc::clone(&drops));
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         commit(&cell, move |(), out| {
             out.call(|| panic!("first failure"));
             out.release(Destroyed {
@@ -88,9 +83,9 @@ fn the_first_failure_propagates_after_every_item_ran() {
             });
             out.call(move || counted.set(counted.get() + 1));
         });
-    }))
+    })
     .expect_err("the first failure propagates");
-    assert_eq!(caught_text(&*failure).as_deref(), Some("first failure"));
+    assert_eq!(failure.text(), Some("first failure"));
     assert_eq!(drops.get(), 1, "the released value was destroyed");
     assert_eq!(ran.get(), 1, "the call after both failures ran");
     assert!(cell.try_borrow_mut().is_ok(), "the cell is free again");
@@ -106,16 +101,16 @@ fn a_failing_calls_captures_are_destroyed_after_it() {
         drops: Rc::clone(&drops),
         fails: Some("capture failed"),
     };
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         commit(&cell, move |(), out| {
             out.call(move || {
                 let _ = &capture;
                 panic!("call failed");
             });
         });
-    }))
+    })
     .expect_err("the call's panic propagates");
-    assert_eq!(caught_text(&*failure).as_deref(), Some("call failed"));
+    assert_eq!(failure.text(), Some("call failed"));
     assert_eq!(drops.get(), 1, "the capture was destroyed");
 }
 
@@ -146,12 +141,12 @@ fn a_queued_failure_during_an_unwind_is_discarded() {
     let probe = CommitsWhileUnwinding {
         ran: Rc::clone(&ran),
     };
-    let failure = catch_unwind(AssertUnwindSafe(move || {
+    let failure = flui_foundation::panic::catch(move || {
         let _probe = probe;
         panic!("outer failure");
-    }))
+    })
     .expect_err("the outer failure propagates");
-    assert_eq!(caught_text(&*failure).as_deref(), Some("outer failure"));
+    assert_eq!(failure.text(), Some("outer failure"));
     assert_eq!(ran.get(), 1, "the call after the failed one ran");
 }
 
@@ -165,7 +160,7 @@ fn a_failed_mutation_wakes_and_runs_no_call() {
     let ran = Rc::new(Cell::new(0));
     let drops = Rc::new(Cell::new(0));
     let (counted, captured, released) = (Rc::clone(&ran), Rc::clone(&drops), Rc::clone(&drops));
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         commit(&cell, move |state, out| {
             *state = 1;
             let capture = Destroyed {
@@ -183,9 +178,9 @@ fn a_failed_mutation_wakes_and_runs_no_call() {
             });
             panic!("mutation failed");
         });
-    }))
+    })
     .expect_err("the mutation's panic propagates");
-    assert_eq!(caught_text(&*failure).as_deref(), Some("mutation failed"));
+    assert_eq!(failure.text(), Some("mutation failed"));
     assert_eq!(
         ran.get(),
         0,
@@ -204,14 +199,14 @@ fn a_failed_mutation_wakes_and_runs_no_call() {
 /// panics with `BUG:`, and the cell is usable afterwards.
 fn a_reentrant_commit_panics_with_bug() {
     let cell = RefCell::new(0_u32);
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         commit(&cell, |_, _| commit(&cell, |state, _| *state = 1));
-    }))
+    })
     .expect_err("the nested commit is refused");
     assert!(
-        caught_text(&*failure).is_some_and(|text| text.starts_with("BUG: ")),
+        failure.text().is_some_and(|text| text.starts_with("BUG: ")),
         "{:?}",
-        caught_text(&*failure)
+        failure.text()
     );
     assert_eq!(commit(&cell, |state, _| *state), 0, "the cell is unchanged");
 }
@@ -236,9 +231,9 @@ fn commit_into_keeps_an_earlier_failure_first() {
         panic!("failed mutation")
     });
     assert_eq!(refused, None);
-    let resumed = catch_unwind(AssertUnwindSafe(|| recovery.finish()))
+    let resumed = flui_foundation::panic::catch(|| recovery.finish())
         .expect_err("the earlier failure resumes");
-    assert_eq!(caught_text(&*resumed).as_deref(), Some("earlier failure"));
+    assert_eq!(resumed.text(), Some("earlier failure"));
 }
 
 /// An obligation dropped without `discharge` is owed again; one raised
@@ -249,13 +244,13 @@ fn an_obligation_is_owed_until_discharged() {
     assert!(!owed.get(), "a take that finds nothing owed raises nothing");
 
     owed.set(true);
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         let _delivery = Obligation::take(&owed).expect("owed");
         assert!(!owed.get(), "the flag is cleared while the delivery runs");
         panic!("delivery failed");
-    }))
+    })
     .expect_err("the delivery fails");
-    assert_eq!(caught_text(&*failure).as_deref(), Some("delivery failed"));
+    assert_eq!(failure.text(), Some("delivery failed"));
     assert!(owed.get(), "a failed delivery is owed again");
 
     Obligation::take(&owed).expect("owed").discharge();

@@ -7,7 +7,6 @@
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroU8,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     time::Duration,
 };
@@ -1014,10 +1013,10 @@ fn a_close_tells_regions_as_it_tells_arena_members() {
                         .handle_pointer_event(&moved(1, at(1.0, 0.0), PointerKind::Touch), |_| {
                             HitTestResult::new()
                         });
-                    let ended = catch_unwind(AssertUnwindSafe(|| {
+                    let ended = flui_foundation::panic::catch(|| {
                         bed.binding
                             .handle_pointer_event(&up(1, at(1.0, 0.0)), |_| HitTestResult::new());
-                    }));
+                    });
                     assert_eq!(ended.is_err(), row == Row::TurnedPreserving, "{row:?}");
                 });
             }
@@ -1232,9 +1231,9 @@ fn a_panicking_outside_callback_leaves_the_registry_usable() {
     let calm = bed.region("calm");
     let panicking = bed.region("panicking");
     panicking.on_deliver(|_, _| std::panic::panic_any("an outside callback panics"));
-    let failed = catch_unwind(AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         bed.send(&down(1, at(0.0, 0.0)), &path([]));
-    }));
+    });
     assert!(
         failed.is_err(),
         "the region's panic resumes after the binding's work"

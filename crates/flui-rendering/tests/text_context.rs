@@ -975,7 +975,6 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
     use flui_painting::TextSizing;
     use flui_rendering::PipelineCell;
     use std::cell::RefCell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -1066,11 +1065,11 @@ fn numeric_sizing_commits_every_measurement_before_reentrant_wake() {
         let update = cell
             .with_mut(|owner| owner.set_text_sizing(TextSizing::linear(2.0).expect("valid scale")))
             .expect("measurement wake");
-        let outcome = catch_unwind(AssertUnwindSafe(|| update.notify()));
+        let outcome = flui_foundation::panic::catch(|| update.notify());
         if fail_wake {
             let failure = outcome.expect_err("wake failure remains authoritative");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&"deferred sizing wake failure")
             );
         } else {
@@ -1104,7 +1103,6 @@ fn numeric_sizing_retains_wake_capture_across_last_owner_release() {
     use flui_painting::TextSizing;
     use flui_rendering::{PipelineCell, pipeline::WeakPipelineCell};
     use std::cell::RefCell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -1177,7 +1175,7 @@ fn numeric_sizing_retains_wake_capture_across_last_owner_release() {
             0,
             "pending notification owns the capture"
         );
-        let outcome = catch_unwind(AssertUnwindSafe(|| update.notify()));
+        let outcome = flui_foundation::panic::catch(|| update.notify());
         if invocation_fails || retirement_fails {
             let failure = outcome.expect_err("first failure propagates after custody settles");
             let expected = if invocation_fails {
@@ -1185,7 +1183,7 @@ fn numeric_sizing_retains_wake_capture_across_last_owner_release() {
             } else {
                 "deferred capture retirement failure"
             };
-            assert_eq!(failure.downcast_ref::<&str>(), Some(&expected));
+            assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&expected));
         } else {
             outcome.expect("healthy invocation and retirement");
         }
@@ -2041,11 +2039,11 @@ fn font_change_failure_case(
             None,
             "failed wake delivery does not invalidate the committed font update"
         );
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recovery.finish()))
+        flui_foundation::panic::catch(|| recovery.finish())
     } else {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             owner.drain_pending_dirty();
-        }))
+        })
     };
     drop(diagnostics);
     let failure = failure.expect_err("the admitted font update reaches its failing callout");
@@ -2055,7 +2053,7 @@ fn font_change_failure_case(
         "font-generation wake failure"
     };
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&expected_failure),
         "a later wake failure cannot replace the first diagnostic failure"
     );
@@ -2131,7 +2129,7 @@ fn font_change_contract() {
     ];
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(

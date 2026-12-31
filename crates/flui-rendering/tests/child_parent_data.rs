@@ -3,7 +3,6 @@
 //! takes it.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Offset, Size};
@@ -153,9 +152,9 @@ fn a_child_keeps_the_parent_data_its_parent_left_it() {
         probe.then.set(Some(then));
         let (mut owner, host, child) = host_over_a_leaf(probe.shares());
 
-        match catch_unwind(AssertUnwindSafe(|| owner.layout_pass().run_layout())) {
+        match flui_foundation::panic::catch(|| owner.layout_pass().run_layout()) {
             Ok(_) => {}
-            Err(payload) => flui_foundation::panic::discard_payload(payload),
+            Err(payload) => drop(payload),
         }
         assert_eq!(
             offset_of(&owner, child),

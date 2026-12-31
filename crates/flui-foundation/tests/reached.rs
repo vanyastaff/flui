@@ -1,7 +1,5 @@
 //! `Reached`: a value is read only where its making was marked (ADR-0594).
 
-use std::panic::catch_unwind;
-
 use flui_foundation::reached::Reached;
 
 /// Red-check: `expect_marked` lets every reader through.
@@ -15,7 +13,7 @@ use flui_foundation::reached::Reached;
 fn a_value_read_before_its_making_is_marked_is_refused_aloud() {
     static MADE: Reached = Reached::new();
 
-    let read = catch_unwind(|| MADE.expect_marked());
+    let read = flui_foundation::panic::catch(|| MADE.expect_marked());
     assert!(read.is_err(), "nothing was marked, so nothing may be read");
 
     MADE.mark();

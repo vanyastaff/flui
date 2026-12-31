@@ -176,9 +176,9 @@ fn drag_lifecycle_contracts() {
             axial_fling_limits_read_the_drag_axis,
         ),
     ] {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("drag contract {name} failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -300,7 +300,7 @@ fn axial_fling_limits_read_the_drag_axis() {
     // Each row reports on its own, so one failing row cannot hide another.
     let mut failed = Vec::new();
     for (name, builder, velocity, to_root, fling) in rows {
-        let row = std::panic::catch_unwind(|| fling_row(builder, velocity, to_root, fling));
+        let row = flui_foundation::panic::catch(|| fling_row(builder, velocity, to_root, fling));
         if row.is_err() {
             failed.push(name);
         }
@@ -466,11 +466,11 @@ fn continuation_cancel_commits_before_reentry_and_retains_the_first_failure() {
         .expect("finite move");
         drag.handle_event(PointerDispatch::at_root(&crossing));
         assert_eq!(starts.get(), 1);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drag.cancel()));
+        let result = flui_foundation::panic::catch(|| drag.cancel());
         if callback_panics {
             let payload = result.expect_err("first failure resumes after sequence retirement");
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&"continuation terminal callback")
             );
         } else {

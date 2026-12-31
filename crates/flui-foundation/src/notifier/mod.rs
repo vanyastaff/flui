@@ -774,13 +774,9 @@ mod tests {
             fired_3c.store(true, Ordering::SeqCst);
         }));
 
-        let failure =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notifier.notify_listeners()))
-                .expect_err("first failure propagates after the healthy tail");
-        assert_eq!(
-            crate::panic::payload_text(&*failure),
-            Some("intentional test panic")
-        );
+        let failure = crate::panic::catch(|| notifier.notify_listeners())
+            .expect_err("first failure propagates after the healthy tail");
+        assert_eq!(failure.text(), Some("intentional test panic"));
 
         assert!(
             fired_2.load(Ordering::SeqCst),

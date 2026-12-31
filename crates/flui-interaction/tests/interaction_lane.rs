@@ -23,7 +23,6 @@ fn router_registration_reentry_keeps_fresh_work_for_the_next_event() {
     };
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
     };
     for global in [false, true] {
@@ -65,11 +64,12 @@ fn router_registration_reentry_keeps_fresh_work_for_the_next_event() {
             }
             let event =
                 make_move_event_for_id(pointer, Offset::ZERO, PointerKind::Touch).expect("motion");
-            let result = catch_unwind(AssertUnwindSafe(|| router.route(&event)));
+            let result = flui_foundation::panic::catch(|| router.route(&event));
             if fails {
                 assert_eq!(
                     result
                         .expect_err("first callback failure")
+                        .payload()
                         .downcast_ref::<&str>(),
                     Some(&"router replacement first failure")
                 );
@@ -133,17 +133,14 @@ fn router_mutation_diagnostics_observe_committed_unborrowed_state() {
         ids::PointerId,
         pointer::{PointerRouteHandler, PointerRouter},
     };
-    use std::{
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::rc::Rc;
     for global in [false, true] {
         let router = Rc::new(PointerRouter::new());
         let pointer = PointerId::try_from(1_u64).expect("pointer");
         let handler: PointerRouteHandler = Rc::new(|_| {});
         ROUTER_DIAGNOSTIC.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&router)));
         let result = tracing::subscriber::with_default(RouterDiagnosticRead, || {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 if global {
                     router.add_global_handler(Rc::clone(&handler));
                     assert!(router.remove_global_handler(&handler));
@@ -151,7 +148,7 @@ fn router_mutation_diagnostics_observe_committed_unborrowed_state() {
                     router.add_route(pointer, Rc::clone(&handler));
                     assert!(router.remove_route(pointer, &handler));
                 }
-            }))
+            })
         });
         ROUTER_DIAGNOSTIC.with(|slot| *slot.borrow_mut() = None);
         assert!(
@@ -457,12 +454,12 @@ fn captures_are_destroyed_in_order_whichever_of_them_panics() {
                 })
             })
             .expect("the lane is entered");
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let payload = flui_foundation::panic::catch(|| {
                 owner.withdraw_targets_since(mark);
-            }))
+            })
             .expect_err("the panic goes on");
             assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
+                payload.text(),
                 Some(format!("capture {} cannot be dropped", round % KINDS).as_str())
             );
             assert_eq!(*destroyed.borrow(), Vec::from_iter(0..KINDS), "{round}");
@@ -505,7 +502,6 @@ fn a_close_without_a_lane_lasts_until_its_custody_retires() {
     use flui_interaction::__runtime::{
         CloseMode, presentation_dispatch, retire_dispatch, withdraw_dispatch,
     };
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let lane = InteractionLane::try_new().expect("lane");
     let owner = presentation_dispatch(&lane.dispatch_handle());
@@ -516,13 +512,13 @@ fn a_close_without_a_lane_lasts_until_its_custody_retires() {
             panics: true,
             destroyed: std::rc::Rc::default(),
         };
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             owner
                 .register_pointer(move |_| {
                     let _ = &captured;
                 })
                 .map(|_| ())
-        }))
+        })
     };
     let custody = withdraw_dispatch(&owner, CloseMode::PreservingFailure)
         .expect("a close without a lane has a custody");
@@ -531,7 +527,7 @@ fn a_close_without_a_lane_lasts_until_its_custody_retires() {
         Err(InteractionDispatchError::OwnerGone)
     );
     retire_dispatch(custody, CloseMode::PreservingFailure);
-    offer().expect_err("after the close, the panic of a refused handler goes on");
+    let _ = offer().expect_err("after the close, the panic of a refused handler goes on");
 }
 
 /// What tells the axis of a scroll target goes when the target takes it back,
@@ -606,14 +602,11 @@ fn a_mark_withdraws_what_its_owner_registered_since() {
             assert_eq!(registered, Ok(kinds));
         }
 
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             owner.withdraw_targets_since(mark);
-        }))
+        })
         .expect_err("the panic goes on");
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("the capture cannot be dropped")
-        );
+        assert_eq!(payload.text(), Some("the capture cannot be dropped"));
 
         assert_eq!(Rc::strong_count(&since) - 1, 0);
         assert_eq!(Rc::strong_count(&before) - 1, kinds);
@@ -757,9 +750,9 @@ fn explicit_pointer_capture_contract() {
         ),
     ];
     for &(name, row) in rows {
-        if let Err(payload) = std::panic::catch_unwind(row) {
+        if let Err(payload) = flui_foundation::panic::catch(row) {
             eprintln!("capture contract row `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -986,7 +979,6 @@ fn assert_capture_wake_failure(active_unwind: bool) {
     };
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
     };
 
@@ -1031,16 +1023,16 @@ fn assert_capture_wake_failure(active_unwind: bool) {
             path
         });
         let token = held.borrow_mut().take().expect("retained token");
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             if active_unwind {
                 let _capture = token;
                 panic!("earlier capture failure");
             }
             drop(token);
-        }))
+        })
         .expect_err("wake failure or earlier unwind propagates");
         assert_eq!(
-            flui_foundation::panic::payload_text(&*failed),
+            failed.text(),
             Some(if active_unwind {
                 "earlier capture failure"
             } else {
@@ -1270,15 +1262,10 @@ fn assert_capture_route(case: CaptureCase) {
                 Some(&(2, "down")),
                 "release runs no event callback inline"
             );
-            let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                binding.flush_pending_moves()
-            }));
+            let drained = flui_foundation::panic::catch(|| binding.flush_pending_moves());
             if fails {
                 let payload = drained.expect_err("loss failure propagates after mandatory cleanup");
-                assert_eq!(
-                    flui_foundation::panic::payload_text(&*payload),
-                    Some("first capture loss failure")
-                );
+                assert_eq!(payload.text(), Some("first capture loss failure"));
             } else {
                 drained.expect("healthy release");
             }
@@ -1680,10 +1667,10 @@ fn binding_input_contract_matrix() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(|| child::part(name, case)) {
+        if let Err(payload) = flui_foundation::panic::catch(|| child::part(name, case)) {
             failures.push(format!(
                 "{name}: {}",
-                flui_foundation::panic::payload_text(&*payload).unwrap_or("unknown failure")
+                payload.text().unwrap_or("unknown failure")
             ));
         }
     }
@@ -1698,7 +1685,6 @@ fn assert_hover_path_retirement(callback_fails: bool, failing_metadata: usize) {
     use flui_interaction::{binding::GestureBinding, ids::PointerId, pointer::HitTestResult};
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
         sync::{
             Arc,
@@ -1792,11 +1778,11 @@ fn assert_hover_path_retirement(callback_fails: bool, failing_metadata: usize) {
             "hover delivery is queued until the owner frame"
         );
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        let outcome = catch_unwind(AssertUnwindSafe(|| binding.flush_pending_moves()));
+        let outcome = flui_foundation::panic::catch(|| binding.flush_pending_moves());
         if callback_fails {
             let first = outcome.expect_err("the public callback failed");
             assert_eq!(
-                first.downcast_ref::<&str>().copied(),
+                first.payload().downcast_ref::<&str>().copied(),
                 Some("first hover callback failure")
             );
             assert_eq!(
@@ -1807,7 +1793,7 @@ fn assert_hover_path_retirement(callback_fails: bool, failing_metadata: usize) {
         } else if failing_metadata != 0 {
             let first = outcome.expect_err("metadata retirement failed after healthy delivery");
             assert_eq!(
-                first.downcast_ref::<&str>().copied(),
+                first.payload().downcast_ref::<&str>().copied(),
                 Some("later hover metadata retirement failure")
             );
             assert_eq!(
@@ -1880,7 +1866,6 @@ fn assert_queued_hover_retirement(mismatch: bool, failing_metadata: usize) {
     use flui_platform::input::pointer::{PointerButtons, PointerMove, PointerRole};
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
         sync::{
             Arc,
@@ -1956,16 +1941,16 @@ fn assert_queued_hover_retirement(mismatch: bool, failing_metadata: usize) {
             path
         });
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             binding.handle_pointer_event(&packet(30.0, mismatch), |_| HitTestResult::new());
-        }));
+        });
         if failing_metadata == 0 {
             outcome.expect("healthy outgoing path retirement");
             assert_eq!(drops.load(Ordering::SeqCst), 2);
         } else {
             let first = outcome.expect_err("outgoing metadata retirement failed");
             assert_eq!(
-                first.downcast_ref::<&str>().copied(),
+                first.payload().downcast_ref::<&str>().copied(),
                 Some("queued hover metadata retirement failure")
             );
             assert_eq!(
@@ -2167,11 +2152,7 @@ fn assert_lifecycle_snapshot_preserves_replacement(device_removed: bool, competi
     };
     use flui_interaction::{binding::GestureBinding, ids::PointerId, pointer::HitTestResult};
     use flui_platform::{EventTime, input::pointer::PointerDeviceChange};
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     fn contact_event(pointer: PointerId, device: DeviceId, up: bool, time: u64) -> PointerEvent {
         let mut event = if up {
@@ -2251,7 +2232,7 @@ fn assert_lifecycle_snapshot_preserves_replacement(device_removed: bool, competi
     binding.handle_pointer_event(&contact_event(third, old_device, false, 15_000_000), |_| {
         HitTestResult::new()
     });
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         if device_removed {
             let event = PointerEvent::DeviceRemoved(PointerDeviceChange::new(
                 old_device,
@@ -2262,13 +2243,10 @@ fn assert_lifecycle_snapshot_preserves_replacement(device_removed: bool, competi
         } else {
             binding.cancel_active_pointers();
         }
-    }));
+    });
     if competing {
         let payload = result.expect_err("first cancellation failure propagates after cleanup");
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
-            Some("first lifecycle cancellation failure")
-        );
+        assert_eq!(payload.text(), Some("first lifecycle cancellation failure"));
     } else {
         result.expect("healthy lifecycle cleanup");
     }
@@ -3241,11 +3219,7 @@ fn assert_signal_claim_delivery(route: SignalRoute, competing: bool) {
         ids::PointerId,
         pointer::{EventPropagation, HitTestResult},
     };
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     let lane = InteractionLane::try_new().expect("lane");
     let handle = lane.dispatch_handle();
@@ -3315,12 +3289,12 @@ fn assert_signal_claim_delivery(route: SignalRoute, competing: bool) {
                 |_| path.clone(),
             );
         }
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             binding.handle_pointer_event(&signal, |_| path.clone());
-        }))
+        })
         .expect_err("pointer listener failure propagates");
         assert_eq!(
-            flui_foundation::panic::payload_text(&*failure),
+            failure.text(),
             Some("pointer listener first failure"),
             "the first failure remains authoritative"
         );
@@ -3653,11 +3627,7 @@ fn assert_signal_claim_retirement(competing: bool, native: bool) {
             PointerSource, ScrollPhase,
         },
     };
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     struct RetiredCapture;
     impl Drop for RetiredCapture {
@@ -3746,12 +3716,12 @@ fn assert_signal_claim_retirement(competing: bool, native: bool) {
         let mut selected_path = HitTestResult::new();
         selected_path.add(hit_entry(observer));
         selected_path.add(entry(1, selected));
-        let payload = catch_unwind(AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             binding.handle_pointer_event(&packet(ScrollPhase::Began), |_| selected_path.clone());
-        }))
+        })
         .expect_err("capture retirement propagates after consumption");
         assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
+            payload.text(),
             Some(if competing {
                 "scroll observer first failure"
             } else {
@@ -3838,11 +3808,7 @@ fn native_staged_retirement_preserves_delivery_and_failure() {
             PointerPosition, PointerSource,
         },
     };
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     for replacement in [false, true] {
         for competing in [false, true] {
@@ -3907,17 +3873,17 @@ fn native_staged_retirement_preserves_delivery_and_failure() {
                 path.add(HitTestEntry::new(RenderId::new(1)).pan_zoom_target(winner));
                 path.add(HitTestEntry::new(RenderId::new(2)).pan_zoom_target(loser));
                 binding.handle_pointer_event(&packet(PanZoomPhase::Start), |_| path.clone());
-                let first = catch_unwind(AssertUnwindSafe(|| binding.handle_pointer_event(
-                    &if replacement { packet(PanZoomPhase::Start) } else { update() }, |_| path.clone())));
-                assert_eq!(first.expect_err("retirement failure").downcast_ref::<&str>(),
+                let first = flui_foundation::panic::catch(|| binding.handle_pointer_event(
+                    &if replacement { packet(PanZoomPhase::Start) } else { update() }, |_| path.clone()));
+                assert_eq!(first.expect_err("retirement failure").payload().downcast_ref::<&str>(),
                     Some(&"losing native retirement failure"), "the earliest failure remains authoritative");
                 if replacement {
                     assert_eq!(staged_starts.get(), 2,
                         "retirement of the replaced Start must not erase delivery of the new admitted Start");
-                    let next = catch_unwind(AssertUnwindSafe(||
-                        binding.handle_pointer_event(&update(), |_| path.clone())));
+                    let next = flui_foundation::panic::catch(||
+                        binding.handle_pointer_event(&update(), |_| path.clone()));
                     if competing {
-                        assert_eq!(next.expect_err("winner failure").downcast_ref::<&str>(),
+                        assert_eq!(next.expect_err("winner failure").payload().downcast_ref::<&str>(),
                             Some(&"winning native callback failure"));
                     } else { next.expect("new Start update"); }
                 }
@@ -3947,7 +3913,6 @@ fn native_cancellation_destroys_captures_after_prior_capture_failure() {
     };
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
     };
 
@@ -4020,11 +3985,12 @@ fn native_cancellation_destroys_captures_after_prior_capture_failure() {
                         binding.cancel_active_pointers();
                     }
                 };
-                let result = catch_unwind(AssertUnwindSafe(cancel));
+                let result = flui_foundation::panic::catch(cancel);
                 if fail_capture {
                     assert_eq!(
                         result
                             .expect_err("earlier capture loss propagates")
+                            .payload()
                             .downcast_ref::<&str>(),
                         Some(&"capture loss before native cancellation")
                     );
@@ -4073,11 +4039,7 @@ fn native_claim_prior_observation_failure_destroys_captures() {
             PointerPosition, PointerSource,
         },
     };
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     struct Capture(Rc<Cell<usize>>);
     impl Drop for Capture {
@@ -4177,12 +4139,15 @@ fn native_claim_prior_observation_failure_destroys_captures() {
             );
             path.add(HitTestEntry::new(RenderId::new(2)).pan_zoom_target(loser));
             binding.handle_pointer_event(&packet(PanZoomPhase::Start), |_| path.clone());
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&update(), |_| path.clone());
-            }));
+            });
             if observer_failure {
                 assert_eq!(
-                    result.expect_err("observer failure").downcast_ref::<&str>(),
+                    result
+                        .expect_err("observer failure")
+                        .payload()
+                        .downcast_ref::<&str>(),
                     Some(&"native observer first failure")
                 );
             } else {
@@ -4250,7 +4215,6 @@ fn native_cached_actor_reentry_preserves_new_generation(
     };
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
     };
 
@@ -4319,15 +4283,15 @@ fn native_cached_actor_reentry_preserves_new_generation(
             assert_eq!((starts.get(), updates.get()), (1, 1), "cached consumer established");
             armed.set(true);
             let outer = if repeated_start { packet(PanZoomPhase::Start) } else { update() };
-            let result = catch_unwind(AssertUnwindSafe(|| binding.handle_pointer_event(&outer, |_| {
+            let result = flui_foundation::panic::catch(|| binding.handle_pointer_event(&outer, |_| {
                 if !observer_reentry && armed.replace(false) {
                     binding.handle_pointer_event(&packet(PanZoomPhase::Start), |_| geometry.clone());
                     assert!(!fail, "cached native observation reentry failure");
                 }
                 geometry.clone()
-            })));
+            }));
             if fail {
-                assert_eq!(result.expect_err("earlier reentry failure").downcast_ref::<&str>(),
+                assert_eq!(result.expect_err("earlier reentry failure").payload().downcast_ref::<&str>(),
                     Some(&"cached native observation reentry failure"));
             } else { result.expect("healthy reentry"); }
             assert_eq!((starts.get(), updates.get(), ends.get(), cancelled.get()), (1, 1, 0, 1),
@@ -4356,7 +4320,6 @@ fn native_same_actor_terminal_reentry_preserves_new_generation() {
     };
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
     };
     for terminal in [PanZoomPhase::End, PanZoomPhase::Cancelled] {
@@ -4426,16 +4389,16 @@ fn native_same_actor_terminal_reentry_preserves_new_generation() {
                     if recognized {
                         binding.handle_pointer_event(&update(), |_| geometry.clone());
                     }
-                    let result = catch_unwind(AssertUnwindSafe(||
+                    let result = flui_foundation::panic::catch(||
                         binding.handle_pointer_event(&packet(terminal), |_| {
                             if !observer_reentry && armed.replace(false) {
                                 binding.handle_pointer_event(&packet(PanZoomPhase::Start), |_| geometry.clone());
                                 assert!(!fail, "native terminal reentry failure");
                             }
                             geometry.clone()
-                        })));
+                        }));
                     if fail {
-                        assert_eq!(result.expect_err("reentry failure").downcast_ref::<&str>(),
+                        assert_eq!(result.expect_err("reentry failure").payload().downcast_ref::<&str>(),
                             Some(&"native terminal reentry failure"));
                     } else { result.expect("terminal reentry"); }
                     let prior = usize::from(recognized);
@@ -4467,7 +4430,6 @@ fn native_close_preserves_retirement_ownership() {
     };
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
     };
 
@@ -4558,26 +4520,29 @@ fn native_close_preserves_retirement_ownership() {
                 tokens.borrow_mut().clear();
             }
             if preserving {
-                let original =
-                    catch_unwind(|| panic!("original caller failure")).expect_err("caller failed");
+                let original = flui_foundation::panic::catch(|| panic!("original caller failure"))
+                    .expect_err("caller failed");
                 flui_interaction::__runtime::close_gestures(
                     &binding,
                     flui_interaction::__runtime::CloseMode::PreservingFailure,
                 );
                 assert_eq!(
-                    original.downcast_ref::<&str>(),
+                    original.payload().downcast_ref::<&str>(),
                     Some(&"original caller failure")
                 );
             } else {
-                let result = catch_unwind(AssertUnwindSafe(|| {
+                let result = flui_foundation::panic::catch(|| {
                     flui_interaction::__runtime::close_gestures(
                         &binding,
                         flui_interaction::__runtime::CloseMode::Ordinary,
                     );
-                }));
+                });
                 if prior_failure || callback_failure {
                     assert_eq!(
-                        result.expect_err("close failure").downcast_ref::<&str>(),
+                        result
+                            .expect_err("close failure")
+                            .payload()
+                            .downcast_ref::<&str>(),
                         Some(&if prior_failure {
                             "pre-native close failure"
                         } else {
@@ -4616,11 +4581,7 @@ fn native_terminal_observation_failure_keeps_owned_delivery() {
             PointerPosition, PointerSource,
         },
     };
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
     for (body_failure, terminal_failure) in [(false, true), (true, false), (true, true)] {
         let lane = InteractionLane::try_new().expect("lane");
         let handle = lane.dispatch_handle();
@@ -4669,12 +4630,12 @@ fn native_terminal_observation_failure_keeps_owned_delivery() {
             path.add(HitTestEntry::new(RenderId::new(1)).pan_zoom_target(target));
             binding.handle_pointer_event(&packet(PanZoomPhase::Start), |_| path.clone());
             binding.handle_pointer_event(&update(), |_| path.clone());
-            let result = catch_unwind(AssertUnwindSafe(||
+            let result = flui_foundation::panic::catch(||
                 binding.handle_pointer_event(&packet(PanZoomPhase::End), |_| {
                     assert!(!body_failure, "native terminal hit-test failure");
                     HitTestResult::new()
-                })));
-            assert_eq!(result.expect_err("terminal failure").downcast_ref::<&str>(), Some(&if body_failure {
+                }));
+            assert_eq!(result.expect_err("terminal failure").payload().downcast_ref::<&str>(), Some(&if body_failure {
                 "native terminal hit-test failure"
             } else { "native terminal callback failure" }));
             assert_eq!((ends.get(), retired.get()), (1, 1),
@@ -4786,7 +4747,6 @@ fn native_staged_generation_survives_geometry_and_reentry() {
     };
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
     };
 
@@ -4868,10 +4828,10 @@ fn native_staged_generation_survives_geometry_and_reentry() {
                 only_ancestor.add(HitTestEntry::new(RenderId::new(2)).pan_zoom_target(ancestor));
                 *replacement_path.borrow_mut() = only_ancestor.clone();
                 binding.handle_pointer_event(&packet(PanZoomPhase::Start), |_| start_path.clone());
-                let result = catch_unwind(AssertUnwindSafe(||
-                    binding.handle_pointer_event(&update(), |_| only_leaf.clone())));
+                let result = flui_foundation::panic::catch(||
+                    binding.handle_pointer_event(&update(), |_| only_leaf.clone()));
                 if fail {
-                    assert_eq!(result.expect_err("callback failure").downcast_ref::<&str>(),
+                    assert_eq!(result.expect_err("callback failure").payload().downcast_ref::<&str>(),
                         Some(&"native winner start failure"));
                 } else { result.expect("healthy recognized update"); }
                 if reenter {
@@ -4917,11 +4877,7 @@ fn assert_signal_lease(case: ScrollLeaseCase, native: bool) {
             PointerSource, ScrollPhase,
         },
     };
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     let packet = move |phase| {
         if native {
@@ -5055,14 +5011,14 @@ fn assert_signal_lease(case: ScrollLeaseCase, native: bool) {
         match case {
             ScrollLeaseCase::Failure | ScrollLeaseCase::Competing => {
                 failing.set(true);
-                let payload = catch_unwind(AssertUnwindSafe(|| {
+                let payload = flui_foundation::panic::catch(|| {
                     binding.handle_pointer_event(&packet(ScrollPhase::Changed), |_| {
                         fresh_path.clone()
                     });
-                }))
+                })
                 .expect_err("selected consumer must still run off its fresh hit path");
                 assert_eq!(
-                    flui_foundation::panic::payload_text(&*payload),
+                    payload.text(),
                     Some(if case == ScrollLeaseCase::Competing {
                         "fresh scroll observer first failure"
                     } else {
@@ -5232,9 +5188,9 @@ fn lane_capability_matrix() {
         ),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -5297,8 +5253,8 @@ fn pointer_route_retirement_reenters_and_preserves_the_next_contact() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
-            flui_foundation::panic::discard_payload(payload);
+        if let Err(payload) = flui_foundation::panic::catch(case) {
+            drop(payload);
             failures.push(name);
         }
     }
@@ -5315,7 +5271,6 @@ fn pointer_route_capture_panic_after_reentry() {
 
 fn assert_pointer_route_retirement(panic_after_reentry: bool) {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::{Rc, Weak};
 
     use flui_foundation::geometry::Offset;
@@ -5366,15 +5321,15 @@ fn assert_pointer_route_retirement(panic_after_reentry: bool) {
         }),
     );
 
-    let removal = catch_unwind(AssertUnwindSafe(|| {
+    let removal = flui_foundation::panic::catch(|| {
         binding
             .pointer_router()
             .remove_all_routes(PointerId::new(core::num::NonZeroU64::MIN));
-    }));
+    });
     if panic_after_reentry {
         let payload = removal.expect_err("capture panic must propagate");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"retired route capture panic")
         );
     } else {
@@ -5449,7 +5404,6 @@ fn pointer_router_competing_retirement_preserves_first_failure_and_recovery() {
 
 fn assert_router_retirement_recovery(cleanup: RouterCleanup, competing: bool) {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::{Rc, Weak};
 
     use flui_foundation::geometry::Offset;
@@ -5523,15 +5477,15 @@ fn assert_router_retirement_recovery(cleanup: RouterCleanup, competing: bool) {
             .add_global_handler(Rc::clone(&shared));
     }
 
-    let removal = catch_unwind(AssertUnwindSafe(|| {
+    let removal = flui_foundation::panic::catch(|| {
         cleanup.remove(binding.pointer_router());
-    }));
+    });
     let payload = removal.expect_err("the first failure must propagate");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"first route capture failure")
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert_eq!(first_drops.get(), 1);
     assert_eq!(
         second_drops.get(),
@@ -5563,7 +5517,6 @@ fn assert_router_retirement_recovery(cleanup: RouterCleanup, competing: bool) {
 
 fn assert_router_owner_retirement(competing: bool) {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::{Rc, Weak};
 
     use flui_interaction::{ids::PointerId, pointer::PointerRouter};
@@ -5614,13 +5567,13 @@ fn assert_router_owner_retirement(competing: bool) {
             owner.add_global_handler(handler);
         }
     }
-    let retirement = catch_unwind(AssertUnwindSafe(move || drop(owner)));
+    let retirement = flui_foundation::panic::catch(move || drop(owner));
     let payload = retirement.expect_err("original owner failure must propagate");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"first owner capture failure")
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert_eq!(first_drops.get(), 1);
     assert_eq!(
         second_drops.get(),
@@ -5639,7 +5592,6 @@ fn assert_router_owner_retirement(competing: bool) {
 /// containment, the first failure propagates, and the lane serves the next
 /// route (ADR-0281 §3).
 fn assert_saved_route_entry_retirement() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5687,13 +5639,13 @@ fn assert_saved_route_entry_retirement() {
         for target in targets {
             handle.unregister_pointer(target).expect("unregister");
         }
-        let failure = catch_unwind(AssertUnwindSafe(|| handle.release_route(token)))
+        let failure = flui_foundation::panic::catch(|| handle.release_route(token))
             .expect_err("the first capture failure propagates");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"first route capture failure")
         );
-        flui_foundation::panic::discard_payload(failure);
+        drop(failure);
         assert_eq!(drops.load(Ordering::Relaxed), 2, "both are destroyed");
 
         let delivered = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -5988,7 +5940,6 @@ fn drag_final_callback_owner_preserves_first_failure() {
 fn drag_independent_capture_failures(final_owner: bool) {
     use flui_interaction::gesture::GestureArena;
     use flui_interaction::gesture::{DragAxis, DragGestureRecognizer};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::{cell::Cell, rc::Rc};
 
     let first_drops = Rc::new(Cell::new(0));
@@ -6010,7 +5961,7 @@ fn drag_independent_capture_failures(final_owner: bool) {
         .on_start(move |_| {
             let _capture = &start;
         });
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         if final_owner {
             let recognizer = builder.build();
             let alias = Rc::clone(&recognizer);
@@ -6020,13 +5971,13 @@ fn drag_independent_capture_failures(final_owner: bool) {
         } else {
             drop(builder);
         }
-    }));
+    });
     let payload = outcome.expect_err("first drag failure propagates");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"first drag capture failure")
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert_eq!(first_drops.get(), 1);
     assert_eq!(
         second_drops.get(),
@@ -6039,8 +5990,7 @@ fn drag_independent_capture_failures(final_owner: bool) {
 fn drag_caller_keeps_previously_caught_failure() {
     use flui_interaction::gesture::GestureArena;
     use flui_interaction::gesture::{DragAxis, DragGestureRecognizer};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    let caller_failure = catch_unwind(|| panic!("caller already caught failure"))
+    let caller_failure = flui_foundation::panic::catch(|| panic!("caller already caught failure"))
         .expect_err("caller owns prior payload");
     let probe = DragRetirementProbe(Box::new(|| panic!("new retirement failure")));
     let recognizer = DragGestureRecognizer::builder(GestureArena::new(), DragAxis::Horizontal)
@@ -6048,15 +5998,16 @@ fn drag_caller_keeps_previously_caught_failure() {
             let _capture = &probe;
         })
         .build();
-    let outcome = catch_unwind(AssertUnwindSafe(|| drop(recognizer)));
+    let outcome = flui_foundation::panic::catch(|| drop(recognizer));
     assert_eq!(
         outcome
             .expect_err("healthy call reports its own failure")
+            .payload()
             .downcast_ref::<&str>(),
         Some(&"new retirement failure")
     );
     assert_eq!(
-        caller_failure.downcast_ref::<&str>(),
+        caller_failure.payload().downcast_ref::<&str>(),
         Some(&"caller already caught failure")
     );
     fresh_drag_completes_after_retirement();
@@ -6113,7 +6064,6 @@ fn drag_self_dispose_from_callback(body_failure: bool) {
     use flui_foundation::geometry::Offset;
     use flui_interaction::gesture::GestureArena;
     use flui_interaction::gesture::{DragAxis, DragGestureRecognizer, GestureRecognizer};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::{
         cell::{Cell, RefCell},
         rc::{Rc, Weak},
@@ -6138,18 +6088,19 @@ fn drag_self_dispose_from_callback(body_failure: bool) {
         })
         .build();
     *owner.borrow_mut() = Rc::downgrade(&recognizer);
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         let down = flui_interaction::events::make_down_event(
             Offset::ZERO,
             flui_interaction::events::PointerKind::Touch,
         )
         .expect("finite input");
         recognizer.add_pointer(flui_interaction::pointer::PointerDispatch::at_root(&down));
-    }));
+    });
     if body_failure {
         assert_eq!(
             outcome
                 .expect_err("body failure propagates")
+                .payload()
                 .downcast_ref::<&str>(),
             Some(&"drag callback body failure")
         );
@@ -6181,7 +6132,6 @@ fn drag_self_dispose_from_callback(body_failure: bool) {
 
 fn drag_disposal_commits_tracking_before_rejection_diagnostics() {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::sync::{
         Arc,
@@ -6265,11 +6215,11 @@ fn drag_disposal_commits_tracking_before_rejection_diagnostics() {
     let diagnostic_ran = Arc::new(AtomicBool::new(false));
     let result =
         tracing::subscriber::with_default(RejectEventPanic(diagnostic_ran.clone()), || {
-            catch_unwind(AssertUnwindSafe(|| recognizer.0.withdraw()))
+            flui_foundation::panic::catch(|| recognizer.0.withdraw())
         });
     let payload = result.expect_err("the actual debug event subscriber must fail");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"recognizer rejection diagnostic failure")
     );
     assert!(
@@ -6321,7 +6271,6 @@ fn drag_completion_commits_tracking_before_stop_diagnostics() {
         ids::PointerId,
     };
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::sync::{
         Arc,
@@ -6369,13 +6318,13 @@ fn drag_completion_commits_tracking_before_stop_diagnostics() {
 
     let diagnostic_ran = Arc::new(AtomicBool::new(false));
     let result = tracing::subscriber::with_default(StopEventPanic(diagnostic_ran.clone()), || {
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             recognizer.handle_event(PointerDispatch::at_root(&release));
-        }))
+        })
     });
     let payload = result.expect_err("the actual stop debug event must fail");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"recognizer stop diagnostic failure")
     );
     assert!(
@@ -6484,7 +6433,6 @@ fn assert_stop_tracking_preserves_reentrant_contact(fail_after_admission: bool) 
         ids::PointerId,
     };
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     struct ReentrantSweep {
@@ -6534,13 +6482,12 @@ fn assert_stop_tracking_preserves_reentrant_contact(fail_after_admission: bool) 
         .contact
         .begin(PointerDispatch::at_root(&down), &GestureSettings::default())
         .expect("initial generation admitted");
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        member.contact.finish(ContactEnd::Contending)
-    }));
+    let result = flui_foundation::panic::catch(|| member.contact.finish(ContactEnd::Contending));
     if fail_after_admission {
         assert_eq!(
             result
                 .expect_err("sweep body failure propagates")
+                .payload()
                 .downcast_ref::<&str>(),
             Some(&"sweep failure after next contact admission")
         );
@@ -6601,9 +6548,9 @@ fn reentrant_presentation_close_stops_snapshotted_callbacks() {
     ];
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failed.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failed.is_empty(), "failed cases: {failed:?}");
@@ -6739,7 +6686,6 @@ fn non_pointer_invocation_destroys_its_snapshot_across_a_reentrant_close() {
         PanZoomEvent, PanZoomPhase, PointerKind, PointerPosition, PointerSource,
     };
     use flui_interaction::ids::PointerId;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     for kind in ["scroll", "pan-zoom", "path clip", "shader mask"] {
@@ -6754,7 +6700,7 @@ fn non_pointer_invocation_destroys_its_snapshot_across_a_reentrant_close() {
             panic!("reentrant close callback");
         };
         let failure = lane.enter(|| {
-            catch_unwind(AssertUnwindSafe(|| match kind {
+            flui_foundation::panic::catch(|| match kind {
                 "scroll" => {
                     let target = owner
                         .register_scroll(move |_| close_then_fail())
@@ -6799,15 +6745,11 @@ fn non_pointer_invocation_destroys_its_snapshot_across_a_reentrant_close() {
                         .expect("shader mask target");
                     let _ = owner.invoke_shader_mask(target, Rect::from_ltwh(0.0, 0.0, 1.0, 1.0));
                 }
-            }))
+            })
             .expect_err("the callback's failure propagates")
         });
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*failure),
-            Some("reentrant close callback"),
-            "{kind}"
-        );
-        flui_foundation::panic::discard_payload(failure);
+        assert_eq!(failure.text(), Some("reentrant close callback"), "{kind}");
+        drop(failure);
         assert!(
             dropped.get().is_some(),
             "{kind}: the capture is destroyed, not retained"
@@ -6942,7 +6884,7 @@ fn a_path_clip_is_read_as_the_last_paint_drew_it() {
             .expect("the target is registered");
         assert_eq!(paint(large), Ok(wide(2.0)));
         failing.set(true);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint(large)))
+        let _ = flui_foundation::panic::catch(|| paint(large))
             .expect_err("the function's panic goes on to the caller");
         failing.set(false);
         width.set(6.0);
@@ -7056,14 +6998,10 @@ fn interleaved_hover_skips_retired_pointer_and_detached_mouse_region() {
 
 #[test]
 fn hit_test_snapshot_drop_contains_multiple_panicking_metadata_drops() {
-    use flui_foundation::{geometry::Offset, panic::payload_text};
+    use flui_foundation::geometry::Offset;
     use flui_interaction::events::PointerKind;
     use flui_interaction::pointer::{HitTestHandle, HitTestProbe, HitTestResult};
-    use std::{
-        cell::Cell,
-        panic::{AssertUnwindSafe, catch_unwind},
-        rc::Rc,
-    };
+    use std::{cell::Cell, rc::Rc};
 
     struct PanickingMeta {
         message: &'static str,
@@ -7107,7 +7045,7 @@ fn hit_test_snapshot_drop_contains_multiple_panicking_metadata_drops() {
     let lane = InteractionLane::try_new().expect("lane");
     let drops = Rc::new(Cell::new(0_u32));
     let drops_check = Rc::clone(&drops);
-    let outcome = catch_unwind(AssertUnwindSafe(move || {
+    let outcome = flui_foundation::panic::catch(move || {
         lane.enter(|| {
             let scene = Rc::new(MetaHitScene { drops });
             let hit = HitTestHandle::new(lane.dispatch_handle(), scene);
@@ -7116,9 +7054,9 @@ fn hit_test_snapshot_drop_contains_multiple_panicking_metadata_drops() {
                 .expect("hit test");
             drop(snapshot);
         });
-    }));
+    });
     let err = outcome.expect_err("first metadata panic must propagate without aborting");
-    assert_eq!(payload_text(err.as_ref()), Some("first-meta"));
+    assert_eq!(err.text(), Some("first-meta"));
     assert_eq!(
         drops_check.get(),
         2,

@@ -111,15 +111,12 @@ fn an_insertion_whose_wake_panics_leaves_no_node() {
         scene.run_frame(&mut owner).expect("the childless root");
         owner.set_on_need_visual_update(|| panic!("host wake"));
 
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             insertion(&mut owner, root, RenderColoredBox::red(10.0, 10.0));
-        }))
+        })
         .expect_err("the panic of the wake goes on");
 
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("host wake")
-        );
+        assert_eq!(payload.text(), Some("host wake"));
         assert_eq!(owner.render_tree().len(), 1, "only the root is left");
         assert_eq!(owner.render_tree().children(root), []);
         let queued = if under_parent { vec![root] } else { vec![] };
@@ -262,19 +259,16 @@ fn a_refused_insertion_through_the_cell_drops_its_object_outside_the_borrow() {
             nodes_seen: std::rc::Rc::clone(&nodes_seen),
         });
 
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             if under_parent {
                 let _ = pipeline.insert_child_render_object::<BoxProtocol>(root, object);
             } else {
                 let _ = pipeline.insert::<BoxProtocol>(object);
             }
-        }))
+        })
         .expect_err("the panic of `attach` goes on");
 
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("attach refuses")
-        );
+        assert_eq!(payload.text(), Some("attach refuses"));
         assert_eq!(nodes_seen.get(), Some(1), "only the root is in the tree");
     }
 }

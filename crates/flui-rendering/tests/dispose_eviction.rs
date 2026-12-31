@@ -137,7 +137,7 @@ fn retirement_child(mode: &str) {
         "healthy" | "shared" | "sparse" => (None, all),
         _ => panic!("unknown retirement mode {mode}"),
     };
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         if matches!(mode, "pipeline" | "shared") {
             let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
             drop(raw_tree::replace_tree(&mut owner, tree));
@@ -154,12 +154,12 @@ fn retirement_child(mode: &str) {
         } else {
             drop(tree);
         }
-    }));
+    });
     match (outcome, expected.0) {
         (Ok(()), None) => {}
         (Err(payload), Some(text)) => {
             assert_eq!(
-                payload.downcast_ref::<&'static str>(),
+                payload.payload().downcast_ref::<&'static str>(),
                 Some(&text),
                 "first failure remains authoritative"
             );
@@ -237,9 +237,7 @@ pub(crate) fn an_exhausted_render_slot_retires_and_its_last_id_never_resolves_ag
     let last = owner.set_root_render_object(Box::new(RenderColoredBox::blue(10.0, 10.0)));
     assert_eq!(last.index(), first.index(), "the freed slot is taken again");
 
-    let removal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        owner.remove_render_object(last)
-    }));
+    let removal = flui_foundation::panic::catch(|| owner.remove_render_object(last));
     assert!(
         matches!(removal, Ok(1)),
         "removing a slot's last generation commits like any removal"
@@ -267,12 +265,10 @@ pub(crate) fn an_exhausted_render_slot_retires_and_its_last_id_never_resolves_ag
         "the removal freed a slot"
     );
     let last = raw_tree::insert_box(&mut tree, Box::new(RenderColoredBox::red(1.0, 1.0)));
-    let removal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        raw_tree::remove_shallow(&mut tree, last).is_some()
-    }));
+    let removal =
+        flui_foundation::panic::catch(|| raw_tree::remove_shallow(&mut tree, last).is_some());
     assert!(matches!(removal, Ok(true)), "the last id is removed");
-    let cleared =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| raw_tree::clear(&mut tree)));
+    let cleared = flui_foundation::panic::catch(|| raw_tree::clear(&mut tree));
     assert!(
         cleared.is_ok(),
         "clear keeps a retired slot without panicking"
@@ -294,14 +290,10 @@ pub(crate) fn a_clear_whose_destructor_panics_leaves_every_old_id_stale() {
         raw_tree::insert_box_child(&mut tree, root, panics_when_dropped("child destructor"))
             .expect("the child attaches");
 
-    let payload =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| raw_tree::clear(&mut tree)))
-            .expect_err("the destructor's panic reaches the caller");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("child destructor")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    let payload = flui_foundation::panic::catch(|| raw_tree::clear(&mut tree))
+        .expect_err("the destructor's panic reaches the caller");
+    assert_eq!(payload.text(), Some("child destructor"));
+    drop(payload);
 
     assert!(tree.is_empty(), "every node left the tree before the drop");
     let fresh = raw_tree::insert_box(&mut tree, Box::new(RenderColoredBox::red(1.0, 1.0)));
@@ -324,15 +316,10 @@ pub(crate) fn a_destructor_that_panics_during_removal_still_commits_the_owner() 
     let child = owner
         .insert_child_render_object(root, panics_when_dropped("child destructor"))
         .expect("the child attaches");
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        owner.remove_render_object(root)
-    }))
-    .expect_err("the destructor's panic reaches the caller");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("child destructor")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    let payload = flui_foundation::panic::catch(|| owner.remove_render_object(root))
+        .expect_err("the destructor's panic reaches the caller");
+    assert_eq!(payload.text(), Some("child destructor"));
+    drop(payload);
     assert_eq!(owner.root_id(), None, "the removed root is cleared");
     assert!(
         owner.render_tree().get(root).is_none(),
@@ -355,11 +342,9 @@ pub(crate) fn a_destructor_that_panics_during_removal_still_commits_the_owner() 
         "the first frame left nothing dirty"
     );
 
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        owner.remove_render_object(child)
-    }))
-    .expect_err("the destructor's panic reaches the caller");
-    flui_foundation::panic::discard_payload(payload);
+    let payload = flui_foundation::panic::catch(|| owner.remove_render_object(child))
+        .expect_err("the destructor's panic reaches the caller");
+    drop(payload);
     let parent_node = owner.render_tree().get(parent).expect("the parent stays");
     assert!(
         parent_node.children().is_empty(),
@@ -547,7 +532,7 @@ fn a_removal_finishes_past_every_hook_that_panics() {
                     cell.with_mut(|owner| owner.remove_render_object(outer))
                 }
             };
-            let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let removed = flui_foundation::panic::catch(|| {
                 if !failing.contains(&Hook::Event) {
                     return remove();
                 }
@@ -558,7 +543,7 @@ fn a_removal_finishes_past_every_hook_that_panics() {
                     tracing::callsite::rebuild_interest_cache();
                     remove()
                 })
-            }));
+            });
 
             // Through a cell the destructors run when the nodes are freed, after the removal.
             let mut late = Vec::new();
@@ -567,7 +552,7 @@ fn a_removal_finishes_past_every_hook_that_panics() {
             });
             let raised = match removed {
                 Ok(_) => late.first().copied().flatten(),
-                Err(payload) => payload.downcast_ref::<Hook>().copied(),
+                Err(payload) => payload.payload().downcast_ref::<Hook>().copied(),
             };
             assert_eq!(
                 raised,

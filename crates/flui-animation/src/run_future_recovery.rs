@@ -2,7 +2,6 @@
 use super::AnimationRunFuture;
 use flui_foundation::testing::{CountingWaker, child};
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,13 +27,10 @@ fn register(future: &mut AnimationRunFuture, waker: &Waker) {
             .is_pending()
     );
 }
-fn assert_failure(result: std::thread::Result<()>, expected: &str) {
+fn assert_failure(result: Result<(), flui_foundation::panic::CaughtPanic>, expected: &str) {
     let payload = result.expect_err("delivery failed");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some(expected)
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some(expected));
+    drop(payload);
 }
 fn assert_next_run() {
     let (completer, mut future) = AnimationRunFuture::pending();
@@ -63,7 +59,7 @@ fn competing_payloads(mode: &str) {
     let wakes = CountingWaker::new().shared();
     let wake = wakes.waker();
     register(&mut future, &wake);
-    let result = catch_unwind(AssertUnwindSafe(|| match mode {
+    let result = flui_foundation::panic::catch(|| match mode {
         "complete" => completer.complete().deliver(),
         "cancel" => completer.cancel().deliver(),
         "drop delivery" => drop(completer.complete()),
@@ -73,7 +69,7 @@ fn competing_payloads(mode: &str) {
             panic!("outer failure");
         }
         _ => panic!("unknown mode"),
-    }));
+    });
     assert_failure(
         result,
         if mode == "unwind" {
@@ -100,13 +96,13 @@ fn captured_callback_failure(resolved: bool) {
         let (completer, future) = AnimationRunFuture::pending();
         completer.cancel().deliver();
         assert_failure(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 future.when_complete_or_cancel(move |outcome| {
                     let _keep = &captures;
                     assert!(outcome.is_err());
                     panic!("callback body");
                 });
-            })),
+            }),
             "callback body",
         );
     } else {
@@ -116,7 +112,7 @@ fn captured_callback_failure(resolved: bool) {
             panic!("callback body");
         });
         assert_failure(
-            catch_unwind(AssertUnwindSafe(|| completer.complete().deliver())),
+            flui_foundation::panic::catch(|| completer.complete().deliver()),
             "callback body",
         );
     }
@@ -137,7 +133,7 @@ fn ordinary_capture_retirement_keeps_the_tail_live() {
         tail_calls.fetch_add(1, Ordering::Relaxed);
     });
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| completer.cancel().deliver())),
+        flui_foundation::panic::catch(|| completer.cancel().deliver()),
         "capture retirement",
     );
     assert_eq!(drops.load(Ordering::Relaxed), 1);
@@ -163,7 +159,7 @@ fn waiter_failure_keeps_later_waiters_live(primary: bool, retirement: bool) {
     register(&mut later, &later_waker);
     drop(first_waker);
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| completer.complete().deliver())),
+        flui_foundation::panic::catch(|| completer.complete().deliver()),
         if primary {
             "primary continuation"
         } else if retirement {
@@ -341,7 +337,7 @@ fn telemetry_failure_stays_secondary() {
             tail_calls.fetch_add(1, Ordering::Relaxed);
         });
         assert_failure(
-            catch_unwind(AssertUnwindSafe(|| completer.complete().deliver())),
+            flui_foundation::panic::catch(|| completer.complete().deliver()),
             "primary continuation",
         );
         assert_eq!(tail.load(Ordering::Relaxed), 1);

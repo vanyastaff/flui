@@ -123,12 +123,9 @@ fn retirement_competition() {
         }));
         *own.borrow_mut() = Some(subscription);
     }
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notifier.notify(&())))
+    let failure = flui_foundation::panic::catch(|| notifier.notify(&()))
         .expect_err("ordinary retirement propagates its first failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first retirement")
-    );
+    assert_eq!(failure.text(), Some("first retirement"));
     assert_eq!(
         drops.load(Ordering::SeqCst),
         2,
@@ -167,24 +164,24 @@ fn install_retirement_captures(
     [first, second]
 }
 
-fn assert_first_terminal_failure(failure: Box<dyn std::any::Any + Send>, drops: &AtomicUsize) {
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first terminal retirement")
-    );
+fn assert_first_terminal_failure(
+    failure: flui_foundation::panic::CaughtPanic,
+    drops: &AtomicUsize,
+) {
+    assert_eq!(failure.text(), Some("first terminal retirement"));
     assert_eq!(
         drops.load(Ordering::SeqCst),
         2,
         "the later callback is still destroyed"
     );
-    flui_foundation::panic::discard_payload(failure);
+    drop(failure);
 }
 
 fn terminal_retirement_competition() {
     let notifier = Notifier::<()>::new();
     let drops = Arc::new(AtomicUsize::new(0));
     let _held = install_retirement_captures(&notifier, &drops);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(notifier)))
+    let failure = flui_foundation::panic::catch(|| drop(notifier))
         .expect_err("final physical owner propagates first retirement failure");
     assert_first_terminal_failure(failure, &drops);
 
@@ -201,7 +198,7 @@ fn terminal_retirement_competition() {
     let _listening = notifier.listen(std::rc::Rc::new(move || {
         let _capture = &capture;
     }));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(notifier)))
+    let failure = flui_foundation::panic::catch(|| drop(notifier))
         .expect_err("ChangeNotifier delegates final ownership retirement");
     assert_first_terminal_failure(failure, &drops);
 
@@ -209,13 +206,13 @@ fn terminal_retirement_competition() {
         let notifier = Notifier::<()>::new();
         let drops = Arc::new(AtomicUsize::new(0));
         let _held = install_retirement_captures(&notifier, &drops);
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             if dispose {
                 notifier.dispose();
             } else {
                 notifier.remove_all();
             }
-        }))
+        })
         .expect_err("explicit clearing propagates first retirement failure");
         assert_first_terminal_failure(failure, &drops);
         assert!(notifier.is_empty(), "ownership committed before retirement");
@@ -285,21 +282,18 @@ fn terminal_retirement_during_unwind_destroys_captures() {
             cleanup,
             _held: held,
         };
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let failure = flui_foundation::panic::catch(move || {
             let _owner = owner;
             panic!("incoming failure");
-        }))
+        })
         .expect_err("original unwind escapes unchanged");
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*failure),
-            Some("incoming failure")
-        );
+        assert_eq!(failure.text(), Some("incoming failure"));
         assert_eq!(
             drops.load(Ordering::SeqCst),
             2,
             "captures are destroyed during the incoming unwind"
         );
-        flui_foundation::panic::discard_payload(failure);
+        drop(failure);
     }
 }
 
@@ -364,16 +358,16 @@ fn value_terminal_retirement_preserves_the_first_failure() {
         let _listening = notifier.listen(std::rc::Rc::new(move || {
             let _capture = &capture;
         }));
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let failure = flui_foundation::panic::catch(move || {
             if extract {
                 let _value = notifier.into_value();
             } else {
                 drop(notifier);
             }
-        }))
+        })
         .expect_err("the first independent owner fails");
         assert_eq!(
-            flui_foundation::panic::payload_text(&*failure),
+            failure.text(),
             Some(if extract {
                 "listener retirement failure"
             } else {
@@ -390,7 +384,7 @@ fn value_terminal_retirement_preserves_the_first_failure() {
             1,
             "the listener capture is destroyed"
         );
-        flui_foundation::panic::discard_payload(failure);
+        drop(failure);
     }
 }
 
@@ -415,13 +409,10 @@ fn value_retirement_failure_releases_the_shared_channel() {
         let _capture = &capture;
         observed.fetch_add(1, Ordering::SeqCst);
     }));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(notifier)))
+    let failure = flui_foundation::panic::catch(move || drop(notifier))
         .expect_err("the value's destructor failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("value retirement failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("value retirement failure"));
+    drop(failure);
     alias.notify();
     assert_eq!(calls.load(Ordering::SeqCst), 1, "the clone still notifies");
     assert_eq!(listener_drops.load(Ordering::SeqCst), 0);
@@ -449,18 +440,15 @@ fn value_terminal_retirement_during_unwind_destroys_both() {
     let _listening = notifier.listen(std::rc::Rc::new(move || {
         let _capture = &capture;
     }));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let failure = flui_foundation::panic::catch(move || {
         let _notifier = notifier;
         panic!("incoming value-owner failure");
-    }))
+    })
     .expect_err("incoming failure escapes unchanged");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("incoming value-owner failure")
-    );
+    assert_eq!(failure.text(), Some("incoming value-owner failure"));
     assert_eq!(value_drops.load(Ordering::SeqCst), 1);
     assert_eq!(listener_drops.load(Ordering::SeqCst), 1);
-    flui_foundation::panic::discard_payload(failure);
+    drop(failure);
 }
 
 fn healthy_value_extraction_preserves_reentry_and_shared_channel_disposal() {
@@ -540,12 +528,9 @@ fn failure_propagates_after_healthy_tail() {
     let observed = calls.clone();
     let _counting =
         notifier.subscribe(std::rc::Rc::new(move |()| observed.set(observed.get() + 1)));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notifier.notify(&())))
+    let failure = flui_foundation::panic::catch(|| notifier.notify(&()))
         .expect_err("notification propagates its first failure after the healthy tail");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first listener failure")
-    );
+    assert_eq!(failure.text(), Some("first listener failure"));
     assert_eq!(calls.get(), 1);
     first.detach();
     notifier.notify(&());
@@ -576,14 +561,11 @@ fn adapted_listener_propagates_after_healthy_tail() {
     let first = forwarder.listen(std::rc::Rc::new(|| panic!("first listener failure")));
     let observed = calls.clone();
     let _listening = forwarder.listen(std::rc::Rc::new(move || observed.set(observed.get() + 1)));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         forwarder.0.notify_listeners();
-    }))
+    })
     .expect_err("notification propagates its first failure after the healthy tail");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first listener failure")
-    );
+    assert_eq!(failure.text(), Some("first listener failure"));
     assert_eq!(calls.get(), 1);
     first.detach();
     forwarder.0.notify_listeners();
@@ -625,12 +607,9 @@ fn caught_failure_preserves_reentrant_retirement() {
     let observed = calls.clone();
     let _counting =
         notifier.subscribe(std::rc::Rc::new(move |()| observed.set(observed.get() + 1)));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notifier.notify(&())))
+    let failure = flui_foundation::panic::catch(|| notifier.notify(&()))
         .expect_err("first failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first listener failure")
-    );
+    assert_eq!(failure.text(), Some("first listener failure"));
     assert_eq!(
         drops.load(Ordering::SeqCst),
         1,
@@ -680,14 +659,11 @@ fn recursive_relay_retirement_preserves_failure() {
     parent.notify_listeners();
     assert_eq!(drops.load(Ordering::SeqCst), 2);
     armed.set(true);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         parent.notify_listeners();
-    }))
+    })
     .expect_err("relay failure remains authoritative");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first recursive relay failure")
-    );
+    assert_eq!(failure.text(), Some("first recursive relay failure"));
     assert_eq!(
         drops.load(Ordering::SeqCst),
         4,
@@ -1163,13 +1139,10 @@ fn a_joined_subscription_owns_both_registrations() {
         })),
         second.listen(Rc::new(|| {})),
     );
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(pair)))
+    let failure = flui_foundation::panic::catch(|| drop(pair))
         .expect_err("the first withdrawal's failure resumes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first withdrawal failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("first withdrawal failure"));
+    drop(failure);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert!(!first.has_listeners(), "the failing half was withdrawn");
     assert!(

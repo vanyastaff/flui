@@ -363,7 +363,7 @@ fn a_removal_batch_whose_scope_unwinds_still_marks_the_parent() {
             });
         });
 
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             cell.with_batched_removals(top, || {
                 if removed_node_panics {
                     // Its destructor runs in a removal through the owner, not through the cell.
@@ -373,10 +373,10 @@ fn a_removal_batch_whose_scope_unwinds_still_marks_the_parent() {
                 }
                 panic!("a hook of the batch panics");
             })
-        }))
+        })
         .expect_err("the panic goes on");
         assert_eq!(
-            flui_foundation::panic::payload_text(unwound.as_ref()),
+            unwound.text(),
             Some(if removed_node_panics {
                 "the row's destructor panics"
             } else {
@@ -560,12 +560,12 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
     let (cell, top, _) = parent_of_rows(0, &log);
     let [row, inner, leaf] = row_of_three(&cell, top, &log);
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         cell.with_teardown(&[row, inner, leaf], || {
             assert_eq!(cell.with_mut(|owner| owner.remove_render_object(leaf)), 0);
             panic!("an unmount hook of the teardown panics");
         })
-    }));
+    });
     assert!(unwound.is_err());
     cell.with(|owner| assert!(owner.render_tree().contains(leaf), "nothing removed"));
     assert_eq!(cell.with_mut(|owner| owner.remove_render_object(leaf)), 1);

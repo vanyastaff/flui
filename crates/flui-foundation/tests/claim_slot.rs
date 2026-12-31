@@ -3,7 +3,6 @@ use flui_foundation::testing::{CountingWaker, child};
 use flui_foundation::{ClaimHandle, ClaimOutcome, claim_slot};
 use parking_lot::Mutex;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,13 +31,10 @@ fn register<T>(handle: &mut ClaimHandle<T>, waker: &Waker) {
             .is_pending()
     );
 }
-fn assert_failure(result: std::thread::Result<()>, expected: &str) {
+fn assert_failure(result: Result<(), flui_foundation::panic::CaughtPanic>, expected: &str) {
     let payload = result.expect_err("the first failure escapes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some(expected)
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some(expected));
+    drop(payload);
 }
 fn next_request() {
     let (slot, mut handle) = claim_slot::<u32>(Arc::new(|| {}));
@@ -107,9 +103,9 @@ fn clone_failure_keeps_the_previous_registration() {
     register(&mut handle, &previous);
     let failing = cloning_waker(|| panic!("clone primary"));
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _ = Pin::new(&mut handle).poll(&mut Context::from_waker(&failing));
-        })),
+        }),
         "clone primary",
     );
     slot.deliver(43).expect("pending after clone failure");
@@ -131,9 +127,9 @@ fn replacement_retirement_keeps_the_new_registration() {
     let calls = CountingWaker::new().shared();
     let replacement = executor(&calls, || {}, Vec::new());
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _ = Pin::new(&mut handle).poll(&mut Context::from_waker(&replacement));
-        })),
+        }),
         "envelope retirement",
     );
     assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -156,9 +152,9 @@ fn delivered_wake_failure() {
     );
     register(&mut handle, &waker);
     drop(waker);
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         slot.deliver(53).expect("pending");
-    }));
+    });
     assert_failure(failure, "wake primary");
     assert_eq!(calls.count(), 1);
     assert_eq!(
@@ -182,9 +178,9 @@ fn successful_wake_retirement_preserves_the_delivery() {
     register(&mut handle, &waker);
     drop(waker);
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             slot.deliver(61).expect("pending");
-        })),
+        }),
         "envelope retirement",
     );
     assert_eq!(calls.count(), 1);
@@ -206,10 +202,10 @@ fn owner_disconnect(unwinding: bool, wake_fails: bool) {
     );
     register(&mut handle, &waker);
     drop(waker);
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         let _owner = slot;
         assert!(!unwinding, "owner primary");
-    }));
+    });
     assert_failure(
         failure,
         if unwinding {
@@ -252,10 +248,10 @@ fn abandonment_competition(owner_fails: bool, task_fails: bool, unwinding: bool)
     register(&mut handle, &waker);
     drop(waker);
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _requester = handle;
             assert!(!unwinding, "outer primary");
-        })),
+        }),
         if unwinding {
             "outer primary"
         } else if owner_fails {
@@ -282,7 +278,7 @@ fn abandonment_competition(owner_fails: bool, task_fails: bool, unwinding: bool)
         "the withdrawn waker is destroyed"
     );
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| drop(slot))),
+        flui_foundation::panic::catch(|| drop(slot)),
         "envelope retirement",
     );
     assert_eq!(
@@ -298,10 +294,10 @@ fn unwinding_keeps_an_unclaimed_result_reclaimable() {
     let (slot, handle) = claim_slot(Arc::new(|| {}));
     assert!(slot.deliver(Bomb(Arc::clone(&drops))).is_ok());
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _requester = handle;
             panic!("result primary");
-        })),
+        }),
         "result primary",
     );
     assert!(slot.is_abandoned());
@@ -310,7 +306,7 @@ fn unwinding_keeps_an_unclaimed_result_reclaimable() {
         .expect("the owner can still reclaim the result");
     assert_eq!(drops.load(Ordering::SeqCst), 0, "reclaimed, not destroyed");
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| drop(result))),
+        flui_foundation::panic::catch(|| drop(result)),
         "envelope retirement",
     );
     assert_eq!(drops.load(Ordering::SeqCst), 1);

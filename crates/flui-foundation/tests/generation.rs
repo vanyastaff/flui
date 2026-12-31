@@ -59,9 +59,9 @@ fn an_exhausted_slot_has_no_release_step_and_closes_forever() {
         "a slot at its last generation has no release to commit"
     );
     let mut slots = slots.clone();
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let refused = flui_foundation::panic::catch(|| {
         slots.mint_recycled(3);
-    }));
+    });
     assert!(
         refused.is_err(),
         "a closed slot is never claimed from circulation"
@@ -356,7 +356,7 @@ fn a_step_peeked_in_one_sealed_ledger_does_not_commit_into_another() {
     b.mint_fresh().expect("a fresh slot");
     let before = b.id_at(0);
     let step = a.peek(0).expect("the slot steps");
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.commit(step)));
+    let refused = flui_foundation::panic::catch(|| b.commit(step));
     assert!(refused.is_err(), "a step of another ledger panics");
     assert_eq!(b.id_at(0), before, "the slot keeps its count");
 
@@ -365,7 +365,7 @@ fn a_step_peeked_in_one_sealed_ledger_does_not_commit_into_another() {
     let mut later = on_the_same_seal(&TABLE, a);
     later.mint_fresh().expect("a fresh slot");
     let before = later.id_at(0);
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| later.commit(kept)));
+    let refused = flui_foundation::panic::catch(|| later.commit(kept));
     assert!(refused.is_err(), "a step of an earlier arena panics");
     assert_eq!(later.id_at(0), before, "the slot keeps its count");
 }
@@ -377,9 +377,9 @@ fn a_seeded_count_at_or_below_the_leased_floor_is_refused() {
     ledger.seed_count(0, count(5));
     let mut next = on_the_same_seal(&TABLE, ledger);
     for refused in [3, 5] {
-        let seeded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let seeded = flui_foundation::panic::catch(|| {
             next.seed_count(0, count(refused));
-        }));
+        });
         assert!(
             seeded.is_err(),
             "count {refused} is at or below the floor 5"
@@ -601,7 +601,7 @@ fn a_ledger_refuses_the_slot_past_its_width() {
         1 << SEALED_SLOT_BITS,
         "a refusal grows nothing"
     );
-    let past = std::panic::catch_unwind(|| RenderId::fixture(last + 1, Count::FIRST));
+    let past = flui_foundation::panic::catch(|| RenderId::fixture(last + 1, Count::FIRST));
     assert!(past.is_err(), "a fixture past the slot width panics");
     assert_eq!(SlotName::new(last + 1, Count::FIRST), None);
 }

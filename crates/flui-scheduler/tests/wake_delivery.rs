@@ -75,8 +75,7 @@ fn repeated_scheduler_request_retries_failed_delivery() {
     scheduler.set_on_frame_scheduled(Some(Arc::new(move || {
         assert_ne!(hook_calls.fetch_add(1, Ordering::Relaxed), 0, "wake failed");
     })));
-    let failure =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scheduler.request_frame()));
+    let failure = flui_foundation::panic::catch(|| scheduler.request_frame());
     assert!(failure.is_err());
     scheduler.request_frame();
     scheduler.request_frame();
@@ -141,8 +140,7 @@ fn older_success_cannot_acknowledge_a_newer_failed_request() {
         .recv_timeout(Duration::from_secs(10))
         .expect("old hook entered");
     pump_owner();
-    let failure =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scheduler.request_frame()));
+    let failure = flui_foundation::panic::catch(|| scheduler.request_frame());
     release_tx.send(()).expect("release old hook");
     worker.join().expect("old successful hook");
     assert!(failure.is_err());
@@ -331,9 +329,11 @@ fn competing_reentrant_failures_preserve_the_first_panic() {
         }
     })));
     let failure =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scheduler.request_frame()))
-            .expect_err("first wake failed");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first wake failure"));
+        flui_foundation::panic::catch(|| scheduler.request_frame()).expect_err("first wake failed");
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"first wake failure")
+    );
     assert_eq!(
         calls.load(Ordering::Relaxed),
         2,
@@ -368,10 +368,9 @@ fn a_panicking_self_uninstalled_hook_destroys_its_captures() {
         panic!("self-uninstalled hook failure");
     })));
     let failure =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scheduler.request_frame()))
-            .expect_err("hook failed");
+        flui_foundation::panic::catch(|| scheduler.request_frame()).expect_err("hook failed");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"self-uninstalled hook failure")
     );
     assert_eq!(
@@ -494,7 +493,7 @@ fn assert_reentrant_hook_replacement_after_failure(use_driver: bool) {
             scheduler.request_frame();
         }
     };
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(demand));
+    let outcome = flui_foundation::panic::catch(demand);
     if waker.is_some() {
         // A task wake contains the hook's panic rather than unwinding into
         // the waking thread.
@@ -502,7 +501,7 @@ fn assert_reentrant_hook_replacement_after_failure(use_driver: bool) {
     } else {
         let failure = outcome.expect_err("initial hook failed");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"initial hook failure")
         );
     }
@@ -559,18 +558,20 @@ fn initial_hook_retirement_destroys_the_compensating_envelope_on_failure() {
         })));
         scheduler.request_frame();
     })));
-    let failure =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scheduler.request_frame()));
+    let failure = flui_foundation::panic::catch(|| scheduler.request_frame());
     // Retire any still-installed replacement before asserting. This also makes
     // a counterfactual using the old callback selection fail without unwinding
     // through a panicking capture destructor at the end of this table row.
-    let cleanup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let cleanup = flui_foundation::panic::catch(|| {
         scheduler.set_on_frame_scheduled(None);
-    }));
+    });
     assert!(cleanup.is_ok(), "the compensation uninstalled its hook");
     let failure = failure.expect_err("initial envelope retirement failed");
     assert_eq!(
-        failure.downcast_ref::<String>().map(String::as_str),
+        failure
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str),
         Some("initial envelope retirement")
     );
     assert_eq!(initial_drops.load(Ordering::Relaxed), 1);

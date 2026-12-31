@@ -94,7 +94,7 @@ fn disposed_value_registrations_retire_their_captures() {
             let drops = Rc::new(std::cell::Cell::new(0));
             for _ in 0..2 {
                 let capture = Capture(c.clone(), Rc::clone(&drops));
-                let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let failure = flui_foundation::panic::catch(|| {
                     if observer {
                         c.listen_with_recovery(Rc::new(move |_| {
                             let _keep = &capture;
@@ -106,7 +106,7 @@ fn disposed_value_registrations_retire_their_captures() {
                         }))
                         .detach();
                     }
-                }));
+                });
                 assert!(failure.is_ok(), "a disposed refusal stays inert");
             }
             assert_eq!(drops.get(), 2, "every refusal drops its capture");

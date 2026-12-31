@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use flui_foundation::memory::{MemoryPressureLevel, ReclaimMemory, reclaim_each};
-use flui_foundation::panic::{FirstPanic, payload_text};
+use flui_foundation::panic::FirstPanic;
 
 struct Named<'a> {
     name: &'static str,
@@ -48,10 +48,10 @@ fn every_receiver_runs_in_order_and_the_first_failure_is_kept() {
         ["first Critical", "second Critical", "third Critical"],
         "a receiver that panics does not keep the later ones from running"
     );
-    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| failure.resume()))
-        .expect_err("the held failure is raised");
+    let raised =
+        flui_foundation::panic::catch(|| failure.resume()).expect_err("the held failure is raised");
     assert_eq!(
-        payload_text(&*raised),
+        raised.text(),
         Some("first fails"),
         "the first failure is the one that is kept, not the last"
     );
@@ -78,9 +78,9 @@ fn a_held_failure_resumes_as_the_original_panic() {
     );
     assert_eq!(failure.contain(|| -> u8 { panic!("one") }), None);
     assert_eq!(failure.contain(|| -> u8 { panic!("two") }), None);
-    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| failure.resume()))
-        .expect_err("the held failure is raised");
-    assert_eq!(payload_text(&*raised), Some("one"));
+    let raised =
+        flui_foundation::panic::catch(|| failure.resume()).expect_err("the held failure is raised");
+    assert_eq!(raised.text(), Some("one"));
 }
 
 #[test]

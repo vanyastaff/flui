@@ -2,7 +2,6 @@
 //! dropped does with them (ADR-0541 §2, §5).
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::Retired;
@@ -87,7 +86,7 @@ fn a_dropped_queue_destroys_each_value_past_a_panic_which_goes_on_at_the_end() {
     for name in ["oldest", "panics", "panics", "newest"] {
         retired.push(Told(name, Rc::clone(&log)));
     }
-    let dropped = catch_unwind(AssertUnwindSafe(|| drop(retired)));
+    let dropped = flui_foundation::panic::catch(|| drop(retired));
     assert!(dropped.is_err());
     assert_eq!(*log.borrow(), ["newest", "panics", "panics", "oldest"]);
 }

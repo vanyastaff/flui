@@ -1041,9 +1041,9 @@ pub(crate) fn a_hold_tracks_its_contact_before_beaten_members_hear() {
         });
         let _beaten_entry = arena.add(pointer, &beaten);
         let pressed = down(pointer, at(0.0, 0.0), PointerKind::Touch);
-        let admitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let admitted = flui_foundation::panic::catch(|| {
             hold.add_pointer(PointerDispatch::at_root(&pressed));
-        }));
+        });
         assert_eq!(
             admitted.is_err(),
             fails,

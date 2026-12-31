@@ -125,13 +125,6 @@
 //! - Change notifiers use efficient listener storage
 //! - Atomic flags provide lock-free state management
 
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
 // A library that prints owns a terminal it was never given; report through

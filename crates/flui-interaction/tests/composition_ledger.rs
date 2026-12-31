@@ -1066,9 +1066,9 @@ fn the_ledger_follows_the_reference() {
         let ops = resolve(&text, composition.clone().map(|(range, _)| range), &steps);
         // A reference that cannot follow a sequence panics; report it with the
         // sequence like any other difference.
-        let outcome = std::panic::catch_unwind(|| check(&text, composition.clone(), &ops))
+        let outcome = flui_foundation::panic::catch(|| check(&text, composition.clone(), &ops))
             .unwrap_or_else(|payload| {
-                Err(format!("panicked: {:?}", payload.downcast_ref::<String>()))
+                Err(format!("panicked: {:?}", payload.payload().downcast_ref::<String>()))
             });
         prop_assert!(outcome.is_ok(), "{:?} on {:?} with {:?}: {:?}", ops, text, composition, outcome);
         let seen = outcome.unwrap_or_default();

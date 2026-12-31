@@ -1,7 +1,6 @@
 //! Post-frame callbacks run **after** the pipeline, in the same frame.
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,11 +64,11 @@ fn a_panicking_pipeline_aborts_the_frame_and_runs_no_post_frame_callbacks() {
         fired_cb.fetch_add(1, Ordering::SeqCst);
     }));
 
-    let panicked = catch_unwind(AssertUnwindSafe(|| {
+    let panicked = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || panic!("pipeline exploded"))
             .expect("live owner frame");
-    }))
+    })
     .is_err();
     assert!(panicked, "the panic must propagate, not be swallowed");
 
@@ -97,11 +96,11 @@ fn a_panicking_pipeline_aborts_the_frame_and_runs_no_post_frame_callbacks() {
 fn a_frame_after_a_panicking_frame_starts_cleanly() {
     let scheduler = UpdateScheduler::new();
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("one frame owner");
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || panic!("boom"))
             .expect("live owner frame");
-    }));
+    });
 
     let ran = Arc::new(AtomicUsize::new(0));
     let ran_cb = Arc::clone(&ran);
@@ -132,17 +131,14 @@ fn retiring_owner_cancels_the_active_local_tail() {
         let ran = std::rc::Rc::new(std::cell::Cell::new(false));
         let tail = ran.clone();
         lane.schedule(move |_| tail.set(true)).expect("tail");
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             owner
                 .drive_frame(Instant::now(), || {}, || {})
                 .expect("live owner frame");
-        }));
+        });
         assert_eq!(result.is_err(), fail_after_retire);
         if let Err(failure) = result {
-            assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
-                Some("head failure")
-            );
+            assert_eq!(failure.text(), Some("head failure"));
         }
         assert!(
             !ran.get(),
@@ -365,7 +361,7 @@ fn an_aborted_frame_leaves_a_completed_segment_free_to_begin_the_next() {
         .post_frame_handle()
         .schedule(move |_| ran.push("completed geometry"))
         .expect("callback for the segment");
-    let aborted = catch_unwind(AssertUnwindSafe(|| {
+    let aborted = flui_foundation::panic::catch(|| {
         owner.drive_frame(
             Instant::now(),
             || {},
@@ -374,7 +370,7 @@ fn an_aborted_frame_leaves_a_completed_segment_free_to_begin_the_next() {
                 panic!("pipeline after its segment — intentional test panic");
             },
         )
-    }));
+    });
     assert!(aborted.is_err(), "the pipeline's panic aborts the frame");
     assert!(
         log.get().is_empty(),
@@ -420,7 +416,7 @@ fn an_aborted_frame_suspends_the_segment_it_left_running() {
     let owner = flui_scheduler::OwnerFrame::try_new(&scheduler).expect("owner");
     let presentation = owner.presentation_scope();
     let log = Log::default();
-    let aborted = catch_unwind(AssertUnwindSafe(|| {
+    let aborted = flui_foundation::panic::catch(|| {
         owner.drive_frame(
             Instant::now(),
             || {},
@@ -434,7 +430,7 @@ fn an_aborted_frame_suspends_the_segment_it_left_running() {
                 panic!("pipeline inside its segment — intentional test panic");
             },
         )
-    }));
+    });
     assert!(aborted.is_err(), "the pipeline's panic aborts the frame");
     assert!(
         !scheduler.is_frame_scheduled(),
@@ -515,16 +511,13 @@ fn eligible_panic_preserves_exact_epochs_and_healthy_recovery() {
         .expect("b");
     b.suspend_segment().expect("b waits");
     a.complete_segment().expect("a coherent");
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || {})
             .expect("live owner frame");
-    }))
+    })
     .expect_err("head fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(result.as_ref()),
-        Some("scoped head")
-    );
+    assert_eq!(result.text(), Some("scoped head"));
     assert_eq!(log.get(), [] as [&str; 0]);
     a.enter_segment()
         .expect("new a segment after failed callback");
@@ -658,18 +651,15 @@ fn a_requested_completion_survives_wake_failure_and_host_clearing() {
             !presentation.has_completion_demand(),
             "registering leaves no completion demand"
         );
-        let admission = catch_unwind(AssertUnwindSafe(|| {
+        let admission = flui_foundation::panic::catch(|| {
             presentation
                 .post_frame_handle()
                 .schedule_frame()
                 .expect("scoped frame request");
-        }));
+        });
         assert_eq!(admission.is_err(), failing_wake);
         if let Err(failure) = admission {
-            assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
-                Some("completion wake failed")
-            );
+            assert_eq!(failure.text(), Some("completion wake failed"));
         }
         let healthy_wakes = Arc::new(AtomicUsize::new(0));
         let healthy = healthy_wakes.clone();
@@ -750,16 +740,13 @@ fn reentrant_partial_geometry_blocks_an_already_selected_tail() {
         .schedule(move |_| retained.push("a coherent tail"))
         .expect("a tail");
     a.complete_segment().expect("a coherent");
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owner
             .drive_frame(Instant::now(), || {}, || {})
             .expect("live owner frame");
-    }))
+    })
     .expect_err("a head fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("initial a callback")
-    );
+    assert_eq!(failure.text(), Some("initial a callback"));
     assert_eq!(log.get(), [] as [&str; 0]);
 
     b.resume_segment().expect("b resumes");
@@ -821,7 +808,7 @@ fn preserving_scope_close_destroys_captures_and_keeps_siblings_deliverable() {
         a.post_frame_handle()
             .schedule(move |_| drop(capture))
             .expect("a callback accepted");
-        let first_failure = catch_unwind(AssertUnwindSafe(|| panic!("prior owner failure")))
+        let first_failure = flui_foundation::panic::catch(|| panic!("prior owner failure"))
             .expect_err("prior owner failed");
         // The owner already holds a failure: preserving close destroys the
         // captures under containment and discards their own panic (ADR-0281).
@@ -842,10 +829,7 @@ fn preserving_scope_close_destroys_captures_and_keeps_siblings_deliverable() {
             .expect("live owner frame");
         assert!(owner.retire().is_none());
         assert_eq!(log.get(), ["capture dropped", "healthy sibling"]);
-        assert_eq!(
-            flui_foundation::panic::payload_text(first_failure.as_ref()),
-            Some("prior owner failure")
-        );
+        assert_eq!(first_failure.text(), Some("prior owner failure"));
     }
 }
 
@@ -996,15 +980,15 @@ fn closing_a_scope_retires_its_active_tail_without_losing_siblings() {
             .expect("b");
         a.complete_segment().expect("a coherent");
         b.complete_segment().expect("b coherent");
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             owner
                 .drive_frame(Instant::now(), || {}, || {})
                 .expect("live owner frame");
-        }));
+        });
         assert_eq!(result.is_err(), failures.contains(&true));
         if let Err(failure) = result {
             assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
+                failure.text(),
                 Some(if failures[0] {
                     "first retirement"
                 } else {
@@ -1039,16 +1023,13 @@ fn scope_retirement_after_live_owner_failure_destroys_captures() {
     }
     fn fail_nested(owner: &OwnerFrame) {
         let capture = RefusedCapture;
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner.pump_background(move || {
                 let _ = &capture;
             })
-        }))
+        })
         .expect_err("refused capture retirement fails");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("nested scope retirement failure")
-        );
+        assert_eq!(failure.text(), Some("nested scope retirement failure"));
     }
     struct Capture {
         drops: Rc<Cell<usize>>,

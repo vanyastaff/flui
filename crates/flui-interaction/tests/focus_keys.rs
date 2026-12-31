@@ -3,7 +3,6 @@
 //! node, traversal units, the key ledger and input modality.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Rect;
@@ -24,10 +23,10 @@ use flui_platform::{
 fn run_rows(rows: &[(&str, fn())]) {
     let mut failed = Vec::new();
     for &(name, row) in rows {
-        if let Err(payload) = catch_unwind(row) {
+        if let Err(payload) = flui_foundation::panic::catch(row) {
             eprintln!("row `{name}` failed");
             failed.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failed.is_empty(), "failed rows: {failed:?}");
@@ -476,11 +475,11 @@ fn a_panicking_listener_costs_neither_the_others_nor_a_pending_first_focus() {
         .expect("the field sits in the inner scope");
     let _panics = inner.subscribe(|| panic!("a listener that fails"));
     let (heard, listening) = hear(&[("field", &pending.field)]);
-    let reopened = catch_unwind(AssertUnwindSafe(|| {
+    let reopened = flui_foundation::panic::catch(|| {
         gate.set_descendants_are_focusable(true);
-    }));
+    });
     let payload = reopened.expect_err("the listener's panic is resumed");
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert!(
         heard.borrow().contains(&("field", true)),
         "the listener after the failing one: {:?}",
@@ -518,9 +517,9 @@ fn a_subtree_moved_under_a_barred_parent_hears_it() {
     assert_eq!(*heard.borrow(), [("node", true), ("child", true)], "out");
 
     let failing = node.subscribe(|| panic!("a listener that fails"));
-    let moved = catch_unwind(AssertUnwindSafe(|| attachment.reparent(&barred)));
+    let moved = flui_foundation::panic::catch(|| attachment.reparent(&barred));
     let payload = moved.expect_err("the listener's panic is resumed");
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert!(
         attachment.is_attached(),
         "the attachment follows the move it committed"
@@ -669,8 +668,11 @@ fn a_close_after_a_failed_focus_listener_keeps_the_failure() {
         let manager = Rc::downgrade(&g.manager);
         let _closing = closer.subscribe(move || manager.upgrade().expect("alive").close());
 
-        let failure = catch_unwind(AssertUnwindSafe(|| change(&g))).expect_err("resumes");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"first failed"));
+        let failure = flui_foundation::panic::catch(|| change(&g)).expect_err("resumes");
+        assert_eq!(
+            failure.payload().downcast_ref::<&str>(),
+            Some(&"first failed")
+        );
         assert!(g.manager.is_closed());
         assert_eq!(*heard.borrow(), [("closer", moves)]);
     }
@@ -730,9 +732,9 @@ fn a_close_after_a_failed_listener_of_the_same_channel_keeps_the_failure() {
             node.subscribe(move || told.set(told.get() + 1))
         });
 
-        let failure = catch_unwind(AssertUnwindSafe(|| change(&g))).expect_err("resumes");
+        let failure = flui_foundation::panic::catch(|| change(&g)).expect_err("resumes");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"first failed"),
             "{case}"
         );
@@ -753,8 +755,11 @@ fn a_close_that_failed_tells_no_manager_listener() {
     let g = grouped();
     let (edges, _edges) = record_edges(&g.manager);
     let _failing = g.first.subscribe(|| panic!("first failed"));
-    let failure = catch_unwind(AssertUnwindSafe(|| g.manager.close())).expect_err("resumes");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first failed"));
+    let failure = flui_foundation::panic::catch(|| g.manager.close()).expect_err("resumes");
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"first failed")
+    );
     assert_eq!(*edges.borrow(), []);
 }
 
@@ -1307,9 +1312,12 @@ fn panicking_entry_focuses_the_unit() {
         .list
         .register_traversal_entry(Rc::new(|| panic!("entry failure")));
     let _ = fixture.before.request_focus();
-    let payload = catch_unwind(AssertUnwindSafe(|| fixture.manager.focus_next()))
+    let payload = flui_foundation::panic::catch(|| fixture.manager.focus_next())
         .expect_err("the entry's panic propagates");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"entry failure"));
+    assert_eq!(
+        payload.payload().downcast_ref::<&str>(),
+        Some(&"entry failure")
+    );
     assert!(fixture.list.has_primary_focus());
     assert!(fixture.manager.focus_next());
     assert!(fixture.after.has_primary_focus(), "traversal keeps working");
@@ -1568,9 +1576,7 @@ fn a_release_after_focus_moved_only_cancels_its_press() {
         panic!("cancel handler failed");
     }));
     let _ = nodes[0].request_focus();
-    let failed = catch_unwind(AssertUnwindSafe(|| {
-        manager.dispatch_key_event(&arrow(KeyState::Up))
-    }));
+    let failed = flui_foundation::panic::catch(|| manager.dispatch_key_event(&arrow(KeyState::Up)));
     assert!(failed.is_err(), "the panic propagates");
     assert_eq!(
         *root_cancels.borrow(),
@@ -1698,14 +1704,11 @@ fn a_failing_cancellation_stays_the_first_failure() {
     let _ = nodes[1].request_focus();
     manager.note_pointer_input();
     let _subscription = nodes[1].subscribe(|| panic!("modality failure"));
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         manager.dispatch_key_event(&arrow(KeyState::Down(KeyPress::First)))
-    }))
+    })
     .expect_err("the failures propagate");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("cancel failure")
-    );
+    assert_eq!(failure.text(), Some("cancel failure"));
     assert_eq!(second.get(), 1, "the new press was delivered");
 }
 
@@ -1879,7 +1882,7 @@ fn an_orphan_release_is_reported_with_the_ledger_let_go() {
     flui_testing::log_capture::disarm_interest_cache();
     let release = key(KeyState::Up, Key::character("é"), Code::Unidentified);
     let result = tracing::subscriber::with_default(ReenteringWarning, || {
-        catch_unwind(AssertUnwindSafe(|| manager.dispatch_key_event(&release)))
+        flui_foundation::panic::catch(|| manager.dispatch_key_event(&release))
     });
     AT_FOCUS_WARNING.with(|slot| *slot.borrow_mut() = None);
     assert!(
@@ -1902,9 +1905,9 @@ fn panicking_handler_keeps_its_keys_record() {
         assert!(seen.get() > 1, "first press fails");
         KeyEventResult::Handled
     }));
-    let failed = catch_unwind(AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         manager.dispatch_key_event(&enter(KeyState::Down(KeyPress::First)))
-    }));
+    });
     assert!(failed.is_err());
     let _ = manager.dispatch_key_event(&enter(KeyState::Down(KeyPress::AutoRepeat)));
     let _ = manager.dispatch_key_event(&enter(KeyState::Up));
@@ -2074,8 +2077,8 @@ fn a_tap_ends_as_a_handler_of_its_release_panics() {
     }));
     let _ = manager.dispatch_key_event(&alt(KeyState::Down(KeyPress::First)));
     assert!(manager.is_tap(&alt(KeyState::Up)));
-    let release = std::panic::AssertUnwindSafe(|| manager.dispatch_key_event(&alt(KeyState::Up)));
-    assert!(std::panic::catch_unwind(release).is_err());
+    let release = || manager.dispatch_key_event(&alt(KeyState::Up));
+    assert!(flui_foundation::panic::catch(release).is_err());
     assert!(!manager.is_tap(&alt(KeyState::Up)));
 }
 

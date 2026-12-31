@@ -97,17 +97,14 @@ fn pipeline_callback_replacement_reentry() {
         wake_count.store(0, Ordering::Relaxed);
         let latest = Arc::new(AtomicUsize::new(0));
         let latest_capture = Arc::clone(&latest);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             install(&mut owner, event, move || {
                 latest_capture.fetch_add(1, Ordering::Relaxed);
             });
-        }));
+        });
         if failure == "drop" {
             let payload = result.expect_err("displaced capture failure propagates");
-            assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
-                Some("first displaced callback retirement")
-            );
+            assert_eq!(payload.text(), Some("first displaced callback retirement"));
         } else {
             result.expect("healthy displaced capture retires");
         }

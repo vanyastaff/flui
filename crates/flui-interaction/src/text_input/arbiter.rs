@@ -391,7 +391,6 @@ impl Drop for LockArbiter {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     use flui_foundation::geometry::{Bounds, Point};
@@ -564,14 +563,14 @@ mod tests {
     fn a_panicking_grant_releases_the_lock() {
         let arbiter = LockArbiter::new();
         let panicking = LockGrant::read(|_| panic!("a grant that fails"));
-        let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             let _ = arbiter.request(
                 panicking,
                 LockTiming::Sync,
                 &mut open,
                 &mut |_: &mut OwnerCalls| {},
             );
-        }));
+        });
         assert!(unwound.is_err());
         assert!(!arbiter.is_locked());
         let (log, grants) = labelled();

@@ -362,7 +362,7 @@ mod tests {
             .take()
             .expect("one host read")
             .resolve(Ok(Some(Arc::clone(&text))));
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(turn));
+        let failed = flui_foundation::panic::catch(turn);
         assert!(failed.is_err(), "the first failure goes on");
         turn();
         for reader in &settled {
@@ -489,11 +489,11 @@ mod tests {
         };
 
         let shared = SharedRead::default();
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             let _ = shared.read(&completions, |_resolver| {
                 panic!("backend start panicked");
             });
-        }));
+        });
         assert!(unwound.is_err());
 
         // Before the abandoned job runs on the next turn, a second read must NOT join the dead
@@ -549,11 +549,11 @@ mod tests {
             TransferLimits::default().with_max_bytes(1024),
         );
 
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             let _ = shared.read(ask.clone(), &completions, |_, _resolver| {
                 panic!("keyed backend start panicked");
             });
-        }));
+        });
         assert!(unwound.is_err());
 
         let fresh_resolver = Cell::new(None);

@@ -2,11 +2,7 @@
 use flui_foundation::Subscription;
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{AppLifecycleState, Instant, OwnerFrame, UpdateScheduler};
-use std::{
-    cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 fn lifecycle_failure_delivers_healthy_tail() {
     let scheduler = UpdateScheduler::new();
@@ -15,11 +11,14 @@ fn lifecycle_failure_delivers_healthy_tail() {
     let competing = scheduler.listen_lifecycle_state(|_| panic!("second listener"));
     let output = Rc::clone(&seen);
     let _healthy = scheduler.listen_lifecycle_state(move |state| output.borrow_mut().push(state));
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
-    }))
+    })
     .expect_err("listener failures propagate after delivery");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first listener"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"first listener")
+    );
     failed.detach();
     competing.detach();
     scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
@@ -139,7 +138,7 @@ fn observer_failures_protect_nested_retirement() {
                 })));
             scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
         };
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             if mode == "active" {
                 let now = Instant::now();
                 owner
@@ -148,9 +147,12 @@ fn observer_failures_protect_nested_retirement() {
             } else {
                 deliver();
             }
-        }))
+        })
         .expect_err("first observer failure survives cleanup");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"observer failure"));
+        assert_eq!(
+            failure.payload().downcast_ref::<&str>(),
+            Some(&"observer failure")
+        );
         assert_eq!(
             drops.get(),
             2,
@@ -207,11 +209,14 @@ fn observer_failure_custody_follows_a_replacement_owner() {
             std::future::pending::<()>().await;
             drop(capture);
         }));
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
-    }))
+    })
     .expect_err("observer failure propagates after owner replacement");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"observer failure"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"observer failure")
+    );
     assert_eq!(
         drops.get(),
         2,

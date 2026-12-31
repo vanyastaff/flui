@@ -1078,9 +1078,9 @@ mod tests {
             ),
         ];
         for &(name, case) in cases {
-            if let Err(payload) = std::panic::catch_unwind(case) {
+            if let Err(payload) = flui_foundation::panic::catch(case) {
                 eprintln!("matrix case `{name}` failed");
-                std::panic::resume_unwind(payload);
+                payload.raise();
             }
         }
     }

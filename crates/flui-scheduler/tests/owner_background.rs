@@ -2,7 +2,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -96,14 +95,11 @@ fn failed_preparation_restores_hook_delivery_and_preserves_ready_work() {
             })));
         }
         let before = wakes.load(Ordering::SeqCst);
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner.pump_background(|| panic!("background preparation failure"))
-        }))
+        })
         .expect_err("preparation propagates its failure");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("background preparation failure")
-        );
+        assert_eq!(failure.text(), Some("background preparation failure"));
         assert_eq!(polls.get(), 0, "failed preparation cannot poll ready work");
         assert_eq!(owner.async_driver().pending_task_count(), 1);
         if hook_present {
@@ -246,14 +242,11 @@ fn recovery_keeps_first_failure_through_nested_refusal_and_hook_retirement() {
         }));
         let before = calls.load(Ordering::SeqCst);
         armed.store(true, Ordering::SeqCst);
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner.pump_background(|| panic!("first preparation failure"))
-        }))
+        })
         .expect_err("first failure propagates");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("first preparation failure")
-        );
+        assert_eq!(failure.text(), Some("first preparation failure"));
         assert_eq!(
             calls.load(Ordering::SeqCst),
             before + 1,
@@ -310,14 +303,14 @@ fn healthy_wake_retirement_observes_newly_caught_failure() {
             .expect("scheduler live")
             .set_on_frame_scheduled(None);
         let capture = HostileCapture(Arc::clone(&observed));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner.pump_background(move || {
                 let _ = &capture;
             })
-        }))
+        })
         .expect_err("nested refused envelope fails");
         assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
+            failure.text(),
             Some("rejected recovery capture was destroyed")
         );
     })));
@@ -355,11 +348,11 @@ fn worker_wake_keeps_failed_receipt_across_next_healthy_turn() {
             scheduler.set_on_frame_scheduled(None);
             let capture = HostileCapture(Arc::clone(&failure_drops));
             assert!(
-                catch_unwind(AssertUnwindSafe(|| {
+                flui_foundation::panic::catch(|| {
                     owner.pump_background(move || {
                         let _ = &capture;
                     })
-                }))
+                })
                 .is_err()
             );
         }),

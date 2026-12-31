@@ -16,7 +16,7 @@ fn a_panicking_continuation_does_not_starve_its_siblings_and_the_first_payload_i
     future.when_complete_or_cancel(|_outcome| panic!("second continuation panics"));
 
     let delivery = completer.complete();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| delivery.deliver()));
+    let result = flui_foundation::panic::catch(|| delivery.deliver());
 
     assert!(
         middle_ran.load(Ordering::SeqCst),
@@ -25,7 +25,7 @@ fn a_panicking_continuation_does_not_starve_its_siblings_and_the_first_payload_i
     let payload =
         result.expect_err("the first caught payload must be re-raised once delivery has finished");
     assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
+        payload.text(),
         Some("first continuation panics"),
         "the FIRST caught payload must be the one re-raised, not the last"
     );
@@ -41,10 +41,10 @@ fn a_completer_dropped_mid_unwind_with_a_panicking_continuation_does_not_abort()
     let (completer, future) = AnimationRunFuture::pending();
     future.when_complete_or_cancel(|_outcome| panic!("continuation panics"));
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         let _completer = completer;
         panic!("outer panic drops the completer while already unwinding");
-    }));
+    });
 
     assert!(
         result.is_err(),
@@ -56,7 +56,7 @@ fn a_completer_dropped_mid_unwind_with_a_panicking_continuation_does_not_abort()
     );
     let payload = result.expect_err("outer failure");
     assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
+        payload.text(),
         Some("outer panic drops the completer while already unwinding")
     );
 }

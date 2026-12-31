@@ -1384,14 +1384,10 @@ mod tests {
                 0,
                 "refusal preserves the owning handle's captures"
             );
-            let failure =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rejected.dispose()))
-                    .expect_err("explicit owner retirement fails");
-            assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
-                Some("rejected controller capture")
-            );
-            flui_foundation::panic::discard_payload(failure);
+            let failure = flui_foundation::panic::catch(|| rejected.dispose())
+                .expect_err("explicit owner retirement fails");
+            assert_eq!(failure.text(), Some("rejected controller capture"));
+            drop(failure);
             assert_eq!(drops.get(), 1);
             rejected.dispose();
             assert_eq!(
@@ -1447,15 +1443,15 @@ mod tests {
                     assert!(!fails, "refused migration delivery failure");
                 }
             });
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 crate::VsyncUpdate::run(|update| {
                     update.rebind(&mut refused, Some(&exhausted));
                     update.rebind(&mut accepted, Some(&healthy));
                 })
-            }));
+            });
             if fails {
                 assert_eq!(
-                    flui_foundation::panic::payload_text(result.unwrap_err().as_ref()),
+                    result.unwrap_err().text(),
                     Some("refused migration delivery failure")
                 );
             } else {

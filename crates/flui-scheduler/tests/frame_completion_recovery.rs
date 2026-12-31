@@ -1,6 +1,5 @@
 //! Consumer failure boundaries for frame-completion executor envelopes.
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,12 +48,9 @@ fn register(future: &mut FrameCompletionFuture, waker: &Waker) {
             .is_pending()
     );
 }
-fn assert_failure(result: Result<(), Box<dyn std::any::Any + Send>>, expected: &str) {
+fn assert_failure(result: Result<(), flui_foundation::panic::CaughtPanic>, expected: &str) {
     let payload = result.expect_err("the first failure must escape");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some(expected)
-    );
+    assert_eq!(payload.text(), Some(expected));
 }
 fn assert_next_frame(scheduler: &UpdateScheduler) {
     let mut next = scheduler.end_of_frame();
@@ -163,10 +159,10 @@ fn delivery(case: &str) {
     };
     let result = if case.starts_with("telemetry") {
         tracing::subscriber::with_default(ErrorSubscriber, || {
-            catch_unwind(AssertUnwindSafe(trigger))
+            flui_foundation::panic::catch(trigger)
         })
     } else {
-        catch_unwind(AssertUnwindSafe(trigger))
+        flui_foundation::panic::catch(trigger)
     };
     if teardown && !unwind {
         assert!(result.is_ok(), "teardown must retain caught failures");
@@ -256,10 +252,10 @@ fn pending_cancellation_during_unwind() {
     register(&mut future, &waker);
     drop(waker);
     assert_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _future = future;
             panic!("outer primary");
-        })),
+        }),
         "outer primary",
     );
     assert_eq!(
@@ -293,14 +289,13 @@ pub(crate) fn completion_wake_ownership_and_recovery() {
         .iter()
         .copied()
         .filter(|case| {
-            catch_unwind(|| {
+            flui_foundation::panic::catch(|| {
                 if *case == "pending cancellation unwind" {
                     pending_cancellation_during_unwind();
                 } else {
                     delivery(case);
                 }
             })
-            .map_err(flui_foundation::panic::discard_payload)
             .is_err()
         })
         .collect();

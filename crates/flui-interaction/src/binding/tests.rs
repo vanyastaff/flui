@@ -72,9 +72,9 @@ fn pointer_sequence_matrix() {
         ),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -267,9 +267,9 @@ fn reentrancy_matrix() {
         ),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -393,7 +393,6 @@ fn resampling_never_crosses_a_reused_pointer_sequence() {
 // ========================================================================
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use crate::pointer::{
@@ -537,9 +536,9 @@ fn panic_containment_matrix() {
         ),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -579,9 +578,9 @@ fn per_target_panic_still_delivers_later_targets_and_cleans_up_the_sequence() {
             .expect("route owns the panicking cell now");
 
         let up = make_up_event(Offset::new(5.0, 5.0), PointerKind::Mouse).expect("finite input");
-        let unwind = catch_unwind(AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             binding.handle_pointer_event(&up, |_| HitTestResult::new());
-        }));
+        });
         assert!(unwind.is_err(), "the first target panic must propagate");
 
         // Later targets still received the Up, and the mandatory cleanup
@@ -620,12 +619,15 @@ fn target_panic_wins_over_a_later_route_cleanup_panic() {
             .expect("cached route owns the target");
 
         let up = make_up_event(Offset::new(5.0, 5.0), PointerKind::Mouse).expect("finite input");
-        let unwind = catch_unwind(AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             binding.handle_pointer_event(&up, |_| HitTestResult::new());
-        }));
+        });
         let payload = unwind.expect_err("the transaction must resume its first panic");
 
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"target first panic"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"target first panic")
+        );
         assert_eq!(binding.active_pointer_count(), 0);
         assert_eq!(binding.active_resampler_count(), 0);
         assert!(binding.arena().is_empty());
@@ -716,21 +718,24 @@ fn cancel_all_pointer_sequences_finishes_after_the_first_cleanup_panic() {
             binding.handle_pointer_event(&move_event, |_| HitTestResult::new());
         }
 
-        let unwind = catch_unwind(AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             binding.cancel_all_pointer_sequences();
-        }));
+        });
 
         // Keep the RED failure safe: the old implementation loses the
         // tokens without releasing their lane routes. Explicitly release
         // them before asserting so PanicOnDrop cannot double-panic during
         // test teardown.
         if unwind.is_ok() {
-            let _ = catch_unwind(AssertUnwindSafe(|| handle.release_route(first_token)));
+            let _ = flui_foundation::panic::catch(|| handle.release_route(first_token));
             let _ = handle.release_route(later_token);
         }
 
         let payload = unwind.expect_err("the first cleanup panic must propagate");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"route cleanup panic"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"route cleanup panic")
+        );
         assert!(
             later_handler_dropped.get(),
             "cleanup after the first panic must still release later handler owners"
@@ -838,11 +843,14 @@ fn reentrant_target_unregister_defers_owner_drop_until_terminal_cleanup() {
             .unregister_pointer(later_target)
             .expect("unregister later target");
         let up = make_up_event(Offset::new(6.0, 6.0), PointerKind::Touch).expect("finite input");
-        let unwind = catch_unwind(AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             binding.handle_pointer_event(&up, |_| HitTestResult::new());
-        }));
+        });
         let payload = unwind.expect_err("terminal route cleanup must propagate Drop panic");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"route cleanup panic"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"route cleanup panic")
+        );
         assert_eq!(later_deliveries.get(), 2);
         assert_eq!(binding.active_pointer_count(), 0);
         assert_eq!(binding.active_resampler_count(), 0);
@@ -888,12 +896,15 @@ fn assert_arena_accept_panic_cleanup(entry_point: BindingEntryPoint) {
         assert!(!handler_dropped.get());
 
         let up = make_up_event(Offset::new(5.0, 5.0), PointerKind::Touch).expect("finite input");
-        let unwind = catch_unwind(AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             entry_point.dispatch(&binding, &up, &HitTestResult::new());
-        }));
+        });
         let payload = unwind.expect_err("arena accept panic must propagate");
 
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"arena accept panic"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"arena accept panic")
+        );
         assert_eq!(binding.active_pointer_count(), 0);
         assert_eq!(binding.active_resampler_count(), 0);
         assert!(

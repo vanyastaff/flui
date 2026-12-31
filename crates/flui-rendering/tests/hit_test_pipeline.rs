@@ -835,7 +835,7 @@ impl flui_rendering::traits::RenderBox for RecoveringHitParent {
         ctx: &mut flui_rendering::context::BoxHitTestContext<'_, Self::Arity, Self::ParentData>,
     ) -> bool {
         use flui_foundation::geometry::Matrix4;
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match self.0 {
+        let failure = flui_foundation::panic::catch(|| match self.0 {
             FailedHitScope::Offset => ctx.with_offset(Offset::new(100.0, 0.0), |_| {
                 panic!("failed offset hit scope")
             }),
@@ -858,7 +858,7 @@ impl flui_rendering::traits::RenderBox for RecoveringHitParent {
                 let position = *ctx.position();
                 ctx.hit_test_child(0, position);
             }
-        }));
+        });
         // A panic in this parent's own scope is the parent's to catch; a
         // child's panic is contained at the child, which is a miss here.
         let child_scope = matches!(
@@ -891,20 +891,21 @@ fn contained_hit_path(
     Option<String>,
 ) {
     let mut result = flui_interaction::pointer::HitTestResult::new();
-    let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let walk = flui_foundation::panic::catch(|| {
         owner.hit_test(
             Offset::new(x, y),
             flui_interaction::events::PointerKind::Touch,
             &mut result,
         )
-    }));
+    });
     let path = result
         .path()
         .iter()
         .map(|entry| (entry.target, entry.transform))
         .collect();
     let panic = walk.err().map(|payload| {
-        flui_foundation::panic::payload_text(payload.as_ref())
+        payload
+            .text()
             .expect("fixture panics carry text")
             .to_owned()
     });
@@ -1283,15 +1284,16 @@ pub(crate) fn a_rejected_slop_rewalk_retains_its_entries_behind_an_earlier_panic
 
     // Over the bomb and the panicking leaf, inside the slop's area only.
     let mut result = flui_interaction::pointer::HitTestResult::new();
-    let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let walk = flui_foundation::panic::catch(|| {
         owner.hit_test(
             Offset::new(38.0, 10.0),
             flui_interaction::events::PointerKind::Touch,
             &mut result,
         )
-    }));
+    });
     let panic = walk.err().map(|payload| {
-        flui_foundation::panic::payload_text(payload.as_ref())
+        payload
+            .text()
             .expect("fixture panics carry text")
             .to_owned()
     });

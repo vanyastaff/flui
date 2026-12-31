@@ -174,7 +174,7 @@ fn an_inherited_failure_keeps_local_annotation_without_rethrowing_it() {
             panic!("secondary annotation");
         });
     assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inherited.finish())).is_ok(),
+        flui_foundation::panic::catch(|| inherited.finish()).is_ok(),
         "finishing must preserve the enclosing failure's authority"
     );
 }
@@ -206,10 +206,10 @@ fn a_nested_channel_latch_does_not_demote_its_owners_original_failure() {
         2,
         "the nested and outer live tails deliver"
     );
-    let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recovery.finish()))
+    let original = flui_foundation::panic::catch(|| recovery.finish())
         .expect_err("the owner's original failure remains authoritative");
     assert_eq!(
-        original.downcast_ref::<&str>(),
+        original.payload().downcast_ref::<&str>(),
         Some(&"first channel failure")
     );
 }
@@ -240,7 +240,7 @@ fn forwarded_receipt_authority(source_inherited: bool, receiver_inherited: bool)
         .run_classified(FailureClass::Delivery, |_| {
             panic!("later callback delivery");
         });
-    let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| receiver.finish()));
+    let finished = flui_foundation::panic::catch(|| receiver.finish());
     if source_inherited || receiver_inherited {
         assert!(
             finished.is_ok(),
@@ -249,7 +249,7 @@ fn forwarded_receipt_authority(source_inherited: bool, receiver_inherited: bool)
     } else {
         let original = finished.expect_err("the relayed original remains authoritative");
         assert_eq!(
-            original.downcast_ref::<&str>(),
+            original.payload().downcast_ref::<&str>(),
             Some(&"relayed captured failure")
         );
     }
@@ -288,10 +288,10 @@ fn a_receipt_keeps_blocking_evidence_separate_from_its_first_payload() {
         receiver.blocking_failure_class(),
         Some(FailureClass::Unknown)
     );
-    let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| receiver.finish()))
+    let original = flui_foundation::panic::catch(|| receiver.finish())
         .expect_err("the first notice retains its original payload");
     assert_eq!(
-        original.downcast_ref::<&str>(),
+        original.payload().downcast_ref::<&str>(),
         Some(&"relayed first notice")
     );
 }
@@ -336,7 +336,7 @@ fn an_inherited_opaque_receipt_finishes_without_a_new_unwind() {
     let mut receiver = PanicRecovery::new();
     receiver.scope().capture_failure(receipt);
     assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| receiver.finish())).is_ok(),
+        flui_foundation::panic::catch(|| receiver.finish()).is_ok(),
         "inherited ownership cannot become a new unwind"
     );
     assert_eq!(
@@ -375,10 +375,10 @@ fn a_value_retired_after_a_caught_failure_is_destroyed_under_containment() {
         1,
         "its destructor ran under containment"
     );
-    let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recovery.finish()))
-        .expect_err("the first failure resumes");
+    let resumed =
+        flui_foundation::panic::catch(|| recovery.finish()).expect_err("the first failure resumes");
     assert_eq!(
-        resumed.downcast_ref::<&str>(),
+        resumed.payload().downcast_ref::<&str>(),
         Some(&"first failure"),
         "the competing destructor panic does not replace the first failure"
     );
@@ -403,9 +403,12 @@ fn a_later_payload_with_a_panicking_destructor_is_contained() {
         "the payload was destroyed"
     );
     assert_eq!(ran.load(Ordering::Relaxed), 1, "the next callback ran");
-    let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recovery.finish()))
-        .expect_err("the first failure resumes");
-    assert_eq!(resumed.downcast_ref::<&str>(), Some(&"first failure"));
+    let resumed =
+        flui_foundation::panic::catch(|| recovery.finish()).expect_err("the first failure resumes");
+    assert_eq!(
+        resumed.payload().downcast_ref::<&str>(),
+        Some(&"first failure")
+    );
 
     let folded = Arc::new(AtomicUsize::new(0));
     let mut first = flui_foundation::panic::FirstPanic::default();
@@ -417,9 +420,12 @@ fn a_later_payload_with_a_panicking_destructor_is_contained() {
         1,
         "fold destroyed the later payload"
     );
-    let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.resume()))
-        .expect_err("the first failure resumes");
-    assert_eq!(resumed.downcast_ref::<&str>(), Some(&"first failure"));
+    let resumed =
+        flui_foundation::panic::catch(|| first.resume()).expect_err("the first failure resumes");
+    assert_eq!(
+        resumed.payload().downcast_ref::<&str>(),
+        Some(&"first failure")
+    );
 }
 
 /// ADR-0281 §3: a value destroyed after a caught failure that stays the
@@ -427,9 +433,9 @@ fn a_later_payload_with_a_panicking_destructor_is_contained() {
 fn drop_contained_destroys_the_value_and_discards_its_panic() {
     let hostile = Arc::new(AtomicUsize::new(0));
     let value = HostileDrop(Arc::clone(&hostile));
-    let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let returned = flui_foundation::panic::catch(move || {
         flui_foundation::panic::drop_contained(value);
-    }));
+    });
     assert!(returned.is_ok(), "the destructor's panic is discarded");
     assert_eq!(
         hostile.load(Ordering::Relaxed),
@@ -465,9 +471,12 @@ fn an_absorbed_first_panic_keeps_the_earlier_failure() {
         Some(&"earlier failure"),
         "the earlier failure is the one held"
     );
-    let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.resume()))
-        .expect_err("the held failure resumes");
-    assert_eq!(resumed.downcast_ref::<&str>(), Some(&"earlier failure"));
+    let resumed =
+        flui_foundation::panic::catch(|| first.resume()).expect_err("the held failure resumes");
+    assert_eq!(
+        resumed.payload().downcast_ref::<&str>(),
+        Some(&"earlier failure")
+    );
 }
 
 /// ADR-0281 §3: a value a `FirstPanic` retires is destroyed under its
@@ -491,9 +500,12 @@ fn a_first_panic_retires_a_value_under_containment() {
         Some(&"first failure"),
         "the destructor's panic does not replace the earlier failure"
     );
-    let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.resume()))
-        .expect_err("the first failure resumes");
-    assert_eq!(resumed.downcast_ref::<&str>(), Some(&"first failure"));
+    let resumed =
+        flui_foundation::panic::catch(|| first.resume()).expect_err("the first failure resumes");
+    assert_eq!(
+        resumed.payload().downcast_ref::<&str>(),
+        Some(&"first failure")
+    );
 
     let healthy = Arc::new(AtomicUsize::new(0));
     let mut first = flui_foundation::panic::FirstPanic::new();
@@ -510,10 +522,10 @@ fn a_first_panic_retires_a_value_under_containment() {
         2,
         "the second retired value was destroyed"
     );
-    let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| first.resume()))
+    let resumed = flui_foundation::panic::catch(|| first.resume())
         .expect_err("the destructor's panic is the held failure");
     assert_eq!(
-        resumed.downcast_ref::<&str>(),
+        resumed.payload().downcast_ref::<&str>(),
         Some(&"opaque ownership retirement")
     );
 }
@@ -533,12 +545,15 @@ fn a_first_panic_resumed_during_an_unwind_discards_what_it_holds() {
     }
     let resumed = Arc::new(AtomicUsize::new(0));
     let guard = ResumesOnDrop(Arc::clone(&resumed));
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let unwound = flui_foundation::panic::catch(move || {
         let _guard = guard;
         panic!("first failure");
-    }))
+    })
     .expect_err("the first failure unwinds");
-    assert_eq!(unwound.downcast_ref::<&str>(), Some(&"first failure"));
+    assert_eq!(
+        unwound.payload().downcast_ref::<&str>(),
+        Some(&"first failure")
+    );
     assert_eq!(resumed.load(Ordering::Relaxed), 1, "resume returned");
 }
 
@@ -561,9 +576,12 @@ fn a_caught_panic_holds_its_payload_until_raised_or_dropped() {
         r#"CaughtPanic { text: Some("caught failure"), location: None }"#,
         "its debug form names the payload's text"
     );
-    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| caught.raise()))
+    let raised = flui_foundation::panic::catch(|| caught.raise())
         .expect_err("raise resumes the caught panic");
-    assert_eq!(raised.downcast_ref::<&str>(), Some(&"caught failure"));
+    assert_eq!(
+        raised.payload().downcast_ref::<&str>(),
+        Some(&"caught failure")
+    );
 
     let destroyed = Arc::new(AtomicUsize::new(0));
     let payload = HostileDrop(Arc::clone(&destroyed));

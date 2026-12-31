@@ -797,11 +797,11 @@ mod tests {
                     path.clone()
                 });
                 assert_eq!(lane.pointer_target_count(), baseline + 1);
-                let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let failed = flui_foundation::panic::catch(|| {
                     binding.handle_pointer_event(&phased_pan(ScrollPhase::Ended, 0.0, 3), |_| {
                         panic!("scroll-end-hit-panic");
                     });
-                }));
+                });
                 assert!(failed.is_err());
             });
             assert_eq!(
@@ -820,11 +820,11 @@ mod tests {
                     path.clone()
                 });
                 assert_eq!(lane.pointer_target_count(), baseline + 1);
-                let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let failed = flui_foundation::panic::catch(|| {
                     binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 12), |_| {
                         panic!("scroll-began-orphan-hit-panic");
                     });
-                }));
+                });
                 assert!(failed.is_err());
             });
             assert_eq!(
@@ -1046,15 +1046,15 @@ mod tests {
             });
             let baseline = lane.pointer_target_count();
             let failed = lane.enter(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                flui_foundation::panic::catch(|| {
                     binding.handle_pointer_event(&phased_pan(ScrollPhase::Began, 0.0, 1), |_| {
                         path.clone()
                     });
-                }))
+                })
             });
             let err = failed.expect_err("first can_scroll call panic must propagate");
             assert_eq!(
-                flui_foundation::panic::payload_text(err.as_ref()),
+                err.text(),
                 Some("can-scroll-call-first"),
                 "panicking drop of self-withdrawing can_scroll must not clobber call panic"
             );

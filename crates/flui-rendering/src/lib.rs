@@ -55,13 +55,6 @@
 
 // A struct with only public fields is open, or says why it is closed (ADR-0556).
 #![warn(clippy::exhaustive_structs)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // Lint levels come from `[workspace.lints]` (Cargo.toml `[lints] workspace = true`).
 #![deny(missing_docs)]
 // A result nothing reads is a defect: a query and a builder that returns `Self` are `#[must_use]`.

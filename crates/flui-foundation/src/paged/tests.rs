@@ -123,7 +123,7 @@ fn a_truncation_whose_value_panics_leaves_a_vector_that_grows() {
         for at in 0..PAGE * 3 {
             paged.push(Refuses(at == refusing));
         }
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paged.truncate(5)));
+        let refused = crate::panic::catch(|| paged.truncate(5));
         assert!(refused.is_err());
         let len = paged.len();
         assert_eq!(paged.iter().count(), len, "refusing {refusing}");

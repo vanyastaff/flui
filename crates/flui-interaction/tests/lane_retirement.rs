@@ -1,7 +1,6 @@
 //! Terminal lane ownership follows ADR-0127 through the public dispatch seam.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Offset;
@@ -198,8 +197,12 @@ fn failures_across_storage_families() {
                 register(&handle, family, capture(&log, "first", true));
                 register(&handle, family, capture(&log, "tail", competing));
             });
-            let failure = catch_unwind(AssertUnwindSafe(|| drop(lane))).expect_err("first failure");
-            assert_eq!(failure.downcast_ref::<&str>(), Some(&"first"), "{family:?}");
+            let failure = flui_foundation::panic::catch(|| drop(lane)).expect_err("first failure");
+            assert_eq!(
+                failure.payload().downcast_ref::<&str>(),
+                Some(&"first"),
+                "{family:?}"
+            );
             assert_eq!(
                 log.borrow().as_slice(),
                 ["first", "tail"],
@@ -225,8 +228,8 @@ fn first_failure_covers_later_storage_families() {
             register(&handle, family, capture(&log, "tail", true));
         }
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| drop(lane))).expect_err("first route failure");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first"));
+    let failure = flui_foundation::panic::catch(|| drop(lane)).expect_err("first route failure");
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"first"));
     assert_eq!(log.borrow().first(), Some(&"first"));
     assert_eq!(
         log.borrow().iter().filter(|name| **name == "tail").count(),
@@ -257,15 +260,15 @@ fn mouse_callbacks_retire_individually() {
             })
             .expect("mouse callbacks");
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| drop(lane))).expect_err("enter failure");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"enter"));
+    let failure = flui_foundation::panic::catch(|| drop(lane)).expect_err("enter failure");
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"enter"));
     assert_eq!(log.borrow().as_slice(), ["enter", "exit", "hover"]);
 }
 
 fn existing_unwind_destroys_every_family() {
     let survivor = InteractionLane::try_new().expect("survivor");
     let log = Rc::new(RefCell::new(Vec::new()));
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         let lane = InteractionLane::try_new().expect("lane");
         lane.enter(|| {
             for family in FAMILIES {
@@ -277,14 +280,17 @@ fn existing_unwind_destroys_every_family() {
             }
         });
         std::panic::panic_any("body failure");
-    }))
+    })
     .expect_err("body failure");
     assert_eq!(
         log.borrow().as_slice(),
         ["dropped"; FAMILIES.len()],
         "every withdrawn capture is destroyed during the unwind (ADR-0281)"
     );
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"body failure"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"body failure")
+    );
     assert_surviving_lane(&survivor);
 }
 
@@ -292,7 +298,7 @@ fn non_last_payload_owners_are_released() {
     for unwind in [false, true] {
         let log = Rc::new(RefCell::new(Vec::new()));
         let saved = Rc::new(capture(&log, "saved", false));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let lane = InteractionLane::try_new().expect("lane");
             lane.enter(|| {
                 for _ in 0..2 {
@@ -312,10 +318,10 @@ fn non_last_payload_owners_are_released() {
                 std::panic::panic_any("body failure");
             }
             drop(lane);
-        }))
+        })
         .expect_err("failure");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&if unwind { "body failure" } else { "first" })
         );
         drop(saved);
@@ -337,7 +343,7 @@ fn non_last_mouse_callbacks_are_released() {
             let saved: flui_interaction::pointer::MouseEnterCallback = Rc::new(move |_, _| {
                 let _ = &saved_capture;
             });
-            let failure = catch_unwind(AssertUnwindSafe(|| {
+            let failure = flui_foundation::panic::catch(|| {
                 let lane = InteractionLane::try_new().expect("lane");
                 lane.enter(|| {
                     let target = lane
@@ -363,10 +369,10 @@ fn non_last_mouse_callbacks_are_released() {
                     std::panic::panic_any("body failure");
                 }
                 drop(lane);
-            }))
+            })
             .expect_err("failure");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&if unwind { "body failure" } else { "first" })
             );
             tracker.unregister_annotation(region);
@@ -400,11 +406,12 @@ fn retirement_reentry_observes_closed_lane() {
             observer.set(true);
         }));
         lane.enter(|| register(&handle, Family::Payload, value));
-        let result = catch_unwind(AssertUnwindSafe(|| drop(lane)));
+        let result = flui_foundation::panic::catch(|| drop(lane));
         if fails {
             assert_eq!(
                 result
                     .expect_err("reentrant destructor failure")
+                    .payload()
                     .downcast_ref::<&str>(),
                 Some(&"reenter")
             );
@@ -431,15 +438,15 @@ pub(super) fn activation_restores_exact_owner() {
         // across both normal return and unwind.
         outer.enter(|| assert_eq!(outer_handle.check_ui_runtime(), Ok(())));
         assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
-        let same_lane_failure = catch_unwind(AssertUnwindSafe(|| {
+        let same_lane_failure = flui_foundation::panic::catch(|| {
             outer.enter(|| {
                 assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
                 std::panic::panic_any("same lane nested");
             })
-        }))
+        })
         .expect_err("same-lane nested failure");
         assert_eq!(
-            same_lane_failure.downcast_ref::<&str>(),
+            same_lane_failure.payload().downcast_ref::<&str>(),
             Some(&"same lane nested")
         );
         assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
@@ -480,7 +487,7 @@ pub(super) fn activation_restores_exact_owner() {
             0,
             "a foreign mouse annotation aborts the interleaved hover path cleanly"
         );
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             inner.enter(|| {
                 assert_eq!(
                     inner_handle.unregister_pointer(target.clone()),
@@ -489,9 +496,12 @@ pub(super) fn activation_restores_exact_owner() {
                 assert_eq!(inner_handle.check_ui_runtime(), Ok(()));
                 std::panic::panic_any("nested activation");
             })
-        }))
+        })
         .expect_err("nested failure");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"nested activation"));
+        assert_eq!(
+            failure.payload().downcast_ref::<&str>(),
+            Some(&"nested activation")
+        );
         assert_eq!(outer_handle.check_ui_runtime(), Ok(()));
         assert_eq!(
             inner_handle.check_ui_runtime(),
@@ -518,7 +528,7 @@ fn saved_mouse_cell_follows_terminal_retirement_policy() {
         let log = Rc::new(RefCell::new(Vec::new()));
         let tracker = MouseTracker::new();
         let region = RenderId::new(1);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let lane = InteractionLane::try_new().expect("lane");
             lane.enter(|| {
                 let saved = capture(&log, "saved mouse", false);
@@ -544,11 +554,11 @@ fn saved_mouse_cell_follows_terminal_retirement_policy() {
                 std::panic::panic_any("body failure");
             }
             drop(lane);
-        }));
+        });
         if preserving {
             let failure = outcome.expect_err("failure");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&if unwind { "body failure" } else { "first" })
             );
         } else {
@@ -593,18 +603,20 @@ fn late_mouse_retirement_preserves_original_lane_failure() {
             capture(&log, "original lane failure", true),
         );
     });
-    let original =
-        catch_unwind(AssertUnwindSafe(|| drop(lane))).expect_err("original lane failure");
+    let original = flui_foundation::panic::catch(|| drop(lane)).expect_err("original lane failure");
     assert_eq!(
-        original.downcast_ref::<&str>(),
+        original.payload().downcast_ref::<&str>(),
         Some(&"original lane failure")
     );
     // The tracker's final snapshot is the capture's last owner: unregistering
     // destroys it, and its own failure surfaces from that later call, apart
     // from the lane failure already caught.
-    let late = catch_unwind(AssertUnwindSafe(|| tracker.unregister_annotation(region)))
+    let late = flui_foundation::panic::catch(|| tracker.unregister_annotation(region))
         .expect_err("the late snapshot's destructor failure propagates");
-    assert_eq!(late.downcast_ref::<&str>(), Some(&"late mouse destructor"));
+    assert_eq!(
+        late.payload().downcast_ref::<&str>(),
+        Some(&"late mouse destructor")
+    );
     assert_eq!(
         log.borrow().as_slice(),
         ["original lane failure", "late mouse destructor"]
@@ -619,16 +631,16 @@ fn raw_rejection_observes_only_the_active_close_window() {
     let log = Rc::new(RefCell::new(Vec::new()));
     let mut window = CloseWindow::new();
     window.dispatch(&handle);
-    let original =
-        catch_unwind(|| std::panic::panic_any("outer close failure")).expect_err("outer failure");
+    let original = flui_foundation::panic::catch(|| std::panic::panic_any("outer close failure"))
+        .expect_err("outer failure");
     window.preserve();
     drop(lane);
     let rejected = capture(&log, "unsafe rejected capture", true);
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         handle.register_pointer(move |_| {
             let _ = &rejected;
         })
-    }));
+    });
     assert_eq!(
         outcome.expect("an active preserving close discards the rejected capture's failure"),
         Err(InteractionDispatchError::OwnerGone)
@@ -639,7 +651,7 @@ fn raw_rejection_observes_only_the_active_close_window() {
         "the rejected capture is destroyed under containment"
     );
     assert_eq!(
-        original.downcast_ref::<&str>(),
+        original.payload().downcast_ref::<&str>(),
         Some(&"outer close failure")
     );
     drop(window);
@@ -674,8 +686,8 @@ fn saved_routes_are_stale_after_exceptional_retirement() {
             .expect("route")
             .token()
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| drop(lane))).expect_err("first failure");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first"));
+    let failure = flui_foundation::panic::catch(|| drop(lane)).expect_err("first failure");
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"first"));
     let event = make_down_event(Offset::ZERO, PointerKind::Touch).expect("event");
     assert!(matches!(
         handle.invoke_pointer_route(token.clone(), &event),
@@ -794,9 +806,9 @@ fn lane_snapshot_authority_contract() {
         ),
     ];
     for &(name, case) in cases {
-        if let Err(failure) = catch_unwind(case) {
+        if let Err(failure) = flui_foundation::panic::catch(case) {
             eprintln!("lane snapshot authority case `{name}` failed");
-            std::panic::resume_unwind(failure);
+            failure.raise();
         }
     }
 }
@@ -817,9 +829,9 @@ fn competing_payloads() {
                 .expect("payload");
         }
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| drop(lane)))
+    let failure = flui_foundation::panic::catch(|| drop(lane))
         .expect_err("first destructor failure propagates");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first"));
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"first"));
     assert_eq!(
         *log.borrow(),
         ["first", "second"],

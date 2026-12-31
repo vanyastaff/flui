@@ -4,8 +4,6 @@
 //! paints, and invalidation handles keep reaching it. The paint a pass committed before it failed
 //! is announced on every exit, an error or a panic included (ADR-0287).
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::unwind::{Trigger, unwinds_under};
 use std::sync::{
@@ -311,10 +309,10 @@ fn wake_as_the_frame_drains() {
     // The send wakes too; the panic is armed for the drain's wake only.
     handle.mark_needs_paint().expect("the owner is live");
     armed.store(true, Ordering::SeqCst);
-    let unwound = catch_unwind(AssertUnwindSafe(|| f.run_frame()));
+    let unwound = flui_foundation::panic::catch(|| f.run_frame());
     match unwound {
         Ok(_) => panic!("the wake's panic goes on to the caller"),
-        Err(payload) => flui_foundation::panic::discard_payload(payload),
+        Err(payload) => drop(payload),
     }
     assert!(
         handle.mark_needs_paint().is_ok(),
@@ -477,7 +475,7 @@ fn an_error_in_the_layout_pass() {
     let (mut owner, _, boundary) = fails_after_a_boundary();
     let woke = wake_panics_once(&mut owner);
     let cell = PipelineCell::new(owner);
-    let failed = catch_unwind(AssertUnwindSafe(|| cell.run_layout()));
+    let failed = flui_foundation::panic::catch(|| cell.run_layout());
     assert!(
         matches!(failed, Ok(Err(_))),
         "the layout error reaches the caller, not the wake's panic"
@@ -493,9 +491,8 @@ fn an_error_in_the_layout_pass() {
 fn an_error_at_a_dirty_root() {
     let (mut owner, root, _) = fails_after_a_boundary();
     let woke = wake_panics_once(&mut owner);
-    let failed = catch_unwind(AssertUnwindSafe(|| {
-        owner.layout_pass().layout_dirty_root(root, tight(150.0))
-    }));
+    let failed =
+        flui_foundation::panic::catch(|| owner.layout_pass().layout_dirty_root(root, tight(150.0)));
     assert!(
         matches!(failed, Ok(Err(_))),
         "the layout error reaches the caller, not the wake's panic"

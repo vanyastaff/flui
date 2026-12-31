@@ -196,17 +196,17 @@ fn a_panicking_settle_reaches_the_gate_and_the_queue_drains() {
 
 fn a_panicking_settle_with_no_owner_gate_resumes_after_release() {
     let arbiter = LockArbiter::new();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         arbiter.request(
             LockGrant::read(|_| {}),
             LockTiming::Sync,
             &mut |_| {},
             &mut |_: &mut OwnerCalls| panic!("owner failure with no one to report to"),
         )
-    }));
+    });
     let payload = unwound.expect_err("the failure is not swallowed");
     assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
+        payload.text(),
         Some("owner failure with no one to report to")
     );
     assert!(!arbiter.is_locked(), "the lock was released first");
@@ -230,9 +230,9 @@ fn settling_runs_owner_code_outside_the_lock() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failures.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failures.is_empty(), "failed settle cases: {failures:?}");
@@ -257,9 +257,9 @@ fn a_checked_out_gate_admits_only_owner_calls() {
         Ok(LockOutcome::Deferred)
     );
     assert!(!gate.is_shut(), "a checkout is no frame transaction");
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         gate.owner_entry(|| gate.owner_entry(|| panic!("owner code panics")))
-    }));
+    });
     assert!(unwound.is_err());
     assert!(!gate.is_open(), "the unwound owner calls left the gate");
     gate.owner_entry(|| {
@@ -307,9 +307,9 @@ fn queued_text_store_grants_respect_gate_changes() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failures.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failures.is_empty(), "failed gate cases: {failures:?}");

@@ -109,9 +109,9 @@ fn a_mark_made_by_a_wake_asks_for_no_second_frame() {
 
     woken.store(9, Ordering::Relaxed);
     fails.store(true, Ordering::Relaxed);
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         mark(&first, RenderUpdateImpact::PAINT);
-    }));
+    });
     assert!(failed.is_err());
     fails.store(false, Ordering::Relaxed);
     mark(&first, RenderUpdateImpact::PAINT);

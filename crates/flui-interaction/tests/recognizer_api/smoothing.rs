@@ -671,9 +671,9 @@ fn position_smoothing_after_recognition() {
             contact_smooths_after_acceptance(Contact::ForcePress);
         }),
     ] {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("smoothing contract {name} failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }

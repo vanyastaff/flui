@@ -3,14 +3,12 @@
 use std::{
     cell::{Cell, RefCell},
     num::{NonZeroU8, NonZeroU64},
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
 };
 
 use flui_foundation::{
     IdMint, ManualClock, MonotonicClock, PopupId,
     geometry::{Axis, Offset, Point},
-    panic::payload_text,
 };
 use flui_interaction::{
     __runtime::{CloseMode, close_gestures, set_pointer_capture_wake},
@@ -1328,15 +1326,12 @@ fn tap_contact_deliver_down_and_tell_respect_withheld_on_close() {
 
         let failure = lane.enter(|| {
             binding.handle_pointer_event(&down(1, Offset::new(5.0, 5.0)), |_| HitTestResult::new());
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 close_gestures(&binding, CloseMode::Ordinary);
-            }))
+            })
         });
         let err = failure.expect_err("first Cancel panic must propagate");
-        assert_eq!(
-            payload_text(err.as_ref()),
-            Some("ordinary-close-first-cancel-panic")
-        );
+        assert_eq!(err.text(), Some("ordinary-close-first-cancel-panic"));
         let mut phases: Vec<Vec<TapPhase>> = [&region_a, &region_b]
             .into_iter()
             .map(|r| r.heard().into_iter().map(|(e, _)| e.phase).collect())
@@ -1397,15 +1392,15 @@ fn tap_contact_deliver_down_and_tell_respect_withheld_on_close() {
         *holder.borrow_mut() = Some(holder_cell);
 
         let failure = lane.enter(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&down(1, Offset::new(5.0, 5.0)), |_| {
                     HitTestResult::new()
                 });
-            }))
+            })
         });
         let err = failure.expect_err("first deliver panic must propagate");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("holder-cell-deliver-first"),
             "panicking TapRegionCell::drop must be contained behind deliver panic"
         );
@@ -1643,7 +1638,7 @@ fn touchpad_swipes_displacement_cross_surface_sequence_and_metadata_retirement()
                 .expect("target")
         });
         let failure = lane.enter(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&swipe_event(1, TouchpadSwipePhase::Start), |_| {
                     let mut p = HitTestResult::new();
                     p.add(
@@ -1664,11 +1659,11 @@ fn touchpad_swipes_displacement_cross_surface_sequence_and_metadata_retirement()
                     );
                     p
                 });
-            }))
+            })
         });
         let err = failure.expect_err("first callback panic must propagate");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("swipe-start-callback-first"),
             "Start local path metadata drop panic must not replace earlier callback panic"
         );
@@ -2104,16 +2099,16 @@ fn touchpad_swipes_displacement_cross_surface_sequence_and_metadata_retirement()
                     path.clone()
                 });
                 let guard = PanicOnDrop("unused-hittest-drop");
-                catch_unwind(AssertUnwindSafe(move || {
+                flui_foundation::panic::catch(move || {
                     binding.handle_pointer_event(&swipe_event(1, phase), move |_| {
                         let _ = &guard;
                         HitTestResult::new()
                     });
-                }))
+                })
             });
             let err = failure.expect_err("earlier swipe callback panic must propagate");
             assert_eq!(
-                payload_text(err.as_ref()),
+                err.text(),
                 Some("swipe-callback-first"),
                 "panicking drop of unused hit_test_fn on {phase:?} must stay contained"
             );
