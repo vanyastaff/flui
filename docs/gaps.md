@@ -1045,6 +1045,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A repaint boundary farther than 250 units from the clips is served, found hidden and taken back ([ADR-0490](adr/ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md) §6). The margin is a constant of `flui-rendering` (`KEPT_BOUNDARY_MARGIN`), equal to a viewport's default cache extent, and a viewport's own `cache_extent` does not reach the paint. A row boundary between the two has no record, so each repaint of the viewport's content (a scroll frame among them) paints it whole.
 - The entry closes when a viewport states its cache extent where it opens its clip and the margin is read from there, with a perf scenario of a list whose cache extent is 1 000.
 
+### A repaint boundary painted twice is painted for its first place
+
+> **Environments:** all · **Who it hurts:** Authors of a render object that paints one child at two places of a frame with a repaint boundary in it; no widget of the workspace does · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- The boundary keeps its last place ([ADR-0304](adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) §3) and is painted once, when the walk comes to the first (`place_boundary_impl` in `crates/flui-rendering/src/pipeline/owner/paint.rs`). Content that reads a paint anchor, as a skeleton's shimmer does, is thus painted as at the first place until the boundary is painted alone.
+- Where a clip hides the last place whole, the boundary shows at the one before, and `presented_nodes` gives it the order and the opacity of the hidden one (`PaintedChildren` in `paint/child_order.rs` records a child before the clips are asked).
+- The entry closes when a boundary whose anchor frame differs at the place it keeps is painted for that one, and a child the clips hide is not recorded over a paint that shows.
+
 ### A wrap whose child stays poisoned keeps the older split for its indicator, focus and tickers
 
 > **Environments:** all · **Who it hurts:** Apps whose `Wrap` with `max_runs` and `overflow_indicator` has a child whose layout poisoned: while that child stays poisoned, what the wrap draws follows each layout, whereas the indicator's count and the focus and ticker exclusion of `Wrap::overflow_indicator` follow the last measured split until the child recovers · **Parity:** [Quality bar](platform-parity.md#quality-bar)
