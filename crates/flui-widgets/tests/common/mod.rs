@@ -136,3 +136,71 @@ pub fn is_not_for_recomputation(reason: &str) -> bool {
     }
     asked
 }
+
+/// `view` alone in a window of `width` by `height` logical pixels.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+#[must_use]
+pub fn in_window(
+    view: impl flui_view::IntoView,
+    width: u32,
+    height: u32,
+) -> flui_testing::scenario::Tester {
+    use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+    Tester::mount_in(view, TestWindow::new(WindowSpec::new(width, height)))
+}
+
+/// How many views of type `V` the tree holds, by the name the inspector gives them.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn mounted_views<V>(t: &mut flui_testing::scenario::Tester) -> usize {
+    let name = std::any::type_name::<V>();
+    let kind = name.rsplit("::").next().unwrap_or(name);
+    let tree = t.inspect_widget_tree(flui_protocol::inspect::InspectLevel::Summary);
+    assert!(!tree.truncated, "the whole tree is read");
+    tree.nodes.iter().filter(|node| node.kind == kind).count()
+}
+
+/// Where the frame lays out each paragraph that shows `name`, in tree order.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn texts_at(
+    t: &mut flui_testing::scenario::Tester,
+    name: &str,
+) -> Vec<flui_foundation::geometry::Offset> {
+    t.frame()
+        .read_all::<flui_objects::RenderParagraph, String>(|paragraph| {
+            paragraph
+                .painter()
+                .text()
+                .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+                .to_string()
+        })
+        .into_iter()
+        .filter(|(_, shown)| shown == name)
+        .filter_map(|(geometry, _)| geometry.rect())
+        .map(|bounds| flui_foundation::geometry::Offset::new(bounds.left(), bounds.top()))
+        .collect::<Vec<_>>()
+}
+
+/// `view` at the size it asks for, up to `side` logical pixels each way, at the top left of the
+/// tester's window.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+#[track_caller]
+#[must_use]
+pub fn loosely(view: impl flui_view::IntoView, side: f64) -> flui_testing::scenario::Tester {
+    flui_testing::scenario::Tester::mount(
+        flui_testing::fixture::Constrain::loose(flui_foundation::geometry::Size::new(side, side))
+            .child(view),
+    )
+}

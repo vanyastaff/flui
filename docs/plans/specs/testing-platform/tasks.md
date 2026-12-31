@@ -26,7 +26,7 @@
 | TP9 | `flui-widgets`: раскладка | частично | `wrap.rs`, `table.rs`, `composition.rs`, `layout_builder.rs` на `scenario::Tester`; нет: часть `stack_positioned.rs`, `overflow_probe.rs`, `directionality_dependency.rs` |
 | TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs`, `selection_menu.rs`, `context_menu_area.rs` |
 | TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, часть `scroll.rs`, `page_view.rs`, `nested_scroll.rs`; нет: остаток этих файлов и `reorderable_grid.rs`, `interactive_viewer.rs` и др. |
-| TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector_advanced.rs`; нет: остаток `gesture_detector.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs` |
+| TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector.rs`, `gesture_detector_advanced.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs`, `system_gesture_exclusion.rs`, `tap_region.rs`; нет: `anchored_drag.rs`, `dismissible.rs`, `reorderable.rs`, `gesture_alternatives.rs` |
 | TP13 | `flui-widgets`: навигация и анимация | частично | `motion.rs` целиком, часть `implicit_animations.rs`, `transitions.rs`, `activity_indicator.rs` на `scenario::Tester`; нет: навигация (`navigator.rs`, `router.rs`, `hero*.rs`), остаток анимаций |
 | TP14 | `flui-widgets`: фокус, семантика, изображения | частично | `focus.rs`, `keyboard_focus/`, `keyboard_modifiers.rs`, `shortcuts.rs`, `actions.rs`, `action_outcome.rs`, `semantics.rs`, `collection_semantics.rs`, `screen_reader_reach.rs`, `spoken_language.rs` на `scenario::Tester`; нет: `image*.rs` и тесты, названные ниже |
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
@@ -140,13 +140,10 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   таблица соответствия), 18 тестов `scroll.rs` (диапазон прокрутки и флаг скрытого узла, замена
   `Vsync`, второе устройство ввода, колёсико в щелчках и страницах, пальцы на трекпаде без
   движения, граф сигналов), остальные файлы прокрутки и жестов.
-- **TP12, остались на старой форме:** `first_click.rs` (отметка первого клика), `raw_button.rs`,
-  `pointer_vocabulary.rs`, `drag_and_drop.rs` (вибрация, курсор, перетаскивание ОС, действия
-  доступности узла); части `listener.rs`, `touchpad_pan.rs` (свайп тремя пальцами),
-  `swipe_actions.rs`, `gesture_detector.rs` (`PanZoom`, события с заданным временем,
-  `SignalProbe`, паника шага), `anchored_drag.rs` (`Increment` и `Decrement`, клавиши, тактильная
-  отдача, проверка попадания), `collapsing_header.rs` (`ScrollUp` и `ScrollDown`, коэффициент
-  пикселей окна).
+- **TP12, остались на старой форме:** `anchored_drag.rs` (`Increment` и `Decrement`, клавиши, тактильная
+  отдача, проверка попадания), `dismissible.rs`, `reorderable.rs`, `gesture_alternatives.rs` и его
+  таблица соответствия `flui_testing::gesture_alternatives`, `collapsing_header.rs` (`ScrollUp` и
+  `ScrollDown`, коэффициент пикселей окна).
 - **TP13, остались на старой форме:** `navigator.rs`, `router.rs`, `hero*.rs`,
   `page_route.rs`, `transition_route.rs`, часть `implicit_animations.rs`, `transitions.rs` и
   `activity_indicator.rs` (строки, которые ведут контроллер на реестре, принадлежащем тесту).

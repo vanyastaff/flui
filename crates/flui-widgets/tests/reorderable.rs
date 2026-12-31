@@ -21,9 +21,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{Axis, Offset, Size};
-use flui_objects::{
-    FocusRingStyle, RenderConstrainedBox, RenderDecoratedBox, RenderParagraph, RenderPhysicalModel,
-};
+use flui_objects::{FocusRingStyle, RenderConstrainedBox, RenderDecoratedBox, RenderPhysicalModel};
 use flui_painting::styling::Color;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, KeyEvent, KeyPress, KeyState, NamedKey};
@@ -47,7 +45,7 @@ use flui_widgets::{
     SizedBox, Text,
 };
 
-use crate::common::{LaidOut, lay_out, tight};
+use crate::common::{LaidOut, lay_out, texts_at, tight};
 
 /// A row's height; the list is 400 wide, and the default handle sits at
 /// each row's leading end.
@@ -356,23 +354,6 @@ fn mouse_drag(t: &mut Tester, from: (f64, f64), to: (f64, f64)) -> HeldPointer {
     mouse.press(t, point(from));
     mouse.sweep(t, &[point((from.0, from.1 + 15.0)), point(to)]);
     mouse
-}
-
-/// Where the frame lays out each paragraph that shows `name`, in tree order.
-fn texts_at(t: &mut Tester, name: &str) -> Vec<Offset> {
-    t.frame()
-        .read_all::<RenderParagraph, String>(|paragraph| {
-            paragraph
-                .painter()
-                .text()
-                .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
-                .to_string()
-        })
-        .into_iter()
-        .filter(|(_, shown)| shown == name)
-        .filter_map(|(geometry, _)| geometry.rect())
-        .map(|bounds| Offset::new(bounds.left(), bounds.top()))
-        .collect::<Vec<Offset>>()
 }
 
 /// Pump the old harness past every motion a move starts: the rows' 250 ms slides.
