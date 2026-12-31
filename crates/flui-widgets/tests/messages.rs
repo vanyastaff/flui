@@ -257,6 +257,8 @@ fn a_message_resolves_from_its_source_with_no_localizations_above() {
         "the output: the formatter and the rules are built from parts for the call"
     );
     let (allocations, back) = read_in(None, &user, &[], |ctx| {
+        // The build's first lookup may grow the ledger of reads (ADR-0549), whoever makes it.
+        let _ = Localizations::maybe_locale_of(ctx);
         let (counts, text) = HeapCounts::during(|| WidgetsMessages::BACK.resolve(ctx));
         (counts.allocations, text.to_string())
     });
