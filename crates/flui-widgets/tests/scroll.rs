@@ -2194,7 +2194,7 @@ fn dispatch_wheel_distance(
     dispatch_scroll_step(t, unit, x, y, modifiers, None);
 }
 
-fn dispatch_scroll_step(
+pub(crate) fn dispatch_scroll_step(
     t: &mut Tester,
     unit: flui_platform::input::pointer::ScrollUnit,
     x: f64,
