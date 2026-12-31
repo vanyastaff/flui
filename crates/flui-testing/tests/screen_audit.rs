@@ -1054,6 +1054,21 @@ fn a_control_under_others_is_found() {
                 &["\"Low\"", "under the button \"High\""],
             ),
             (
+                "a row of a tree, which its button fills",
+                within(
+                    200.0,
+                    40.0,
+                    Semantics::new()
+                        .container(true)
+                        .role(SemanticsRole::TreeItem)
+                        .label("Row")
+                        .selected(false)
+                        .expanded(false)
+                        .child(button("Open", 200.0, 40.0)),
+                ),
+                &[],
+            ),
+            (
                 "low ones that overlap by their edges",
                 Stack::new((
                     at(0.0, 0.0, button("One", 100.0, 20.0)),

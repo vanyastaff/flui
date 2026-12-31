@@ -11,10 +11,12 @@
 //! which. Two that scroll apart are not compared: a button that floats over a list hides a row only until
 //! the list is moved. One over the whole surface it is on, as the barrier behind an open menu is, is meant to
 //! take every press there, and covers nothing by mistake. A control shown turned does not fill the box the tree
-//! gives it, and is not judged.
+//! gives it, and is not judged. A row a press on itself does nothing to, as one of a tree
+//! that is opened and selected by what it holds, is not covered by that.
 
 use std::collections::VecDeque;
 
+use accesskit::Action;
 use accesskit_consumer::NodeRef;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Point, Rect};
@@ -40,6 +42,8 @@ const NAMED_COVERS: usize = 2;
 /// A control a pointer reaches, as `covered` compares it.
 struct Control<'a> {
     node: NodeRef<'a>,
+    /// Whether a press on itself does something, and not only one on what it holds.
+    takes_a_press: bool,
     render: RenderId,
     /// All of it that scrolling brings into view, and what the window shows of it now.
     whole: Rect<f64>,
@@ -143,6 +147,7 @@ impl SemanticsOwner {
                         sides(seen).into_iter().zip(sides(shown)).all(is_near).then_some(level)
                     };
                     Some(Control {
+                        takes_a_press: takes_a_press(&node),
                         node,
                         render,
                         whole: scroll_view.as_ref().and_then(is_cut_by_it).unwrap_or(shown),
@@ -163,7 +168,9 @@ impl SemanticsOwner {
                 };
                 // The tree order puts what holds a control before it.
                 if above(b.node).any(|at| at.id() == a.node.id()) {
-                    over[lower].push(upper);
+                    if a.takes_a_press {
+                        over[lower].push(upper);
+                    }
                     continue;
                 }
                 // A third control may lie over some of the points. Two that each take a press the other does
@@ -288,6 +295,14 @@ fn has_room(rect: Rect<f64>, covers: &[Rect<f64>], width: f64, height: f64) -> b
             }
             rect.bottom() - free_from >= height
         })
+}
+
+/// Whether a press on `node` itself does something. A row that is open and selected, as those of a tree are,
+/// only says so: its actions are for a person who presses nothing.
+fn takes_a_press(node: &NodeRef<'_>) -> bool {
+    [Action::Click, Action::SetValue]
+        .into_iter()
+        .any(|action| node.data().supports_action(action))
 }
 
 /// Whether `node` scrolls what is in it: it publishes a scroll, or its position is the slider's in it.

@@ -197,7 +197,8 @@ API, a CLI and MCP.
       half its own width or height where that is less: those in it, since they take the press they share, and those beside it a hit test
       gives the press to. Not compared are two that scroll apart, a floating button and the row of a list under it;
       a control over the whole of its window or popup, which is there to take every press; and
-      a control shown turned, which does not fill its bounds.
+      a control shown turned, which does not fill its bounds. A row a press on itself does nothing to, as one of a
+      tree that is opened and selected by what it holds, is not covered by that.
       A neighbour nearly lines up where it shares no line with the others in its row or column (an edge, the
       middle, a baseline) and is off by more than half a pixel of their parent's and no more than four from one that two of them
       share, all of whose boxes their parent did line up (`PipelineOwner::near_misses`): a point in a `Stack` is
