@@ -83,7 +83,7 @@ fn main() -> Result<ExitCode> {
 
     let mut tree = None;
     let mut before = 0;
-    let (mut proofs, mut faults, mut unchecked) = (0, 0, 0);
+    let (mut proofs, mut faults) = (0, 0);
     for (sources, chosen) in packages {
         let within = |place: usize| place.clamp(before, before + chosen.len()) - before;
         let share = within(part.start)..within(part.end);
@@ -108,11 +108,7 @@ fn main() -> Result<ExitCode> {
             .collect();
         let alone = tree.judge_together(&sources.package, &breaks, |place, verdict| {
             println!("{}: {verdict}", chosen[place].0);
-            *if verdict.is_proof() {
-                &mut proofs
-            } else {
-                &mut unchecked
-            } += 1;
+            proofs += 1;
         })?;
         if alone.is_empty() {
             continue;
@@ -132,8 +128,6 @@ fn main() -> Result<ExitCode> {
             );
             if verdict.is_proof() {
                 proofs += 1;
-            } else if !verdict.is_fault() {
-                unchecked += 1;
             } else {
                 faults += 1;
                 println!("{named}");
@@ -141,7 +135,7 @@ fn main() -> Result<ExitCode> {
         }
     }
     if !options.list {
-        println!("{proofs} noticed, {faults} not, {unchecked} not checked here");
+        println!("{proofs} noticed, {faults} not");
     }
     Ok(if faults == 0 {
         ExitCode::SUCCESS

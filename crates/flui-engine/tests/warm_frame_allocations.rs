@@ -17,21 +17,18 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 static HEAP_LOCK: flui_foundation::sync::CrossThreadMutex<()> =
     flui_foundation::sync::CrossThreadMutex::new(());
 
-/// An adapter of this machine.
-fn adapter() -> Result<flui_engine::wgpu::Adapter, flui_engine::wgpu::RequestAdapterError> {
+/// An adapter of this machine, or `None` where the test may end without one.
+fn adapter_or_skip() -> Option<flui_engine::wgpu::Adapter> {
     use flui_engine::wgpu;
 
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    }))
-}
-
-/// The same, or `None` where the test may end without one.
-fn adapter_or_skip() -> Option<flui_engine::wgpu::Adapter> {
-    Capability::Gpu.tried(adapter())
+    Capability::Gpu.tried(pollster::block_on(instance.request_adapter(
+        &wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            ..Default::default()
+        },
+    )))
 }
 
 #[test]
@@ -1597,28 +1594,26 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
     };
 
     // Without an adapter wgpu's no-op backend still counts what is made.
-    let (device, queue) = match adapter() {
-        Ok(adapter) => pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = if let Some(adapter) = adapter_or_skip() {
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Warm frame zero GPU creation test"),
             ..Default::default()
         }))
-        .expect("GPU test device"),
-        Err(why) => {
-            Capability::Gpu.missing(format!("{why}; the no-op backend runs instead"));
-            let noop = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends: wgpu::Backends::NOOP,
-                backend_options: wgpu::BackendOptions {
-                    noop: wgpu::NoopBackendOptions::enabled(),
-                    ..Default::default()
-                },
-                ..wgpu::InstanceDescriptor::new_without_display_handle()
-            });
-            let adapter =
-                pollster::block_on(noop.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                    .expect("the no-op adapter");
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .expect("a no-op device")
-        }
+        .expect("GPU test device")
+    } else {
+        let noop = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(noop.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("the no-op adapter");
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("a no-op device")
     };
     let device = Arc::new(device);
     let queue = Arc::new(queue);

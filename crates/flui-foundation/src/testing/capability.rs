@@ -17,10 +17,9 @@ use std::process::{Command, Stdio};
 /// The variable in which a job names what it lacks, separated by commas.
 const LACKS: &str = "FLUI_LACKS";
 
-/// Declares each capability with its name once, so that none is left out of `ALL`. `program` stands
-/// before a name that starts one.
+/// Declares each capability with its name once, so that none is left out of `ALL`.
 macro_rules! capabilities {
-    ($($(#[$doc:meta])+ $variant:ident = $($program:ident)? $name:literal,)+) => {
+    ($($(#[$doc:meta])+ $variant:ident = $name:literal,)+) => {
         /// Something a machine may lack.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[non_exhaustive]
@@ -39,16 +38,6 @@ macro_rules! capabilities {
                     $(Self::$variant => $name),+
                 }
             }
-
-            /// Whether its name is that of a program.
-            const fn is_a_program(self) -> bool {
-                match self {
-                    $(Self::$variant => {
-                        const PROGRAM: &[&str] = &[$(stringify!($program))?];
-                        !PROGRAM.is_empty()
-                    })+
-                }
-            }
         }
     };
 }
@@ -60,11 +49,11 @@ capabilities! {
     /// settings manager on it.
     X11 = "x11",
     /// The program, for an X server of the test's own.
-    Xvfb = program "Xvfb",
+    Xvfb = "Xvfb",
     /// The program, a window manager for the test's own X server.
-    Openbox = program "openbox",
+    Openbox = "openbox",
     /// The program, for a bus of the test's own.
-    DbusDaemon = program "dbus-daemon",
+    DbusDaemon = "dbus-daemon",
     /// The programs of the accessibility bus: `at-spi-bus-launcher`, and `dbus-send` to ask it.
     AtSpi = "at-spi",
     /// The library `libxkbcommon`.
@@ -72,9 +61,9 @@ capabilities! {
     /// The library `libxkbcommon-x11`, which reads an X server's keymap.
     XkbcommonX11 = "xkbcommon-x11",
     /// The program, for a Wayland compositor of the test's own.
-    Weston = program "weston",
+    Weston = "weston",
     /// The program, for a Wayland compositor of the test's own with the protocols Weston lacks.
-    Sway = program "sway",
+    Sway = "sway",
     /// The compositor `WAYLAND_DISPLAY` names.
     Wayland = "wayland",
     /// A second output of that compositor.
@@ -106,18 +95,16 @@ capabilities! {
     MacosPermissions = "macos-permissions",
     /// On macOS, the window server's picture of a window.
     WindowPicture = "window-picture",
-    /// Google Chrome, or Chromium where a test takes it as well.
+    /// Google Chrome.
     Chrome = "chrome",
-    /// Mozilla Firefox.
-    Firefox = "firefox",
     /// The web build of the driver's scenario app, which `FLUI_WEB_INPUT_BUNDLE` names.
     WebBuild = "web-build",
     /// The screen reader Orca, with none of the user's running.
-    Orca = program "orca",
+    Orca = "orca",
     /// The input method IBus.
-    Ibus = program "ibus-daemon",
+    Ibus = "ibus-daemon",
     /// The input method Fcitx5.
-    Fcitx5 = program "fcitx5",
+    Fcitx5 = "fcitx5",
     /// The screen reader NVDA, a portable copy of which `FLUI_NVDA` names.
     Nvda = "nvda",
     /// The Android device and the scenario apps that the variables `FLUI_ANDROID_*` name.
@@ -189,15 +176,10 @@ impl Capability {
     ///
     /// # Panics
     ///
-    /// As [`Self::offered`]; and anywhere, for a capability that is no program.
+    /// As [`Self::offered`].
     #[track_caller]
     #[must_use = "`false` tells the test to end"]
     pub fn starts(self) -> bool {
-        assert!(
-            self.is_a_program(),
-            "BUG: `{}` is no program to start",
-            self.name()
-        );
         let started = Command::new(self.name())
             .arg("--help")
             .stdin(Stdio::null())

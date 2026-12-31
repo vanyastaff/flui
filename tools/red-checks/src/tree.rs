@@ -101,7 +101,6 @@ impl Tree {
         let run = output(
             self.nextest(package, "run")
                 .args(RUN)
-                .args(SHOWN)
                 .args(passed.targets_of(test))
                 .args(["-E", &filter_of(&[test])]),
         );
@@ -144,9 +143,6 @@ pub(crate) const RUN: [&str; 7] = [
     "--final-status-level",
     "none",
 ];
-
-/// Shows what a test that passes on broken code says: why it did not look.
-pub(crate) const SHOWN: [&str; 2] = ["--success-output", "immediate"];
 
 /// Lists the tests that the filter after it takes.
 pub(crate) const LIST: [&str; 5] = ["--run-ignored", "all", "--message-format", "oneline", "-E"];

@@ -263,8 +263,8 @@ jobs:
         with:
           tool: cargo-nextest@0.9
 
-      # A test that ends early for want of a capability does not notice its break. red-checks tells it
-      # by its `skipped:` line and names it as not checked: what `FLUI_LACKS` names below stays so.
+      # A test that ends early for want of a capability does not notice its break: what `FLUI_LACKS`
+      # names below stays unchecked.
       - name: Install what the window and GPU tests open
         if: ${{ !matrix.os }}
         uses: ./.github/actions/apt-install

@@ -60,9 +60,9 @@ mod cases {
         let trials = vec![libtest_mimic::Trial::test(
             "the_selection_crosses_between_clients",
             move || {
-                // Where the session did not start, that is said there.
-                if let Some(session) = &session {
-                    the_selection_crosses_between_clients(session);
+                match &session {
+                    Some(session) => the_selection_crosses_between_clients(session),
+                    None => eprintln!("skipped: no Xvfb or Weston to run against"),
                 }
                 Ok(())
             },

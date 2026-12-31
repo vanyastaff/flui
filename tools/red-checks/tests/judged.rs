@@ -6,8 +6,7 @@ use std::process::Command;
 use red_checks::{Break, Sources, Tree, Verdict};
 
 /// `sum` with a test of each kind: one that notices its break, one that does not, one whose break
-/// does not compile, two cases of a table, of which the first fails for both, and one that says it
-/// lacks what it would look with.
+/// does not compile, and two cases of a table, of which the first fails for both.
 ///
 /// A `.txt` file, for in a tracked Rust file these comments would be breaks of this package.
 const LIB: &str = include_str!("fixtures/sum.rs.txt");
@@ -87,14 +86,14 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
     assert_eq!(left, [1, 2], "what passes and what does not build");
     assert_eq!(
         together,
-        [0, 3, 4, 5].map(|place| (place, judged[place].1.clone())),
+        [0, 3, 4].map(|place| (place, judged[place].1.clone())),
         "one build says of each what a build of its own says"
     );
     let mended = std::fs::read_to_string(root.join("target/red-checks/src/lib.rs"));
     assert_eq!(mended.expect("read"), LIB, "no switch is left behind");
 
-    let [notices, too_little, no_build, first, second, elsewhere] = judged.as_slice() else {
-        panic!("six breaks: {judged:?}");
+    let [notices, too_little, no_build, first, second] = judged.as_slice() else {
+        panic!("five breaks: {judged:?}");
     };
     assert_eq!(notices, &("notices".to_owned(), Verdict::Noticed));
     assert_eq!(
@@ -114,10 +113,7 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
         .iter()
         .map(|(_, verdict)| verdict.is_proof())
         .collect();
-    assert_eq!(proofs, [true, false, false, true, true, false]);
-    let said = "skipped: no gpu (the test found none)".to_owned();
-    assert_eq!(elsewhere.1, Verdict::Unchecked(said));
-    assert!(!elsewhere.1.is_fault() && too_little.1.is_fault());
+    assert_eq!(proofs, [true, false, false, true, true]);
 
     let whole = std::fs::read_to_string(root.join("src/lib.rs")).expect("read");
     assert_eq!(whole, LIB, "the checkout is never broken");

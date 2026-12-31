@@ -97,11 +97,3 @@ fn a_program_that_does_not_start_is_missing() {
             assert!(!Capability::Sway.starts());
         });
 }
-
-/// A capability whose name starts nothing is refused, not found missing.
-#[test]
-fn a_capability_that_is_no_program_is_not_started() {
-    let refused = catch(|| Capability::AtSpi.starts()).expect_err("it is no program");
-    let said = refused.text().expect("it has a text");
-    assert_eq!(said, "BUG: `at-spi` is no program to start");
-}
