@@ -11,6 +11,7 @@
 //! adapter's identity.
 
 use flui_engine::HeadlessRenderer;
+use flui_foundation::testing::capability::Capability;
 use flui_painting::pixels::{GoldenFrame, GoldenRun, GoldenStore, Held};
 
 /// The reference images and the record that names their adapter.
@@ -21,23 +22,18 @@ fn run() -> GoldenRun {
 }
 
 /// The headless renderer, or `None` (after saying why) when this host has no
-/// usable GPU and the run demands neither a GPU nor verified goldens.
+/// usable GPU, may lack one, and the run demands no verified goldens.
 pub(crate) fn renderer_or_skip() -> Option<HeadlessRenderer> {
-    match pollster::block_on(HeadlessRenderer::try_new()) {
-        Ok(renderer) => Some(renderer),
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "the run requires a GPU, and no renderer could be made: {error}"
-            );
-            match run().without_renderer(STORE.as_ref(), "the engine's goldens", &error.to_string())
-            {
-                Ok(held) => eprintln!("skipping: {held:?}"),
-                Err(failure) => panic!("{failure}"),
-            }
-            None
+    let made = pollster::block_on(HeadlessRenderer::try_new()).map_err(|error| error.to_string());
+    let why = made.as_ref().err().cloned();
+    let renderer = Capability::Gpu.tried(made);
+    if let Some(why) = why {
+        match run().without_renderer(STORE.as_ref(), "the engine's goldens", &why) {
+            Ok(held) => eprintln!("skipping: {held:?}"),
+            Err(failure) => panic!("{failure}"),
         }
     }
+    renderer
 }
 
 /// Draws `scene` at `size` and holds the frame against the reference named

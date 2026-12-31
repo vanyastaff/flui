@@ -13,6 +13,7 @@
 
 use std::{rc::Rc, time::Duration};
 
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::{
     FrameEpoch, FrameStamp, GpuFrameTime, PresentationAddress, PresentationId, SystemClock,
     UiRuntimeId,
@@ -283,17 +284,10 @@ fn measure_scene_gpu_times(
 
 #[test]
 fn sdf_fragment_workloads_publish_gpu_timestamps() {
-    let context = match pollster::block_on(GpuContext::offscreen(
+    let Some(context) = Capability::Gpu.tried(pollster::block_on(GpuContext::offscreen(
         wgpu::Features::DUAL_SOURCE_BLENDING | wgpu::Features::TIMESTAMP_QUERY,
-    )) {
-        Ok(context) => context,
-        Err(error) => {
-            crate::tests::support::resolve_unavailable_gpu(
-                &error.to_string(),
-                crate::tests::support::is_gpu_required(),
-            );
-            return;
-        }
+    ))) else {
+        return;
     };
     let info = context.adapter_info();
     let full_bench = std::env::var_os("FLUI_SDF_BENCH_FULL").is_some();

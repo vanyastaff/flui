@@ -85,8 +85,7 @@ jobs:
           tool: cargo-nextest@0.9
 
       # The engine's scenarios count the GPU work of a frame, on lavapipe
-      # (Vulkan) as ci.yml's readbacks do. Without an adapter they hold no
-      # file, so a missing one fails here by name (`FLUI_REQUIRE_GPU`).
+      # (Vulkan) as ci.yml's readbacks do. Without an adapter they hold no file.
       - name: Ensure lavapipe is available (the engine's scenarios)
         uses: ./.github/actions/apt-install
         with:
@@ -96,7 +95,6 @@ jobs:
         env:
           FLUI_PERF_BASELINE: check
           FLUI_PERF_OUT: ${{ runner.temp }}/perf-records
-          FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: vulkan
         run: >-
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
@@ -136,7 +134,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RECORDS: ${{ runner.temp }}/perf-records
           FLUI_PERF_BASELINE: check
-          FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: vulkan
           PERF_CULPRIT_RUN: >-
             cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
@@ -211,6 +208,8 @@ jobs:
     timeout-minutes: 30
     env:
       FLUI_PERF_INSTRUCTIONS: callgrind
+      # No Mesa: the scenarios on a device are perf-counts'.
+      FLUI_LACKS: gpu
       # The window left out (docs/testing.md, beside `perf-gates`), passed
       # to the check and the bless alike.
       PERF_GATES_FILTER: 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'

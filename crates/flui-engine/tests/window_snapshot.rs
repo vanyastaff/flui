@@ -25,6 +25,7 @@ use flui_engine::{
     },
     wgpu,
 };
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::{
     FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, SurfaceGeneration,
     UiRuntimeId,
@@ -56,16 +57,7 @@ fn solid_scene(size: (u32, u32), color: Color) -> Scene {
 }
 
 fn gpu_context_or_skip() -> Option<GpuContext> {
-    match offscreen_gpu_context_for_testing() {
-        Ok(context) => Some(context),
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, and no GPU context could be built: {error}"
-            );
-            None
-        }
-    }
+    Capability::Gpu.tried(offscreen_gpu_context_for_testing())
 }
 
 fn poll_until_snapshot(

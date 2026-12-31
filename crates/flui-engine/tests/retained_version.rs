@@ -6,6 +6,7 @@ use std::sync::Arc;
 use flui_engine::HeadlessRenderer;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::testing::capability::Capability;
 use flui_layer::{
     BoundaryContent, Chunk, ClipRectLayer, Effect, OpacityLayer, Placement, Scene, SceneOp,
     SceneOwner, SurfaceKey, TransformLayer,
@@ -15,21 +16,9 @@ use flui_painting::{Canvas, paint::Paint};
 
 const SIDE: u32 = 96;
 
-/// The headless renderer, or `None` on a host without a usable GPU; a run
-/// that sets `FLUI_REQUIRE_GPU` fails instead, as every readback suite of
-/// the crate does.
+/// The headless renderer, or `None` where the test may end without a GPU.
 fn renderer_or_skip() -> Option<HeadlessRenderer> {
-    match pollster::block_on(HeadlessRenderer::try_new()) {
-        Ok(renderer) => Some(renderer),
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set and no GPU is usable: {error}"
-            );
-            eprintln!("skipping: no usable GPU ({error})");
-            None
-        }
-    }
+    Capability::Gpu.tried(pollster::block_on(HeadlessRenderer::try_new()))
 }
 
 fn square(owner: usize, writer: &mut flui_layer::SceneWriter<'_>, color: Color) -> Arc<Chunk> {

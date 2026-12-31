@@ -239,13 +239,12 @@ flui-native's suite runs without it, on the run's own desktop
 native X11 host's window conformance, starts an Xvfb and an openbox of its own
 and needs `openbox` too (`apt install openbox`). On Linux the native Wayland
 host's tests (`wayland_window::`) run in a step of their own against the
-compositor `WAYLAND_DISPLAY` names, and skip themselves without one; CI starts a
-headless Weston (`weston --backend=headless --socket=…`) and sets
-`FLUI_REQUIRE_WAYLAND=1`, which makes a missing compositor a failure. The
+compositor `WAYLAND_DISPLAY` names, and end early without one; CI starts a
+headless Weston (`weston --backend=headless --socket=…`). The
 `wayland_input` harness, the Wayland host's input from a real seat, starts an
 Xvfb and a Weston on its X11 backend of its own and drives them through XTest;
-it skips itself without `Xvfb` or `weston`, and fails then under
-`FLUI_REQUIRE_WAYLAND`. Which compositor runs which Wayland case is in
+it ends early without `Xvfb` or `weston` ([what a machine may lack](#what-a-machine-may-lack)).
+Which compositor runs which Wayland case is in
 [its own section](#which-compositor-runs-which-wayland-case). On Windows the Win32 window
 tests, the contract's, flui-native's OLE drag table and its library's frame tests share the run's desktop,
 which window is active on it and which one covers another, and on
@@ -283,12 +282,15 @@ run it by hand.
 
 ### What a machine may lack
 
-A test that needs an X server, `Xvfb`, `dbus-daemon`, `libxkbcommon` or `libxkbcommon-x11` asks
-`flui_foundation::testing::capability::Capability`. On a developer's machine without it the test
-ends and prints `skipped: no x11`. On GitHub Actions the same test fails, so a job that lost its
-server does not stay green. A job that has no such thing says so in `FLUI_LACKS`, a list of names
-separated by commas (`x11`, `xvfb`, `dbus-daemon`, `xkbcommon`, `xkbcommon-x11`); a name the module does not know
-fails too. To see what CI would say of a machine, run the test with `GITHUB_ACTIONS=true`.
+A test that needs a graphics adapter, a display server, a program, a library, a permission or a device
+asks `flui_foundation::testing::capability::Capability`, whose variants say what each one is. On a
+developer's machine without it the test ends and prints `skipped: no x11` with the reason. On GitHub
+Actions the same test fails, so a job that lost its server does not stay green. A job or a step that
+has no such thing says so in `FLUI_LACKS`, a list of names separated by commas
+(`FLUI_LACKS: gpu, Xvfb`); a capability it names and the machine has is used all the same, and a name
+the module does not know fails the test that asks. To see what CI would say of a machine, run the
+test with `GITHUB_ACTIONS=true`. One variable stays apart: `FLUI_REQUIRE_GOLDENS` says that the
+adapter is the one that judges the pictures ([Engine goldens](#engine-goldens)).
 
 ### Which compositor runs which Wayland case
 
@@ -301,7 +303,7 @@ on Weston, and the `optional` ones on sway. No one compositor runs them all:
 | Cases | In CI | Why there |
 |-------|-------|-----------|
 | `wayland_window::` outside `optional` | headless Weston, in the `test` job's Wayland step; nightly on the four, less `a_window_maximized_before_fullscreen_returns_to_normal` on sway | The case left out is about a maximized window, and sway tiles: it carries out no maximize, says so from 1.11 through `wm_capabilities`, and at 1.9, which offers `xdg_wm_base` 2 without them, fails the conformance kit's maximize as well. |
-| `wayland_window::optional::` | headless Weston, where each says what it skipped, then a headless sway, in the `test` job's last flui-native step; nightly on the four, each held to what it offers | Their subjects are what a compositor may not offer: `xdg-decoration`, `wp_fractional_scale_v1`, `xdg-foreign`, `xdg-activation`, `zwlr_foreign_toplevel_manager_v1` (a window's app id read back), a seat. Weston lacks all six, Mutter the first and the fifth, KWin the fifth. |
+| `wayland_window::optional::` | headless Weston, where each says what it skipped, then a headless sway, in the `test` job's last flui-native step; nightly on the four, each naming what its compositor lacks | Their subjects are what a compositor may not offer: `xdg-decoration`, `wp_fractional_scale_v1`, `xdg-foreign`, `xdg-activation`, `zwlr_foreign_toplevel_manager_v1` (a window's app id read back), a seat. Weston lacks all six, Mutter the first and the fifth, KWin the fifth. |
 | `a_window_moved_to_another_output_names_its_display` | none: a case of `optional`, it says under both runs that it skipped | It needs two outputs and a compositor that returns a window to the output it left: Weston on its X11 backend with `--output-count=2`. Sway leaves a window on the output it went fullscreen on. |
 | `wayland_scripted::` | the compositor of the case's own, in the `test` job's Xvfb suite | What no installed compositor does on demand: `configure_bounds`, a seat older than `repeat_info`, a scale change while the host runs, a strict buffer-scale rule on cursors, a screen that says when it refreshed, frame callbacks never answered, an output removed with no `leave`, a configure storm, a connection closed mid-request, a touchpad swipe and hold on a gestures global of a chosen version. |
 
@@ -318,15 +320,9 @@ as the host does; the application case draws through Vulkan (lavapipe in CI).
 
 A case of `optional` that meets a compositor without its subject says in its
 output what it skipped and what it checked instead, and both Wayland runs
-show each case's output at their end. `FLUI_REQUIRE_COMPOSITOR`, a variable
-of the test suite and not of a crate's consumer, is a comma-separated list of
-the subjects the compositor must offer (`foreign-toplevel`, `fractional-scale`, `maximize`, `seat`,
-`toplevel-icon`, `two-outputs`, `xdg-activation`, `xdg-decoration`, `xdg-foreign`, the names
-`Optional::ALL` in `tests/wayland_window.rs` holds): a case that finds a
-listed one missing fails, and a name of no subject fails every case of the
-module. The `test` job's Weston step lists `maximize` and its sway step the six a sway offers, the nightly
-jobs list what each of theirs does, and a
-Weston run with two outputs lists `two-outputs`. What no CI compositor runs
+show each case's output at their end. Each subject is a capability (`wayland-seat`,
+`wayland-xdg-activation` and the others that begin with `wayland-`), so a case that finds missing
+what its step does not name in `FLUI_LACKS` fails. What no CI compositor runs
 is in [gaps](gaps.md#native-linux-host-wayland-and-x11).
 
 The `test` job starts the sway in its step's shell. To run the cases locally,
@@ -375,8 +371,8 @@ baseline, so `gamma.toml`'s `cargo-test-args` skips them (`--skip windows_deskto
 
 The foreground, the cursor and injected input (`SendInput`, a synthetic pointer device) belong to
 the desktop that takes the user's input. A case that needs them checks
-(`input_desktop_for` in `crates/flui-native/tests/main.rs`), and elsewhere prints `CANNOT_VERIFY`
-and returns, which nextest reports as a pass; `FLUI_REQUIRE_INPUT_DESKTOP=1` makes it fail instead:
+(`input_desktop_for` in `crates/flui-native/tests/main.rs`), and elsewhere ends as a test without the
+capability `input-desktop` does ([what a machine may lack](#what-a-machine-may-lack)):
 
 | Case | Needs |
 |------|-------|
@@ -386,10 +382,10 @@ and returns, which nextest reports as a pass; `FLUI_REQUIRE_INPUT_DESKTOP=1` mak
 | `windows_native_views::win32_a_visual_sets_the_cursor` | the cursor, whose place the system tells to no other desktop (`GetCursorPos`) |
 
 They run with `FLUI_TEST_VISIBLE_DESKTOP=1`, and every night on the Windows runner, which has no
-user, under `FLUI_REQUIRE_INPUT_DESKTOP=1` (`nightly-platforms.yml`). A test that reads the cursor only to have a position is handed one
+user (`nightly-platforms.yml`), where the step names nothing it lacks. A test that reads the cursor only to have a position is handed one
 instead, as the touchpad tests are (`TestCursor`).
 
-`flui-driver`'s `windows_desktop::` runs there under the same two variables: its lane sends nothing
+`flui-driver`'s `windows_desktop::` runs there under the same variable: its lane sends nothing
 from any other desktop, where a run through it is `cannot_verify` and only the reads through UI
 Automation pass.
 
@@ -411,9 +407,9 @@ What a form of them that runs unattended would be is in
 
 On macOS, `appkit_window`'s `an_activation_from_behind_follows_the_systems_answer` needs a second
 regular application to take the front from the run's: the binary started again as one, on macOS 14
-or later. Where none can, the case prints `CANNOT_VERIFY` with the application in front and returns,
-which nextest reports as a pass; `FLUI_REQUIRE_APPKIT_FRONT=1` makes it fail instead, and the nightly
-macOS runner runs it so ("AppKit cases that need the front" in `nightly-platforms.yml`). Whether an
+or later. Where none can, the case ends as a test without the capability `appkit-front` does, with the
+application in front as the reason; the nightly macOS runner runs it in a step that names nothing it
+lacks ("AppKit cases that need the front" in `nightly-platforms.yml`). Whether an
 application asked to come forward from behind does so is the system's choice, which changes from run
 to run, so the case checks what goes with either answer and prints the answer it got; the nightly
 step keeps that output. Every `appkit_window` case orders windows on the desktop the person works
@@ -1819,13 +1815,11 @@ the words of a step. A step names the application's own words and the few every 
 of its own for is in its `Words`.
 
 - `orca::a_form_is_filled_in_by_ear` runs on an Xvfb, a session bus and an AT-SPI bus of its own,
-  with keys through XTEST. It needs the `orca` package, skips without it unless
-  `FLUI_REQUIRE_ORCA` is set, and starts no second Orca beside one the user already runs. The full
-  lane's `test` job runs it.
+  with keys through XTEST. It needs the `orca` package (the capability `orca`), and starts no second
+  Orca beside one the user already runs. The full lane's `test` job runs it.
 - `nvda::a_form_is_filled_in_by_ear` runs on the desktop that takes the user's input
   (`FLUI_TEST_VISIBLE_DESKTOP=1`), with NVDA started from the portable copy whose `nvda.exe`
-  `FLUI_NVDA` names, on settings of the test's own; without `FLUI_NVDA` it is skipped, unless
-  `FLUI_REQUIRE_NVDA` is set. A second
+  `FLUI_NVDA` names, on settings of the test's own; without it the machine lacks `nvda`. A second
   NVDA ends the first, so the test fails where the user already runs one. The nightly `nvda` job
   makes the copy from the release it names and runs the test five times over. From the second run on,
   the window opens behind the runner's console, since Windows lets no program take the front for a
@@ -1857,7 +1851,7 @@ The real IBus and Fcitx5 write Chinese into the scenario app in
 own, on an Xvfb and a session bus of the test's own, typed by keys through XTEST as fast as they
 go. A row names the field's value after its keys, and types "nihao" where the engine has to
 choose, since both offer 你好 first. The cases need `ibus` with `ibus-libpinyin`, and `fcitx5` with
-`fcitx5-pinyin`; each skips without its program unless `FLUI_REQUIRE_INPUT_METHODS` is set. The full
+`fcitx5-pinyin`, the capabilities `ibus-daemon` and `fcitx5`. The full
 lane's `test` job runs them. The stand-in IBus of `text::linux::x11::bus_tests` holds the rest: what a
 daemon does late, twice, too much of or not at all.
 
@@ -2385,7 +2379,7 @@ needs. One row per job:
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
 | `doc` | `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked --document-private-items --keep-going --features <every package's testing feature>` | the job reads the feature list from `cargo metadata`; its step shows how |
-| `perf-counts` | `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run` over the `perf` binaries with the features of `BLESS_COMMAND` (the `test` job's without `flui/golden`), then a check that every baseline file got a record | `perf.yml`, over main every night and on request (`gh workflow run Perf --ref <branch>`, ADR-0572); no pull request or push to `main` runs it, and a miss over main is followed by `tools/perf-culprit.sh`, which names the commit; the engine's scenarios count the GPU work of a frame on lavapipe, which the job installs, and `FLUI_REQUIRE_GPU=1` fails one that finds no adapter |
+| `perf-counts` | `FLUI_PERF_BASELINE=check CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run` over the `perf` binaries with the features of `BLESS_COMMAND` (the `test` job's without `flui/golden`), then a check that every baseline file got a record | `perf.yml`, over main every night and on request (`gh workflow run Perf --ref <branch>`, ADR-0572); no pull request or push to `main` runs it, and a miss over main is followed by `tools/perf-culprit.sh`, which names the commit; the engine's scenarios count the GPU work of a frame on lavapipe, which the job installs |
 | `perf-gates` | the job's `cargo nextest run --release --test perf` under `FLUI_PERF_INSTRUCTIONS=callgrind`, over every `perf` target but the 3 000-card messages resize, which holds the `instructions` lines | `perf.yml`, over main every night and on request; needs valgrind (Linux); the other lines of the files are `perf-counts'` |
 | `size` | the job's step: `flui create --local` once, two `cargo build --release` runs (Linux and wasm32) with the facade's release ceiling (the build `flui build --release` makes, less its rewrites of the build machine's source paths) and their binaries' bytes, and the counter's element code bytes from `nm` of the same build linked again unstripped, against `perf/size.toml` | full lane only, CI only: two cold release builds and one more fat-LTO link on Linux x86_64, the baseline's host |
 | `deps` | `cargo deny --workspace --locked check bans licenses sources`, `cargo deny --workspace --locked check advisories`, then for each triple `cargo tree --locked --quiet --edges normal --prefix none --package flui --target <triple> \| awk 'NF >= 2 { print $1, $2 }' \| LC_ALL=C sort -u \| wc -l` against `perf/size.toml` | an unused or misplaced dependency is not this job's: cargo's `unused_dependencies` lint fails every build under `CARGO_BUILD_WARNINGS=deny`; every lane but `docs` runs it; the advisories step blocks on main and only reports on a pull request, because a new RustSec entry can fail a commit that passed the day before; `advisories.yml` runs the same step against main every day |
@@ -2404,7 +2398,7 @@ night on main in `nightly-platforms.yml` (below) and locally through
 the `desktop` job's commands of that workflow; no pull request waits for them.
 The GPU readback suites run in `test` on Mesa's software rasterizers, on Vulkan for every
 change and on GL in the full lane as well, and locally on the host's adapter with the `test` row's
-`cargo nextest run` lines and `FLUI_REQUIRE_GPU=1`. The goldens run once, on Vulkan,
+`cargo nextest run` lines. The goldens run once, on Vulkan,
 after the Vulkan readbacks ([Engine goldens](#engine-goldens)); a failed GPU step uploads the
 frames the readback helpers kept and the golden images as the `readback-frames-<part>` artifact.
 Write a test that only counts the pipelines built, or follows the order of builds, on wgpu's no-op
@@ -2474,13 +2468,12 @@ scenario `an_agent_presses_the_counter_on_a_live_device` (`flui-cli`'s
 `flui-driver` sends the systems' own input there too: `windows_desktop::` in the `nvda` job, whose
 runner has no user and so takes injected input, and `macos_desktop::` on the Mac of the `desktop`
 job. A hosted Mac grants what a step starts Accessibility, Input Monitoring and Screen Recording; on a Mac
-without one of them a run that needs it prints `CANNOT_VERIFY` and names the permission.
+without one of them a run that needs it names the permission and lacks `macos-permissions`.
 `x11_desktop::` runs in the full lane's `test` job.
 Its Chrome lane, `chrome_browser::`, runs in a real Chrome in three of the jobs: all of it in `web`, on
 a page built from `examples/scenario_page.rs`, and all but that page's scenario in `nvda` and on the Mac
 of `desktop`. By hand the page is `flui build web --example scenario_page --output <directory>`, and
-`FLUI_WEB_INPUT_BUNDLE` names the directory; `FLUI_REQUIRE_CHROME=1` makes a missing Chrome or page a
-failure.
+`FLUI_WEB_INPUT_BUNDLE` names the directory.
 No pull request starts the workflow: its hosted Macs and Windows machines are few, and
 every open pull request waits for the same ones. The owner starts a lane on a branch where a
 change needs it before the merge: Actions, "Nightly platforms", "Run workflow", with `lane` a job
@@ -2492,9 +2485,7 @@ sections of the application's life, windows, input and the clipboard a cell with
 says why in the row's `unheld` table: `parity_document_matches_its_source` refuses one that says
 neither, and `every_nightly_test_is_one_test_of_the_sources` a name that is not one test's.
 Interactive checks no runner can make (a real IME, a pen, two monitors, a
-store) remain local runs on a device. `FLUI_REQUIRE_GPU=1` turns a missing adapter or device
-in the engine and facade readback suites into a failure instead of successful
-skips.
+store) remain local runs on a device.
 
 The packages `flui build` makes for a store are installed and started by `store-packages.yml`, every
 Monday on main and by hand (`gh workflow run "Store packages" --ref <branch>`), once before a change

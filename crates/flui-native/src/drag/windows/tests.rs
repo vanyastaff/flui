@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, Size};
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::{DragSessionId, PopupId, UiRuntimeId};
 use flui_platform::transfer::data::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime, RepresentationDescriptor,
@@ -1324,7 +1325,7 @@ fn a_second_window_repaints_while_the_modal_loop_rests() {
 /// waking the pacing, and the window draws nothing and the turn never runs
 /// while the loop rests. It proves this where no input reaches the loop (the
 /// run's own test desktop); where input reached it early (a desktop that takes
-/// input) it says it cannot verify, whatever `FLUI_REQUIRE_INPUT_DESKTOP` says.
+/// input) it says it cannot verify, on GitHub Actions too.
 /// ```diff windows
 /// src/owner/windows/modal_loop.rs
 /// -            pace.woken = true;
@@ -1496,22 +1497,12 @@ fn on_the_input_desktop() -> bool {
 }
 
 /// Whether the calling thread is on the desktop that takes the user's input, which
-/// `what` needs: said on the error stream where it is not, and a failure where the
-/// run requires it.
+/// `what` needs; `false` tells the test to end.
 fn takes_the_users_input(what: &str) -> bool {
-    let takes = on_the_input_desktop();
-    if !takes {
-        assert!(
-            std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP").is_none_or(|required| required != "1"),
-            "{what} needs the desktop that takes the user's input, which this test does not \
-             run on (FLUI_REQUIRE_INPUT_DESKTOP=1)"
-        );
-        eprintln!(
-            "CANNOT_VERIFY {what}: this is not the desktop that takes the user's input \
-             (FLUI_TEST_VISIBLE_DESKTOP=1 runs it there)"
-        );
-    }
-    takes
+    let found = on_the_input_desktop().then_some(());
+    Capability::InputDesktop
+        .tried(found.ok_or_else(|| format!("{what} (FLUI_TEST_VISIBLE_DESKTOP=1 runs it there)")))
+        .is_some()
 }
 
 /// A drag dropped into a window of this process goes through OLE's own

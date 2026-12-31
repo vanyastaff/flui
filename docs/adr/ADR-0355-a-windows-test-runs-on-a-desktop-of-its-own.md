@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-11-16)
 - **Date:** 2026-11-16
+- **Revised:** 2026-12-31 (§4 and Confirmation: a step names in `FLUI_LACKS` what its machine lacks,
+  in place of a variable that required it)
 - **Related:** [ADR-0243](ADR-0243-one-testing-kit-per-layer.md) (where test support lives),
   [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
   (the place of a rule; §1, what `xtask` holds)
@@ -106,9 +108,9 @@ fail it, and the user's clipboard holds what the test wrote.
 The foreground, the cursor and injected input (`SendInput`, a synthetic pointer device) belong to
 the input desktop. A case that needs them reads whether its desktop takes input
 (`GetUserObjectInformationW(UOI_IO)`, `input_desktop_for` in `crates/flui-native/tests/main.rs`)
-and, where it does not, prints `CANNOT_VERIFY` with the reason and returns, or fails under
-`FLUI_REQUIRE_INPUT_DESKTOP=1`, as `FLUI_REQUIRE_GPU` and `FLUI_REQUIRE_WAYLAND` turn their
-skips into failures. A test that reads the cursor for a position the case does not depend on is
+and, where it does not, prints the reason and returns. On GitHub Actions it fails instead, unless the
+step names `input-desktop` in `FLUI_LACKS` (`flui_foundation::testing::capability`). A test that
+reads the cursor for a position the case does not depend on is
 given one instead (the touchpad tests' `TestCursor`). OLE's drop targets, called as OLE calls
 them, work on the test desktop; OLE's `DoDragDrop` loop needs the input desktop. Woken by a
 mouse move posted to its capture window, the loop enters the window under the move's position on
@@ -120,7 +122,7 @@ space the move carried. So the case that drops
 through the loop runs on the input desktop
 (`a_drag_into_a_window_of_this_process_drops_through_the_loop`). `FLUI_TEST_VISIBLE_DESKTOP=1` makes
 `test-desktop` start the test on the caller's desktop, where those cases run; the nightly Windows
-run sets both variables for them, since its runner has no user. `docs/testing.md` ("The Windows
+run sets it for them, since its runner has no user. `docs/testing.md` ("The Windows
 test desktop") lists them.
 
 No window of the test desktop is in the foreground. A process's other shown windows then take and
@@ -147,8 +149,8 @@ leaves its windows open (`no_case_leaves_a_window_shown` in `drag::windows::test
   once built), and a run started while another uses `test-desktop.exe` cannot replace it after its
   source changes. A run whose tests build into another target directory builds `test-desktop`
   once more in `target/` (it depends on `windows` alone), unless a shared build directory (heli's) holds it.
-- Bad, because a case that cannot verify off the input desktop is reported as passed; only
-  `FLUI_REQUIRE_INPUT_DESKTOP` and its `CANNOT_VERIFY` line tell it apart.
+- Bad, because a case that ends early off the input desktop is reported as passed where the step
+  names `input-desktop` as lacking, and on a developer's machine; only its output tells it apart.
 - Bad, because plain `cargo test` still starts its tests on the caller's desktop.
 - Bad, because the clipboard is still shared with the user (§3).
 
@@ -164,8 +166,8 @@ leaves its windows open (`no_case_leaves_a_window_shown` in `drag::windows::test
 - `a_command_line_parses_back_into_its_arguments` (in `tools/test-desktop/src/main.rs`) pins the quoting that
   hands the test its arguments.
 - The nightly Windows run (`nightly-platforms.yml`) runs flui-native's suite and the GPU readbacks
-  on the run's desktop and the interactive cases with `FLUI_TEST_VISIBLE_DESKTOP=1` and
-  `FLUI_REQUIRE_INPUT_DESKTOP=1`.
+  on the run's desktop and the interactive cases with `FLUI_TEST_VISIBLE_DESKTOP=1`, naming nothing
+  that they lack.
 
 ## Pros and cons of the options
 

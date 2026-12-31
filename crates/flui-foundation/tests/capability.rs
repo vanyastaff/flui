@@ -34,11 +34,11 @@ fn a_test_ends_early_only_where_the_machine_may_lack_what_it_needs() {
 
     elsewhere("named as missing")
         .env(ACTIONS, "true")
-        .env(LACKS, "xvfb, x11")
+        .env(LACKS, "Xvfb, x11")
         .run(|| assert_eq!(Capability::X11.offered(None::<u8>), None));
     elsewhere("another named as missing")
         .env(ACTIONS, "true")
-        .env(LACKS, "xvfb")
+        .env(LACKS, "Xvfb")
         .run(|| assert!(refusal(None).contains("`x11`")));
     elsewhere("named and found")
         .env(ACTIONS, "true")
@@ -64,4 +64,36 @@ fn a_job_names_only_capabilities_there_are() {
             .env(LACKS, known.name())
             .run(|| assert_eq!(Capability::X11.offered(Some(7)), Some(7)));
     }
+}
+
+#[test]
+fn an_attempt_that_failed_says_why() {
+    elsewhere("on actions").env(ACTIONS, "true").run(|| {
+        let failure = catch(|| Capability::Gpu.tried(Err::<(), _>("no adapter answers")))
+            .expect_err("the test fails");
+        let text = failure.text().expect("it says why");
+        assert!(
+            text.contains("`gpu`") && text.contains("no adapter answers"),
+            "{text}"
+        );
+    });
+}
+
+/// A program is looked for by the name a job gives it.
+#[cfg(unix)]
+#[test]
+fn a_program_that_does_not_start_is_missing() {
+    let bin = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("capability");
+    std::fs::create_dir_all(&bin).expect("a directory");
+    // The children come here too, and find it made.
+    match std::os::unix::fs::symlink("/usr/bin/true", bin.join("weston")) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        made => made.expect("a program"),
+    }
+    elsewhere("on a path with one of the two")
+        .env("PATH", &bin)
+        .run(|| {
+            assert!(Capability::Weston.starts());
+            assert!(!Capability::Sway.starts());
+        });
 }

@@ -124,7 +124,7 @@ objc2-ui-kit = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-flui-foundation = { workspace = true }
+flui-foundation = { workspace = true, features = ["testing"] }
 # Reads the crate's own `[package.metadata.flui.capability]`.
 toml = { workspace = true }
 

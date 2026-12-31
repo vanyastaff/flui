@@ -122,6 +122,7 @@ criterion = { workspace = true }
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dev-dependencies]
 flui-app = { workspace = true, features = ["testing"] }
 flui-engine = { workspace = true, features = ["testing"] }
+flui-foundation = { workspace = true, features = ["testing"] }
 flui-layer = { workspace = true }
 flui-painting = { workspace = true }
 flui-runtime = { workspace = true, features = ["testing"] }

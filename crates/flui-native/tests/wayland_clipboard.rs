@@ -7,7 +7,8 @@
 //!
 //! Its own harness, as `wayland_input`: it starts Xvfb and a Weston before
 //! anything connects and names that Weston for the process. A run without
-//! Xvfb or Weston is skipped, and fails where `FLUI_REQUIRE_WAYLAND` is set.
+//! Xvfb or Weston ends as
+//! `flui_foundation::testing::capability` says.
 
 fn main() {
     #[cfg(target_os = "linux")]

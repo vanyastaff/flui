@@ -988,7 +988,7 @@ of the content. A fold over the scene's stored bounds was weighed and is not mad
 question from bounds that are wider (a glyph run's ink, a moved row's spare pixel, a kernel's linear
 reach), on every frame of every group, for a target that is never smaller.
 
-**Measured.** `FLUI_REQUIRE_GPU=1 cargo heli bench -p flui-engine --features testing --bench
+**Measured.** `cargo heli bench -p flui-engine --features testing --bench
 offscreen_resource_cache -- "effect_group|mask_depth"`, on this container's software Vulkan
 (Mesa 25.2.8 lavapipe, four cores), from recording to the last readback byte, criterion median
 of 20 samples. The rows are `effect_groups` in

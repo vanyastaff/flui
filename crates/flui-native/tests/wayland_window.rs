@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::PopupId;
 use flui_foundation::geometry::{Rect, Size, WindowMetrics};
+use flui_foundation::testing::capability::Capability;
 use flui_native::testing::app::{self, AppCall};
 use flui_native::testing::portal::PortalParentRequest;
 use flui_native::testing::wayland::{
@@ -41,18 +42,11 @@ use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
 use crate::placement::{self, Place};
 
 /// The platform on the compositor `WAYLAND_DISPLAY` names, or `None` where
-/// there is none to run against. Where `FLUI_REQUIRE_WAYLAND` is set (CI
-/// starts a headless Weston and sets it), a missing compositor fails the case
-/// instead of skipping it.
+/// `case` may end without one.
 fn platform(case: &str) -> Option<WaylandPlatform> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty()) {
-        assert!(
-            std::env::var_os("FLUI_REQUIRE_WAYLAND").is_none(),
-            "{case}: FLUI_REQUIRE_WAYLAND is set and WAYLAND_DISPLAY names no compositor"
-        );
-        eprintln!("{case}: skipped, WAYLAND_DISPLAY names no compositor");
-        return None;
-    }
+    let named = std::env::var_os("WAYLAND_DISPLAY").filter(|name| !name.is_empty());
+    let _ = Capability::Wayland
+        .tried(named.ok_or_else(|| format!("{case}: WAYLAND_DISPLAY names no compositor")))?;
     Some(WaylandPlatform::try_new().expect("the compositor WAYLAND_DISPLAY names answers"))
 }
 
@@ -459,7 +453,7 @@ fn a_window_opens_where_the_last_run_left_it() {
         // maximized (sway 1.9).
         let report = compositor_report(last.window.as_ref()).expect("a Wayland window");
         if left_in == Maximized && (asked.is_err() || !report.states.contains(&1)) {
-            optional::Optional::Maximize.missing(case, "the other modes");
+            Capability::WaylandMaximize.missing(format!("{case}: the other modes"));
             continue;
         }
         asked.unwrap_or_else(|refusal| panic!("SetMode({left_in:?}): {refusal:?}"));
@@ -1059,120 +1053,11 @@ fn a_surface_targets_display_equals_the_platforms_connection() {
 
 /// The cases whose subject a compositor may not offer: a protocol beside
 /// xdg-shell, a second output, a seat. Each says what it could not run on the
-/// compositor it met, and fails instead where `FLUI_REQUIRE_COMPOSITOR` lists
-/// what it lacked ([`Optional::missing`]). CI's headless Weston 13 lacks most
-/// of them, so CI's `test` job runs this module again under a
-/// headless sway, requiring what sway offers.
+/// compositor it met, and fails on GitHub Actions unless the job names that
+/// among what it lacks. CI's headless Weston 13 lacks most of them, so CI's
+/// `test` job runs this module again under a headless sway, which has them.
 mod optional {
     use super::*;
-
-    /// What a case needs of the compositor that one may not offer.
-    #[derive(Debug, Clone, Copy)]
-    pub(super) enum Optional {
-        /// A second output.
-        TwoOutputs,
-        /// A seat, without which a compositor activates no window.
-        Seat,
-        /// `xdg_activation_v1`.
-        XdgActivation,
-        /// `zxdg_decoration_manager_v1`.
-        XdgDecoration,
-        /// `wp_fractional_scale_manager_v1`.
-        FractionalScale,
-        /// `zxdg_exporter_v2`.
-        XdgForeign,
-        /// `zwlr_foreign_toplevel_manager_v1`, through which another client reads
-        /// a window's app id.
-        ForeignToplevels,
-        /// `xdg_toplevel_icon_manager_v1`.
-        ToplevelIcon,
-        /// A maximized window: a tiling compositor has none.
-        Maximize,
-    }
-
-    impl Optional {
-        /// Every subject, which `FLUI_REQUIRE_COMPOSITOR` names from.
-        const ALL: [Self; 9] = [
-            Self::TwoOutputs,
-            Self::Seat,
-            Self::XdgActivation,
-            Self::XdgDecoration,
-            Self::FractionalScale,
-            Self::XdgForeign,
-            Self::ForeignToplevels,
-            Self::ToplevelIcon,
-            Self::Maximize,
-        ];
-
-        /// The subjects `FLUI_REQUIRE_COMPOSITOR`, a comma-separated list,
-        /// names. A name of no subject fails the case that reads it: a typo
-        /// would otherwise turn a required case back into a passing skip.
-        fn required() -> Vec<Self> {
-            let listed = std::env::var("FLUI_REQUIRE_COMPOSITOR").unwrap_or_default();
-            listed
-                .split(',')
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(|name| {
-                    Self::ALL
-                        .into_iter()
-                        .find(|subject| subject.name() == name)
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "FLUI_REQUIRE_COMPOSITOR names `{name}`, no subject of {:?}",
-                                Self::ALL.map(Self::name)
-                            )
-                        })
-                })
-                .collect()
-        }
-
-        /// The name `FLUI_REQUIRE_COMPOSITOR` lists it by.
-        const fn name(self) -> &'static str {
-            match self {
-                Self::TwoOutputs => "two-outputs",
-                Self::Seat => "seat",
-                Self::XdgActivation => "xdg-activation",
-                Self::XdgDecoration => "xdg-decoration",
-                Self::FractionalScale => "fractional-scale",
-                Self::XdgForeign => "xdg-foreign",
-                Self::ForeignToplevels => "foreign-toplevel",
-                Self::ToplevelIcon => "toplevel-icon",
-                Self::Maximize => "maximize",
-            }
-        }
-
-        /// The compositor lacks it, so `case` could not run its subject and
-        /// ran `instead`. That is said in the case's output; where
-        /// `FLUI_REQUIRE_COMPOSITOR`, a comma-separated list, names it, the
-        /// case fails: the run was to prove the subject on a compositor that
-        /// has it.
-        pub(super) fn missing(self, case: &str, instead: &str) {
-            assert!(
-                !Self::required()
-                    .iter()
-                    .any(|subject| subject.name() == self.name()),
-                "{case}: FLUI_REQUIRE_COMPOSITOR lists {}, which the compositor lacks",
-                self.name()
-            );
-            eprintln!(
-                "{case}: skipped, the compositor lacks `{}`; {instead}",
-                self.name()
-            );
-        }
-    }
-
-    /// The compositor a case of this module runs against, as the module's
-    /// [`super::platform`] gives it, once `FLUI_REQUIRE_COMPOSITOR` is read:
-    /// a name of no subject fails every case before it runs, whether or not
-    /// the compositor offers what the case needs, and with no compositor.
-    fn platform(case: &str) -> Option<WaylandPlatform> {
-        let required = Optional::required();
-        if !required.is_empty() {
-            eprintln!("{case}: the compositor must offer {required:?}");
-        }
-        super::platform(case)
-    }
 
     /// A window the compositor moves to another output of the same scale names
     /// that output's display, its handler hears the change, and its scale stays;
@@ -1193,7 +1078,7 @@ mod optional {
         };
         let announced = outputs(&platform);
         if announced.len() < 2 {
-            Optional::TwoOutputs.missing(case, "nothing of the case ran");
+            Capability::WaylandTwoOutputs.missing(format!("{case}: nothing of the case ran"));
             return;
         }
         let mut fixture = WaylandFixture::open(platform, "moved between outputs");
@@ -1279,10 +1164,9 @@ mod optional {
         let first = fixture.window.as_ref();
         assert_eq!(bridge_focus(first), Some(activated(first)), "as it opened");
         if !activated(first) {
-            Optional::Seat.missing(
-                case,
-                "no window is activated, so only the bridge as the window opened was checked",
-            );
+            Capability::WaylandSeat.missing(format!(
+    "{case}: no window is activated, so only the bridge as the window opened was checked"
+            ));
             return;
         }
         let second = fixture
@@ -1344,7 +1228,7 @@ mod optional {
                 Some(UnsupportedReason::NotOnThisDevice),
                 "refused as this compositor's"
             );
-            Optional::XdgActivation.missing(case, "only the refusal was checked");
+            Capability::WaylandActivation.missing(format!("{case}: only the refusal was checked"));
             return;
         }
         assert_eq!(
@@ -1393,10 +1277,9 @@ mod optional {
         // took: sway and Mutter leave the window behind, KWin lets the
         // application that has the focus hand it to another of its windows.
         if !covered {
-            Optional::Seat.missing(
-                case,
-                "no window is activated, so the token was not asked from behind a cover",
-            );
+            Capability::WaylandSeat.missing(format!(
+                "{case}: no window is activated, so the token was not asked from behind a cover"
+            ));
         }
         cover.close_for_cleanup();
         eprintln!("{case}: covered {covered}, activated after the request {came_forward}");
@@ -1491,10 +1374,9 @@ mod optional {
                 .expect("a Wayland window")
                 .frame_mode;
             if answered.is_none() {
-                Optional::XdgDecoration.missing(
-                    case,
-                    "the frame is the window's own, which is what was checked",
-                );
+                Capability::WaylandDecoration.missing(format!(
+                    "{case}: the frame is the window's own, which is what was checked"
+                ));
             }
             let first = fixture.window.state().frame.has_system_title_bar();
             for wanted in [!first, first] {
@@ -1549,7 +1431,8 @@ mod optional {
         let metrics = state.metrics.expect("a configured window has metrics");
         let Some(numerator) = report.fractional_scale else {
             assert_eq!(metrics.scale().get().fract(), 0.0, "a whole scale");
-            Optional::FractionalScale.missing(case, "only the whole scale was checked");
+            Capability::WaylandFractionalScale
+                .missing(format!("{case}: only the whole scale was checked"));
             return;
         };
         let asked = f64::from(numerator) / 120.0;
@@ -1858,7 +1741,8 @@ mod optional {
                 Some(UnsupportedReason::NotOnThisDevice),
                 "refused as this compositor's"
             );
-            Optional::ToplevelIcon.missing(case, "only the refusal was checked");
+            Capability::WaylandToplevelIcon
+                .missing(format!("{case}: only the refusal was checked"));
             return;
         }
         for icon in [
@@ -1888,7 +1772,8 @@ mod optional {
             return;
         }
         let Some(mut list) = toplevel_list::ToplevelList::connect() else {
-            Optional::ForeignToplevels.missing(case, "the app id was not read back");
+            Capability::WaylandForeignToplevel
+                .missing(format!("{case}: the app id was not read back"));
             return;
         };
         let app_id = flui_foundation::AppId::try_new("com.example.Notes").expect("an app id");
@@ -1935,7 +1820,8 @@ mod optional {
         let parent = portal_parent(&fixture);
         if !other.exporter_offered {
             assert!(parent.is_none(), "no export without an exporter");
-            Optional::XdgForeign.missing(case, "only the absence of a parent was checked");
+            Capability::WaylandForeign
+                .missing(format!("{case}: only the absence of a parent was checked"));
             return;
         }
         let name = parent.as_str().to_owned();

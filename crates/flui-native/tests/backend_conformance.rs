@@ -30,6 +30,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{DevicePixelRatio, Point};
+#[cfg(wayland_host)]
+use flui_foundation::testing::capability::Capability;
 use flui_native::haptics::degradation::{
     AndroidHapticsApi, AndroidVibrator, CoreHapticsEngine, PenController, PenWaveform,
     WebVibration, android_feedback, android_pattern, ios_feedback, ios_pattern, macos_feedback,
@@ -1937,18 +1939,14 @@ fn wayland_decoders_conform() {
 /// real window's capability snapshot, which the compositor's globals decide,
 /// with the shared decoder standing in for the seat translation in front of
 /// it (`input::linux::wayland::wire`, tested beside it and against a Weston
-/// seat by `wayland_input`). Skipped where no compositor answers, and failed
-/// there when `FLUI_REQUIRE_WAYLAND` is set. Run by
+/// seat by `wayland_input`). Ends as `flui_foundation::testing::capability` says
+/// where the variable names none. Run by
 /// `wayland_window::the_wayland_window_input_conforms`, in the Wayland suite
 /// that has a compositor, not in this table, which runs where none is named.
 #[cfg(wayland_host)]
 pub(crate) fn wayland_window_conforms() {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|name| name.is_empty()) {
-        assert!(
-            std::env::var_os("FLUI_REQUIRE_WAYLAND").is_none(),
-            "FLUI_REQUIRE_WAYLAND is set and WAYLAND_DISPLAY names no compositor"
-        );
-        eprintln!("wayland window: skipped, WAYLAND_DISPLAY names no compositor");
+    let named = std::env::var_os("WAYLAND_DISPLAY").filter(|name| !name.is_empty());
+    if Capability::Wayland.offered(named).is_none() {
         return;
     }
     let platform = flui_native::WaylandPlatform::try_new().expect("the compositor answers");

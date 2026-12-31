@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::{FrameStamp, TextDirection};
 use flui_layer::{DamageRegion, Scene, SceneBuilder};
 use flui_painting::{
@@ -631,22 +632,13 @@ fn a_window_frame_that_presents_twice_closes_an_atlas_frame_per_pass() {
 }
 
 /// A context on the machine's adapter whose glyph pages cannot pass
-/// `max_texture_dimension_2d` texels, or `None` where no adapter answers and
-/// none is required.
+/// `max_texture_dimension_2d` texels, or `None` where no adapter answers and the test may end
+/// without one.
 fn adapter_context_or_skip(max_texture_dimension_2d: u32) -> Option<GpuContext> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
     let recipe = DeviceRecipe::offscreen(wgpu::Features::DUAL_SOURCE_BLENDING);
-    let adapter = match pollster::block_on(recipe.adapter(&instance, None)) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            crate::tests::support::resolve_unavailable_gpu(
-                &error.to_string(),
-                crate::tests::support::is_gpu_required(),
-            );
-            return None;
-        }
-    };
+    let adapter = Capability::Gpu.tried(pollster::block_on(recipe.adapter(&instance, None)))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Shared Glyph Atlas Readback Device"),
         required_features: adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING,

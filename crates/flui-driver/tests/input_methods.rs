@@ -14,10 +14,11 @@ use flui_driver::os_input::OsDevice;
 use flui_driver::{Driver, Locator, TapParams, method};
 
 use crate::input_method_recording::recorded;
-use crate::linux_desktop::{Children, Desktop, PATIENCE, available, give_keyboard};
+use crate::linux_desktop::{Children, Desktop, PATIENCE, give_keyboard};
 use crate::scenarios::{certify, press_keys};
 use crate::waits::{holds, meets, value_is};
 use flui_driver::protocol::wait::Expectation;
+use flui_foundation::testing::capability::Capability;
 
 /// An input method on a [`Desktop`], ended with it.
 struct InputMethod {
@@ -148,15 +149,13 @@ fn tap(driver: &mut Driver, field: &str) {
         .expect("a click on the field");
 }
 
-/// The form written in through `program`, and what it did recorded as `recording`. Skipped where
-/// `program` is not installed, which fails where `FLUI_REQUIRE_INPUT_METHODS` is set.
-fn chinese_is_written(program: &str, recording: &str, input_method: fn(&Desktop) -> InputMethod) {
-    if !available(program) {
-        assert!(
-            std::env::var_os("FLUI_REQUIRE_INPUT_METHODS").is_none(),
-            "FLUI_REQUIRE_INPUT_METHODS is set and {program} is missing"
-        );
-        eprintln!("skipped: no {program}");
+/// The form written in through the input method `named`, and what it did recorded as `recording`.
+fn chinese_is_written(
+    named: Capability,
+    recording: &str,
+    input_method: fn(&Desktop) -> InputMethod,
+) {
+    if !named.starts() {
         return;
     }
     let Some(desktop) = Desktop::start() else {
@@ -166,7 +165,11 @@ fn chinese_is_written(program: &str, recording: &str, input_method: fn(&Desktop)
     let mut driver = desktop.session_with("form", method.env.clone());
     value_is(&mut driver, "message", "", "the form shows");
     give_keyboard(&desktop.display);
-    certify(&mut driver, program, &[OsDevice::Keyboard, OsDevice::Mouse]);
+    certify(
+        &mut driver,
+        named.name(),
+        &[OsDevice::Keyboard, OsDevice::Mouse],
+    );
     // The name has the focus as the form opens. It is left before the recording begins, which
     // holds the whole of each field it is to replay.
     press_keys(&mut driver, &["Tab", "Tab", "Tab"]);
@@ -181,7 +184,7 @@ fn chinese_is_written(program: &str, recording: &str, input_method: fn(&Desktop)
         recording,
         &format!("{} on Xvfb, driven through XTEST", method.is),
         &[&format!("你好\nn你好{ni}i"), "你好"],
-        |driver| write_chinese(driver, program, method.composing),
+        |driver| write_chinese(driver, named.name(), method.composing),
     );
 }
 
@@ -230,10 +233,10 @@ fn write_chinese(driver: &mut Driver, program: &str, [nihao, ni]: [&str; 2]) {
 
 #[test]
 fn chinese_is_written_through_ibus() {
-    chinese_is_written("ibus-daemon", "x11_ibus_pinyin", ibus);
+    chinese_is_written(Capability::Ibus, "x11_ibus_pinyin", ibus);
 }
 
 #[test]
 fn chinese_is_written_through_fcitx5() {
-    chinese_is_written("fcitx5", "x11_fcitx5_pinyin", fcitx5);
+    chinese_is_written(Capability::Fcitx5, "x11_fcitx5_pinyin", fcitx5);
 }

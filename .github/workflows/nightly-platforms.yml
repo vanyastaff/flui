@@ -177,6 +177,8 @@ jobs:
       - name: cargo nextest run -p flui-native (default, then all features)
         env:
           FLUI_HEADLESS: ${{ matrix.os == 'macos-latest' && '1' || '' }}
+          # The steps below run what needs these two.
+          FLUI_LACKS: input-desktop, appkit-front
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
             defaults write com.apple.CrashReporter DialogType none
@@ -193,27 +195,23 @@ jobs:
 
       # On Windows the suite above ran on the run's own desktop (ADR-0355).
       # The cases that need the desktop taking input (the foreground, the
-      # cursor, injected input) said they could not verify there; the runner
-      # has no user, so they run again on its own desktop, where
-      # `FLUI_REQUIRE_INPUT_DESKTOP` makes a case that still cannot verify
-      # fail instead of passing.
+      # cursor, injected input) ended early there; the runner
+      # has no user, so they run again on its own desktop, where a case that
+      # finds no input fails.
       - name: Win32 cases that need the input desktop
         if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
-          FLUI_REQUIRE_INPUT_DESKTOP: "1"
         run: >-
           cargo nextest run -p flui-native --locked --all-features --no-fail-fast
           -E 'test(=contract::test_window_lifecycle_contract) | test(/^windows_foreground::/) | test(/^windows_test_desktop::/) | test(=drag::windows::tests::ole_drag_and_drop_on_real_windows) | test(=windows_native_views::win32_a_visual_sets_the_cursor)'
 
       # On macOS the AppKit activation case needs a second application to take
-      # the front from the run's; where none could, it said it could not
-      # verify in the suite above. `FLUI_REQUIRE_APPKIT_FRONT` runs it again
-      # and makes that a failure, and keeps the system's answers it printed.
+      # the front from the run's; where none could, it ended early in the suite
+      # above. Here that is a failure, and the system's answers it printed are
+      # kept.
       - name: AppKit cases that need the front
         if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
-        env:
-          FLUI_REQUIRE_APPKIT_FRONT: "1"
         run: >-
           cargo nextest run -p flui-native --locked --no-fail-fast --success-output final --test appkit_window
           -E 'test(=an_activation_from_behind_follows_the_systems_answer)'
@@ -224,8 +222,6 @@ jobs:
       # names it. One at a time: a Mac has one application in front.
       - name: The driver's macOS lane
         if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
-        env:
-          FLUI_REQUIRE_MACOS_PERMISSIONS: "1"
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
           -E 'test(/^macos_desktop::/)'
@@ -234,8 +230,6 @@ jobs:
       # own app is the `web` job's.
       - name: The driver's Chrome lane
         if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
-        env:
-          FLUI_REQUIRE_CHROME: "1"
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
           -E 'test(/^chrome_browser::/) - test(=chrome_browser::the_web_input_scenario_runs_in_headless_chrome)'
@@ -275,7 +269,6 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
-          FLUI_REQUIRE_INPUT_DESKTOP: "1"
         run: cargo nextest run -p flui-video --locked --no-fail-fast --success-output final
 
       # What a build tool started, after the tool exits and after its build is
@@ -323,14 +316,12 @@ jobs:
 
       # The suites ci.yml's `GPU_SUITES` names, selected here by package: a suite added there is
       # added here, but for `window_present::`, which needs an X server (Linux).
-      # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. A Windows runner has no GPU, so
-      # Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's `warp`
+      # A Windows runner has no GPU, so Direct3D 12 answers with WARP, the fallback ADR-0244 §1 names, and nextest's `warp`
       # profile gives its tests their time.
       - name: GPU readbacks on ${{ matrix.gpu }}
         # Below the job's: a step past its limit fails, a job past its own is cancelled.
         timeout-minutes: 130
         env:
-          FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: ${{ matrix.gpu }}
           NEXTEST_PROFILE: ${{ matrix.profile }}
           NEXTEST_TEST_THREADS: ${{ matrix.threads }}
@@ -486,19 +477,24 @@ jobs:
         include:
           - compositor: weston
             package: weston
-            # What each compositor offers of `Optional` (tests/wayland_window.rs): a case that finds
-            # one of its names missing fails instead of saying what it skipped.
-            offers: maximize
+            # What each compositor lacks (`Capability`): a case that finds anything else missing fails
+            # instead of saying what it skipped.
+            lacks: >-
+              wayland-two-outputs, wayland-seat, wayland-xdg-activation, wayland-xdg-decoration,
+              wayland-fractional-scale, wayland-xdg-foreign, wayland-foreign-toplevel,
+              wayland-toplevel-icon
           - compositor: sway
             package: sway
-            offers: foreign-toplevel,fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
+            lacks: wayland-two-outputs, wayland-toplevel-icon, wayland-maximize
           - compositor: mutter
             package: mutter
             reload: true
-            offers: fractional-scale,maximize,seat,xdg-activation,xdg-foreign
+            lacks: >-
+              wayland-two-outputs, wayland-xdg-decoration, wayland-foreign-toplevel,
+              wayland-toplevel-icon
           - compositor: kwin
             package: kwin-wayland
-            offers: fractional-scale,maximize,seat,toplevel-icon,xdg-activation,xdg-decoration,xdg-foreign
+            lacks: wayland-two-outputs, wayland-foreign-toplevel
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -564,13 +560,12 @@ jobs:
           {
             echo "XDG_RUNTIME_DIR=$runtime"
             echo "WAYLAND_DISPLAY=$socket"
-            echo "FLUI_REQUIRE_WAYLAND=1"
           } >> "$GITHUB_ENV"
 
       # sway tiles and maximizes nothing, so the case whose subject is a maximized window has none.
       - name: The window cases on ${{ matrix.compositor }}
         env:
-          FLUI_REQUIRE_COMPOSITOR: ${{ matrix.offers }}
+          FLUI_LACKS: ${{ matrix.lacks }}
           LEFT_OUT: ${{ matrix.compositor == 'sway' && 'test(=wayland_window::a_window_maximized_before_fullscreen_returns_to_normal)' || 'none()' }}
         run: >-
           cargo nextest run -p flui-native --locked --all-features --no-fail-fast
@@ -807,7 +802,6 @@ jobs:
       - name: The driver's Chrome lane
         if: ${{ !cancelled() && matrix.browser == 'chrome' }}
         env:
-          FLUI_REQUIRE_CHROME: "1"
           FLUI_WEB_INPUT_BUNDLE: ${{ runner.temp }}/scenario-page
         run: |
           set -euo pipefail
@@ -861,8 +855,6 @@ jobs:
       - name: A form filled in by ear through NVDA
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
-          FLUI_REQUIRE_INPUT_DESKTOP: "1"
-          FLUI_REQUIRE_NVDA: "1"
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --stress-count 5 --no-fail-fast
           -E 'test(=nvda::a_form_is_filled_in_by_ear)'
@@ -874,7 +866,6 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           FLUI_TEST_VISIBLE_DESKTOP: "1"
-          FLUI_REQUIRE_INPUT_DESKTOP: "1"
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
           -E 'test(/^windows_desktop::/)'
@@ -883,8 +874,6 @@ jobs:
       # own app is the `web` job's.
       - name: The driver's Chrome lane
         if: ${{ !cancelled() }}
-        env:
-          FLUI_REQUIRE_CHROME: "1"
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture --no-fail-fast
           -E 'test(/^chrome_browser::/) - test(=chrome_browser::the_web_input_scenario_runs_in_headless_chrome)'
@@ -903,7 +892,6 @@ jobs:
           FLUI_MICROSOFT_IME: "1"
           FLUI_NATIVE_RECORDING_BLESS: "1"
           FLUI_TEST_VISIBLE_DESKTOP: "1"
-          FLUI_REQUIRE_INPUT_DESKTOP: "1"
         run: >-
           cargo nextest run -p flui-driver --locked --no-capture
           -E 'test(=microsoft_ime::japanese_is_written_through_microsoft_ime)'

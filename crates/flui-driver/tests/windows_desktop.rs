@@ -8,8 +8,7 @@
 //! sends nothing there: a run through it is `cannot_verify`. Run by hand on the input desktop
 //! (`FLUI_TEST_VISIBLE_DESKTOP=1`) the same tests send real input and must pass, as the nightly
 //! `nvda` job runs them on a machine without a user (`.github/workflows/nightly-platforms.yml`).
-//! `FLUI_REQUIRE_INPUT_DESKTOP=1` makes a run off the input desktop fail instead of reporting
-//! `CANNOT_VERIFY`.
+//! Off that desktop a test that needs it ends as `flui_foundation::testing::capability` says.
 //!
 //! A test that opens a window, installs the hooks, starts a job or sends input first asks
 //! [`private_desktop::require`], which fails a run that is not on a desktop of its own without
@@ -45,6 +44,7 @@ use crate::private_desktop::{self, LiveDesktop};
 use crate::scenarios::{self, certify};
 use crate::trees::find;
 use crate::waits::{contacts_once_ended, shows, started};
+use flui_foundation::testing::capability::Capability;
 use flui_testing::scenario::matcher::name;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
@@ -229,18 +229,10 @@ fn title(window: HWND) -> String {
     String::from_utf16_lossy(&text[..usize::try_from(length).unwrap_or(0)])
 }
 
-/// Whether this test runs where injected input goes; off it, the run reports `CANNOT_VERIFY`, or
-/// fails under `FLUI_REQUIRE_INPUT_DESKTOP=1`.
+/// Whether this test runs where injected input goes, which `what` needs.
 pub fn input_desktop_for(what: &str) -> bool {
-    if desktop_takes_input() {
-        return true;
-    }
-    assert!(
-        std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP").is_none_or(|required| required != "1"),
-        "{what} needs the desktop that takes the user's input (FLUI_REQUIRE_INPUT_DESKTOP=1)"
-    );
-    eprintln!("CANNOT_VERIFY {what}: it needs the desktop that takes the user's input");
-    false
+    let found = desktop_takes_input().then_some(());
+    Capability::InputDesktop.tried(found.ok_or(what)).is_some()
 }
 
 #[test]

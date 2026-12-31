@@ -39,7 +39,7 @@ allocation and perf suites.
 ## Debugging a readback
 
 1. **See whether it ran.** A readback test passes when the machine has no adapter.
-   `FLUI_REQUIRE_GPU=1` makes a missing adapter a failure, and `WGPU_BACKEND` names the backend.
+   `GITHUB_ACTIONS=true` makes a missing adapter a failure, and `WGPU_BACKEND` names the backend.
    Mesa's lavapipe is enough, and is what CI uses.
 2. **Look at the frame.** With `FLUI_READBACK_DUMP_DIR=/tmp/frames` each readback helper writes what it
    read as `<test name>.png`. CI uploads the same images from a failed run.

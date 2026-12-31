@@ -769,13 +769,13 @@ jobs:
       # starts an Xvfb and an openbox of its own, and its host loads libxcb at
       # run time.
       # The AT-SPI suite (`tests/linux_atspi.rs`) starts a session bus and the
-      # accessibility bus of its own (`dbus-daemon`, at-spi2-core), and
-      # `FLUI_REQUIRE_ATSPI` turns a missing one into a failure.
+      # accessibility bus of its own (`dbus-daemon`, at-spi2-core).
       #
       # Mesa's lavapipe (Vulkan) and llvmpipe (GL, through EGL) are the GPU the
-      # readback suites render on: without an adapter they skip, and the
-      # "GPU readbacks" steps below run them on each backend with a missing adapter
-      # as a failure (ADR-0244 §1).
+      # readback suites render on, on each backend in the "GPU readbacks" steps
+      # below (ADR-0244 §1). A test that finds one of these missing fails here:
+      # a step that lacks something says so in `FLUI_LACKS` (docs/testing.md,
+      # "What a machine may lack").
       #
       # Weston, sway and libwayland are the Wayland host's, started in the next step.
       - name: Ensure Xvfb, openbox, libxcb + xkbcommon, at-spi2-core, lavapipe, llvmpipe and Weston are available (flui-native X11, Wayland and AT-SPI tests, GPU readbacks)
@@ -785,28 +785,16 @@ jobs:
             xvfb openbox libxcb1 libxkbcommon-x11-0 libxkbcommon0 dbus at-spi2-core
             mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri weston sway libwayland-client0
 
-      - name: Require the AT-SPI bus
-        run: echo "FLUI_REQUIRE_ATSPI=1" >> "$GITHUB_ENV"
-
       # The wide lane leaves these cases out (the step that runs the workspace says which), so
       # only a run that holds them downloads their packages.
       # The driver's `orca::` case has the real Orca read an app on buses of its own, its
       # speech kept in its log with no speech server; its `input_methods::` cases type Chinese
-      # through the real IBus and Fcitx5, each with its Pinyin engine. A missing program is a
-      # failure here (`FLUI_REQUIRE_ORCA`, `FLUI_REQUIRE_INPUT_METHODS`).
+      # through the real IBus and Fcitx5, each with its Pinyin engine.
       - name: Ensure Orca, IBus and Fcitx5 are available (flui-driver's runs of the real programs)
         if: needs.plan.outputs.lane == 'full' && matrix.part == 'workspace-2'
         uses: ./.github/actions/apt-install
         with:
           packages: orca ibus ibus-libpinyin fcitx5 fcitx5-pinyin
-
-      - name: Require Orca and the input methods
-        if: needs.plan.outputs.lane == 'full' && matrix.part == 'workspace-2'
-        run: |
-          {
-            echo "FLUI_REQUIRE_ORCA=1"
-            echo "FLUI_REQUIRE_INPUT_METHODS=1"
-          } >> "$GITHUB_ENV"
 
       # A test process that dies on a signal leaves nextest only "aborted
       # with signal 11", and a crash inside the software Vulkan driver does
@@ -837,9 +825,7 @@ jobs:
 
       # The native Wayland host's tests (a step apart from the Xvfb suite)
       # need a compositor: a headless Weston on a socket
-      # of its own. `FLUI_REQUIRE_WAYLAND` turns a missing compositor into a
-      # failure instead of a skip, as `FLUI_REQUIRE_GPU` does for the GPU
-      # suites. Weston loads libwayland, which the host dlopens too. The
+      # of its own. Weston loads libwayland, which the host dlopens too. The
       # primary selection suite starts a sway of its own on an Xvfb: Weston
       # has no zwp_primary_selection.
       - name: Start a headless Weston (flui-native Wayland tests)
@@ -857,7 +843,6 @@ jobs:
           {
             echo "XDG_RUNTIME_DIR=$runtime_dir"
             echo "WAYLAND_DISPLAY=flui-weston"
-            echo "FLUI_REQUIRE_WAYLAND=1"
           } >> "$GITHUB_ENV"
 
       # `--lib --bins --tests` builds and runs what has tests without linking
@@ -876,6 +861,8 @@ jobs:
         env:
           PART: ${{ matrix.part }}
           LANE: ${{ needs.plan.outputs.lane }}
+          # The page is built by nightly-platforms.yml's `web` job; the devices are run by hand.
+          FLUI_LACKS: web-build, android, ios-simulator
         run: |
           set -euo pipefail
           if [ "$PART" = workspace-2 ]; then
@@ -917,12 +904,15 @@ jobs:
           -E 'not (group(trybuild) | test(/^wayland_window::/))'
 
       # Each case's output is shown at the end: a case whose subject the
-      # compositor lacks says there what it skipped. A maximized window is
+      # compositor lacks (`FLUI_LACKS`) says there what it skipped. A maximized window is
       # one Weston has and the sway of the next step does not.
       - name: cargo nextest run -p flui-native (Wayland, against the Weston)
         if: matrix.part == 'native'
         env:
-          FLUI_REQUIRE_COMPOSITOR: maximize
+          FLUI_LACKS: >-
+            wayland-two-outputs, wayland-seat, wayland-xdg-activation, wayland-xdg-decoration,
+            wayland-fractional-scale, wayland-xdg-foreign, wayland-foreign-toplevel,
+            wayland-toplevel-icon
         run: >-
           cargo nextest run -p flui-native --locked --all-features --no-fail-fast
           --success-output final -E 'test(/^wayland_window::/)'
@@ -931,8 +921,8 @@ jobs:
       # or xdg-activation, and headless it has no seat: the cases of the
       # Wayland suite about them (`wayland_window::optional`) said above what
       # they skipped. A headless sway offers all of them, so this step runs
-      # those cases again against it and requires them
-      # (`FLUI_REQUIRE_COMPOSITOR` lists what sway offers): none passes on a
+      # those cases again against it, and `FLUI_LACKS` names what sway lacks in
+      # its turn: a case about anything else runs or fails, none passes on a
       # skip. One case at a time: a tiling compositor resizes a window as
       # another opens. Its outputs are
       # scaled 1.5, which makes a surface's preferred scale a fraction, and
@@ -943,7 +933,7 @@ jobs:
       - name: cargo nextest run -p flui-native (the cases Weston cannot run, under a headless sway)
         if: matrix.part == 'native'
         env:
-          FLUI_REQUIRE_COMPOSITOR: foreign-toplevel,fractional-scale,seat,xdg-activation,xdg-decoration,xdg-foreign
+          FLUI_LACKS: wayland-two-outputs, wayland-toplevel-icon, wayland-maximize
         run: |
           runtime_dir="$RUNNER_TEMP/sway-runtime"
           mkdir -p "$runtime_dir"
@@ -967,8 +957,7 @@ jobs:
       # The GPU readback suites once per backend the Linux renderer can pick:
       # Vulkan first, then the GLES fallback it takes without one. The
       # fallback runs in the full lane only: a pull request takes the Vulkan pass.
-      # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. The packages,
-      # targets and features are the workspace step's, so nothing is built again.
+      # The packages, targets and features are the workspace step's, so nothing is built again.
       # Several at a time, each on a device of its own: a test keeps about one core
       # busy (the group `gpu-readback` in .config/nextest.toml). They run after a
       # failed workspace step too: one run names every failure.
@@ -977,7 +966,6 @@ jobs:
       - name: GPU readbacks on Vulkan
         if: ${{ !cancelled() && matrix.part == 'workspace-1' }}
         env:
-          FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: vulkan
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/vulkan
         run: |
@@ -1014,7 +1002,6 @@ jobs:
       - name: GPU readbacks on GL
         if: ${{ !cancelled() && needs.plan.outputs.lane == 'full' && matrix.part == 'workspace-1' }}
         env:
-          FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: gl
           # llvmpipe rasterizes on the calling thread. With its worker
           # threads, since wgpu 31, the backdrop copy of the "affine cropped

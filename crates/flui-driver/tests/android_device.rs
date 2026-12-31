@@ -7,9 +7,9 @@
 //! `flui-cli`'s Android build) and its application id (`FLUI_ANDROID_SCENARIO_PACKAGE`), and for
 //! the roles the same app built to show its roles page (`FLUI_ANDROID_ROLES_APK`,
 //! `FLUI_ANDROID_ROLES_PACKAGE`). Without them it asks `adb` nothing and comes out
-//! `cannot_verify`, naming what is missing; `FLUI_REQUIRE_ANDROID=1` makes that a failure, for a
-//! run on a device. The accessibility reads take UI Automator's dump, which the lane refuses while
-//! any accessibility service runs, so they run with every service off.
+//! `cannot_verify`, naming what is missing, and the test ends as
+//! `flui_foundation::testing::capability` says. The accessibility reads take UI Automator's dump,
+//! which the lane refuses while any accessibility service runs, so they run with every service off.
 
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ use flui_driver::lane::android::{self, AndroidApp};
 use flui_driver::protocol::report::{Outcome, Report};
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::{Error, InputPath, InputPolicy, Result, Scenario};
+use flui_foundation::testing::capability::Capability;
 
 use crate::scenarios;
 
@@ -73,23 +74,19 @@ fn report_of(
     report
 }
 
-fn required() -> bool {
-    std::env::var_os("FLUI_REQUIRE_ANDROID").is_some_and(|value| value == "1")
-}
+/// The name of the check that no device answers: the lane performs no accessibility action.
+const INVOKED: &str = "like is invoked through the OS accessibility API";
 
-/// A run without a device, or without the variables naming the app, is `cannot_verify` and says
-/// why; it never fails.
-fn unverified_says_why(report: &Report) {
+/// `report` holds no failure, and every check passed but [`INVOKED`]; one that could not be
+/// verified otherwise is a device or an app that this machine lacks.
+fn passes_on_a_device(report: &Report) {
     assert_ne!(report.verdict(), Verdict::Fail, "{:#?}", report.checks());
-    if report.verdict() == Verdict::CannotVerify {
-        assert!(
-            report
-                .checks()
-                .iter()
-                .any(|check| matches!(check.outcome, Outcome::CannotVerify { .. })),
-            "a run that could not be verified says why: {:#?}",
-            report.checks()
-        );
+    assert!(!report.checks().is_empty(), "nothing was checked");
+    let lacking = report.checks().iter().find(|check| {
+        check.name != INVOKED && matches!(check.outcome, Outcome::CannotVerify { .. })
+    });
+    if let Some(check) = lacking {
+        Capability::Android.missing(format!("{check:?}"));
     }
 }
 
@@ -105,11 +102,7 @@ fn the_android_roles_scenario_runs_through_the_os_lane() {
         session_of("FLUI_ANDROID_ROLES_PACKAGE", "FLUI_ANDROID_ROLES_APK"),
         scenarios::roles,
     );
-    if required() {
-        assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", report.checks());
-    } else {
-        unverified_says_why(&report);
-    }
+    passes_on_a_device(&report);
 }
 
 /// The accessibility scenario through the Android lane: the button's role, name and identifier
@@ -119,30 +112,19 @@ fn the_android_roles_scenario_runs_through_the_os_lane() {
 #[test]
 fn the_android_accessibility_scenario_runs_through_the_os_lane() {
     let report = report_of("android-a11y", session(), scenarios::accessibility);
-    if !required() {
-        unverified_says_why(&report);
-        return;
-    }
-    for check in report.checks() {
-        let expected_cannot_verify =
-            check.name == "like is invoked through the OS accessibility API";
-        match &check.outcome {
-            Outcome::Passed => assert!(!expected_cannot_verify, "{check:?}"),
-            Outcome::CannotVerify {
-                capability: Some(capability),
-                ..
-            } if expected_cannot_verify && capability == "os_invoke" => {}
-            other => panic!("{}: {other:?}", check.name),
-        }
+    passes_on_a_device(&report);
+    let invoked = report.checks().iter().find(|check| check.name == INVOKED);
+    if let Some(check) = invoked {
+        assert!(
+            matches!(&check.outcome, Outcome::CannotVerify { capability: Some(capability), .. }
+                if capability == "os_invoke"),
+            "{check:?}"
+        );
     }
 }
 
 #[test]
 fn the_android_input_scenario_runs_through_the_os_lane() {
     let report = report_of("android-input", session(), scenarios::android_input);
-    if required() {
-        assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", report.checks());
-    } else {
-        unverified_says_why(&report);
-    }
+    passes_on_a_device(&report);
 }

@@ -10,8 +10,8 @@
 //! Its own harness: it starts an X server, a session bus and the
 //! accessibility bus before anything connects and names them for the
 //! process, and a headless Weston for the Wayland window's case. A run
-//! without Xvfb, `dbus-daemon` or `at-spi-bus-launcher` is skipped, and fails
-//! where `FLUI_REQUIRE_ATSPI` is set.
+//! without Xvfb, `dbus-daemon` or `at-spi-bus-launcher` ends as
+//! `flui_foundation::testing::capability` says.
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -35,6 +35,7 @@ mod cases {
     use atspi::proxy::proxy_ext::ProxyExt as _;
     use atspi::{CoordType, Interface, Role, State, zbus};
     use flui_foundation::geometry::{Rect, Size};
+    use flui_foundation::testing::capability::Capability;
     use flui_foundation::{RenderId, SemanticsId, TextDirection};
     use flui_native::{HostWindow, Platform, WaylandPlatform, X11Platform};
     use flui_platform::{WindowCommand, WindowOptions};
@@ -121,8 +122,9 @@ mod cases {
         bus: zbus::Connection,
         /// Appended to every text a case listens for.
         nonce: String,
-        /// A Weston answers on `WAYLAND_DISPLAY`.
-        wayland: bool,
+        /// Whether a Weston answers on `WAYLAND_DISPLAY`; why not, for the
+        /// cases of the Wayland window alone.
+        wayland: Result<(), String>,
         /// Stopped before the runtime directory they use is removed.
         _children: Children,
         _runtime: TempDir,
@@ -173,21 +175,16 @@ mod cases {
 
     impl Session {
         /// Start the X server and both buses, and turn accessibility on as a
-        /// desktop does when a screen reader starts; `None` where a program
-        /// is missing, which fails where `FLUI_REQUIRE_ATSPI` is set.
+        /// desktop does when a screen reader starts; `None` where the test may
+        /// end without a program.
         ///
         /// Call it before any thread starts: it sets the environment.
         fn start() -> Option<Self> {
             let launcher = LAUNCHERS.iter().map(Path::new).find(|path| path.exists());
-            let (Some(launcher), true, true) =
-                (launcher, available("Xvfb"), available("dbus-daemon"))
-            else {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_ATSPI").is_none(),
-                    "FLUI_REQUIRE_ATSPI is set and Xvfb, dbus-daemon or at-spi-bus-launcher is missing"
-                );
+            let launcher = Capability::AtSpi.offered(launcher)?;
+            if !Capability::Xvfb.starts() || !Capability::DbusDaemon.starts() {
                 return None;
-            };
+            }
             let runtime = std::env::temp_dir().join(format!("flui-atspi-{}", std::process::id()));
             std::fs::create_dir_all(&runtime).expect("a runtime directory");
             std::fs::set_permissions(
@@ -200,7 +197,11 @@ mod cases {
             let (server, display) = x_server();
             children.0.push(server);
             let session_address = format!("unix:path={}", runtime.0.join("bus").display());
-            let wayland = available("weston");
+            let wayland = Command::new("weston")
+                .arg("--help")
+                .output()
+                .map(drop)
+                .map_err(|error| error.to_string());
             // Set before the session bus starts, so a program it activates
             // runs in this session too.
             #[expect(
@@ -211,7 +212,7 @@ mod cases {
             // while it is set.
             unsafe {
                 std::env::set_var("DISPLAY", &display);
-                if wayland {
+                if wayland.is_ok() {
                     std::env::set_var("WAYLAND_DISPLAY", WESTON_SOCKET);
                 } else {
                     std::env::remove_var("WAYLAND_DISPLAY");
@@ -220,7 +221,7 @@ mod cases {
                 std::env::remove_var("AT_SPI_BUS_ADDRESS");
                 std::env::set_var("XDG_RUNTIME_DIR", &runtime.0);
             }
-            if wayland {
+            if wayland.is_ok() {
                 children.0.push(
                     // At scale 2, so the device pixels a node is placed in
                     // differ from the logical pixels it is laid out in.
@@ -427,15 +428,6 @@ mod cases {
             }
         }
         found
-    }
-
-    fn available(program: &str) -> bool {
-        Command::new(program)
-            .arg("--help")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok()
     }
 
     /// Start Xvfb on a display number no other server holds
@@ -862,12 +854,7 @@ mod cases {
     /// does: the adapter registers it by its root's name and serves its
     /// nodes.
     fn a_wayland_window_reads_back_its_tree(session: &Session) {
-        if !session.wayland {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_WAYLAND").is_none(),
-                "FLUI_REQUIRE_WAYLAND is set and weston is missing"
-            );
-            eprintln!("skipped: no weston to open a Wayland window on");
+        if Capability::Weston.tried(session.wayland.as_ref()).is_none() {
             return;
         }
         let name = session.marked("Wayland");
@@ -1019,12 +1006,7 @@ mod cases {
         type Open = fn(&str) -> Fixture;
         let hosts: [(&str, Open); 2] = [("X11", Fixture::new), ("Wayland", Fixture::on_wayland)];
         for (host, open) in hosts {
-            if host == "Wayland" && !session.wayland {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_WAYLAND").is_none(),
-                    "FLUI_REQUIRE_WAYLAND is set and weston is missing"
-                );
-                eprintln!("skipped: no weston to open a Wayland window on");
+            if host == "Wayland" && Capability::Weston.tried(session.wayland.as_ref()).is_none() {
                 continue;
             }
             let mut fixture = open(&session.marked(&format!("{host} draft")));
@@ -1072,20 +1054,15 @@ mod cases {
     }
 
     /// An openbox on the session's X server, stopped when dropped; none
-    /// where openbox is not installed, which fails where
-    /// `FLUI_REQUIRE_WINDOW_MANAGER` is set.
+    /// where the test may end without openbox: the window is moved with no
+    /// frame around it then.
     struct WindowManager(Child);
 
     impl WindowManager {
         fn start() -> Option<Self> {
             use x11rb::connection::Connection as _;
             use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
-            if !available("openbox") {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_WINDOW_MANAGER").is_none(),
-                    "FLUI_REQUIRE_WINDOW_MANAGER is set and openbox is missing"
-                );
-                eprintln!("no openbox: the window is moved with no frame around it");
+            if !Capability::Openbox.starts() {
                 return None;
             }
             let manager = Self(

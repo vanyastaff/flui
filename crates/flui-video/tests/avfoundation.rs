@@ -47,6 +47,7 @@ mod rows {
     use std::time::Duration;
 
     use flui_foundation::geometry::Point;
+    use flui_foundation::testing::capability::Capability;
     use flui_platform::native_view::NativeContainer;
     use flui_platform::testing::{VideoHost, video_conformance};
     use objc2::rc::Retained;
@@ -200,12 +201,7 @@ mod rows {
 
         fn screen(&self, at: Point<f64>) -> Option<[u8; 3]> {
             let Some(image) = self.picture() else {
-                let is_required = std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP");
-                assert!(
-                    is_required.is_none_or(|it| it != "1"),
-                    "the picture cannot be read"
-                );
-                println!("  the window server gives no picture of the window");
+                Capability::WindowPicture.missing("the picture on the screen is not read");
                 return None;
             };
             let mut pixel = [0_u8; 4];

@@ -13,6 +13,7 @@ use std::time::Instant;
 use flui_engine::testing::{FrameEncoder, FramePainter, record_scene_version};
 use flui_engine::wgpu;
 use flui_foundation::geometry::{Point, RRect, Radius, Rect};
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_layer::SceneBuilder;
 use flui_painting::{
@@ -30,20 +31,12 @@ static HEAP_LOCK: flui_foundation::sync::CrossThreadMutex<()> =
 fn try_device_and_queue() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            eprintln!("scaling_and_complexity skipped: no GPU adapter ({error})");
-            return None;
-        }
-    };
+    let adapter = Capability::Gpu.tried(pollster::block_on(instance.request_adapter(
+        &wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            ..Default::default()
+        },
+    )))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Scaling complexity test device"),
         ..Default::default()

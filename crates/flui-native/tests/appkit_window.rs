@@ -61,6 +61,7 @@ mod cases {
     use std::time::{Duration, Instant};
 
     use flui_foundation::geometry::{Size, WindowMetrics};
+    use flui_foundation::testing::capability::Capability;
     use flui_native::testing::appkit;
     use flui_native::{HostWindow, MacOSPlatform, Platform as _};
     use flui_platform::{
@@ -929,7 +930,7 @@ mod cases {
     /// behind before the answer is due.
     ///
     /// Where the other application cannot take the front the case cannot
-    /// verify, and fails when `FLUI_REQUIRE_APPKIT_FRONT` is set. It prints
+    /// verify, and ends as `flui_foundation::testing::capability` says. It prints
     /// each answer of the system, which the nightly run keeps.
     fn an_activation_from_behind_follows_the_systems_answer() {
         use objc2::sel;
@@ -1124,15 +1125,9 @@ mod cases {
         );
     }
 
-    /// The case cannot verify on this host: say so, and fail where the run
-    /// must verify it (`FLUI_REQUIRE_APPKIT_FRONT`).
+    /// The case cannot verify on this host, for `why`.
     fn cannot_verify(why: &str) {
-        let front = in_front();
-        assert!(
-            std::env::var_os("FLUI_REQUIRE_APPKIT_FRONT").is_none(),
-            "FLUI_REQUIRE_APPKIT_FRONT is set and {why}: {front} is in front"
-        );
-        eprintln!("CANNOT_VERIFY: {why}: {front} is in front");
+        Capability::AppkitFront.missing(format!("{why}: {} is in front", in_front()));
     }
 
     /// The application the system has in front, for a message.

@@ -27,11 +27,12 @@
 //! - a thin rounded rectangle and a thin circle filled through a linear,
 //!   radial and sweep gradient, an image and a fragment program.
 //!
-//! On CI the GPU readback step runs this module with `FLUI_REQUIRE_GPU`, so a
-//! missing adapter fails it there instead of skipping it.
+//! A missing adapter fails this module on GitHub Actions, as every readback
+//! (`flui_foundation::testing::capability`).
 
 use flui_engine::HeadlessRenderer;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect};
+use flui_foundation::testing::capability::Capability;
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
@@ -58,20 +59,9 @@ const PIXEL_LEVELS: f64 = 255.0 * 8.0 / 27.0;
 /// quarter pixel off both and a phase that is none of these.
 const PHASES: [(f64, f64); 4] = [(32.5, 32.5), (32.0, 32.0), (32.25, 32.75), (32.27, 31.61)];
 
-/// The headless renderer, or `None` on a host without a usable GPU; a run
-/// that sets `FLUI_REQUIRE_GPU` fails instead.
+/// The headless renderer, or `None` where the test may end without a GPU.
 fn renderer_or_skip() -> Option<HeadlessRenderer> {
-    match pollster::block_on(HeadlessRenderer::try_new()) {
-        Ok(renderer) => Some(renderer),
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set and no GPU is usable: {error}"
-            );
-            eprintln!("skipping: no usable GPU ({error})");
-            None
-        }
-    }
+    Capability::Gpu.tried(pollster::block_on(HeadlessRenderer::try_new()))
 }
 
 /// A 2D affine map, `device = (a x + c y + tx, b x + d y + ty)`.

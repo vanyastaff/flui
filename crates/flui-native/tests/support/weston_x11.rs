@@ -2,6 +2,7 @@
 //! (`x11_session.rs`). Shared by the harnesses that start one
 //! (`wayland_input`, `wayland_frame`, `wayland_clipboard`).
 
+use flui_foundation::testing::capability::Capability;
 use std::process::{Command, Stdio};
 
 #[path = "x11_session.rs"]
@@ -12,12 +13,12 @@ pub(crate) use x11_session::Session;
 impl Session {
     /// Start Xvfb and a Weston with `shell` (`kiosk-shell.so`,
     /// `desktop-shell.so`) and one output of `output` pixels on socket
-    /// `socket`, and name it for the process; `None` where Xvfb or Weston is
-    /// missing, which fails where `FLUI_REQUIRE_WAYLAND` is set.
+    /// `socket`, and name it for the process; `None` where the test may
+    /// end without Xvfb or Weston.
     ///
     /// Call it before any thread starts: it sets the environment.
     pub(crate) fn start(shell: &str, output: (u16, u16), socket: &str) -> Option<Self> {
-        let prepared = x11_session::Prepared::start("weston", socket)?;
+        let prepared = x11_session::Prepared::start(Capability::Weston, socket)?;
         // The desktop shell's panel shrinks the work area only once it is
         // mapped, and the shell starts after the socket: a window that maps
         // first is placed below where the panel goes, one that maps after

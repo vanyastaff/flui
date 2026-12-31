@@ -1,4 +1,5 @@
 use flui_foundation::TextDirection;
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::{
     FrameEpoch, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration, UiRuntimeId,
     geometry::{DeviceSize, Offset, Rect},
@@ -100,16 +101,9 @@ pub(super) fn square_and_glyph() -> Scene {
 }
 
 pub(super) fn context_or_skip() -> Option<GpuContext> {
-    match pollster::block_on(GpuContext::offscreen(wgpu::Features::DUAL_SOURCE_BLENDING)) {
-        Ok(context) => Some(context),
-        Err(error) => {
-            crate::tests::support::resolve_unavailable_gpu(
-                &error.to_string(),
-                crate::tests::support::is_gpu_required(),
-            );
-            None
-        }
-    }
+    Capability::Gpu.tried(pollster::block_on(GpuContext::offscreen(
+        wgpu::Features::DUAL_SOURCE_BLENDING,
+    )))
 }
 
 /// The stamp of a frame a test draws straight into a window slot.

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised)
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised); 2026-12-31 (Confirmation: a run names what it lacks in `FLUI_LACKS`)
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -824,7 +824,7 @@ the facade. Every production use of `with_backend` becomes:
 - Gates: `cargo xtask globals` admits no new `static` or `thread_local!`, so none holds a
   context, a device or an atlas; the `cargo xtask send-impls` and `cargo xtask send-positions`
   lists do not grow.
-- Tests to be added, in `flui-engine` on offscreen slots under the GPU readback runs of CI's `test` job (`FLUI_REQUIRE_GPU=1`, lavapipe and
+- Tests to be added, in `flui-engine` on offscreen slots under the GPU readback runs of CI's `test` job (lavapipe and
   llvmpipe):
   - `every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format`: several slots,
     counting instances, devices, atlases and pipeline builds;
