@@ -11,14 +11,10 @@ use flui_protocol::perf::{
     BudgetSource, Distribution, EngineStage, FrameCost, PerfExplainParams, PerfExplanation,
     StageTimes, StepCost, WorkCost, WorkParts, short_type_name,
 };
-use flui_protocol::timeline::WorkKind;
 
-use super::{Breakdown, Lane, Reach, Segment, Share, StepShare, TimeLine};
+use super::{Breakdown, Lane, Reach, Segment, Share, Stages, StepShare, TimeLine};
 use crate::untrusted_text::{acts_on_text, first_of, last_of};
 use crate::{Error, Result};
-
-/// What a frame may take where nobody knows the display: 60 a second.
-const ASSUMED_BUDGET_US: f64 = 1e6 / 60.0;
 
 /// Fewer frames than this have no 95th percentile to speak of.
 const FEW_FRAMES: usize = 20;
@@ -26,45 +22,14 @@ const FEW_FRAMES: usize = 20;
 /// A frame, and how long each of its stages took.
 struct Frame<'a> {
     segment: &'a Segment,
-    /// Its build, layout and paint, and what the thread that does them did beside.
-    work_us: f64,
-    /// Its raster and its GPU passes, each `None` while the engine told nothing of it.
-    raster_us: Option<f64>,
-    gpu_us: Option<f64>,
+    stages: Stages,
 }
 
 impl<'a> Frame<'a> {
     fn of(segment: &'a Segment) -> Self {
-        let engine_us = |lane| {
-            let steps = segment.first_steps().filter(|step| step.lane == lane);
-            steps
-                .map(|step| step.spent_us as f64)
-                .reduce(|sum, spent| sum + spent)
-        };
-        Self {
-            segment,
-            work_us: work_us(segment),
-            raster_us: engine_us(Lane::Raster),
-            gpu_us: engine_us(Lane::Gpu),
-        }
+        let stages = segment.stages();
+        Self { segment, stages }
     }
-
-    /// The longest of its stages, and the lane it is where the engine did it: they run beside one another,
-    /// so that one says how often a frame can come.
-    fn longest(&self) -> (f64, Option<Lane>) {
-        let engine = [(self.raster_us, Lane::Raster), (self.gpu_us, Lane::Gpu)];
-        let engine = engine.map(|(us, lane)| (us.unwrap_or(0.0), Some(lane)));
-        (engine.into_iter()).fold((self.work_us, None), |longest, stage| {
-            if stage.0 > longest.0 { stage } else { longest }
-        })
-    }
-}
-
-/// How long the owners worked on `segment`: the event of the whole run is over all the others.
-fn work_us(segment: &Segment) -> f64 {
-    let mut bars = segment.bars.iter().rev();
-    let whole = bars.find(|bar| bar.kind == WorkKind::Phase);
-    whole.map_or(0.0, |bar| bar.spent_us)
 }
 
 impl TimeLine {
@@ -104,7 +69,7 @@ impl TimeLine {
                 // What became of it is told by facts that are not read yet, as a caution says.
             } else {
                 told.presented_nothing += 1;
-                idle_us += work_us(segment);
+                idle_us += segment.stages().work_us;
             }
         }
         if let Some(frame) = asked.frame
@@ -117,9 +82,15 @@ impl TimeLine {
         told.frames = count(frames.len());
         told.numbers = numbers(frames.iter().map(|frame| frame.segment));
         told.over_ms = ms(span_us(&frames));
-        told.work = stage(frames.iter().map(|frame| frame.work_us), budget_us);
-        told.raster = stage(frames.iter().filter_map(|frame| frame.raster_us), budget_us);
-        told.gpu = stage(frames.iter().filter_map(|frame| frame.gpu_us), budget_us);
+        told.work = stage(frames.iter().map(|frame| frame.stages.work_us), budget_us);
+        told.raster = stage(
+            frames.iter().filter_map(|frame| frame.stages.raster_us),
+            budget_us,
+        );
+        told.gpu = stage(
+            frames.iter().filter_map(|frame| frame.stages.gpu_us),
+            budget_us,
+        );
         let whole = Breakdown::of(frames.iter().map(|frame| frame.segment));
         told.parts = in_ms(&whole);
         if asked.frame.is_none() {
@@ -140,15 +111,14 @@ impl TimeLine {
             ));
         }
         let asked_us = asked.budget_ms.map(|budget| budget * 1000.0);
-        let (budget_us, from) = match (asked_us, self.period_us) {
-            (Some(budget), _) if !(budget.is_finite() && budget > 0.0) => {
+        let (budget_us, from) = match asked_us {
+            Some(budget) if !(budget.is_finite() && budget > 0.0) => {
                 return Err(Error::invalid_argument(
                     "`budget_ms` is a number of milliseconds above 0, and one a frame can take",
                 ));
             }
-            (Some(budget), _) => (budget, BudgetSource::Asked),
-            (None, Some(period)) if period > 0 => (period as f64, BudgetSource::Display),
-            (None, _) => (ASSUMED_BUDGET_US, BudgetSource::Assumed),
+            Some(budget) => (budget, BudgetSource::Asked),
+            None => self.budget_us(),
         };
         Ok((PerfExplanation::new(ms(budget_us), from), budget_us))
     }
@@ -204,12 +174,12 @@ impl TimeLine {
         };
         let mut slowest: Vec<&Frame<'_>> = frames.iter().collect();
         // A stable sort: of frames alike the earliest comes first.
-        slowest.sort_by(|one, other| other.longest().0.total_cmp(&one.longest().0));
+        slowest.sort_by(|one, other| other.stages.longest().1.total_cmp(&one.stages.longest().1));
         slowest.truncate(PerfExplanation::MAX_SLOWEST);
         let cost = |frame: &&Frame<'_>| {
             let told = frame.segment.breakdown();
             let mut cost = FrameCost::new(frame.segment.frame, in_ms(&told));
-            if let (_, Some(lane)) = frame.longest() {
+            if let (Some(lane), _) = frame.stages.longest() {
                 let steps = told.steps.iter().filter(|step| step.lane == lane);
                 cost.steps = step_costs(steps, PerfExplanation::MAX_FRAME_STEPS);
             }
@@ -303,8 +273,10 @@ impl TimeLine {
         if frames.is_empty() {
             return cautions;
         }
-        let raster = frames.iter().filter(|frame| frame.raster_us.is_some());
-        let gpu = frames.iter().filter(|frame| frame.gpu_us.is_some());
+        let raster = frames
+            .iter()
+            .filter(|frame| frame.stages.raster_us.is_some());
+        let gpu = frames.iter().filter(|frame| frame.stages.gpu_us.is_some());
         match (raster.count(), gpu.count()) {
             (0, 0) => cautions.push(
                 "No raster or GPU time was told, so what drawing costs is unknown here: a headless window \
@@ -322,8 +294,8 @@ impl TimeLine {
             )),
             _ => {}
         }
-        let short_gpu =
-            (frames.iter()).filter(|frame| frame.gpu_us.is_some() && frame.segment.lacks_passes);
+        let short_gpu = (frames.iter())
+            .filter(|frame| frame.stages.gpu_us.is_some() && frame.segment.lacks_passes);
         let short_gpu = short_gpu.count();
         if short_gpu > 0 {
             cautions.push(format!(
