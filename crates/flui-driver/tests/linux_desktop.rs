@@ -1,9 +1,8 @@
 //! A Linux desktop of a test's own: an X virtual framebuffer on a display no other server holds,
 //! a session bus and the AT-SPI bus beside it, with AT-SPI turned on there as a screen reader
 //! does. The scenario app (`examples/scenario_app.rs`) and the lane are pointed at them, and the
-//! person's desktop is never touched. A host without Xvfb, `dbus-daemon` or
-//! `at-spi-bus-launcher` skips the tests that need one, and fails them where
-//! `FLUI_REQUIRE_ATSPI` is set, as CI's `test` job does.
+//! person's desktop is never touched. A test on a host without one of these programs ends as
+//! `flui_foundation::testing::capability` says.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -12,6 +11,7 @@ use std::time::{Duration, Instant};
 use flui_driver::lane::x11::X11Lane;
 
 use flui_driver::{Driver, Isolation, Launch};
+use flui_foundation::testing::capability::Capability;
 
 /// Where distributions put `at-spi-bus-launcher`.
 const LAUNCHERS: &[&str] = &[
@@ -46,15 +46,6 @@ pub struct Desktop {
     pub runtime: tempfile::TempDir,
 }
 
-pub fn available(program: &str) -> bool {
-    Command::new(program)
-        .arg("--help")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
-}
-
 fn dbus_send(bus: &str, args: &[&str]) -> Option<String> {
     let output = Command::new("dbus-send")
         .env("DBUS_SESSION_BUS_ADDRESS", bus)
@@ -70,24 +61,17 @@ fn dbus_send(bus: &str, args: &[&str]) -> Option<String> {
 }
 
 impl Desktop {
-    /// The desktop, or `None` where a program is missing, which fails where `FLUI_REQUIRE_ATSPI`
-    /// is set.
+    /// The desktop; `None`, where a program is missing, tells the test to end.
     pub fn start() -> Option<Self> {
-        let launcher = LAUNCHERS.iter().map(Path::new).find(|path| path.exists());
-        let (Some(launcher), true, true, true) = (
-            launcher,
-            available("Xvfb"),
-            available("dbus-daemon"),
-            available("dbus-send"),
-        ) else {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_ATSPI").is_none(),
-                "FLUI_REQUIRE_ATSPI is set and Xvfb, dbus-daemon, dbus-send or \
-                 at-spi-bus-launcher is missing"
-            );
-            eprintln!("skipped: no Xvfb, dbus-daemon, dbus-send or at-spi-bus-launcher");
+        let asks = Command::new("dbus-send").arg("--help").output();
+        let launcher = LAUNCHERS
+            .iter()
+            .map(Path::new)
+            .find(|path| asks.is_ok() && path.exists());
+        let launcher = Capability::AtSpi.offered(launcher)?;
+        if !Capability::Xvfb.starts() || !Capability::DbusDaemon.starts() {
             return None;
-        };
+        }
         use std::os::unix::process::CommandExt as _;
         let runtime = tempfile::Builder::new()
             .prefix("flui-driver-x11-")

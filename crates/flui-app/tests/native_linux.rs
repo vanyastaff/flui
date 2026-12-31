@@ -13,8 +13,8 @@
 //! diagnostic, and the case checks the child exited cleanly on the expected
 //! host.
 //!
-//! A missing Weston, Xvfb or dbus-daemon skips the case, and fails it where
-//! `FLUI_REQUIRE_WAYLAND` is set, as for the native Wayland suites.
+//! A missing Weston, Xvfb or dbus-daemon ends the case as
+//! `flui_foundation::testing::capability` says.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use flui_app::{AppConfig, AppHandle, Application};
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
+use flui_foundation::testing::capability::Capability;
 use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, TOKEN_ENV};
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
@@ -520,7 +521,7 @@ struct SessionBus {
 
 impl SessionBus {
     fn start() -> Option<Self> {
-        if !available("dbus-daemon") {
+        if !Capability::DbusDaemon.starts() {
             return None;
         }
         let dir = tempfile::tempdir().expect("a temporary directory");
@@ -929,25 +930,6 @@ fn path_text(path: &Path) -> &str {
         .expect("a temporary directory's path is UTF-8")
 }
 
-/// Whether `program` runs; a missing one fails where `FLUI_REQUIRE_WAYLAND`
-/// is set.
-fn available(program: &str) -> bool {
-    let found = Command::new(program)
-        .arg("--help")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok();
-    assert!(
-        found || std::env::var_os("FLUI_REQUIRE_WAYLAND").is_none(),
-        "FLUI_REQUIRE_WAYLAND is set and {program} is missing"
-    );
-    if !found {
-        eprintln!("skipped: {program} is missing");
-    }
-    found
-}
-
 /// Wait, bounded at 10 s, until `done` holds or `server` exits.
 fn until_up(what: &str, server: &mut Child, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -970,7 +952,7 @@ struct Weston {
 
 impl Weston {
     fn start() -> Option<Self> {
-        if !available("weston") {
+        if !Capability::Weston.starts() {
             return None;
         }
         let runtime = tempfile::tempdir().expect("a runtime directory");
@@ -1019,7 +1001,7 @@ struct Xvfb {
 
 impl Xvfb {
     fn start() -> Option<Self> {
-        if !available("Xvfb") {
+        if !Capability::Xvfb.starts() {
             return None;
         }
         let (server, display) = flui_platform::testing::xvfb::start(|command| {

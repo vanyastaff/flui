@@ -10,6 +10,7 @@
 
 #![cfg(feature = "testing")]
 
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 
 #[global_allocator]
@@ -31,19 +32,13 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
 
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but the warm path allocation test has no GPU adapter: {error}"
-            );
-            eprintln!("warm path allocation test skipped: no GPU adapter ({error})");
-            return;
-        }
+    let Some(adapter) = Capability::Gpu.tried(pollster::block_on(instance.request_adapter(
+        &wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            ..Default::default()
+        },
+    ))) else {
+        return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Warm path allocation test"),

@@ -10,8 +10,8 @@
 //!
 //! Its own harness, as `wayland_primary_selection`: it starts Xvfb and a sway
 //! before anything connects and names that sway for the process. A run
-//! without Xvfb or sway is skipped, and fails where `FLUI_REQUIRE_WAYLAND`
-//! is set.
+//! without Xvfb or sway ends as
+//! `flui_foundation::testing::capability` says.
 
 fn main() {
     #[cfg(target_os = "linux")]

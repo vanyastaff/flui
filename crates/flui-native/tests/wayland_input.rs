@@ -9,8 +9,8 @@
 //! on the output is one on the window) before anything connects, and names
 //! that Weston for the process. The X server is reached by its name, never
 //! through `DISPLAY`, so the Wayland host is the only one the process sees.
-//! A run without Xvfb or Weston is skipped, and fails where
-//! `FLUI_REQUIRE_WAYLAND` is set.
+//! A run without Xvfb or Weston ends as
+//! `flui_foundation::testing::capability` says.
 //!
 //! With `native-capture` (debug builds), the session's registry journal is
 //! replayed and must equal what the window heard; `FLUI_NATIVE_RECORDING_BLESS`

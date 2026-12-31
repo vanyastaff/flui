@@ -7,6 +7,7 @@ use std::sync::Arc;
 use flui_foundation::MemoryHolderKind;
 use flui_foundation::geometry::{Point, Rect};
 use flui_foundation::memory::MemoryPressureLevel;
+use flui_foundation::testing::capability::Capability;
 use flui_layer::SceneBuilder;
 use flui_painting::{
     Canvas,
@@ -338,11 +339,8 @@ fn ledger_gpu_bytes_match_wgpu_internal_counters_within_five_percent() {
 fn a_device_holds_little_memory_before_a_frame_asks() {
     use crate::device::{adapter, recipe};
 
-    let Ok(gpu) = crate::tests::support::request_test_adapter() else {
-        return crate::tests::support::resolve_unavailable_gpu(
-            "no adapter",
-            crate::tests::support::is_gpu_required(),
-        );
+    let Some(gpu) = Capability::Gpu.tried(crate::tests::support::request_test_adapter()) else {
+        return;
     };
     let capabilities = adapter::GpuCapabilities::detect(&gpu);
     let window = pollster::block_on(adapter::request_flui_device(&gpu, &capabilities, "window"));

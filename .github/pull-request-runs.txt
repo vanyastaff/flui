@@ -4,7 +4,7 @@ ci.yml on pull_request
 ci.yml checks: 24
 ci.yml plan: 2
 ci.yml clippy: 3
-ci.yml test: 20, matrix: part: [workspace-1, workspace-2, native]
+ci.yml test: 19, matrix: part: [workspace-1, workspace-2, native]
 ci.yml doc: 3
 ci.yml deps: 6
 ci.yml ci: 1

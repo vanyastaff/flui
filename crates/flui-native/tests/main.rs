@@ -196,23 +196,16 @@ fn this_threads_desktop() -> ThreadDesktop {
     }
 }
 
-/// Whether a case that needs the desktop taking input (`what`) runs here. Elsewhere it says it
-/// cannot verify and the case returns, or, under `FLUI_REQUIRE_INPUT_DESKTOP=1`, fails.
+/// Whether a case that needs the desktop taking input (`what`) runs here; `false` tells it to
+/// return.
 #[cfg(target_os = "windows")]
 fn input_desktop_for(what: &str) -> bool {
-    if on_the_input_desktop() {
-        return true;
-    }
-    assert!(
-        std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP").is_none_or(|required| required != "1"),
-        "{what} needs the desktop that takes the user's input, which this test does not run on \
-         (FLUI_REQUIRE_INPUT_DESKTOP=1)"
-    );
-    eprintln!(
-        "CANNOT_VERIFY {what}: it needs the desktop that takes the user's input \
-         (FLUI_TEST_VISIBLE_DESKTOP=1 runs it there)"
-    );
-    false
+    use flui_foundation::testing::capability::Capability;
+
+    let found = on_the_input_desktop().then_some(());
+    Capability::InputDesktop
+        .tried(found.ok_or_else(|| format!("{what} (FLUI_TEST_VISIBLE_DESKTOP=1 runs it there)")))
+        .is_some()
 }
 
 /// Runs every case even after one fails, then panics listing the failing case names.

@@ -7,8 +7,8 @@
 //! apps of `tests/apps.rs` as `examples/scenario_app.rs` does, picked by
 //! `FLUI_DRIVER_SCENARIO_APP`; that example builds for the desktops alone, since its `flui-app`
 //! dev-dependency is theirs) and its bundle identifier (`FLUI_IOS_SCENARIO_BUNDLE`). Without them
-//! it asks `xcrun` nothing and comes out `cannot_verify`, naming what is missing;
-//! `FLUI_REQUIRE_IOS_SIMULATOR=1` makes that a failure, for a run on a Mac.
+//! it asks `xcrun` nothing and comes out `cannot_verify`, naming what is missing, and the test ends
+//! as `flui_foundation::testing::capability` says.
 //!
 //! The lane sends no input ([`flui_driver::lane::ios_simulator::xcode`]), so the input scenario
 //! runs twice: on the synthetic path, where it passes, and through the lane, where each row is
@@ -25,6 +25,7 @@ use flui_driver::protocol::report::{Outcome, Report};
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::testing::wait_for_committed_window;
 use flui_driver::{Driver, Error, InputPath, InputPolicy, Result, Scenario};
+use flui_foundation::testing::capability::Capability;
 
 use crate::scenarios;
 
@@ -90,10 +91,6 @@ fn captured(driver: &mut Driver) -> Result<()> {
     }
 }
 
-fn required() -> bool {
-    std::env::var_os("FLUI_REQUIRE_IOS_SIMULATOR").is_some_and(|value| value == "1")
-}
-
 /// `scenario` run as `name` on the scenario app `app` started on the named simulator; a session
 /// that does not start is the report's one row.
 fn report_of(
@@ -114,23 +111,17 @@ fn report_of(
     report
 }
 
-/// A run that is required passes; any other is never a failure, and one that could not be
-/// verified says why.
-fn passes_or_says_why(report: &Report) {
-    if required() {
-        assert_eq!(report.verdict(), Verdict::Pass, "{:#?}", report.checks());
-        return;
-    }
+/// `report` holds no failure, and every check passed; one that could not be verified is a
+/// simulator, an app or a permission that this machine lacks.
+fn passes_on_a_simulator(report: &Report) {
     assert_ne!(report.verdict(), Verdict::Fail, "{:#?}", report.checks());
-    if report.verdict() == Verdict::CannotVerify {
-        assert!(
-            report
-                .checks()
-                .iter()
-                .any(|check| matches!(check.outcome, Outcome::CannotVerify { .. })),
-            "a run that could not be verified says why: {:#?}",
-            report.checks()
-        );
+    assert!(!report.checks().is_empty(), "nothing was checked");
+    let lacking = report
+        .checks()
+        .iter()
+        .find(|check| matches!(check.outcome, Outcome::CannotVerify { .. }));
+    if let Some(check) = lacking {
+        Capability::IosSimulator.missing(format!("{check:?}"));
     }
 }
 
@@ -139,7 +130,7 @@ fn passes_or_says_why(report: &Report) {
 /// equal, and the button pressed through `AXPress` reaching the app.
 #[test]
 fn the_ios_accessibility_scenario_runs_through_the_simulators_window() {
-    passes_or_says_why(&report_of("ios-a11y", "controls", scenarios::accessibility));
+    passes_on_a_simulator(&report_of("ios-a11y", "controls", scenarios::accessibility));
 }
 
 /// The roles scenario through the iOS Simulator lane: each role of the table reads back as the
@@ -147,12 +138,11 @@ fn the_ios_accessibility_scenario_runs_through_the_simulators_window() {
 /// `accesskit_ios` sets), which pins the bridge's half of the table.
 #[test]
 fn the_ios_roles_scenario_runs_through_the_simulators_window() {
-    passes_or_says_why(&report_of("ios-roles", "roles", scenarios::roles));
+    passes_on_a_simulator(&report_of("ios-roles", "roles", scenarios::roles));
 }
 
 #[test]
 fn the_ios_scenarios_run_on_a_simulator() {
-    let required = required();
     let mut synthetic = Report::new();
     let mut os = Report::new();
     let mut started = false;
@@ -187,21 +177,7 @@ fn the_ios_scenarios_run_on_a_simulator() {
             );
         }
     }
-    if required {
-        assert_eq!(
-            synthetic.verdict(),
-            Verdict::Pass,
-            "{:#?}",
-            synthetic.checks()
-        );
-    } else {
-        assert_ne!(
-            synthetic.verdict(),
-            Verdict::Fail,
-            "{:#?}",
-            synthetic.checks()
-        );
-    }
+    passes_on_a_simulator(&synthetic);
     if started {
         // Every row through the lane is refused for the input it would send, never passed or
         // failed on input that never went out.

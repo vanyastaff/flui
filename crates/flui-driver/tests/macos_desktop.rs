@@ -4,8 +4,7 @@
 //!
 //! The lane needs three privacy permissions for the process running the tests (the terminal, or
 //! the test binary itself): Accessibility, Input Monitoring and Screen Recording. Without one, a
-//! run that needs it reports `CANNOT_VERIFY` naming it, as a host that cannot run the lane;
-//! `FLUI_REQUIRE_MACOS_PERMISSIONS=1` makes such a run fail instead. The nightly `desktop` job
+//! test that needs it ends as `flui_foundation::testing::capability` says. The nightly `desktop` job
 //! (`.github/workflows/nightly-platforms.yml`) runs them on a hosted Mac, whose image grants all
 //! three.
 
@@ -32,6 +31,7 @@ use crate::scenarios;
 use crate::scenarios::{facts_of, point_of};
 use crate::trees::find;
 use crate::waits::{shows, started};
+use flui_foundation::testing::capability::Capability;
 use flui_testing::scenario::matcher::name;
 
 /// The scenario app `app`, built from this crate's example in its debug profile, which carries
@@ -58,23 +58,17 @@ fn session(app: &str, dir: &tempfile::TempDir) -> Driver {
         .expect("the lane starts")
 }
 
-/// Whether the process holds `permissions`, which `what` needs; without them the run reports
-/// `CANNOT_VERIFY`, or fails under `FLUI_REQUIRE_MACOS_PERMISSIONS=1`.
+/// Whether the process holds `permissions`, which `what` needs; `false` tells the test to end.
 fn permitted_for(what: &str, permissions: &[Permission]) -> bool {
     let missing: Vec<Permission> = permissions
         .iter()
         .copied()
         .filter(|permission| !granted(*permission))
         .collect();
-    if missing.is_empty() {
-        return true;
-    }
-    assert!(
-        std::env::var_os("FLUI_REQUIRE_MACOS_PERMISSIONS").is_none_or(|required| required != "1"),
-        "{what} needs {missing:?} (FLUI_REQUIRE_MACOS_PERMISSIONS=1)"
-    );
-    eprintln!("CANNOT_VERIFY {what}: the process lacks {missing:?}");
-    false
+    let found = missing.is_empty().then_some(());
+    Capability::MacosPermissions
+        .tried(found.ok_or_else(|| format!("{what}: the process lacks {missing:?}")))
+        .is_some()
 }
 
 #[test]

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::FrameStamp;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::testing::capability::Capability;
 use flui_platform::{DisplayConnection, SurfaceTarget, SwapChainStatistics, testing::xvfb};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
@@ -169,20 +170,15 @@ pub(super) struct Window {
 }
 
 impl Window {
-    /// A mapped window of `size` on a new X server, [`BLANK`] all over. `None` where Xvfb is not
-    /// installed, which fails a run that sets `FLUI_REQUIRE_GPU`.
+    /// A mapped window of `size` on a new X server, [`BLANK`] all over. `None` where the test may
+    /// end without Xvfb.
     pub(super) fn open(size: (u16, u16)) -> Option<(Arc<Self>, Arc<Display>)> {
         let (server, name) = match xvfb::start(|command| {
             command.args(["-screen", "0", "640x480x24"]);
         }) {
             Ok((server, name)) => (Server(server), name),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                    "FLUI_REQUIRE_GPU is set and Xvfb is missing"
-                );
-                eprintln!("skipping: no Xvfb");
-                return None;
+                return Capability::Xvfb.tried(Err(error));
             }
             Err(error) => panic!("Xvfb starts: {error}"),
         };

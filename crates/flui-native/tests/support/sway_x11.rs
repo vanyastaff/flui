@@ -2,6 +2,7 @@
 //! its own (`x11_session.rs`): the compositor of the protocols Weston lacks,
 //! such as the primary selection (`wayland_primary_selection`).
 
+use flui_foundation::testing::capability::Capability;
 use std::process::{Command, Stdio};
 
 #[path = "x11_session.rs"]
@@ -12,12 +13,11 @@ pub(crate) use x11_session::Session;
 impl Session {
     /// Start Xvfb and a sway with no configuration, whose X11 backend opens
     /// one output window of `output` pixels, and name it for the process;
-    /// `None` where Xvfb or sway is missing, which fails where
-    /// `FLUI_REQUIRE_WAYLAND` is set.
+    /// `None` where the test may end without Xvfb or sway.
     ///
     /// Call it before any thread starts: it sets the environment.
     pub(crate) fn start_sway(output: (u16, u16), name: &str) -> Option<Self> {
-        let prepared = x11_session::Prepared::start("sway", name)?;
+        let prepared = x11_session::Prepared::start(Capability::Sway, name)?;
         let config = prepared.runtime().join("sway.conf");
         std::fs::write(&config, "").expect("an empty sway configuration");
         let sway = Command::new("sway")

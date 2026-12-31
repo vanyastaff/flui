@@ -8,9 +8,10 @@
 //! Wayland host is the only one the process sees.
 
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::time::{Duration, Instant};
 
+use flui_foundation::testing::capability::Capability;
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus, MapState};
 use x11rb::rust_connection::RustConnection;
@@ -50,15 +51,6 @@ impl Drop for Session {
     }
 }
 
-fn available(program: &str) -> bool {
-    Command::new(program)
-        .arg("--help")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
-}
-
 /// The X connection a harness drives the input with and reads the screen
 /// through, with the compositor's output window on it.
 pub(crate) struct Screen {
@@ -70,14 +62,10 @@ pub(crate) struct Screen {
 
 impl Prepared {
     /// Start Xvfb and make a private runtime directory named after `name`
-    /// for compositor `program`; `None` where Xvfb or `program` is missing,
-    /// which fails where `FLUI_REQUIRE_WAYLAND` is set.
-    pub(crate) fn start(program: &str, name: &str) -> Option<Self> {
-        if !available("Xvfb") || !available(program) {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_WAYLAND").is_none(),
-                "FLUI_REQUIRE_WAYLAND is set and Xvfb or {program} is missing"
-            );
+    /// for `compositor`, a program; `None` where the test may end without it
+    /// or Xvfb.
+    pub(crate) fn start(compositor: Capability, name: &str) -> Option<Self> {
+        if !Capability::Xvfb.starts() || !compositor.starts() {
             return None;
         }
         let (server, display) = x_server();

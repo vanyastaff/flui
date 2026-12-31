@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use flui_foundation::geometry::Point;
+use flui_foundation::testing::capability::Capability;
 use flui_platform::native_view::NativeContainer;
 use flui_platform::testing::{VideoHost, video_conformance};
 use windows::Win32::Foundation::{COLORREF, HANDLE, HMODULE};
@@ -180,12 +181,7 @@ impl VideoHost for Window {
     fn screen(&self, at: Point<f64>) -> Option<[u8; 3]> {
         if !takes_input() {
             // nextest starts each test on a desktop of the run's own, which no screen shows.
-            let is_required = std::env::var_os("FLUI_REQUIRE_INPUT_DESKTOP");
-            assert!(
-                is_required.is_none_or(|it| it != "1"),
-                "no screen shows this desktop"
-            );
-            println!("  no screen shows the picture");
+            Capability::InputDesktop.missing("no screen shows the picture");
             return None;
         }
         let at = ((at.x * SCALE) as i32, (at.y * SCALE) as i32 + self.top());

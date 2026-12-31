@@ -14,6 +14,7 @@ use flui_engine::testing::{FrameEncoder, FramePainter, record_scene_version};
 use flui_engine::wgpu;
 use flui_foundation::GpuWork;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_foundation::testing::capability::Capability;
 use flui_layer::{
     BackdropFilterLayer, ClipRectLayer, GroupComposite, ImageFilterLayer, Layer, LayerTree,
     OpacityLayer, PictureLayer, Scene, TransformLayer,
@@ -61,20 +62,12 @@ fn every_baseline_file_is_a_scenario() {
 fn try_device_and_queue() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            eprintln!("perf skipped: no GPU adapter ({error})");
-            return None;
-        }
-    };
+    let adapter = Capability::Gpu.tried(pollster::block_on(instance.request_adapter(
+        &wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            ..Default::default()
+        },
+    )))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("engine perf device"),
         ..Default::default()

@@ -6,9 +6,8 @@
 //! - Each rule of Chrome the lane rests on, on a page of a few lines that tells what it heard: a table of
 //!   commands (`chrome_lane`) shows what the lane sends, and this what a page makes of it.
 //!
-//! A host without Chrome, or without the build, reports `cannot_verify`, never a
-//! pass and never a silent skip (R33); `FLUI_REQUIRE_CHROME` turns that into a failure, for a job
-//! that provides them.
+//! A host without Chrome, or without the build, reports `cannot_verify`, never a pass (R33), and the
+//! test ends as `flui_foundation::testing::capability` says.
 
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::{Lane, send_guarded};
@@ -20,19 +19,14 @@ use flui_driver::protocol::verdict::Verdict;
 use flui_driver::steps::OsEvent;
 use flui_driver::testing::chrome::ChromePage;
 use flui_driver::{Artifact, Driver, InputPath, InputPolicy, Launch};
+use flui_foundation::testing::capability::Capability;
 use serde_json::{Value, json};
 
 use crate::scenarios;
 
-/// Whether this job promises a Chrome and a web build.
-fn is_required() -> bool {
-    std::env::var_os("FLUI_REQUIRE_CHROME").is_some()
-}
-
-/// Reports that `name` did not run here, a failure where the job promised it would.
-fn not_run(name: &str, why: String) {
-    assert!(!is_required(), "FLUI_REQUIRE_CHROME is set: {why}");
-    eprintln!("{name} did not run: {why}");
+/// Reports that `name` did not run here for want of `lacks`.
+fn not_run(lacks: Capability, name: &str, why: String) {
+    lacks.missing(format!("{name}: {why}"));
     let mut report = Report::new();
     report.not_run(name, why);
     assert_eq!(report.verdict(), Verdict::CannotVerify);
@@ -42,6 +36,7 @@ fn not_run(name: &str, why: String) {
 fn the_web_input_scenario_runs_in_headless_chrome() {
     let Some(bundle) = std::env::var_os("FLUI_WEB_INPUT_BUNDLE") else {
         return not_run(
+            Capability::WebBuild,
             "web-input",
             "no web build of the scenario app: set FLUI_WEB_INPUT_BUNDLE".to_owned(),
         );
@@ -52,7 +47,9 @@ fn the_web_input_scenario_runs_in_headless_chrome() {
     );
     let mut driver = match launched {
         Ok(driver) => driver.with_input_policy(InputPolicy::require(InputPath::Os)),
-        Err(error) if error.is_cannot_verify() => return not_run("web-input", error.to_string()),
+        Err(error) if error.is_cannot_verify() => {
+            return not_run(Capability::Chrome, "web-input", error.to_string());
+        }
         Err(error) => panic!("the web build did not start in headless Chrome: {error}"),
     };
     let first_frame = std::time::Duration::from_secs(30);
@@ -94,7 +91,7 @@ fn opened(name: &str) -> Option<(ChromePage, impl Lane + use<>, Placement, tempf
     let page = match ChromePage::open(directory.path(), (800, 600)) {
         Ok(page) => page,
         Err(error) if error.is_cannot_verify() => {
-            not_run(name, error.to_string());
+            not_run(Capability::Chrome, name, error.to_string());
             return None;
         }
         Err(error) => panic!("the page did not open: {error}"),

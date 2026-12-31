@@ -10,8 +10,9 @@ use std::process::{Command, Stdio};
 
 use flui_driver::Locator;
 use flui_driver::os_input::OsDevice;
+use flui_foundation::testing::capability::Capability;
 
-use crate::linux_desktop::{Children, Desktop, available, give_keyboard};
+use crate::linux_desktop::{Children, Desktop, give_keyboard};
 use crate::scenarios::certify;
 use crate::spoken::{Ear, ScreenReader, Words, fill_in_the_form};
 use crate::waits::started;
@@ -28,23 +29,15 @@ struct Orca {
 }
 
 impl Orca {
-    /// Orca, once it says that it runs. `None` where it is not installed or the user already runs
-    /// one, which fails where `FLUI_REQUIRE_ORCA` is set.
+    /// Orca, once it says that it runs. `None`, where it is not installed or the user already runs
+    /// one, tells the test to end.
     fn start(desktop: &Desktop) -> Option<Self> {
         use std::os::unix::process::CommandExt as _;
-        let lacks = if !available("orca") {
-            Some("Orca is not installed")
-        } else if already_running() {
-            Some("the user already runs an Orca")
-        } else {
-            None
-        };
-        if let Some(lacks) = lacks {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_ORCA").is_none(),
-                "FLUI_REQUIRE_ORCA is set, and {lacks}"
-            );
-            eprintln!("skipped: {lacks}");
+        if !Capability::Orca.starts() {
+            return None;
+        }
+        if already_running() {
+            Capability::Orca.missing("the user already runs one");
             return None;
         }
         let home = desktop.runtime.path().join("orca-home");

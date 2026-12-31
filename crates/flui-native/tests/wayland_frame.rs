@@ -10,7 +10,8 @@
 //!
 //! Its own harness: it starts Xvfb and Weston before anything connects and
 //! names that Weston for the process (`support/weston_x11.rs`). A run without
-//! Xvfb or Weston is skipped, and fails where `FLUI_REQUIRE_WAYLAND` is set.
+//! Xvfb or Weston ends as
+//! `flui_foundation::testing::capability` says.
 
 fn main() {
     #[cfg(target_os = "linux")]

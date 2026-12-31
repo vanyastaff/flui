@@ -214,6 +214,7 @@ fn answered(
 mod tests {
     use std::sync::Arc;
 
+    use flui_foundation::testing::capability::Capability;
     use flui_platform::DisplayConnection;
 
     use crate::device::GpuBackend;
@@ -232,8 +233,7 @@ mod tests {
     /// host's order, software exactly when the adapter is a CPU rasterizer
     /// (CI's lavapipe, WARP) and on WARP's backend whenever it is WARP, and
     /// the limits the created device was granted below what the engine asks
-    /// for. Without a GPU it fails under `FLUI_REQUIRE_GPU`, which CI's GPU
-    /// step sets over lavapipe, and is skipped otherwise.
+    /// for.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_probed_device_reports_the_adapter_and_limits_it_was_granted() {
@@ -244,16 +244,9 @@ mod tests {
         };
 
         let display: Arc<dyn DisplayConnection> = Arc::new(crate::testing::NoDisplay);
-        let probe = match pollster::block_on(crate::GpuContext::probe(display, None)) {
-            Ok(probe) => probe,
-            Err(error) => {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                    "FLUI_REQUIRE_GPU is set, but the probe gave no device: {error}"
-                );
-                eprintln!("skipped: no GPU device ({error})");
-                return;
-            }
+        let probed = pollster::block_on(crate::GpuContext::probe(display, None));
+        let Some(probe) = Capability::Gpu.tried(probed) else {
+            return;
         };
         let device = probe.device;
         let report = device.report().expect("a device the probe chose reports");

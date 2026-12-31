@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_embed::NextTurn;
 use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::testing::capability::Capability;
 use host_loop::{Canvas, Gpu, PICTURE, Step, Viewer};
 use web_time::Instant;
 
@@ -19,18 +20,13 @@ struct Played {
 }
 
 impl Played {
-    /// `None` where nothing draws: the test is skipped then, except in CI, which sets
-    /// `FLUI_REQUIRE_GPU`.
+    /// `None` where the test may end without a GPU.
     fn start() -> Option<Self> {
-        let gpu = Gpu::try_new().ok();
-        assert!(
-            gpu.is_some() || std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-            "no GPU here"
-        );
+        let gpu = Capability::Gpu.tried(Gpu::try_new())?;
         let now = Instant::now();
         let woken = Arc::new(AtomicUsize::new(0));
         let wakes = Arc::clone(&woken);
-        let viewer = Viewer::try_new(gpu?, SIZE, now, move || {
+        let viewer = Viewer::try_new(gpu, SIZE, now, move || {
             wakes.fetch_add(1, Ordering::SeqCst);
         })
         .expect("a viewer");

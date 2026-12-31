@@ -606,7 +606,8 @@ what is still held stays counted.
 | `perf` | the GPU work of a warm frame, and what a window's renderer walks, records, replays and draws for a scene of 1 000 chunks, against their baselines |
 | `benches/` | where the thresholds of `region_cost` and `edge_rects` stand, and the time of a first frame |
 
-- `FLUI_REQUIRE_GPU=1` makes a missing adapter a failure instead of a skip; `WGPU_BACKEND` names the backend.
+- A test that finds no adapter ends early, and on GitHub Actions fails unless its job names `gpu` in
+  `FLUI_LACKS`; `WGPU_BACKEND` names the backend.
 - A readback samples pixels that differ between the right drawing and the wrong one, under a rotation and a
   scale that is not uniform where the route takes them.
 - A claim about allocations or GPU work is a count a test holds. A timing belongs to a bench, not to this

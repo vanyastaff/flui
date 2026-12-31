@@ -215,6 +215,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
         executor::{FrameStatus, RasterCommand, RasterSender, SlotConfig, SlotId, SlotTarget},
         wgpu,
     };
+    use flui_foundation::testing::capability::Capability;
     use flui_painting::{
         paint::{FragmentProgram, Paint, Shader},
         styling::Color,
@@ -300,13 +301,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
     let display = Arc::new(flui_engine::testing::FakeDisplay);
     let init = match pollster::block_on(GpuContext::bootstrap(display, None)) {
         Ok(init) => init,
-        Err(EngineError::NoSupportedGpu { .. }) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but GpuContext::bootstrap found no adapter"
-            );
-            return;
-        }
+        Err(error @ EngineError::NoSupportedGpu { .. }) => return Capability::Gpu.missing(error),
         Err(other) => panic!("GpuContext::bootstrap failed: {other}"),
     };
 

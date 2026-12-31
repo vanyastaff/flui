@@ -8,6 +8,7 @@ use std::sync::{
 
 use flui_foundation::RasterCounters;
 use flui_foundation::geometry::RRect;
+use flui_foundation::testing::capability::Capability;
 use flui_layer::testing::{Present, WindowFrame};
 use flui_layer::{FullReason, SceneBackground, SceneBuilder, TextureUpdates};
 use flui_painting::{
@@ -23,22 +24,13 @@ use flui_painting::{
 use super::*;
 use crate::testing::{WindowRenderer, WindowRenderers};
 use crate::tests::path_tiles_readback::polygon;
-use crate::tests::support::{
-    INJECTED_AT_EVENT, PanicAtEvent, is_gpu_required, renderer_or_skip, resolve_unavailable_gpu,
-    shaped_paragraph,
-};
+use crate::tests::support::{INJECTED_AT_EVENT, PanicAtEvent, renderer_or_skip, shaped_paragraph};
 
 const WHOLE: DamageRegion = DamageRegion::Full(FullReason::FirstFrame);
 
 /// Renderers of windows, or `None` on a host with no usable GPU.
 fn renderers_or_skip() -> Option<WindowRenderers> {
-    match pollster::block_on(WindowRenderers::try_new()) {
-        Ok(renderers) => Some(renderers),
-        Err(error) => {
-            resolve_unavailable_gpu(&error.to_string(), is_gpu_required());
-            None
-        }
-    }
+    Capability::Gpu.tried(pollster::block_on(WindowRenderers::try_new()))
 }
 
 fn open(renderers: &WindowRenderers) -> WindowRenderer {

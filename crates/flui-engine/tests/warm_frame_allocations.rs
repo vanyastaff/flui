@@ -8,6 +8,7 @@
 
 #![cfg(feature = "testing")]
 
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 
 #[global_allocator]
@@ -15,6 +16,20 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 static HEAP_LOCK: flui_foundation::sync::CrossThreadMutex<()> =
     flui_foundation::sync::CrossThreadMutex::new(());
+
+/// An adapter of this machine, or `None` where the test may end without one.
+fn adapter_or_skip() -> Option<flui_engine::wgpu::Adapter> {
+    use flui_engine::wgpu;
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    Capability::Gpu.tried(pollster::block_on(instance.request_adapter(
+        &wgpu::RequestAdapterOptions {
+            apply_limit_buckets: false,
+            ..Default::default()
+        },
+    )))
+}
 
 #[test]
 fn warm_rect_gradient_text_record_allocates_nothing() {
@@ -34,21 +49,8 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         styling::Color,
     };
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            eprintln!("warm_frame_allocations skipped: no GPU adapter ({error})");
-            return;
-        }
+    let Some(adapter) = adapter_or_skip() else {
+        return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Warm frame allocation test"),
@@ -219,20 +221,8 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
 
     let _guard = HEAP_LOCK.lock();
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            return;
-        }
+    let Some(adapter) = adapter_or_skip() else {
+        return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Warm boundary and Scene3d allocation test"),
@@ -466,20 +456,8 @@ fn a_warm_instanced_scene3d_encode_allocates_what_one_instance_allocates() {
 
     let _guard = HEAP_LOCK.lock();
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            return;
-        }
+    let Some(adapter) = adapter_or_skip() else {
+        return;
     };
     let format = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -695,30 +673,14 @@ struct OffscreenPainter {
 }
 
 impl OffscreenPainter {
-    /// `None` where the machine has no adapter and none is required.
+    /// `None`, where the machine has no adapter, tells the test to end.
     fn new(label: &str) -> Option<Self> {
         use std::sync::Arc;
 
         use flui_engine::wgpu;
 
         const SIDE: u32 = 256;
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let adapter =
-            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                apply_limit_buckets: false,
-                ..Default::default()
-            })) {
-                Ok(adapter) => adapter,
-                Err(error) => {
-                    assert!(
-                        std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                        "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-                    );
-                    eprintln!("{label} skipped: no GPU adapter ({error})");
-                    return None;
-                }
-            };
+        let adapter = adapter_or_skip()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some(label),
             ..Default::default()
@@ -938,21 +900,8 @@ fn a_warm_walk_of_nested_clips_and_transforms_allocates_nothing() {
     /// the walk owned per frame would ask the heap at the first push.
     const DEPTH: u32 = 2;
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            eprintln!("warm walk allocation test skipped: no GPU adapter ({error})");
-            return;
-        }
+    let Some(adapter) = adapter_or_skip() else {
+        return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Warm walk allocation test"),
@@ -1184,21 +1133,8 @@ fn warm_clipped_fragment_program_and_fill_past_box_allocate_nothing() {
         styling::Color,
     };
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            eprintln!("warm fragment program allocation test skipped: no GPU adapter ({error})");
-            return;
-        }
+    let Some(adapter) = adapter_or_skip() else {
+        return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Warm fragment program allocation test"),
@@ -1657,39 +1593,28 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
         styling::Color,
     };
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let (device, queue) =
-        match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            apply_limit_buckets: false,
+    // Without an adapter wgpu's no-op backend still counts what is made.
+    let (device, queue) = if let Some(adapter) = adapter_or_skip() {
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("Warm frame zero GPU creation test"),
             ..Default::default()
-        })) {
-            Ok(adapter) => pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("Warm frame zero GPU creation test"),
+        }))
+        .expect("GPU test device")
+    } else {
+        let noop = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions::enabled(),
                 ..Default::default()
-            }))
-            .expect("GPU test device"),
-            Err(error) => {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                    "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-                );
-                let noop = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                    backends: wgpu::Backends::NOOP,
-                    backend_options: wgpu::BackendOptions {
-                        noop: wgpu::NoopBackendOptions::enabled(),
-                        ..Default::default()
-                    },
-                    ..wgpu::InstanceDescriptor::new_without_display_handle()
-                });
-                let adapter = pollster::block_on(
-                    noop.request_adapter(&wgpu::RequestAdapterOptions::default()),
-                )
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(noop.request_adapter(&wgpu::RequestAdapterOptions::default()))
                 .expect("the no-op adapter");
-                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                    .expect("a no-op device")
-            }
-        };
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("a no-op device")
+    };
     let device = Arc::new(device);
     let queue = Arc::new(queue);
     let format = wgpu::TextureFormat::Rgba8Unorm;
@@ -1842,21 +1767,8 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
 
     const BOUNDARY_DEPTH: usize = 12;
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            eprintln!("deep warm walk allocation test skipped: no GPU adapter ({error})");
-            return;
-        }
+    let Some(adapter) = adapter_or_skip() else {
+        return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Deep warm walk allocation test"),
@@ -1996,21 +1908,8 @@ fn check_a_warm_path_frame(shares_edges: bool) {
         styling::Color,
     };
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        apply_limit_buckets: false,
-        ..Default::default()
-    })) {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            assert!(
-                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-            );
-            eprintln!("warm_four_sample_path_frame skipped: no GPU adapter ({error})");
-            return;
-        }
+    let Some(adapter) = adapter_or_skip() else {
+        return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("Warm four-sample path allocation test"),

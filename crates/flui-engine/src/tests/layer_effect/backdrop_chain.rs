@@ -924,8 +924,8 @@ pub(super) mod oracle {
             seeded.iter().any(|texel| texel[3] == 0) && seeded.iter().any(|texel| texel[3] == 255),
             "the matrix's alpha lobe clamps at both ends"
         );
-        // Without a device this skips as every readback does, and fails
-        // under `FLUI_REQUIRE_GPU`; with one, every case runs.
+        // Without a device this ends as every readback does; with one,
+        // every case runs.
         let Some((device, queue)) =
             crate::tests::support::try_test_device_and_queue("backdrop chain oracle")
         else {

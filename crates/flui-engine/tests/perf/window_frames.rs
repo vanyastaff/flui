@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use flui_engine::testing::{WindowRenderer, WindowRenderers};
 use flui_foundation::geometry::{Offset, RRect, Rect};
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::{RasterCounters, RenderId, SurfaceGeneration};
 use flui_layer::testing::{Present, WindowFrame};
 use flui_layer::{
@@ -49,17 +50,7 @@ struct Page {
 impl Page {
     /// A page whose item `i` draws `item(i)` at `at(i)`, or `None` on a host with no usable GPU.
     fn new(item: impl Fn(usize) -> DisplayList, at: impl Fn(usize) -> Offset<f64>) -> Option<Self> {
-        let renderers = match pollster::block_on(WindowRenderers::try_new()) {
-            Ok(renderers) => renderers,
-            Err(error) => {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                    "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
-                );
-                eprintln!("perf skipped: no GPU adapter ({error})");
-                return None;
-            }
-        };
+        let renderers = Capability::Gpu.tried(pollster::block_on(WindowRenderers::try_new()))?;
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
         let root = writer.current().root();

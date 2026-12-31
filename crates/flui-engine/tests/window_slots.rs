@@ -1740,6 +1740,7 @@ mod debug_overlay_tests {
         testing::{AcquireScript, ScriptedAcquire, ScriptedWindowSlot, arm_pass_scopes},
         wgpu,
     };
+    use flui_foundation::testing::capability::Capability;
     use flui_foundation::{
         PhaseTime, RenderId, SurfaceGeneration,
         geometry::{Offset, Rect},
@@ -1751,16 +1752,7 @@ mod debug_overlay_tests {
     use flui_painting::{Canvas, paint::Paint, styling::Color};
 
     fn renderer_or_skip() -> Option<HeadlessRenderer> {
-        match pollster::block_on(HeadlessRenderer::try_new()) {
-            Ok(renderer) => Some(renderer),
-            Err(error) => {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                    "FLUI_REQUIRE_GPU is set, and no HeadlessRenderer could be built: {error}"
-                );
-                None
-            }
-        }
+        Capability::Gpu.tried(pollster::block_on(HeadlessRenderer::try_new()))
     }
 
     fn rgba_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {

@@ -18,6 +18,8 @@
 #[cfg(feature = "testing")]
 use std::sync::Arc;
 
+use flui_foundation::testing::capability::Capability;
+
 #[cfg(feature = "testing")]
 use flui_painting::{FontCollection, ShapedParagraph, typography::TextSpan};
 
@@ -282,22 +284,15 @@ pub(crate) fn try_test_device_with_limits(
             }))
             .map_err(|error| error.to_string())
         });
-    match device_and_queue {
-        Ok((device, queue)) => Some((Arc::new(device), Arc::new(queue))),
-        Err(reason) => {
-            // Same rule as `renderer_or_skip`: a self-skipping test is
-            // reported PASSED, so a GPU-demanding run fails loudly instead.
-            resolve_unavailable_gpu(&reason, is_gpu_required());
-            None
-        }
-    }
+    let (device, queue) = Capability::Gpu.tried(device_and_queue)?;
+    Some((Arc::new(device), Arc::new(queue)))
 }
 
 /// A device with `TIMESTAMP_QUERY`, for a suite that reads GPU timestamps
 /// back; `None` without an adapter (as [`try_test_device_and_queue`]). An
 /// adapter that offers no timestamp queries is skipped with the reason
-/// printed, `FLUI_REQUIRE_GPU` or not: only a missing adapter or device
-/// fails a run that demands a GPU.
+/// printed, on GitHub Actions too, where only a missing adapter or device
+/// fails the test.
 #[cfg(feature = "testing")]
 pub(crate) fn try_timestamp_device_and_queue(
     label: &str,
@@ -307,7 +302,7 @@ pub(crate) fn try_timestamp_device_and_queue(
 
 /// A device with `features`; `None` without an adapter (as
 /// [`try_test_device_and_queue`]). An adapter that offers not all of them is
-/// skipped with the reason printed, `FLUI_REQUIRE_GPU` or not: a feature is
+/// skipped with the reason printed, on GitHub Actions too: a feature is
 /// optional on every backend, so its absence is a capability the host lacks,
 /// not an unavailable GPU.
 #[cfg(feature = "testing")]
@@ -315,13 +310,7 @@ pub(crate) fn try_device_with_features(
     label: &str,
     features: wgpu::Features,
 ) -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
-    let adapter = match request_test_adapter() {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            resolve_unavailable_gpu(&error.to_string(), is_gpu_required());
-            return None;
-        }
-    };
+    let adapter = Capability::Gpu.tried(request_test_adapter())?;
     if !adapter.features().contains(features) {
         let info = adapter.get_info();
         // `TIMESTAMP_QUERY` is never listed by an OpenGL ES context or a
@@ -531,64 +520,14 @@ pub(crate) fn readback_pixels(
 }
 
 // =============================================================================
-// Adapter acquisition — and making its absence loud where it must be
+// The renderer
 // =============================================================================
-
-/// Whether this run demands a working GPU adapter.
-///
-/// Reads `FLUI_REQUIRE_GPU`. CI's `test` job sets it so adapter or
-/// device initialization failures cannot turn the GPU readbacks into successful
-/// skips. Direct test runs may leave it unset.
-pub(crate) fn is_gpu_required() -> bool {
-    demanded_by(std::env::var_os("FLUI_REQUIRE_GPU").as_deref())
-}
-
-/// The rule [`is_gpu_required`] applies, as a pure function of the variable.
-///
-/// PRESENCE is the signal, not truthiness: `FLUI_REQUIRE_GPU=0` still demands
-/// an adapter. Separated so a test can pin that without mutating the process
-/// environment, which is `unsafe` since the 2024 edition; the production path
-/// calls through it.
-fn demanded_by(value: Option<&std::ffi::OsStr>) -> bool {
-    value.is_some()
-}
-
-/// What an unavailable GPU means, given whether this run demands one.
-///
-/// "Unavailable", not "no adapter": `HeadlessRenderer::try_new`'s own `# Errors`
-/// says it fails "when no GPU adapter **or device** is available", so device
-/// creation failing on a host that has an adapter reaches here too. The
-/// carried `reason` is the underlying error, and naming only the adapter would
-/// send a reader looking at enumeration for a device-request failure.
-///
-/// Split out from [`renderer_or_skip`] so the demanding branch has a test that
-/// does not need a GPU-less host to reach it: the test and the production path
-/// call this same function, rather than the test restating the rule.
-pub(crate) fn resolve_unavailable_gpu(reason: &str, require: bool) {
-    assert!(
-        !require,
-        "FLUI_REQUIRE_GPU is set, so an unavailable GPU is a failure rather \
-         than a skip: {reason}. A readback test that returns early is reported \
-         PASSED, so without this the whole merge-blocking GPU suite goes green \
-         having rendered nothing. The cause is whichever of adapter \
-         enumeration or device creation the message above names."
-    );
-    eprintln!("skipping: no usable GPU ({reason})");
-}
 
 /// The headless renderer, or `None` when this host has no usable GPU.
 ///
-/// Every readback suite opens with this. The skip it performs is the reason it
-/// exists: a Rust test that returns early is reported **PASSED**, so a host
-/// where adapter enumeration or device creation fails turns the entire GPU
-/// suite green while rendering nothing, and the pass count moves too little for
-/// anyone to notice. `FLUI_REQUIRE_GPU` converts that into a loud failure.
-///
-/// This covers the GPU being unusable at all. A test that skips because the adapter
-/// lacks a specific capability — `DUAL_SOURCE_BLENDING`, in the blend suites —
-/// is a narrower and legitimate skip, and is deliberately left soft: WARP's
-/// capability set is not this crate's to require, and forcing it would make CI
-/// fail on a fact about the runner rather than about the code.
+/// Every readback suite opens with this. An adapter that lacks a feature, such as
+/// `DUAL_SOURCE_BLENDING` in the blend suites, is another matter: such a test skips everywhere,
+/// since what an adapter offers is a fact of the machine and WARP's is not ours to choose.
 ///
 /// The renderer comes back with its pipeline warm-up finished. A readback test
 /// often makes a device of its own next ([`test_device_and_queue`]), and on
@@ -596,17 +535,12 @@ pub(crate) fn resolve_unavailable_gpu(reason: &str, require: bool) {
 /// pipelines can crash the process (the reason `GpuContext::request` joins a
 /// warm-up first).
 pub(crate) fn renderer_or_skip() -> Option<crate::headless::HeadlessRenderer> {
-    match pollster::block_on(crate::headless::HeadlessRenderer::try_new()) {
-        Ok(renderer) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            renderer.context().finish_warmup();
-            Some(renderer)
-        }
-        Err(error) => {
-            resolve_unavailable_gpu(&error.to_string(), is_gpu_required());
-            None
-        }
-    }
+    let renderer = Capability::Gpu.tried(pollster::block_on(
+        crate::headless::HeadlessRenderer::try_new(),
+    ))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    renderer.context().finish_warmup();
+    Some(renderer)
 }
 
 /// A `tracing` subscriber whose every event panics: a subscriber is user
@@ -927,34 +861,4 @@ pub(crate) fn draw_placement(
         }
     }
     assert_eq!(drawn, 1, "the canvas records the placement");
-}
-
-#[cfg(test)]
-mod adapter_gate_tests {
-    use super::resolve_unavailable_gpu;
-
-    /// Without the demand, an unavailable GPU is a skip; with it, the same
-    /// absence is a failure — the whole point of the knob.
-    ///
-    /// The failure is asserted on the panic MESSAGE, not merely that a panic
-    /// happened, so a future panic added for an unrelated reason cannot make
-    /// this pass.
-    #[test]
-    fn an_unavailable_gpu_is_a_skip_unless_the_run_demands_one() {
-        resolve_unavailable_gpu("device request failed, for the test", false);
-
-        let payload = std::panic::catch_unwind(|| {
-            resolve_unavailable_gpu("device request failed, for the test", true);
-        })
-        .expect_err("a demanded GPU that is unavailable must fail");
-        let message = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
-            .expect("the panic carries a message");
-        assert!(
-            message.contains("FLUI_REQUIRE_GPU is set"),
-            "unexpected panic message: {message}"
-        );
-    }
 }

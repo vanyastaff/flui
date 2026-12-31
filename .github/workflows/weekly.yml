@@ -75,6 +75,10 @@ jobs:
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
       TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden
+      # The job installs no packages; ci.yml's `test` job runs the tests that need them.
+      FLUI_LACKS: >-
+        gpu, Xvfb, openbox, dbus-daemon, at-spi, xkbcommon, xkbcommon-x11, weston, sway, web-build,
+        orca, ibus-daemon, fcitx5, android, ios-simulator
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -259,7 +263,8 @@ jobs:
         with:
           tool: cargo-nextest@0.9
 
-      # A test that finds no display or adapter skips, and a break it was to notice goes unseen.
+      # A test that ends early for want of a capability does not notice its break: what `FLUI_LACKS`
+      # names below stays unchecked.
       - name: Install what the window and GPU tests open
         if: ${{ !matrix.os }}
         uses: ./.github/actions/apt-install
@@ -270,12 +275,18 @@ jobs:
 
       - name: cargo run -p red-checks
         if: ${{ !matrix.os }}
+        env:
+          FLUI_LACKS: wayland, web-build, orca, ibus-daemon, fcitx5, android, ios-simulator
         run: >-
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"
           cargo run -p red-checks --locked -- --part ${{ matrix.part }}
 
       - name: cargo run -p red-checks, on the one system
         if: ${{ matrix.os }}
+        env:
+          FLUI_LACKS: >-
+            input-desktop, nvda, appkit-front, macos-permissions, window-picture, web-build, android,
+            ios-simulator
         run: cargo run -p red-checks --locked -- --of-this-system
 
   arena-proofs:
@@ -344,8 +355,6 @@ jobs:
 
       # cargo test, not nextest, whose limit on one test is minutes.
       - name: Pages of this run
-        env:
-          FLUI_REQUIRE_GPU: 1
         run: |
           first=$((GITHUB_RUN_NUMBER * 20000))
           export FLUI_RANDOM_SCENES="$first..$((first + 20000))"

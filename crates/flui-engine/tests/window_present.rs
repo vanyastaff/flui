@@ -5,8 +5,7 @@
 //! capture of the same scene. The slot tests on wgpu's no-op backend hold what a frame asks of its
 //! surface; these hold that the surface shows it.
 //!
-//! CI's GPU readback steps run this module with `FLUI_REQUIRE_GPU`, where a missing Xvfb or
-//! adapter fails it. Without the variable it skips.
+//! Without Xvfb or an adapter each ends as `flui_foundation::testing::capability` says.
 
 mod x11;
 
@@ -19,6 +18,7 @@ use flui_engine::{
         SlotId, SlotTarget,
     },
 };
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::{
     FrameEpoch, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration, SystemClock,
     UiRuntimeId,
@@ -45,8 +45,8 @@ struct Shown {
 }
 
 impl Shown {
-    /// A window of `size` with a slot of the same size. `None` without Xvfb or an adapter, which
-    /// fails a run that sets `FLUI_REQUIRE_GPU`.
+    /// A window of `size` with a slot of the same size. `None` where the test may end without Xvfb
+    /// or an adapter.
     fn open(size: (u16, u16)) -> Option<Self> {
         let (window, display) = Window::open(size)?;
         let made = pollster::block_on(GpuContext::bootstrap(
@@ -55,14 +55,7 @@ impl Shown {
         ));
         let made = match made {
             Ok(made) => made,
-            Err(error @ Error::NoSupportedGpu { .. }) => {
-                assert!(
-                    std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-                    "FLUI_REQUIRE_GPU is set and no adapter presents to the window: {error}"
-                );
-                eprintln!("skipping: {error}");
-                return None;
-            }
+            Err(error @ Error::NoSupportedGpu { .. }) => return Capability::Gpu.tried(Err(error)),
             Err(error) => panic!("the GPU context over the window: {error}"),
         };
         let headless = pollster::block_on(HeadlessRenderer::try_new())
@@ -275,11 +268,10 @@ fn a_presented_frame_is_timed_on_the_gpu() {
         presented.push(settled.epoch);
         shown.sender.drain_gpu_times(shown.slot, &mut times);
     }
-    if times.is_empty() && std::env::var_os("FLUI_REQUIRE_GPU").is_none() {
-        eprintln!("skipping: the device times no frame");
+    let Some(first) = Capability::Gpu.tried(times.first().ok_or("the device times no frame"))
+    else {
         return;
-    }
-    let first = times.first().expect("the device times a frame");
+    };
     assert_eq!(
         first.epoch, presented[0],
         "the first frame is the first timed"

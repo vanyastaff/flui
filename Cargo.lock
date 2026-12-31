@@ -1812,6 +1812,7 @@ dependencies = [
  "criterion",
  "flui-app",
  "flui-engine",
+ "flui-foundation",
  "flui-layer",
  "flui-log",
  "flui-objects",

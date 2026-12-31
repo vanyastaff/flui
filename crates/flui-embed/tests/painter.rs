@@ -13,6 +13,7 @@ use flui_embed::{
     PaintError, testing, wgpu,
 };
 use flui_foundation::geometry::Size;
+use flui_foundation::testing::capability::Capability;
 use flui_foundation::{GpuFault, ManualClock, MonotonicClock as _};
 use flui_layer::TextureRegistration;
 use flui_painting::paint::{Image, TextureId};
@@ -49,17 +50,11 @@ impl Gpu {
         Self::on(instance).expect("the no-op adapter")
     }
 
-    /// On what draws here. Without it the test is skipped, except in CI, which sets
-    /// `FLUI_REQUIRE_GPU`.
+    /// On what draws here, or `None` where the test may end without it.
     fn that_draws() -> Option<Self> {
-        let made = Self::on(wgpu::Instance::new(
+        Capability::Gpu.offered(Self::on(wgpu::Instance::new(
             wgpu::InstanceDescriptor::new_without_display_handle().with_env(),
-        ));
-        assert!(
-            made.is_some() || std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
-            "no adapter here"
-        );
-        made
+        )))
     }
 
     fn on(instance: wgpu::Instance) -> Option<Self> {
