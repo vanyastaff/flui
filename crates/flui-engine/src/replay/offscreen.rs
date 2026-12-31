@@ -6,21 +6,15 @@
 //!   into the attachment its caller bound, through the same item loop as the
 //!   frame (`replay/items.rs`), with a transparent clear as the run's first
 //!   load.
-//! - `GpuReplay::flush_opacity_layer` draws a layer, and its colour filters
-//!   over what it holds.
+//! - `GpuReplay::flush_opacity_layer` draws a layer.
 
 use super::{GpuReplay, ReplayContext};
 use crate::{
     device::RenderTarget,
     error::Result,
-    graph::PassTarget,
     pixel_space::AttachmentOrigin,
-    record::command_ir::{
-        DrawItem, DrawSegment, FilterFrame, GroupClip, Hides, LayerFilterChain, PendingOpacityLayer,
-    },
-    record::{
-        layer_share::pixels_of, stage_geometry::tight_attachment_bounds, step_plan::StepPlan,
-    },
+    record::command_ir::{DrawItem, DrawSegment, GroupClip, Hides, PendingOpacityLayer},
+    record::{layer_share::pixels_of, stage_geometry::tight_attachment_bounds},
 };
 
 impl GpuReplay {
@@ -106,7 +100,7 @@ impl GpuReplay {
 
         let held = self.refused_masks.len();
         let frame_graph = ctx.replay_resources.frame_graph();
-        let content = frame_graph.target(frame_graph.layer(layer.stage).0);
+        let content = frame_graph.target(frame_graph.layer(layer.stage));
         self.over_attachment(tight_origin, tight_dim, ctx, |replay, ctx| {
             replay.render_items_to_offscreen(
                 &layer.items,
@@ -115,30 +109,6 @@ impl GpuReplay {
                 ctx,
             )
         })?;
-
-        if !layer.filters.is_empty() {
-            let passes = crate::filters::color_chain::fused_pass_count(layer.filters.len());
-            if self.filter_attachment_depth != 0 {
-                let work = (tight_dim.0 as usize)
-                    .checked_mul(tight_dim.1 as usize)
-                    .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
-                    .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-                ctx.resources.admit_effect_work(work)?;
-                ctx.resources.admit_foreground_target(tight_dim, passes)?;
-            }
-            ctx.resources
-                .reserve_prepared(crate::device::domain::PreparedCost::objects(
-                    passes
-                        .checked_mul(6)
-                        .ok_or(crate::error::Error::PreparedResourceOverflow)?,
-                ))?;
-        }
-
-        let frame = FilterFrame {
-            origin: tight_origin,
-            dim: tight_dim,
-        };
-        fold_layer_filter_chain(&layer.filters, frame, layer.stage, content, ctx);
         self.withhold_unmasked(layer, held, ctx);
         Ok(())
     }
@@ -171,36 +141,5 @@ impl GpuReplay {
             };
             at += 1;
         }
-    }
-}
-
-// ─── Color-filter chain fold ──────────────────────────────────────────────────
-
-/// Folds a [`LayerFilterChain`] over `content` left to right, up to
-/// [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`] filters a pass, each pass into the
-/// target the frame graph bound to its step of the layer lowered as `stage`.
-///
-/// The frame graph aliases the steps, so a chain of any length binds at most
-/// two textures of the layer's size beside the content.
-fn fold_layer_filter_chain(
-    filters: &LayerFilterChain,
-    frame: FilterFrame,
-    stage: Option<crate::graph::frame::StageId>,
-    content: PassTarget,
-    ctx: &mut ReplayContext<'_>,
-) {
-    let mut acc = content;
-    for (index, chunk) in filters
-        .chunks(crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS)
-        .enumerate()
-    {
-        let (graph, mut steps) = ctx.filter_steps();
-        let next = graph.target(graph.layer(stage).1[index]);
-        steps.apply(
-            &StepPlan::color(chunk.iter().copied().collect(), frame),
-            &acc.view,
-            std::slice::from_ref(&next),
-        );
-        acc = next;
     }
 }

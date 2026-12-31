@@ -964,15 +964,18 @@ impl FramePainter {
             self.segment_pool.places_contents_apart =
                 !self.replay_resources.frame_graph().joins_composites();
         }
+        let past_one = crate::shaders::is_extended_range(self.surface_format);
         if partial_rects.is_empty() {
             let on = Onto {
                 pixels: PixelBox::of_size(self.size),
                 sources: self.blends,
+                past_one,
             };
             share_all(items, on, &mut self.segment_pool);
         } else {
             let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
-            share_targets(items, rects, self.blends, &mut self.segment_pool);
+            let of = (self.blends, past_one);
+            share_targets(items, rects, of, &mut self.segment_pool);
         }
         self.segment_pool.join_runs(items);
 

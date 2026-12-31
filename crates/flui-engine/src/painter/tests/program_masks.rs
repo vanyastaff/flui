@@ -93,8 +93,8 @@ fn work_of(frame: &Rendered) -> (u64, u64) {
 /// ```
 /// ```diff
 /// src/record/layer_share.rs
-/// -&& layer.filters.is_empty()
-/// +&& layer.filters.is_empty()
+/// -&& pixels_of(layer.target()).meets(on.pixels)
+/// +&& pixels_of(layer.target()).meets(on.pixels)
 /// +&& !layer.final_segment.shader_fills.iter().any(|fill| fill.is_mask())
 /// ```
 #[test]

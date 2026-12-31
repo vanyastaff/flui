@@ -4525,23 +4525,16 @@ mod native_windows {
                 GetCursorPos, GetForegroundWindow, SetCursorPos, WindowFromPoint,
             },
         };
-        struct Cursor(POINT);
-        impl Drop for Cursor {
-            fn drop(&mut self) {
-                // SAFETY: restore the position captured before this row.
-                let _ = unsafe { SetCursorPos(self.0.x, self.0.y) };
-            }
-        }
         /// One step of the session: the cursor to a client point, or input.
         enum Step {
             Cursor(i32, i32),
             Mouse(MOUSE_EVENT_FLAGS, i32),
             Key(VIRTUAL_KEY, KEYBD_EVENT_FLAGS),
         }
-        let mut original = POINT::default();
-        // SAFETY: an initialized point; nothing is retained.
-        unsafe { GetCursorPos(&raw mut original) }.expect("capture cursor for restoration");
-        let _restore = Cursor(original);
+        // A window that opened under the cursor journals moves before the row listens.
+        let Some(_cursor) = ParkedCursor::try_in_a_corner() else {
+            return;
+        };
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let (delivered, recordings) = record(Backend::Win32, || {
             let (window, _close) = open_pointer_target(&platform)?;

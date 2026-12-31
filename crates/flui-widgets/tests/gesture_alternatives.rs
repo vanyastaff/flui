@@ -16,12 +16,15 @@ use flui_interaction::gesture::GestureProfiles;
 use flui_painting::styling::Color;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::NamedKey;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{ActionSequence, PointerButton};
 use flui_semantics::SemanticsAnchor;
 use flui_testing::a11y::{Action, Role};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::{MouseScript, PointerScript, TouchScript};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{HeldPointer, Tester, WindowSpec};
 use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
@@ -34,7 +37,8 @@ use flui_widgets::{
     SwipeAlternative, SwipeEdge, Text, ViewportFraction,
 };
 
-use crate::common::{lay_out, tight};
+use crate::common::in_window;
+use crate::nested_scroll::{Device, seq};
 
 /// Delete the named message.
 #[derive(Clone, Copy, Debug)]
@@ -187,8 +191,12 @@ fn inbox(rows: Rows) -> AlternativesSubject<Mailbox> {
 }
 
 /// Alice's row dragged out to the left.
-fn swipe_alice_away() -> PointerScript {
-    PointerScript::swipe(Offset::new(300.0, 25.0), Offset::new(20.0, 25.0))
+fn swipe_alice_away() -> ActionSequence {
+    seq::fling(
+        Device::Touch,
+        Offset::new(300.0, 25.0),
+        Offset::new(20.0, 25.0),
+    )
 }
 
 /// Matrix row: `Dismissible` with a visible Delete control. Its swipe, the
@@ -197,7 +205,7 @@ fn swipe_alice_away() -> PointerScript {
 pub(crate) fn dismissible_with_a_visible_control() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "Dismissible / visible control",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         swipe_alice_away(),
         || inbox(Rows::Controls),
     ));
@@ -210,7 +218,7 @@ pub(crate) fn dismissible_with_a_visible_control() {
 pub(crate) fn dismissible_with_a_context_menu() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "Dismissible / context menu",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         swipe_alice_away(),
         || inbox(Rows::Menu),
     ));
@@ -225,16 +233,16 @@ pub(crate) fn a_press_off_the_revealed_control_frees_the_trailing_edge() {
         inbox: vec!["Alice", "Bob"],
         archived: Vec::new(),
     });
-    let mut laid = lay_out(
+    let mut t = in_window(
         Inbox {
             rows: Rows::Menu,
             mailbox: mailbox.clone(),
             menu: menu.clone(),
         },
-        tight(400.0, 300.0),
+        400,
+        300,
     );
-    laid.enable_semantics();
-    laid.pump();
+    t.pump();
     let tab = flui_platform::input::keyboard::KeyEvent::new(
         flui_platform::input::keyboard::KeyState::Down(
             flui_platform::input::keyboard::KeyPress::First,
@@ -243,9 +251,9 @@ pub(crate) fn a_press_off_the_revealed_control_frees_the_trailing_edge() {
         flui_platform::input::keyboard::Code::Unidentified,
         flui_platform::EventTime::from_nanos(0),
     );
-    let _ = laid.focus_manager().dispatch_key_event(&tab);
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let _ = t.platform().key(tab);
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let control = tree
         .find_by_role_and_label(Role::Button, "Actions for Alice")
         .unwrap_or_else(|error| {
@@ -256,24 +264,24 @@ pub(crate) fn a_press_off_the_revealed_control_frees_the_trailing_edge() {
         f64::midpoint(bounds.x0, bounds.x1),
         f64::midpoint(bounds.y0, bounds.y1),
     );
-    let click = MouseScript::new("click on the row")
-        .press(Offset::new(200.0, start.dy))
-        .wait(Duration::from_millis(16))
-        .release()
-        .build()
-        .expect("the click releases its button");
-    laid.replay(&click);
-    laid.pump();
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, LogicalPoint::new(200.0, start.dy));
+    mouse.release(&mut t);
+    t.pump();
     assert!(
-        laid.a11y_tree()
-            .expect("semantics enabled")
+        t.platform()
+            .accessibility_tree()
             .find_by_role_and_label(Role::Button, "Actions for Alice")
             .is_err(),
         "a press beside the control hides it"
     );
-    laid.replay(&PointerScript::swipe(start, Offset::new(20.0, start.dy)));
+    t.perform(&seq::fling(
+        Device::Touch,
+        start,
+        Offset::new(20.0, start.dy),
+    ));
     for _ in 0..120 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert_eq!(
         mailbox.peek(|mailbox| mailbox.inbox.clone()),
@@ -281,6 +289,7 @@ pub(crate) fn a_press_off_the_revealed_control_frees_the_trailing_edge() {
         "the swipe from where the control was dismisses Alice"
     );
     assert!(menu.peek(Option::is_none), "and opens no menu");
+    t.finish();
 }
 
 /// Which single-pointer alternative the swipe rows offer.
@@ -451,8 +460,12 @@ fn swipe_inbox(rows: SwipeRows) -> AlternativesSubject<Mailbox> {
 }
 
 /// Alice's row swiped all the way toward its reading start: its full swipe.
-fn swipe_alice_fully() -> PointerScript {
-    PointerScript::swipe(Offset::new(280.0, 25.0), Offset::new(0.0, 25.0))
+fn swipe_alice_fully() -> ActionSequence {
+    seq::fling(
+        Device::Touch,
+        Offset::new(280.0, 25.0),
+        Offset::new(0.0, 25.0),
+    )
 }
 
 /// Matrix row: `SwipeActions` with visible controls. The full swipe, each
@@ -461,7 +474,7 @@ fn swipe_alice_fully() -> PointerScript {
 pub(crate) fn swipe_actions_with_visible_controls() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "SwipeActions / visible controls",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         swipe_alice_fully(),
         || swipe_inbox(SwipeRows::Controls),
     ));
@@ -471,7 +484,7 @@ pub(crate) fn swipe_actions_with_visible_controls() {
 pub(crate) fn swipe_actions_with_a_presented_menu() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "SwipeActions / presented menu",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         swipe_alice_fully(),
         || swipe_inbox(SwipeRows::PresentedMenu),
     ));
@@ -483,7 +496,7 @@ pub(crate) fn swipe_actions_with_a_presented_menu() {
 pub(crate) fn swipe_actions_with_the_plain_context_menu() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "SwipeActions / plain context menu",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         swipe_alice_fully(),
         || swipe_inbox(SwipeRows::PlainMenu),
     ));
@@ -528,19 +541,23 @@ pub(crate) fn interactive_viewer_with_zoom_controls() {
             (m[0].hypot(m[1]) * 1000.0).round() as i64
         })
     };
-    let double_tap = TouchScript::new("double tap")
-        .down(1, Offset::new(100.0, 150.0))
-        .wait(Duration::from_millis(30))
-        .up(1)
-        .wait(Duration::from_millis(60))
-        .down(2, Offset::new(100.0, 150.0))
-        .wait(Duration::from_millis(30))
-        .up(2)
-        .build()
-        .expect("two whole taps");
+    let finger = || Pointer::touch(LogicalPoint::new(100.0, 150.0));
+    let press = Duration::from_millis(30);
+    let double_tap = Gesture::new()
+        .pointer(
+            finger()
+                .down()
+                .hold(press)
+                .up()
+                .hold(Duration::from_millis(60))
+                .down()
+                .hold(press)
+                .up(),
+        )
+        .build();
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "InteractiveViewer / zoom controls",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         double_tap,
         mount,
     ));
@@ -579,20 +596,14 @@ pub(crate) fn interactive_viewer_with_pan_controls() {
     };
     // A slow drag of exactly one step (53 logical pixels) to the left shows
     // what lies to the right.
-    let mut drag = MouseScript::new("one step").press(Offset::new(120.0, 150.0));
-    for step in 1..=10 {
-        drag = drag
-            .wait(Duration::from_millis(16))
-            .move_to(Offset::new(120.0 - 5.3 * f64::from(step), 150.0));
-    }
-    let drag = drag
-        .wait(Duration::from_millis(300))
-        .release()
-        .build()
-        .expect("one whole press");
+    let drag = seq::slow(
+        Device::Mouse,
+        Offset::new(120.0, 150.0),
+        Offset::new(67.0, 150.0),
+    );
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "InteractiveViewer / pan controls",
-        tight(500.0, 300.0),
+        WindowSpec::new(500, 300),
         drag,
         mount,
     ));
@@ -628,20 +639,14 @@ pub(crate) fn page_view_with_page_controls() {
             model.page().map(|page| (page * 1000.0).round() as i64)
         })
     };
-    let mut swipe = TouchScript::new("swipe back").down(0, Offset::new(60.0, 150.0));
-    for step in 1..=10 {
-        swipe = swipe
-            .wait(Duration::from_millis(16))
-            .move_to(0, Offset::new(60.0 + 30.0 * f64::from(step), 150.0));
-    }
-    let swipe = swipe
-        .wait(Duration::from_millis(300))
-        .up(0)
-        .build()
-        .expect("one whole contact");
+    let swipe = seq::slow(
+        Device::Touch,
+        Offset::new(60.0, 150.0),
+        Offset::new(360.0, 150.0),
+    );
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "PageView / page controls",
-        tight(500.0, 300.0),
+        WindowSpec::new(500, 300),
         swipe,
         mount,
     ));
@@ -694,20 +699,14 @@ pub(crate) fn anchored_drag_with_anchor_controls() {
         .semantics("Sheet", |stop: Stop| format!("{stop:?}"));
         AlternativesSubject::new(view, &alternatives, move || model.current())
     };
-    let mut drag = MouseScript::new("drag up").press(Offset::new(120.0, 200.0));
-    for step in 1..=10 {
-        drag = drag
-            .wait(Duration::from_millis(16))
-            .move_to(Offset::new(120.0, 200.0 - 10.0 * f64::from(step)));
-    }
-    let drag = drag
-        .wait(Duration::from_millis(300))
-        .release()
-        .build()
-        .expect("one whole press");
+    let drag = seq::slow(
+        Device::Mouse,
+        Offset::new(120.0, 200.0),
+        Offset::new(120.0, 100.0),
+    );
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "AnchoredDrag / anchor controls",
-        tight(400.0, 400.0),
+        WindowSpec::new(400, 400),
         drag,
         mount,
     ));
@@ -742,8 +741,8 @@ pub(crate) fn every_preset_opens_the_menu_by_its_pointer_trigger() {
             }
             .boxed(),
         };
-        let mut laid = lay_out(view, tight(400.0, 300.0));
-        let row = Offset::new(200.0, 25.0);
+        let mut t = in_window(view, 400, 300);
+        let row = LogicalPoint::new(200.0, 25.0);
         let desktop = matches!(
             platform,
             TargetPlatform::Linux | TargetPlatform::MacOS | TargetPlatform::Windows
@@ -751,39 +750,29 @@ pub(crate) fn every_preset_opens_the_menu_by_its_pointer_trigger() {
         if desktop {
             // A mouse has the secondary click: holding its primary button
             // opens nothing, so a mouse drag of the row meets no long press.
-            let hold = MouseScript::new("mouse hold")
-                .press(row)
-                .wait(Duration::from_secs(1))
-                .release()
-                .build()
-                .expect("the hold releases its button");
-            laid.replay(&hold);
-            laid.pump_for(Duration::from_millis(16));
+            let hold = Gesture::new()
+                .pointer(Pointer::mouse(row).down().hold(Duration::from_secs(1)).up())
+                .build();
+            t.perform(&hold);
+            t.pump_for(Duration::from_millis(16));
             assert!(
                 subject_menu.peek(Option::is_none),
                 "{platform:?}: a mouse hold opens no menu"
             );
         }
         let trigger = if desktop {
-            MouseScript::new("secondary click")
-                .press_button(row, flui_platform::input::pointer::PointerButton::SECONDARY)
-                .wait(Duration::from_millis(16))
-                .release()
-                .build()
+            Pointer::mouse(row)
+                .press(PointerButton::Secondary)
+                .release(PointerButton::Secondary)
         } else {
             let hold = GestureProfiles::preset(platform)
                 .for_kind(flui_platform::input::pointer::PointerKind::Touch)
                 .long_press_timeout()
                 + Duration::from_millis(50);
-            TouchScript::new("long press")
-                .down(1, row)
-                .wait(hold)
-                .up(1)
-                .build()
-        }
-        .expect("the trigger ends its contact");
-        laid.replay(&trigger);
-        laid.pump_for(Duration::from_millis(16));
+            Pointer::touch(row).down().hold(hold).up()
+        };
+        t.perform(&Gesture::new().pointer(trigger).build());
+        t.pump_for(Duration::from_millis(16));
         let opened = subject_menu.peek(|menu| {
             menu.as_ref().map(|request: &MenuRequest| {
                 request
@@ -798,6 +787,7 @@ pub(crate) fn every_preset_opens_the_menu_by_its_pointer_trigger() {
             Some(vec!["Delete Alice".to_owned(), "Archive Alice".to_owned()]),
             "{platform:?}: its pointer trigger opens Alice's menu"
         );
+        t.finish();
     }
 }
 
@@ -815,31 +805,37 @@ pub(crate) fn the_menu_long_press_waits_for_the_system_setting() {
             inbox: vec!["Alice"],
             archived: Vec::new(),
         });
-        let mut laid = lay_out(
+        let mut t = in_window(
             Inbox {
                 rows: Rows::Menu,
                 mailbox,
                 menu: menu.clone(),
             },
-            tight(400.0, 300.0),
+            400,
+            300,
         );
-        laid.set_system_preferences(flui_platform::SystemPreferences::default().with_gestures(
-            flui_platform::GesturePreferences::default().with_long_press_timeout(setting),
-        ));
-        laid.pump();
-        let press = TouchScript::new("hold")
-            .down(1, Offset::new(200.0, 25.0))
-            .wait(hold)
-            .up(1)
-            .build()
-            .expect("the hold lifts its finger");
-        laid.replay(&press);
-        laid.pump_for(Duration::from_millis(16));
+        t.platform().set_system_preferences(
+            flui_platform::SystemPreferences::default().with_gestures(
+                flui_platform::GesturePreferences::default().with_long_press_timeout(setting),
+            ),
+        );
+        t.pump();
+        let press = Gesture::new()
+            .pointer(
+                Pointer::touch(LogicalPoint::new(200.0, 25.0))
+                    .down()
+                    .hold(hold)
+                    .up(),
+            )
+            .build();
+        t.perform(&press);
+        t.pump_for(Duration::from_millis(16));
         assert_eq!(
             menu.peek(Option::is_some),
             opens,
             "a {hold:?} hold under a {setting:?} setting"
         );
+        t.finish();
     }
 }
 
@@ -868,7 +864,7 @@ pub(crate) fn the_revealed_menu_control_follows_focus_and_reading_direction() {
         )))
         .expect("one labelled command")
         .target("Alice");
-        let mut laid = lay_out(
+        let mut t = in_window(
             Directionality::new(
                 direction,
                 alternatives.child(
@@ -877,10 +873,10 @@ pub(crate) fn the_revealed_menu_control_follows_focus_and_reading_direction() {
                         .child(SizedBox::new(300.0, 50.0)),
                 ),
             ),
-            tight(400.0, 300.0),
+            400,
+            300,
         );
-        laid.enable_semantics();
-        laid.pump();
+        t.pump();
         match entry {
             RowFocus::Tab => {
                 let tab = flui_platform::input::keyboard::KeyEvent::new(
@@ -891,26 +887,29 @@ pub(crate) fn the_revealed_menu_control_follows_focus_and_reading_direction() {
                     flui_platform::input::keyboard::Code::Unidentified,
                     flui_platform::EventTime::from_nanos(0),
                 );
-                let _ = laid.focus_manager().dispatch_key_event(&tab);
+                let _ = t.platform().key(tab);
             }
             RowFocus::Assistive => {
-                let tree = laid.a11y_tree().expect("semantics enabled");
+                let tree = t.platform().accessibility_tree();
                 let row = tree
                     .nodes()
                     .find(|node| node.supports_action(Action::ShowContextMenu))
                     .unwrap_or_else(|| panic!("{case}: the row\n{}", tree.describe()));
-                laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {
-                    action: Action::Focus,
-                    target_tree: flui_testing::a11y::TreeId::ROOT,
-                    target_node: row.id(),
-                    data: None,
-                })
-                .unwrap_or_else(|error| panic!("{case}: the row takes assistive focus: {error}"));
+                t.platform()
+                    .accessibility_action(flui_testing::a11y::ActionRequest {
+                        action: Action::Focus,
+                        target_tree: flui_testing::a11y::TreeId::ROOT,
+                        target_node: row.id(),
+                        data: None,
+                    })
+                    .unwrap_or_else(|error| {
+                        panic!("{case}: the row takes assistive focus: {error}")
+                    });
             }
         }
-        laid.pump();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        t.pump();
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let control = tree
             .find_by_role_and_label(Role::Button, "Actions for Alice")
             .unwrap_or_else(|error| panic!("{case}: revealed: {error}\n{}", tree.describe()));
@@ -933,57 +932,57 @@ pub(crate) fn the_revealed_menu_control_follows_focus_and_reading_direction() {
             "{case}: the control {control:?} sits at the row's trailing edge {row:?}"
         );
 
-        let revealed = |laid: &crate::common::LaidOut| {
-            laid.a11y_tree()
-                .expect("semantics enabled")
+        let revealed = |t: &mut Tester| {
+            t.platform()
+                .accessibility_tree()
                 .find_by_role_and_label(Role::Button, "Actions for Alice")
                 .is_ok()
         };
         let beside = match direction {
-            TextDirection::Rtl => Offset::new(row.x1 - 20.0, row.y0 + 20.0),
-            TextDirection::Ltr => Offset::new(row.x0 + 20.0, row.y0 + 20.0),
+            TextDirection::Rtl => LogicalPoint::new(row.x1 - 20.0, row.y0 + 20.0),
+            TextDirection::Ltr => LogicalPoint::new(row.x0 + 20.0, row.y0 + 20.0),
         };
-        let press = MouseScript::new("press on the row")
-            .press(beside)
-            .wait(Duration::from_millis(16))
-            .release()
-            .build()
-            .expect("one whole press");
-        laid.replay(&press);
-        laid.pump();
+        let press = Gesture::new()
+            .pointer(Pointer::mouse(beside).down().up())
+            .build();
+        t.perform(&press);
+        t.pump();
         assert!(
-            revealed(&laid),
+            revealed(&mut t),
             "{case}: a pointer press in the row keeps the control"
         );
-        let manager = laid.focus_manager();
+        let manager = t.platform().focus_manager();
         let row_node = manager.primary_focus().expect("the row has the focus");
         manager.unfocus();
-        laid.pump();
+        t.pump();
         assert!(
-            !revealed(&laid),
+            !revealed(&mut t),
             "{case}: focus leaving the row hides the control"
         );
 
         // Revealed again, then within one frame focus leaves the row and a
         // pointer puts it back: the leaving counted, so nothing reveals it.
-        let _ = manager.dispatch_key_event(&flui_platform::input::keyboard::KeyEvent::new(
-            flui_platform::input::keyboard::KeyState::Down(
-                flui_platform::input::keyboard::KeyPress::First,
-            ),
-            flui_platform::input::keyboard::Key::Named(NamedKey::Tab),
-            flui_platform::input::keyboard::Code::Unidentified,
-            flui_platform::EventTime::from_nanos(0),
-        ));
-        laid.pump();
-        assert!(revealed(&laid), "{case}: Tab reveals the control again");
+        let _ = t
+            .platform()
+            .key(flui_platform::input::keyboard::KeyEvent::new(
+                flui_platform::input::keyboard::KeyState::Down(
+                    flui_platform::input::keyboard::KeyPress::First,
+                ),
+                flui_platform::input::keyboard::Key::Named(NamedKey::Tab),
+                flui_platform::input::keyboard::Code::Unidentified,
+                flui_platform::EventTime::from_nanos(0),
+            ));
+        t.pump();
+        assert!(revealed(&mut t), "{case}: Tab reveals the control again");
         manager.unfocus();
         manager.note_pointer_input();
         let _ = row_node.request_focus();
-        laid.pump();
+        t.pump();
         assert!(
-            !revealed(&laid),
+            !revealed(&mut t),
             "{case}: focus that left and came back by pointer within a frame reveals nothing"
         );
+        t.finish();
     }
 }
 
@@ -1082,7 +1081,7 @@ pub(crate) fn reserved_keys_are_not_bound() {
     let reading = mailbox;
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "Dismissible / a command with reserved keys",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         swipe_alice_away(),
         move || {
             let mailbox = SharedSignal::new(reading.value());
@@ -1178,7 +1177,7 @@ pub(crate) fn controls_follow_the_reading_direction() {
             .placement(placement),
         ))
         .expect("one labelled command");
-        let mut laid = lay_out(
+        let mut t = in_window(
             Directionality::new(
                 direction,
                 alternatives.child(
@@ -1188,11 +1187,11 @@ pub(crate) fn controls_follow_the_reading_direction() {
                         .child(SizedBox::new(300.0, 50.0)),
                 ),
             ),
-            tight(400.0, 300.0),
+            400,
+            300,
         );
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let control = tree
             .find_by_role_and_label(Role::Button, "Delete Alice")
             .expect("the control is published");
@@ -1206,6 +1205,7 @@ pub(crate) fn controls_follow_the_reading_direction() {
             control_first,
             "{direction:?} / {placement:?}: control at {control_x}, content at {content_x}"
         );
+        t.finish();
     }
 }
 
@@ -1234,15 +1234,15 @@ pub(crate) fn a_row_is_named_by_its_target_unless_its_content_names_it() {
             Some(target) => alternatives.target(target),
             None => alternatives,
         };
-        let mut laid = lay_out(alternatives.child(content), tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let mut t = in_window(alternatives.child(content), 400, 300);
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let row = tree
             .nodes()
             .find(|node| !node.raw().custom_actions().is_empty())
             .expect("the row offers its command");
         assert_eq!(row.label(), name, "target {target:?}");
+        t.finish();
     }
 }
 
@@ -1280,15 +1280,13 @@ pub(crate) fn the_revealed_menu_control_names_its_target() {
         } else {
             row.boxed()
         };
-        let mut laid = lay_out(root, tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
-        let hidden = laid.a11y_tree().expect("semantics enabled");
+        let mut t = in_window(root, 400, 300);
+        t.pump();
+        let hidden = t.platform().accessibility_tree();
         assert!(
             hidden.find_by_role_and_label(Role::Button, label).is_err(),
             "{label}: hidden until focus is in the row"
         );
-        let manager = laid.focus_manager();
         let tab = flui_platform::input::keyboard::KeyEvent::new(
             flui_platform::input::keyboard::KeyState::Down(
                 flui_platform::input::keyboard::KeyPress::First,
@@ -1297,9 +1295,9 @@ pub(crate) fn the_revealed_menu_control_names_its_target() {
             flui_platform::input::keyboard::Code::Unidentified,
             flui_platform::EventTime::from_nanos(0),
         );
-        let _ = manager.dispatch_key_event(&tab);
-        laid.pump();
-        let shown = laid.a11y_tree().expect("semantics enabled");
+        let _ = t.platform().key(tab);
+        t.pump();
+        let shown = t.platform().accessibility_tree();
         let control = shown
             .find_by_role_and_label(Role::Button, label)
             .unwrap_or_else(|error| panic!("{label}: revealed by keyboard focus: {error}"));
@@ -1307,6 +1305,7 @@ pub(crate) fn the_revealed_menu_control_names_its_target() {
             control.supports_action(Action::Click),
             "{label}: it offers a click"
         );
+        t.finish();
     }
 }
 
@@ -1330,7 +1329,7 @@ pub(crate) fn the_revealed_menu_control_draws_its_glyph_on_its_own_surface() {
         outer_width: 2.0,
         inner_width: 1.0,
     };
-    let mut laid = lay_out(
+    let mut t = in_window(
         flui_widgets::DefaultFocusRingStyle::new(
             ring,
             DefaultTextStyle::new(
@@ -1338,9 +1337,10 @@ pub(crate) fn the_revealed_menu_control_draws_its_glyph_on_its_own_surface() {
                 alternatives.child(SizedBox::new(300.0, 50.0)),
             ),
         ),
-        tight(400.0, 300.0),
+        400,
+        300,
     );
-    laid.pump();
+    t.pump();
     let tab = flui_platform::input::keyboard::KeyEvent::new(
         flui_platform::input::keyboard::KeyState::Down(
             flui_platform::input::keyboard::KeyPress::First,
@@ -1349,14 +1349,16 @@ pub(crate) fn the_revealed_menu_control_draws_its_glyph_on_its_own_surface() {
         flui_platform::input::keyboard::Code::Unidentified,
         flui_platform::EventTime::from_nanos(0),
     );
-    let _ = laid.focus_manager().dispatch_key_event(&tab);
-    laid.pump();
+    let _ = t.platform().key(tab);
+    t.pump();
     // The row's ring is painted behind the control: every band before the
     // glyph's surface, so no stroke crosses the control.
-    let ops: Vec<(Option<(f64, f64)>, Color)> = laid
-        .draw_ops()
-        .into_iter()
-        .filter_map(|command| match command.op {
+    let ops: Vec<(Option<(f64, f64)>, Color)> = t
+        .frame()
+        .draw_list()
+        .commands()
+        .iter()
+        .filter_map(|command| match &command.op {
             DrawOp::Rect { rect, paint } => {
                 Some((Some((rect.width(), rect.height())), paint.color))
             }
@@ -1380,10 +1382,12 @@ pub(crate) fn the_revealed_menu_control_draws_its_glyph_on_its_own_surface() {
         "the ring's last band (op {last_band}) paints before the control (op {surface})"
     );
     // Each filled rectangle, in paint order: its size and colour.
-    let rects: Vec<((f64, f64), Color)> = laid
-        .draw_ops()
-        .into_iter()
-        .filter_map(|command| match command.op {
+    let rects: Vec<((f64, f64), Color)> = t
+        .frame()
+        .draw_list()
+        .commands()
+        .iter()
+        .filter_map(|command| match &command.op {
             DrawOp::Rect { rect, paint } => Some(((rect.width(), rect.height()), paint.color)),
             _ => None,
         })
@@ -1403,6 +1407,7 @@ pub(crate) fn the_revealed_menu_control_draws_its_glyph_on_its_own_surface() {
         rects[..first_dot].contains(&((26.0, 11.0), Color::WHITE)),
         "the dots sit on the glyph's own white surface: {rects:?}"
     );
+    t.finish();
 }
 
 /// A command whose intent nothing answers, and a command key the platform
@@ -1420,24 +1425,25 @@ pub(crate) fn an_unanswered_intent_and_a_reserved_key_are_reported() {
         .child(SizedBox::new(300.0, 50.0))
     };
     let ((), log) = flui_testing::log_capture::capture(|| {
-        let mut laid = lay_out(row(), tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let mut t = in_window(row(), 400, 300);
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let control = tree
             .find_by_role_and_label(Role::Button, "Delete Alice")
             .expect("the control is published")
             .id();
-        laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {
-            action: Action::Click,
-            target_tree: flui_testing::a11y::TreeId::ROOT,
-            target_node: control,
-            data: None,
-        })
-        .expect("the control takes a click");
-        laid.pump();
-        laid.pump_widget(row());
-        laid.pump_widget(row());
+        t.platform()
+            .accessibility_action(flui_testing::a11y::ActionRequest {
+                action: Action::Click,
+                target_tree: flui_testing::a11y::TreeId::ROOT,
+                target_node: control,
+                data: None,
+            })
+            .expect("the control takes a click");
+        t.pump();
+        t.replace_root(row());
+        t.replace_root(row());
+        t.finish();
     });
     let warned = |text: &str| {
         log.records()
@@ -1603,20 +1609,14 @@ pub(crate) fn page_view_with_buttons_beside_it() {
             move || model.page().map(|page| (page * 1000.0).round() as i64),
         )
     };
-    let mut swipe = TouchScript::new("swipe back").down(0, Offset::new(60.0, 200.0));
-    for step in 1..=10 {
-        swipe = swipe
-            .wait(Duration::from_millis(16))
-            .move_to(0, Offset::new(60.0 + 30.0 * f64::from(step), 200.0));
-    }
-    let swipe = swipe
-        .wait(Duration::from_millis(300))
-        .up(0)
-        .build()
-        .expect("one whole contact");
+    let swipe = seq::slow(
+        Device::Touch,
+        Offset::new(60.0, 200.0),
+        Offset::new(360.0, 200.0),
+    );
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "PageView / buttons beside it",
-        tight(500.0, 300.0),
+        WindowSpec::new(500, 300),
         swipe,
         mount,
     ));
@@ -1732,11 +1732,13 @@ pub(crate) fn unfulfilled_companion_alternatives_are_reported() {
         let link = CompanionLink::<PageIntent>::new();
         let controller = PageController::new();
         let ((), log) = flui_testing::log_capture::capture(|| {
-            let mut laid = lay_out(
+            let mut t = in_window(
                 buttons_over_pager(&link, &controller, buttons, buttons_first),
-                tight(500.0, 300.0),
+                500,
+                300,
             );
-            laid.pump();
+            t.pump();
+            t.finish();
         });
         log.records()
             .iter()

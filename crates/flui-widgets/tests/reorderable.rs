@@ -6,15 +6,6 @@
 //!
 //! One fixture, a shelf, holds them: an overlay for the drag's feedback over
 //! a list of named rows the app moves in its model.
-//!
-//! The drags, their previews and the rows' motion are played through the scenario tester.
-//! These stay on the frame loop of the old harness, each for what it asks that the tester's
-//! protocol does not name:
-//!
-//! - `the_move_commands_move_a_row_and_announce_it` and
-//!   `moving_a_row_to_the_end_of_a_long_list_keeps_its_focus` invoke a custom action of a row
-//!   by its label and read the polite announcement of the move;
-//! - `reorderable_list` runs `assert_gesture_alternatives`, which mounts its subject itself.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,13 +17,13 @@ use flui_painting::styling::Color;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ActionSequence;
 use flui_rendering::layout::Mounted;
 use flui_semantics::Urgency;
 use flui_testing::a11y::{A11yTree, Action, ActionData, ActionRequest, NodeId, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::{MouseScript, PointerScript};
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_testing::widgets::SharedSignal;
@@ -45,7 +36,7 @@ use flui_widgets::{
     SizedBox, Text,
 };
 
-use crate::common::{LaidOut, lay_out, texts_at, tight};
+use crate::common::texts_at;
 
 /// A row's height; the list is 400 wide, and the default handle sits at
 /// each row's leading end.
@@ -144,13 +135,6 @@ impl Shelf {
             Desk(self.clone()),
             TestWindow::new(WindowSpec::new(400, 200)),
         )
-    }
-
-    /// The shelf laid out by the old harness, for the tests the module names.
-    fn laid_out(&self) -> LaidOut {
-        let mut laid = lay_out(Desk(self.clone()), tight(400.0, 200.0));
-        laid.pump();
-        laid
     }
 }
 
@@ -356,16 +340,16 @@ fn mouse_drag(t: &mut Tester, from: (f64, f64), to: (f64, f64)) -> HeldPointer {
     mouse
 }
 
-/// Pump the old harness past every motion a move starts: the rows' 250 ms slides.
-fn settle(laid: &mut LaidOut) {
+/// The frames of every motion a move starts: the rows' 250 ms slides.
+fn settle(t: &mut Tester) {
     for _ in 0..24 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
 }
 
-fn press(laid: &LaidOut, activator: &SingleActivator) {
+fn press(t: &mut Tester, activator: &SingleActivator) {
     for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
-        laid.dispatch_key(
+        t.platform().key(
             KeyEvent::new(
                 state,
                 activator.trigger().clone(),
@@ -390,8 +374,8 @@ fn names_row(tree: &A11yTree, node: NodeId, row: &str) -> bool {
 }
 
 /// The node of the row named `row` offering `label`, and the action's id.
-fn row_action(laid: &LaidOut, row: &str, label: &str) -> Option<(NodeId, i32)> {
-    let tree = laid.a11y_tree()?;
+fn row_action(t: &mut Tester, row: &str, label: &str) -> Option<(NodeId, i32)> {
+    let tree = t.platform().accessibility_tree();
     tree.nodes().find_map(|node| {
         let action = node
             .raw()
@@ -403,42 +387,44 @@ fn row_action(laid: &LaidOut, row: &str, label: &str) -> Option<(NodeId, i32)> {
 }
 
 /// Invoke `label` on the row named `row`, as assistive technology does.
-fn custom_action(laid: &mut LaidOut, row: &str, label: &str) {
+fn custom_action(t: &mut Tester, row: &str, label: &str) {
     let (target, id) =
-        row_action(laid, row, label).unwrap_or_else(|| panic!("row {row:?} offers no {label:?}"));
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::CustomAction,
-        target_tree: TreeId::ROOT,
-        target_node: target,
-        data: Some(ActionData::CustomAction(id)),
-    })
-    .expect("the custom action is delivered");
+        row_action(t, row, label).unwrap_or_else(|| panic!("row {row:?} offers no {label:?}"));
+    t.platform()
+        .accessibility_action(ActionRequest {
+            action: Action::CustomAction,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: Some(ActionData::CustomAction(id)),
+        })
+        .expect("the custom action is delivered");
 }
 
 /// Tab into the list, whose one Tab stop is its remembered row, then walk
 /// its rows with the arrow keys until the row named `row` offering `label`
 /// has focus.
-fn focus_row(laid: &mut LaidOut, row: &str, label: &str) {
-    press(laid, &SingleActivator::named(NamedKey::Tab));
-    laid.pump();
+fn focus_row(t: &mut Tester, row: &str, label: &str) {
+    press(t, &SingleActivator::named(NamedKey::Tab));
+    t.pump();
     for _ in 0..32 {
-        let focused = row_action(laid, row, label).is_some_and(|(node, _)| {
-            laid.a11y_tree()
-                .and_then(|tree| tree.focus().map(|focus| focus.id() == node))
-                .unwrap_or(false)
+        let focused = row_action(t, row, label).is_some_and(|(node, _)| {
+            t.platform()
+                .accessibility_tree()
+                .focus()
+                .is_some_and(|focus| focus.id() == node)
         });
         if focused {
             return;
         }
-        press(laid, &SingleActivator::named(NamedKey::ArrowDown));
-        laid.pump();
+        press(t, &SingleActivator::named(NamedKey::ArrowDown));
+        t.pump();
     }
     panic!("row {row:?} offering {label:?} never took focus");
 }
 
-fn polite(laid: &LaidOut) -> Option<String> {
-    laid.a11y_tree()
-        .expect("semantics enabled")
+fn polite(t: &mut Tester) -> Option<String> {
+    t.platform()
+        .accessibility_tree()
         .announcement(Urgency::Polite)
         .map(str::to_owned)
 }
@@ -719,57 +705,64 @@ pub(crate) fn a_list_that_turns_horizontal_drags_along_its_new_axis() {
 /// row now.
 pub(crate) fn the_move_commands_move_a_row_and_announce_it() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
-    let mut laid = shelf.laid_out();
-    laid.enable_semantics();
-    laid.pump();
+    let mut t = shelf.show();
+    t.pump();
     assert!(
-        row_action(&laid, "a", "Move up").is_none(),
+        row_action(&mut t, "a", "Move up").is_none(),
         "the first row has no Move up"
     );
     assert!(
-        row_action(&laid, "d", "Move down").is_none(),
+        row_action(&mut t, "d", "Move down").is_none(),
         "the last row has no Move down"
     );
 
-    focus_row(&mut laid, "b", "Move down");
-    press(&laid, &SingleActivator::named(NamedKey::ArrowDown).alt());
-    settle(&mut laid);
+    focus_row(&mut t, "b", "Move down");
+    press(&mut t, &SingleActivator::named(NamedKey::ArrowDown).alt());
+    settle(&mut t);
     assert_eq!(shelf.moves(), [(1, 2, ReorderCause::Command)]);
     assert_eq!(shelf.items(), strings(&["a", "c", "b", "d"]));
-    assert_eq!(polite(&laid).as_deref(), Some("Moved b to position 3 of 4"));
+    assert_eq!(
+        polite(&mut t).as_deref(),
+        Some("Moved b to position 3 of 4")
+    );
 
-    custom_action(&mut laid, "a", "Move to the end");
-    settle(&mut laid);
+    custom_action(&mut t, "a", "Move to the end");
+    settle(&mut t);
     assert_eq!(shelf.moves()[1], (0, 3, ReorderCause::Command));
     assert_eq!(shelf.items(), strings(&["c", "b", "d", "a"]));
-    assert_eq!(polite(&laid).as_deref(), Some("Moved a to position 4 of 4"));
+    assert_eq!(
+        polite(&mut t).as_deref(),
+        Some("Moved a to position 4 of 4")
+    );
 
     // Two commands before the next rebuild: each moves the row from where
     // the model has it now, so Alt+Up undoes Alt+Down.
-    focus_row(&mut laid, "b", "Move down");
-    press(&laid, &SingleActivator::named(NamedKey::ArrowDown).alt());
-    press(&laid, &SingleActivator::named(NamedKey::ArrowUp).alt());
-    settle(&mut laid);
+    focus_row(&mut t, "b", "Move down");
+    press(&mut t, &SingleActivator::named(NamedKey::ArrowDown).alt());
+    press(&mut t, &SingleActivator::named(NamedKey::ArrowUp).alt());
+    settle(&mut t);
     assert_eq!(
         shelf.moves()[2..],
         [(1, 2, ReorderCause::Command), (2, 1, ReorderCause::Command)]
     );
     assert_eq!(shelf.items(), strings(&["c", "b", "d", "a"]));
 
+    t.finish();
+
     // The first row binds Alt+Up too: after Alt+Down it is no longer first.
     let shelf = Shelf::new(&["a", "b", "c"]);
-    let mut laid = shelf.laid_out();
-    laid.enable_semantics();
-    laid.pump();
-    focus_row(&mut laid, "a", "Move down");
-    press(&laid, &SingleActivator::named(NamedKey::ArrowDown).alt());
-    press(&laid, &SingleActivator::named(NamedKey::ArrowUp).alt());
-    settle(&mut laid);
+    let mut t = shelf.show();
+    t.pump();
+    focus_row(&mut t, "a", "Move down");
+    press(&mut t, &SingleActivator::named(NamedKey::ArrowDown).alt());
+    press(&mut t, &SingleActivator::named(NamedKey::ArrowUp).alt());
+    settle(&mut t);
     assert_eq!(
         shelf.moves(),
         [(0, 1, ReorderCause::Command), (1, 0, ReorderCause::Command)]
     );
     assert_eq!(shelf.items(), strings(&["a", "b", "c"]));
+    t.finish();
 }
 
 /// A dragged row scrolled out of the built band keeps its drag: resting at
@@ -833,17 +826,16 @@ pub(crate) fn a_long_press_on_selectable_text_selects_and_the_handle_still_drags
 /// list brings it into view at its new place and focus follows its key.
 pub(crate) fn moving_a_row_to_the_end_of_a_long_list_keeps_its_focus() {
     let shelf = Shelf::numbered(10_000);
-    let mut laid = shelf.laid_out();
-    laid.enable_semantics();
-    laid.pump();
-    focus_row(&mut laid, "0", "Move to the end");
-    press(&laid, &SingleActivator::named(NamedKey::End).alt());
-    settle(&mut laid);
+    let mut t = shelf.show();
+    t.pump();
+    focus_row(&mut t, "0", "Move to the end");
+    press(&mut t, &SingleActivator::named(NamedKey::End).alt());
+    settle(&mut t);
     assert_eq!(shelf.moves(), [(0, 9_999, ReorderCause::Command)]);
-    let focused = laid
-        .a11y_tree()
-        .and_then(|tree| tree.focus().map(|node| names_row(&tree, node.id(), "0")));
+    let tree = t.platform().accessibility_tree();
+    let focused = tree.focus().map(|node| names_row(&tree, node.id(), "0"));
     assert_eq!(focused, Some(true), "focus stayed on the moved row");
+    t.finish();
 }
 
 // --- Input-path matrix --------------------------------------------------------------------------
@@ -863,19 +855,13 @@ fn middle_row_alternatives() -> GestureAlternatives {
 
 /// The gesture of "Move to the start": the middle row's handle dragged onto
 /// the first row.
-fn drag_the_middle_row_to_the_start() -> PointerScript {
+fn drag_the_middle_row_to_the_start() -> ActionSequence {
     let (x, y) = row_at(1, HANDLE_X);
     let (_, top) = row_at(0, HANDLE_X);
-    MouseScript::new("the middle row's handle onto the first row")
-        .press(Offset::new(x, y))
-        .wait(Duration::from_millis(16))
-        .move_to(Offset::new(x, y - 15.0))
-        .wait(Duration::from_millis(16))
-        .move_to(Offset::new(x, top))
-        .wait(Duration::from_millis(16))
-        .release()
-        .build()
-        .expect("the drag releases its button")
+    let mouse = Pointer::mouse(point((x, y)))
+        .down()
+        .through(&[point((x, y - 15.0)), point((x, top))]);
+    Gesture::new().pointer(mouse.up()).build()
 }
 
 /// Matrix row: `ReorderableList`. Each move of a row is reached by the
@@ -885,7 +871,7 @@ fn drag_the_middle_row_to_the_start() -> PointerScript {
 pub(crate) fn reorderable_list() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ReorderableList",
-        tight(400.0, 200.0),
+        WindowSpec::new(400, 200),
         drag_the_middle_row_to_the_start(),
         || {
             let shelf = Shelf::new(&["a", "b", "c"]);

@@ -272,7 +272,7 @@ fn sheet(color: Color) -> Node {
 /// +&& clips().count() < usize::MAX
 /// ```
 /// ```diff
-/// ../flui-layer/src/layer/crossing.rs
+/// /crates/flui-layer/src/layer/crossing.rs
 /// -.filter(|clip| clip.is_clipping())
 /// ```
 #[test]

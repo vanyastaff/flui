@@ -4,12 +4,12 @@
 //! and writes its part of textures the others share ([`filter_sheet`](super::filter_sheet), ADR-0429 §4).
 
 use flui_foundation::geometry::Rect;
-use flui_painting::paint::ColorLut;
+use flui_painting::paint::{ColorLut, ColorMatrix};
 use smallvec::{SmallVec, smallvec};
 
 use super::{
     blur_plan::{BlurPlan, MAX_PASSES, Texels},
-    command_ir::{ChainStep, FilterFrame, ImageFilterPass, LayerFilter, LayerFilterChain, MorphOp},
+    command_ir::{ChainStep, FilterFrame, ImageFilterPass, MorphOp},
     morph_plan::MorphPlan,
     resample::ResamplePlan,
 };
@@ -33,10 +33,9 @@ pub(crate) enum StepPasses {
     Morph(MorphStep),
     /// One pass.
     Resample(ResamplePlan),
-    /// One pass, over a frame of `size`: up to
-    /// [`MAX_FUSED_COLOR_FILTERS`](super::stage_geometry::MAX_FUSED_COLOR_FILTERS) of them.
-    Color {
-        filters: LayerFilterChain,
+    /// One pass, over a frame of `size`.
+    ColorMatrix {
+        matrix: ColorMatrix,
         size: (u32, u32),
     },
     /// One pass, over a frame of `size`.
@@ -106,8 +105,8 @@ impl StepPlan {
                 (StepPasses::Resample(plan), whole)
             }
             ImageFilterPass::ColorMatrix(matrix) => {
-                let filters = smallvec![LayerFilter::ColorMatrix(*matrix)];
-                return Some(Self::color(filters, step.output));
+                let matrix = *matrix;
+                (StepPasses::ColorMatrix { matrix, size }, whole)
             }
             ImageFilterPass::Lut(lut) => {
                 let lut = lut.clone();
@@ -118,17 +117,6 @@ impl StepPlan {
         Some(Self { passes, makes })
     }
 
-    /// The pass that runs `filters` over `frame`.
-    pub(crate) fn color(filters: LayerFilterChain, frame: FilterFrame) -> Self {
-        Self {
-            passes: StepPasses::Color {
-                filters,
-                size: frame.dim,
-            },
-            makes: Texels::of(frame),
-        }
-    }
-
     /// The size of what each of its passes writes, in order.
     pub(crate) fn sizes(&self) -> SmallVec<[(u32, u32); MAX_PASSES]> {
         match &self.passes {
@@ -137,7 +125,7 @@ impl StepPlan {
                 .collect(),
             StepPasses::Morph(morph) => smallvec![morph.size; morph.plan.passes().len()],
             StepPasses::Resample(plan) => smallvec![plan.size],
-            StepPasses::Color { size, .. } | StepPasses::Lut { size, .. } => smallvec![*size],
+            StepPasses::ColorMatrix { size, .. } | StepPasses::Lut { size, .. } => smallvec![*size],
         }
     }
 
@@ -146,7 +134,7 @@ impl StepPlan {
         match &self.passes {
             StepPasses::Blur(plan) => plan.passes().len(),
             StepPasses::Morph(morph) => morph.plan.passes().len(),
-            StepPasses::Resample(_) | StepPasses::Color { .. } | StepPasses::Lut { .. } => 1,
+            StepPasses::Resample(_) | StepPasses::ColorMatrix { .. } | StepPasses::Lut { .. } => 1,
         }
     }
 
@@ -156,7 +144,7 @@ impl StepPlan {
             StepPasses::Resample(plan) => plan.guard(),
             StepPasses::Blur(_)
             | StepPasses::Morph(_)
-            | StepPasses::Color { .. }
+            | StepPasses::ColorMatrix { .. }
             | StepPasses::Lut { .. } => 0.0,
         }
     }

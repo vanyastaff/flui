@@ -29,6 +29,7 @@ use flui_platform::{
     WindowExecutionState, WindowInsets,
 };
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
+use flui_semantics::SemanticsAnchor;
 use flui_semantics::arguments::WrongArguments;
 use flui_semantics::platform::AccessibilityActionListener;
 use flui_semantics::{ActionOutcome, SemanticsActionInvocation};
@@ -611,6 +612,32 @@ impl TestPlatform<'_, Observed> {
         self.query("platform.accessibility_tree", |host| {
             host.published_a11y_tree(host.primary_window())
                 .expect("BUG: a window with an agent has published its semantics")
+        })
+    }
+
+    /// The nodes a widget names with `anchor` ([`Semantics::anchor`](flui_widgets::Semantics::anchor)),
+    /// by the identifiers [`accessibility_tree`](Self::accessibility_tree) gives them: how a test
+    /// finds the node that stands for a widget and not for a label. Empty while no addressable
+    /// node declares the anchor.
+    #[track_caller]
+    pub fn accessibility_nodes_named_by(&mut self, anchor: &SemanticsAnchor) -> Vec<NodeId> {
+        self.query("platform.accessibility_nodes_named_by", |host| {
+            let pipeline = host
+                .ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .expect("BUG: a mounted window has a pipeline");
+            pipeline.with(|owner| {
+                owner.semantics_owner().map_or_default(|semantics| {
+                    semantics
+                        .tree()
+                        .iter()
+                        .filter(|(_, node)| node.config().anchors().contains(anchor))
+                        .filter_map(|(_, node)| node.accessibility_id())
+                        .map(|identity| NodeId(identity.as_u64()))
+                        .collect()
+                })
+            })
         })
     }
 

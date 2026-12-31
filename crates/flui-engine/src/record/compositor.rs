@@ -73,10 +73,7 @@ pub(crate) struct SavedLayer {
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
     /// Empty chain = a plain premultiplied composite (the common fast path).
-    /// A non-empty chain is folded left-to-right in `flush_opacity_layer`:
-    /// each filter reads the previous output and writes into a fresh pooled
-    /// texture (ping-pong, ≤2 live textures regardless of chain length N).
-    /// `LayerFilter::ColorMatrix(_)` routes through the color-matrix GPU pass.
+    /// The quad that shows the layer applies the filters of any other, first to last.
     pub(crate) filters: LayerFilterChain,
     /// Image filter (bounds-GROWING) to apply via `DrawItem::Filter` instead of
     /// the normal `DrawItem::OpacityLayer` path.

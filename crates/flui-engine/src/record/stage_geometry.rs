@@ -6,9 +6,6 @@ use flui_painting::paint::DeviceKernel;
 
 use crate::{pixel_space::AttachmentOrigin, record::command_ir::PathShadowOp};
 
-/// Maximum number of consecutive `LayerFilter`s fused into one `ColorChain` pass.
-pub(crate) const MAX_FUSED_COLOR_FILTERS: usize = 8;
-
 /// The deviation in texels past which a path shadow's tile takes a coarser texel, along an axis the
 /// blur does not lean across. A leaning blur's is that of its shorter way through the axis.
 pub(crate) const MAX_SIGMA_TEXELS: f32 = 8.0;
@@ -16,12 +13,6 @@ pub(crate) const MAX_SIGMA_TEXELS: f32 = 8.0;
 /// The longest deviation in texels of a pass along a leaning blur's line. A texel is then at most
 /// that share of the blur's length, which is all it can soften the blur by across the line.
 pub(crate) const MAX_LINE_SIGMA_TEXELS: f64 = 24.0;
-
-/// Number of render passes `layer_chain` / `fold_layer_filter_chain` emits for
-/// `filter_count` consecutive `LayerFilter`s.
-pub(crate) const fn fused_pass_count(filter_count: usize) -> usize {
-    filter_count.div_ceil(MAX_FUSED_COLOR_FILTERS)
-}
 
 /// One pass of a path shadow's blur: a Gaussian over texels one `step` apart.
 #[derive(Clone, Copy, Debug, PartialEq)]

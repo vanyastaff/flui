@@ -391,13 +391,12 @@ impl PrintedIr {
         self.line(
             depth,
             format_args!(
-                "Layer opacity={} {:?} bounds={:?} content={:?} coloring={:?} filters={:?} \
+                "Layer opacity={} {:?} bounds={:?} content={:?} filters={:?} \
                  clip={:?} half={:?} shown_as={:?} shared={:?}",
                 layer.opacity,
                 layer.blend,
                 layer.bounds,
                 layer.content,
-                layer.coloring,
                 layer.filters,
                 layer.composite_clip,
                 layer.half,

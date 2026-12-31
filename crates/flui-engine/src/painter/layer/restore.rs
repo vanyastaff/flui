@@ -14,6 +14,7 @@ use crate::record::{
     budget::RecordingBudget,
     command_ir::{DrawItem, DrawSegment, FilterOp, PendingOpacityLayer, RecordError},
     compositor::{ClosedLayer, LayerComposite, ParentRecording},
+    image_source::MOST_QUAD_FILTERS,
 };
 
 /// What a layer recorded: its items, then the segment open when it closed.
@@ -65,12 +66,18 @@ impl LayerContent {
     }
 
     /// Takes the one group of a layer that holds nothing else, where that group filters the same
-    /// `bounds` and changes nothing else: the filters of both then run in one pass.
-    fn take_only_filtered_group(&mut self, bounds: Rect<f64>) -> Option<PendingOpacityLayer> {
+    /// `bounds` and changes nothing else, and one quad has room for its filters and `more`: it applies
+    /// those of both then.
+    fn take_only_filtered_group(
+        &mut self,
+        bounds: Rect<f64>,
+        more: usize,
+    ) -> Option<PendingOpacityLayer> {
         let Some(DrawItem::OpacityLayer(group)) = self.only_item() else {
             return None;
         };
         let filters_alone = !group.filters.is_empty()
+            && group.filters.len() + more <= MOST_QUAD_FILTERS
             && (1.0 - group.opacity).abs() <= f32::EPSILON
             && group.blend == BlendMode::SrcOver
             && group.composite_clip.is_none()
@@ -281,7 +288,7 @@ impl FramePainter {
         let joined = if composite.filters.is_empty() {
             None
         } else {
-            content.take_only_filtered_group(boxes.bounds)
+            content.take_only_filtered_group(boxes.bounds, composite.filters.len())
         };
         let (items, final_segment, filters) = if let Some(mut inner) = joined {
             self.park_unused(content.last);
@@ -297,7 +304,6 @@ impl FramePainter {
             bounds: boxes.bounds,
             content: boxes.content,
             blend: composite.group.blend(),
-            coloring: None,
             filters,
             composite_clip: composite.clip,
             half: composite.half,

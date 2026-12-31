@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 use crate::{
     device::pipeline_device::PipelineDevice,
     filters::{
-        blur::BlurPipeline, color_chain::ColorChainPipeline, lut::LutPipeline,
+        blur::BlurPipeline, color_matrix::ColorMatrixPipeline, lut::LutPipeline,
         morphology::MorphologyPipeline, pass::filter_sampler, resample::ResamplePipeline,
     },
 };
@@ -19,7 +19,7 @@ use crate::{
 pub(crate) struct PassSet {
     surface_format: wgpu::TextureFormat,
     sampler: wgpu::Sampler,
-    color_chain: OnceCell<ColorChainPipeline>,
+    color_matrix: OnceCell<ColorMatrixPipeline>,
     morphology: OnceCell<MorphologyPipeline>,
     resample: OnceCell<ResamplePipeline>,
     blur: OnceCell<BlurPipeline>,
@@ -30,7 +30,7 @@ pub(crate) struct PassSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FilterKind {
     Blur,
-    ColorChain,
+    ColorMatrix,
     Lut,
     Morphology,
     Resample,
@@ -41,7 +41,7 @@ impl FilterKind {
     pub(crate) const ALL: [Self; 5] = [
         Self::Blur,
         Self::Resample,
-        Self::ColorChain,
+        Self::ColorMatrix,
         Self::Morphology,
         Self::Lut,
     ];
@@ -53,7 +53,7 @@ impl PassSet {
         Self {
             surface_format,
             sampler: filter_sampler(device),
-            color_chain: OnceCell::new(),
+            color_matrix: OnceCell::new(),
             morphology: OnceCell::new(),
             resample: OnceCell::new(),
             blur: OnceCell::new(),
@@ -75,10 +75,10 @@ pub(crate) struct Filters<'a> {
 }
 
 impl<'a> Filters<'a> {
-    pub(crate) fn color_chain(self) -> &'a ColorChainPipeline {
+    pub(crate) fn color_matrix(self) -> &'a ColorMatrixPipeline {
         let Self { gpu, set } = self;
-        set.color_chain
-            .get_or_init(|| ColorChainPipeline::new(gpu, set.surface_format))
+        set.color_matrix
+            .get_or_init(|| ColorMatrixPipeline::new(gpu, set.surface_format))
     }
 
     pub(crate) fn morphology(self) -> &'a MorphologyPipeline {
@@ -109,7 +109,7 @@ impl<'a> Filters<'a> {
     pub(crate) fn find(self, kind: FilterKind) {
         match kind {
             FilterKind::Blur => _ = self.blur(),
-            FilterKind::ColorChain => _ = self.color_chain(),
+            FilterKind::ColorMatrix => _ = self.color_matrix(),
             FilterKind::Lut => _ = self.lut(),
             FilterKind::Morphology => _ = self.morphology(),
             FilterKind::Resample => _ = self.resample(),

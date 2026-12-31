@@ -16,6 +16,7 @@ use smallvec::SmallVec;
 use crate::{
     record::effects::GradientStop,
     record::glyph_quad::GlyphInstance,
+    record::image_source::{ImageColoring, QuadFilter},
     record::ink::PixelBox,
     record::instancing::{
         ArcInstance, EllipticalRectInstance, InstanceBatch, LinearGradientInstance,
@@ -1759,9 +1760,9 @@ pub(crate) struct BackdropOp {
     /// The filter's device passes, in the order they run over the one copy
     /// of the backdrop (ADR-0468); inline for the usual single step.
     pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
-    /// What its quad does to the texels the chain makes: the matrix of colours that ended the chain, of a pane drawn
+    /// What its quad does to the texels the chain makes: the matrices of colours that ended the chain, of a pane drawn
     /// over what is there with no lens, whose shader reads no filter.
-    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
+    pub(crate) coloring: Option<Box<ImageColoring<QuadFilter>>>,
     pub(crate) blend: BlendMode,
     /// How the pane bends what it shows, if it is one of glass. It is then drawn over what is there,
     /// whatever `blend` says.
@@ -1831,9 +1832,9 @@ impl BackdropOp {
 ///
 /// Created by [`crate::painter::FramePainter::restore_layer`] when opacity < 1.0.
 /// During [`crate::painter::FramePainter::render`], the contained segments are
-/// flushed into the content transient the frame graph bound to its stage, its
-/// filter chain runs, and the last texture is composited onto
-/// its attachment with the layer opacity applied as tint alpha (ADR-0429).
+/// flushed into the content transient the frame graph bound to its stage, and the
+/// quad that composites it onto its attachment applies the layer's filters and then
+/// its opacity as tint alpha (ADR-0429).
 // Nested draw payloads are not debug-derived.
 pub(crate) struct PendingOpacityLayer {
     /// Draw items accumulated between save_layer and restore_layer
@@ -1856,14 +1857,10 @@ pub(crate) struct PendingOpacityLayer {
     /// the paint's mode, Porter-Duff or advanced, for `saveLayer` with an
     /// explicit one.
     pub(crate) blend: BlendMode,
-    /// The last of its filters, where the quad that shows it applies them (`record::layer_share`).
-    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
-    /// Color-filter chain applied to the rendered layer before compositing.
+    /// The colour filters of the layer, which the quad that shows it applies first to last (ADR-0429 §4): at most
+    /// [`MOST_QUAD_FILTERS`](crate::record::image_source::MOST_QUAD_FILTERS).
     ///
-    /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time. Empty chain =
-    /// plain premultiplied composite (the common fast path). Folded left-to-right
-    /// in `flush_opacity_layer`, each filter into the step the frame graph
-    /// bound to it (ADR-0429).
+    /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time.
     pub(crate) filters: LayerFilterChain,
     /// The SDF clip applied to this layer's COMPOSITE: a
     /// `Clip::AntiAliasWithSaveLayer` layer's clip, or the clip a
