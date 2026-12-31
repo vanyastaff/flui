@@ -1311,7 +1311,10 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
     fn did_update_view(&mut self, old: &InteractiveNode, new: &InteractiveNode) {
         let mut failure = FirstPanic::new();
         failure.contain(|| {
-            self.tap.set(new.live_tap(), new.states.as_ref());
+            // Keep `self.tap` pointing at the outgoing controller while
+            // retiring recognizers so any `on_tap_cancel` clears its
+            // `contact_pressed` flag before state migrates to `new.states`.
+            self.tap.set(new.live_tap(), self.states.as_ref());
             self.recognizers.update(self.tap.factory().as_slice());
         });
         // A view that declares what the old one did keeps the chain the
@@ -1361,6 +1364,7 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
             }
         }
         self.states.clone_from(&new.states);
+        self.tap.set(new.live_tap(), self.states.as_ref());
         self.enabled = new.enabled;
         self.operable = new.operable();
         failure.contain(|| self.write_states(carried));

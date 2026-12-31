@@ -30,6 +30,7 @@ mod contracts;
 mod creation_site;
 mod frame_partitions;
 mod gesture_alternatives;
+mod gesture_input_regressions;
 mod gesture_settings;
 mod inline_content;
 mod interactive_viewer;

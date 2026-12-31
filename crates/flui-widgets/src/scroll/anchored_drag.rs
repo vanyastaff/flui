@@ -996,6 +996,8 @@ impl<K: Copy + Eq + 'static> AnchoredDragState<K> {
         haptics: Rc<RefCell<Option<HapticsHandle>>>,
         pipeline: Rc<RefCell<Option<WeakPipelineCell>>>,
     ) -> Self {
+        let plane = PlaneSource::default();
+        plane.set_pipeline(pipeline.borrow().clone());
         Self {
             motion: motion_hook(Rc::downgrade(&controller.inner), Rc::clone(&haptics)),
             physics: Rc::new(ClampingScrollPhysics::new()),
@@ -1009,7 +1011,7 @@ impl<K: Copy + Eq + 'static> AnchoredDragState<K> {
             haptics,
             pipeline,
             node: RefCell::new(None),
-            plane: PlaneSource::default(),
+            plane,
             offset: Rc::new(ProxyAnimation::new(Rc::new(ConstantAnimation::new(
                 Offset::ZERO,
             )))),
