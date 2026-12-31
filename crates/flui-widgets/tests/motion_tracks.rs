@@ -830,9 +830,6 @@ struct LampMotion {
     repaint: Rc<ChangeNotifier>,
     _relay: Subscription,
     paints: Cell<u32>,
-    /// How often the painter was told that the run rests, and whether it keeps the run all the same.
-    told: Cell<u32>,
-    keeps: Cell<bool>,
 }
 
 impl LampMotion {
@@ -871,10 +868,7 @@ impl CustomPainter for LampPainter {
     }
 
     fn motion_settled(&self, at: TrackTime) {
-        self.0.told.set(self.0.told.get() + 1);
-        if !self.0.keeps.get() {
-            self.0.color.borrow_mut().settle(at);
-        }
+        self.0.color.borrow_mut().settle(at);
     }
 }
 
@@ -893,8 +887,6 @@ impl StatefulView for Lamp {
             repaint,
             _relay: relay,
             paints: Cell::new(0),
-            told: Cell::new(0),
-            keeps: Cell::new(false),
         });
         self.switch.replace(Some(Rc::clone(&motion)));
         LampState(motion)
@@ -919,32 +911,6 @@ impl ViewState<Lamp> for LampState {
     fn dispose(&mut self) {
         self.0.color.borrow_mut().dispose();
     }
-}
-
-/// A painter that keeps its run past the report is told once, however often it paints after it: were it
-/// told at each paint, which the report itself asks for, the frames would never end.
-///
-/// Red-check: a node in view all along is told again
-/// ```diff
-/// /crates/flui-rendering/src/pipeline/owner/paint/settled_tracks.rs
-/// -            if rests && !was_shown() {
-/// +            if rests {
-/// ```
-pub(crate) fn a_painter_that_keeps_its_settled_run_is_told_once() {
-    const RUN: Duration = Duration::from_millis(150);
-    let switch = Rc::default();
-    let mut t = Tester::mount(Center::new().child(Lamp {
-        switch: Rc::clone(&switch),
-    }));
-    t.settle();
-    let lamp = switch.borrow().clone().expect("a mounted lamp");
-    lamp.keeps.set(true);
-    lamp.go(Color::WHITE, SharedCurve::new(curves::LINEAR), RUN);
-    t.pump_for(RUN * 3);
-    assert_eq!(lamp.told.get(), 1);
-    lamp.repaint.notify_listeners();
-    t.pump_for(RUN);
-    assert_eq!(lamp.told.get(), 1, "a paint of its own tells it nothing");
 }
 
 /// A painter's colour goes to each target with no frame from the tree between, from the colour

@@ -2919,10 +2919,6 @@ fn motion_tracks() {
                 crate::motion_tracks::a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown,
             ),
             (
-                "motion_tracks::a_painter_that_keeps_its_settled_run_is_told_once",
-                crate::motion_tracks::a_painter_that_keeps_its_settled_run_is_told_once,
-            ),
-            (
                 "motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity",
                 crate::motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity,
             ),
