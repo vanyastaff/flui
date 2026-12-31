@@ -1770,9 +1770,10 @@ pixel is told by. A new draw or effect layer is a `Shape` or an `Under` of the m
 bare host) gives an `A11yTree` of AccessKit nodes, as the window handed it to the platform's adapter,
 so a test and a screen reader cannot disagree. Query by role or label rather than by node index.
 `t.platform().accessibility_action(request)` asks one of its nodes for an action, a custom one
-included, and answers what came of it. A test of what a user does finds its element with
-`Tester::read` and acts with `Tester::semantics_action`: the tree is for what a
-`Node` has no word for (a live region, a placeholder, an invalid state, a custom action).
+included, and answers what came of it; `resolve_accessibility_action` and `run_accessibility_action`
+put time between the two. `move_assistive_focus` moves the reader's cursor. A test of what a user
+does finds its element with `Tester::read` and acts with `Tester::semantics_action`: the tree is for
+what a `Node` has no word for (a live region, a placeholder, an invalid state, a custom action).
 
 Real screen readers read an app in `crates/flui-driver/tests/`: the scenario app's form is filled
 in by ear (`spoken::fill_in_the_form`), the same steps with Orca and with NVDA. Nobody listens:

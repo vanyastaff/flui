@@ -17,7 +17,7 @@ pub(crate) mod intent_tests {
     use flui_widgets::SizedBox;
     use flui_widgets::{Actions, CallbackAction, Focus, Intent, Shortcuts, SingleActivator};
 
-    use crate::common::harness::mount;
+    use flui_testing::scenario::Tester;
 
     struct SaveIntent;
     impl Intent for SaveIntent {}
@@ -49,7 +49,7 @@ pub(crate) mod intent_tests {
         let field = FocusNode::with_debug_label("intent-field");
 
         let saves_for_action = Arc::clone(&saves);
-        let harness = mount(
+        let mut t = Tester::mount(
             Actions::new(
                 Shortcuts::new(Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&field)))
                     .shortcut(SingleActivator::character("s").control(), SaveIntent),
@@ -58,22 +58,15 @@ pub(crate) mod intent_tests {
                 saves_for_action.fetch_add(1, Ordering::SeqCst);
             })),
         );
-        let manager = harness.focus_manager();
         let _ = field.request_focus();
 
-        assert!(
-            manager.dispatch_key_event(&ctrl_s()).is_handled(),
-            "consumed"
-        );
+        assert!(t.platform().key(ctrl_s()), "consumed");
         assert_eq!(saves.load(Ordering::SeqCst), 1, "the action ran");
 
         // Bare "s" does not match the activator: unhandled, nothing runs.
-        assert!(
-            !manager
-                .dispatch_key_event(&ctrl_s().with_modifiers(Modifiers::NONE))
-                .is_handled()
-        );
+        assert!(!t.platform().key(ctrl_s().with_modifiers(Modifiers::NONE)));
         assert_eq!(saves.load(Ordering::SeqCst), 1);
+        t.finish();
     }
 
     /// Complete character strings resolve through the primary focus's action
@@ -86,7 +79,7 @@ pub(crate) mod intent_tests {
             let saves_for_action = Rc::clone(&saves);
             // The action is below Shortcuts: only the focused field sees its
             // chain, so resolving at the shortcut node cannot run it.
-            let harness = mount(
+            let mut t = Tester::mount(
                 Shortcuts::new(
                     Actions::new(
                         Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&field)),
@@ -104,7 +97,6 @@ pub(crate) mod intent_tests {
                     SaveIntent,
                 ),
             );
-            let manager = harness.focus_manager();
             let _ = field.request_focus();
             assert!(
                 field.has_primary_focus(),
@@ -121,9 +113,8 @@ pub(crate) mod intent_tests {
                 .with_modifiers(Modifiers::CONTROL)
             };
             assert!(
-                manager
-                    .dispatch_key_event(&event(KeyState::Down(KeyPress::First), character))
-                    .is_handled(),
+                t.platform()
+                    .key(event(KeyState::Down(KeyPress::First), character)),
                 "{character:?}: the complete character invokes its action"
             );
             assert_eq!(saves.get(), 1, "{character:?}: the focused action ran");
@@ -145,7 +136,7 @@ pub(crate) mod intent_tests {
                 ),
             ] {
                 assert!(
-                    !manager.dispatch_key_event(&rejected).is_handled(),
+                    !t.platform().key(rejected),
                     "{character:?}: {case} is not consumed"
                 );
                 assert_eq!(
@@ -156,12 +147,12 @@ pub(crate) mod intent_tests {
             }
 
             assert!(
-                manager
-                    .dispatch_key_event(&event(KeyState::Down(KeyPress::First), character))
-                    .is_handled(),
+                t.platform()
+                    .key(event(KeyState::Down(KeyPress::First), character)),
                 "{character:?}: the next matching press still reaches the action"
             );
             assert_eq!(saves.get(), 2, "{character:?}: the next action ran");
+            t.finish();
         }
     }
 }
@@ -183,7 +174,7 @@ pub(crate) mod tab_tests {
     use flui_widgets::{Focus, FocusScope};
     use flui_widgets::{Positioned, SizedBox, Stack};
 
-    use crate::common::harness::mount;
+    use flui_testing::scenario::Tester;
 
     fn tab(shift: bool) -> KeyEvent {
         KeyEvent::new(
@@ -250,7 +241,7 @@ pub(crate) mod tab_tests {
                 .boxed()
         };
 
-        let harness = mount(FocusScope::with_external_node(
+        let mut t = Tester::mount(FocusScope::with_external_node(
             Rc::clone(&scope),
             Stack::new(vec![
                 field(0.0, &left),
@@ -258,22 +249,15 @@ pub(crate) mod tab_tests {
                 field(40.0, &right),
             ]),
         ));
-        let manager = harness.focus_manager();
         let _ = left.request_focus();
 
-        assert!(
-            manager.dispatch_key_event(&tab(false)).is_handled(),
-            "Tab is consumed"
-        );
+        assert!(t.platform().key(tab(false)), "Tab is consumed");
         assert!(
             middle.has_primary_focus(),
             "Tab moved the focus to the next node in reading order"
         );
 
-        assert!(
-            manager.dispatch_key_event(&tab(true)).is_handled(),
-            "Shift+Tab too"
-        );
+        assert!(t.platform().key(tab(true)), "Shift+Tab too");
         assert!(left.has_primary_focus(), "and it stepped back");
 
         // Begin inside the order so the outgoing-policy assertion does not
@@ -285,7 +269,7 @@ pub(crate) mod tab_tests {
             scope: Rc::downgrade(&scope),
             retired: Rc::clone(&retired),
         }));
-        assert!(manager.dispatch_key_event(&tab(false)).is_handled());
+        assert!(t.platform().key(tab(false)));
         assert!(
             left.has_primary_focus(),
             "the current key uses the outgoing reverse reading-order policy"
@@ -294,11 +278,12 @@ pub(crate) mod tab_tests {
             retired.get(),
             "policy destruction can reenter the same scope"
         );
-        assert!(manager.dispatch_key_event(&tab(false)).is_handled());
+        assert!(t.platform().key(tab(false)));
         assert!(
             middle.has_primary_focus(),
             "the next key uses the replacement reading-order policy"
         );
+        t.finish();
     }
 
     #[derive(Debug)]
@@ -428,7 +413,7 @@ pub(crate) mod tab_tests {
                     .into_view()
                     .boxed()
             };
-            let harness = mount(FocusScope::with_external_node(
+            let mut t = Tester::mount(FocusScope::with_external_node(
                 Rc::clone(&scope),
                 Stack::new(vec![
                     field(0.0, &left),
@@ -436,7 +421,6 @@ pub(crate) mod tab_tests {
                     field(40.0, &right),
                 ]),
             ));
-            let manager = harness.focus_manager();
             let _ = left.request_focus();
 
             let policy_drops = Rc::new(Cell::new(0));
@@ -460,9 +444,7 @@ pub(crate) mod tab_tests {
                 },
             }));
 
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
-                manager.dispatch_key_event(&tab(false)).is_handled()
-            }));
+            let outcome = catch_unwind(AssertUnwindSafe(|| t.platform().key(tab(false))));
             let payload = outcome.expect_err("the first traversal failure propagates");
             assert_eq!(
                 flui_foundation::panic::payload_text(payload.as_ref()),
@@ -479,13 +461,14 @@ pub(crate) mod tab_tests {
                 left.has_primary_focus(),
                 "the failed sort published no focus step"
             );
-            assert!(manager.dispatch_key_event(&tab(false)).is_handled());
+            assert!(t.platform().key(tab(false)));
             assert!(
                 middle.has_primary_focus(),
                 "the replacement policy serves the next key"
             );
-            assert!(manager.dispatch_key_event(&tab(true)).is_handled());
+            assert!(t.platform().key(tab(true)));
             assert!(left.has_primary_focus());
+            t.finish_unchecked("the sort that panicked went through the tester");
         }
     }
 }
@@ -502,7 +485,7 @@ pub(crate) mod activation_tests {
     use flui_widgets::SizedBox;
     use flui_widgets::{Actions, ActivateIntent, CallbackAction, Focus};
 
-    use crate::common::harness::mount;
+    use flui_testing::scenario::Tester;
 
     fn key_down(key: Key) -> KeyEvent {
         KeyEvent::new(
@@ -545,34 +528,30 @@ pub(crate) mod activation_tests {
         let runs = Rc::new(Cell::new(0));
         let button = FocusNode::with_debug_label("button");
         let counted = Rc::clone(&runs);
-        let harness = mount(
+        let mut t = Tester::mount(
             Actions::new(Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(&button)))
                 .action(CallbackAction::new(move |_ctx, _: &ActivateIntent| {
                     counted.set(counted.get() + 1);
                 })),
         );
-        let manager = harness.focus_manager();
         let _ = button.request_focus();
 
         for key in [Key::Named(NamedKey::Enter), Key::Named(NamedKey::Select)] {
             assert!(
-                manager
-                    .dispatch_key_event(&key_down(key.clone()))
-                    .is_handled(),
+                t.platform().key(key_down(key.clone())),
                 "{key:?} is consumed"
             );
-            let _ = manager.dispatch_key_event(&key_up(key));
+            let _ = t.platform().key(key_up(key));
         }
         // Space activates on its release.
-        let _ = manager.dispatch_key_event(&key_down(Key::character(" ")));
+        let _ = t.platform().key(key_down(Key::character(" ")));
         assert_eq!(runs.get(), 2, "Space's key-down does not activate");
         assert!(
-            manager
-                .dispatch_key_event(&key_up(Key::character(" ")))
-                .is_handled(),
+            t.platform().key(key_up(Key::character(" "))),
             "Space's release is consumed"
         );
         assert_eq!(runs.get(), 3, "each key activated the control once");
+        t.finish();
     }
 }
 
@@ -593,8 +572,8 @@ pub(crate) mod event_context_tests {
         Actions, CallbackAction, CallbackShortcuts, Focus, Intent, Shortcuts, SingleActivator,
     };
 
-    use crate::common::harness::{Harness, mount};
     use crate::common::{ProbeSignals, SignalProbe};
+    use flui_testing::scenario::Tester;
 
     struct SaveIntent;
     impl Intent for SaveIntent {}
@@ -613,12 +592,9 @@ pub(crate) mod event_context_tests {
         Focus::new(SizedBox::new(10.0, 10.0)).focus_node(Rc::clone(node))
     }
 
-    fn press_ctrl_s(harness: &Harness, node: &Rc<FocusNode>) -> bool {
+    fn press_ctrl_s(t: &mut Tester, node: &Rc<FocusNode>) -> bool {
         let _ = node.request_focus();
-        harness
-            .focus_manager()
-            .dispatch_key_event(&ctrl_s())
-            .is_handled()
+        t.platform().key(ctrl_s())
     }
 
     pub(crate) fn callback_shortcut_writes_a_signal_and_rebuilds_its_reader() {
@@ -630,15 +606,13 @@ pub(crate) mod event_context_tests {
                     count.update(ctx, |n| *n += 1)
                 })
         });
-        let mut harness = mount(probe.view());
+        let mut t = Tester::mount(probe.view());
 
-        assert!(
-            press_ctrl_s(&harness, &node),
-            "the binding consumed the key"
-        );
+        assert!(press_ctrl_s(&mut t, &node), "the binding consumed the key");
         assert_eq!(probe.value(), Ok(1), "the write landed at dispatch");
-        harness.tick();
+        t.pump();
         assert_eq!(probe.reads(), [0, 1], "and the reader rebuilt once");
+        t.finish();
     }
 
     pub(crate) fn a_refused_write_in_a_callback_shortcut_is_reported_not_panicked() {
@@ -650,17 +624,18 @@ pub(crate) mod event_context_tests {
                     released.set(ctx, 1)
                 })
         });
-        let mut harness = mount(probe.view());
+        let mut t = Tester::mount(probe.view());
 
-        let (consumed, log) = flui_testing::log_capture::capture(|| press_ctrl_s(&harness, &node));
+        let (consumed, log) = flui_testing::log_capture::capture(|| press_ctrl_s(&mut t, &node));
 
         assert!(consumed, "the binding still fired");
         assert!(
             log.contains("an event callback's signal write was refused"),
             "the refusal is logged at the dispatch boundary: {log}"
         );
-        harness.tick();
+        t.pump();
         assert_eq!(probe.value(), Ok(0), "other state is intact");
+        t.finish();
     }
 
     pub(crate) fn a_shortcut_action_writes_through_the_key_events_ctx() {
@@ -675,12 +650,13 @@ pub(crate) mod event_context_tests {
                 count.update(ctx, |n| *n += 1)
             }))
         });
-        let mut harness = mount(probe.view());
+        let mut t = Tester::mount(probe.view());
 
-        assert!(press_ctrl_s(&harness, &node), "the action consumed the key");
+        assert!(press_ctrl_s(&mut t, &node), "the action consumed the key");
         assert_eq!(probe.value(), Ok(1));
-        harness.tick();
+        t.pump();
         assert_eq!(probe.reads(), [0, 1], "the reader rebuilt once");
+        t.finish();
     }
 
     pub(crate) fn a_refused_write_in_a_shortcut_action_is_reported_not_panicked() {
@@ -695,17 +671,18 @@ pub(crate) mod event_context_tests {
                 released.set(ctx, 1)
             }))
         });
-        let mut harness = mount(probe.view());
+        let mut t = Tester::mount(probe.view());
 
-        let (consumed, log) = flui_testing::log_capture::capture(|| press_ctrl_s(&harness, &node));
+        let (consumed, log) = flui_testing::log_capture::capture(|| press_ctrl_s(&mut t, &node));
 
         assert!(consumed, "the action still counts as performed");
         assert!(
             log.contains("an event callback's signal write was refused"),
             "the refusal is logged at the dispatch boundary: {log}"
         );
-        harness.tick();
+        t.pump();
         assert_eq!(probe.value(), Ok(0), "other state is intact");
+        t.finish();
     }
 
     /// A closure bound with `let` before it reaches `CallbackAction::new`
@@ -721,10 +698,11 @@ pub(crate) mod event_context_tests {
             )
             .action(CallbackAction::new(save))
         });
-        let harness = mount(probe.view());
+        let mut t = Tester::mount(probe.view());
 
-        assert!(press_ctrl_s(&harness, &node));
+        assert!(press_ctrl_s(&mut t, &node));
         assert_eq!(probe.value(), Ok(9));
+        t.finish();
     }
 }
 
