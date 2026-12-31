@@ -809,6 +809,12 @@ pub(crate) fn type_text(driver: &mut Driver, params: TypeTextParams) -> Result<A
     if let Some(answer) = answered_by_agent::<method::ElementTypeText>(driver, &params, forms)? {
         return Ok(answer);
     }
+    choose_path(
+        driver,
+        params.options.via,
+        Forms::input(false),
+        Player::Driver,
+    )?;
     let within = within(driver, &params.options);
     let aim = aim_by(driver, &params.target, &params.options, within)?;
     let replace = (params.mode == TypeMode::Replace)
@@ -872,6 +878,12 @@ pub(crate) fn press_keys(driver: &mut Driver, params: PressKeysParams) -> Result
     if let Some(answer) = answered_by_agent::<method::ElementPressKeys>(driver, &params, forms)? {
         return Ok(answer);
     }
+    choose_path(
+        driver,
+        params.options.via,
+        Forms::input(false),
+        Player::Driver,
+    )?;
     let sequence = gestures::chords(&params.keys).map_err(|error| invalid_gesture(&error))?;
     if let Some(target) = &params.target {
         let within = within(driver, &params.options);

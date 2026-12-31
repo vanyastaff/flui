@@ -143,10 +143,10 @@ fn event(action: XiAction, source: u16, at: (f64, f64)) -> XiEvent {
     }
 }
 
-fn pointer_events(inputs: Vec<PlatformInput>) -> Vec<PointerEvent> {
+fn pointer_events(inputs: Vec<(Option<NativeSurface>, PlatformInput)>) -> Vec<PointerEvent> {
     inputs
         .into_iter()
-        .map(|input| match input {
+        .map(|(_, input)| match input {
             PlatformInput::Pointer(event) => event,
             other => panic!("not a pointer event: {other:?}"),
         })
@@ -663,7 +663,7 @@ fn a_removed_master_pointer_ends_its_press() {
         |_| None,
         time,
     );
-    let events = pointer_events(removed.into_iter().map(|(_, input)| input).collect());
+    let events = pointer_events(removed);
     assert!(
         matches!(
             events.as_slice(),
@@ -714,7 +714,7 @@ fn a_pen_plugged_back_in_under_its_id_is_a_new_pen() {
         |id| (id == STYLUS).then(stylus),
         time,
     ));
-    let events = pointer_events(changes.into_iter().map(|(_, input)| input).collect());
+    let events = pointer_events(changes);
     assert!(
         matches!(
             events.as_slice(),
@@ -968,30 +968,191 @@ fn a_swipe_ended_on_another_window_is_cancelled_on_its_own() {
             event(XiAction::SwipeUpdate { dx: 2.0, dy: 0.0 }, TOUCHPAD, at),
         ),
     ] {
-        for input in pointer_events(
-            pointers
-                .event(surface, DevicePixelRatio::ONE, &event)
-                .inputs,
-        ) {
-            if let PointerEvent::TouchpadSwipe(swipe) = input {
+        for (routed_surface, input) in pointers
+            .event(surface, DevicePixelRatio::ONE, &event)
+            .inputs
+        {
+            if let PlatformInput::Pointer(PointerEvent::TouchpadSwipe(swipe)) = input {
                 let phase = match swipe.phase {
                     TouchpadSwipePhase::Update(travel) => format!("travel {}", travel.get().dx),
                     phase => format!("{phase:?}"),
                 };
-                swiped.push(format!("{} {phase}", swipe.fingers));
+                let on = routed_surface.expect("swipe targets a surface").0;
+                swiped.push(format!("s{on} {} {phase}", swipe.fingers));
             }
         }
     }
     assert_eq!(
         swiped,
         [
-            "3 Start",
-            "3 Cancelled",
-            "3 Start",
-            "3 Cancelled",
-            "4 Start",
-            "4 travel 2",
+            "s1 3 Start",
+            "s1 3 Cancelled",
+            "s1 3 Start",
+            "s1 3 Cancelled",
+            "s2 4 Start",
+            "s2 4 travel 2",
         ]
+    );
+}
+
+#[test]
+fn cross_surface_contact_switch_routes_leave_to_prior_surface() {
+    const OTHER: NativeSurface = NativeSurface(2);
+    for use_motions in [false, true] {
+        let mut pointers = pointers();
+        let pen = event(XiAction::Motion, STYLUS, (40.0, 40.0));
+        let _ = pointers.event(SURFACE, DevicePixelRatio::ONE, &pen);
+
+        let mouse = event(XiAction::Motion, XTEST, (5.0, 5.0));
+        let routed = if use_motions {
+            pointers.motions(OTHER, DevicePixelRatio::ONE, &[mouse])
+        } else {
+            pointers.event(OTHER, DevicePixelRatio::ONE, &mouse).inputs
+        };
+        let leaves: Vec<_> = routed
+            .iter()
+            .filter_map(|(on, input)| match input {
+                PlatformInput::Pointer(PointerEvent::Leave(signal))
+                    if matches!(signal.pointer.kind, PointerKind::Pen { .. }) =>
+                {
+                    Some(*on)
+                }
+                _ => None,
+            })
+            .collect();
+        let mouse_events: Vec<_> = routed
+            .iter()
+            .filter_map(|(on, input)| match input {
+                PlatformInput::Pointer(PointerEvent::Enter(s))
+                    if s.pointer.kind == PointerKind::Mouse =>
+                {
+                    Some(*on)
+                }
+                PlatformInput::Pointer(PointerEvent::Move(m))
+                    if m.pointer.kind == PointerKind::Mouse =>
+                {
+                    Some(*on)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            leaves,
+            vec![Some(SURFACE)],
+            "use_motions={use_motions}: pen Leave must route to SURFACE, not OTHER: {routed:?}"
+        );
+        assert!(
+            !mouse_events.is_empty() && mouse_events.iter().all(|on| *on == Some(OTHER)),
+            "use_motions={use_motions}: mouse Enter/Move must route to OTHER: {routed:?}"
+        );
+    }
+}
+
+#[test]
+fn pinch_cancels_prior_surface_on_cross_surface_end_and_overlapping_begin() {
+    use flui_platform::input::pointer::PanZoomPhase;
+    const OTHER: NativeSurface = NativeSurface(2);
+    let mut pointers = pointers();
+    let at = (10.0, 10.0);
+
+    // 1. PinchBegin on SURFACE, then PinchEnd on OTHER must emit Cancelled routed to SURFACE.
+    let _ = pointers.event(
+        SURFACE,
+        DevicePixelRatio::ONE,
+        &event(XiAction::PinchBegin, TOUCHPAD, at),
+    );
+    let end_other = pointers
+        .event(
+            OTHER,
+            DevicePixelRatio::ONE,
+            &event(XiAction::PinchEnd { cancelled: false }, TOUCHPAD, at),
+        )
+        .inputs;
+    assert!(
+        end_other.iter().any(|(on, event)| matches!(
+            (on, event),
+            (Some(s), PlatformInput::Pointer(PointerEvent::PanZoom(pz)))
+                if *s == SURFACE && matches!(pz.phase, PanZoomPhase::Cancelled)
+        )),
+        "PinchEnd on another surface must cancel the open pinch on SURFACE: {end_other:?}"
+    );
+
+    // 1b. Cross-surface overlapping PinchBegin (SURFACE -> OTHER) must route Cancelled to SURFACE
+    // and Start to OTHER.
+    let _ = pointers.event(
+        SURFACE,
+        DevicePixelRatio::ONE,
+        &event(XiAction::PinchBegin, TOUCHPAD, at),
+    );
+    let cross_begin: Vec<_> = pointers
+        .event(
+            OTHER,
+            DevicePixelRatio::ONE,
+            &event(XiAction::PinchBegin, TOUCHPAD, at),
+        )
+        .inputs
+        .into_iter()
+        .filter_map(|(on, input)| match input {
+            PlatformInput::Pointer(PointerEvent::PanZoom(pz)) => Some((on, pz.phase)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            cross_begin.as_slice(),
+            [
+                (Some(s1), PanZoomPhase::Cancelled),
+                (Some(s2), PanZoomPhase::Start),
+            ] if *s1 == SURFACE && *s2 == OTHER
+        ),
+        "cross-surface overlapping PinchBegin must cancel SURFACE before starting on OTHER: {cross_begin:?}"
+    );
+    let _ = pointers.event(
+        OTHER,
+        DevicePixelRatio::ONE,
+        &event(XiAction::PinchEnd { cancelled: false }, TOUCHPAD, at),
+    );
+
+    // 2. Overlapping PinchBegin on same surface must cancel prior pinch and reset scale/rotation.
+    let mut phases = Vec::new();
+    for ev in [
+        event(XiAction::PinchBegin, TOUCHPAD, at),
+        event(
+            XiAction::PinchUpdate {
+                scale: 2.0,
+                rotation: 30.0,
+            },
+            TOUCHPAD,
+            at,
+        ),
+        event(XiAction::PinchBegin, TOUCHPAD, at),
+        event(
+            XiAction::PinchUpdate {
+                scale: 1.5,
+                rotation: 0.0,
+            },
+            TOUCHPAD,
+            at,
+        ),
+    ] {
+        for input in pointer_events(pointers.event(SURFACE, DevicePixelRatio::ONE, &ev).inputs) {
+            if let PointerEvent::PanZoom(pz) = input {
+                phases.push(pz.phase);
+            }
+        }
+    }
+    assert!(
+        matches!(
+            phases.as_slice(),
+            [
+                PanZoomPhase::Start,
+                PanZoomPhase::Update(_),
+                PanZoomPhase::Cancelled,
+                PanZoomPhase::Start,
+                PanZoomPhase::Update(t),
+            ] if (t.scale() - 1.5).abs() < 1e-6 && t.rotation().abs() < 1e-6
+        ),
+        "overlapping PinchBegin must cancel prior pinch and start fresh at scale 1.5, rot 0: {phases:?}"
     );
 }
 

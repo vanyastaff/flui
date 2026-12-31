@@ -1524,6 +1524,21 @@ impl SeatAssembly {
                 let Some(fingers) = NonZeroU8::new(u8::try_from(fingers).unwrap_or(u8::MAX)) else {
                     return out;
                 };
+                if let Some(index) = self
+                    .swipes
+                    .iter()
+                    .position(|swipe| swipe.resting.device == device)
+                {
+                    let previous = self.swipes.remove(index);
+                    let cancel = self.resting_reading(
+                        SWIPE,
+                        previous.resting,
+                        pointer,
+                        ReadingAction::Cancel(NativeCancel::Platform),
+                        time,
+                    );
+                    self.decode(&cancel, &mut out);
+                }
                 let at = self.gesture_begins(device, pointer);
                 let state = SwipeState {
                     resting: RestingState {
@@ -1533,7 +1548,6 @@ impl SeatAssembly {
                     },
                     fingers,
                 };
-                self.swipes.retain(|swipe| swipe.resting.device != device);
                 self.swipes.push(state);
                 (state, GesturePhase::Began, (0.0, 0.0))
             }
@@ -1591,13 +1605,23 @@ impl SeatAssembly {
         let mut out = Out::new();
         let (state, phase) = match event {
             HoldWire::Begin { surface } => {
+                if let Some(index) = self.holds.iter().position(|hold| hold.device == device) {
+                    let previous = self.holds.remove(index);
+                    let cancel = self.resting_reading(
+                        HOLD,
+                        previous,
+                        pointer,
+                        ReadingAction::Cancel(NativeCancel::Platform),
+                        time,
+                    );
+                    self.decode(&cancel, &mut out);
+                }
                 let at = self.gesture_begins(device, pointer);
                 let state = RestingState {
                     device,
                     surface,
                     at,
                 };
-                self.holds.retain(|hold| hold.device != device);
                 self.holds.push(state);
                 (state, TouchpadHoldPhase::Begin)
             }
@@ -1628,8 +1652,22 @@ impl SeatAssembly {
         let mut out = Out::new();
         let readings: SmallVec<[(GestureComponent, GesturePhase, GestureDelta); 2]> = match event {
             PinchWire::Begin { surface } => {
+                if let Some(index) = self.pinches.iter().position(|pinch| pinch.device == device) {
+                    let previous = self.pinches.remove(index);
+                    let cancel = NativeReading::new(
+                        PINCH,
+                        PointerKind::Trackpad,
+                        ReadingAction::Cancel(NativeCancel::Platform),
+                        time.reading_time(),
+                    )
+                    .on(previous.surface)
+                    .from_device(device)
+                    .with_primary(true)
+                    .with_modifiers(self.modifiers_of(pointer));
+                    let cancel = self.at(cancel, previous.focal);
+                    self.decode(&cancel, &mut out);
+                }
                 let focal = self.gesture_begins(device, pointer);
-                self.pinches.retain(|pinch| pinch.device != device);
                 self.pinches.push(PinchState {
                     device,
                     surface,

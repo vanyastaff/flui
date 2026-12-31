@@ -82,12 +82,15 @@ fn split_surrogate_offsets_are_invalid_positions() {
                 Err(Hresult::TS_E_INVALIDPOS)
             );
         }),
-        ("a range starting inside the pair", || {
-            assert_eq!(
-                reading(|s| text(s, 2, 4, 16)),
-                Err(Hresult::TS_E_INVALIDPOS)
-            );
-        }),
+        (
+            "a range starting at a low surrogate reads the low surrogate and following units",
+            || {
+                assert_eq!(
+                    reading(|s| text(s, 2, 4, 16)),
+                    Ok(vec![0xDE00, u16::from(b'b')])
+                );
+            },
+        ),
         ("a buffer ending inside the pair stops before it", || {
             assert_eq!(reading(|s| text(s, 0, -1, 2)), Ok(units("a")));
         }),
@@ -596,5 +599,84 @@ fn get_text_run_info_only_advances_next_acp_and_rejects_null_non_empty_buffers()
         reading(|s| get_text(s, 0, 2, false, 0, false, 0)),
         Err(Hresult::TS_E_INVALIDPOS),
         "zero-length GetText position validation must still reject split-surrogate ranges"
+    );
+}
+
+#[test]
+fn one_unit_get_text_continues_across_surrogate_pairs() {
+    use super::get_text;
+
+    // Incremental 1-unit read across `DOCUMENT` (`a\u{1F600}b\r\nc`, 7 UTF-16 units).
+    let expected = units(DOCUMENT);
+    let mut collected = Vec::new();
+    let mut acp = 0;
+    while usize::try_from(acp).expect("non-negative") < expected.len() {
+        let answer = reading(move |s| get_text(s, acp, -1, true, 1, false, 0))
+            .unwrap_or_else(|hr| panic!("get_text failed at acp={acp}: {hr:?}"));
+        assert_eq!(answer.plain.len(), 1, "one-unit read at acp={acp}");
+        assert_eq!(answer.next_acp, acp + 1);
+        collected.extend_from_slice(&answer.plain);
+        acp = answer.next_acp;
+    }
+    assert_eq!(collected, expected);
+
+    // 1-unit read at surrogate start followed by larger buffer read from `next_acp = 2`.
+    let first = reading(|s| get_text(s, 1, -1, true, 1, false, 0)).expect("high surrogate");
+    assert_eq!(first.plain, vec![0xD83D]);
+    assert_eq!(first.next_acp, 2);
+    let next = first.next_acp;
+    let rest = reading(move |s| get_text(s, next, -1, true, 16, false, 0))
+        .expect("low surrogate and remainder");
+    assert_eq!(rest.plain, expected[2..]);
+    assert_eq!(rest.next_acp, 7);
+
+    // Consecutive astral pairs: start at low surrogate of pair 1 while cap splits pair 2.
+    let pairs = "a\u{1F600}\u{1F601}b";
+    let pairs_expected = units(pairs);
+    let store = InMemoryTextStore::new(pairs);
+    let store: &dyn TextStore = &*store;
+    let mut out = Vec::new();
+    for room in [1_u32, 2] {
+        out.clear();
+        let mut cursor = 0_i32;
+        while usize::try_from(cursor).expect("non-negative") < pairs_expected.len() {
+            let answer = store
+                .read_now(move |s| get_text(s, cursor, -1, true, room, false, 0))
+                .expect("free store")
+                .unwrap_or_else(|hr| panic!("room={room} cursor={cursor}: {hr:?}"));
+            assert!(
+                !answer.plain.is_empty(),
+                "room={room} cursor={cursor} must make progress"
+            );
+            assert_eq!(
+                answer.next_acp,
+                cursor + i32::try_from(answer.plain.len()).expect("small")
+            );
+            out.extend_from_slice(&answer.plain);
+            cursor = answer.next_acp;
+        }
+        assert_eq!(out, pairs_expected, "room={room}");
+    }
+
+    // Explicitly start at low surrogate of pair 1 (`acp = 2`) with `room = 2` so `capped = 4`
+    // splits pair 2 (`3..5`): must yield the low surrogate alone and advance to `next_acp = 3`.
+    let head = store
+        .read_now(|s| get_text(s, 1, -1, true, 1, false, 0))
+        .expect("free store")
+        .expect("high surrogate of pair 1");
+    assert_eq!(head.plain, vec![0xD83D]);
+    assert_eq!(head.next_acp, 2);
+    let mid = store
+        .read_now(move |s| get_text(s, head.next_acp, -1, true, 2, false, 0))
+        .expect("free store")
+        .expect("low surrogate when cap splits pair 2");
+    assert_eq!(mid.plain, vec![0xDE00]);
+    assert_eq!(mid.next_acp, 3);
+    // An explicit `end` splitting pair 2 (`end = 4`) is still rejected as `TS_E_INVALIDPOS`.
+    assert_eq!(
+        store
+            .read_now(|s| get_text(s, 2, 4, true, 16, false, 0))
+            .expect("free store"),
+        Err(Hresult::TS_E_INVALIDPOS)
     );
 }

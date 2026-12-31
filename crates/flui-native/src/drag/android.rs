@@ -709,6 +709,7 @@ mod drops {
             after: &mut After<UriRead>,
         ) -> Concluded {
             let releases = self.dropped.contains_key(&id);
+            self.hover.take_if(|(hover_id, _)| *hover_id == id);
             self.close(id);
             self.reads.retire(id, after);
             let own = self

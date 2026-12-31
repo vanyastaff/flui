@@ -788,6 +788,11 @@ impl OleTransfer {
             .unwrap_or_default()
     }
 
+    /// Whether `id` is still a live offer (not yet retired by leave or conclude_drop).
+    fn is_live(&self, id: DataTransferId) -> bool {
+        self.owner.open.borrow().contains_key(&id)
+    }
+
     /// Retire `id` and release its data object.
     fn close_offer(&self, id: DataTransferId) {
         {
