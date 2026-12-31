@@ -981,10 +981,10 @@ impl Walk<'_> {
                     }
                 }
                 DrawOp::LineMesh { lines, .. } => {
-                    let DrawnLines { mesh, width, .. } = command.payload(*lines);
-                    let local = mesh.bounds().expand(width.local_reach());
+                    let DrawnLines { mesh, stroke, .. } = command.payload(*lines);
+                    let local = mesh.bounds().expand(stroke.width.local_reach());
                     let shown = transform.transform_rect(&local);
-                    self.paint_other(Some(shown.expand(width.physical_reach())), &current);
+                    self.paint_other(Some(shown.expand(stroke.width.physical_reach())), &current);
                 }
                 DrawOp::AreaMesh { areas, .. } => {
                     let local = command.payload(*areas).bounds();

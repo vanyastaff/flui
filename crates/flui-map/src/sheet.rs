@@ -24,7 +24,7 @@ use flui_sdk::widgets::scene::SceneController;
 use crate::camera::MapCamera;
 use crate::cut::Shape;
 use crate::geo::World;
-use crate::grid::{self, Span, Tile, cells_of, spans_of, tiles_a_side};
+use crate::grid::{self, Span, Tile, add_spans, by_level, cells_of, tiles_a_side};
 use crate::loader::{Loader, Services, Wanted};
 use crate::picture::{Drawn, compose};
 use crate::rules::{MapRules, Place};
@@ -312,14 +312,19 @@ impl Sheet {
         lists.next_spans.iter_mut().for_each(Vec::clear);
         let [at_rest, seen, above, around] = &mut lists.next_spans;
         if rest != camera {
-            spans_of(rest, view, source.level_at(rest.zoom()), at_rest);
+            add_spans(rest, view, source.level_at(rest.zoom()), at_rest);
         }
-        spans_of(camera, view, level, seen);
+        add_spans(camera, view, level, seen);
+        // Held while it moves too: a zoom out and a flight go over levels that nobody has asked for yet, and
+        // these are all there is to show of them.
+        // Under what is seen through nothing stands in.
+        let coarser =
+            (!source.is_see_through()).then(|| source.levels_above(source.level_at(rest.zoom())));
+        for coarser in coarser.into_iter().flatten() {
+            add_spans(rest, view, coarser, above);
+        }
         if !self.scene.is_moving() && !seen.is_empty() {
-            if let Some(coarser) = source.level_above(level, 2) {
-                spans_of(camera, view, coarser, above);
-            }
-            spans_of(camera, wider, level, around);
+            add_spans(camera, wider, level, around);
         }
         if lists.settled_at == Some(self.loader.tiles.borrow().state())
             && is_as_before(&lists)
@@ -339,13 +344,15 @@ impl Sheet {
         lists.wishes.add(&lists.around);
         cells_of(seen, camera, view, &mut lists.cells);
         lists.wishes.add(&lists.cells);
+        // What stands in for whatever comes next.
+        for of_level in by_level(above) {
+            cells_of(of_level, rest, view, &mut lists.around);
+            lists.wishes.add(&lists.around);
+        }
         let needed = lists.wishes.tiles.len();
-        // For what comes next: something to stand in, and the neighbours.
-        cells_of(above, camera, view, &mut lists.around);
-        lists.wishes.add(&lists.around);
+        // And the neighbours, of which no more than there is room for beside those.
         cells_of(around, camera, wider, &mut lists.around);
         lists.wishes.add(&lists.around);
-        // No more than there is room for beside what is seen.
         lists
             .wishes
             .tiles
@@ -489,7 +496,7 @@ impl Sheet {
                 .drawn()
                 .filter(|(layer, _)| layer.is_at(zoom) && !layer.is_words())
             {
-                let width = line_width(layer.size(), own_zoom, ratio);
+                let stroke = layer.stroke(line_width(layer.size(), own_zoom, ratio));
                 let is_seen_through = !layer.color().is_opaque();
                 let color = layer.color().with_alpha(u8::MAX);
                 let mut is_open = false;
@@ -509,7 +516,7 @@ impl Sheet {
                     match shape {
                         Shape::Nothing | Shape::Words(_) => {}
                         Shape::Areas(mesh) => canvas.draw_area_mesh(mesh, color),
-                        Shape::Lines(mesh) => canvas.draw_line_mesh(mesh, width.clone(), color),
+                        Shape::Lines(mesh) => canvas.draw_line_mesh(mesh, stroke.clone(), color),
                     }
                     canvas.restore();
                 }
@@ -761,14 +768,25 @@ mod tests {
         }
     }
 
-    fn sheet(scene: SceneController<Place>, look: Look) -> (Rc<Sheet>, OwnerFrame) {
-        let scheduler = SchedulerBuilder::new().build();
-        let owner = OwnerFrame::try_new(&scheduler).expect("a fresh owner");
-        let source = TileSource::try_new(
+    fn source() -> TileSource {
+        TileSource::try_new(
             "https://tiles.example/{z}/{x}/{y}.png",
             Attribution::new("Example"),
         )
-        .expect("the address of tiles");
+        .expect("the address of tiles")
+    }
+
+    fn sheet(scene: SceneController<Place>, look: Look) -> (Rc<Sheet>, OwnerFrame) {
+        sheet_of(source(), scene, look)
+    }
+
+    fn sheet_of(
+        source: TileSource,
+        scene: SceneController<Place>,
+        look: Look,
+    ) -> (Rc<Sheet>, OwnerFrame) {
+        let scheduler = SchedulerBuilder::new().build();
+        let owner = OwnerFrame::try_new(&scheduler).expect("a fresh owner");
         let services = Services::without_http(owner.async_driver());
         (
             Sheet::new(scene, &source.into(), look, &services, |_| {}),
@@ -806,6 +824,39 @@ mod tests {
         (sheet.loader.tiles.borrow_mut()).keep(tile, picture, now, now);
         sheet.look(look);
         assert!(painter().should_repaint(&painter()));
+    }
+
+    /// A view so large that its own tiles fill the memory still holds those that stand in for them, and one
+    /// of a source that is seen through asks for none.
+    ///
+    /// Red-check: only what is seen is needed.
+    ///
+    /// ```diff
+    /// src/sheet.rs
+    /// -            .truncate((KEEPS / self.bytes_a_tile()).max(needed));
+    /// +            .truncate((KEEPS / self.bytes_a_tile()).max(needed - 4));
+    /// ```
+    #[test]
+    fn a_large_view_holds_what_stands_in() {
+        let place = MapCamera::at(
+            GeoPoint::try_new(0.0, 0.0).expect("a place"),
+            Zoom::new(6.0),
+        );
+        // More tiles than there is room for.
+        let large = look(Size::new(5120.0, 4096.0));
+        let levels = |sheet: &Sheet| {
+            let lists = sheet.lists.borrow();
+            let levels = lists.wishes.tiles.iter().map(|tile| tile.level);
+            levels.collect::<std::collections::BTreeSet<_>>()
+        };
+        for (source, expected) in [
+            (source(), vec![0, 2, 4, 6]),
+            (source().see_through(), vec![6]),
+        ] {
+            let (sheet, _owner) = sheet_of(source, SceneController::new(Place::At(place)), large);
+            sheet.look(large);
+            assert_eq!(levels(&sheet), expected.into_iter().collect());
+        }
     }
 
     /// A window that goes to a display with other pixels keeps the tiles, unless their address

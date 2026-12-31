@@ -136,9 +136,9 @@ mod measured {
     use flui_sdk::painting::EdgePlacement as _;
     use flui_sdk::painting::styling::Shadow as _;
     use flui_sdk::painting::{
-        AreaMesh as _, AreaMeshBuilder as _, AreaMeshError as _, LineMesh as _,
-        LineMeshBuilder as _, LineMeshError as _, LineWidth as _, WidthStops as _,
-        WidthStopsError as _,
+        AreaMesh as _, AreaMeshBuilder as _, AreaMeshError as _, LineMark as _, LineMesh as _,
+        LineMeshBuilder as _, LineMeshError as _, LinePattern as _, LinePatternError as _,
+        LineStroke as _, LineWidth as _, WidthStops as _, WidthStopsError as _,
     };
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
@@ -772,9 +772,13 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::Canvas;",
         "pub use flui_painting::DrawOp;",
         "pub use flui_painting::EdgePlacement;",
+        "pub use flui_painting::LineMark;",
         "pub use flui_painting::LineMesh;",
         "pub use flui_painting::LineMeshBuilder;",
         "pub use flui_painting::LineMeshError;",
+        "pub use flui_painting::LinePattern;",
+        "pub use flui_painting::LinePatternError;",
+        "pub use flui_painting::LineStroke;",
         "pub use flui_painting::LineWidth;",
         "pub use flui_painting::LiveValue;",
         "pub use flui_painting::PaintField;",

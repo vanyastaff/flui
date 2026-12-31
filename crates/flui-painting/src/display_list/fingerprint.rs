@@ -24,7 +24,7 @@ use rustc_hash::FxHasher;
 use super::border_band::BorderBand;
 use super::box_shadow::{BoxShadowSide, EdgePlacement};
 use super::command::{DrawCommand, DrawOp};
-use super::line_mesh::{DrawnLines, LineMesh, LineWidth};
+use super::line_mesh::{DrawnLines, LineMark, LineMesh, LineStroke, LineWidth};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
@@ -766,7 +766,8 @@ impl<S: Sink> Fingerprint<S> {
                     }
                 }
             }
-            StoredPayload::Lines(DrawnLines { mesh, width }) => {
+            StoredPayload::Lines(DrawnLines { mesh, stroke }) => {
+                let LineStroke { width, pattern } = stroke;
                 self.line_mesh(mesh);
                 self.tag(width);
                 match width {
@@ -777,6 +778,14 @@ impl<S: Sink> Fingerprint<S> {
                             self.f64(scale);
                             self.f64(width);
                         }
+                    }
+                }
+                self.0.write_u8(u8::from(pattern.is_some()));
+                if let Some(pattern) = pattern {
+                    self.f64(pattern.every());
+                    self.tag(&pattern.mark());
+                    if let LineMark::Dash(on) = pattern.mark() {
+                        self.f64(on);
                     }
                 }
             }

@@ -647,8 +647,8 @@ impl DrawOp {
                 ))
             }
             DrawOp::LineMesh { lines, .. } => {
-                let DrawnLines { mesh, width } = resolve(payloads, *lines);
-                Some(mesh.bounds().expand(width.local_reach()))
+                let DrawnLines { mesh, stroke } = resolve(payloads, *lines);
+                Some(mesh.bounds().expand(stroke.width.local_reach()))
             }
             DrawOp::AreaMesh { areas, .. } => Some(resolve(payloads, *areas).bounds()),
             DrawOp::Atlas { atlas, .. } => {

@@ -15,6 +15,8 @@
 //! - [`SemanticsOwner::audit_no_keyboard`]: an interactive element that takes no focus and has no
 //!   keys elsewhere.
 //! - [`SemanticsOwner::audit_no_alternative`]: a gesture no action does the same as (`gestures`).
+//! - [`SemanticsOwner::audit_same_name`] and [`SemanticsOwner::audit_covered`]: controls a person cannot
+//!   tell apart by ear, or press apart (`crowding`).
 //! - [`SemanticsOwner::audit_focus_order`]: a step of Tab back to what is read earlier.
 //!
 //! An element is interactive when it advertises an action that operates it
@@ -77,6 +79,7 @@
 //! part shown, and nothing else catches the miss. That is the framework's
 //! "clipped by ancestor" case, which it also reports, as a warning.
 
+mod crowding;
 mod gestures;
 
 pub use gestures::GestureClaim;

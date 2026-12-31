@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
+use flui_sdk::painting::{LinePattern, LineStroke, LineWidth};
 
 use crate::mvt::Value;
 use crate::palette::MapPalette;
@@ -151,6 +152,8 @@ pub struct MapLayer {
     size: ByZoom,
     from: f64,
     lettering: Lettering,
+    /// What is drawn along the lines in place of the whole of them.
+    pattern: Option<LinePattern>,
 }
 
 impl MapLayer {
@@ -165,6 +168,27 @@ impl MapLayer {
     #[must_use]
     pub fn lines(source: impl Into<Arc<str>>, width: impl Into<ByZoom>, color: Color) -> Self {
         Self::of(What::Lines, source.into(), width.into(), color)
+    }
+
+    /// Draws the lines by `pattern` in place of the whole of them: dashes for a border or a path, arrows for a
+    /// street of one way, as high as the lines are wide. Another pattern cuts no tile anew. Of lines alone.
+    ///
+    /// ```
+    /// use flui_map::MapLayer;
+    /// use flui_sdk::painting::{LinePattern, styling::Color};
+    ///
+    /// let borders = MapLayer::lines("boundaries", 1.5, Color::BLACK)
+    ///     .pattern(LinePattern::dashes(4.0, 2.0)?);
+    /// let one_way = MapLayer::lines("streets", 5.0, Color::BLACK)
+    ///     .pattern(LinePattern::arrows(20.0)?)
+    ///     .only("oneway", [true]);
+    /// # let _ = (borders, one_way);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub const fn pattern(mut self, pattern: LinePattern) -> Self {
+        self.pattern = Some(pattern);
+        self
     }
 
     /// Writes the names of what is in `source`, `size` points large: over a place, or along a street. They
@@ -203,6 +227,7 @@ impl MapLayer {
             size,
             from: 0.0,
             lettering: Lettering::default(),
+            pattern: None,
         }
     }
 
@@ -302,6 +327,14 @@ impl MapLayer {
     /// How wide its lines are, or how large its words, by the zoom.
     pub(crate) const fn size(&self) -> &ByZoom {
         &self.size
+    }
+
+    /// How the lines are drawn where they are as wide as `width`.
+    pub(crate) fn stroke(&self, width: LineWidth) -> LineStroke {
+        match self.pattern {
+            Some(pattern) => width.patterned(pattern),
+            None => width.into(),
+        }
     }
 
     pub(crate) const fn is_words(&self) -> bool {

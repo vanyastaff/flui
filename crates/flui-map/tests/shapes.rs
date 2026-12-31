@@ -10,6 +10,7 @@ use flui_painting::{DrawOp, LineMesh};
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::{LineMark, LinePattern};
 use flui_testing::scenario::{DevicePixelRatio, WindowSpec};
 
 use crate::common::tile_writer::{Is, Says, tile};
@@ -110,7 +111,7 @@ fn drawn(world: &mut World) -> Vec<Drawn> {
                     let address = lines.mesh.address();
                     Drawn::Lines(
                         Point::new(x, y),
-                        lines.width.physical(scale),
+                        lines.stroke.width.physical(scale),
                         *color,
                         address,
                     )
@@ -212,6 +213,58 @@ fn another_colour_draws_the_same_shapes() {
     };
     assert_eq!(meshes(&before, STREET).len(), 4);
     assert_eq!(meshes(&after, Color::RED), meshes(&before, STREET));
+    assert_eq!(world.server.requests().len(), asked);
+}
+
+/// A pattern is drawn along the shapes there are: a style that has dashes where there was a whole line, or
+/// arrows, asks the server for nothing and draws the same meshes.
+///
+/// Red-check: draw the lines whole whatever the layer has.
+/// ```diff
+/// src/style.rs
+/// -            Some(pattern) => width.patterned(pattern),
+/// +            Some(_) => width.into(),
+/// ```
+#[test]
+fn another_pattern_draws_the_same_shapes() {
+    let dashes = LinePattern::dashes(3.0, 2.0).expect("two lengths");
+    let arrows = LinePattern::arrows(9.0).expect("room for an arrow");
+    let pattern = Rc::new(Cell::new(None));
+    let of_street = Rc::clone(&pattern);
+    let mut world = world(server(), camera(0.0, 0.0, 2.0), move || {
+        let line = MapLayer::lines("streets", 3.0, STREET);
+        MapStyle::new(GROUND).layer(match of_street.get() {
+            Some(pattern) => line.pattern(pattern),
+            None => line,
+        })
+    });
+    until_streets(&mut world, 4);
+    world.until_quiet();
+    let asked = world.server.requests().len();
+    let strokes = |world: &mut World| -> Vec<_> {
+        let commands = world.t.frame().shown_commands();
+        let of = |command: &flui_painting::DrawCommandBuf| match &command.op {
+            DrawOp::LineMesh { lines, .. } => {
+                let lines = command.payload(*lines);
+                Some((lines.mesh.address(), lines.stroke.pattern))
+            }
+            _ => None,
+        };
+        (commands.iter())
+            .filter_map(|shown| of(&shown.command))
+            .collect()
+    };
+    let whole = strokes(&mut world);
+    assert_eq!(whole.len(), 4);
+    for (at, wanted) in [Some(dashes), Some(arrows), None].into_iter().enumerate() {
+        pattern.set(wanted);
+        // The page reads where the map is, and is built again.
+        let aside = 0.001 * f64::from(u8::try_from(at + 1).expect("a few"));
+        world.map().jump_to(camera(0.0, aside, 2.0));
+        world.t.pump();
+        let expected: Vec<_> = whole.iter().map(|(mesh, _)| (*mesh, wanted)).collect();
+        assert_eq!(strokes(&mut world), expected);
+    }
     assert_eq!(world.server.requests().len(), asked);
 }
 
@@ -328,6 +381,11 @@ fn the_streets_of_openstreetmap_are_drawn() {
         ("tunnel", Says::Flag(true)),
     ];
     let border = vec![("admin_level", Says::Number(2.0))];
+    let disputed = [border.clone(), vec![("disputed", Says::Flag(true))]].concat();
+    let state = vec![("admin_level", Says::Number(4.0))];
+    // One street is driven as its line goes, the other against it: both say that they are of one way.
+    let there = [is("residential"), vec![("oneway", Says::Flag(true))]].concat();
+    let back = [there.clone(), vec![("oneway_reverse", Says::Flag(true))]].concat();
     let written = tile(&[
         ("ocean", 4096, vec![(Is::Area, vec![], corner(0))]),
         (
@@ -350,7 +408,15 @@ fn the_streets_of_openstreetmap_are_drawn() {
             vec![(Is::Line, is("river"), way(1500))],
         ),
         ("buildings", 4096, vec![(Is::Area, vec![], corner(1800))]),
-        ("boundaries", 4096, vec![(Is::Line, border, way(100))]),
+        (
+            "boundaries",
+            4096,
+            vec![
+                (Is::Line, border, way(100)),
+                (Is::Line, disputed, way(120)),
+                (Is::Line, state, way(140)),
+            ],
+        ),
         (
             "streets",
             4096,
@@ -361,6 +427,8 @@ fn the_streets_of_openstreetmap_are_drawn() {
                 (Is::Line, is("motorway"), way(2600)),
                 (Is::Line, tunnel, way(2800)),
                 (Is::Line, is("rail"), way(3000)),
+                (Is::Line, there, way(3200)),
+                (Is::Line, back, way(3400)),
             ],
         ),
     ]);
@@ -413,7 +481,36 @@ fn the_streets_of_openstreetmap_are_drawn() {
             p.road,
             p.motorway,
             p.rail,
+            Color::lerp(p.street, p.words, 0.45),
+            Color::lerp(p.ground, p.border, 0.6),
             p.border,
         ]
+    );
+
+    let commands = world.t.frame().shown_commands();
+    let mut marks: Vec<_> = (commands.iter())
+        .filter_map(|shown| match &shown.command.op {
+            DrawOp::LineMesh { lines, .. } => {
+                let lines = shown.command.payload(*lines);
+                let [_, y] = first_point(&lines.mesh);
+                Some(((y * 8.0).round(), lines.stroke.pattern?.mark()))
+            }
+            _ => None,
+        })
+        .collect();
+    marks.dedup();
+    let is_dash = |mark| matches!(mark, LineMark::Dash(_));
+    assert!(
+        matches!(
+            marks[..],
+            [
+                (2000.0, path),
+                (3200.0, LineMark::Arrow),
+                (3400.0, LineMark::ArrowBack),
+                (140.0, state),
+                (120.0, disputed),
+            ] if is_dash(path) && is_dash(state) && is_dash(disputed)
+        ),
+        "{marks:?}"
     );
 }

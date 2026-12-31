@@ -545,6 +545,8 @@ text yet, and report a `None` between two places.
 **Choice:** `DefaultTextLimits` provides the line limit and the overflow of the `Text`s below, and
 `DefaultTextStyle` the style and the alignment. A scope of limits replaces the one above it whole:
 `new` takes both, and `merge` reads those above and changes one.
+`DefaultTextBreaks` is a third, for the hyphens and the word break (ADR-0631): they follow the languages of an
+application and are said once around it, while limits are set for one toolbar.
 
 **Why:** Flutter's `DefaultTextStyle` holds all four
 (`flutter/flutter@3.50.1 packages/flutter/lib/src/widgets/text.dart:63-73`), and each component that

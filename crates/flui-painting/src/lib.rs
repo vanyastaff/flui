@@ -122,10 +122,11 @@ pub use display_list::{
     AreaMesh, AreaMeshBuilder, AreaMeshError, BlurSigma, BorderBand, BoxShadowSide, CommandValues,
     DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp, DrawnLines,
     EdgePlacement, FontBlob, FontFace, GlyphFill, GlyphTurn, GridPlacement,
-    ImageNineSlicePlacement, ImageRegionPlacement, Letters, LineMesh, LineMeshBuilder,
-    LineMeshError, LineWidth, NestedRRects, Payload, PayloadId, PlacedGradient, RefusedOps,
-    ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement, SpriteAtlas, TexturePlacement,
-    VertexMesh, WeakLineMesh, WidthStops, WidthStopsError,
+    ImageNineSlicePlacement, ImageRegionPlacement, Letters, LineMark, LineMesh, LineMeshBuilder,
+    LineMeshError, LinePattern, LinePatternError, LineStroke, LineWidth, NestedRRects, Payload,
+    PayloadId, PlacedGradient, RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun,
+    SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh, WeakLineMesh, WidthStops,
+    WidthStopsError,
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;

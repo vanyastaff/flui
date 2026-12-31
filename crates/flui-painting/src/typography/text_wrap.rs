@@ -28,3 +28,24 @@ impl TextWrap {
         !matches!(self, Self::NoWrap)
     }
 }
+
+/// Inside which words of East Asian scripts a line may end (ADR-0631).
+///
+/// A word too wide for its line is cut whatever this says.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+#[derive(flui_foundation::inspect::Inspect)]
+pub enum WordBreak {
+    /// Between any two characters of Chinese, Japanese and Korean, as UAX #14 says.
+    #[default]
+    Normal,
+    /// Not inside a word of Korean, which its spaces part, as in most Korean headings and interfaces.
+    /// Chinese and Japanese, which have no spaces, break as under [`Normal`](Self::Normal), so an
+    /// application in all three languages can ask for it everywhere.
+    KeepHangul,
+    /// Between no two letters, those of Chinese and Japanese among them: `word-break: keep-all` of CSS.
+    /// It is for a text whose author marked the places with spaces or U+200B. In any other text of
+    /// Chinese or Japanese a phrase is then one word.
+    KeepAll,
+}

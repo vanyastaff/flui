@@ -455,7 +455,7 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
             atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
         }
         // The points were checked when the mesh was made.
-        StoredPayload::Lines(lines) => lines.width.is_finite(),
+        StoredPayload::Lines(lines) => lines.stroke.width.is_finite(),
         // None is built from a number that is not finite.
         StoredPayload::ColorFilter(_)
         | StoredPayload::MeshGradient(_)

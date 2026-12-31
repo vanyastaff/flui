@@ -2,8 +2,9 @@
 
 use flui_foundation::geometry::Rect;
 use flui_painting::{
-    Canvas, CommandValues, DamageExtent, DisplayList, LineMesh, LineMeshBuilder, LineMeshError,
-    LineWidth, MeasuringCanvas, WidthStops, WidthStopsError, styling::Color,
+    Canvas, CommandValues, DamageExtent, DisplayList, LineMark, LineMesh, LineMeshBuilder,
+    LineMeshError, LinePattern, LineStroke, LineWidth, MeasuringCanvas, WidthStops,
+    WidthStopsError, styling::Color,
 };
 
 const BREAK: [f32; 2] = LineMesh::BREAK;
@@ -15,7 +16,7 @@ fn mesh(add: impl FnOnce(&mut LineMeshBuilder)) -> LineMesh {
     builder.finish().expect("points within reach")
 }
 
-fn drawn(mesh: &LineMesh, width: LineWidth, color: Color) -> DisplayList {
+fn drawn(mesh: &LineMesh, width: impl Into<LineStroke>, color: Color) -> DisplayList {
     let mut canvas = Canvas::new();
     canvas.draw_line_mesh(mesh, width, color);
     canvas.finish()
@@ -327,4 +328,78 @@ fn a_weak_mesh_keeps_the_address_and_not_the_points() {
     drop(clone);
     assert!(weak.is_gone());
     assert_eq!(weak.upgrade(), None);
+}
+
+/// A pattern is laid by how far along its line a point stands and how long that line is: a ring is as long as
+/// the way around it, and the copies of its points beside it go on from its ends.
+///
+/// Red-check: measure a ring from the copy before its first point.
+/// ```diff
+/// src/display_list/line_mesh.rs
+/// -    let outside = usize::from(is_ring);
+/// +    let outside = 0;
+/// ```
+#[test]
+fn lengths_are_measured_along_each_line() {
+    let [a, b, c] = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0]];
+    let both = mesh(|lines| _ = lines.line([a, b, c]).ring([a, b, c]).line([c]));
+    let points = both.size_bytes();
+    let none = [0.0; 2];
+    let line = [none, [0.0, 7.0], [4.0, 7.0], [7.0, 7.0], none];
+    let ring = [
+        none,
+        [-5.0, 12.0],
+        [0.0, 12.0],
+        [4.0, 12.0],
+        [7.0, 12.0],
+        [12.0, 12.0],
+        [16.0, 12.0],
+        none,
+    ];
+    let expected = [&line[..], &ring, &[none, none, none, none]].concat();
+    assert_eq!(both.lengths(), expected);
+    assert_eq!(both.lengths().len(), both.points().len());
+    assert_eq!(both.size_bytes(), 2 * points, "they are held from then on");
+    assert_eq!(mesh(|_| ()).lengths(), [none; 0]);
+}
+
+/// A pattern has a length above zero, and arrows room for themselves.
+#[test]
+fn a_pattern_that_cannot_be_drawn_is_refused() {
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(LinePattern::dashes(bad, 1.0).is_err());
+        assert!(LinePattern::dashes(1.0, bad).is_err());
+        assert!(LinePattern::arrows(bad).is_err());
+    }
+    assert!(LinePattern::dashes(f64::MAX, f64::MAX).is_err());
+    assert!(LinePattern::arrows(LinePattern::CLOSEST_ARROWS - 0.1).is_err());
+    let dashes = LinePattern::dashes(3.0, 2.0).expect("two lengths");
+    assert_eq!((dashes.every(), dashes.mark()), (5.0, LineMark::Dash(3.0)));
+    assert_eq!(dashes.backwards(), dashes);
+    let arrows = LinePattern::arrows(9.0).expect("room for an arrow");
+    assert_eq!(arrows.backwards().mark(), LineMark::ArrowBack);
+    assert_eq!(arrows.backwards().backwards(), arrows);
+}
+
+/// Lines by another pattern are another drawing, over the same box.
+#[test]
+fn a_pattern_is_part_of_what_is_drawn() {
+    let line = mesh(|lines| _ = lines.line([[0.0, 0.0], [9.0, 0.0]]));
+    let width = || LineWidth::Local(2.0);
+    let dashes = |on, off| LinePattern::dashes(on, off).expect("two lengths");
+    let arrows = LinePattern::arrows(5.0).expect("room for an arrow");
+    let lists = [
+        drawn(&line, width(), Color::RED),
+        drawn(&line, width().patterned(dashes(3.0, 2.0)), Color::RED),
+        drawn(&line, width().patterned(dashes(2.0, 3.0)), Color::RED),
+        drawn(&line, width().patterned(dashes(2.0, 1.0)), Color::RED),
+        drawn(&line, width().patterned(arrows), Color::RED),
+        drawn(&line, width().patterned(arrows.backwards()), Color::RED),
+    ];
+    for (at, list) in lists.iter().enumerate() {
+        assert_eq!(list.bounds(), lists[0].bounds());
+        for other in &lists[at + 1..] {
+            assert_ne!(list.fingerprint(), other.fingerprint());
+        }
+    }
 }

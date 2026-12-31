@@ -59,6 +59,8 @@ impl From<Image> for Content {
 #[derive(Debug)]
 struct Here {
     content: Content,
+    /// What it took at the last look: lines take more once a pattern was drawn along them.
+    bytes: usize,
     /// Since when it is coming in, for one that was late.
     since: Option<Instant>,
     /// The last look at the tiles that saw it.
@@ -139,18 +141,20 @@ impl Tiles {
             self.quiet = None;
         }
         self.lacking.remove(&tile);
-        self.bytes += content.held_bytes();
+        let bytes = content.held_bytes();
+        self.bytes += bytes;
         // Half a street over another is neither, so shapes are there at once.
         let comes_in = matches!(content, Content::Picture(_));
         let is_late = now.saturating_duration_since(asked) > LATE;
         let since = (comes_in && is_late).then_some(now);
         let here = Here {
             content,
+            bytes,
             since,
             seen: self.looks,
         };
         if let Some(old) = self.here.insert(tile, here) {
-            self.bytes -= old.content.held_bytes();
+            self.bytes -= old.bytes;
         }
         if self.here.len() >= TELLS {
             self.usual = self.usual.max(self.bytes / self.here.len());
@@ -222,6 +226,9 @@ impl Tiles {
         for tile in seen {
             if let Some(here) = self.here.get_mut(&tile) {
                 here.seen = self.looks;
+                let bytes = here.content.held_bytes();
+                self.bytes = self.bytes - here.bytes + bytes;
+                here.bytes = bytes;
             }
         }
         if self.bytes <= budget {
@@ -238,7 +245,7 @@ impl Tiles {
             }
             if let Some(gone) = self.here.remove(&tile) {
                 self.changes += 1;
-                self.bytes -= gone.content.held_bytes();
+                self.bytes -= gone.bytes;
             }
         }
     }
@@ -246,7 +253,13 @@ impl Tiles {
 
 #[cfg(test)]
 mod tests {
+    use flui_sdk::painting::styling::Color;
+
     use super::*;
+    use crate::cut::{self, Shape};
+    use crate::loader::at_once;
+    use crate::style::{MapLayer, MapStyle};
+    use crate::tile_writer::{self, Is};
 
     fn tile(x: u32) -> Tile {
         Tile { level: 5, x, y: 0 }
@@ -361,5 +374,41 @@ mod tests {
         assert_eq!(here(&tiles), [true, false, false, true]);
         tiles.look([tile(0), tile(3)].into_iter(), 0);
         assert_eq!(here(&tiles), [true, false, false, true]);
+    }
+
+    /// Lines drawn by a pattern take more than they did as they came, and a tile that goes takes off what it
+    /// is counted for.
+    ///
+    /// Red-check: what it takes as it goes.
+    /// ```diff
+    /// src/tiles.rs
+    /// -                self.bytes -= gone.bytes;
+    /// +                self.bytes -= gone.content.held_bytes();
+    /// ```
+    #[test]
+    fn a_tile_that_grew_is_counted_right() {
+        let road = (Is::Line, vec![], vec![vec![[0, 100], [4096, 100]]]);
+        let written = tile_writer::tile(&[("streets", 4096, vec![road])]);
+        let style = MapStyle::new(Color::WHITE).layer(MapLayer::lines("streets", 1.0, Color::RED));
+        let cut = || at_once(cut::cut(&written, style.picks(), async || {})).expect("a tile");
+        let now = Instant::now();
+        let mut tiles = Tiles::default();
+        for x in 0..2 {
+            tiles.keep(tile(x), Content::Shapes(cut()), now, now);
+        }
+        let came = tiles.bytes;
+        for x in 0..2 {
+            let Some(Content::Shapes(shapes)) = tiles.content(tile(x)) else {
+                panic!("the tile is here");
+            };
+            let Shape::Lines(mesh) = shapes.shape(0) else {
+                panic!("a street");
+            };
+            assert_ne!(mesh.lengths().len(), 0);
+        }
+        tiles.look([tile(0)].into_iter(), usize::MAX);
+        assert!(tiles.bytes > came, "the one that is seen is counted anew");
+        tiles.look([].into_iter(), 0);
+        assert_eq!(tiles.bytes, 0);
     }
 }
