@@ -391,6 +391,7 @@ pub mod painting {
     pub use flui_painting::TextConstraints;
     pub use flui_painting::TextPainter;
     pub use flui_painting::TextSizing;
+    pub use flui_painting::TextSizingKind;
     pub use flui_painting::WidthStops;
     pub use flui_painting::WidthStopsError;
     pub use flui_painting::{paint, scene3d, styling, typography};
@@ -456,6 +457,7 @@ pub mod semantics {
     pub use flui_semantics::NumericRange;
     pub use flui_semantics::NumericRangeError;
     pub use flui_semantics::SemanticsAnchor;
+    pub use flui_semantics::SemanticsConfiguration;
     pub use flui_semantics::SemanticsRole;
     pub use flui_semantics::SetSize;
     pub use flui_semantics::SortDirection;

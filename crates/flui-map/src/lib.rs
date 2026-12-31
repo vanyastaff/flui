@@ -13,8 +13,11 @@
 //! | [`TileSource`], [`Attribution`] | the server of the pictures, and whom the map names for them |
 //! | [`VectorSource`] | a server of shapes, which the map draws itself |
 //! | [`MapStyle`], [`MapLayer`], [`MapPalette`] | which of them it draws, which names it writes, and in what colours |
+//! | [`MapPlace`] | a kind of place that has an icon |
 //! | [`MapView`] | the widget |
 //! | [`MapMarker`] | any widget that stands at a place of it |
+//! | [`MapShape`], [`MapGeometry`] | a route, an area or a great many dots, and how they are drawn |
+//! | [`MapClusters`], [`MapCluster`] | places that stand as one until the map is near enough |
 //!
 //! # Whose tiles
 //!
@@ -33,6 +36,7 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
 
 mod camera;
+mod clusters;
 mod cut;
 mod flight;
 mod geo;
@@ -44,8 +48,10 @@ mod mvt;
 mod names;
 mod palette;
 mod picture;
+mod places;
 mod room;
 mod rules;
+mod shapes;
 mod sheet;
 mod source;
 mod streets;
@@ -60,10 +66,13 @@ mod words;
 mod tile_writer;
 
 pub use camera::{MapCamera, Zoom};
+pub use clusters::{MapCluster, MapClusters};
 pub use geo::{GeoBounds, GeoError, GeoPoint};
 pub use map::Map;
 pub use markers::MapMarker;
 pub use palette::MapPalette;
+pub use places::MapPlace;
+pub use shapes::{MapGeometry, MapGeometryError, MapShape};
 pub use source::{Attribution, MapSource, TileSource, TileSourceError, VectorSource};
 pub use style::{ByZoom, MapLayer, MapStyle, MapValue};
 pub use view::{MapTap, MapView, MapViewState};

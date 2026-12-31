@@ -9,18 +9,23 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use flui_sdk::foundation::{ChangeNotifier, TextDirection};
-use flui_sdk::geometry::{Offset, Point, Rect, Size};
-use flui_sdk::painting::typography::{TextAlign, TextSpan};
+use flui_sdk::foundation::{
+    ChangeNotifier, TextDirection, TextScaleProfile, TextSize, TextSizeRequest,
+};
+use flui_sdk::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_sdk::painting::typography::{TextAlign, TextSpan, TextStyle};
 use flui_sdk::painting::{
-    Canvas, CustomPaintContext, ShapedParagraph, TextConstraints, TextPainter,
+    Canvas, CustomPaintContext, SemanticsRegion, SemanticsRegionKey, ShapedParagraph,
+    TextConstraints, TextPainter, TextSizing, TextSizingKind,
 };
 use flui_sdk::scheduler::Instant;
+use flui_sdk::semantics::SemanticsConfiguration;
 
 use crate::camera::MapCamera;
 use crate::cut::{CutTile, SIDE, Shape};
@@ -58,6 +63,12 @@ const CORNER: f64 = 0.766;
 const BENDS: f64 = 75.0;
 /// A place's name is broken into lines about this many times its size long.
 const LINE: f64 = 9.0;
+/// The most a person's large text makes of the words: past that a view has room for a few alone.
+const GROWS: f64 = 2.0;
+/// The size of the words a source asks for, in points.
+pub(crate) const CREDIT: f64 = 11.0;
+/// How many names are said to who has the map read.
+const SAID: usize = 64;
 
 /// How a view stands as its words are looked at.
 #[derive(Debug, Clone, Copy)]
@@ -101,6 +112,8 @@ pub(crate) struct Words {
     /// Since when the map waits for the next paint. One nobody asked for comes from a font, a language or a size of
     /// text that is another, and the words are shaped anew.
     asked: Cell<Option<Instant>>,
+    /// How large the text of the interface is.
+    sizing: RefCell<TextSizing>,
 }
 
 #[derive(Default)]
@@ -118,18 +131,36 @@ struct State {
     shown: Vec<Shown>,
     shaped: Shaped,
     room: Room,
+    /// How many times as large as the style says the words are.
+    grown: f64,
     /// The points of streets in the view, and how far along each is.
     points: Vec<(Offset<f64>, f64)>,
 }
 
+/// What of a place or a street is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    /// Its name, upright.
+    Name,
+    /// Its name along it.
+    Along,
+    /// Its icon.
+    Icon,
+}
+
 /// A word in the picture.
 struct Shown {
+    /// The same as long as it is there.
+    id: u64,
     layer: usize,
+    part: Part,
     says: Arc<str>,
     /// What it stands over, in the copy of the world it is in.
     anchor: World,
     /// Where its paragraph lies from there, as the map was turned by `bearing`.
     at: Offset<f64>,
+    /// The box of its letters from there.
+    letters: Rect<f64>,
     text: Arc<ShapedParagraph>,
     halo: Option<Arc<ShapedParagraph>>,
     /// The way the map was turned as it was laid along a street; `None` for one that stands upright.
@@ -159,6 +190,7 @@ impl Words {
             state: RefCell::default(),
             changed: Rc::new(ChangeNotifier::new()),
             asked: Cell::new(None),
+            sizing: RefCell::new(TextSizing::fixed()),
         }
     }
 
@@ -216,6 +248,65 @@ impl Words {
         !waits && (is_stale || fades)
     }
 
+    /// What the picture says, for who has it read: what is in the view first, and of that the more important
+    /// first, each at the place where it stands. A street that is written several times is said once, and a place
+    /// whose icon alone had room is said too.
+    pub(crate) fn regions(&self) -> Vec<SemanticsRegion> {
+        let state = self.state.borrow();
+        let Some(moment) = &state.drawn else {
+            return Vec::new();
+        };
+        let mut things = Vec::new();
+        let mut shown = (state.shown.iter())
+            .filter(|shown| shown.goes.is_none() && !shown.says.is_empty())
+            .peekable();
+        while let Some(first) = shown.next() {
+            let mut place = first.letters;
+            // The name of an icon comes right after it.
+            if first.part == Part::Icon
+                && let Some(name) = shown.next_if(|next| next.is_name_of(first))
+            {
+                place = place.union(&name.letters);
+            }
+            let anchor = moment.view_of(first.anchor);
+            let mut to_view = Matrix4::translation(anchor.dx, anchor.dy, 0.0);
+            if let Some(bearing) = first.bearing {
+                let turned = (bearing - moment.camera.bearing()).to_radians();
+                to_view *= Matrix4::rotation_z(turned);
+            }
+            let view = Rect::from_origin_size(Point::ZERO, moment.view);
+            let is_out = !to_view.transform_rect(&place).overlaps(&view);
+            things.push((is_out, first, place, to_view));
+        }
+        // A pan of some points asks for no other list, so what is a little past the view is in it too.
+        things.sort_by_key(|(is_out, ..)| *is_out);
+        let mut streets = FxHashSet::default();
+        (things.into_iter())
+            .filter(|(_, first, ..)| first.part != Part::Along || streets.insert(&first.says))
+            .take(SAID)
+            .map(|(_, first, place, to_view)| {
+                let mut config = SemanticsConfiguration::new();
+                config.set_label(&*first.says);
+                let key = SemanticsRegionKey(first.id);
+                let mut region = SemanticsRegion::new(key, place, config);
+                region.transform = to_view;
+                region
+            })
+            .collect()
+    }
+
+    /// The words are as large as `sizing` makes the text of the interface, up to [`GROWS`].
+    pub(crate) fn size_by(&self, sizing: TextSizing) {
+        if *self.sizing.borrow() == sizing {
+            return;
+        }
+        let old = self.sizing.replace(sizing);
+        drop(old);
+        // All are placed anew, and those that are there stay until they are.
+        let mut state = self.state.borrow_mut();
+        state.placed = None;
+    }
+
     /// Whether a picture is asked for that is not painted yet.
     pub(crate) const fn is_asked_for(&self) -> bool {
         self.asked.get().is_some()
@@ -250,7 +341,10 @@ impl Words {
             now: now.now,
             ..*state.drawn.get_or_insert(now)
         };
-        if std::mem::take(&mut state.is_due) {
+        let grown = grown(&self.sizing.borrow());
+        // The system may have answered since.
+        let is_as_large = std::mem::replace(&mut state.grown, grown) == grown;
+        if std::mem::take(&mut state.is_due) || !is_as_large {
             state.place(ctx, style, tiles, moment);
         }
         let canvas = ctx.canvas();
@@ -305,6 +399,16 @@ impl Shown {
     }
 }
 
+impl Shown {
+    /// Whether it is the name under `icon`.
+    fn is_name_of(&self, icon: &Self) -> bool {
+        self.part == Part::Name
+            && self.layer == icon.layer
+            && self.says == icon.says
+            && self.anchor == icon.anchor
+    }
+}
+
 /// A name that may be shown, and where.
 struct Candidate<'t> {
     layer: usize,
@@ -330,11 +434,14 @@ enum Place {
 
 /// What stands where it is placed.
 struct Standing {
+    /// The place it is of, or the middle of a word along a street.
     middle: Offset<f64>,
     at: Offset<f64>,
+    /// The box of its letters from its middle.
+    letters: Rect<f64>,
     text: Arc<ShapedParagraph>,
     halo: Option<Arc<ShapedParagraph>>,
-    along: bool,
+    part: Part,
 }
 
 impl State {
@@ -409,29 +516,47 @@ impl State {
             let Some((drawn, _)) = style.drawn().nth(layer) else {
                 continue;
             };
-            let Ok(word) =
-                self.shaped
-                    .word(ctx, (layer, along), drawn, zoom, &name.says, &mut left)
-            else {
+            let part = if along { Part::Along } else { Part::Name };
+            let mut shape = |part, says: &Arc<str>| {
+                (self.shaped).word(
+                    ctx,
+                    (layer, part),
+                    drawn,
+                    (zoom, self.grown),
+                    says,
+                    &mut left,
+                )
+            };
+            let icon = (drawn.icon_drawn().filter(|_| !along))
+                .and_then(|(icon, _)| icon.code_point_string());
+            let icon = icon.map_or(Ok(None), |icon| shape(Part::Icon, &icon.into()));
+            let (Ok(word), Ok(icon)) = (shape(part, &name.says), icon) else {
                 self.is_unfinished = true;
                 break;
             };
-            let Some(word) = word else { continue };
-            let stands = match &candidate.at {
-                Place::Over(at) => word.over(*at, &mut self.room),
-                Place::Along { points, far } => {
-                    word.along(&self.points[points.clone()], *far, &mut self.room)
+            let stands: SmallVec<[Standing; 2]> = match (&candidate.at, word, icon) {
+                (Place::Over(at), word, Some(icon)) => icon.with_name(word, *at, &mut self.room),
+                (Place::Over(at), Some(word), None) => {
+                    let (takes, stands) = word.over(*at, None);
+                    (self.room.take(&[takes]).then_some(stands))
+                        .into_iter()
+                        .collect()
                 }
+                (Place::Along { points, far }, Some(word), _) => {
+                    let line = &self.points[points.clone()];
+                    word.along(line, *far, &mut self.room).into_iter().collect()
+                }
+                _ => continue,
             };
-            if let Some(stands) = stands {
+            if let Some(first) = stands.first() {
                 if along {
-                    streets.entry(&name.says).or_default().push(stands.middle);
+                    streets.entry(&name.says).or_default().push(first.middle);
                 } else {
                     let there = places.entry((layer, &name.says)).or_default();
-                    there.push((stands.middle, level));
+                    there.push((first.middle, level));
                 }
-                standing.push((layer, name, stands));
             }
+            standing.extend(stands.into_iter().map(|stands| (layer, name, stands)));
         }
         let has_some = self.shown.iter().any(|shown| shown.goes.is_none());
         if self.is_unfinished && has_some {
@@ -454,23 +579,29 @@ impl State {
             let away = |shown: &Shown| (moment.view_of(shown.anchor) - stands.middle).distance();
             let was = (old.iter().enumerate())
                 .filter(|(_, shown)| {
-                    shown.goes.is_none() && shown.layer == layer && shown.says == name.says
+                    shown.goes.is_none()
+                        && (shown.layer, shown.part) == (layer, stands.part)
+                        && shown.says == name.says
                 })
                 .map(|(at, shown)| (at, away(shown)))
                 .filter(|(_, away)| *away < ONE_PLACE)
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            let comes = was.map_or(begins, |(was, _)| old.swap_remove(was).comes);
+            let was = was.map(|(was, _)| old.swap_remove(was));
+            let (id, comes) = was.map_or_else(|| (next_id(), begins), |was| (was.id, was.comes));
             let anchor = moment
                 .camera
                 .to_world(stands.middle - moment.beside, moment.view);
             self.shown.push(Shown {
+                id,
                 layer,
+                part: stands.part,
                 says: Arc::clone(&name.says),
                 anchor,
                 at: stands.at,
+                letters: stands.letters,
                 text: stands.text,
                 halo: stands.halo,
-                bearing: stands.along.then_some(moment.camera.bearing()),
+                bearing: (stands.part == Part::Along).then_some(moment.camera.bearing()),
                 comes,
                 goes: None,
             });
@@ -497,8 +628,17 @@ impl State {
         let zoom = moment.camera.zoom().get();
         let layers: Vec<_> = (style.drawn().enumerate())
             .filter(|(_, (layer, _))| layer.is_words() && layer.is_at(zoom))
-            .map(|(at, (layer, pick))| (at, pick, layer.least_at(zoom), size_of(layer, zoom)))
-            .filter(|(.., size)| *size >= LEAST)
+            .filter(|(_, (layer, _))| {
+                is_large(layer, Part::Name, zoom) || is_large(layer, Part::Icon, zoom)
+            })
+            .map(|(at, (layer, pick))| {
+                (
+                    at,
+                    pick,
+                    layer.least_at(zoom),
+                    size_of(layer, Part::Along, zoom, self.grown),
+                )
+            })
             .collect();
         let area = Rect::from_origin_size(Point::ZERO, moment.view).inflate(PAST, PAST);
         self.points.clear();
@@ -626,9 +766,46 @@ impl State {
     }
 }
 
-/// How large the words of `layer` are at `zoom`: in half points, so that a zoom shapes them now and then.
-fn size_of(layer: &MapLayer, zoom: f64) -> f64 {
-    (layer.size().at(zoom) * 2.0).round() / 2.0
+/// A number no word had before, in any map: a reader's cursor stands on a word by its number, and a map that gets
+/// another style or source goes on in the same place of the interface.
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// How many times as large as it was written `sizing` makes text, for the words of a map, all in one measure.
+fn grown(sizing: &TextSizing) -> f64 {
+    let grown = match sizing.kind() {
+        TextSizingKind::Linear(grown) => grown,
+        TextSizingKind::Exact => {
+            // A system that answers each size by itself has answered this one where a text of it was laid out, as the
+            // words of the source are.
+            let asked = TextSize::try_new(CREDIT).map(|size| TextSizeRequest {
+                size,
+                profile: TextScaleProfile::Body,
+            });
+            (asked.ok().and_then(|asked| sizing.resolve(asked).ok()))
+                .map_or(1.0, |answer| answer.value() / CREDIT)
+        }
+        _ => 1.0,
+    };
+    grown.min(GROWS)
+}
+
+/// How large `part` of what `layer` writes is at `zoom`: in half points, so that a zoom shapes it now and
+/// then. It is `grown` as the text of the person is.
+fn size_of(layer: &MapLayer, part: Part, zoom: f64, grown: f64) -> f64 {
+    let size = match part {
+        Part::Name | Part::Along => Some(layer.size()),
+        Part::Icon => layer.icon_drawn().map(|(_, size)| size),
+    };
+    (size.map_or(0.0, |size| size.at(zoom)) * grown * 2.0).round() / 2.0
+}
+
+/// Whether `part` is there at all.
+fn is_large(layer: &MapLayer, part: Part, zoom: f64) -> bool {
+    // Large text brings no more words.
+    size_of(layer, part, zoom, 1.0) >= LEAST
 }
 
 /// Where the points of a tile are in a view.
@@ -696,10 +873,10 @@ fn nearest(line: &[(Offset<f64>, f64)], at: Offset<f64>) -> (f64, f64) {
     best
 }
 
-/// Words as they were shaped, by the layer, the size, and whether they are for a street: one line.
+/// Words as they were shaped, by the layer, the size and the part they are.
 #[derive(Default)]
 struct Shaped {
-    words: FxHashMap<(usize, u64, bool), FxHashMap<Arc<str>, Kept>>,
+    words: FxHashMap<(usize, u64, Part), FxHashMap<Arc<str>, Kept>>,
     count: usize,
     passes: u64,
 }
@@ -714,7 +891,10 @@ struct Kept {
     used: u64,
 }
 
+/// The clone is the same word.
+#[derive(Clone)]
 struct Word {
+    part: Part,
     text: Arc<ShapedParagraph>,
     /// How far it reaches, and what it is under the upright word.
     halo: Option<(f64, Arc<ShapedParagraph>)>,
@@ -728,23 +908,26 @@ impl Shaped {
     fn word(
         &mut self,
         ctx: &mut CustomPaintContext<'_>,
-        (at, along): (usize, bool),
+        (at, part): (usize, Part),
         layer: &MapLayer,
-        zoom: f64,
+        (zoom, grown): (f64, f64),
         says: &Arc<str>,
         left: &mut usize,
-    ) -> Result<Option<&Word>, NotYet> {
-        let size = size_of(layer, zoom);
-        let words = self.words.entry((at, size.to_bits(), along)).or_default();
+    ) -> Result<Option<Word>, NotYet> {
+        if says.is_empty() || !is_large(layer, part, zoom) {
+            return Ok(None);
+        }
+        let size = size_of(layer, part, zoom, grown);
+        let words = self.words.entry((at, size.to_bits(), part)).or_default();
         if !words.contains_key(says) {
             *left = left.checked_sub(1).ok_or(NotYet)?;
             self.count += 1;
-            let word = Word::shape(ctx, layer, size, along, says);
+            let word = Word::shape(ctx, layer, (size, grown), part, says);
             words.insert(Arc::clone(says), Kept { word, used: 0 });
         }
         let kept = words.get_mut(says).ok_or(NotYet)?;
         kept.used = self.passes;
-        Ok(kept.word.as_ref())
+        Ok(kept.word.clone())
     }
 
     /// Lets go of those the last pass did not look at, once there are many.
@@ -765,18 +948,30 @@ impl Word {
     fn shape(
         ctx: &mut CustomPaintContext<'_>,
         layer: &MapLayer,
-        size: f64,
-        along: bool,
+        (size, grown): (f64, f64),
+        part: Part,
         says: &str,
     ) -> Option<Self> {
-        let style = (layer.text_style().clone())
-            .with_font_size(size)
-            .with_fill(None);
+        let style = match layer.icon_drawn() {
+            Some((icon, _)) if part == Part::Icon => TextStyle::new()
+                .with_font_family_or_inherit(icon.font_family.clone())
+                .with_font_family_fallback(icon.font_family_fallback.clone())
+                .with_height(1.0),
+            _ => layer.text_style().clone(),
+        };
+        let spacing = style.letter_spacing().map(|spacing| spacing * grown);
+        let style = (style.with_font_size(size).with_fill(None)).with_letter_spacing(spacing);
         let mut painter = TextPainter::new()
             .with_text(TextSpan::styled(says, style))
             .with_text_align(TextAlign::Center)
-            .with_text_direction(TextDirection::Ltr);
-        let wide = if along { f64::INFINITY } else { size * LINE };
+            .with_text_direction(TextDirection::Ltr)
+            // The size has the setting of the person in it.
+            .with_text_sizing(Some(TextSizing::fixed()));
+        let wide = if part == Part::Name {
+            size * LINE
+        } else {
+            f64::INFINITY
+        };
         let mut text = ctx.text().ok()?;
         let laid = text
             .measurement()
@@ -787,14 +982,16 @@ impl Word {
         }
         let text = painter.shaped();
         let letters = text.letters()?;
+        let all = (part == Part::Icon).then(|| Rect::from_origin_size(Point::ZERO, text.size()));
         // A face that does not say how high a capital is has its letters about the middle.
-        let letters = letters.rect().unwrap_or_else(|| {
+        let letters = all.or(letters.rect()).unwrap_or_else(|| {
             let high = text.size().height;
             Rect::from_ltrb(letters.left, high * 0.2, letters.right, high * 0.8)
         });
         let halo =
             (layer.halo_drawn()).and_then(|(_, width)| Some((width, Arc::new(text.halo(width)?))));
         Some(Self {
+            part,
             text,
             halo,
             letters,
@@ -802,18 +999,44 @@ impl Word {
         })
     }
 
-    /// The word with its letters around `middle`.
-    fn over(&self, middle: Offset<f64>, room: &mut Room) -> Option<Standing> {
-        let at = -Offset::from(self.letters.center());
-        let takes =
-            (self.letters.translate_offset(middle + at)).inflate(self.size / 3.0, self.size / 4.0);
-        room.take(&[takes]).then(|| Standing {
-            middle,
+    /// The word with its letters around `place`, or their top `below` it, and what it takes.
+    fn over(&self, place: Offset<f64>, below: Option<f64>) -> (Rect<f64>, Standing) {
+        let down = below.map_or(0.0, |below| below + self.letters.height() / 2.0);
+        let at = Offset::new(0.0, down) - Offset::from(self.letters.center());
+        let takes = self.letters.translate_offset(place + at);
+        let stands = Standing {
+            middle: place,
             at,
+            letters: self.letters.translate_offset(at),
             text: Arc::clone(&self.text),
             halo: self.halo.as_ref().map(|(_, halo)| Arc::clone(halo)),
-            along: false,
-        })
+            part: self.part,
+        };
+        let (across, up) = match self.part {
+            Part::Icon => (self.size / 8.0, self.size / 8.0),
+            Part::Name | Part::Along => (self.size / 3.0, self.size / 4.0),
+        };
+        (takes.inflate(across, up), stands)
+    }
+
+    /// This icon over `place` where there is room, and `name` under it where there is room for that too.
+    fn with_name(
+        &self,
+        name: Option<Self>,
+        place: Offset<f64>,
+        room: &mut Room,
+    ) -> SmallVec<[Standing; 2]> {
+        let mut stand = SmallVec::new();
+        let (takes, stands) = self.over(place, None);
+        if room.has(&[takes]) {
+            stand.push(stands);
+            // It is asked for before the icon takes its room, which is within the margin of the name.
+            let below = self.letters.height() / 2.0 + self.size / 8.0;
+            let name = name.map(|name| name.over(place, Some(below)));
+            stand.extend(name.and_then(|(takes, stands)| room.take(&[takes]).then_some(stands)));
+            room.fill(&[takes]);
+        }
+        stand
     }
 
     /// The word along `line` with its middle about `far` along it.
@@ -875,11 +1098,19 @@ impl Word {
         Some(Standing {
             middle,
             at,
+            letters: box_of(&under).inflate(high / 2.0, high / 2.0),
             text: Arc::new(text),
             halo: halo.map(Arc::new),
-            along: true,
+            part: Part::Along,
         })
     }
+}
+
+/// The box of the corners of `line`.
+fn box_of(line: &[Point<f64>]) -> Rect<f64> {
+    let first = line.first().copied().unwrap_or(Point::ZERO);
+    let corner = |at: Point<f64>| Rect::from_points(at, at);
+    (line.iter()).fold(corner(first), |all, &at| all.union(&corner(at)))
 }
 
 /// Whether `line` bends more than a word can be read along.

@@ -116,7 +116,8 @@ const CLASSES: [Class; 5] = [
     },
 ];
 
-pub(crate) fn style(palette: &MapPalette) -> MapStyle {
+/// `places` lie over the ground and under the names of streets and places.
+pub(crate) fn style(palette: &MapPalette, places: Vec<MapLayer>) -> MapStyle {
     let p = palette;
     let water_ways = |kinds: &[&'static str], width: &[(f64, f64)]| {
         MapLayer::lines("water_lines", ByZoom::new(width.iter().copied()), p.water)
@@ -208,6 +209,7 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
     ));
     layers.extend(one_ways(p));
     layers.extend(borders(p));
+    layers.extend(places);
     layers.extend(words(p));
     MapStyle::new(p.ground).layers(layers)
 }

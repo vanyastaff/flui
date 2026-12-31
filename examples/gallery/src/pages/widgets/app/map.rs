@@ -3,12 +3,12 @@ use std::any::Any;
 use flui::foundation::ValueKey;
 use flui::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui::map::{
-    Attribution, GeoPoint, Map, MapCamera, MapMarker, MapPalette, MapSource, MapStyle, MapView,
-    TileSource, VectorSource, Zoom,
+    Attribution, GeoPoint, Map, MapCamera, MapClusters, MapGeometry, MapMarker, MapPalette,
+    MapShape, MapSource, MapStyle, MapView, TileSource, VectorSource, Zoom,
 };
 use flui::material::{FilledButton, OutlinedButton, Theme};
 use flui::painting::paint::Paint;
-use flui::painting::{CustomPaintContext, CustomPainter};
+use flui::painting::{CustomPaintContext, CustomPainter, LinePattern};
 use flui::platform::http::HttpUrl;
 use flui::prelude::*;
 use flui::widgets::{
@@ -43,7 +43,9 @@ fn shapes(surface: Color, ink: Color) -> VectorSource {
     VectorSource::try_new(
         "https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt",
         words(),
-        MapStyle::streets(&MapPalette::of(surface, ink)),
+        MapStyle::streets_and_places(&MapPalette::of(surface, ink), |place| {
+            Some(place.material_icon())
+        }),
     )
     .expect("the address of tiles")
 }
@@ -133,6 +135,79 @@ impl ViewState<Towns> for TownsState {
         ))
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
         .spacing(8.0)
+    }
+}
+
+/// A courier's way and district, and the places of a town in groups that part as the map comes near.
+#[derive(Clone, StatefulView)]
+struct Delivery;
+
+struct DeliveryState {
+    map: Map,
+    way: MapGeometry,
+    district: MapGeometry,
+    shops: MapClusters,
+}
+
+impl StatefulView for Delivery {
+    type State = DeliveryState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        let way = [
+            (38.7079, -9.1366),
+            (38.7139, -9.1394),
+            (38.7169, -9.1427),
+            (38.7253, -9.1500),
+            (38.7285, -9.1520),
+        ];
+        let district = [
+            (38.7060, -9.1480),
+            (38.7060, -9.1290),
+            (38.7180, -9.1260),
+            (38.7310, -9.1450),
+            (38.7300, -9.1590),
+        ];
+        let places = |of: [(f64, f64); 5]| of.map(|(north, east)| town(north, east));
+        // Four hundred, thicker in the middle, and none so near another that no zoom parts them.
+        let shops = (0..400_u32).map(|shop| {
+            let (turn, far) = (f64::from(shop) * 2.4, f64::from(shop + 2) / 400.0);
+            let (sin, cos) = turn.sin_cos();
+            town(
+                far.mul_add(0.03 * sin, 38.7180),
+                far.mul_add(0.04 * cos, -9.1420),
+            )
+        });
+        DeliveryState {
+            map: Map::new(ctx, over(38.7180, -9.1420)),
+            way: MapGeometry::line(places(way)).expect("five places"),
+            district: MapGeometry::area(places(district)).expect("five places"),
+            shops: MapClusters::new(shops, 48.0),
+        }
+    }
+}
+
+impl ViewState<Delivery> for DeliveryState {
+    fn build(&self, _view: &Delivery, ctx: &dyn BuildContext) -> impl IntoView {
+        let colors = Theme::of(ctx).color_scheme;
+        let dashes = LinePattern::dashes(3.0, 2.0).expect("a dash and a gap");
+        let map = self.map.clone();
+        MapView::new(&self.map, shapes(colors.surface, colors.on_surface))
+            .label("A courier's way through Lisbon")
+            .shapes([
+                MapShape::fill(&self.district, colors.primary.with_opacity(0.12)),
+                MapShape::stroke(&self.district, 2.0, colors.primary).pattern(dashes),
+                MapShape::stroke(&self.way, 9.0, colors.surface),
+                MapShape::stroke(&self.way, 5.0, colors.primary),
+            ])
+            .clusters(&self.shops, move |shops| {
+                let (map, bounds) = (map.clone(), shops.bounds());
+                let words = match shops.alone() {
+                    Some(shop) => format!("Shop {shop}"),
+                    None => format!("{} shops", shops.count()),
+                };
+                FilledButton::new(Text::new(words))
+                    .on_pressed(move |_| map.show(bounds, EdgeInsets::all(48.0)))
+            })
     }
 }
 
@@ -296,6 +371,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A map that goes where it is sent, with a button on each town",
             build: || stage::left(Towns),
+        },
+        Story {
+            name: "A route, a district and four hundred shops in groups",
+            build: || SizedBox::height(320.0).child(Delivery).boxed(),
         },
         Story {
             name: "The same gestures over a chart that widens and stays as high",

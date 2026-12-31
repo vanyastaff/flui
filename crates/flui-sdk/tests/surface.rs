@@ -143,6 +143,7 @@ mod measured {
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
     use flui_sdk::painting::TextSizing as _;
+    use flui_sdk::painting::TextSizingKind as _;
     use flui_sdk::painting::paint::{
         Clip as _, ClipOp as _, Paint as _, Path as _, StrokeCap as _,
     };
@@ -790,6 +791,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::TextConstraints;",
         "pub use flui_painting::TextPainter;",
         "pub use flui_painting::TextSizing;",
+        "pub use flui_painting::TextSizingKind;",
         "pub use flui_painting::WidthStops;",
         "pub use flui_painting::WidthStopsError;",
         "pub use flui_painting::paint::DecodedImage;",
@@ -940,6 +942,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_semantics::NumericRange;",
         "pub use flui_semantics::NumericRangeError;",
         "pub use flui_semantics::SemanticsAnchor;",
+        "pub use flui_semantics::SemanticsConfiguration;",
         "pub use flui_semantics::SemanticsRegion;",
         "pub use flui_semantics::SemanticsRegionKey;",
         "pub use flui_semantics::SemanticsRole;",

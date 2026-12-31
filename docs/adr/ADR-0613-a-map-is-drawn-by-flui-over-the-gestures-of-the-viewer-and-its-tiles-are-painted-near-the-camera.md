@@ -115,7 +115,7 @@ it would show twice. A tile that comes later than 100 ms after it was asked for 
 then 10 s, up to 5 min.
 
 **Who loads and keeps them.** The view loads through an `ImageCache` of its own that keeps nothing, on the interface's lanes, with the host's client and `Keep::OldFirst` (ADR-0612), and keeps the decoded tiles itself. One map must not send the application's pictures away or hold their places, and a cache of images can not know that the tile above stands in for four and has to stay. This is an exception to ADR-0387, which wants one cache for what the
-interface shows. What is shown and what is wished for stays, since one sent away for another would be asked for again at once; beside it the tiles seen last stay, up to three times what the view shows, 48 MiB at most on a phone and in a browser and 192 MiB elsewhere, and what is wished for ahead of need stops at the same bound. Of a picture two pixels a point of its tile are kept at most, so that a server does not decide what a map takes. It decodes two at once: that is what a map may take from the application's pictures. Two views of one map load and keep each its own. A system short of memory is not heard yet ([gaps](../gaps.md#a-map-has-no-icons-routes-or-areas-of-its-own)).
+interface shows. What is shown and what is wished for stays, since one sent away for another would be asked for again at once; beside it the tiles seen last stay, up to three times what the view shows, 48 MiB at most on a phone and in a browser and 192 MiB elsewhere, and what is wished for ahead of need stops at the same bound. Of a picture two pixels a point of its tile are kept at most, so that a server does not decide what a map takes. It decodes two at once: that is what a map may take from the application's pictures. Two views of one map load and keep each its own. A system short of memory is not heard yet ([gaps](../gaps.md#a-map-has-no-heights-and-no-ready-styles-and-its-shapes-say-nothing-to-a-reader)).
 
 ### §4. How they are painted
 
@@ -153,7 +153,7 @@ server has to permit first, and tile servers do not.
 
 ### §7. For assistive technology
 
-A map is a region with a name, its zoom as the value and the viewer's actions; the markers are in it, each a node of its own, and the words of the source are beside it. Two controls, nearer and further, stand over its upper corner until the application gives other ways to zoom with one finger (`ControlPlacement::Over`): beside the map, as the viewer has them, they would take a strip of it. Its node is made anew as the zoom comes to rest, not at each frame. A picture of streets says nothing to one who does not see it: the documents say that a map without markers or a list beside it is not accessible.
+A map is a region with a name, its zoom as the value and the viewer's actions; the markers are in it, each a node of its own, and the words of the source are beside it. Two controls, nearer and further, stand over its upper corner until the application gives other ways to zoom with one finger (`ControlPlacement::Over`): beside the map, as the viewer has them, they would take a strip of it. Its node is made anew as the zoom comes to rest, not at each frame. A map of pictures says nothing to one who does not see it, and one of shapes says its names (ADR-0628 §6): the documents say that what matters on a map has to be in a list beside it.
 
 ### §8. Where it lives
 

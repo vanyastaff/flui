@@ -18,7 +18,9 @@ use flui_sdk::foundation::{
 use flui_sdk::geometry::{Matrix4, Offset, Rect, Size};
 use flui_sdk::painting::paint::{FilterQuality, Paint};
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{Canvas, CustomPaintContext, CustomPainter, LineWidth, WidthStops};
+use flui_sdk::painting::{
+    Canvas, CustomPaintContext, CustomPainter, LineWidth, SemanticsRegion, WidthStops,
+};
 use flui_sdk::widgets::scene::SceneController;
 
 use crate::camera::MapCamera;
@@ -28,6 +30,7 @@ use crate::grid::{self, Span, Tile, add_spans, by_level, cells_of, tiles_a_side}
 use crate::loader::{Loader, Services, Wanted};
 use crate::picture::{Drawn, compose};
 use crate::rules::{MapRules, Place};
+use crate::shapes::Over;
 use crate::source::{MapSource, TileSource};
 use crate::style::{ByZoom, MapStyle};
 use crate::tiles::Content;
@@ -104,6 +107,15 @@ impl Base {
             row: block(y),
         }
     }
+
+    /// Where the numbers are counted from.
+    fn corner(self) -> World {
+        let tiles = tiles_a_side(self.level);
+        World {
+            x: self.column / tiles,
+            y: self.row / tiles,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -166,7 +178,9 @@ pub(crate) struct Sheet {
     changed: Rc<ChangeNotifier>,
     /// The list drawn is not the one painted last.
     unpainted: Cell<bool>,
-    words: Words,
+    pub(crate) words: Words,
+    /// What the application draws over the ground.
+    pub(crate) over: Over,
     /// A tile is coming in.
     coming: Cell<bool>,
     /// Hears whether a tile or a word is coming in, for which the next frame has to look again.
@@ -210,6 +224,7 @@ impl Sheet {
                 changed: Rc::new(ChangeNotifier::new()),
                 unpainted: Cell::new(true),
                 words: Words::new(),
+                over: Over::default(),
                 coming: Cell::new(false),
                 comes_in: Box::new(comes_in),
             }
@@ -243,6 +258,7 @@ impl Sheet {
             self.restyled.set(true);
         }
         let _ = self.list();
+        let _ = self.follow_with_shapes();
         self.follow_with_words();
     }
 
@@ -251,7 +267,31 @@ impl Sheet {
         if self.list() {
             self.changed.notify_listeners();
         }
+        if self.follow_with_shapes() {
+            self.over.changed.notify_listeners();
+        }
         self.follow_with_words();
+    }
+
+    /// Whether the shapes of the application need another picture for the place the map is at.
+    fn follow_with_shapes(&self) -> bool {
+        /// How far past the view a stroke may begin, in points.
+        const REACHES: f64 = 64.0;
+        let look = self.look.get();
+        let camera = self.camera(self.scene.place());
+        let source = self.loader.source();
+        let base = Base::of(camera, source);
+        let view = look.rules.view;
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+        let across = corners.map(|(x, y)| {
+            let at = Offset::new(x * view.width, y * view.height);
+            camera.to_world(at, view).x
+        });
+        let past = REACHES / camera.zoom().side();
+        let west = across.into_iter().fold(f64::INFINITY, f64::min) - past;
+        let east = across.into_iter().fold(f64::NEG_INFINITY, f64::max) + past;
+        let side = tiles_a_side(base.level) * source.side();
+        (self.over).follow(base.corner(), side, [west, east], look.ratio)
     }
 
     /// Whether the style writes anything.
@@ -430,11 +470,7 @@ impl Sheet {
         let source = self.loader.source();
         let base = Base::of(camera, source);
         let tiles = tiles_a_side(base.level);
-        let corner = World {
-            x: base.column / tiles,
-            y: base.row / tiles,
-        };
-        let at = camera.to_view_as_is(corner, look.rules.view);
+        let at = camera.to_view_as_is(base.corner(), look.rules.view);
         let scale = camera.zoom().side() / (tiles * source.side());
         // Tiles that are whole pixels wide and not turned lie on the pixels of the display, at rest
         // and in a pan, so that their words stay sharp. Others lie on them nowhere, and would only
@@ -602,7 +638,7 @@ fn corner_of(cell: grid::Cell, base: Base, own_side: f64, side: f64) -> Offset<f
 
 /// `width`, which goes by the zoom, by the scale at which a tile is drawn that has its own size at
 /// `own_zoom`, on a display of `ratio`.
-fn line_width(width: &ByZoom, own_zoom: f64, ratio: f64) -> LineWidth {
+pub(crate) fn line_width(width: &ByZoom, own_zoom: f64, ratio: f64) -> LineWidth {
     let stops = (width.stops().iter())
         .map(|(zoom, width)| ((zoom - own_zoom).exp2() * ratio, width * ratio));
     WidthStops::try_new(stops).map_or(LineWidth::Physical(0.0), LineWidth::PhysicalByScale)
@@ -716,6 +752,10 @@ impl CustomPainter for WordsPainter {
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
         Some(Rc::clone(&self.sheet.words.changed) as Rc<dyn Listenable>)
+    }
+
+    fn semantics_regions(&self, _size: Size<f64>) -> Vec<SemanticsRegion> {
+        self.sheet.words.regions()
     }
 }
 

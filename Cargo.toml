@@ -1002,7 +1002,7 @@ default = []
 # There is deliberately no empty placeholder module when a feature is off:
 # absent means absent, so a missing feature is a name-resolution error at the
 # import site rather than a mystery empty namespace.
-material = ["dep:flui-material"]
+material = ["dep:flui-material", "material-icons"]
 cupertino = ["dep:flui-cupertino"]
 # `map` gives `flui::map`, a map of the tiles of a server the application names, and the client
 # that loads them.
@@ -1014,7 +1014,7 @@ map = ["dep:flui-map", "http"]
 # glyphs its widgets draw; the Cupertino catalog draws none, so an application
 # that draws "CupertinoIcons" names `cupertino-icons`, as a Flutter one depends
 # on the `cupertino_icons` package.
-material-icons = ["flui-painting/material-icons"]
+material-icons = ["flui-painting/material-icons", "flui-map?/material-icons"]
 cupertino-icons = ["flui-painting/cupertino-icons"]
 # Decode BC7, ETC2 and ASTC 4x4 KTX2 images on the CPU, so every `Ktx2Format`
 # shows on an adapter without the matching block compression (ADR-0431).

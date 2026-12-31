@@ -2,10 +2,14 @@
 
 mod common;
 
+#[path = "clusters.rs"]
+mod clusters;
 #[path = "gestures.rs"]
 mod gestures;
 #[path = "markers.rs"]
 mod markers;
+#[path = "over.rs"]
+mod over;
 #[path = "shapes.rs"]
 mod shapes;
 #[path = "tiles.rs"]
