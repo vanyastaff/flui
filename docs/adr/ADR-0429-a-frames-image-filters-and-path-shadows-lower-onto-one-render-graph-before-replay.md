@@ -215,8 +215,11 @@ A page of 24 cards, each a ground, a layer under a mode of the 13 that read and 
 **The quad applies the colour filters.** A colour filter reads one texel, so the quad that shows a layer
 runs all of the layer's on what it samples, first to last, before the opacity and the clip
 (`ImageColoring::of_layer`). One filter, a blend with the matrix after it being one, is drawn by the pipelines of a
-filtered image (ADR-0501 §4), and a product that ends the chain joins the tint. Several are a uniform of up to 16 that
-`shaders/image_source_filters.wgsl` walks, in pipelines of their own, so an image through one filter pays for no loop. So
+filtered image (ADR-0501 §4), and a product that ends the chain joins the tint. Neighbours become one matrix first,
+where that shows the same (`joined`): `Modulate`, `DstIn`, `DstOut`, `SrcIn` and `SrcAtop` of a colour are matrices, and
+one that makes no channel leave the unit range is multiplied with the next, if that leaves transparency clear. What is left
+of several is a uniform of up to 16 that `shaders/image_source_filters.wgsl` walks, in pipelines of their own, so an
+image through one filter pays for no loop. So
 a layer of filters has no pass and no texture but its content, shares a target like one that fades, and 24 such layers
 of two matrices take 2 passes, in place of 49. Layers of filters in one another with nothing between are one layer while
 one quad has room for the filters of all; past 16 the inner ones are a layer inside.
