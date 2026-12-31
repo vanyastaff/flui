@@ -139,41 +139,6 @@ fn mount(view: impl IntoView, vsync: &Vsync) -> LaidOut {
     laid
 }
 
-/// Where the first rectangle painted `color` is, through every layer above
-/// its picture: its left and top edges.
-pub(crate) fn painted_at(laid: &LaidOut, color: Color) -> (f64, f64) {
-    use flui_layer::Layer;
-    let tree = laid.layer_tree().expect("a committed scene");
-    for (_, node) in tree.iter() {
-        let Layer::Picture(picture) = node.layer() else {
-            continue;
-        };
-        for command in picture.picture() {
-            let flui_painting::DrawOp::Rect { rect, paint } = &command.op else {
-                continue;
-            };
-            if paint.color != color {
-                continue;
-            }
-            let (x, y) = command.transform.transform_point(rect.left(), rect.top());
-            let mut point = flui_foundation::geometry::Point::new(x, y);
-            let mut parent = node.parent();
-            while let Some(id) = parent {
-                let ancestor = tree.get(id).expect("a scene parent exists");
-                match ancestor.layer() {
-                    Layer::Transform(layer) => point = layer.transform_point(point),
-                    Layer::Offset(layer) => point += layer.offset(),
-                    Layer::Opacity(layer) => point += layer.offset(),
-                    _ => {}
-                }
-                parent = ancestor.parent();
-            }
-            return (point.x, point.y);
-        }
-    }
-    panic!("{color:?} paints");
-}
-
 fn near(value: f64, target: f64) -> bool {
     (value - target).abs() < 0.5
 }
