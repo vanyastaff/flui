@@ -58,8 +58,8 @@ const PLAIN_WIDTH: f64 = 320.0;
 /// Assistive technology reads `message` with the child, as its name where it has no other. An empty
 /// `message` shows nothing.
 ///
-/// The tip needs an [`Overlay`](crate::Overlay) above it, as every [`Navigator`](crate::Navigator)
-/// has; without one the child is only described.
+/// The tip needs an [`Overlay`] above it, as every `Navigator` has; without one the child is only
+/// described.
 ///
 /// ```no_run
 /// # use flui_view::prelude::*;
