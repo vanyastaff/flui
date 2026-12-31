@@ -222,6 +222,9 @@ pub(super) struct Given {
 pub(super) struct Shown {
     pub(super) screen: Screen,
     pub(super) state: State,
+    /// The state of what a person sees of it, and where that stands. A list builds the rows beyond its edge when there is time for it, so
+    /// [`Self::state`] may be another one where nothing changed.
+    pub(super) in_view: State,
     /// In the order of the tree.
     pub(super) offers: Vec<Offer>,
 }
@@ -369,6 +372,7 @@ pub(super) fn read(tree: &Tree, mix: &Mix, left_alone: Option<&LeftAlone>) -> Sh
     let mut offers = Offers::default();
     let mut seen = BTreeSet::new();
     let mut state = DefaultHasher::new();
+    let mut in_view = DefaultHasher::new();
     let mut named: BTreeMap<(Kind, String), u32> = BTreeMap::new();
     // What a key goes to.
     let mut focus = None;
@@ -406,6 +410,9 @@ pub(super) fn read(tree: &Tree, mix: &Mix, left_alone: Option<&LeftAlone>) -> Sh
         }
         let is_left_alone = left_alone.is_some_and(|left| left.takes(node.id));
         let shown = bounds(node).is_some_and(|at| window.is_none_or(|window| meet(at, window)));
+        if shown {
+            (said(node), bounds(node)).hash(&mut in_view);
+        }
         if node.disabled || !shown || is_left_alone {
             continue;
         }
@@ -456,6 +463,7 @@ pub(super) fn read(tree: &Tree, mix: &Mix, left_alone: Option<&LeftAlone>) -> Sh
     Shown {
         screen: Screen(screen.finish()),
         state: State(state.finish()),
+        in_view: State(in_view.finish()),
         offers,
     }
 }
@@ -732,6 +740,25 @@ mod tests {
         });
         let list = Preorder::under(node(Role::List, "Tasks"), rows);
         shown(Preorder::under(node(Role::Window, ""), [list]))
+    }
+
+    /// A row a list built beyond the edge of the window is a change of its state and of nothing a person sees;
+    /// one that came into view is both.
+    #[test]
+    fn a_row_built_out_of_view_is_not_in_view() {
+        let rows = |at: &[i32]| {
+            let rows = at.iter().map(|&y| {
+                let mut row = node(Role::ListItem, &format!("row at {y}"));
+                row.rect.as_mut().expect("its bounds").y = y;
+                Preorder::leaf(row)
+            });
+            let list = Preorder::under(node(Role::List, "Tasks"), rows);
+            shown(Preorder::under(node(Role::Window, ""), [list]))
+        };
+        let (one, built, seen) = (rows(&[0]), rows(&[0, 300]), rows(&[0, 10]));
+        assert_ne!(one.place(), built.place());
+        assert_eq!(one.in_view, built.in_view);
+        assert_ne!(one.in_view, seen.in_view);
     }
 
     /// A list is one screen whatever its rows say and however many there are, and the buttons of a row

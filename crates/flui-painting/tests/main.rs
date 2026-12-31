@@ -384,6 +384,8 @@ mod golden_store;
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
 mod hue_lerp;
+#[path = "hyphenation.rs"]
+mod hyphenation;
 #[path = "image_decode.rs"]
 mod image_decode;
 #[path = "image_gain_map.rs"]
@@ -3268,3 +3270,5 @@ fn text_indent_contract() {
         ],
     );
 }
+#[path = "word_break.rs"]
+mod word_break;

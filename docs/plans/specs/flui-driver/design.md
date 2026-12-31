@@ -747,7 +747,8 @@ pure functions in `flui-semantics::audit`, the ones of layout and contrast in `f
 `flui-testing`'s minimum-target check admits a size by the same `MinimumTarget`; its
 `assert_gesture_alternatives` compares a typed model for each input path and is no part of the audit.
 Whether two ways do the same no method compares: an application has no reset (ADR-0596 §4). An
-exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
+exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by, and over each different one with
+larger text (`Explore::at_larger_text`).
 
 ### Layout and design checks
 
@@ -777,7 +778,7 @@ state it can compare. A shared edge, a contrast and a cut text are read by `Test
 | Rule | Fires when | Default threshold |
 |---|---|---|
 | `off_centre` | built: the one text of a control stands above or below the middle of the box the control draws or fills (ADR-0238 §10) | more than 1 px and at most 4 |
-| `near_miss_alignment` | sibling leading or trailing edges, centres or baselines differ but by little | tolerance (0.5 px, shared with assertions) < Δ ≤ 4 px |
+| `near_miss` | built: a neighbour shares no edge, middle or baseline with the others in its line and is a little off one that two of them share (ADR-0238 §10) | more than 0.5 px and at most 4 |
 | `uneven_gap` | no rule: 138 lines of the gallery's 110 pages have one on purpose; `Tester::expect_even_gaps` asks | |
 | `text_cut` | lines are clipped or left out past `max_lines` with no ellipsis; a text that is painted past its box is `content_overflow` (siblings that overlap and an ellipsis are no rule: ADR-0238 §10) | more than a tenth of a line, or 0.5 px at a side |
 | `outside_window` / `outside_safe_area` | content past the window or the safe-area insets | > 0 px |
@@ -785,7 +786,8 @@ state it can compare. A shared edge, a contrast and a cut text are read by `Test
 | `non_text_contrast` (optional) | control boundary or focus indicator below 3:1 against its surroundings (WCAG 1.4.11) | ratio |
 | `small_target` | shared with the accessibility audit: per-platform minimum (Android 48 dp, iOS 44 pt, desktop and web 24 CSS px per WCAG 2.5.8, or a stricter 44 px profile) with the ATF exemptions (scrollable edge, larger clickable ancestor, clipped by ancestor, inline link) | per platform |
 | `hit_region` | the hit region is smaller than the visible bounds | > 0.5 px |
-| `duplicate_bounds` / `duplicate_name` | sibling interactive nodes share bounds, or share a name with no distinguishing description | any |
+| `same_name` | built: a control is read right after another of the same role, name and description (ADR-0238 §10) | any |
+| `covered` | built: the controls over one leave no square of it to press (ADR-0238 §10) | 24 px, or the control's own side where that is less |
 
 The thresholds are configurable per app (`flui-driver.toml` or the session). A waiver names an
 identifier, a rule and a reason. It is recorded in the report, so a waived finding is still visible
@@ -1137,7 +1139,7 @@ fixture, with an identifier on every interactive widget.
   the Simulator's window through the macOS lane, on the shared desktop and guarded as that lane
   is, with the screen's place in the window published by no API; and an XCUITest runner, which
   D5's "no Swift" forbids.
-- **Layout intent is inferred.** `off_centre` and `near_miss_alignment` infer intent from the drawn
+- **Layout intent is inferred.** `off_centre` and `near_miss` infer intent from the drawn
   geometry, so a deliberate offset can be a false positive. That is why waivers exist, and
   why findings carry their numbers and are reported, not silently fixed. The thresholds start
   strict and are tuned on the gallery and Notes before the lint becomes a default check.

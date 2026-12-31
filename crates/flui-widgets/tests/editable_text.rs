@@ -3885,7 +3885,7 @@ pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
                 TextEditingController::with_text(text),
                 Rc::clone(&nodes[index]),
             )
-            .semantic_label("Field")
+            .semantic_label(["First", "Second", "Third"][index])
             .text_input(TextInputOptions::TEXT.enter_action(actions[index]));
             let submitted = Rc::clone(&submitted);
             match submit {

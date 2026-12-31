@@ -1191,7 +1191,7 @@ it in the content writes one stretch and leaves the ones inside it true.
 A child painted twice in one
 content, every child of a content in which a repaint boundary was painted twice (all its slots but one go when
 the content ends, ADR-0304 §3), a child left out by a clip, and anything after a pass that unwound, which clears them all. The
-stretches inside such a child go at the start of a later pass, when they may be half of what is kept
+stretches inside such a child go at the start of a later pass, once twice as many are kept as the last look left or one pass added
 (`Stretches::drop_out_of_use`).
 
 **A missing mark is visible** here too, for the whole subtree.
@@ -1772,9 +1772,13 @@ render object an application writes needs no code for it.
 `PipelineOwner::labels_off_centre`, the rule `off_centre` (ADR-0238 §10), judges by the same reading, and
 only against a box the control draws or fills: a laid-out box nobody sees, such as
 the room for a finger around a tab, has no middle to be off.
+`PipelineOwner::near_misses`, the rule `near_miss`, compares the drawings of neighbours, and tells one only
+where neither its drawing nor the box around it lines up with theirs: letters and strokes keep some room in
+their boxes, and boxes that line up are what the author placed.
 
 **Test.** `scenario_layout` in `flui-testing`: `the_terms_add_up_however_the_wrappers_nest`,
-`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`.
+`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`,
+`a_neighbour_a_little_off_the_line_is_found`.
 
 ### Multi-source design references in this crate
 

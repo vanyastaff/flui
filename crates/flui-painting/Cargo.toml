@@ -78,6 +78,8 @@ yazi = { workspace = true }
 roxmltree = { workspace = true }
 svgtypes = { workspace = true }
 parley = { workspace = true }
+# Where a word is parted with a hyphen (feature `english-hyphenation`).
+hypher = { workspace = true, optional = true }
 lru = { workspace = true }
 # Hash tables keyed by ids the process mints (fonts, glyphs, textures).
 rustc-hash = { workspace = true }
@@ -125,6 +127,7 @@ flui-painting = { path = ".", features = [
     "draco",
     "southeast-asian-words",
     "chinese-japanese-words",
+    "hyphenation",
 ] }
 
 # libFuzzer's runtime, for the fuzz target below. Named under `cfg(fuzzing)`,
@@ -187,6 +190,12 @@ draco = ["dep:draco-core"]
 # line ends between any two ideographs. Off by default: without one a word is a character.
 southeast-asian-words = []
 chinese-japanese-words = []
+
+# english-hyphenation, hyphenation: the patterns that part words with a hyphen where `Hyphens::Auto` asks
+# (ADR-0631 §3), of English alone (27 KB) or of the 48 languages `hypher` has (1.2 MB). An application of
+# a few languages names `english-hyphenation` and turns on those features of `hypher` itself.
+english-hyphenation = ["dep:hypher"]
+hyphenation = ["english-hyphenation", "hypher/full"]
 
 # pixels: the pixel metric (`pixels::compare_rgba8`) and the golden store
 # (`pixels::GoldenStore`: references as lossless PNGs beside a `goldens.toml`

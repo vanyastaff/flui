@@ -342,8 +342,8 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 ### Accessibility audit
 
 - **R38.** `audit.screen` is a driver method and a standard scenario. It checks:
-  - every interactive node has a name; siblings do not share a name or identical bounds unless the
-    app waives it (ATF's duplicate-text and duplicate-clickable-bounds checks);
+  - every interactive node has a name; no control is read right after another of the same role, name and
+    description, and none lies under others that leave no room to press it (ADR-0238 §10);
   - focus order visits every focusable node once, in reading order (direction-aware), with no
     cycles and no unreachable node;
   - interactive targets meet the target platform's minimum: 48×48 dp on Android, 44×44 pt on iOS,
@@ -402,8 +402,8 @@ of guessing from pixels.
   the measured numbers ("label is 6.0 px right of centre").
 - **R41.** **`audit.screen`** lints a window without assertions written in advance. It reports:
   - the text of a control a little above or below the middle of the box drawn around it;
-  - near-miss alignment: sibling edges, centres or baselines that differ by more than the tolerance
-    (0.5 px, shared with R40) and by at most 4 px;
+  - near-miss alignment: a neighbour off a line two others share, an edge, a centre or a baseline, by more
+    than the tolerance (0.5 px, shared with R40) and by at most 4 px;
   - text clipped or left out with no ellipsis, and content past the box that holds it;
   - content outside the window or the safe area;
   - text contrast below WCAG 2.2 AA: 4.5, or 3 for large text. Large text is 24 logical px, or

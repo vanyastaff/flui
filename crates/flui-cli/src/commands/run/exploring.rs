@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use flui_driver::explore::{Defect, Exploration, Found, Mix, Step};
 use flui_driver::trace::CodegenOptions;
-use flui_driver::{Driver, Error, Explore, Interrupt};
+use flui_driver::{Driver, Error, Explore, Interrupt, TextScale};
+use flui_protocol::audit::NotChecked;
 use flui_protocol::error::{ErrorCode, ErrorObject, Retry};
 use flui_protocol::explore::{
     ExploreParams, ExploreReport, FoundFailure, MAX_DEFECTS, MAX_REFUSED, MAX_SILENT,
@@ -39,6 +40,7 @@ fn explore(params: &ExploreParams, interrupt: &Interrupt) -> Result<ExploreRepor
             .lasting(params.looks_for())
             .shortening_for(Duration::from_secs(SHORTENING_SECONDS.into()))
             .audits([])
+            .at_larger_text(TextScale::DOUBLE)
             .interruptible(interrupt);
     if params.keyboard {
         explore = explore.mix(Mix::KEYBOARD);
@@ -83,11 +85,26 @@ fn told(explored: &Exploration, binary: &str) -> ExploreReport {
         |of: &[Step], most: usize| -> Vec<String> { of.iter().take(most).map(brief).collect() };
     report.silent = steps(&explored.silent, MAX_SILENT);
     report.refused = steps(&explored.refused, MAX_REFUSED);
-    report.audits = explored.audits;
-    report.truncated = explored.truncated;
-    report.not_checked.clone_from(&explored.not_checked);
+    report.audits = explored.audits.answered;
+    for (audits, at) in [
+        (&explored.audits, ""),
+        (&explored.audits_at_larger_text, " with larger text"),
+    ] {
+        report.truncated = report.truncated.max(audits.truncated);
+        if let Some(why) = &audits.why_unanswered {
+            let line = format!("unanswered: {}{at}, {why}", audits.unanswered);
+            report.unanswered.push(brief(&line));
+        }
+        for unchecked in &audits.not_checked {
+            let rules = &mut report.not_checked;
+            if !rules.iter().any(|told| told.rule == unchecked.rule) {
+                let reason = format!("{}{at}", unchecked.reason);
+                rules.push(NotChecked::new(unchecked.rule, reason));
+            }
+        }
+    }
     let defects = explored.defects.iter();
-    report.defects = defects.take(MAX_DEFECTS).map(defect).collect();
+    report.defects = defects.take(MAX_DEFECTS).map(screen_defect).collect();
     report.more_defects = count(explored.defects.len().saturating_sub(MAX_DEFECTS));
     report.cut_short.clone_from(&explored.cut_short);
     report.found = explored
@@ -97,11 +114,13 @@ fn told(explored: &Exploration, binary: &str) -> ExploreReport {
     report
 }
 
-fn defect(of: &Defect) -> ScreenDefect {
+/// `of` as a client of the run reads it.
+pub(in crate::commands) fn screen_defect(of: &Defect) -> ScreenDefect {
     let mut told = ScreenDefect::new(of.rule, brief(&of.detail));
     told.element = of.named().as_ref().map(brief);
     told.elements = of.elements;
     told.is_seen_again = of.is_seen_again;
+    told.text_scale = of.text_scale;
     let steps = (of.steps.len() <= MAX_STEPS_TO_A_DEFECT).then_some(&of.steps);
     told.steps = steps.map(|steps| steps.iter().map(brief).collect());
     told
@@ -171,8 +190,17 @@ mod tests {
                 "first": 19, "runs": 12, "is_minimal": true, "again": { "failed": 2, "runs": 3 },
                 "times": 1, "patience": { "secs": 0, "nanos": 500_000_000 },
             }],
-            "audits": 40, "truncated": 7,
-            "not_checked": [{ "rule": "text_contrast", "reason": "a gradient" }],
+            "audits": {
+                "answered": 40, "unanswered": 2, "why_unanswered": "it is busy", "truncated": 7,
+                "not_checked": [{ "rule": "text_contrast", "audits": 1, "reason": "a gradient" }],
+            },
+            "audits_at_larger_text": {
+                "answered": 4, "unanswered": 1, "why_unanswered": "it is hidden",
+                "not_checked": [
+                    { "rule": "text_contrast", "audits": 1, "reason": "another" },
+                    { "rule": "text_cut", "audits": 1, "reason": "not laid out" },
+                ],
+            },
             "defects": (0..=MAX_DEFECTS).map(|at| json!({
                 "rule": "unnamed", "detail": format!("no name {at}"), "elements": 2,
                 "element": { "role": "button", "identifier": "help" },
@@ -198,7 +226,19 @@ mod tests {
         );
         assert_eq!((report.audits, report.more_defects), (40, 1));
         assert_eq!(report.truncated, 7);
-        assert_eq!(report.not_checked.len(), 1);
+        let not_checked: Vec<_> = (report.not_checked.iter())
+            .map(|skipped| (skipped.rule.name(), skipped.reason.as_str()))
+            .collect();
+        let wanted = [
+            ("text_contrast", "a gradient"),
+            ("text_cut", "not laid out with larger text"),
+        ];
+        assert_eq!(not_checked, wanted);
+        let unanswered = [
+            "unanswered: 2, it is busy",
+            "unanswered: 1 with larger text, it is hidden",
+        ];
+        assert_eq!(report.unanswered, unanswered);
         assert_eq!(report.defects.len(), MAX_DEFECTS);
         let second = &report.defects[1];
         assert_eq!(second.element.as_deref(), Some("button #help"));

@@ -8,6 +8,7 @@ use std::fmt;
 use std::time::Duration;
 
 use flui_protocol::arguments::{ArgumentForm, ArgumentValues};
+use flui_protocol::emulation::{EmulatedPreferences, TextScale};
 use flui_protocol::input::Direction;
 use flui_protocol::locator::{Locator, Pick, Target};
 use flui_protocol::method::{self, Method as _};
@@ -68,6 +69,9 @@ pub enum Act {
     On(Box<Locator>, Gesture),
     /// A key chord (`"Control+a"`) pressed to whatever holds the focus.
     Press(String),
+    /// The user's preference for the size of text, as the settings of the system change it under the app: every
+    /// text of the window this many times its size, or as the system has it.
+    TextScale(Option<TextScale>),
 }
 
 /// What an element is asked for with arguments: an action and, for a command, its label.
@@ -98,6 +102,12 @@ impl Step {
         Self::of(Act::Press(chord.into()))
     }
 
+    /// The user's preference for the size of text set to `scale`, or left to the system again.
+    #[must_use]
+    pub const fn text_scale(scale: Option<TextScale>) -> Self {
+        Self::of(Act::TextScale(scale))
+    }
+
     const fn of(act: Act) -> Self {
         Self {
             act,
@@ -117,7 +127,7 @@ impl Step {
     pub const fn element(&self) -> Option<&Locator> {
         match &self.act {
             Act::On(element, _) => Some(element),
-            Act::Press(_) => None,
+            Act::Press(_) | Act::TextScale(_) => None,
         }
     }
 
@@ -166,6 +176,9 @@ impl Step {
         values: &ArgumentValues,
         within: Duration,
     ) -> Result<()> {
+        if let Act::TextScale(scale) = self.act {
+            return window.set_text_scale(scale).map(drop);
+        }
         let (method, mut params) = self.call(values);
         if self.element().is_some() {
             params["target"]["locator"]["window"] = json!(window.id());
@@ -182,6 +195,11 @@ impl Step {
             Act::On(element, gesture) => (element, gesture),
             Act::Press(chord) => {
                 return (method::ElementPressKeys::NAME, json!({ "keys": [chord] }));
+            }
+            Act::TextScale(scale) => {
+                let own = EmulatedPreferences::new();
+                let set = scale.map_or(own, |scale| own.text_scale(scale));
+                return (method::EmulationSetPreferences::NAME, json!(set));
             }
         };
         let (method, mut params) = match gesture {
@@ -280,6 +298,8 @@ impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.act {
             Act::Press(chord) => write!(f, "press {}", if chord == " " { "Space" } else { chord })?,
+            Act::TextScale(Some(scale)) => write!(f, "set the text to {scale} times its size")?,
+            Act::TextScale(None) => f.write_str("set the text to its own size")?,
             Act::On(element, gesture) => {
                 let on = Named(element);
                 match gesture {
@@ -369,4 +389,15 @@ fn fewer(given: &Samples) -> impl Iterator<Item = Samples> + '_ {
     let alone = given.keys().map(without);
     none.into_iter()
         .chain(alone.filter(|fewer| !fewer.is_empty()))
+}
+
+/// The size `steps` leave the text at; none where that is the system's.
+pub(super) fn text_scale_after(steps: &[Step]) -> Option<TextScale> {
+    let mut last_first = steps.iter().rev();
+    last_first
+        .find_map(|step| match step.act {
+            Act::TextScale(scale) => Some(scale),
+            _ => None,
+        })
+        .flatten()
 }

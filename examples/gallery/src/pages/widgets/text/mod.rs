@@ -5,6 +5,7 @@ use crate::page::{Family, Page};
 mod animated_default_text_style;
 mod default_selection_controls;
 mod default_selection_style;
+mod default_text_breaks;
 mod default_text_limits;
 mod default_text_style;
 pub(in crate::pages::widgets) mod editable_text;
@@ -27,6 +28,7 @@ const PAGES: &[&Page] = &[
     &animated_default_text_style::PAGE,
     &default_selection_controls::PAGE,
     &default_selection_style::PAGE,
+    &default_text_breaks::PAGE,
     &default_text_limits::PAGE,
     &default_text_style::PAGE,
     &editable_text::PAGE,
