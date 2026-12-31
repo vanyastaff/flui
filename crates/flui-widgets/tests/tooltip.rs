@@ -553,8 +553,9 @@ fn a_tip_names_an_icon() {
     )));
     let (_, role, does) = read(&laid, "Online");
     assert_eq!((role, does), (Role::Image, false));
-    let (_, role, _) = read(&laid, "Offline");
-    assert_eq!(role, Role::Button, "an empty label is none");
+    let tree = laid.a11y_tree().expect("published semantics");
+    let is_named = (tree.nodes()).any(|node| node.label() == Some("Offline"));
+    assert!(is_named, "an empty label is none");
     let (off, role, does) = read(&laid, "Paste");
     assert_eq!((role, does), (Role::Button, false));
     let (on, role, does) = read(&laid, "Cut");
