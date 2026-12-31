@@ -2027,7 +2027,10 @@ version = "0.1.0-dev"
 dependencies = [
  "flui-foundation",
  "flui-hot-reload",
+ "flui-layer",
+ "flui-painting",
  "flui-view",
+ "flui-widgets",
 ]
 
 [[package]]

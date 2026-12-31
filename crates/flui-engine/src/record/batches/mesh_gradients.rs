@@ -47,6 +47,8 @@ const SHORTEST: f64 = 1e-3;
 impl DrawBatcher {
     /// Fills `rect` with `mesh`, whose points are in units of it, at the alpha and in the blend mode
     /// of `paint`.
+    // Kept a function: CI's `size` job looks for its name in the counter (ADR-0594).
+    #[inline(never)]
     pub(crate) fn draw_mesh_gradient(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,

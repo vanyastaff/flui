@@ -1158,7 +1158,7 @@ fn a_frame_that_fails_before_replay_releases_the_graph_transients() {
             .with_layer_surface(0, LayerSurface::new(id, bounds.size())),
     );
     let placement = SpatialPlacement::Scene3d(scene);
-    crate::painter::scene3d::record_spatial_draw(
+    crate::tests::support::draw_placement(
         &mut painter,
         Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
         &placement,

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::Rect;
 use flui_painting::{
+    Payload, SpatialPlacement,
     scene3d::{CardScene3d, Scene3d},
     styling::Color,
 };
@@ -117,8 +118,17 @@ impl PicturePlace {
 }
 
 impl SpatialOp {
+    /// Asks that this program records scenes, before code that serves a recorded
+    /// operation only: one is made from a list's [`SpatialPlacement`] alone, and
+    /// a program that records none carries no 3D replay (ADR-0594).
+    #[inline]
+    pub(crate) fn expect_recorded() {
+        SpatialPlacement::expect_recorded();
+    }
+
     /// Whether replay draws the op: a viewport of some extent.
     pub(crate) fn draws_anything(&self) -> bool {
+        Self::expect_recorded();
         let (vp_w, vp_h) = self.viewport_px;
         vp_w != 0 && vp_h != 0
     }
