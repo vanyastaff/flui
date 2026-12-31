@@ -10,6 +10,7 @@ pub enum Says {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Is {
+    Point = 1,
     Line = 2,
     Area = 3,
 }
@@ -74,6 +75,9 @@ pub fn geometry(is: Is, parts: &[Vec<[i32; 2]>]) -> Vec<u8> {
     let mut at = [0, 0];
     for part in parts {
         for (index, count) in [(0, 1), (1, part.len() as u64 - 1)] {
+            if count == 0 {
+                continue;
+            }
             varint(&mut geometry, count << 3 | (index as u64 + 1));
             for point in part.iter().skip(index).take(count as usize) {
                 for axis in 0..2 {

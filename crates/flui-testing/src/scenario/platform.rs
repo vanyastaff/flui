@@ -124,6 +124,19 @@ where
         })
     }
 
+    /// A face that comes while the application runs: the one in `bytes` is added to those text is
+    /// shaped with ([`HeadlessHost::register_font`]).
+    ///
+    /// # Panics
+    ///
+    /// Where the bytes hold no face, or when the test has ended.
+    #[track_caller]
+    pub fn register_font(&mut self, bytes: &'static [u8]) -> &mut Self {
+        self.report("platform.register_font", |host| {
+            host.register_font(bytes);
+        })
+    }
+
     /// Report the window focused (`true`) or not, as a backend's focus callback does: its
     /// lifecycle becomes `Inactive` while it shows, and `Resumed` when it is focused again. What
     /// else a lost focus releases is the host's (`HeadlessHost::set_window_focused`).

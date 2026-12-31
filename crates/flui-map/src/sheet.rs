@@ -29,8 +29,9 @@ use crate::loader::{Loader, Services, Wanted};
 use crate::picture::{Drawn, compose};
 use crate::rules::{MapRules, Place};
 use crate::source::{MapSource, TileSource};
-use crate::style::{MapStyle, MapWidth};
+use crate::style::{ByZoom, MapStyle};
 use crate::tiles::Content;
+use crate::words::{Moment, Words};
 
 /// The most a map keeps, in bytes of pixels, beside what it shows.
 const KEEPS: usize = if cfg!(any(
@@ -63,6 +64,19 @@ pub(crate) struct Look {
     pub(crate) rules: MapRules,
     /// Pixels a point.
     pub(crate) ratio: f64,
+    /// Nothing comes in slowly.
+    pub(crate) is_still: bool,
+}
+
+/// What the clock of a [`Sheet`] has to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Nothing comes in.
+    Rest,
+    /// The next frame has to look again.
+    Look,
+    /// The same, told while a frame is painted: nothing may hear of it before that is done.
+    LookAfterThis,
 }
 
 /// Where the numbers of a list are counted from.
@@ -152,8 +166,11 @@ pub(crate) struct Sheet {
     changed: Rc<ChangeNotifier>,
     /// The list drawn is not the one painted last.
     unpainted: Cell<bool>,
-    /// Hears whether a tile is coming in, for whom the list has to be made at each frame.
-    comes_in: Box<dyn Fn(bool)>,
+    words: Words,
+    /// A tile is coming in.
+    coming: Cell<bool>,
+    /// Hears whether a tile or a word is coming in, for which the next frame has to look again.
+    comes_in: Box<dyn Fn(Next)>,
 }
 
 impl fmt::Debug for Sheet {
@@ -170,7 +187,7 @@ impl Sheet {
         source: &MapSource,
         look: Look,
         services: &Services,
-        comes_in: impl Fn(bool) + 'static,
+        comes_in: impl Fn(Next) + 'static,
     ) -> Rc<Self> {
         Rc::new_cyclic(|own: &Weak<Self>| {
             let own = own.clone();
@@ -192,6 +209,8 @@ impl Sheet {
                 lists: RefCell::default(),
                 changed: Rc::new(ChangeNotifier::new()),
                 unpainted: Cell::new(true),
+                words: Words::new(),
+                coming: Cell::new(false),
                 comes_in: Box::new(comes_in),
             }
         })
@@ -207,8 +226,11 @@ impl Sheet {
     pub(crate) fn restyle(&self, style: Option<&MapStyle>) {
         if self.style.borrow().as_ref() != style {
             let old = self.style.replace(style.cloned());
-            drop(old);
             self.restyled.set(true);
+            // What the words are written in is given as they are painted.
+            let is_as_before =
+                matches!((&old, style), (Some(old), Some(new)) if old.writes_as(new));
+            self.words.restyle(is_as_before);
         }
     }
 
@@ -221,12 +243,43 @@ impl Sheet {
             self.restyled.set(true);
         }
         let _ = self.list();
+        self.follow_with_words();
     }
 
     /// The camera, a tile or the time went on.
     pub(crate) fn follow(&self) {
         if self.list() {
             self.changed.notify_listeners();
+        }
+        self.follow_with_words();
+    }
+
+    /// Whether the style writes anything.
+    pub(crate) fn has_words(&self) -> bool {
+        (self.style.borrow().as_ref())
+            .is_some_and(|style| style.drawn().any(|(layer, _)| layer.is_words()))
+    }
+
+    fn follow_with_words(&self) {
+        let words = self.has_words() && self.words.follow(self.moment());
+        let next = if self.coming.get() || words {
+            Next::Look
+        } else {
+            Next::Rest
+        };
+        (self.comes_in)(next);
+    }
+
+    fn moment(&self) -> Moment {
+        let look = self.look.get();
+        Moment {
+            camera: self.camera(self.scene.place()),
+            view: look.rules.view,
+            beside: self.beside(),
+            ratio: look.ratio,
+            tiles: self.loader.tiles.borrow().state(),
+            now: self.loader.now(),
+            is_still: look.is_still,
         }
     }
 
@@ -272,6 +325,7 @@ impl Sheet {
             && is_as_before(&lists)
             && lists.next_spans == lists.spans
         {
+            self.coming.set(false);
             // The same tiles, and all of them are here: most steps of a pan.
             self.lists.replace(lists);
             return false;
@@ -333,7 +387,7 @@ impl Sheet {
             std::mem::swap(drawn, next);
         }
         self.lists.replace(lists);
-        (self.comes_in)(coming);
+        self.coming.set(coming);
         is_other
     }
 
@@ -431,8 +485,11 @@ impl Sheet {
             }
             // The zoom at which a tile of this level is as large as it is made for.
             let own_zoom = source.ahead() + f64::from(level[0].cell.level);
-            for (layer, pick) in style.drawn().filter(|(layer, _)| layer.is_at(zoom)) {
-                let width = line_width(layer.width(), own_zoom, ratio);
+            for (layer, pick) in style
+                .drawn()
+                .filter(|(layer, _)| layer.is_at(zoom) && !layer.is_words())
+            {
+                let width = line_width(layer.size(), own_zoom, ratio);
                 let is_seen_through = !layer.color().is_opaque();
                 let color = layer.color().with_alpha(u8::MAX);
                 let mut is_open = false;
@@ -450,7 +507,7 @@ impl Sheet {
                     canvas.translate(corner.dx, corner.dy);
                     canvas.scale(unit, unit);
                     match shape {
-                        Shape::Nothing => {}
+                        Shape::Nothing | Shape::Words(_) => {}
                         Shape::Areas(mesh) => canvas.draw_area_mesh(mesh, color),
                         Shape::Lines(mesh) => canvas.draw_line_mesh(mesh, width.clone(), color),
                     }
@@ -460,6 +517,25 @@ impl Sheet {
                     canvas.restore();
                 }
             }
+        }
+    }
+
+    fn paint_words(&self, ctx: &mut CustomPaintContext<'_>) {
+        let style = self.style.borrow();
+        let Some(style) = &*style else { return };
+        let (lists, tiles) = (self.lists.borrow(), self.loader.tiles.borrow());
+        let shown = lists
+            .drawn
+            .iter()
+            .filter_map(|drawn| match tiles.content(drawn.cell.tile()) {
+                Some(Content::Shapes(shapes)) => Some((drawn.cell, shapes)),
+                _ => None,
+            });
+        let moment = self.moment();
+        let again = self.words.paint(ctx, style, shown, moment);
+        drop((lists, tiles));
+        if again {
+            (self.comes_in)(Next::LookAfterThis);
         }
     }
 
@@ -519,7 +595,7 @@ fn corner_of(cell: grid::Cell, base: Base, own_side: f64, side: f64) -> Offset<f
 
 /// `width`, which goes by the zoom, by the scale at which a tile is drawn that has its own size at
 /// `own_zoom`, on a display of `ratio`.
-fn line_width(width: &MapWidth, own_zoom: f64, ratio: f64) -> LineWidth {
+fn line_width(width: &ByZoom, own_zoom: f64, ratio: f64) -> LineWidth {
     let stops = (width.stops().iter())
         .map(|(zoom, width)| ((zoom - own_zoom).exp2() * ratio, width * ratio));
     WidthStops::try_new(stops).map_or(LineWidth::Physical(0.0), LineWidth::PhysicalByScale)
@@ -576,6 +652,66 @@ impl Animation<Matrix4> for SheetMatrix {
     }
 }
 
+/// Where the words of a [`Sheet`] lie since they were painted, which follows its scene.
+#[derive(Debug)]
+pub(crate) struct WordsMatrix(pub(crate) Rc<Sheet>);
+
+impl Listenable for WordsMatrix {
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        // Painted anew they lie where the map is now, moved by nothing.
+        let painted = self.0.words.changed.listen(Rc::clone(&listener));
+        Subscription::joined(self.0.scene.animation().listen(listener), painted)
+    }
+
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        let painted = (self.0.words.changed).listen_with_recovery(Rc::clone(&relay));
+        let moved = self.0.scene.animation().listen_with_recovery(relay);
+        Subscription::joined(moved, painted)
+    }
+}
+
+impl Animation<Matrix4> for WordsMatrix {
+    fn value(&self) -> Matrix4 {
+        let at = self.0.words.moved(&self.0.moment());
+        Matrix4::translation(at.dx, at.dy, 0.0)
+    }
+
+    fn status(&self) -> AnimationStatus {
+        self.0.scene.animation().status()
+    }
+
+    fn listen_status_with_recovery(&self, observer: StatusObserver) -> Subscription {
+        (self.0.scene.animation()).listen_status_with_recovery(observer)
+    }
+
+    fn is_animating(&self) -> bool {
+        self.0.scene.is_moving()
+    }
+}
+
+/// Paints the words over a [`Sheet`].
+#[derive(Debug)]
+pub(crate) struct WordsPainter {
+    pub(crate) sheet: Rc<Sheet>,
+}
+
+impl CustomPainter for WordsPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        self.sheet.paint_words(ctx);
+    }
+
+    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
+        let old: &dyn Any = old;
+        (old.downcast_ref::<Self>()).is_none_or(|old| {
+            !Rc::ptr_eq(&old.sheet, &self.sheet) || self.sheet.words.is_asked_for()
+        })
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::clone(&self.sheet.words.changed) as Rc<dyn Listenable>)
+    }
+}
+
 /// Paints the list of a [`Sheet`].
 #[derive(Debug)]
 pub(crate) struct SheetPainter {
@@ -621,6 +757,7 @@ mod tests {
                 view,
             },
             ratio: 1.0,
+            is_still: true,
         }
     }
 

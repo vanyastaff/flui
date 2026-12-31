@@ -12,6 +12,7 @@ use flui_layer::{
     SceneNodeId, SceneOp, SceneWriter,
 };
 use flui_painting::DisplayList;
+use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use super::super::{PipelineOwner, counters::PaintCounts};
@@ -52,6 +53,9 @@ pub(super) struct BoundaryBuild {
     /// The entries copied out of the content published before, whose ordinals are filed only once a
     /// render object may be painted a second time ([`FragmentComposer::file_taken_over`]).
     taken_over: SmallVec<[Range<usize>; 2]>,
+    /// The slots of boundaries painted at more than one place of this content that are not the
+    /// one place each keeps ([`FragmentComposer::slot`]).
+    given_up: SmallVec<[EntryIndex; 2]>,
 }
 
 impl BoundaryBuild {
@@ -77,7 +81,32 @@ impl BoundaryBuild {
             previous,
             regrown,
             taken_over: SmallVec::new(),
+            given_up: SmallVec::new(),
         }
+    }
+
+    /// Takes the slots given up out of the content, and moves what names an entry after them.
+    fn remove_given_up(&mut self) {
+        if self.given_up.is_empty() {
+            return;
+        }
+        self.given_up.sort_unstable();
+        let gone = &self.given_up[..];
+        self.builder.remove_slots(gone);
+        for at in (self.effect_slots.iter_mut()).flat_map(|(_, slots)| &mut slots.indices) {
+            *at = at.moved_up_past(gone);
+        }
+        for (_, at, _) in &mut self.followers {
+            *at = at.moved_up_past(gone);
+        }
+        let mut met = FxHashSet::default();
+        self.children.retain(|(id, _)| met.insert(*id));
+    }
+
+    /// The paint a later one may look up what this one left in: `None` where a slot was taken
+    /// out, after which no stretch kept of the content says where it lies.
+    fn painted_in(&self) -> Option<PaintSerial> {
+        self.given_up.is_empty().then_some(self.serial)
     }
 
     /// The record of the content built, published at `node`.
@@ -88,6 +117,7 @@ impl BoundaryBuild {
         reach: Reach,
         effect_pool: &mut EffectSlotPool,
     ) -> BoundaryRecord {
+        let painted_in = self.painted_in();
         let effect_slots = if self.effect_slots.is_empty() {
             effect_pool.give_back(self.effect_slots);
             None
@@ -95,7 +125,7 @@ impl BoundaryBuild {
             Some(self.effect_slots)
         };
         BoundaryRecord {
-            painted_in: self.serial,
+            painted_in,
             node,
             content: self.builder.finish_shared(),
             placed,
@@ -110,6 +140,18 @@ impl BoundaryBuild {
             stale: false,
         }
     }
+}
+
+/// What became of the slot of a boundary ([`FragmentComposer::slot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Slotted {
+    /// It is the first of the content.
+    Once,
+    /// It replaces the slot of an earlier paint: the pass placed the boundary there, so it is
+    /// placed again wherever the last frame left it.
+    Again,
+    /// The boundary stays at the slot of an earlier paint.
+    StandsElsewhere,
 }
 
 /// One paint of a render object in a content.
@@ -386,6 +428,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.work.regrown.truncate(build.regrown);
         // Its last run was sealed, which emptied it.
         self.work.open.take_room(&mut build.open);
+        build.remove_given_up();
         build
     }
 
@@ -550,8 +593,13 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     }
 
     /// Slots the child boundary `id`, published at `node`, where the
-    /// innermost content stands.
-    pub(super) fn slot(&mut self, id: RenderId, node: SceneNodeId) {
+    /// innermost content stands, and answers whether that is where it is placed.
+    ///
+    /// A scene node has one place (ADR-0304 §3), so a boundary painted twice in one content
+    /// keeps the last, or the last that shows where a group shows nothing of a later one: the place
+    /// the presented nodes and the input regions count it at, but where a clip hides a later one whole. The slot of the
+    /// other goes when the content ends, so that until then no index into it moves.
+    pub(super) fn slot(&mut self, id: RenderId, node: SceneNodeId) -> Slotted {
         self.seal_picture();
         let ComposerScratch {
             builds,
@@ -562,9 +610,29 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let build = builds
             .last_mut()
             .expect("BUG: paint replays only inside a boundary's content");
-        build.builder.slot(node);
+        let at = build.builder.slot(node);
         child_lists.push(&mut build.children, (id, node));
-        slotted.insert(node);
+        if slotted.insert(node) {
+            return Slotted::Once;
+        }
+        let entries = build.builder.entries();
+        let earlier = (0..at.get()).rev().find_map(|earlier| {
+            let slot = EntryIndex::try_from(earlier).ok()?;
+            let is_slot = matches!(&entries[earlier], Entry::Slot { node: of, .. } if *of == node);
+            (is_slot && !build.given_up.contains(&slot)).then_some(slot)
+        });
+        // One that a patched content keeps, from which the boundary moved here, is no slot of this
+        // content.
+        let Some(earlier) = earlier else {
+            return Slotted::Once;
+        };
+        if build.builder.is_faded_out(at) && !build.builder.is_faded_out(earlier) {
+            build.given_up.push(at);
+            Slotted::StandsElsewhere
+        } else {
+            build.given_up.push(earlier);
+            Slotted::Again
+        }
     }
 
     /// Seals the open run and answers where the innermost content stands, for
@@ -981,10 +1049,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             Some(frame) if frame.node.lineage() == lineage => frame.node,
             _ => self.mint_node(),
         };
+        let painted_in = build.painted_in();
         let content = build.builder.finish_shared();
         self.publish(node, Arc::clone(&content));
         self.staged.frame = Some(FrameRecord {
-            painted_in: build.serial,
+            painted_in,
             node,
             root,
             root_is_boundary,
