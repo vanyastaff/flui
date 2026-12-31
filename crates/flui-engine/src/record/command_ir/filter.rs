@@ -258,8 +258,7 @@ pub(crate) enum ImageFilterPass {
     },
     /// Separable Gaussian blur: H pass (`sigma_x`) then V pass (`sigma_y`).
     ///
-    /// The two sub-passes are internal to `apply_blur`; callers see a single
-    /// `Blur` pass. `sigma_x` / `sigma_y` are in physical pixels.
+    /// Its passes are those of a `record::blur_plan::BlurPlan`. `sigma_x` / `sigma_y` are in physical pixels.
     ///
     /// ## Premultiplied-direct, sRGB-encoded
     ///
@@ -288,9 +287,7 @@ pub(crate) enum ImageFilterPass {
     ///
     /// Bounds-preserving: grows `FilterOp::output_support` by **0** pixels.
     ///
-    /// Reuses `apply_color_matrix`, the same function the
-    /// `LayerFilter::ColorMatrix` fold arm uses. The matrix is applied
-    /// full-viewport (replace semantics, `LoadOp::Clear(TRANSPARENT)`).
+    /// It is drawn as a layer's chain of that one filter (`StepPlan::color`), over the whole frame.
     ///
     /// ## Two-route rule
     ///
@@ -299,8 +296,7 @@ pub(crate) enum ImageFilterPass {
     /// layer's `Compose` and every backdrop filter produce this variant: the
     /// lowering at record time (`record::filter_chain::lower`)
     /// promotes Matrix/ColorAdjust to `ImageFilterPass::ColorMatrix` so the
-    /// ordered fold can interleave them with growing passes. Both routes call
-    /// `apply_color_matrix` underneath, so the pixel output is identical.
+    /// ordered fold can interleave them with growing passes. One shader draws both.
     ColorMatrix(ColorMatrix),
     /// The input seen through an affine map: the output pixel centred at `p`
     /// shows the input at `map · p`, both in root device pixels, read through

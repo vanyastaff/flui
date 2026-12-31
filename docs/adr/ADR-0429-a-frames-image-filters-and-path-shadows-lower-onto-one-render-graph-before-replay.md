@@ -13,6 +13,8 @@
   under a map share the passes of the blurs, and so do the layers, filters and shadows inside layers that share a target,
   the picture of a 3D scene is drawn in the pass of the page, and so is what a mask cuts, and a draw under a mode that
   reads what is under it is a layer of that draw, and so is a program that masks a layer under such a mode
+- **Revised:** 2026-12-31: §4, the filters of a segment share their passes whatever their steps, but for a program, a map
+  after another step, and a map before a blur that reads past an edge
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -92,10 +94,10 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Back
 
 | Stage | Passes declared | Last pass |
 |---|---|---|
-| Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample); lone blurs that one segment shows draw theirs together (§4) | `Composite` reading the last target, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
+| Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample); the filters one segment shows draw theirs together (§4) | `Composite` reading the last target, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
 | Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
 | Layer (`OpacityLayer`) | the content cut to the bounds of the layers that share it (`Render2d`, clears), one `Filter` pass per eight of the `LayerFilter`s (`ColorMatrix`, `Mode`, gamma) its quad does not apply (§4) | `Composite` reading the last texture, writing the context's attachment; replay draws it in the pass of a segment beside the layer where one takes its quads (§4) |
-| Backdrop | on the first read of a group in the attachment, for each run of a chain that serves the group (ADR-0230): the copy of the rect it samples (`Copy` of the attachment) and one `Filter` pass per target of each step of the chain (`pass_target_sizes`, ADR-0468), those of lone blurs together (ADR-0230) | `Composite` reading the last target of the run that serves the read, writing the context's attachment; replay draws it in the pass of the segment that follows where that segment took the pane (ADR-0230) |
+| Backdrop | on the first read of a group in the attachment, for each run of a chain that serves the group (ADR-0230): the copy of the rect it samples (`Copy` of the attachment) and one `Filter` pass per target of each step of the chain (`pass_target_sizes`, ADR-0468), those of the runs of one capture together (ADR-0230) | `Composite` reading the last target of the run that serves the read, writing the context's attachment; replay draws it in the pass of the segment that follows where that segment took the pane (ADR-0230) |
 
 A stage that writes its context keeps its nested inputs live and orders them before their reader.
 A filter whose frame is empty or above `max_texture_dimension_2d`, and a layer
@@ -140,9 +142,10 @@ leaves texels unwritten (a resample's transparent halo).
 
 `GpuReplay::replay_filter`, `replay_path_shadows`, `flush_opacity_layer`
 and `replay_backdrop` read their plan by `StageId` and encode each pass into
-`FrameGraph::target`, whose `ops` come from the compiler. The encoders (`apply_blur`,
-`apply_morphology`, `apply_color_matrix`, `apply_lut`, `apply_resample`,
-`apply_color_chain`) take a source view and `PassTarget`s and acquire nothing. A path shadow whose
+`FrameGraph::target`, whose `ops` come from the compiler. `filters::sheet::StepEncoder` encodes the
+passes of a step from its `record::step_plan::StepPlan`, into textures of its own (`apply`) or into the
+tiles of a sheet (`apply_sheet`): each kind of step has one function that says what a pass draws with. It
+takes a source view and `PassTarget`s and acquires nothing. A path shadow whose
 replayed frame differs from the lowered one is a `BUG:` assertion. `ReplayResources` returns the
 frame graph's slots (`release_frame_graph`) to `GpuResources`' texture pool once the frame's replay
 returns, on every exit.
@@ -265,14 +268,20 @@ agree to 1/256 of a texel, are one tile that both show in their colours; each is
 before it. Tiles past the device's largest texture take another sheet, and so do those whose shapes are so unlike
 that more than half of one sheet, and more than 131 072 texels, would lie empty.
 
-**The filters one segment shows share their passes.** The pictures whose chain is one blur, one map of an image
-filter or the camera of a turned layer (ADR-0437 §2) go through it side by side
+**The filters one segment shows share their passes.** Pictures under chains of blurs, dilations, erosions, colour
+matrices and tables of colours, a map of an image filter or the camera of a turned layer (ADR-0437 §2) first among
+them where there is one, go through their steps side by side
 (`record::filter_sheet`): what they hold is drawn in one pass, in one texture where the pictures lie apart, and each
 pass of the filters writes one sheet with a tile for every picture, laid out like the shadows' (`record::sheet_layout`).
 A tile is a draw of its own, with its pipeline and its uniforms, so pictures of any sigma, tile mode and map share: one
 whose filter takes fewer passes is done in the first of them. Past the first pass of a blur the shader clamps its reads
 to the tile it reads, as the sampler does at the edge of a texture. A map takes its place in both textures into its
-matrix, and reads up to a texel past what its picture holds (four for a cubic): no other picture draws there.
+matrix, and reads up to a texel past what its picture holds (four for a cubic): no other picture draws there. The other
+steps read whole texels, each less where the source's tile begins, and hold them to that tile.
+Three kinds of chain draw their passes by themselves: one with a fragment program, whose code addresses the whole of a
+texture; one with a map after another step, which would read past the tile that step wrote; and one with a map before a
+blur whose tile mode reads past an edge, where the layer has to end with its texture, so that the map gives the blur a
+whole colour to carry on.
 What a picture of no other filter blurs has a texture without the
 margin a kernel reaches: past it a decal blur reads transparency. A picture is held against the four latest inputs,
 and joins one of up to 256 by the rule of layers, where none draws on a pixel another reads. The inputs of a sheet

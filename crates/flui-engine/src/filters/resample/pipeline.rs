@@ -1,7 +1,7 @@
 //! Pipeline for the resample pass.
 //!
 //! [`ResamplePipeline`] owns the `wgpu::RenderPipeline` that
-//! [`super::apply_resample`] draws with, built for one target format.
+//! [`super::draw`] draws with, built for one target format.
 //!
 //! ## Bind-group layout (group 0)
 //!

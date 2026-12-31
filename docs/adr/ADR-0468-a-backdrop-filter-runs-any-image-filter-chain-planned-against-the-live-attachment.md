@@ -103,8 +103,9 @@ positive alpha offset, a LUT that changes transparent black) or a blur whose til
 `Decal` draws over its whole demand, so a chain whose earlier steps carry nothing of the
 attachment still draws it, from a copy that is transparency alone. Each step is one stage in
 ADR-0429's backdrop row, its targets sized by `pass_target_sizes` (`graph/frame.rs`), which the
-layer chain's lowering shares; replay encodes each step through `filters::chain::apply`, the
-encoder of a layer chain's steps, and the composite reads the last. A colour matrix that ends the
+layer chain's lowering shares; replay encodes the steps through `filters::sheet::StepEncoder`, the
+encoder of a layer chain's steps, those of the runs of one capture together (ADR-0230), and the
+composite reads the last. A colour matrix that ends the
 chain of a pane mixed by `SrcOver` is no stage where the quad can apply it (ADR-0230). Only the last step's blur
 ends at reduced resolution, which the composite samples bilinearly, as a lone blur does.
 
