@@ -189,8 +189,8 @@ impl StatefulView for Delivery {
             let (turn, far) = (f64::from(shop) * 2.4, f64::from(shop + 2) / 400.0);
             let (sin, cos) = turn.sin_cos();
             town(
-                far.mul_add(0.03 * sin, 38.7180),
-                far.mul_add(0.04 * cos, -9.1420),
+                far.mul_add(0.017 * sin, 38.7180),
+                far.mul_add(0.019 * cos, -9.1420),
             )
         });
         DeliveryState {
