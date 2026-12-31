@@ -413,13 +413,13 @@ fn two_pagers_that_follow_each_other_agree_without_room() {
 #[test]
 fn a_pager_with_all_its_pages_in_sight_offers_no_turn() {
     let controller = on(0, 0.25);
-    let mut laid = lay_out(pager(&controller, 3, WINDOW), tight(WINDOW, WINDOW));
-    laid.enable_semantics();
-    laid.tick();
-    assert_eq!(turns(&laid), [""; 0]);
-    laid.pump_widget(pager(&controller, 5, WINDOW));
-    laid.tick();
-    assert_eq!(turns(&laid), ["Next page"], "one is out of sight now");
+    let mut t = Tester::mount(square(pager(&controller, 3, WINDOW)));
+    t.settle();
+    assert_eq!(turns(&mut t), [""; 0]);
+    t.replace_root(square(pager(&controller, 5, WINDOW)));
+    t.settle();
+    assert_eq!(turns(&mut t), ["Next page"], "one is out of sight now");
+    t.finish();
 }
 
 /// A finger that catches a pager on its way holds it, which who follows the position can ask, until
