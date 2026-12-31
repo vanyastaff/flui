@@ -272,7 +272,7 @@ macro_rules! texture_shader {
         assembly![WEIGHTED_MODES, FRAGMENT_WEIGHTED]
     };
     // The filter blends by every mode, and declares their numbers.
-    (@weigh filtered) => {
+    (@weigh $filters:ident) => {
         FRAGMENT_WEIGHTED
     };
     (@source unfiltered) => {
@@ -280,6 +280,9 @@ macro_rules! texture_shader {
     };
     (@source filtered) => {
         composed_wgsl!("image_source_filter")
+    };
+    (@source chained) => {
+        composed_wgsl!("image_source_filters")
     };
     (@read sampled) => {
         wgsl_source!("texture_sampled.wgsl")
@@ -472,6 +475,9 @@ coverage_shaders! {
 
     /// [`TEXTURE_SAMPLED`] with a colour filter.
     TEXTURE_SAMPLED_FILTERED = texture_shader!(sampled, filtered);
+
+    /// [`TEXTURE_SAMPLED`] with several colour filters, one after another.
+    TEXTURE_SAMPLED_CHAINED = texture_shader!(sampled, chained);
 
     /// Images whose texels the shader weighs one by one.
     TEXTURE_WALKED = texture_shader!(walked, unfiltered);
@@ -802,8 +808,8 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine or projective map (`filters::resample`).
     RESAMPLE = composed_wgsl!("effects/resample");
-    /// Fused multi-stage colour-filter chain (`filters::color_chain`).
-    COLOR_CHAIN = composed_wgsl!("effects/color_chain");
+    /// A matrix of colours over each texel (`filters::color_matrix`).
+    COLOR_MATRIX = composed_wgsl!("effects/color_matrix");
     /// The `Depth32Float` pass of the shadows of every light (`scene3d`).
     SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
     /// The same of cut-outs, whose alpha it reads (`scene3d`).
@@ -1204,12 +1210,12 @@ mod tests {
     /// the warm-up reaches the pipeline; one that goes on to a function comes out with wrong numbers. Read each
     /// member where it is used, by a reference where there are several.
     ///
-    /// Red-check: write `let stage = u.stages[i];` in `effects/color_chain.wgsl` and read its members.
+    /// Red-check: write `let stage = source_filters.stages[i];` in `image_source_filters.wgsl` and read its members.
     /// ```diff
-    /// src/shaders/effects/color_chain.wgsl
-    /// -        if u.stages[i].kind == 1u {
-    /// +        let stage = u.stages[i];
-    /// +        if stage.kind == 1u {
+    /// src/shaders/image_source_filters.wgsl
+    /// -        if source_filters.stages[i].kind == STAGE_MATRIX {
+    /// +        let stage = source_filters.stages[i];
+    /// +        if stage.kind == STAGE_MATRIX {
     /// ```
     ///
     /// ```diff

@@ -709,6 +709,45 @@ fn covered_scenes() -> [Scene; 2] {
     [alone, every]
 }
 
+/// A layer of two colour filters in each pass a frame opens, under a rounded clip where `is_clipped`.
+fn chained_scenes(is_clipped: bool) -> [Scene; 4] {
+    let mut path = Path::new();
+    path.move_to(Point::new(2.0, 2.0));
+    path.line_to(Point::new(14.0, 3.0));
+    path.line_to(Point::new(7.0, 14.0));
+    path.close();
+    let edge = Paint::stroke(Color::BLUE, 4.0).with_shared_edges(true);
+    let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_shared_edges(true);
+    let at = Rect::from_xywh(16.0, 16.0, 32.0, 32.0);
+    let chained = |before: &dyn Fn(&mut Canvas)| {
+        let drawn = |draw: &dyn Fn(&mut Canvas)| {
+            let mut canvas = Canvas::new();
+            draw(&mut canvas);
+            canvas.finish()
+        };
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(drawn(before));
+        if is_clipped {
+            builder.push_clip_rrect(RRect::from_rect_circular(at, 6.0), Clip::AntiAlias);
+        }
+        builder.push_color_filter(ColorFilter::LinearToSrgbGamma);
+        builder.push_color_filter(ColorFilter::Matrix(ColorMatrix::grayscale()));
+        builder.add_picture(drawn(&|canvas| {
+            canvas.draw_rect(at, &Paint::fill(Color::RED));
+        }));
+        for _ in 0..2 + usize::from(is_clipped) {
+            builder.pop();
+        }
+        builder.build()
+    };
+    [
+        chained(&|_| ()),
+        chained(&|canvas| canvas.draw_path(&path, &edge)),
+        chained(&|canvas| canvas.draw_path(&path, &stroke)),
+        chained(&draw_covered_page),
+    ]
+}
+
 /// The images and the gradients a rounded clip cuts, in each pass a frame opens: what nothing but
 /// its scissor cuts draws by other pipelines (`BlendKey::UnclippedOver`).
 fn clipped_fill_scenes() -> [Scene; 4] {
@@ -852,6 +891,7 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
     scenes.extend(covered_scenes());
     scenes.extend(covered_scenes_under_modes());
     scenes.extend(clipped_fill_scenes());
+    scenes.extend([false, true].into_iter().flat_map(chained_scenes));
     scenes.extend(glass_scenes());
     scenes.extend(reading_scenes());
     scenes

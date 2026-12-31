@@ -76,6 +76,7 @@ impl GpuReplay {
         let on = Onto {
             pixels: PixelBox::of_size(size).offset(origin.x as f32, origin.y as f32),
             sources: BlendSources::of(ctx.device),
+            past_one: crate::shaders::is_extended_range(backing.format()),
         };
         let mut pane = self.lone_pane.take().unwrap_or_default();
         pane.hold_a_pane(op, shown, on)?;

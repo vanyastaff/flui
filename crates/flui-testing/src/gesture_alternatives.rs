@@ -5,7 +5,7 @@
 //! every path and performs each of its commands through every path the
 //! subject's [`GestureAlternatives`] declare:
 //!
-//! - the gesture itself, from the [`PointerScript`] the check is given, for
+//! - the gesture itself, from the [`ActionSequence`] the check is given, for
 //!   the first command, and again with keyboard focus in the row, so the
 //!   focus ring and the revealed control leave its contacts alone;
 //! - assistive technology's custom action, found by the name it has there, and
@@ -46,14 +46,11 @@ use std::fmt::Debug;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
 use flui_interaction::gesture::GestureSettings;
 use flui_platform::input::keyboard::{Code, KeyEvent, KeyPress, KeyState, NamedKey};
-use flui_platform::input::pointer::PointerButton;
-use flui_platform::{
-    EventTime, MotionPreference, SystemPreferences, TargetPlatform, input::pointer::DeviceId,
-};
-use flui_rendering::constraints::BoxConstraints;
+use flui_platform::{EventTime, MotionPreference, SystemPreferences, TargetPlatform};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{ActionSequence, PointerButton, PointerDevice};
 use flui_semantics::MinimumTarget;
 use flui_view::{BoxedView, View, ViewExt};
 use flui_widgets::{
@@ -62,8 +59,8 @@ use flui_widgets::{
 };
 
 use crate::a11y::{A11yNode, A11yTree, Action, ActionData, ActionRequest, NodeId, Role, TreeId};
-use crate::replay::{MouseScript, PointerScript, TouchScript, VirtualScript};
-use crate::widgets::{LaidOut, lay_out};
+use crate::scenario::gesture::{Gesture, Pointer};
+use crate::scenario::{TestWindow, Tester, WindowSpec};
 
 /// Long enough for every built-in long-press timeout.
 const HOLD: Duration = Duration::from_millis(1_000);
@@ -113,33 +110,33 @@ impl<M> std::fmt::Debug for GestureAlternativesCheck<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GestureAlternativesCheck")
             .field("name", &self.name)
-            .field("constraints", &self.constraints)
-            .field("gesture", &self.gesture.name())
+            .field("window", &self.window)
+            .field("gesture", &self.gesture)
             .finish_non_exhaustive()
     }
 }
 
 /// What [`assert_gesture_alternatives`] checks: how to mount the subject,
-/// under which constraints, and the gesture that performs its first command.
+/// in which window, and the gesture that performs its first command.
 pub struct GestureAlternativesCheck<M> {
     name: String,
-    constraints: BoxConstraints,
-    gesture: PointerScript,
+    window: WindowSpec,
+    gesture: ActionSequence,
     mount: Rc<dyn Fn() -> AlternativesSubject<M>>,
 }
 
 impl<M> GestureAlternativesCheck<M> {
-    /// Check the subject `mount` builds afresh for each path, laid out under
-    /// `constraints`, whose gesture `gesture` performs its first command.
+    /// Check the subject `mount` builds afresh for each path, alone in
+    /// `window`, whose gesture `gesture` performs its first command.
     pub fn new(
         name: impl Into<String>,
-        constraints: BoxConstraints,
-        gesture: PointerScript,
+        window: WindowSpec,
+        gesture: ActionSequence,
         mount: impl Fn() -> AlternativesSubject<M> + 'static,
     ) -> Self {
         Self {
             name: name.into(),
-            constraints,
+            window,
             gesture,
             mount: Rc::new(mount),
         }
@@ -188,9 +185,18 @@ struct Run<'a, M> {
 
 /// A mounted copy, its model reading and the initial model.
 struct Mounted<M> {
-    laid: LaidOut,
+    t: Tester,
     alternatives: GestureAlternatives,
     model: Rc<dyn Fn() -> M>,
+}
+
+impl<M> Mounted<M> {
+    /// The path is over: what it left was read, and the screen of a subject is its own test's to
+    /// audit.
+    fn end(self) {
+        self.t
+            .finish_unchecked("the check reads the model a path left, not the screen");
+    }
 }
 
 impl<M: PartialEq + Debug + 'static> Run<'_, M> {
@@ -207,19 +213,19 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             Alternative::ContextMenu(_) => PointerPath::Menu,
             Alternative::Companion(_) => PointerPath::Companion,
         };
-        drop(probe);
+        probe.end();
 
         for (index, (label, command, keys)) in commands.iter().enumerate() {
             let reference = if index == 0 {
                 let mut mounted = self.mount();
-                mounted.laid.replay(&self.check.gesture);
-                let reference = ("gesture", Self::settle(&mut mounted));
+                mounted.t.perform(&self.check.gesture);
+                let reference = ("gesture", Self::settle(mounted));
                 // What keyboard focus draws over the row must not catch the
                 // gesture's contacts.
                 let path = "the gesture, with keyboard focus in the row";
                 if let Some(outcome) = self.path(label, path, |run, mounted| {
                     Self::focus_row(mounted, label)?;
-                    mounted.laid.replay(&run.check.gesture);
+                    mounted.t.perform(&run.check.gesture);
                     Some(())
                 }) {
                     self.compare(label, &reference, (path, outcome), &initial);
@@ -272,14 +278,11 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
 
     fn mount(&self) -> Mounted<M> {
         let subject = (self.check.mount)();
-        let mut laid = lay_out(
-            flui_view::environment::PlatformConvention::new(PLATFORM, subject.view),
-            self.check.constraints,
-        );
-        laid.enable_semantics();
-        laid.pump();
+        let view = flui_view::environment::PlatformConvention::new(PLATFORM, subject.view);
+        let mut t = Tester::mount_in(view, TestWindow::new(self.check.window));
+        t.pump();
         Mounted {
-            laid,
+            t,
             alternatives: subject.alternatives,
             model: subject.model,
         }
@@ -300,29 +303,30 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             ));
             return None;
         }
-        Some(Self::settle(&mut mounted))
+        Some(Self::settle(mounted))
     }
 
-    fn settle(mounted: &mut Mounted<M>) -> Outcome<M> {
+    fn settle(mut mounted: Mounted<M>) -> Outcome<M> {
         let step = Duration::from_millis(16);
         let mut elapsed = Duration::ZERO;
         while elapsed < SETTLE {
-            mounted.laid.pump_for(step);
+            mounted.t.pump_for(step);
             elapsed += step;
         }
-        Self::outcome(mounted)
+        let outcome = Self::outcome(&mut mounted);
+        mounted.end();
+        outcome
     }
 
     /// The model and the live-region announcements as they are now.
-    fn outcome(mounted: &Mounted<M>) -> Outcome<M> {
+    fn outcome(mounted: &mut Mounted<M>) -> Outcome<M> {
         Outcome {
             model: (mounted.model)(),
-            announcements: tree(mounted).map_or_default(|tree| {
-                tree.nodes()
-                    .filter(|node| node.live().is_some())
-                    .filter_map(|node| node.label().map(str::to_owned))
-                    .collect()
-            }),
+            announcements: tree(mounted)
+                .nodes()
+                .filter(|node| node.live().is_some())
+                .filter_map(|node| node.label().map(str::to_owned))
+                .collect(),
         }
     }
 
@@ -343,9 +347,10 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             let path = format!("assistive technology under {source}");
             let mut mounted = self.mount();
             mounted
-                .laid
+                .t
+                .platform()
                 .set_system_preferences(SystemPreferences::default().with_motion(motion));
-            mounted.laid.pump();
+            mounted.t.pump();
             if Self::invoke_custom_action(&mut mounted, label).is_none() {
                 self.failures.push(format!(
                     "  - {label:?} by {path}: the path could not be driven"
@@ -353,10 +358,11 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 continue;
             }
             for _ in 0..REDUCED_FRAMES {
-                mounted.laid.pump_for(Duration::from_millis(16));
+                mounted.t.pump_for(Duration::from_millis(16));
             }
-            let outcome = Self::outcome(&mounted);
+            let outcome = Self::outcome(&mut mounted);
             self.compare(label, reference, (&path, outcome), initial);
+            mounted.end();
         }
     }
 
@@ -395,7 +401,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
 
     fn invoke_custom_action(mounted: &mut Mounted<M>, label: &str) -> Option<()> {
         let (target, id) = {
-            let tree = tree(mounted)?;
+            let tree = tree(mounted);
             tree.nodes().find_map(|node| {
                 node.raw()
                     .custom_actions()
@@ -405,8 +411,9 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             })?
         };
         mounted
-            .laid
-            .invoke_semantics_action(request(
+            .t
+            .platform()
+            .accessibility_action(request(
                 Action::CustomAction,
                 target,
                 Some(ActionData::CustomAction(id)),
@@ -423,18 +430,15 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     fn focus_row(mounted: &mut Mounted<M>, label: &str) -> Option<()> {
         for _ in 0..MAX_TABS {
             press(mounted, &SingleActivator::named(NamedKey::Tab));
-            mounted.laid.pump();
-            if Self::focus_offers(mounted, label)? {
+            mounted.t.pump();
+            if Self::focus_offers(mounted, label) {
                 return Some(());
             }
         }
-        let target = tree(mounted)?
-            .nodes()
-            .find(|node| offers(node, label))?
-            .id();
+        let target = tree(mounted).nodes().find(|node| offers(node, label))?.id();
         for _ in 0..MAX_TABS {
             press(mounted, &SingleActivator::named(NamedKey::Tab));
-            mounted.laid.pump();
+            mounted.t.pump();
             if Self::walk_to(mounted, target) {
                 return Some(());
             }
@@ -445,7 +449,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     /// Walk focus from where it is to `target` with the arrow keys: along a
     /// row of a grid to its end, down a row, back along that row, and so on,
     /// which in a list (whose cross-axis arrows move nothing) walks it down.
-    fn walk_to(mounted: &mut Mounted<M>, target: crate::a11y::NodeId) -> bool {
+    fn walk_to(mounted: &mut Mounted<M>, target: NodeId) -> bool {
         let mut along = NamedKey::ArrowRight;
         for _ in 0..MAX_TABS {
             for _ in 0..MAX_TABS {
@@ -454,14 +458,14 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                     return true;
                 }
                 press(mounted, &SingleActivator::named(along));
-                mounted.laid.pump();
+                mounted.t.pump();
                 if Self::focused(mounted) == at {
                     break;
                 }
             }
             let at = Self::focused(mounted);
             press(mounted, &SingleActivator::named(NamedKey::ArrowDown));
-            mounted.laid.pump();
+            mounted.t.pump();
             if Self::focused(mounted) == at {
                 return false;
             }
@@ -474,26 +478,24 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
     }
 
     /// Whether the focused node offers `label` as a custom action.
-    fn focus_offers(mounted: &Mounted<M>, label: &str) -> Option<bool> {
-        Some(
-            tree(mounted)?
-                .focus()
-                .is_some_and(|node| offers(&node, label)),
-        )
+    fn focus_offers(mounted: &mut Mounted<M>, label: &str) -> bool {
+        tree(mounted)
+            .focus()
+            .is_some_and(|node| offers(&node, label))
     }
 
     /// The focused node.
-    fn focused(mounted: &Mounted<M>) -> Option<crate::a11y::NodeId> {
-        tree(mounted)?.focus().map(|node| node.id())
+    fn focused(mounted: &mut Mounted<M>) -> Option<NodeId> {
+        tree(mounted).focus().map(|node| node.id())
     }
 
     fn control_paths(&mut self, label: &str, reference: &(&str, Outcome<M>), initial: &M) {
         let min_target = minimum_target().get();
-        for device in [Device::Mouse, Device::Touch, Device::Virtual] {
+        for device in DEVICES {
             let path = format!("its control, pressed with {device:?}");
             if let Some(outcome) = self.path(label, &path, |_, mounted| {
                 let center = control_center(mounted, label)?;
-                mounted.laid.replay(&device.tap(center));
+                mounted.t.perform(&tap(device, center));
                 Some(())
             }) {
                 self.compare(label, reference, (&path, outcome), initial);
@@ -510,15 +512,15 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
             let center = center_of(bounds);
             let reach = min_target / 2.0 - 1.0;
             let beside = if bounds.y1 - bounds.y0 < min_target {
-                Offset::new(center.dx, center.dy + reach)
+                LogicalPoint::new(center.x, center.y + reach)
             } else if bounds.x1 - bounds.x0 < min_target {
-                let away = if center.dx >= row.dx { reach } else { -reach };
-                Offset::new(center.dx + away, center.dy)
+                let away = if center.x >= row.x { reach } else { -reach };
+                LogicalPoint::new(center.x + away, center.y)
             } else {
                 drawn_large_enough = true;
                 return Some(());
             };
-            mounted.laid.replay(&Device::Touch.tap(beside));
+            mounted.t.perform(&tap(PointerDevice::Touch, beside));
             Some(())
         });
         if !drawn_large_enough && let Some(outcome) = outcome {
@@ -534,10 +536,10 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         initial: &M,
     ) {
         let label = command.label();
-        let probe = self.mount();
-        let bounds = companion_node(&probe, command)
-            .and_then(|node| node_bounds(&probe, node).ok_or(CompanionFailure::Unplaced));
-        drop(probe);
+        let mut probe = self.mount();
+        let bounds = companion_node(&mut probe, command)
+            .and_then(|node| node_bounds(&mut probe, node).ok_or(CompanionFailure::Unplaced));
+        probe.end();
         let bounds = match bounds {
             Ok(bounds) => bounds,
             Err(failure) => {
@@ -556,12 +558,12 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 minimum.get()
             ));
         }
-        for device in [Device::Mouse, Device::Touch, Device::Virtual] {
+        for device in DEVICES {
             let path = format!("its companion's node, pressed with {device:?}");
             if let Some(outcome) = self.path(label, &path, |_, mounted| {
                 let node = companion_node(mounted, command).ok()?;
                 let center = center_of(node_bounds(mounted, node)?);
-                mounted.laid.replay(&device.tap(center));
+                mounted.t.perform(&tap(device, center));
                 Some(())
             }) {
                 self.compare(label, reference, (&path, outcome), initial);
@@ -571,8 +573,9 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         if let Some(outcome) = self.path(label, path, |_, mounted| {
             let node = companion_node(mounted, command).ok()?;
             mounted
-                .laid
-                .invoke_semantics_action(request(Action::Click, node, None))
+                .t
+                .platform()
+                .accessibility_action(request(Action::Click, node, None))
                 .ok()?;
             Some(())
         }) {
@@ -584,11 +587,11 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         let mut openers: Vec<(String, Opener)> = vec![
             (
                 "a secondary click".to_owned(),
-                Opener::SecondaryClick(Device::Mouse),
+                Opener::SecondaryClick(PointerDevice::Mouse),
             ),
             (
                 "a virtual pointer's secondary press".to_owned(),
-                Opener::SecondaryClick(Device::Virtual),
+                Opener::SecondaryClick(PointerDevice::Virtual),
             ),
             ("a long press".to_owned(), Opener::LongPress),
             ("ShowContextMenu".to_owned(), Opener::Assistive),
@@ -597,7 +600,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 Opener::RevealedControl(None),
             ),
         ];
-        for device in [Device::Mouse, Device::Touch, Device::Virtual] {
+        for device in DEVICES {
             openers.push((
                 format!("the control focus reveals, pressed with {device:?}"),
                 Opener::RevealedControl(Some(device)),
@@ -612,26 +615,27 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 run.open_menu(mounted, label, opener)?;
                 let target = open_submenus(mounted, label)?;
                 mounted
-                    .laid
-                    .invoke_semantics_action(request(Action::Click, target, None))
+                    .t
+                    .platform()
+                    .accessibility_action(request(Action::Click, target, None))
                     .ok()?;
                 Some(())
             }) {
                 self.compare(label, reference, (&path, outcome), initial);
             }
         }
-        for device in [Device::Mouse, Device::Virtual] {
+        for device in [PointerDevice::Mouse, PointerDevice::Virtual] {
             let path =
                 format!("its menu, opened by a secondary press, item pressed with {device:?}");
             if let Some(outcome) = self.path(label, &path, |run, mounted| {
                 run.open_menu(mounted, label, &Opener::SecondaryClick(device))?;
                 let target = open_submenus(mounted, label)?;
                 let center = {
-                    let tree = tree(mounted)?;
+                    let tree = tree(mounted);
                     let node = tree.nodes().find(|node| node.id() == target)?;
                     center_of(tree.window_bounds(&node)?)
                 };
-                mounted.laid.replay(&device.tap(center));
+                mounted.t.perform(&tap(device, center));
                 Some(())
             }) {
                 self.compare(label, reference, (&path, outcome), initial);
@@ -643,23 +647,20 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
         match opener {
             Opener::SecondaryClick(device) => {
                 let center = row_center(mounted, label)?;
-                mounted.laid.replay(&device.secondary_press(center)?);
+                mounted
+                    .t
+                    .perform(&press_at(*device, center, PointerButton::Secondary, PRESS));
             }
             Opener::LongPress => {
                 let center = row_center(mounted, label)?;
-                let press = TouchScript::new("long press")
-                    .down(1, center)
-                    .wait(HOLD)
-                    .up(1)
-                    .build()
-                    .expect("BUG: the long press lifts its finger");
-                mounted.laid.replay(&press);
+                let press = press_at(PointerDevice::Touch, center, PointerButton::Primary, HOLD);
+                mounted.t.perform(&press);
             }
             Opener::Assistive => {
                 // The row offering the command: in a list, every row has a
                 // menu, and only some offer a given move.
                 let target = {
-                    let tree = tree(mounted)?;
+                    let tree = tree(mounted);
                     let opens = |node: &A11yNode<'_>| node.supports_action(Action::ShowContextMenu);
                     tree.nodes()
                         .find(|node| opens(node) && offers(node, label))
@@ -667,8 +668,9 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                         .id()
                 };
                 mounted
-                    .laid
-                    .invoke_semantics_action(request(Action::ShowContextMenu, target, None))
+                    .t
+                    .platform()
+                    .accessibility_action(request(Action::ShowContextMenu, target, None))
                     .ok()?;
             }
             Opener::Key(key) => {
@@ -679,7 +681,7 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 let before: Vec<String> = buttons(mounted);
                 Self::focus_row(mounted, label)?;
                 let (revealed, bounds) = {
-                    let tree = tree(mounted)?;
+                    let tree = tree(mounted);
                     let node = tree.nodes().find(|node| {
                         node.role() == Role::Button
                             && node
@@ -700,18 +702,19 @@ impl<M: PartialEq + Debug + 'static> Run<'_, M> {
                 match device {
                     // Pressed at its centre, which is where nothing else may
                     // cover it (WCAG 2.2, 2.4.11).
-                    Some(device) => mounted.laid.replay(&device.tap(center_of(bounds))),
+                    Some(device) => mounted.t.perform(&tap(*device, center_of(bounds))),
                     None => {
                         mounted
-                            .laid
-                            .invoke_semantics_action(request(Action::Click, revealed, None))
+                            .t
+                            .platform()
+                            .accessibility_action(request(Action::Click, revealed, None))
                             .ok()?;
                     }
                 }
             }
         }
-        mounted.laid.pump_for(Duration::from_millis(16));
-        mounted.laid.pump();
+        mounted.t.pump_for(Duration::from_millis(16));
+        mounted.t.pump();
         Some(())
     }
 
@@ -744,75 +747,46 @@ enum PointerPath {
 /// How a menu path opens the menu.
 enum Opener {
     /// The secondary button of a mouse or a virtual pointer, on the row.
-    SecondaryClick(Device),
+    SecondaryClick(PointerDevice),
     LongPress,
     Assistive,
     Key(SingleActivator),
     /// The control keyboard focus in the row reveals, clicked by assistive
     /// technology, or pressed with a pointer.
-    RevealedControl(Option<Device>),
+    RevealedControl(Option<PointerDevice>),
 }
 
-/// The pointer a single-pointer path uses.
-#[derive(Debug, Clone, Copy)]
-enum Device {
-    Mouse,
-    Touch,
-    /// A dwell or switch device reporting its own kind (ADR-0216 §3).
-    Virtual,
+/// How long a press of a path is down.
+const PRESS: Duration = Duration::from_millis(16);
+
+/// The devices a control, a companion's node and a revealed control are pressed with: a mouse, a
+/// finger, and a dwell or switch device reporting its own kind (ADR-0216 §3).
+const DEVICES: [PointerDevice; 3] = [
+    PointerDevice::Mouse,
+    PointerDevice::Touch,
+    PointerDevice::Virtual,
+];
+
+/// `button` of `device` pressed at `at` for `held`, and let go.
+fn press_at(
+    device: PointerDevice,
+    at: LogicalPoint,
+    button: PointerButton,
+    held: Duration,
+) -> ActionSequence {
+    let pointer = Pointer::new(device, at)
+        .press(button)
+        .hold(held)
+        .release(button);
+    Gesture::new().pointer(pointer).build()
 }
 
-impl Device {
-    fn tap(self, at: Offset<f64>) -> PointerScript {
-        let wait = Duration::from_millis(16);
-        match self {
-            Self::Mouse => MouseScript::new("mouse press")
-                .press(at)
-                .wait(wait)
-                .release()
-                .build(),
-            Self::Touch => TouchScript::new("touch press")
-                .down(1, at)
-                .wait(wait)
-                .up(1)
-                .build(),
-            Self::Virtual => VirtualScript::new("virtual press", virtual_device())
-                .press(at)
-                .wait(wait)
-                .release()
-                .build(),
-        }
-        .expect("BUG: a press releases its contact")
-    }
-
-    /// A press of the secondary button at `at`; `None` for a finger, which
-    /// has no buttons.
-    fn secondary_press(self, at: Offset<f64>) -> Option<PointerScript> {
-        let wait = Duration::from_millis(16);
-        let script = match self {
-            Self::Mouse => MouseScript::new("secondary click")
-                .press_button(at, PointerButton::SECONDARY)
-                .wait(wait)
-                .release()
-                .build(),
-            Self::Virtual => VirtualScript::new("virtual secondary press", virtual_device())
-                .press_button(at, PointerButton::SECONDARY)
-                .wait(wait)
-                .release()
-                .build(),
-            Self::Touch => return None,
-        };
-        Some(script.expect("BUG: a press releases its button"))
-    }
+fn tap(device: PointerDevice, at: LogicalPoint) -> ActionSequence {
+    press_at(device, at, PointerButton::Primary, PRESS)
 }
 
-/// The device of the virtual pointer the paths press with.
-fn virtual_device() -> DeviceId {
-    DeviceId::try_from(7_u64).expect("BUG: a nonzero device id")
-}
-
-fn tree<M>(mounted: &Mounted<M>) -> Option<A11yTree> {
-    mounted.laid.a11y_tree()
+fn tree<M>(mounted: &mut Mounted<M>) -> A11yTree {
+    mounted.t.platform().accessibility_tree()
 }
 
 /// Why a companion has no node to activate for a command.
@@ -831,14 +805,14 @@ enum CompanionFailure {
 /// The published node the companion registered on `mounted`'s link names for
 /// `command`.
 fn companion_node<M>(
-    mounted: &Mounted<M>,
+    mounted: &mut Mounted<M>,
     command: &GestureCommand,
-) -> Result<crate::a11y::NodeId, CompanionFailure> {
+) -> Result<NodeId, CompanionFailure> {
     let Alternative::Companion(spec) = mounted.alternatives.alternative() else {
         unreachable!("BUG: only a companion's alternatives are asked for a companion's node");
     };
     let anchor = spec.node_for(command)?;
-    let named = mounted.laid.a11y_nodes_named_by(&anchor);
+    let named = mounted.t.platform().accessibility_nodes_named_by(&anchor);
     let published = tree(mounted);
     let [node] = named.as_slice() else {
         return Err(if named.is_empty() {
@@ -847,18 +821,15 @@ fn companion_node<M>(
             CompanionFailure::Ambiguous(named.len())
         });
     };
-    if published.is_some_and(|tree| tree.nodes().any(|candidate| candidate.id() == *node)) {
+    if published.nodes().any(|candidate| candidate.id() == *node) {
         Ok(*node)
     } else {
         Err(CompanionFailure::Unpublished)
     }
 }
 
-fn node_bounds<M>(
-    mounted: &Mounted<M>,
-    node: crate::a11y::NodeId,
-) -> Option<crate::a11y::A11yRect> {
-    let tree = tree(mounted)?;
+fn node_bounds<M>(mounted: &mut Mounted<M>, node: NodeId) -> Option<crate::a11y::A11yRect> {
+    let tree = tree(mounted);
     let node = tree.nodes().find(|candidate| candidate.id() == node)?;
     tree.window_bounds(&node)
 }
@@ -875,7 +846,7 @@ fn minimum_target() -> MinimumTarget {
         .expect("BUG: the default gesture settings' minimum target is finite and positive")
 }
 
-fn request(action: Action, target: crate::a11y::NodeId, data: Option<ActionData>) -> ActionRequest {
+fn request(action: Action, target: NodeId, data: Option<ActionData>) -> ActionRequest {
     ActionRequest {
         action,
         target_tree: TreeId::ROOT,
@@ -886,8 +857,7 @@ fn request(action: Action, target: crate::a11y::NodeId, data: Option<ActionData>
 
 /// Press and release `activator`'s key with its modifiers; on-release
 /// activators match the release.
-fn press<M>(mounted: &Mounted<M>, activator: &SingleActivator) {
-    let manager = mounted.laid.focus_manager();
+fn press<M>(mounted: &mut Mounted<M>, activator: &SingleActivator) {
     for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
         let event = KeyEvent::new(
             state,
@@ -896,7 +866,7 @@ fn press<M>(mounted: &Mounted<M>, activator: &SingleActivator) {
             EventTime::from_nanos(0),
         )
         .with_modifiers(activator.modifiers());
-        let _ = manager.dispatch_key_event(&event);
+        let _ = mounted.t.platform().key(event);
     }
 }
 
@@ -904,13 +874,12 @@ fn is_menu_item(role: Role) -> bool {
     matches!(role, Role::MenuItem | Role::MenuItemCheckBox | Role::Button)
 }
 
-fn buttons<M>(mounted: &Mounted<M>) -> Vec<String> {
-    tree(mounted).map_or_default(|tree| {
-        tree.nodes()
-            .filter(|node| node.role() == Role::Button)
-            .filter_map(|node| node.label().map(str::to_owned))
-            .collect()
-    })
+fn buttons<M>(mounted: &mut Mounted<M>) -> Vec<String> {
+    tree(mounted)
+        .nodes()
+        .filter(|node| node.role() == Role::Button)
+        .filter_map(|node| node.label().map(str::to_owned))
+        .collect()
 }
 
 /// Open the submenus on the way to the command named `name` from the open menu,
@@ -922,7 +891,7 @@ fn open_submenus<M>(mounted: &mut Mounted<M>, name: &str) -> Option<NodeId> {
     let mut behind: Vec<NodeId> = Vec::new();
     loop {
         let submenu = {
-            let tree = tree(mounted)?;
+            let tree = tree(mounted);
             let lines = || {
                 let lines = tree.nodes().filter(|node| is_menu_item(node.role()));
                 lines.filter(|node| !behind.contains(&node.id()))
@@ -943,16 +912,17 @@ fn open_submenus<M>(mounted: &mut Mounted<M>, name: &str) -> Option<NodeId> {
             behind.extend(passed);
             submenu
         };
-        (mounted.laid)
-            .invoke_semantics_action(request(Action::Click, submenu, None))
+        (mounted.t)
+            .platform()
+            .accessibility_action(request(Action::Click, submenu, None))
             .ok()?;
-        mounted.laid.pump_for(Duration::from_millis(16));
-        mounted.laid.pump();
+        mounted.t.pump_for(Duration::from_millis(16));
+        mounted.t.pump();
     }
 }
 
-fn center_of(rect: crate::a11y::A11yRect) -> Offset<f64> {
-    Offset::new(
+fn center_of(rect: crate::a11y::A11yRect) -> LogicalPoint {
+    LogicalPoint::new(
         f64::midpoint(rect.x0, rect.x1),
         f64::midpoint(rect.y0, rect.y1),
     )
@@ -967,18 +937,18 @@ fn offers(node: &A11yNode<'_>, label: &str) -> bool {
 }
 
 /// The window rect of the node offering `label` as a custom action: the row.
-fn row_center<M>(mounted: &Mounted<M>, label: &str) -> Option<Offset<f64>> {
-    let tree = tree(mounted)?;
+fn row_center<M>(mounted: &mut Mounted<M>, label: &str) -> Option<LogicalPoint> {
+    let tree = tree(mounted);
     let row = tree.nodes().find(|node| offers(node, label))?;
     Some(center_of(tree.window_bounds(&row)?))
 }
 
-fn control_bounds<M>(mounted: &Mounted<M>, label: &str) -> Option<crate::a11y::A11yRect> {
-    let tree = tree(mounted)?;
+fn control_bounds<M>(mounted: &mut Mounted<M>, label: &str) -> Option<crate::a11y::A11yRect> {
+    let tree = tree(mounted);
     let node = tree.find_by_role_and_label(Role::Button, label).ok()?;
     tree.window_bounds(&node)
 }
 
-fn control_center<M>(mounted: &Mounted<M>, label: &str) -> Option<Offset<f64>> {
+fn control_center<M>(mounted: &mut Mounted<M>, label: &str) -> Option<LogicalPoint> {
     control_bounds(mounted, label).map(center_of)
 }

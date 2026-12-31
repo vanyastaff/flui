@@ -42,8 +42,7 @@ use crate::{
         clip_chain::pixels_centred_in,
         command_ir::{
             BackdropOp, ChainStep, DrawItem, ExternalSource, FilterFrame, FilterOp,
-            ImageFilterPass, LayerFilterChain, PendingOpacityLayer, SealedSegment, ShownBackdrop,
-            ShownContent,
+            ImageFilterPass, PendingOpacityLayer, SealedSegment, ShownBackdrop, ShownContent,
         },
         filter_sheet::{
             FilterTile, PassPlace, SharedPasses, SharesPasses, SheetInput, StepPlans, filters_of,
@@ -52,7 +51,7 @@ use crate::{
         shadow_sheet::{self, SheetTile},
         sheet_layout,
         spatial::IsolatedSurface,
-        stage_geometry::{ShadowTile, fused_pass_count, tight_attachment_bounds},
+        stage_geometry::{ShadowTile, tight_attachment_bounds},
         step_plan::{StepPasses, StepPlan},
         texel_map::TexelMap,
     },
@@ -160,8 +159,6 @@ enum StagePlan {
     Layer {
         /// The pass the layer's content draws in and its texture.
         content: Step,
-        /// One step of `steps` per entry of the layer's filter chain.
-        filters: Range<u32>,
     },
     Backdrop {
         /// The runs whose backdrop this read captures: its group's in the
@@ -520,19 +517,12 @@ impl FrameGraph {
         )
     }
 
-    /// The content step of the layer lowered as `stage` and the steps of its
-    /// filter chain, one per filter in the layer's order.
-    pub(crate) fn layer(&self, stage: Option<StageId>) -> (Step, &[Step]) {
-        let StagePlan::Layer {
-            content, filters, ..
-        } = self.plan(stage)
-        else {
+    /// The content step of the layer lowered as `stage`.
+    pub(crate) fn layer(&self, stage: Option<StageId>) -> Step {
+        let StagePlan::Layer { content } = self.plan(stage) else {
             panic!("BUG: an opacity layer's stage is a layer plan");
         };
-        (
-            *content,
-            &self.steps[filters.start as usize..filters.end as usize],
-        )
+        *content
     }
 
     /// The step that writes the texture `source` shows and the root pixels it holds; `None` for an
@@ -1021,8 +1011,7 @@ impl FrameGraphBuilder<'_> {
     }
 
     /// A layer draws its items into a content transient cut to its bounds,
-    /// runs the filters its quad does not apply, eight to a pass, and composites the last
-    /// texture into the attachment of `context`. A layer whose bounds miss
+    /// and composites it into the attachment of `context`. A layer whose bounds miss
     /// the attachment declares nothing: replay skips it before it reads a
     /// stage.
     fn layer(&mut self, layer: &mut PendingOpacityLayer, context: LowerContext) {
@@ -1043,42 +1032,21 @@ impl FrameGraphBuilder<'_> {
                 backing: Some(size),
             },
         );
-        let stage = self.layer_chain(content, &layer.filters, size, context.attachment);
-        layer.stage = Some(stage);
-        if !layer.shown_as.is_empty() {
-            let (content, filters) = self.frame.layer(layer.stage);
-            let last = filters.last().copied().unwrap_or(content);
-            let holds = Texels::of(FilterFrame { origin, dim: size }).map();
-            for &shown in &layer.shown_as {
-                self.show(shown, last, holds);
-            }
+        layer.stage = Some(self.composited_layer(content, context.attachment));
+        let holds = Texels::of(FilterFrame { origin, dim: size }).map();
+        for &shown in &layer.shown_as {
+            self.show(shown, content, holds);
         }
     }
 
-    /// Declares one step per chunk of [`crate::filters::color_chain::MAX_FUSED_COLOR_FILTERS`]
-    /// entries of `filters` over `content`, and the composite of the
-    /// last texture into `attachment`.
-    pub(crate) fn layer_chain(
-        &mut self,
-        content: Step,
-        filters: &LayerFilterChain,
-        size: (u32, u32),
-        attachment: TextureHandle,
-    ) -> StageId {
-        let first = self.frame.steps.len() as u32;
-        let mut current = content.texture;
-        for _ in 0..fused_pass_count(filters.len()) {
-            current = self.filter_step("Layer Color Chain", current, size).texture;
-        }
+    /// Declares the composite of a layer's `content` into `attachment`.
+    pub(crate) fn composited_layer(&mut self, content: Step, attachment: TextureHandle) -> StageId {
         self.frame
             .graph
             .add_pass("Layer Composite", PassKind::Composite, |pass| {
-                pass.read(current).write_color(attachment, None);
+                pass.read(content.texture).write_color(attachment, None);
             });
-        self.push_plan(StagePlan::Layer {
-            content,
-            filters: first..self.frame.steps.len() as u32,
-        })
+        self.push_plan(StagePlan::Layer { content })
     }
 
     /// Declares a transient of `size` in the frame format and the 2D pass
@@ -1585,9 +1553,9 @@ pub(crate) fn chain_cost<'a>(
                 let fetches = match &plan.passes {
                     StepPasses::Blur(blur) => blur.fetches(),
                     StepPasses::Morph(morph) => read.checked_mul(morph.plan.samples()),
-                    StepPasses::Resample(_) | StepPasses::Color { .. } | StepPasses::Lut { .. } => {
-                        Some(read)
-                    }
+                    StepPasses::Resample(_)
+                    | StepPasses::ColorMatrix { .. }
+                    | StepPasses::Lut { .. } => Some(read),
                 };
                 (fetches, plan.len())
             }

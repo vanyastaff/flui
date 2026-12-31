@@ -94,7 +94,7 @@ pub(crate) fn place_contents(
 }
 
 /// [`place_contents`] with nothing joined: each content is drawn where it stands, in passes of its own, and shown by
-/// a segment that holds its quads alone. The filters of a layer stay passes.
+/// a segment that holds its quads alone.
 #[cfg(all(test, feature = "testing"))]
 pub(crate) fn place_apart(
     items: &mut Vec<DrawItem>,
@@ -294,7 +294,7 @@ impl Order<'_> {
             self.apart(DrawItem::Filter(filter));
             return;
         };
-        filter.color_in_its_quad(&mut quads);
+        filter.color_in_its_quad(&mut quads, self.on.past_one);
         let content = self.number();
         filter.shown_as = Some(content);
         let area = |(width, height): (u32, u32)| f64::from(width) * f64::from(height);

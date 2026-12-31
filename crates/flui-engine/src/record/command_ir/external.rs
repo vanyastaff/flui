@@ -13,7 +13,7 @@ use crate::{
     record::{
         clip_chain::{ClipChain, ClipForm, pixels_centred_in},
         clip_slot::ClipSlot,
-        image_source::{ImageColoring, ImageSourceFilter},
+        image_source::{ImageColoring, QuadFilter},
         ink::PixelBox,
         instancing::TextureInstance,
         lens::PaneLens,
@@ -38,7 +38,7 @@ pub(crate) struct ExternalImage {
     /// Whether it is mixed with a copy of what is under it ([`DrawRun::ReadingImage`]), not by the blender.
     pub(crate) reads_beneath: bool,
     /// The filter its texels pass through before the tint of its instance.
-    pub(crate) filter: Option<ImageSourceFilter>,
+    pub(crate) filter: Option<QuadFilter>,
 }
 
 impl ExternalImage {
@@ -84,6 +84,8 @@ pub(crate) struct Onto {
     pub(crate) pixels: PixelBox,
     /// What the device blends from.
     pub(crate) sources: BlendSources,
+    /// Whether it, and so the target of a layer it shows, may hold colours past 1.0.
+    pub(crate) past_one: bool,
 }
 
 /// A quad of a content as a segment is to draw it.
@@ -97,7 +99,7 @@ pub(crate) struct PlacedQuad {
     /// [`Mixed::is_coverage`].
     is_coverage: bool,
     /// What becomes of the texels it shows.
-    coloring: ImageColoring,
+    coloring: ImageColoring<QuadFilter>,
     /// The one shape that cuts it, or none where only a mask can, and the chain it is of.
     clip: Option<(Option<ClipSlot>, ClipChain)>,
 }
@@ -189,9 +191,9 @@ impl SealedSegment {
 }
 
 impl BackdropOp {
-    fn coloring(&self) -> ImageColoring {
+    fn coloring(&self) -> ImageColoring<QuadFilter> {
         (self.coloring.as_deref())
-            .copied()
+            .cloned()
             .unwrap_or(ImageColoring::PLAIN)
     }
 }
@@ -231,22 +233,20 @@ impl PendingOpacityLayer {
     /// The quad that composites the layer placed `on` an attachment, none where it
     /// writes no pixel; `None` where the clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
+        self.quads_through(ImageColoring::of_layer(&self.filters, on.past_one), on)
+    }
+
+    /// Whether [`Self::placed_quads`] has an answer.
+    pub(crate) fn has_quads(&self, on: Onto) -> bool {
+        self.quads_through(ImageColoring::PLAIN, on).is_some()
+    }
+
+    fn quads_through(&self, coloring: ImageColoring<QuadFilter>, on: Onto) -> Option<PlacedQuads> {
         let over = Mixed {
             never_clamps: self.half.is_some(),
             ..Mixed::by(self.blend, self.composite_clip.as_ref())
         };
-        let coloring = self.coloring.as_deref().unwrap_or(&ImageColoring::PLAIN);
         PlacedQuad::of(self.bounds, over, coloring.faded(self.opacity), on)
-    }
-}
-
-impl PendingOpacityLayer {
-    /// Leaves the last filters of the layer to the quad that shows it, where a segment draws that quad
-    /// over the attachment `on`.
-    pub(crate) fn color_in_its_quad(&mut self, on: Onto) {
-        if !self.filters.is_empty() && self.placed_quads(on).is_some() {
-            self.coloring = Some(Box::new(ImageColoring::take_last_of(&mut self.filters)));
-        }
     }
 }
 
@@ -258,16 +258,16 @@ impl FilterOp {
         PlacedQuad::of(self.output_support, over, ImageColoring::PLAIN, on)
     }
 
-    /// Leaves the last step of the chain to `quads`, the ones that show what it makes, where it is a
-    /// matrix of colours: they apply it to the pixels they write, and what the step before made is
+    /// Leaves the last steps of the chain to `quads`, the ones that show what it makes, where they are
+    /// matrices of colours: they apply them to the pixels they write, and what the step before made is
     /// all they need. One that colours transparency reads past what that holds.
-    pub(crate) fn color_in_its_quad(&mut self, quads: &mut PlacedQuads) {
-        let Some(coloring) = ImageColoring::take_matrix_of(&mut self.passes) else {
+    pub(crate) fn color_in_its_quad(&mut self, quads: &mut PlacedQuads, past_one: bool) {
+        let Some(coloring) = ImageColoring::take_matrices_of(&mut self.passes, past_one) else {
             return;
         };
         self.pass_frames.truncate(self.passes.len());
         for quad in quads {
-            quad.coloring = coloring;
+            quad.coloring = coloring.clone();
         }
     }
 }
@@ -344,7 +344,7 @@ impl PlacedQuad {
             blend: self.blend,
             reads_beneath: self.reads_beneath,
             is_coverage: self.is_coverage,
-            coloring: self.coloring,
+            coloring: self.coloring.clone(),
             clip: self.clip.as_ref().map(|(slot, chain)| (*slot, chain)),
             lens: None,
             scissor: None,
@@ -356,7 +356,7 @@ impl PlacedQuad {
     fn of(
         bounds: Rect<f64>,
         over: Mixed<'_>,
-        coloring: ImageColoring,
+        coloring: ImageColoring<QuadFilter>,
         on: Onto,
     ) -> Option<PlacedQuads> {
         let Mixed {
@@ -413,7 +413,7 @@ struct Quad<'a> {
     /// [`Mixed::is_coverage`].
     is_coverage: bool,
     /// What becomes of the texels it shows.
-    coloring: ImageColoring,
+    coloring: ImageColoring<QuadFilter>,
     /// As [`PlacedQuad::clip`].
     clip: Option<(Option<ClipSlot>, &'a ClipChain)>,
     lens: Option<&'a PaneLens>,

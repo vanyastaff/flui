@@ -473,11 +473,6 @@ fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, t
 /// +        resources.reserve_prepared(PreparedCost::objects(0))?;
 /// ```
 /// ```diff
-/// src/replay/offscreen.rs
-/// -                        .checked_mul(6)
-/// +                        .checked_mul(0)
-/// ```
-/// ```diff
 /// src/replay/path_shadow.rs
 /// -            (passes.resources).reserve_prepared(crate::device::domain::PreparedCost::objects(4))?;
 /// +            (passes.resources).reserve_prepared(crate::device::domain::PreparedCost::objects(0))?;
@@ -537,12 +532,13 @@ fn a_frame_admits_what_its_draws_bind() {
             }
         }),
         ("layers of two filters", 4, 40, |painter, layers| {
-            for _ in 0..layers {
-                // The quad applies the second alike in all of them, and a pass each the first.
+            for layer in 0..layers {
+                // Quads of the same filters share their upload.
+                let faded = ColorMatrix::saturation(FilterAmount::new(layer as f32 / 64.0));
                 let gamma = LayerFilter::Gamma(GammaDirection::LinearToSrgb);
                 painter.save_layer_with_filter_stages(
                     Some(Rect::from_xywh(0.0, 0.0, 32.0, 32.0)),
-                    smallvec::smallvec![gamma; 2],
+                    smallvec::smallvec![LayerFilter::ColorMatrix(faded), gamma],
                 );
                 two_shapes(painter);
                 painter.restore_layer();

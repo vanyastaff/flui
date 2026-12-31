@@ -223,12 +223,10 @@ pub(super) struct PreparedImages {
 struct ImageFilters(Vec<(usize, DynamicUniformBinding)>);
 
 impl ImageFilters {
-    /// Uploads `filters`, those of the images in their order.
-    fn upload(
-        filters: impl Iterator<Item = Option<ImageSourceFilter>>,
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        resources: &mut GpuResources,
+    /// Uploads `filters`, those of the images in their order, each by `upload`.
+    fn upload<F: PartialEq + Copy>(
+        filters: impl Iterator<Item = Option<F>>,
+        mut upload: impl FnMut(F) -> crate::error::Result<DynamicUniformBinding>,
     ) -> crate::error::Result<Self> {
         let mut uploaded = Vec::new();
         let mut last = None;
@@ -236,7 +234,7 @@ impl ImageFilters {
             if let Some(filter) = filter
                 && last != Some(filter)
             {
-                uploaded.push((index, filter.upload(device, layout, resources)?));
+                uploaded.push((index, upload(filter)?));
                 last = Some(filter);
             }
         }
@@ -388,9 +386,9 @@ impl GpuReplay {
 
         let filters = ImageFilters::upload(
             segment.cached_images.iter().map(|draw| draw.filter),
-            device,
-            &pipelines.image_filter_layout,
-            resources,
+            |filter: ImageSourceFilter| {
+                filter.upload(device, &pipelines.image_filter_layout, resources)
+            },
         )?;
         let sdr = resources.texture_cache().sdr_range().clone();
         for draw in &segment.cached_images {
