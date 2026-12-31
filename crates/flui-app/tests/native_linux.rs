@@ -149,8 +149,10 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
 
     // The compositor offers `wl_shm` alone, which a software Vulkan driver
     // presents to and a hardware one may not: the child is pinned to Mesa's
-    // lavapipe, and a machine without it fails here, naming it.
-    let lavapipe = lavapipe();
+    // lavapipe.
+    let Some(lavapipe) = lavapipe() else {
+        return;
+    };
     let compositor = ScriptedCompositor::start(Offer::default().withhold_frame_callbacks())
         .expect("the compositor starts");
     let mut child = spawn_child(&[
@@ -209,7 +211,9 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
         Configure, Offer, ScriptedCompositor, Step, ToplevelState,
     };
 
-    let lavapipe = lavapipe();
+    let Some(lavapipe) = lavapipe() else {
+        return;
+    };
     let compositor = ScriptedCompositor::start(Offer::default()).expect("the compositor starts");
     let mut child = spawn_child(&[
         ("WAYLAND_DISPLAY", path_text(compositor.socket())),
@@ -290,7 +294,9 @@ pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
         Configure, Offer, ScriptedCompositor, Step, ToplevelState,
     };
 
-    let lavapipe = lavapipe();
+    let Some(lavapipe) = lavapipe() else {
+        return;
+    };
     let compositor = ScriptedCompositor::start(Offer::default()).expect("the compositor starts");
     let mut child = spawn_child(&[
         ("WAYLAND_DISPLAY", path_text(compositor.socket())),
@@ -337,7 +343,9 @@ pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
 pub(crate) fn a_wayland_window_hidden_and_shown_draws_again() {
     use flui_native::testing::wayland_compositor::{Offer, ScriptedCompositor};
 
-    let lavapipe = lavapipe();
+    let Some(lavapipe) = lavapipe() else {
+        return;
+    };
     let compositor = ScriptedCompositor::start(Offer::default()).expect("the compositor starts");
     let mut child = spawn_child(&[
         ("WAYLAND_DISPLAY", path_text(compositor.socket())),
@@ -751,19 +759,19 @@ impl tracing::Subscriber for WarmupReports {
 }
 
 /// The ICD of Mesa's lavapipe Vulkan driver, which presents to `wl_shm`, the
-/// one buffer kind the scripted compositor offers; a machine without it fails
-/// here, naming it.
-fn lavapipe() -> &'static str {
-    [
+/// one buffer kind the scripted compositor offers; `None` where the test may end
+/// without it. It is `gpu` to a job that has no such thing.
+fn lavapipe() -> Option<&'static str> {
+    let found = [
         "/usr/share/vulkan/icd.d/lvp_icd.json",
         "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
     ]
     .into_iter()
-    .find(|path| Path::new(path).exists())
-    .expect(
-        "this case draws through Mesa's lavapipe Vulkan driver (mesa-vulkan-drivers), \
-         which is not installed",
-    )
+    .find(|path| Path::new(path).exists());
+    Capability::Gpu.tried(found.ok_or(
+        "the case draws through Mesa's lavapipe Vulkan driver (mesa-vulkan-drivers), which is not \
+         installed",
+    ))
 }
 
 /// The application on an X11 session runs on the native X11 host.

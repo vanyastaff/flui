@@ -56,9 +56,9 @@ mod cases {
         let trial = |name: &'static str, case: fn(&Session)| {
             let session = Arc::clone(&session);
             libtest_mimic::Trial::test(name, move || {
-                match session.as_ref() {
-                    Some(session) => case(session),
-                    None => eprintln!("skipped: no Xvfb or sway to run against"),
+                // Where the session did not start, that is said there.
+                if let Some(session) = session.as_ref() {
+                    case(session);
                 }
                 Ok(())
             })

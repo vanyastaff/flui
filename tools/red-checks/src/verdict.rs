@@ -18,6 +18,9 @@ pub enum Verdict {
     NoticedElsewhere,
     /// The test passed: it does not hold what its comment says.
     Unnoticed,
+    /// The test passed and said that it left something out, for want of what this machine lacks
+    /// (`skipped: no input-desktop`): a machine that has it can tell.
+    Unchecked(String),
     /// The broken code does not compile, so nothing ran.
     DoesNotBuild(String),
     /// No test of that name ran.
@@ -33,11 +36,17 @@ impl Verdict {
         matches!(self, Self::Noticed | Self::NoticedElsewhere)
     }
 
+    /// Whether the test showed that it does not work, or nothing did.
+    #[must_use]
+    pub const fn is_fault(&self) -> bool {
+        !self.is_proof() && !matches!(self, Self::Unchecked(_))
+    }
+
     /// Of `run`, which ran `test` for `site`.
     pub(crate) fn of(run: &Output, package: &Path, site: &Site, test: &str) -> Self {
         // cargo-nextest's documented exit codes (`nextest_metadata::NextestExitCode`).
         match run.status.code() {
-            Some(0) => Self::Unnoticed,
+            Some(0) => skipped(run).map_or(Self::Unnoticed, Self::Unchecked),
             Some(100) if test == site.function => Self::Noticed,
             Some(100) => Self::of_a_case(&String::from_utf8_lossy(&run.stderr), package, site),
             Some(101) => Self::DoesNotBuild(tail(run)),
@@ -63,12 +72,23 @@ impl Verdict {
     }
 }
 
+/// What the tests of `run` said they left out: the lines `testing::capability` prints, which a run
+/// with [`SHOWN`](crate::tree::SHOWN) repeats of a test that passed.
+fn skipped(run: &Output) -> Option<String> {
+    let said = String::from_utf8_lossy(&run.stderr);
+    let lines: Vec<&str> = (said.lines().map(str::trim))
+        .filter(|line| line.starts_with("skipped: "))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 impl fmt::Display for Verdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (word, output) = match self {
             Self::Noticed => ("noticed", None),
             Self::NoticedElsewhere => ("noticed, though the case itself shows no panic", None),
             Self::Unnoticed => ("NOT NOTICED: the test passes on broken code", None),
+            Self::Unchecked(why) => ("not checked here", Some(why)),
             Self::DoesNotBuild(output) => ("the broken code does not build", Some(output)),
             Self::NoTest => ("no such test ran", None),
             Self::Unknown(output) => ("cargo nextest could not say", Some(output)),

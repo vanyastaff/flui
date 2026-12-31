@@ -3,6 +3,7 @@
 //! name one that is not on `PATH`).
 
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use flui_foundation::testing::capability::Capability;
 use std::collections::VecDeque;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -1650,11 +1651,10 @@ fn drives_a_page(executable: &Path, dialect: Dialect) {
 
 #[test]
 fn chromium_is_driven_over_the_devtools_protocol() {
-    let Some(chromium) = installed_browser(
+    let Some(chromium) = Capability::Chrome.offered(installed_browser(
         "FLUI_TEST_CHROMIUM",
         &["google-chrome", "chromium", "chromium-browser"],
-    ) else {
-        eprintln!("skipped: no Chromium on PATH or in FLUI_TEST_CHROMIUM");
+    )) else {
         return;
     };
     drives_a_page(&chromium, Dialect::Cdp);
@@ -1662,8 +1662,9 @@ fn chromium_is_driven_over_the_devtools_protocol() {
 
 #[test]
 fn firefox_is_driven_over_webdriver_bidi() {
-    let Some(firefox) = installed_browser("FLUI_TEST_FIREFOX", &["firefox"]) else {
-        eprintln!("skipped: no Firefox on PATH or in FLUI_TEST_FIREFOX");
+    let Some(firefox) =
+        Capability::Firefox.offered(installed_browser("FLUI_TEST_FIREFOX", &["firefox"]))
+    else {
         return;
     };
     drives_a_page(&firefox, Dialect::Bidi);

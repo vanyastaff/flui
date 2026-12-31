@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::scan::Break;
 use crate::switch::{Switched, VARIABLE};
-use crate::tree::{LIST, RUN, Tree, filter_of, listed_in, output, tail};
+use crate::tree::{LIST, RUN, SHOWN, Tree, filter_of, listed_in, output, tail};
 use crate::verdict::Verdict;
 
 /// A file that breaks change, and what of them stands in it.
@@ -23,7 +23,8 @@ struct Changed {
 
 impl Tree {
     /// Judges on one build those of `package`'s `breaks` that have a switch, each with the test
-    /// that runs it, and `says` the verdict of each a test noticed, by its place in `breaks`.
+    /// that runs it, and `says` the verdict of each a test noticed or could not check, by its place
+    /// in `breaks`.
     /// Answers the places of the others, to be [judged](Self::judge) alone: what cannot be
     /// switched, does not build so, or went unnoticed.
     ///
@@ -176,7 +177,7 @@ impl Tree {
             if !is_disturbed {
                 let run = built.run(&built.filter_of(test), Some(number))?;
                 let verdict = Verdict::of(&run, package, &named.site, test);
-                if verdict.is_proof() {
+                if !verdict.is_fault() {
                     says(number, &verdict);
                     continue;
                 }
@@ -235,10 +236,13 @@ impl<'a> Built<'a> {
     /// Runs what `filter` takes, with the break of that number `on`.
     fn run(&self, filter: &str, on: Option<usize>) -> Result<Output> {
         let mut run = self.nextest("run");
+        // Not of the run on whole code: its output is searched for the names of the tests that fail.
+        let mut shown: &[&str] = &[];
         if let Some(number) = on {
             run.env(VARIABLE, number.to_string());
+            shown = &SHOWN;
         }
-        output(run.args(RUN).args(["-E", filter]))
+        output(run.args(RUN).args(shown).args(["-E", filter]))
     }
 
     fn nextest(&self, command: &str) -> Command {

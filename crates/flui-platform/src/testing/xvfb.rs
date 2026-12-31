@@ -86,6 +86,8 @@ fn answers(number: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::testing::capability::Capability;
+
     use super::start;
 
     /// Two cases of one process that start a server at once each have their own.
@@ -112,7 +114,7 @@ mod tests {
         for display in ended {
             match display.expect("the thread that starts a server does not panic") {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    eprintln!("skipped: no Xvfb");
+                    Capability::Xvfb.missing(error);
                     return;
                 }
                 display => displays.push(display.expect("Xvfb starts")),
