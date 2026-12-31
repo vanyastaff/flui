@@ -309,7 +309,7 @@ one that shows a content or reads what is under it, and one that begins more tha
 the four latest inputs, and joins one of up to 256 by the rule of layers, where none draws on a pixel another reads. The pictures of a sheet
 hold no more pixels together than the attachment, or are one: of a picture that moves the pixels its filter reads count, of the others the
 whole texture, the empty ones between them too. What is left empty between tiles is not counted: the layout keeps it under what they
-hold, or the price of a pass. An input of those that stay may
+hold, or the price of a pass, but where a full segment refuses some, whose tiles stay empty. An input of those that stay may
 be a quarter longer than the attachment up to 2048 texels, which every device holds, since what comes near a camera is spread past the edges of the window: the picture
 past that begins another sheet, which the same segment shows.
 

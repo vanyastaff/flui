@@ -262,9 +262,10 @@ fn the_rest_of_a_cut_picture_shows_in_no_other() {
             let page = |painter: &mut FramePainter| {
                 for is_cut in [is_cut_first, !is_cut_first] {
                     if is_cut {
-                        let wide = Rect::from_xywh(20.0, 20.0, 400.0, 100.0);
+                        // Over the tile beside its own, wherever that lies.
+                        let wide = Rect::from_xywh(20.0, 20.0, 400.0, 400.0);
                         painter.save();
-                        painter.clip_rect(Rect::from_xywh(0.0, 0.0, 80.0, 200.0), Clip::HardEdge);
+                        painter.clip_rect(Rect::from_xywh(0.0, 0.0, 80.0, 120.0), Clip::HardEdge);
                         blurred(painter, 3.0, |painter| fill(painter, wide, Color::BLUE));
                         painter.restore();
                     } else {
