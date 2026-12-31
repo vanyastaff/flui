@@ -233,12 +233,12 @@ pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entrie
     use flui_interaction::drag::{DragItem, DragObserver, DragStart};
     use flui_platform::transfer::drag::AllowedActions;
 
-    struct RecordingTransport {
+    struct PendingDropTransport {
         conclusions: RefCell<Vec<(DataTransferId, DropConclusion)>>,
         pending_sender: RefCell<Option<flui_platform::transfer::data::TransferCompleter>>,
     }
 
-    impl DragTransport for RecordingTransport {
+    impl DragTransport for PendingDropTransport {
         fn request(
             &self,
             _id: DataTransferId,
@@ -296,7 +296,7 @@ pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entrie
         }
     }
 
-    let transport = Rc::new(RecordingTransport {
+    let transport = Rc::new(PendingDropTransport {
         conclusions: RefCell::new(Vec::new()),
         pending_sender: RefCell::new(None),
     });
@@ -359,11 +359,13 @@ pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entrie
             &mut hit,
         );
 
-        let payload_drop = PanickingDrop(Rc::clone(&drops), "item drop failed");
-        let item = DragItem::new().with_value(payload_drop);
+        let first_payload = PanickingDrop(Rc::clone(&drops), "first item drop failed");
+        let second_payload = PanickingDrop(Rc::clone(&drops), "second item drop failed");
+        let first_item = DragItem::new().with_value(first_payload);
+        let second_item = DragItem::new().with_value(second_payload);
         let start = DragStart::new(
             presentation,
-            vec![item],
+            vec![first_item, second_item],
             AllowedActions::within(TransferActions::COPY),
         )
         .observer(Rc::new(PanickingObserver(Rc::clone(&drops))));
@@ -389,7 +391,7 @@ pub(crate) fn dropping_runtime_concludes_pending_os_drop_and_retires_drag_entrie
     );
     assert_eq!(
         drops.get(),
-        2,
-        "both panicking drag item and observer destructors must run individually under containment"
+        3,
+        "all panicking drag item and observer destructors must run individually under containment"
     );
 }

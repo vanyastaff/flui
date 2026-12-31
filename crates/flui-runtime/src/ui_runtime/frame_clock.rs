@@ -741,9 +741,11 @@ impl UiRuntime {
     }
 
     /// Whether a presentation carries input its frames continue: pointer
-    /// motion to resample, or a gesture deadline (a long press, a double
-    /// tap's window) still armed and not yet come. Each frame serves it, but
-    /// none is owed before the display's next period (ADR-0353 decision 4).
+    /// motion to resample, a released pointer capture waiting for
+    /// `Cancel(CaptureLost)`, a committed presentation whose hover unfroze and
+    /// owes a refresh, or a gesture deadline (a long press, a double tap's
+    /// window) still armed and not yet come. Each frame serves it, but none is
+    /// owed before the display's next period (ADR-0353 decision 4).
     pub fn has_pending_input_work(&self) -> bool {
         self.presentations
             .iter()
@@ -1511,6 +1513,10 @@ mod tests {
         assert!(
             !ui_runtime.has_pending_input_work(),
             "pending hover refresh clears once the frame refreshes hover"
+        );
+        assert!(
+            !ui_runtime.needs_redraw(),
+            "hover refresh frame must not leave an extra redraw pending"
         );
     }
 }

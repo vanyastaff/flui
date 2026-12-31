@@ -770,9 +770,12 @@ impl UiRuntime {
         // An unseen presentation asks for no frame, so the tree work and the post-frame
         // callbacks it gathered meanwhile may never have reached its clock's demand: any of
         // them is what the shown window draws now.
+        let shown_work = presentation.has_frame_work()
+            || presentation.gestures().has_pending_motion()
+            || (presentation.frame_commit_state() == crate::epoch::FrameCommitState::Committed
+                && presentation.gestures().has_pending_hover_refresh());
         if !hidden
-            && (!presentation.clock().demand_mask().is_empty()
-                || (shown_again && presentation.has_frame_work()))
+            && (!presentation.clock().demand_mask().is_empty() || (shown_again && shown_work))
         {
             self.wake_frame();
         }

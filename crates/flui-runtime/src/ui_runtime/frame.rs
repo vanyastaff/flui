@@ -1044,7 +1044,7 @@ impl UiRuntime {
                 }
             });
         }
-        input_panic.absorb(self.wake_pending_pointer_samples());
+        input_panic.absorb(self.wake_pending_pointer_samples(input_panic.is_held()));
         input_panic.resume();
 
         let (width, height) = sink.surface_size();
@@ -1418,9 +1418,8 @@ impl UiRuntime {
                 producer.with_window(|window| producer.overlay_style.deliver(window, styles));
             });
         }
-        let wake_panic = self.wake_pending_pointer_samples();
+        delivery_panic.absorb(self.wake_pending_pointer_samples(true));
         delivery_panic.contain(|| self.wake_for_late_demand(retry_needed));
-        delivery_panic.absorb(wake_panic);
         // A failure telling the OS about a drag came before the frame's delivery.
         withdrawal.absorb(delivery_panic);
         withdrawal.resume();
@@ -1510,13 +1509,19 @@ impl UiRuntime {
         }
     }
 
-    fn wake_pending_pointer_samples(&self) -> FirstPanic {
+    fn wake_pending_pointer_samples(&self, include_hover_refresh: bool) -> FirstPanic {
         let mut first = FirstPanic::new();
-        for presentation in self.presentations.iter() {
+        for presentation in self
+            .presentations
+            .iter()
+            .filter(|presentation| !presentation.closing_requested.get())
+        {
+            let hover_refresh = include_hover_refresh
+                && presentation.frame_commit_state() == FrameCommitState::Committed
+                && presentation.gestures().has_pending_hover_refresh();
             if presentation.gestures().has_pending_pointer_samples()
                 || presentation.gestures().has_pending_motion()
-                || (presentation.frame_commit_state() == FrameCommitState::Committed
-                    && presentation.gestures().has_pending_hover_refresh())
+                || hover_refresh
             {
                 // A redraw request runs contained so the other presentations run.
                 first.contain(|| self.request_redraw_for(presentation));

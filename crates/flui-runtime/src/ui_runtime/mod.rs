@@ -543,8 +543,16 @@ impl Drop for UiRuntime {
             first.contain(|| drop(key));
         }
         // End every live drag session and conclude any pending OS drop with
-        // `DropConclusion::Failed` before presentations close (ADR-0211).
-        first.contain(|| self.drag.stop());
+        // `DropConclusion::Failed` before presentations close (ADR-0211). When
+        // an earlier failure is held or the thread is unwinding, skip optional
+        // application drag callbacks while still concluding OS drops
+        // (ADR-0281 §3).
+        let drag_mode = if first.is_held() || std::thread::panicking() {
+            flui_interaction::__runtime::CloseMode::PreservingFailure
+        } else {
+            flui_interaction::__runtime::CloseMode::Ordinary
+        };
+        first.contain(|| self.drag.stop_with_mode(drag_mode));
         for presentation in &presentations {
             // An incoming unwind is a held failure: optional callbacks are
             // skipped, values are still destroyed (ADR-0281 §3).

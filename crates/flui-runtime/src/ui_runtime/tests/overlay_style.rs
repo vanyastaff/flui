@@ -335,8 +335,8 @@ pub(crate) fn a_queued_frame_announces_the_style_it_was_painted_with() {
     );
 }
 
-/// A hover refresh panic after `mark_rendered()` must still deliver staged system-bar overlay
-/// styles and arm the animation continuation wake before resuming the hover panic.
+/// A hover refresh panic before `mark_rendered()` must wait to resume until staged
+/// system-bar overlay styles and the animation continuation wake have run.
 pub(crate) fn a_hover_panic_still_delivers_overlay_style_and_animation_wake() {
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};

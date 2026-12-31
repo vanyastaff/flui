@@ -1242,12 +1242,10 @@ impl AppRuntime {
     /// mechanism existed.
     ///
     /// **Design-for-N (N UI runtimes on one loop thread):** iterates every
-    /// resident slot, same discipline as [`Self::installed_ui_runtime_phase`] —
-    /// a UI runtime currently checked out for dispatch (`slot.ui_runtime` is `None`)
-    /// contributes nothing to this call, which is correct: this is only
-    /// ever consulted from a loop's wake hook, after every dispatch for this
-    /// iteration has already returned and every UI runtime slot is back in
-    /// place.
+    /// resident slot, same discipline as [`Self::installed_ui_runtime_phase`]:
+    /// a UI runtime currently checked out for dispatch contributes nothing
+    /// while the owner turn runs (for example if a nested OS modal loop queries
+    /// the wake deadline), and the loop asks again once the checkout returns.
     ///
     /// A runtime that runs no frames has its deadlines in
     /// [`Self::turn_deadline`]: a window nobody sees is given no frame to serve
@@ -1255,9 +1253,10 @@ impl AppRuntime {
     ///
     /// Folds logical runtime, native text-sizing, window placement, desktop
     /// presentation deadlines and the raster work each window's frames serve
-    /// (`RasterHost::wake_deadline`). Logical runtime checkout must have
-    /// returned; desktop pacing metadata remains readable while a native frame
-    /// driver is leased. The wake hook of every window loop asks it.
+    /// (`RasterHost::wake_deadline`). If logical runtime checkout is busy, its
+    /// logical contribution is omitted (`None`); desktop pacing metadata
+    /// remains readable while a native frame driver is leased. The wake hook of
+    /// every window loop asks it.
     #[must_use]
     pub(super) fn next_wake(&self) -> Option<web_time::Instant> {
         // No deadline while an owner turn holds a runtime checked out (for
