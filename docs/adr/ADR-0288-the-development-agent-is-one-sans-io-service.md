@@ -2,6 +2,8 @@
 
 - **Status:** Implemented (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2026-12-30 (§4: a request its window did not queue by `reply_timeout` answers `timeout` then, a wait too, [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md) §7)
+- **Revised:** 2026-12-30 (§11: when a start is `busy` for an emulated window, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Supersedes in part:** [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) §1,
   where the server lives: the conversation is `flui-runtime`'s, and `flui-app` keeps the desktop
   transport and the launch; and §6's endpoint thread that "waits a bounded time": nothing waits,
@@ -114,7 +116,8 @@ stops at this seam. There is no `impl Future`.
 §4. **Order and bounds.** Requests run in order, one at a time, so an act followed by a read reads
 the act's effect. A conversation holds at most `Limits::queue` requests, waiting, running and
 answered but not yet transmitted; one more is answered `busy`. A request answers `timeout` at
-`reply_timeout` plus what the window may hold it for (a wait's timeout): retry `soon` when it
+`reply_timeout` where it did not get as far as its window by then, and otherwise at `reply_timeout` plus
+what the window may hold it for (a wait's timeout): retry `soon` when it
 only reads, `may_have_run` when it acts. Events are taken between answers, in turn from each
 stream, while fewer than 64 lines wait to be transmitted; a stream not read keeps its events and
 counts the ones it has no room for. More than 1024 lines waiting means the client is not reading,
@@ -289,7 +292,8 @@ drain and after the rows admitted before it; when the window it was started on c
 the runtime goes. `record.stop` answers `{rows, lost_rows, complete}` once the `end` row is
 written, and a recording that ended by itself is held, with what it came to, until `record.stop`
 names it. The lease ending removes the tap with no row. A runtime holds at most 8 recordings
-and a lease 4; one past either is answered `busy`. The recording's
+and a lease 4; one past either is answered `busy`. So is any start while a window of the runtime is
+emulated, since no row says so and a replay would lay out another screen (ADR-0605 §2). The recording's
 number is its lease's: `record.stop` through another lease is answered `unknown_handle`,
 kind `recording`.
 

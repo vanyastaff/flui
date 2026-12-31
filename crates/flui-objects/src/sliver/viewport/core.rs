@@ -130,12 +130,32 @@ pub(super) trait PassRecord: Default {
     /// Whether some child reported visual overflow, which paint and the paint
     /// clip answer from.
     fn has_visual_overflow(&self) -> bool;
+    /// The scroll offset the pass laid its children out at.
+    fn scroll_offset(&self) -> f64;
     /// The positions the pass staged, drained by
     /// [`ViewportCore::commit_positions`].
     fn staged_positions_mut(&mut self) -> &mut Vec<StagedPosition>;
     /// Folds the geometry a child reported, growing in
     /// `growth_direction`, into the pass's extents.
     fn record_child(&mut self, growth_direction: GrowthDirection, geometry: &SliverGeometry);
+}
+
+/// How far content scrolls in one moved space. Past it the space starts over: a place in it is
+/// kept as an `f32` in what is recorded there, which past this many pixels would step by more than
+/// a thousandth of one.
+const MOVED_SPACE_EXTENT: f64 = 8192.0;
+
+/// How far the space of the scrolled content has moved at `scroll_offset`: what a paint of a
+/// viewport holds in one layer, so that a scroll changes that layer and not what stands in it
+/// (ADR-0622).
+pub(super) fn scrolled_by(axis_direction: AxisDirection, scroll_offset: f64) -> Offset {
+    let along = scroll_offset % MOVED_SPACE_EXTENT;
+    match axis_direction {
+        TopToBottom => Offset::new(0.0, -along),
+        BottomToTop => Offset::new(0.0, along),
+        LeftToRight => Offset::new(-along, 0.0),
+        RightToLeft => Offset::new(along, 0.0),
+    }
 }
 
 /// Per-child sliver constraint fields that vary during a viewport walk.
@@ -618,10 +638,13 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
     /// Paints the children in paint order, clipped to the viewport's bounds
     /// when the last pass overflowed and the clip behaviour clips.
     pub(super) fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
-        let paint_children = |ctx: &mut PaintContext<'_, Variable>| match self.paint_order {
+        let by = scrolled_by(self.axis_direction, self.layout.scroll_offset());
+        let in_order = |ctx: &mut PaintContext<'_, Variable>| match self.paint_order {
             SliverPaintOrder::FirstIsTop => ctx.paint_children_reverse(),
             SliverPaintOrder::LastIsTop => ctx.paint_children(),
         };
+        let paint_children =
+            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by, in_order);
 
         if self.layout.has_visual_overflow() && self.clip_behavior != Clip::None {
             let clip_rect = Rect::from_origin_size(Point::ZERO, ctx.size());

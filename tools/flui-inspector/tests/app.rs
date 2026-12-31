@@ -21,8 +21,11 @@ use flui_driver::trace::TraceOptions;
 use flui_driver::{Driver, Endpoint};
 use flui_inspector::{Inspector, Subject};
 use flui_interaction::events::{make_down_event, make_up_event};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::PointerKind;
-use flui_platform::{DisplayKey, DisplayRegistry, PlatformInput, RefreshPeriod, WindowDisplay};
+use flui_platform::{
+    DisplayKey, DisplayRegistry, EventTime, PlatformInput, RefreshPeriod, WindowDisplay,
+};
 use flui_runtime::snapshot::{WindowSnapshotAnswer, WindowSnapshotFormat, WindowSnapshotPixels};
 use flui_testing::agent_service::{HeadlessAgentService, HeadlessConversation};
 use flui_testing::host::{
@@ -105,7 +108,9 @@ impl StatelessView for Tally {
             spoken,
             toil,
         } = self.showing;
+        // The frame clock is the test's, and the time line is timed by the machine's.
         self.clock.advance(toil);
+        std::thread::sleep(toil);
         let mut rows = vec![
             Text::new(format!("Count {count}")).boxed(),
             Semantics::new()
@@ -309,6 +314,17 @@ impl LookedInto {
     pub fn click_caption(&mut self) {
         let window = self.with_host(|host, _| host.primary_window());
         self.click(window);
+    }
+
+    /// Presses and releases a key that the app has no use for, `at` a moment of its clock.
+    pub fn press_a_key(&mut self, at: Duration) {
+        let nanos = u64::try_from(at.as_nanos()).expect("a moment of this century");
+        for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
+            let time = EventTime::from_nanos(nanos);
+            let key = Key::Named(NamedKey::F13);
+            let event = PlatformInput::Keyboard(KeyEvent::new(state, key, Code::F13, time));
+            self.with_host(move |host, _| host.dispatch(event));
+        }
     }
 
     /// Presses the caption of the app until it counts a hundred on.

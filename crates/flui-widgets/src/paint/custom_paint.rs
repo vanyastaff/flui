@@ -7,7 +7,9 @@ use flui_foundation::geometry::Size;
 use flui_objects::RenderCustomPaint;
 use flui_rendering::delegates::CustomPainter;
 use flui_rendering::protocol::BoxProtocol;
-use flui_view::{Child, IntoView, RenderView, impl_render_view};
+use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
+
+use crate::Directionality;
 
 /// Provides a canvas for a background and/or foreground [`CustomPainter`] to
 /// draw on, around an optional child.
@@ -16,6 +18,11 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 /// foreground painter. Sizes to the child when present, else to
 /// [`Self::size`] (default [`Size::ZERO`]) constrained by the incoming
 /// layout constraints.
+///
+/// What a painter writes through [`CustomPaintContext::text`] is in the language of the locale, as a
+/// [`Text`](crate::Text) here is, and is painted again as that changes.
+///
+/// [`CustomPaintContext::text`]: flui_rendering::delegates::CustomPaintContext::text
 #[derive(Clone, Debug)]
 pub struct CustomPaint {
     painter: Option<Rc<dyn CustomPainter>>,
@@ -75,29 +82,21 @@ impl CustomPaint {
     }
 }
 
-impl RenderView for CustomPaint {
+impl ConfiguredView for CustomPaint {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderCustomPaint;
+    type Render = RenderCustomPaint;
 
-    fn create_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-    ) -> Self::RenderObject {
+        ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderCustomPaint>,
+    ) -> RenderCustomPaint {
         RenderCustomPaint::new(
             self.painter.clone(),
             self.foreground_painter.clone(),
             self.size,
         )
-    }
-
-    fn update_render_object(
-        &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.set_painter(self.painter.clone())
-            | render_object.set_foreground_painter(self.foreground_painter.clone())
-            | render_object.set_preferred_size(self.size)
+        .language(Directionality::language_of_render_object(ctx))
     }
 
     flui_view::single_child_view_children!();

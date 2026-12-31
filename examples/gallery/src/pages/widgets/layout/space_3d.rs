@@ -58,6 +58,15 @@ fn card() -> Space3d {
     Space3d::new([front, back]).perspective(800.0)
 }
 
+/// Three sheets through each other, each turned a third of a circle from the next.
+fn star() -> Space3d {
+    let planes = (0..3_u8).map(|n| {
+        Plane3d::new(face(usize::from(n), 180.0, 100.0))
+            .pose(Matrix4::rotation_y(f64::from(n) * FRAC_PI_3))
+    });
+    Space3d::new(planes).perspective(700.0)
+}
+
 /// `space` turned about Y by `step` at each press, and tipped a little.
 fn turned_by(presses: u64, step: f64, tip: f64, space: fn() -> Space3d) -> BoxedView {
     #[expect(
@@ -80,7 +89,7 @@ fn turned_by(presses: u64, step: f64, tip: f64, space: fn() -> Space3d) -> Boxed
 pub(super) const PAGE: Page = Page {
     slug: "space-3d",
     title: "Space3d",
-    summary: "Stands live widgets in one 3D space under one camera; the nearer plane covers the farther and is hit first.",
+    summary: "Stands live widgets in one 3D space under one camera; the nearer plane covers the farther and is hit first, and two that cross each show in part.",
     shows: SHOWS,
     stories: &[
         Story {
@@ -96,6 +105,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A card with two sides: the one turned away is neither drawn nor hit",
             build: || motion::on_press(|presses| turned_by(presses, PI, 0.0, card)),
+        },
+        Story {
+            name: "Three sheets through each other: each shows, and is pressed, where it is nearest",
+            build: || motion::on_press(|presses| turned_by(presses, FRAC_PI_3, -0.35, star)),
         },
         Story {
             name: "The cube at rest, half a face turned",

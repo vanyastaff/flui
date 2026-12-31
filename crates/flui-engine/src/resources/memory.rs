@@ -856,7 +856,13 @@ mod tests {
 
     /// What a device can spare follows its kind, and a window that asks for more still gets it.
     ///
-    /// Red-check: leave the floor out of `budget` and a card of its own memory gets the default.
+    /// Red-check: leave the floor of the device's kind out of `budget` and a card of
+    /// its own memory gets the shared one.
+    /// ```diff
+    /// src/resources/memory.rs
+    /// -            .unwrap_or_else(|| self.window_budget.max(self.floor.bytes()))
+    /// +            .unwrap_or_else(|| self.window_budget.max(BudgetFloor::SHARED.bytes()))
+    /// ```
     #[test]
     fn the_floor_of_the_budget_follows_the_kind_of_the_device() {
         use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
@@ -1069,8 +1075,14 @@ mod tests {
     /// Pinned and retained bytes take their part of the budget: the order
     /// evicts the caches until the whole fits.
     ///
-    /// Red-check: bound only cache and transient bytes, and the cache keeps
-    /// all 300 bytes beside the 250 pinned ones.
+    /// Red-check: bound only cache and transient bytes, and the cache keeps all 300
+    /// bytes beside the 250 pinned ones.
+    /// ```diff
+    /// src/resources/memory.rs
+    /// -        self.measured.saturating_sub(self.retiring_bytes)
+    /// +        let whole = self.snapshot();
+    /// +        whole.cache.saturating_add(whole.transient)
+    /// ```
     #[test]
     fn pinned_and_retained_bytes_leave_the_caches_less_room() {
         let mut ledger = MemoryLedger::new(Some(400));
@@ -1101,9 +1113,19 @@ mod tests {
     /// may read it completes, and the order counts it on its way out rather
     /// than evicting more for it.
     ///
-    /// Red-check: release the dropped bytes at the report, and the
-    /// transient class reads 0 before the submission completes; count the
-    /// retiring bytes against the target, and the order evicts every entry.
+    /// Red-check: release the dropped bytes at the report, and the evicted texture is
+    /// no longer counted before the submission completes; count the retiring bytes
+    /// against the target, and the order evicts every entry.
+    /// ```diff
+    /// src/resources/memory.rs
+    /// -            if bytes > 0 && !idle {
+    /// +            if false {
+    /// ```
+    /// ```diff
+    /// src/resources/memory.rs
+    /// -        self.measured.saturating_sub(self.retiring_bytes)
+    /// +        self.measured
+    /// ```
     #[test]
     fn an_evicted_gpu_object_stays_counted_until_its_submission_completes() {
         let mut ledger = MemoryLedger::new(Some(100));
@@ -1135,8 +1157,14 @@ mod tests {
     /// A painter dropped after a panic takes its holders along: what they
     /// last reported retires with the submissions that may read it.
     ///
-    /// Red-check: let `survivor` drop the held bytes, and the snapshot
-    /// reads 0 while submission 2 is in flight.
+    /// Red-check: let `survivor` drop the held bytes, and the snapshot reads 0 while
+    /// submission 2 is in flight.
+    /// ```diff
+    /// src/resources/memory.rs
+    ///                  let bytes = classes[class.index()];
+    /// -                if bytes > 0 {
+    /// +                if false {
+    /// ```
     #[test]
     fn the_survivor_of_a_panicked_painter_retires_what_its_holders_held() {
         let mut ledger = MemoryLedger::new(None);

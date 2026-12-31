@@ -13,7 +13,7 @@ use std::marker::PhantomData;
 use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect};
 
 use super::recorded::MarkedKind;
-use super::{BlendMode, BorderBand, ColorFilter, FilterQuality, ImageRepeat};
+use super::{AreaMesh, BlendMode, BorderBand, ColorFilter, DrawnLines, FilterQuality, ImageRepeat};
 use crate::paint::{Path, VertexMode};
 use crate::scene3d::{CardScene3d, Scene3d};
 use crate::styling::{Color, MeshGradient};
@@ -254,7 +254,7 @@ pub enum SpatialPlacement {
 /// A kind of payload a display list keeps beside its commands: [`Path`],
 /// [`RRect`], [`RSuperellipse`], [`NestedRRects`], [`ImageRegionPlacement`],
 /// [`ImageNineSlicePlacement`], [`TexturePlacement`], [`VertexMesh`],
-/// [`MeshGradient`], [`SpriteAtlas`], [`ColorFilter`], [`BorderBand`] and
+/// [`MeshGradient`], [`DrawnLines`], [`AreaMesh`], [`SpriteAtlas`], [`ColorFilter`], [`BorderBand`] and
 /// [`SpatialPlacement`].
 pub trait Payload: private::Sealed {
     /// Asks that this program records payloads of the kind, before code that
@@ -279,6 +279,8 @@ impl Payload for ImageNineSlicePlacement {}
 impl Payload for TexturePlacement {}
 impl Payload for VertexMesh {}
 impl Payload for MeshGradient {}
+impl Payload for DrawnLines {}
+impl Payload for AreaMesh {}
 impl Payload for SpriteAtlas {}
 impl Payload for ColorFilter {}
 impl Payload for SpatialPlacement {}
@@ -291,9 +293,9 @@ mod private {
     use super::super::recorded::{MarkedKind, Recorded};
 
     use super::{
-        BorderBand, ColorFilter, ImageNineSlicePlacement, ImageRegionPlacement, MeshGradient,
-        NestedRRects, Path, RRect, RSuperellipse, SpatialPlacement, SpriteAtlas, TexturePlacement,
-        VertexMesh,
+        AreaMesh, BorderBand, ColorFilter, DrawnLines, ImageNineSlicePlacement,
+        ImageRegionPlacement, MeshGradient, NestedRRects, Path, RRect, RSuperellipse,
+        SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
     };
 
     /// One entry of a list's payload buffer.
@@ -309,6 +311,8 @@ mod private {
         Texture(Recorded<TexturePlacement>),
         Vertices(Recorded<VertexMesh>),
         MeshGradient(Recorded<MeshGradient>),
+        Lines(Recorded<DrawnLines>),
+        Areas(Recorded<AreaMesh>),
         Atlas(Recorded<SpriteAtlas>),
         ColorFilter(Recorded<ColorFilter>),
         Spatial(Recorded<SpatialPlacement>),
@@ -342,6 +346,8 @@ mod private {
                 (Self::MeshGradient(mine), Self::MeshGradient(theirs)) => {
                     mine.read() == theirs.read()
                 }
+                (Self::Lines(mine), Self::Lines(theirs)) => mine.read() == theirs.read(),
+                (Self::Areas(mine), Self::Areas(theirs)) => mine.read() == theirs.read(),
                 (Self::Spatial(mine), Self::Spatial(theirs)) => mine.read() == theirs.read(),
                 _ => false,
             }
@@ -398,6 +404,8 @@ mod private {
         TexturePlacement => Texture,
         VertexMesh => Vertices,
         MeshGradient => MeshGradient,
+        DrawnLines => Lines,
+        AreaMesh => Areas,
         SpriteAtlas => Atlas,
         ColorFilter => ColorFilter,
         SpatialPlacement => Spatial,

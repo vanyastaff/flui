@@ -49,9 +49,21 @@ fn unread_counters_are_keyed_per_slot_rather_than_shared() {
 /// no error (ADR-0388).
 ///
 /// Red-check: skip `GpuTimestamps::collect` in the offscreen frame arm of
-/// `GpuContext::draw_slot` and no time
-/// arrives; publish the time under the frame being drawn instead of the
-/// entry's epoch and the epochs are off by one.
+/// `GpuContext::draw_prepared` and no time arrives; publish the time under
+/// another epoch than the entry's and the epochs are off by one.
+/// ```diff
+/// src/gpu_context/draw.rs
+///                      entry.last_frame = Some(frame);
+///                  }
+///                  if let Some(ring) = ring {
+/// -                    ring.collect();
+/// +                    let _ = ring;
+/// ```
+/// ```diff
+/// src/device/timestamps.rs
+/// -            self.publish(GpuFrameTime::new(stamped.epoch, gpu));
+/// +            self.publish(GpuFrameTime::new(stamped.epoch.next(), gpu));
+/// ```
 #[test]
 fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
     let Some(context) = context_or_skip() else {
@@ -140,12 +152,17 @@ fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
 
 /// Two slots armed at once each read their own frame's passes: a slot whose
 /// frame blurs reads its blur passes, and a slot drawn after it whose frame
-/// opens no timed pass reads none, from the same painter. A device without
-/// timestamps arms nothing and reads nothing.
+/// blurs nothing reads none of them, from the same painter. A device without
+/// timestamps reads nothing.
 ///
-/// Red-check: publish the pass times of both rings into one list shared by the
-/// context instead of each ring's own (`GpuTimestamps::publish_stamps`)
-/// and the plain slot reads the blurred slot's passes.
+/// Red-check: answer `take_pass_times` from the first slot's ring, whichever slot
+/// asks, and the plain slot reads no passes of its own.
+/// ```diff
+/// src/gpu_context.rs
+/// -        let ring = self.slots.get_mut(slot)?.timestamps.as_mut()?;
+/// +        let _ = slot;
+/// +        let ring = self.slots.iter_mut().next()?.1.timestamps.as_mut()?;
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn two_armed_slots_each_read_only_their_own_passes() {
@@ -194,26 +211,21 @@ fn two_armed_slots_each_read_only_their_own_passes() {
         .device()
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("both frames complete");
-    let (_, blurred_passes) = executor.backend_mut().take_pass_times(blurred_slot.0);
-    let (_, plain_passes) = executor.backend_mut().take_pass_times(plain_slot.0);
+    let mut passes_of = |slot| {
+        let times = executor.backend_mut().take_pass_times(slot);
+        times.map_or_else(Vec::new, |times| times.passes)
+    };
+    let blurred_passes = passes_of(blurred_slot.0);
+    let plain_passes = passes_of(plain_slot.0);
+    let has_blur = |passes: &[flui_foundation::GpuPassTime]| {
+        passes.iter().any(|pass| pass.label.starts_with("Blur"))
+    };
+    assert_eq!(!plain_passes.is_empty(), timed, "{plain_passes:?}");
     assert!(
-        plain_passes.is_empty(),
-        "the plain slot opened no timed pass: {plain_passes:?}"
+        !has_blur(&plain_passes),
+        "the plain slot reads no blur pass: {plain_passes:?}"
     );
-    if timed {
-        assert!(
-            !blurred_passes.is_empty()
-                && blurred_passes
-                    .iter()
-                    .all(|pass| pass.label.starts_with("Blur")),
-            "the blurred slot reads its blur passes: {blurred_passes:?}"
-        );
-    } else {
-        assert!(
-            blurred_passes.is_empty(),
-            "a device without timestamps times nothing"
-        );
-    }
+    assert_eq!(has_blur(&blurred_passes), timed, "{blurred_passes:?}");
 }
 
 #[cfg(feature = "testing")]
@@ -362,8 +374,19 @@ fn fragment_scene() -> Scene {
 /// failed frame settles as a retry and reports nothing.
 ///
 /// Red-check: drop the painter's pipeline count when a frame fails (on the
-/// `Err` arm of `GpuContext::draw_slot`, or before `drop_torn_painter` on its
-/// unwound path) and the other slot's report counts no build.
+/// error path of `GpuContext::draw_once`, or before the painter is dropped in
+/// `GpuContext::drop_torn_painter`) and the other slot's report counts no build.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// +        if drawn.is_err() {
+/// +            let _ = painter.take_pipeline_builds();
+/// +        }
+///          self.painter = Some(painter);
+/// ```
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        self.painter_reports.gather(&mut painter);
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot() {
@@ -438,6 +461,10 @@ fn a_failed_frames_pipeline_builds_reach_the_next_report_of_another_slot() {
 ///
 /// Red-check: drop the `gather` in `GpuContext::drop_torn_painter` and the
 /// eviction goes with the torn cache.
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        self.painter_reports.gather(&mut painter);
+/// ```
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_torn_painters_evictions_reach_the_next_report() {
@@ -500,6 +527,10 @@ fn a_torn_painters_evictions_reach_the_next_report() {
 ///
 /// Red-check: keep `GpuContext::painter_reports` across `install` and the
 /// first report on the new device carries the lost device's build.
+/// ```diff
+/// src/gpu_context/rebuild.rs
+/// -        self.painter_reports = PainterReports::default();
+/// ```
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
@@ -560,6 +591,11 @@ fn a_rebuilt_devices_first_report_counts_none_of_the_lost_devices_work() {
 ///
 /// Red-check: make `PipelineLibrary::take_pipeline_builds` take only the
 /// current set's count and the first format's report counts no build.
+/// ```diff
+/// src/replay/pipeline_library.rs
+/// -        self.sets.iter().fold(0_u32, |builds, set| {
+/// +        self.sets[self.current..=self.current].iter().fold(0_u32, |builds, set| {
+/// ```
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 #[test]
 fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
@@ -619,4 +655,152 @@ fn a_report_carries_the_builds_of_every_formats_pipeline_set() {
         context.slot_counters(rgba).pipeline_builds >= 1,
         "the first format's report carries the second format's build"
     );
+}
+
+/// A window whose owner asks for time lines gets, under each frame's epoch, when its steps ran on the CPU,
+/// none over another, and when its passes ran on the GPU, every one named; one that never asked, or stopped
+/// asking, gets nothing. What an owner leaves undrained is bounded.
+///
+/// Red-check: arm the ring of every slot in `GpuContext::draw_prepared`, keep `SlotRecord::time_line` once its
+/// owner stopped asking, or hold timings without a bound in `InboxState::hold_timing`.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        let armed = armed_by_kit || time_line.is_some();
+/// +        let armed = true;
+/// ```
+/// ```diff
+/// src/gpu_context.rs
+/// -                record.time_line = None;
+/// +                let _ = record;
+/// ```
+/// ```diff
+/// src/executor/inbox.rs
+/// -        if self.timings.len() >= UNDRAINED_TIMINGS {
+/// +        if false {
+/// ```
+#[cfg(feature = "testing")]
+#[test]
+fn a_slot_that_asks_gets_the_time_line_of_its_frames() {
+    use flui_foundation::{FrameTiming, RasterStep};
+
+    use crate::executor::SlotChange;
+
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let features = context.domain.device().features();
+    let is_timed = features.contains(wgpu::Features::TIMESTAMP_QUERY);
+    let clock = std::rc::Rc::new(flui_foundation::SystemClock);
+    let (mut executor, sender) = RasterExecutor::new(context, clock, || {}, || {});
+    let asks = attach_rgba(&sender);
+    let does_not = attach_rgba(&sender);
+    let ask = |asked: bool| {
+        let change = SlotChange::TimeLine(asked);
+        (sender.send(RasterCommand::Configure {
+            slot: asks.0,
+            change,
+        }))
+        .expect("the change is taken");
+    };
+    let mut epoch = 0;
+    let mut draw = |slot: (SlotId, PresentationAddress, SurfaceGeneration)| {
+        epoch += 1;
+        let stamp = FrameStamp::new(slot.1, FrameEpoch::from_raw(epoch), slot.2);
+        let damage = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
+        let snapshot = SceneSnapshot::new(stamp, damage, square_and_glyph());
+        let sent = sender.send(RasterCommand::Frame {
+            slot: slot.0,
+            snapshot,
+        });
+        sent.expect("the frame is accepted");
+        let _ = executor.step();
+        sender.drain_outcomes(slot.0, &mut Vec::new());
+        let device = executor.backend().domain.device();
+        (device.poll(wgpu::PollType::wait_indefinitely())).expect("the frame completes");
+        epoch
+    };
+    let drained = |slot: SlotId| {
+        let mut timings = Vec::new();
+        sender.drain_timings(slot, &mut timings);
+        timings
+    };
+
+    draw(asks);
+    assert_eq!(drained(asks.0), [], "nobody asked");
+    ask(true);
+    let (first, second) = (draw(asks), draw(asks));
+    draw(does_not);
+    assert_eq!(drained(does_not.0), [], "its owner did not ask");
+    let timings = drained(asks.0);
+    let of = |epoch: u64| {
+        timings
+            .iter()
+            .filter(move |timing| timing.epoch().get() == epoch)
+    };
+    for epoch in [first, second] {
+        let steps = of(epoch).find_map(|timing| match timing {
+            FrameTiming::Steps(steps) => Some(steps),
+            _ => None,
+        });
+        let spans = &steps.expect("a settled frame has its steps").spans;
+        for step in [RasterStep::Record, RasterStep::Lower, RasterStep::Submit] {
+            assert!(
+                spans.iter().any(|span| span.step == step),
+                "{step:?}: {spans:?}"
+            );
+        }
+        for pair in spans.windows(2) {
+            assert!(pair[0].began + pair[0].spent <= pair[1].began, "{pair:?}");
+        }
+    }
+    let passes = of(first).find_map(|timing| match timing {
+        FrameTiming::Passes(passes) => Some(passes),
+        _ => None,
+    });
+    assert_eq!(
+        passes.is_some(),
+        is_timed,
+        "read back with the frame after it"
+    );
+    if let Some(passes) = passes {
+        assert!(
+            passes.is_complete && !passes.passes.is_empty(),
+            "{passes:?}"
+        );
+        assert_eq!(passes.passes[0].begin, std::time::Duration::ZERO);
+        let submit = of(first).find_map(|timing| match timing {
+            FrameTiming::Steps(steps) => {
+                (steps.spans.iter()).find(|span| span.step == RasterStep::Submit)
+            }
+            _ => None,
+        });
+        let submit = submit.expect("the frame was submitted");
+        assert!(
+            submit.began <= passes.submitted_at
+                && passes.submitted_at < submit.began + submit.spent,
+            "taken before the queue has the frame"
+        );
+        assert!(
+            passes.passes.iter().all(|pass| !pass.label.is_empty()),
+            "{passes:?}"
+        );
+    }
+
+    for _ in 0..20 {
+        draw(asks);
+    }
+    assert_eq!(drained(asks.0).len(), 16);
+    ask(false);
+    draw(asks);
+    assert_eq!(drained(asks.0), [], "it stopped asking");
+    let slots = &executor.backend().slots;
+    for slot in [asks.0, does_not.0] {
+        let ring = slots
+            .get(slot)
+            .and_then(|record| record.timestamps.as_ref());
+        assert!(
+            ring.is_none_or(|ring| !ring.is_armed()),
+            "a slot nobody reads keeps no labels"
+        );
+    }
 }

@@ -44,7 +44,6 @@ use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_tool_v2::{
 };
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_v2::{self, ZwpTabletV2};
 
-use super::super::repeat::RepeatSettings;
 use super::super::wire::{
     Axis, AxisSource, HoldWire, PinchWire, PointerWire, SeatEvent, SeatKey, SwipeWire, ToolWire,
     TouchWire,
@@ -57,6 +56,7 @@ use super::{
     gesture_objects, release_keyboard, release_pointer, shared_of, surface_key,
 };
 use crate::input::assembly::NativeDevice;
+use crate::input::keys::repeat::RepeatSettings;
 use crate::owner::linux::wayland::WaylandState;
 
 /// A seat's (and its tablet seat's) user data.

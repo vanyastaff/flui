@@ -412,6 +412,9 @@ impl std::fmt::Debug for Scaffold {
 #[derive(Clone, Debug)]
 pub struct ScaffoldScope {
     handle: DrawerHandle,
+    /// Which drawers the scaffold of this build has: what the views that imply a button for them
+    /// depend on, since the handle reads the present.
+    drawers: Drawers,
     child: BoxedView,
     site: CreationSite,
 }
@@ -442,6 +445,19 @@ impl ScaffoldScope {
     pub fn maybe_of(ctx: &dyn BuildContext) -> Option<DrawerHandle> {
         ctx.get::<Self, _>(|scope| scope.handle.clone())
     }
+
+    /// The nearest scaffold's handle and which drawers it has, rebuilding the caller when one
+    /// comes or goes.
+    pub(crate) fn drawers(ctx: &dyn BuildContext) -> Option<(DrawerHandle, Drawers)> {
+        ctx.depend_on::<Self, _>(|scope| (scope.handle.clone(), scope.drawers))
+    }
+}
+
+/// Which drawers a [`Scaffold`] has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Drawers {
+    pub(crate) start: bool,
+    pub(crate) end: bool,
 }
 
 impl InheritedView for ScaffoldScope {
@@ -455,11 +471,10 @@ impl InheritedView for ScaffoldScope {
         &self.child
     }
 
-    fn update_should_notify(&self, _old: &Self) -> bool {
+    fn update_should_notify(&self, old: &Self) -> bool {
         // The handle is the same stable object across every rebuild (created
-        // once in `ScaffoldState::create_state`) — nothing for a dependent
-        // to react to.
-        false
+        // once in `ScaffoldState::create_state`).
+        self.drawers != old.drawers
     }
 }
 
@@ -683,6 +698,10 @@ impl ViewState<Scaffold> for ScaffoldState {
         }
         ScaffoldScope {
             handle: self.handle.clone(),
+            drawers: Drawers {
+                start: view.drawer.is_some(),
+                end: view.end_drawer.is_some(),
+            },
             child: surface
                 .child(CustomMultiChildLayout::new(delegate, children))
                 .boxed(),

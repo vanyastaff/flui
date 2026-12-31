@@ -49,6 +49,13 @@
 //! applied on the main thread like a publish (ADR-0255 decision 3). The
 //! published adapter keeps where TalkBack's cursor is to itself, so this
 //! bridge reports no assistive focus.
+//!
+//! # The frame around the cursor
+//!
+//! The framework draws the frame of accessibility focus over what it draws
+//! itself, which is nothing in a window whose surface NativeActivity took, so
+//! `FluiReaderFrame` shows one in a panel window of its own while a service's
+//! cursor is on a node, and each applied update places it again.
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,14 +63,16 @@ use std::sync::{Arc, OnceLock};
 
 use accesskit::TreeUpdate;
 use accesskit_android::{Adapter, PlatformAction, QueuedEvents};
-use jni::Env;
 use jni::objects::JObject;
+use jni::{Env, jni_sig, jni_str};
 
 use crate::accessibility::bridge::BridgeShared;
 use crate::accessibility::provided_tree::{Provided, ProvidedAdapter, ProvidedTree};
 use crate::android_sdk::android::content::Context;
 use crate::android_sdk::android::view::View;
-use crate::android_sdk::android::view::accessibility::{AccessibilityEvent, AccessibilityRecord};
+use crate::android_sdk::android::view::accessibility::{
+    AccessibilityEvent, AccessibilityNodeInfo, AccessibilityRecord,
+};
 use crate::android_sdk::java::util::Collection;
 use crate::owner::android::ActivityRef;
 use crate::owner::android::java_view::{JavaView, ViewAccessibility};
@@ -175,6 +184,24 @@ fn raise(env: &mut Env<'_>, host: &JObject<'_>, events: Option<QueuedEvents>) {
     }
 }
 
+/// Mark `info`, the node the adapter made, as clickable while it offers a
+/// click: the adapter adds the action and leaves the property unset, by which
+/// services and test tools that read no action list tell a control from a
+/// text.
+fn mark_clickable<'local>(
+    env: &mut Env<'local>,
+    info: JObject<'local>,
+) -> jni::errors::Result<JObject<'local>> {
+    if !info.is_null() {
+        let node = env.as_cast::<AccessibilityNodeInfo<'_>>(&info)?;
+        let click = AccessibilityNodeInfo::ACTION_CLICK(env)?;
+        if node.get_actions(env)? & click != 0 {
+            node.set_clickable(env, true)?;
+        }
+    }
+    Ok(info)
+}
+
 /// Raise a window state change from `host`, carrying `name` as its text, as
 /// a native screen does when it opens.
 fn send_window_state_changed(
@@ -213,15 +240,17 @@ impl ViewAccessibility for NodeProvider {
         host: &JObject<'_>,
         virtual_view_id: i32,
     ) -> jni::errors::Result<JObject<'local>> {
-        self.with(|provided| {
-            provided.adapter.create_accessibility_node_info(
-                &mut provided.activation,
-                env,
-                host,
-                virtual_view_id,
-            )
-        })
-        .unwrap_or_else(|| Ok(JObject::null()))
+        let info = self
+            .with(|provided| {
+                provided.adapter.create_accessibility_node_info(
+                    &mut provided.activation,
+                    env,
+                    host,
+                    virtual_view_id,
+                )
+            })
+            .unwrap_or_else(|| Ok(JObject::null()))?;
+        mark_clickable(env, info)
     }
 
     fn find_focus<'local>(
@@ -230,12 +259,14 @@ impl ViewAccessibility for NodeProvider {
         host: &JObject<'_>,
         focus_type: i32,
     ) -> jni::errors::Result<JObject<'local>> {
-        self.with(|provided| {
-            provided
-                .adapter
-                .find_focus(&mut provided.activation, env, host, focus_type)
-        })
-        .unwrap_or_else(|| Ok(JObject::null()))
+        let info = self
+            .with(|provided| {
+                provided
+                    .adapter
+                    .find_focus(&mut provided.activation, env, host, focus_type)
+            })
+            .unwrap_or_else(|| Ok(JObject::null()))?;
+        mark_clickable(env, info)
     }
 
     fn perform_action(
@@ -346,7 +377,9 @@ impl PlatformAccessibility for AndroidAccessibility {
         let provider = Arc::clone(&self.provider);
         self.view.post(move |env, view| {
             provider.apply(env, view, update);
-            Ok(())
+            // The frame around the screen reader's node follows the tree.
+            env.call_method(view, jni_str!("nodesChanged"), jni_sig!("()V"), &[])
+                .map(drop)
         });
     }
 

@@ -219,6 +219,8 @@ pub(crate) fn replacement(op: DrawOp, reason: RefusalReason) -> Replacement {
         | DrawOp::Points { .. }
         | DrawOp::Vertices { .. }
         | DrawOp::MeshGradient { .. }
+        | DrawOp::LineMesh { .. }
+        | DrawOp::AreaMesh { .. }
         | DrawOp::Color { .. }
         | DrawOp::Paint { .. }
         | DrawOp::Atlas { .. }
@@ -244,6 +246,8 @@ impl DrawOp {
             DrawOp::ClipRect { rect, .. } => rect_finite(rect),
             // A payload is checked apart, by `payload_finite`.
             DrawOp::Border { .. }
+            | DrawOp::LineMesh { .. }
+            | DrawOp::AreaMesh { .. }
             | DrawOp::ClipRRect { .. }
             | DrawOp::ClipRSuperellipse { .. }
             | DrawOp::ClipPath { .. } => true,
@@ -354,6 +358,8 @@ impl DrawOp {
             | DrawOp::Shadow { .. }
             | DrawOp::BoxShadow { .. }
             | DrawOp::Points { .. }
+            | DrawOp::LineMesh { .. }
+            | DrawOp::AreaMesh { .. }
             | DrawOp::Color { .. }
             | DrawOp::Paint { .. }
             | DrawOp::Spatial { .. }
@@ -456,8 +462,12 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
             let atlas = atlas.read();
             atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
         }
-        // Neither is built from a number that is not finite.
-        StoredPayload::ColorFilter(_) | StoredPayload::MeshGradient(_) => true,
+        // The points were checked when the mesh was made.
+        StoredPayload::Lines(lines) => lines.read().stroke.width.is_finite(),
+        // None is built from a number that is not finite.
+        StoredPayload::ColorFilter(_)
+        | StoredPayload::MeshGradient(_)
+        | StoredPayload::Areas(_) => true,
         StoredPayload::Spatial(spatial) => match spatial.read() {
             super::payload::SpatialPlacement::Scene3d(scene) => scene.is_finite(),
             super::payload::SpatialPlacement::CardScene3d(group) => group.is_finite(),

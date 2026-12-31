@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::Axis;
 use flui_interaction::events::ScrollEvent;
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::{
     EventPropagation, PanZoomDispatch, PanZoomTarget, ScrollTarget, SmartZoomDispatch,
     SmartZoomTarget,
@@ -75,7 +76,7 @@ struct ScrollAxis {
 
 /// An arbitrated trackpad pan-zoom handler: returns
 /// [`EventPropagation::Stop`] to claim the tick, ending the leaf-first walk.
-type PanZoomClaimCallback = Rc<dyn Fn(PanZoomDispatch<'_>) -> EventPropagation>;
+pub(super) type PanZoomClaimCallback = Rc<dyn Fn(PanZoomDispatch<'_>) -> EventPropagation>;
 
 /// An arbitrated smart zoom handler: returns [`EventPropagation::Stop`] to
 /// claim the zoom, ending the leaf-first walk.
@@ -144,6 +145,7 @@ pub struct Listener {
     on_pointer_pan_zoom_update: Option<PointerPanZoomCallback>,
     on_pointer_pan_zoom_claim: Option<PanZoomClaimCallback>,
     on_smart_zoom_claim: Option<SmartZoomClaimCallback>,
+    told_gestures: PointerGestures,
     behavior: HitTestBehavior,
     child: Child,
     site: CreationSite,
@@ -222,6 +224,8 @@ struct ListenerHandler {
     callbacks: Option<Rc<RawCallbacks>>,
     recognizers: RecognizerSet,
     recognizer_input: RecognizerInput,
+    /// Which of the gestures the recognizers take it answers an audit for.
+    told_gestures: PointerGestures,
     writer: WriterSource,
 }
 
@@ -251,6 +255,10 @@ impl PointerTargetHandler for ListenerHandler {
     fn claims_press(&self, down: PointerDispatch<'_>) -> bool {
         self.recognizer_input.admits(down.local) && self.recognizers.claims_press(down)
     }
+
+    fn gestures(&self) -> PointerGestures {
+        self.recognizers.gestures().intersection(self.told_gestures)
+    }
 }
 
 impl Default for Listener {
@@ -270,6 +278,7 @@ impl Default for Listener {
             on_pointer_pan_zoom_update: None,
             on_pointer_pan_zoom_claim: None,
             on_smart_zoom_claim: None,
+            told_gestures: PointerGestures::ALL,
             behavior: HitTestBehavior::DeferToChild,
             child: Child::empty(),
             site: CreationSite::here(),
@@ -297,6 +306,7 @@ impl std::fmt::Debug for Listener {
                 &self.on_pointer_pan_zoom_claim.is_some(),
             )
             .field("on_smart_zoom_claim", &self.on_smart_zoom_claim.is_some())
+            .field("told_gestures", &self.told_gestures)
             .field("behavior", &self.behavior)
             .finish_non_exhaustive()
     }
@@ -346,6 +356,21 @@ impl Listener {
         self
     }
 
+    /// Call `callback` with each event of a contact: its down, its moves, its up and its cancel.
+    #[track_caller]
+    pub(crate) fn on_contact<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext<'_>, PointerDispatch<'_>) -> R + 'static,
+        R: EventOutcome,
+    {
+        let callback = pointer_callback(callback);
+        self.on_pointer_down = Some(Rc::clone(&callback));
+        self.on_pointer_move = Some(Rc::clone(&callback));
+        self.on_pointer_up = Some(Rc::clone(&callback));
+        self.on_pointer_cancel = Some(callback);
+        self
+    }
+
     /// Admit new contacts only when `admit` accepts their Down event.
     ///
     /// Later events, including Up and Cancel, reach every live attachment
@@ -358,6 +383,39 @@ impl Listener {
         admit: impl Fn(PointerDispatch<'_>) -> bool + 'static,
     ) -> Self {
         self.recognizers.attach_when(recognizer, admit);
+        self
+    }
+
+    /// Say why nothing but the gesture can do what it does: drawing by hand, a signature. An audit of the
+    /// screen then asks for no other way (`audit.screen`'s `no_alternative`), of this one alone and of nothing
+    /// within it. Where another way can be, offer it instead: an action of the element
+    /// ([`Semantics::on_increment`](crate::Semantics::on_increment),
+    /// [`Semantics::custom_action`](crate::Semantics::custom_action)) or a
+    /// [`GestureAlternatives`](crate::GestureAlternatives).
+    #[must_use]
+    pub fn essential_gestures(mut self, why: &'static str) -> Self {
+        // For the reader of the call: held, it would cost every detector its place.
+        let _ = why;
+        self.told_gestures = PointerGestures::NONE;
+        self
+    }
+
+    /// Say what else on the screen does what the gestures do: the button that opens the drawer a strip of the edge
+    /// is swiped for. An audit takes the word, of this detector alone, and asks for no other way. An action of
+    /// the element or of one around it needs no word: the audit finds it by itself.
+    #[must_use]
+    pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
+        // As in `essential_gestures`.
+        let _ = what;
+        self.told_gestures = PointerGestures::NONE;
+        self
+    }
+
+    /// Answer an audit as `told` says: a recognizer stays mounted while
+    /// its owner passes over what it tells.
+    #[must_use]
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
+        self.told_gestures = told;
         self
     }
 
@@ -536,6 +594,14 @@ impl Listener {
         self
     }
 
+    /// [`on_pointer_pan_zoom_claim`](Self::on_pointer_pan_zoom_claim) with a handler its owner
+    /// already shares.
+    #[must_use]
+    pub(super) fn shared_pan_zoom_claim(mut self, claim: PanZoomClaimCallback) -> Self {
+        self.on_pointer_pan_zoom_claim = Some(claim);
+        self
+    }
+
     /// Register this listener in the arbitrated smart zoom walk.
     ///
     /// The platform's smart zoom (a two-finger double-tap on a macOS
@@ -568,6 +634,7 @@ impl Listener {
             callbacks: RawCallbacks::of(self),
             recognizers: self.recognizers.clone(),
             recognizer_input: self.recognizer_input,
+            told_gestures: self.told_gestures,
             writer,
         }
     }

@@ -7,6 +7,7 @@ use flui::view::EventOutcome;
 use flui::widgets::{ExcludeSemantics, SelectionArea};
 
 use super::Notice;
+use super::skin::Toggle;
 use crate::desk::{Desk, Said};
 use crate::facts::{Facts, Property, frame};
 use crate::look::{Chosen, Look};
@@ -70,7 +71,7 @@ impl FactsPaneState {
         let mut parts: Vec<BoxedView> = vec![
             Align::new(Alignment::CENTER_LEFT)
                 .child(
-                    FilterChip::new(Text::new("Defaults"))
+                    Toggle::new(Text::new("Defaults"))
                         .identifier("defaults")
                         .selected(lists_defaults)
                         .on_selected(move |ctx, listed| defaults.set(ctx, listed)),
@@ -115,6 +116,8 @@ impl FactsPaneState {
             }
         };
         section("Time", frame.work.map_or_default(frame::time));
+        section("Raster", frame::raster(frame));
+        section("Memory", frame::memory(frame));
         section("Input", frame::inputs(frame));
         section(
             "Gestures",

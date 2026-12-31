@@ -9,10 +9,12 @@
 //! ratio wraps the bar in its own.
 
 use crate::page_scaffold::sized;
-use flui_cupertino::CupertinoNavigationBar;
+use flui_cupertino::{CupertinoColors, CupertinoNavigationBar};
 use flui_objects::{RenderBackdropFilter, RenderClipRect, RenderConstrainedBox, RenderParagraph};
 use flui_protocol::wire::Role;
 use flui_sdk::geometry::DevicePixelRatio;
+use flui_sdk::painting::styling::Color;
+use flui_sdk::platform::Brightness;
 use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::widgets::{SizedBox, Text};
@@ -68,16 +70,23 @@ pub fn the_middle_announces_as_a_level_one_heading() {
 }
 
 /// The default bottom border is one device pixel: `1 / device_pixel_ratio`
-/// logical pixels tall, along the bar's bottom edge, in `0x4D000000` at every
+/// logical pixels tall, along the bar's bottom edge, in the separator's colour of the theme at every
 /// ratio. Flutter spells it as width `0.0`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/nav_bar.dart:111`).
 pub fn the_default_border_is_one_device_pixel() {
     use flui_sdk::painting::DrawOp;
-    use flui_sdk::painting::styling::Color;
 
-    for ratio in [1.0, 2.0, 3.0] {
+    let separator = CupertinoColors::SEPARATOR;
+    let cases = [
+        (1.0, Brightness::Light, separator.color),
+        (2.0, Brightness::Light, separator.color),
+        (3.0, Brightness::Light, separator.color),
+        (2.0, Brightness::Dark, separator.dark_color),
+    ];
+    for (ratio, brightness, line) in cases {
         let media = MediaQueryData {
             device_pixel_ratio: ratio,
+            platform_brightness: brightness,
             ..MediaQueryData::default()
         };
         let mut t = Tester::mount_unobserved(
@@ -93,7 +102,7 @@ pub fn the_default_border_is_one_device_pixel() {
             .draw_list()
             .into_iter()
             .filter_map(|command| match command.op {
-                DrawOp::Rect { rect, paint } if paint.color == Color::from_argb(0x4D00_0000) => {
+                DrawOp::Rect { rect, paint } if paint.color == line => {
                     Some(command.transform.transform_rect(&rect))
                 }
                 _ => None,
@@ -260,7 +269,6 @@ pub fn the_middle_is_centred_until_it_would_reach_a_side() {
 pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
     use flui_cupertino::{CupertinoTabBar, CupertinoTabBarItem};
     use flui_painting::paint::ImageFilter;
-    use flui_sdk::painting::styling::Color;
     use flui_sdk::view::BoxedView;
     use flui_sdk::view::prelude::*;
     use flui_sdk::widgets::{Icon, IconData};
@@ -376,8 +384,6 @@ impl flui_sdk::view::prelude::ViewState<CountedLeading> for CountedLeadingState 
 /// slots' elements: the leading slot's state is created once, and the filter
 /// is switched rather than mounted or removed.
 pub fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
-    use flui_sdk::painting::styling::Color;
-
     let created = std::rc::Rc::new(std::cell::Cell::new(0));
     let bar = |background: Color| {
         CupertinoNavigationBar::new()
@@ -396,4 +402,38 @@ pub fn a_bar_whose_background_crosses_full_opacity_keeps_its_slots_state() {
         );
     }
     t.finish();
+}
+
+/// The clock over the bar is seen on the bar's own background, and through a clear one on the page's.
+pub fn the_bar_names_the_icons_seen_on_its_background() {
+    use flui_objects::RenderAnnotatedRegion;
+    use flui_sdk::platform::SystemUiOverlayStyle::{self, Dark, Light};
+
+    for (background, named_by_page, icons) in [
+        (None, None, Dark),
+        (Some(Color::rgb(0x31, 0x1b, 0x92)), None, Light),
+        (Some(Color::TRANSPARENT), None, Dark),
+        (None, Some(Light), Light),
+    ] {
+        let mut bar = CupertinoNavigationBar::new();
+        if let Some(background) = background {
+            bar = bar.background_color(background);
+        }
+        if let Some(style) = named_by_page {
+            bar = bar.system_overlay_style(style);
+        }
+        let mut t = Tester::mount_unobserved(bar, bar_window(44));
+        let named = t
+            .frame()
+            .read_all(|region: &Mounted<RenderAnnotatedRegion>| {
+                region
+                    .configuration()
+                    .value()
+                    .downcast_ref::<SystemUiOverlayStyle>()
+                    .copied()
+            });
+        let named: Vec<_> = named.into_iter().map(|(_, style)| style).collect();
+        assert_eq!(named, [Some(icons)], "over {background:?}");
+        t.finish();
+    }
 }

@@ -743,6 +743,21 @@ mod handler_containment {
         jammed_app_method(open_a_file);
     }
 
+    /// A question that failed takes nothing of the launch it is about.
+    fn routing_app_refused_links() {
+        jammed_app_method(|handler, owner| {
+            use flui_platform::{Launch, OpenTarget, Opened};
+
+            let (opened, _) = Opened::bounded(
+                ["notes:///note/3".to_owned()],
+                [],
+                OpenTarget::Application,
+                Launch::Running,
+            );
+            assert_eq!(handler.refused_links(owner, &opened), None);
+        });
+    }
+
     /// ADR-0258 §4: application code that panics inside a handler method never
     /// unwinds out of the platform's call (the call point's `or_resume`, which on
     /// Win32, AppKit and UIKit is an abort), nor does a panic of the routing of
@@ -793,6 +808,10 @@ mod handler_containment {
                 ),
                 ("routing: AppHandler::quit_asked", routing_app_quit_asked),
                 ("routing: AppHandler::opened", routing_app_opened),
+                (
+                    "routing: AppHandler::refused_links",
+                    routing_app_refused_links,
+                ),
                 ("routing: WindowHandler::input", routing_window_input),
                 (
                     "routing: WindowHandler::popup_input",

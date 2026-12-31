@@ -24,7 +24,9 @@
 - **Revised:** 2026-12-23: a painter may state the bound of a drawing around the drawing itself, which a
   measure takes in place of running it (§4, options 10 to 16, the third driver); and §4 names the paragraph
   whose lines no layout holds yet among the ones a measure answers a larger box for (ADR-0491 §4). 2026-12-25: a
-  repaint steps over hidden children by blocks of 16 (§5)
+  repaint steps over hidden children by blocks of 16 (§5). 2026-12-30: that larger box holds the paragraph's span
+  backgrounds and decorations too, whose count a measure does not tell (§4); and
+  option 6 is built beside the chosen ones (ADR-0304 §2); a moved space carries the reach and the cull over its edge (§1, §2, ADR-0622)
 - **Sources:** `chromium/chromium@d3196b84`
   `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
   until a scroll moves it far enough, and is expanded by twice that distance) and
@@ -109,9 +111,9 @@ How a measure learns the ink of a painter whose drawing is costly to build, besi
 
 Chosen options: 1, because it is the only one that draws nothing for a hidden subtree and still
 reads the bound of its ink from the code that would draw it, and 10 within it, because the bound then stands
-in that code, around the drawing it speaks of, and both walks count the same. Option 6 is not rejected: it is
-the step for the clean children in view, and it is listed in
-[gaps](../gaps.md#a-repaint-walks-every-clean-render-object-that-is-in-view-or-under-no-clip).
+in that code, around the drawing it speaks of, and both walks count the same. Option 6 stands beside them for
+the clean children in view: [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
+§2 takes what such a child left over without a walk.
 
 ### §1 A subtree has a reach
 
@@ -136,7 +138,9 @@ kept for it. What it set or read inside a drawing it bounded does not count (§4
 painter holds starts a lent recording, so none takes the answer back.
 
 A fragment scope closes over the reach inside it: a rect or rounded-rect clip whose behaviour is not
-`Clip::None` leaves of it what the clip shows (§3's edge included), a transform scope or the node's
+`Clip::None` leaves of it what the clip shows (§3's edge included), a moved space
+([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md))
+moves it by what the space moves by, a transform scope or the node's
 own transform effect makes a bounded reach `Unbounded`, and a shader mask, a backdrop filter, an
 annotated region, a leader, a follower and a mesh surface make it `Pinned`. A child that still owes a
 layout and a paint that read its anchor are `Pinned`. A child skipped by `skip_paint` is `Nothing`:
@@ -152,7 +156,8 @@ The walk carries a `Cull` (`Open`, `To(Rect)`, `Shut`) down to each child: the p
 own space that shows through every rect and rounded-rect clip scope open around it. Each clip shows
 its rect grown by §3's edge where the clip was opened, and a cull is `Shut` where the rects shown
 share no area. Inside a transform scope, under a node's own transform effect and inside a pinned
-scope a cull that is not `Shut` is `Open` again: no transform shows what no clip leaves room for. A
+scope a cull that is not `Shut` is `Open` again: no transform shows what no clip leaves room for. Inside a
+moved space it is the same cull, less what the space moves by. A
 clip a render object declares as an effect does not narrow it: a
 composited-layer update replaces such a clip without a paint, so no paint may depend on it.
 
@@ -249,7 +254,8 @@ differ:
   texts and the commands of the bounded drawings. A painter that takes
   the list (`display_list`, `take_recording`), empties the canvas (`reset`) or puts another in its
   place could draw by an answer a paint would not give, and so could one that asks for the count or the
-  bounds after a bounded drawing (below) or a text's shadow, which is known to cast nothing only once it
+  bounds after a bounded drawing (below), a text's backgrounds or decorations, which a measure adds as one box
+  where its lines stand in no layout, or a text's shadow, which is known to cast nothing only once it
   is built (`Canvas::draw_or_measure_in_doubt`). The measure stops there, whatever clip is open, and the child is
   painted, then and in every later walk, since a paint tells of such a read too
   (`Recorded::drawn_blind`).
@@ -372,7 +378,8 @@ bounded drawing that records no command, a decoration with nothing in it say, wh
 and two paragraphs: one only some
 spans of which cast a shadow, where it is the box of the whole paragraph's ink under that shadow, and
 one whose lines no layout holds yet, which answers a box larger by an em, the whitespace its lines end with
-and the lines above and below that hold no ink (ADR-0491 §4). A child the wider box does not hide is painted, and
+and the lines above and below that hold no ink, and larger still by a few thicknesses of its decorations
+(ADR-0491 §4). A child the wider box does not hide is painted, and
 its parts decide whether it stays (§3).
 
 A measure is taken as the node's paint: it clears the flags, spends the layer updates and keeps the
@@ -737,8 +744,8 @@ the resize this record starts from, those of `crates/flui-widgets/perf/baseline/
 - Good, because it saves the walk of every clean child, in view or under no clip.
 - Bad, because it does nothing for a child that owes a paint, and the hidden rows stay in the
   content, where each patch and the engine's walk grow with the page.
-- Neutral, because it does not exclude option 1 and no record decides it: it needs one more rule,
-  where a subtree's entries, effect slots and child slots lie in the previous content.
+- Neutral, because it does not exclude option 1: it needs one more rule, where a subtree's entries, effect
+  slots and child slots lie in the previous content, which ADR-0304 §2 gives.
 
 ### 7. A repaint boundary per row, or a lazy list
 

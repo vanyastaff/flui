@@ -75,6 +75,14 @@ impl TextLanguage {
         })
     }
 
+    /// Its language subtag where that has two letters, as most have; in lower case.
+    #[cfg(feature = "english-hyphenation")]
+    pub(crate) fn two_letters(self) -> Option<[u8; 2]> {
+        let packed = self.language.get();
+        let letter = |packed: u16| u8::try_from(packed & 31).map_or(0, |letter| b'a' - 1 + letter);
+        (packed >> 10 == 0 && packed >> 5 != 0).then(|| [letter(packed >> 5), letter(packed)])
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "a value is made only from a tag Parley parsed, and gives that tag back"

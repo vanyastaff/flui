@@ -176,7 +176,7 @@ pub(crate) fn weighted_blend_state(factor: SourceFactor) -> wgpu::BlendState {
 /// `SrcOver` is exactly [`wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING`].
 ///
 /// The modes of [`CoverageClass::Advanced`](flui_painting::paint::CoverageClass::Advanced) have no such state and answer `None`: a shape or a
-/// gradient under one is recorded apart (`BlendSources::draws_in_place`, `DrawItem::AdvancedShape`)
+/// gradient under one is recorded as a layer (`BlendSources::draws_in_place`, `FramePainter::mix_apart`)
 /// before a pipeline key is built, and a shader fill draws `SrcOver`
 /// into an isolated target, so a caller names the routing that kept the mode
 /// away rather than drawing it as `SrcOver`.
@@ -256,8 +256,8 @@ pub(crate) fn blend_state_for(mode: BlendMode) -> Option<wgpu::BlendState> {
 /// Whether a tessellated draw, a gradient or an image with `mode` under anti-aliased
 /// coverage needs the portable compositor ([`BlendSources::needs_portable`]).
 ///
-/// A gradient's edge is always anti-aliased, so a gradient under such a mode
-/// is never drawn by a pipeline keyed by that mode.
+/// A gradient with an edge under such a mode is never drawn by a pipeline keyed by that mode: one without
+/// is, where nothing else leaves a part of a pixel (`GradientForm::WholePixels`).
 pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
     BlendSources::of(device).needs_portable(mode)
 }
@@ -403,7 +403,7 @@ impl ShapeGeometry {
 ///
 /// A key maps to one pipeline for the life of the device; a key whose blend
 /// mode reads the destination never reaches [`Self::get_or_create`] (the
-/// painter records it as an advanced shape instead).
+/// painter records it as a layer instead).
 #[derive(Clone)]
 pub(crate) struct PipelineVariants {
     geometry: ShapeGeometry,
@@ -502,7 +502,7 @@ impl PipelineVariants {
         debug_assert!(
             self.sources.draws_in_place(key.blend_mode()),
             "{:?} is mixed with a copy of what is under it and has no pipeline of its own: \
-             `DrawBatcher::add_tessellated_with_key` records it apart",
+             `FramePainter::mix_apart` records it as a layer",
             key.blend_mode()
         );
         let blend = BlendKey::of_key(key, self.sources);
@@ -717,7 +717,25 @@ mod blend_logic {
     /// table has a factor for. A mode it leaves out is one a single source draws, or one no
     /// factor reaches (ADR-0527 §1).
     ///
-    /// Red-check: move `DstAtop` to `SourceFactor::One`, or take `Multiply` out.
+    /// Red-check: move `DstAtop` to `SourceFactor::One`.
+    /// ```diff
+    /// src/shaders/keys.rs
+    /// -            | BlendMode::Modulate => Self::One,
+    /// +            | BlendMode::Modulate
+    /// +            | BlendMode::DstAtop => Self::One,
+    /// @@
+    /// -            | BlendMode::DstAtop
+    /// -            | BlendMode::Xor
+    /// +            | BlendMode::Xor
+    /// ```
+    ///
+    /// Red-check: take `Multiply` out of `SourceFactor::of`.
+    /// ```diff
+    /// src/shaders/keys.rs
+    /// -            | BlendMode::Multiply => Self::OneMinusDestinationAlpha,
+    /// +            => Self::OneMinusDestinationAlpha,
+    /// +            BlendMode::Multiply => return None,
+    /// ```
     #[test]
     fn a_mode_takes_a_second_source_unless_one_draws_it_or_no_factor_does() {
         use crate::tests::blend_oracle::premultiplied;

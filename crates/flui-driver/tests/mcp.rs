@@ -26,6 +26,7 @@ use flui_driver::protocol::session::{Capabilities, ClientRole, Epoch, LaunchPara
 use flui_driver::protocol::trail::TrailEntryId;
 use flui_driver::protocol::tree::{ElementId, ElementRef, WindowId};
 use flui_driver::protocol::window::{CaptureSource, Pixels, Screenshot};
+use flui_driver::references::Pending;
 use flui_driver::rows::{ROWS, Row};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::trace::TraceSummary;
@@ -40,6 +41,9 @@ const ANSWERS_KEPT: usize = 1024;
 
 type Shared<T> = Arc<CrossThreadMutex<T>>;
 
+/// Makes what reads the changes of a project.
+type Project = Shared<Option<Box<dyn Fn() -> Pending + Send>>>;
+
 /// The run that started the app: it names the next of its agents each time the server dials, and
 /// answers `app.*` itself.
 struct Run {
@@ -52,11 +56,16 @@ struct Run {
     launches: Shared<VecDeque<Result<ScriptedAgent, ErrorObject>>>,
     /// What `app.process` answers once the app ended.
     ended: Shared<Option<Value>>,
+    /// What reads the project's changes, where there is one.
+    project: Project,
+    /// How often an app was asked for.
+    apps_asked_for: Arc<AtomicUsize>,
     kept: Shared<Vec<Result<TraceSummary, String>>>,
 }
 
 impl Host for Run {
     fn app(&mut self) -> Result<App, ErrorObject> {
+        self.apps_asked_for.fetch_add(1, Ordering::SeqCst);
         let agents = self.agents.lock();
         let agent = agents
             .get(if self.one_app { 0 } else { self.dialed })
@@ -77,6 +86,14 @@ impl Host for Run {
         self.asked.lock().push((method.to_owned(), params));
         let ended = self.ended.lock().clone();
         Ok(ended.unwrap_or_else(|| json!({ "state": "running" })))
+    }
+
+    fn references(&mut self) -> Result<Pending, ErrorObject> {
+        self.project
+            .lock()
+            .as_ref()
+            .map(|project| project())
+            .ok_or_else(|| ErrorObject::new(ErrorCode::NotFound, "no project is here"))
     }
 
     fn launch(&mut self, params: &LaunchParams, _interrupt: &Interrupt) -> Result<(), ErrorObject> {
@@ -163,6 +180,10 @@ pub(super) struct Client {
     ended: Shared<Option<Value>>,
     /// What came of the traces the server kept.
     pub(super) kept: Shared<Vec<Result<TraceSummary, String>>>,
+    /// What reads the changes of the project the server was started in.
+    pub(super) project: Project,
+    /// How often the server asked its host for an app.
+    pub(super) apps_asked_for: Arc<AtomicUsize>,
     /// How many of its lines the server took.
     taken: Arc<AtomicUsize>,
     last_id: u64,
@@ -199,6 +220,8 @@ impl Client {
         let launches = Shared::default();
         let ended = Shared::default();
         let kept = Shared::default();
+        let project = Project::default();
+        let apps_asked_for = Arc::<AtomicUsize>::default();
         let run = Run {
             agents: Arc::clone(&agents),
             dialed: 0,
@@ -207,6 +230,8 @@ impl Client {
             launches: Arc::clone(&launches),
             ended: Arc::clone(&ended),
             kept: Arc::clone(&kept),
+            project: Arc::clone(&project),
+            apps_asked_for: Arc::clone(&apps_asked_for),
         };
         let input = BufReader::new(Written {
             lines: written,
@@ -230,6 +255,8 @@ impl Client {
             launches,
             ended,
             kept,
+            project,
+            apps_asked_for,
             taken,
             last_id: 0,
         }
@@ -332,7 +359,7 @@ impl Client {
         result["structuredContent"].take()
     }
 
-    fn tools(&mut self) -> Vec<Value> {
+    pub(super) fn tools(&mut self) -> Vec<Value> {
         let mut answer = self.request("tools/list", &json!({}));
         match answer["result"]["tools"].take() {
             Value::Array(tools) => tools,
@@ -1831,8 +1858,8 @@ fn an_answer_of_an_unknown_form_is_passed_on_within_the_budget() {
     assert_eq!(more, format!("{left_out} more characters"));
 }
 
-/// Every method whose answer names a node of the tree or an entry of the trail writes it as lines, so
-/// none is added whose tool answers a model with their JSON.
+/// Every method whose answer names a node of the tree, an entry of the trail or a piece of a frame's work
+/// writes it as lines, so none is added whose tool answers a model with their JSON.
 #[test]
 fn every_answer_that_holds_elements_is_written_as_lines() {
     for row in ROWS {
@@ -1843,6 +1870,7 @@ fn every_answer_that_holds_elements_is_written_as_lines() {
             "TrailEntry",
             "LayoutPart",
             "PinnedElement",
+            "WorkCost",
         ]
         .iter()
         .any(|part| schema["$defs"][part].is_object());
@@ -3004,6 +3032,14 @@ fn the_instructions_name_listed_tools_only() {
         !core.contains("app_reload") && !core.contains("app_trail"),
         "{core}"
     );
+    let perf = said(Grant {
+        tiers: vec![Tier::Perf],
+        ..Grant::default()
+    });
+    assert!(
+        perf.contains("`perf_explain`") && !core.contains("perf_explain"),
+        "{perf}"
+    );
     let control = said(Grant {
         tiers: vec![Tier::Control],
         ..Grant::default()
@@ -3033,6 +3069,29 @@ fn the_instructions_name_listed_tools_only() {
         ..Grant::default()
     });
     assert!(!reading.contains("element_tap"), "{reading}");
+    // Each of the tools for the changed references is there, or left out, for itself.
+    let names = ["list", "show", "accept", "refuse"].map(|name| format!("references_{name}"));
+    for left_out in &names {
+        let said = said(Grant {
+            tiers: vec![Tier::Pixels],
+            except: vec![left_out.clone()],
+            authorities: vec![Authority::References],
+            ..Grant::default()
+        });
+        for name in &names {
+            assert_eq!(
+                said.contains(&format!("`{name}`")),
+                name != left_out,
+                "{name} without {left_out}: {said}"
+            );
+        }
+        // Whoever may not take one is told who does.
+        assert_eq!(
+            said.contains("`flui test --review`"),
+            left_out.ends_with("accept"),
+            "{said}"
+        );
+    }
 }
 
 #[test]
@@ -3283,6 +3342,10 @@ fn a_panic_of_the_host_ends_the_server() {
             panic!("the host broke")
         }
 
+        fn references(&mut self) -> Result<Pending, ErrorObject> {
+            unreachable!("nobody asks for a change")
+        }
+
         fn launch(&mut self, _: &LaunchParams, _: &Interrupt) -> Result<(), ErrorObject> {
             unreachable!("nothing is launched")
         }
@@ -3389,6 +3452,8 @@ fn a_panic_of_a_stream_ends_the_server() {
         one_app: false,
         asked: Shared::default(),
         kept: Shared::default(),
+        project: Project::default(),
+        apps_asked_for: Arc::default(),
     };
     let grant = Grant::default;
     let (lines, written) = mpsc::channel();
@@ -3466,6 +3531,10 @@ fn a_call_that_does_not_end_does_not_keep_the_server() {
             self.0.send(()).expect("the test waits");
             let _ = self.1.recv();
             Ok(Value::Null)
+        }
+
+        fn references(&mut self) -> Result<Pending, ErrorObject> {
+            unreachable!("nobody asks for a change")
         }
 
         fn launch(&mut self, _: &LaunchParams, _: &Interrupt) -> Result<(), ErrorObject> {

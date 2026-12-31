@@ -655,6 +655,7 @@ impl ViewState<BackGestureDetector> for BackGestureDetectorState {
 
         let listener = Listener::new()
             .behavior(HitTestBehavior::Translucent)
+            .gestures_offered_by("the way back the page draws, or the Back of the window")
             .recognizer_when(&self.attachment, move |_| down_runtime.admits_new_gesture());
 
         let child = view

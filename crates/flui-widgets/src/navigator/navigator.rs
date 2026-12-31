@@ -50,7 +50,7 @@ use flui_view::prelude::*;
 use super::awaited_result::LeavingResult;
 use super::binding::{
     PopPacing, RouteBinding, RouteCommand, RouteRegistries, RouteVsync, TransitionGroup,
-    TransitionPeer,
+    TransitionOwner, TransitionPeer,
 };
 use super::hero::{HeroRegistry, HeroScope, NestedHeroSource};
 use super::hero_controller::HeroController;
@@ -68,6 +68,7 @@ use super::pop_scope::{PopEntryRegistry, PopOutcome};
 use super::result::{ResultType, RouteResult};
 use super::route::{AnyResult, RouteId, RoutePopDisposition, UndeliveredResult};
 use super::subtree::RouteSubtree;
+use crate::animated::TickerMode;
 use crate::interaction::hidden_scope::HiddenScope;
 
 use crate::{Overlay, OverlayEntry, OverlayEntryId, OverlayHandle};
@@ -196,6 +197,9 @@ struct NavigatorShared {
     pages_of: RefCell<PagesOf>,
     /// Its place in the presentation's Back descent (ADR-0443 §3).
     back: super::back_root::BackStacks,
+    /// Whether a scope hides this navigator and its tickers stand still, so that
+    /// no transition of it is seen or ends.
+    unseen: Rc<Cell<bool>>,
     /// The tokens of the elements mounted over this handle. A handle outlives
     /// its element (`WidgetsApp` keeps its home navigator's), so a new
     /// element can mount before the old one, kept by a global key, is
@@ -389,16 +393,66 @@ impl NavigatorShared {
             .peers
             .borrow_mut()
             .iter()
-            .map(|(id, peer)| (*id, Rc::clone(&peer.rebind_clock)))
+            .map(|(id, peer)| (*id, Weak::clone(&peer.owner)))
             .collect();
         peers.sort_short_by_key(|(id, _)| *id);
         let mut failure = flui_foundation::panic::FirstPanic::new();
-        for (_, rebind) in peers {
+        for (_, owner) in peers {
             let current = self.vsync.borrow().clone();
-            failure.contain(|| rebind(current.as_ref()));
+            failure.contain(|| {
+                if let Some(owner) = owner.upgrade() {
+                    owner.rebind_clock(current.as_ref());
+                }
+            });
         }
         failure.retire(outgoing);
         failure.resume();
+    }
+
+    /// End the transitions under way, each at its end, when this navigator is
+    /// still out of sight after the frame: its tickers stand still, so a page
+    /// popped in it would stay mounted, with all it holds, until it is shown
+    /// again. A build may not move an animation, and an edit made in the turn
+    /// that shows the navigator finds it still hidden.
+    fn finish_unseen_transitions(&self) {
+        let unseen = Rc::clone(&self.unseen);
+        if !unseen.get() {
+            return;
+        }
+        let mut runs: Vec<(RouteId, Weak<dyn TransitionOwner>)> = {
+            let peers = self.registries.peers.borrow();
+            let moving = peers.iter().filter(|(_, peer)| {
+                let animation = peer.animation.as_ref();
+                animation.is_some_and(|animation| animation.is_animating())
+            });
+            moving
+                .map(|(id, peer)| (*id, Weak::clone(&peer.owner)))
+                .collect()
+        };
+        if runs.is_empty() {
+            return;
+        }
+        runs.sort_short_by_key(|(id, _)| *id);
+        let Some(post_frame) = self.post_frame.borrow().clone() else {
+            return;
+        };
+        let scheduled = post_frame.schedule(move |_timing| {
+            if !unseen.get() {
+                return;
+            }
+            let mut failure = flui_foundation::panic::FirstPanic::new();
+            for (_, owner) in runs {
+                failure.contain(|| {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.finish_run();
+                    }
+                });
+            }
+            failure.resume();
+        });
+        if let Err(error) = scheduled {
+            tracing::warn!(?error, "a hidden navigator keeps its transitions");
+        }
     }
 
     /// Apply what a flush left behind, in this order:
@@ -474,6 +528,15 @@ impl NavigatorShared {
                     // settle within that same flush instead of on the next
                     // one.
                     DeferredEffect::AwaitPush(route, future) => self.await_push(route, future),
+                    // Before its page is built, whose autofocus would take the
+                    // keyboard from the top.
+                    DeferredEffect::AddedUnder(route) => {
+                        let modals =
+                            modals.get_or_insert_with(|| self.registries.modals.borrow().clone());
+                        if let Some(modal) = modals.get(&route) {
+                            failure.contain(|| modal.set_focusable(false));
+                        }
+                    }
                     // Cloned out, so the registry guard is released before
                     // `mark_needs_build` schedules the rebuild.
                     DeferredEffect::NeighboursChanged(route) => {
@@ -551,6 +614,7 @@ impl NavigatorShared {
             failure.contain(|| self.overlay.rearrange(&ordered));
         }
         failure.retire(outcome);
+        failure.contain(|| self.finish_unseen_transitions());
         // Last: a task that waits for a result, or the value's own `Drop`, may
         // navigate, and finds the navigator and its stack settled.
         for left in leaving {
@@ -1017,6 +1081,7 @@ impl NavigatorHandle {
             enclosing_page: RefCell::new(None),
             pages_of: RefCell::default(),
             back: super::back_root::BackStacks::new(),
+            unseen: Rc::new(Cell::new(false)),
             mounted: RefCell::new(Vec::new()),
             user_gestures_in_progress: Rc::new(Cell::new(0)),
             user_gesture_in_progress_notifier: super::lifecycle::Terminal::new(
@@ -1507,6 +1572,10 @@ impl NavigatorHandle {
         route: RouteId,
         failure: &mut flui_foundation::panic::FirstPanic,
     ) -> bool {
+        // Nothing takes a last page off, so nothing asks its blocker.
+        if self.keeps_last_page(route) {
+            return false;
+        }
         let Some(stack) = super::page_stack::stack_of(self, route) else {
             return false;
         };
@@ -1567,6 +1636,12 @@ impl NavigatorHandle {
             }
             history.remove_route(id, result)
         })
+    }
+
+    /// Whether [`take_off`](Self::take_off) refuses `id`: it is the last page a Router
+    /// shows here.
+    pub(crate) fn keeps_last_page(&self, id: RouteId) -> bool {
+        self.removes_last_page(&self.shared.history.borrow_mut(), id)
     }
 
     /// Pop the top route with no result.
@@ -1955,6 +2030,11 @@ impl NavigatorHandle {
         stack.popup_host().filter(NavigatorHandle::is_mounted)
     }
 
+    /// Whether a stack let this navigator's pages go: they only play their exit.
+    pub(super) fn is_released(&self) -> bool {
+        matches!(&*self.shared.pages_of.borrow(), PagesOf::Released)
+    }
+
     /// The stack this navigator's pages belong to.
     pub(super) fn page_stack(&self) -> Option<Rc<dyn super::page_stack::PageStack>> {
         self.shared.page_stack()
@@ -2202,13 +2282,20 @@ impl NavigatorHandle {
     /// navigator — the per-pointer-down predicate must not admit a second,
     /// overlapping gesture start.
     pub(crate) fn pop_gesture_enabled(&self, route: RouteId) -> bool {
-        if self.user_gesture_in_progress() {
+        // A blocker hears only of a swipe the page would leave by, and its
+        // code may have navigated.
+        self.leaves_by_swipe(route)
+            && !self.page_stack_would_block_pop(route)
+            && self.leaves_by_swipe(route)
+    }
+
+    /// [`pop_gesture_enabled`](Self::pop_gesture_enabled), but for the blockers
+    /// of the page.
+    fn leaves_by_swipe(&self, route: RouteId) -> bool {
+        if self.user_gesture_in_progress() || !self.swipe_takes_one_entry(route) {
             return false;
         }
-        if !self.swipe_takes_one_entry(route) || self.page_stack_would_block_pop(route) {
-            return false;
-        }
-        // The veto is *this* route's own, not the top of the stack's —
+        // The veto is *this* route's own, not the top of the stack's:
         // `RouteHistory::vetoes_pop` is that per-route check. See its doc.
         let (is_first, will_handle_pop_internally, vetoes_pop) = {
             let history = self.shared.history.borrow_mut();
@@ -2354,7 +2441,11 @@ impl NavigatorState {
         let enclosing = super::PageHandle::get_of(ctx)
             .and_then(|page| Some((page.navigator_handle()?, page.route())));
         super::back_root::place(&navigator, ctx.url_owner().as_ref(), enclosing);
-        super::back_root::set_hidden(&navigator, HiddenScope::is_hidden(ctx));
+        let hidden = HiddenScope::is_hidden(ctx);
+        super::back_root::set_hidden(&navigator, hidden);
+        let unseen = hidden && !TickerMode::is_enabled(ctx);
+        self.shared.unseen.set(unseen);
+        self.shared.finish_unseen_transitions();
     }
 
     /// The owned capability `Navigator::of` hands out. **This is the only thing a

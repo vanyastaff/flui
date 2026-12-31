@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_painting::{
-    Canvas,
     paint::{
         BlendMode, FilterQuality, Image, ImageShader, Paint, Path, Shader, TextureId, TileMode,
     },
@@ -325,29 +324,8 @@ fn filled_paragraph(
     Arc<flui_painting::ShapedParagraph>,
     flui_painting::GlyphFill,
 ) {
-    use flui_foundation::TextDirection;
-    use flui_painting::{TextPainter, typography::TextSpan};
-    let mut text = TextPainter::new()
-        .with_text(TextSpan::new(text).with_style(style))
-        .with_text_direction(TextDirection::Ltr);
-    text.layout(
-        &mut flui_painting::TextContext::new(fonts),
-        0.0,
-        f64::INFINITY,
-    )
-    .expect("the fixture's text lays out");
-    let mut canvas = Canvas::new();
-    text.paint(&mut canvas, Offset::ZERO);
-    canvas
-        .finish()
-        .iter()
-        .find_map(|command| match &command.op {
-            flui_painting::DrawOp::Paragraph {
-                paragraph, fill, ..
-            } => Some((Arc::clone(paragraph), fill.clone())),
-            _ => None,
-        })
-        .expect("laid out text records a paragraph")
+    let text = flui_painting::typography::TextSpan::styled(text, style);
+    crate::tests::support::shaped_and_filled(fonts, text)
 }
 
 struct Drawn {
@@ -892,6 +870,12 @@ fn a_refused_early_z_depth_leaves_the_boxes_to_the_ordered_route() {
 /// without the boxes (ADR-0461 §4).
 ///
 /// Red-check: admit the depth through `take` and the path draws at one sample.
+/// ```diff
+/// src/replay/flush/early_z.rs
+/// -            .take_spare_attachment(ctx.viewport_size, OCCLUDER_DEPTH, Samples::One);
+/// +            .take_pass_attachments(ctx.viewport_size.0, ctx.viewport_size.1, [OCCLUDER_DEPTH], Samples::One)
+/// +            .map(|[view]| view);
+/// ```
 #[test]
 fn a_granted_early_z_depth_refuses_no_later_pass() {
     let Some((device, queue)) =
@@ -918,7 +902,7 @@ fn a_granted_early_z_depth_refuses_no_later_pass() {
         wgpu::LoadOp::Clear(wgpu::Color::WHITE),
         |painter| {
             four_opaque_boxes(painter);
-            break_at(painter, 72.0);
+            break_at(painter, [72.0, 40.0]);
             wedge_at(painter, 96.0, Color::BLUE);
         },
     );
@@ -1107,11 +1091,11 @@ fn wedge_at(painter: &mut FramePainter, x: f64, color: Color) {
     );
 }
 
-/// A `Darken` rect: an advanced blend, which ends the segment, so the
-/// path after it draws in a later pass that loads.
-fn break_at(painter: &mut FramePainter, x: f64) {
+/// A `Darken` rect, which reads the page: where it lies on a wedge, what is drawn before it is one pass and
+/// what is drawn after it is another, which loads.
+fn break_at(painter: &mut FramePainter, [x, y]: [f64; 2]) {
     painter.draw_rect(
-        Rect::from_ltrb(x, 40.0, x + 8.0, 48.0),
+        Rect::from_ltrb(x, y, x + 8.0, y + 8.0),
         &Paint::fill(Color::rgb(200, 120, 40)).with_blend_mode(BlendMode::Darken),
     );
 }
@@ -1161,13 +1145,13 @@ fn a_pass_after_a_break_is_seeded_from_its_image() {
     let clear = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
     let (result, ref_work) = render(&mut painter, &texture, clear, |painter| {
         wedge_at(painter, 8.0, Color::BLUE);
-        break_at(painter, 40.0);
+        break_at(painter, [40.0, 40.0]);
     });
     result.expect("the reference renders");
     let reference = crate::tests::support::readback_pixels(&device, &queue, &texture, SIZE, SIZE);
     let (result, work) = render(&mut painter, &texture, clear, |painter| {
         wedge_at(painter, 8.0, Color::BLUE);
-        break_at(painter, 40.0);
+        break_at(painter, [40.0, 40.0]);
         wedge_at(painter, 64.0, Color::GREEN);
     });
     result.expect("the frame renders");
@@ -1411,9 +1395,9 @@ fn the_seed_scratch_is_reserved_once_per_scratch_the_pool_creates() {
     );
     let (result, work) = render(&mut painter, &texture, wgpu::LoadOp::Load, |painter| {
         wedge_at(painter, 8.0, Color::BLUE);
-        break_at(painter, 40.0);
+        break_at(painter, [12.0, 12.0]);
         wedge_at(painter, 64.0, Color::GREEN);
-        break_at(painter, 96.0);
+        break_at(painter, [68.0, 12.0]);
         wedge_at(painter, 120.0, Color::RED);
     });
     result.expect("three seeded passes share one reserved scratch");

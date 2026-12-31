@@ -561,6 +561,10 @@ fn push_and_swipe(
 ///
 /// Red-check: drop `adopt_chrome` from `adopt_ambient_transition` — the
 /// adopting route neither dims nor pops on the swipe.
+/// ```diff
+/// src/navigator/modal_route.rs
+/// -        self.explicit.adopt_chrome(&self.inner, adopted.chrome);
+/// ```
 pub(crate) fn an_adopted_builder_brings_its_chrome_unless_the_route_sets_it() {
     use flui_animation::{Curve, curves};
     let hook = Color::GREEN;

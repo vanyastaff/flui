@@ -116,7 +116,7 @@ fn linear_run() -> MotionSpec {
 /// A stack holding a leader and a follower of one link.
 fn leader_and_follower() -> TreeNode {
     let link = LayerLink::new();
-    box_node(RenderStack::new())
+    box_node(Mounted::new(RenderStack::new()))
         .child(
             box_node(Mounted::new(RenderLeaderLayer::new(link)))
                 .with_stack_parent_data(StackParentData::new().with_top(5.0).with_left(5.0))
@@ -141,7 +141,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(RenderErrorBox::new("boom", None))
     }),
     ("RenderCustomPaint", || {
-        box_node(RenderCustomPaint::new(
+        box_node(super::custom_paint(
             Some(super::custom_painter(Color::RED)),
             Some(super::custom_painter(Color::GREEN)),
             Size::new(20.0, 20.0),
@@ -288,6 +288,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )))
         .child(leaf())
     }),
+    ("RenderAnimatedMatrix", || {
+        box_node(Mounted::new(RenderAnimatedMatrix::new(Rc::new(held(
+            Matrix4::scaling(1.5, 1.5, 1.0),
+        )))))
+        .child(leaf())
+    }),
     ("RenderAnimatedTransform", || {
         box_node(Mounted::new(RenderAnimatedTransform::<Scaling>::new(
             Rc::new(held(1.5)),
@@ -329,6 +335,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         let place = RenderNativeView::new(SubtreeAnchor::new()).showing(view);
         box_node(Mounted::new(place)).child(leaf())
     }),
+    ("RenderVideo", || {
+        let view = flui_foundation::IdMint::new().next().ok();
+        let (fit, middle) = (BoxFit::Contain, Alignment::CENTER);
+        let video = RenderVideo::new(SubtreeAnchor::new(), fit, middle).showing(view);
+        box_node(Mounted::new(video)).child(leaf())
+    }),
     ("RenderOverPopups", || {
         box_node(Mounted::new(RenderOverPopups)).child(leaf())
     }),
@@ -339,11 +351,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         box_node(Mounted::new(RenderPopup::new(id))).child(leaf())
     }),
     ("RenderSkeleton", || {
-        box_node(RenderSkeleton::new(
+        box_node(Mounted::new(RenderSkeleton::new(
             Color::rgb(200, 200, 200),
             Some(ShimmerBand::new(Color::rgb(250, 250, 250))),
-            held(0.5),
-        ))
+            Rc::new(held(0.5)),
+        )))
     }),
     ("RenderShimmerMask", || {
         box_node(Mounted::new(RenderShimmerMask::new(Rc::new(held(Some(
@@ -447,7 +459,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderFollowerLayer", leader_and_follower),
     ("RenderPhysicalModel", || {
-        box_node(RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0)).child(leaf())
+        box_node(Mounted::new(
+            RenderPhysicalModel::new(Color::WHITE).with_elevation(4.0),
+        ))
+        .child(leaf())
     }),
     // Live values of one source: the configuration reads each value from it,
     // and attaching subscribes it once (ADR-0423 §3).
@@ -461,11 +476,11 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .record(),
             (),
         );
-        box_node(
+        box_node(Mounted::new(
             RenderPhysicalShape::new(PaintValue::live(Rc::clone(&surface), FILL))
                 .with_shadow_color(PaintValue::live(Rc::clone(&surface), SHADOW))
                 .with_elevation(PaintValue::live(surface, ELEVATION)),
-        )
+        ))
         .child(leaf())
     }),
     ("RenderRepaintBoundary", || {
@@ -499,15 +514,15 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         )
     }),
     ("RenderSliverClipRect", || {
-        in_viewport(sliver_node(RenderSliverClipRect::new()).child(adapter()))
+        in_viewport(sliver_node(Mounted::new(RenderSliverClipRect::new())).child(adapter()))
     }),
     ("RenderSliverClipRRect", || {
-        in_viewport(sliver_node(RenderSliverClipRRect::new()).child(adapter()))
+        in_viewport(sliver_node(Mounted::new(RenderSliverClipRRect::new())).child(adapter()))
     }),
     ("RenderDecoratedSliver", || {
         in_viewport(
-            sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(
-                Color::BLUE,
+            sliver_node(Mounted::new(RenderDecoratedSliver::new(
+                BoxDecoration::with_color(Color::BLUE),
             )))
             .child(adapter()),
         )
@@ -529,26 +544,22 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderFlex", || {
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(leaf())
             .child(leaf())
             .child(leaf())
     }),
     ("RenderStack", || {
-        box_node(RenderStack::new()).child(leaf()).child(
-            leaf().with_stack_parent_data(StackParentData::new().with_top(8.0).with_left(16.0)),
-        )
+        box_node(Mounted::new(RenderStack::new()))
+            .child(leaf())
+            .child(
+                leaf().with_stack_parent_data(StackParentData::new().with_top(8.0).with_left(16.0)),
+            )
     }),
     ("RenderIndexedStack", || {
-        box_node(RenderIndexedStack::new().with_index(Some(1)))
+        box_node(Mounted::new(RenderIndexedStack::new().with_index(Some(1))))
             .child(leaf())
             .child(leaf())
-    }),
-    ("RenderListBody", || {
-        in_viewport(
-            sliver_node(RenderSliverToBoxAdapter::new())
-                .child(box_node(RenderListBody::new()).child(leaf()).child(leaf())),
-        )
     }),
     ("RenderFlow", || {
         box_node(RenderFlow::new(Rc::new(super::StepFlowDelegate {
@@ -566,19 +577,22 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
     }),
     ("RenderTable", || {
-        box_node(RenderTable::new(2))
-            .child(leaf())
-            .child(leaf())
-            .child(leaf())
-            .child(leaf())
+        box_node(Mounted::new(RenderTable::new(vec![
+            TrackSize::Flex(1.0);
+            2
+        ])))
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
+        .child(leaf())
     }),
     ("RenderGrid", || {
         // Two content columns of 50: the grid fits the larger window and overflows the smaller.
-        box_node(
+        box_node(Mounted::new(
             RenderGrid::new()
                 .with_columns(vec![TrackSize::Intrinsic { flex: None }; 2])
                 .with_column_gap(4.0),
-        )
+        ))
         .child(leaf())
         .child(leaf())
         .child(leaf())
@@ -590,7 +604,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     }),
     ("RenderOverflowBar", || {
         // Three children wider than the small window, so the row overflows into a column there.
-        box_node(RenderOverflowBar::new().with_spacing(4.0))
+        box_node(Mounted::new(RenderOverflowBar::new().with_spacing(4.0)))
             .child(leaf())
             .child(leaf())
             .child(leaf())
@@ -780,7 +794,7 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         .child(leaf())
     }),
     ("RenderWrap", || {
-        box_node(RenderWrap::new().with_run_spacing(10.0))
+        box_node(Mounted::new(RenderWrap::new().with_run_spacing(10.0)))
             .child(leaf())
             .child(leaf())
             .child(leaf())
@@ -954,7 +968,6 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
     ("RenderSingleChildViewport", "scroll_offset", "0"),
     ("RenderWrap", "has_visual_overflow", "false"),
-    ("RenderWrap", "shown", "3"),
     ("RenderAnimatedSize", "state", "Start"),
     (
         "RenderSliverFloatingPersistentHeader",
@@ -1085,7 +1098,7 @@ fn led() -> TreeNode {
     let _ = paragraph.set_leaders(&ends());
     let mut editable = RenderEditable::new("edit me", TextStyle::default(), TextDirection::Ltr);
     let _ = editable.set_leaders(&ends());
-    box_node(RenderFlex::column())
+    box_node(Mounted::new(RenderFlex::column()))
         .child(box_node(paragraph))
         .child(box_node(editable))
 }

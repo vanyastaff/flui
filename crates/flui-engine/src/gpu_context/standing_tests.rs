@@ -131,8 +131,21 @@ impl Standing {
 /// no copy; one of nothing new draws nothing. What no one drew is clear, and
 /// a colour let through is premultiplied.
 ///
-/// Red-check: plan a standing slot's frames `FramePlan::Direct`, or clear
-/// the image whole for a partial one.
+/// Red-check: plan a standing slot's frames `FramePlan::Direct`.
+///
+/// ```diff
+/// src/gpu_context/standing.rs
+/// -        let plan = self.frame.plan(true);
+/// +        let plan = FramePlan::Direct;
+/// ```
+///
+/// Red-check: clear the image whole for a partial frame.
+///
+/// ```diff
+/// src/gpu_context/offscreen.rs
+/// -                Some(_) => wgpu::LoadOp::Load,
+/// +                Some(_) => wgpu::LoadOp::Clear(self.clear.wgpu()),
+/// ```
 #[test]
 fn a_standing_image_is_drawn_by_its_damage_alone() {
     let Some(context) = context_or_skip() else {
@@ -176,8 +189,22 @@ fn a_standing_image_is_drawn_by_its_damage_alone() {
 /// A frame the device refused leaves the image lent, and the next frame
 /// draws it whole whatever it names; the first frame of all has none to lend.
 ///
-/// Red-check: release the image in `RetainedTarget::fault`; or keep one no
-/// frame committed into.
+/// Red-check: release the image in `RetainedTarget::fault`.
+///
+/// ```diff
+/// src/frame/retained_target.rs
+///      pub(crate) fn fault(&mut self) {
+/// -        if !self.is_shown_itself {
+/// +        if true {
+/// ```
+///
+/// Red-check: keep an image no frame committed into.
+///
+/// ```diff
+/// src/frame/retained_target.rs
+/// -        if self.slot.as_ref().is_some_and(|slot| !slot.has_frame) {
+/// +        if false {
+/// ```
 #[test]
 fn a_fault_is_drawn_over_whole_and_the_image_stays_lent() {
     let mut standing = Standing::checked();
@@ -213,8 +240,13 @@ fn a_fault_is_drawn_over_whole_and_the_image_stays_lent() {
 /// The image of the size before stands until a frame of the new one commits,
 /// through a fault of it, and is the slot's again when it is resized back.
 ///
-/// Red-check: retire the image in `RetainedTarget::prepare` for one of
-/// another size.
+/// Red-check: retire the image in `RetainedTarget::prepare` for one of another size.
+///
+/// ```diff
+/// src/frame/retained_target.rs
+/// -            if self.is_shown_itself && obsolete.has_frame {
+/// +            if false {
+/// ```
 #[test]
 fn a_resize_that_faults_keeps_the_old_image() {
     let mut standing = Standing::checked();
@@ -252,7 +284,20 @@ fn a_resize_that_faults_keeps_the_old_image() {
 /// A frame of another size the budget refuses its image has the target drawn into the one it had,
 /// once it is resized back.
 ///
-/// Red-check: take the image that stands in `RetainedTarget::prepare` only as another one goes.
+/// Red-check: take the image that stands in `RetainedTarget::prepare` only as another one
+/// goes.
+///
+/// ```diff
+/// src/frame/retained_target.rs
+///              domain.poll();
+/// +            self.slot = self.standing.take_if(|standing| fits(standing));
+///          }
+/// @@
+/// -        if self.slot.is_none() {
+/// -            // Of a target resized there and back, a frame between refused its image included.
+/// -            self.slot = self.standing.take_if(|standing| fits(standing));
+/// -        }
+/// ```
 #[test]
 fn a_resize_refused_its_image_takes_the_old_one_back() {
     let mut standing = Standing::checked();
@@ -286,8 +331,14 @@ fn a_resize_refused_its_image_takes_the_old_one_back() {
 /// A fault told after its frame settled may name the image itself: the next
 /// frame is drawn into another, and the one lent stands until then.
 ///
-/// Red-check: draw into the same image in `RetainedTarget::prepare` after a
-/// late fault.
+/// Red-check: draw into the same image in `RetainedTarget::prepare` after a late fault.
+///
+/// ```diff
+/// src/frame/retained_target.rs
+/// -            !slot.is_suspect
+/// -                && slot.size == size
+/// +            slot.size == size
+/// ```
 #[test]
 fn a_fault_told_late_has_the_next_frame_drawn_into_another_image() {
     let mut standing = Standing::checked();
@@ -318,9 +369,13 @@ fn a_fault_told_late_has_the_next_frame_drawn_into_another_image() {
 /// What the ledger counts for a standing slot is its image, both of them
 /// while two stand, and nothing once it is detached.
 ///
-/// Red-check: leave the charge of the image that stands in
-/// `RetainedTarget::release`, or a standing slot out of
-/// `ContextSlot::settle_memory`.
+/// Red-check: leave the charge of the image that stands in `RetainedTarget::release`.
+///
+/// ```diff
+/// src/frame/retained_target.rs
+/// -        for slot in [self.slot.take(), self.standing.take()] {
+/// +        for slot in [self.slot.take()] {
+/// ```
 #[test]
 fn a_standing_image_is_counted_until_it_goes() {
     let bytes = |side: u32| u64::from(side) * u64::from(side) * 4;
@@ -354,7 +409,9 @@ fn a_standing_image_is_drawn_by_its_frames_alone() {
     let scene = columns(&[]);
     let slot = standing.slot;
     let refused = [
-        standing.context.render_slot(slot, &scene),
+        standing
+            .context
+            .render_slot(slot, &scene, flui_layer::TrackTime::REST),
         standing.context.read_slot(slot).map(drop),
         (standing.context).set_debug_overlays(slot, DebugOverlays::LAYER_BOUNDS),
         standing.context.attach(

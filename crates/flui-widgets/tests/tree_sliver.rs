@@ -624,6 +624,17 @@ fn a_tree_row_publishes_its_level_and_expanded_state() {
 ///
 /// Red-check: leave the rule off the tree item (no row is selected), or put it only on the
 /// rows the rule picks (the others carry no state).
+/// ```diff
+/// src/scroll/tree_sliver/mod.rs
+/// -                semantics = semantics.selected(is_selected(&row.node));
+/// ```
+/// ```diff
+/// src/scroll/tree_sliver/mod.rs
+/// -                semantics = semantics.selected(is_selected(&row.node));
+/// +                if is_selected(&row.node) {
+/// +                    semantics = semantics.selected(true);
+/// +                }
+/// ```
 #[test]
 fn a_tree_row_publishes_whether_it_is_selected() {
     let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);
@@ -673,6 +684,10 @@ fn a_tree_row_publishes_whether_it_is_selected() {
 /// item has no name of its own. A new label renames the rows.
 ///
 /// Red-check: leave the label off the tree item, and no tree item is named "folder A1".
+/// ```diff
+/// src/scroll/tree_sliver/mod.rs
+/// -                semantics = semantics.label(label_of(&row.node));
+/// ```
 #[test]
 fn a_tree_row_is_named_by_its_row_label() {
     let source = Folders::starting_expanded(&["A", "B"], &[("A", &["A1", "A2"])], &["A"]);

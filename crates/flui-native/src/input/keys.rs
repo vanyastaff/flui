@@ -12,11 +12,37 @@
 //! its tests run on every host.
 
 use flui_platform::input::keyboard::{Code, Location};
+#[cfg(any(target_arch = "wasm32", target_os = "ios", test))]
+use flui_platform::input::keyboard::{Key, NamedKey};
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod lost_under_command;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use lost_under_command::{Followed, LostUnderCommand};
 #[cfg(any(native_loop, test))]
 mod pressed_as;
 #[cfg(native_loop)]
 pub(crate) use pressed_as::PressedAs;
+#[doc(hidden)]
+pub mod repeat;
+
+/// Whether `key` is a modifier or a lock, whose own press changes what other
+/// keys mean and ends no other key's hold.
+#[cfg(any(target_arch = "wasm32", target_os = "ios", test))]
+pub(crate) fn is_modifier(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::CapsLock
+                | NamedKey::Control
+                | NamedKey::Fn
+                | NamedKey::Meta
+                | NamedKey::Shift
+        )
+    )
+}
 
 /// One key location: the number W3C UI Events gives it and the codes of the
 /// keys that sit there.

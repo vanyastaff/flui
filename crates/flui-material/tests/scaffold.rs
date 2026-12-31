@@ -12,6 +12,7 @@ use flui_painting::DrawOp;
 use flui_painting::glyphs::FontRegistry;
 use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalRect;
+use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::geometry::Size;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::painting::styling::Color;
@@ -45,7 +46,7 @@ pub fn body_is_positioned_below_the_app_bar_with_no_padding() {
     // The scaffold's own surface fills the window; the app bar's is the other `Material`.
     let surfaces: Vec<Option<Size>> = t
         .frame()
-        .render_all::<RenderPhysicalModel>()
+        .render_all::<Mounted<RenderPhysicalModel>>()
         .iter()
         .map(|surface| surface.size)
         .collect();

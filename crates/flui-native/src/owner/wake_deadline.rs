@@ -365,7 +365,20 @@ mod tests {
     /// one that fires gives the turn by what the application answers then: a frame may have
     /// served what it was scheduled for.
     ///
-    /// Red-check: schedule a timer for each answer; or give the turn by the last answer alone.
+    /// Red-check: schedule a timer for each answer.
+    /// ```diff
+    /// src/owner/wake_deadline.rs
+    /// -        if self.runs.is_some_and(|runs| runs.at <= at) {
+    /// -            return None;
+    /// -        }
+    /// ```
+    /// Or give the turn by the deadline armed last, not by what the
+    /// application answers as the timer fires.
+    /// ```diff
+    /// src/owner/wake_deadline.rs
+    ///  ) -> TimedTurn {
+    /// -        let _ = self.deadline.arm(answer);
+    /// ```
     #[test]
     fn a_timer_asks_again_as_it_fires() {
         let start = Instant::now();
@@ -447,7 +460,13 @@ mod tests {
     /// runs late still lets the same instant be delivered again at the look
     /// that follows it, and a look that comes long after the instant still
     /// delivers it. Red-check: deliver whenever the answer is not later than
-    /// `now`, the rule the AppKit pump and the Android loop had before.
+    /// `now`, whatever was delivered before.
+    /// ```diff
+    /// src/owner/wake_deadline.rs
+    /// -        self.arm.deadline != deadline || frames != self.frames
+    /// +        let _ = (deadline, frames);
+    /// +        true
+    /// ```
     #[test]
     fn a_look_delivers_a_due_deadline_once_per_frame_generation() {
         let start = Instant::now();

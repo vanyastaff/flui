@@ -71,8 +71,19 @@ fn cut_at(frame: &Rendered, at: (u32, u32)) -> Vec<u8> {
 /// One that moves by a part of a pixel is cut anew.
 ///
 /// Red-check: with `KeptMasks::find` finding nothing, the second frame draws a
-/// mask; with the points of a contour not on their grid, 41.3 differs from 4.3
-/// by more than 37 in its last bits, and the last frame draws two.
+/// mask.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -        let mask = self.masks.get_mut(&key)?;
+/// +        let mask = self.masks.get_mut(&key).filter(|_| false)?;
+/// ```
+/// With the points of a contour not on their grid, 41.3 differs from 4.3 by more
+/// than 37 in its last bits, and the last frame draws two.
+/// ```diff
+/// src/record/clip_contour.rs
+/// -        let pixel = on_grid(self.to_pixels.transform_point2(at));
+/// +        let pixel = self.to_pixels.transform_point2(at);
+/// ```
 #[test]
 fn a_clip_that_moves_by_whole_pixels_keeps_its_mask() {
     let mut stage = Stage::new(SIZE);
@@ -125,7 +136,11 @@ fn a_clip_that_moves_by_whole_pixels_keeps_its_mask() {
 /// read stays.
 ///
 /// Red-check: with `KeptMasks::end_frame` keeping what an unsubmitted frame
-/// drew, a mask is kept after the first frame, and the third is cut by it.
+/// drew, a mask is kept after the first frame.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -        self.give_back(|mask| mask.drawn != Drawn::Submitted);
+/// ```
 #[test]
 fn a_mask_of_a_lost_frame_is_not_read() {
     let mut stage = Stage::new(SIZE);
@@ -151,10 +166,24 @@ fn a_mask_of_a_lost_frame_is_not_read() {
 /// and its texture is the next mask's then: a clip that changes in every frame
 /// holds nine.
 ///
-/// Red-check: with `KEPT_DRAWS` one less, the mask is gone after eight draws;
-/// with `KeptMasks::end_draw` called by `KeptMasks::end_frame`, the ninth
-/// draw's first window takes it; with no call of it, the mask outlives any
-/// number of draws.
+/// Red-check: with `KEPT_DRAWS` one less, the mask is gone after eight draws.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -const KEPT_DRAWS: u64 = 8;
+/// +const KEPT_DRAWS: u64 = 7;
+/// ```
+/// With `KeptMasks::end_draw` called by `KeptMasks::end_frame` too, the ninth
+/// draw's first window takes it.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// +        self.end_draw();
+///          self.give_back(|mask| mask.drawn != Drawn::Submitted);
+/// ```
+/// With no call of it, the mask outlives any number of draws.
+/// ```diff
+/// src/painter/memory.rs
+/// -        self.replay.clips.kept.end_draw();
+/// ```
 #[test]
 fn a_mask_no_draw_uses_goes_back_to_the_pool() {
     let mut stage = Stage::new(SIZE);
@@ -208,6 +237,11 @@ fn rectangle(right: f64) -> ClipContours {
 ///
 /// Red-check: without the comparison of the contours in `KeptMasks::find`, the
 /// narrow rectangle is given the mask of the wide one.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -        if !readable || !mask.contours.cut_alike(contours) {
+/// +        if !readable {
+/// ```
 #[test]
 fn a_mask_is_found_by_its_contours_and_not_by_their_hash() {
     let mut pool = TexturePool::with_capacity(crate::tests::support::noop_device(), 8);
@@ -232,6 +266,11 @@ fn a_mask_is_found_by_its_contours_and_not_by_their_hash() {
 /// a caller may give each an encoder and submit them in an order of its own.
 ///
 /// Red-check: with `Drawn::Open` readable from any replay, the second finds it.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -            Drawn::Open(replay) => replay == self.replay,
+/// +            Drawn::Open(_) => true,
+/// ```
 #[test]
 fn a_replay_does_not_read_what_another_of_its_frame_drew() {
     let mut pool = TexturePool::with_capacity(crate::tests::support::noop_device(), 8);
@@ -254,10 +293,31 @@ fn a_replay_does_not_read_what_another_of_its_frame_drew() {
 /// does, and critical pressure takes them.
 ///
 /// Red-check: with `KeptMasks::report` counting the masks of an open frame,
-/// that frame holds twice the bytes; with the kept masks left out of the
-/// painter's holders, the frames after it hold none; with
-/// `ClipReplayState::reclaim` giving every mask back, none is left after
+/// that frame holds twice the bytes.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -        let bytes = self.submitted().fold(0_u64, |sum, (_, mask)| {
+/// +        let bytes = self.masks.iter().fold(0_u64, |sum, (_, mask)| {
+/// ```
+/// With the kept masks left out of the painter's holders, the frames after it
+/// hold none.
+/// ```diff
+/// src/painter/memory.rs
+/// -        let mut holders: [&mut dyn MemoryHolder; 15] = [
+/// +        let mut holders: [&mut dyn MemoryHolder; 14] = [
+/// @@
+/// -            &mut self.replay.clips.kept,
+/// ```
+/// With `ClipReplayState::reclaim` giving every mask back, none is left after
 /// moderate pressure.
+/// ```diff
+/// src/replay/clip.rs
+///          self.frame_masks.clear();
+/// -        self.kept.end_frame();
+/// +        self.kept = Default::default();
+///          self.bindings.clear();
+///          self.bindings.shrink_to_fit();
+/// ```
 #[test]
 fn the_ledger_counts_a_kept_mask_and_takes_it_back() {
     let mut stage = Stage::new(SIZE);
@@ -287,9 +347,24 @@ fn the_ledger_counts_a_kept_mask_and_takes_it_back() {
 /// draw used or drew stays, and the bytes of one that went stay counted until
 /// the submissions that read it are done.
 ///
-/// Red-check: with `KeptMasks::oldest` answering nothing, all four stay; with
-/// `used < before` left out of `KeptMasks::evict_oldest`, the current draw's
-/// go as well; with `dropped` left alone, no byte is retired.
+/// Red-check: with `KeptMasks::oldest` answering nothing, all four stay.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -            .filter(|used| *used < now)
+/// +            .filter(|_| false)
+/// ```
+/// With `used < before` left out of `KeptMasks::evict_oldest`, the current draw's
+/// go as well.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -            .filter(|(_, mask)| mask.used < before)
+/// +            .filter(|_| true)
+/// ```
+/// With `dropped` left alone, no byte is retired.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -                self.dropped.add(MemoryClass::Cache, bytes);
+/// ```
 #[test]
 fn the_budget_takes_the_mask_used_longest_ago() {
     let mut pool = TexturePool::with_capacity(crate::tests::support::noop_device(), 8);

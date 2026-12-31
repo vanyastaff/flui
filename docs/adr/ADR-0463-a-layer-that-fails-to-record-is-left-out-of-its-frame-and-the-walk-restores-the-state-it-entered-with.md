@@ -214,9 +214,9 @@ warm walk of any depth asks the heap for nothing.
   `a_picture_layer_that_faults_is_left_out`); the refused gradients and textures of
   `layer_effects_capture_as_specified` leave their lists out with the same outcome.
 - The fault never reaches the latch, the charges go back and the next sibling charges
-  (`a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`), those of a sibling
-  segment the image path kept included
-  (`a_rewind_gives_back_what_a_kept_sibling_segment_charged`); a fault after a `SaveLayer` or
+  (`a_chunk_left_out_does_not_latch_the_budget_so_the_next_sibling_charges`), those of a layer in
+  the list included
+  (`a_rewind_gives_back_what_a_layer_in_the_list_charged`); a fault after a `SaveLayer` or
   after a seal takes the layer or the segment back, and what the segment held before the list
   stays (`a_fault_after_a_save_layer_takes_the_layer_back`,
   `a_fault_after_a_seal_takes_the_marked_segment_back`,

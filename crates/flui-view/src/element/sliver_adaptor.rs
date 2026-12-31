@@ -680,6 +680,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
             .map(|node| node.element().view_type_id())
             .expect("BUG: a lazy host is live while its children are served");
         let worked = self.children.serve(
+            pass,
             region,
             &ChildSource {
                 builder: &*self.builder,

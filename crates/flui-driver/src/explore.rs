@@ -341,8 +341,8 @@ impl<'a> Explore<'a> {
     ///     .holds_throughout("the list never grows shorter", || {
     ///         let mut before = 0;
     ///         move |window: &mut Window<'_>| {
-    ///             let rows = window.locate(Locator::identifier("row")).matches();
-    ///             let rows = rows.map_err(|error| error.to_string())?.matches.len();
+    ///             let rows = window.matches(Locator::identifier("row"));
+    ///             let rows = rows.map_err(|error| error.to_string())?.len();
     ///             if std::mem::replace(&mut before, rows) > rows {
     ///                 return Err(format!("{rows} rows are left"));
     ///             }
@@ -1770,10 +1770,14 @@ mod tests {
     #[test]
     fn a_test_waits_where_the_exploration_did() {
         let taps = |name: &str| {
-            format!("driver.top_window()?.locate(Locator::identifier(\"{name}\")).tap()?;")
+            format!(
+                "driver.top_window()?.act::<method::ElementTap>\
+                 (TapParams::new(Locator::identifier(\"{name}\")))?;"
+            )
         };
         let tries = |name: &str| {
-            let tried = taps(name).replace(".tap()?;", ".timeout((5)).tap();");
+            let limited = ".options(GestureOptions::default().timeout_ms(5)));";
+            let tried = taps(name).replace(")?;", limited);
             format!("let _ = {tried}")
         };
         let ends = |last: &'static [&'static str]| {

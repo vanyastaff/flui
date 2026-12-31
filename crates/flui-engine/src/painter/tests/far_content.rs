@@ -48,7 +48,20 @@ fn filtered(passes: &[ImageFilterPass], clip: Option<Rect<f64>>, [x, y]: [f64; 2
 ///
 /// Red-check: leave out the frame of its own `FilterPlan` gives the input of a clamped
 /// blur, and the layer is dropped once its content is a viewport away; give it to a chain of one
-/// tiled blur alone, and the chain of two is.
+/// blur alone, and the chain of two is.
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -                (pass.moves_its_input() || smears || only_blur).then_some(index)
+/// +                (pass.moves_its_input() || only_blur).then_some(index)
+/// ```
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -                (pass.moves_its_input() || smears || only_blur).then_some(index)
+/// +                (pass.moves_its_input() || (smears && self.passes.len() == 1) || only_blur)
+/// +                    .then_some(index)
+/// ```
 #[test]
 fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
     let blur = |sigma, tile_mode| ImageFilterPass::Blur {
@@ -157,6 +170,19 @@ fn a_clamped_blur_fills_the_viewport_however_far_its_content_is() {
 ///
 /// Red-check: answer every error of the input's frame with a layer that is not drawn, or leave
 /// `asks_for` out of the one that is.
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -            Err(RecordError::Geometry(GeometryError::Unrepresentable { .. }))
+/// -                if smeared && !demand.asks_for(read) =>
+/// +            Err(_) =>
+/// ```
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -                if smeared && !demand.asks_for(read) =>
+/// +                if smeared =>
+/// ```
 #[test]
 fn a_frame_past_the_texture_side_is_refused_under_a_clamped_blur() {
     let blur = ImageFilterPass::Blur {
@@ -199,6 +225,12 @@ fn a_frame_past_the_texture_side_is_refused_under_a_clamped_blur() {
 /// it: the layer is not drawn, and what follows it is.
 ///
 /// Red-check: answer the error of the input's frame whatever the steps ask for.
+///
+/// ```diff
+/// src/painter/filter_plan.rs
+/// -                if smeared && !demand.asks_for(read) =>
+/// +                if false =>
+/// ```
 #[test]
 fn a_clamped_blur_of_content_past_every_pixel_index_draws_nothing() {
     let blur = ImageFilterPass::Blur {
@@ -226,5 +258,43 @@ fn a_clamped_blur_of_content_past_every_pixel_index_draws_nothing() {
             "{towards:?}"
         );
         assert_eq!(pixel_at(&pixels, SIZE, 40, 40), [0; 4], "{towards:?}");
+    }
+}
+
+/// A box an odd number of pixels wide stands on whole pixels past 2^23, where `f32` holds no half
+/// pixel, and a map brings the picture of it back into view: its sides are as sharp as near the
+/// corner of the window.
+///
+/// Red-check: add the half size to the box's own place in `middleInPass` before the origin is taken
+/// from it.
+///
+/// ```diff
+/// src/shaders/include/sdf.wgsl
+/// -    let corner = roundedToFloat(map * bounds.xy + roundedToFloat(translate - origin));
+/// -    return corner + map * (0.5 * bounds.zw);
+/// +    return (map * (bounds.xy + 0.5 * bounds.zw) + translate) - origin;
+/// ```
+///
+/// Metal's compiler draws that picture by itself where a sum does not go through `roundedToFloat`.
+#[test]
+fn a_box_past_the_half_pixels_of_f32_keeps_its_sides() {
+    let shown = |away: f64| {
+        render_with(&mut painter(), |painter| {
+            let back = ImageFilterPass::Resample {
+                map: glam::DAffine2::from_translation(glam::DVec2::new(away, 0.0)),
+                filter: ResampleFilter::Nearest,
+            };
+            painter.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![back]));
+            let content = Rect::from_xywh(away + 9.0, 11.0, 21.0, 17.0);
+            painter.draw_rect(content, &Paint::fill(Color::BLUE));
+            painter.restore_layer();
+        })
+    };
+    let near = shown(0.0);
+    assert_eq!(pixel_at(&near, SIZE, 9, 20), [0, 0, 255, 255]);
+    let far = shown(f64::from(1 << 23));
+    for (x, y) in (0..SIZE).flat_map(|y| (0..SIZE).map(move |x| (x, y))) {
+        let (is, was) = (pixel_at(&far, SIZE, x, y), pixel_at(&near, SIZE, x, y));
+        assert_eq!(is, was, "at {x},{y}");
     }
 }

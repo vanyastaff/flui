@@ -205,6 +205,7 @@ pub(crate) fn a_press_on_a_list_row_reaches_the_listeners_above_the_list() {
         assert_eq!(*pressed.borrow(), [3], "{name}: the row under the press");
         assert_eq!(outer.get(), 1, "{name}: the listener above the list");
         finger().release(&mut t);
+        t.finish();
     }
 }
 
@@ -243,6 +244,7 @@ pub(crate) fn listener_routes_down_and_up_to_their_own_callbacks() {
     finger().release(&mut t);
     assert_eq!(ups.get(), 1, "up routes to on_pointer_up");
     assert_eq!(downs.get(), 1, "up does not re-invoke on_pointer_down");
+    t.finish();
 }
 
 pub(crate) fn listener_capture_retains_one_target_and_drop_delivers_loss() {
@@ -315,6 +317,7 @@ pub(crate) fn listener_capture_retains_one_target_and_drop_delivers_loss() {
         1,
         "terminal invalidates retained capture authority"
     );
+    t.finish();
 }
 
 pub(crate) fn listener_unmount_preserves_one_captured_contact_terminal() {
@@ -425,6 +428,7 @@ pub(crate) fn listener_unmount_preserves_one_captured_contact_terminal() {
         1,
         "new contact cannot redeliver old terminal"
     );
+    t.finish();
 }
 
 pub(crate) fn listener_admission_keeps_terminal_delivery_and_weak_ownership() {
@@ -444,6 +448,9 @@ pub(crate) fn listener_admission_keeps_terminal_delivery_and_weak_ownership() {
             _: PointerDispatch<'_>,
         ) -> Option<flui_interaction::gesture::DownTake> {
             Some(flui_interaction::gesture::DownTake::Press)
+        }
+        fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+            flui_interaction::gesture::PointerGestures::NONE
         }
         fn add_pointer(&self, _: PointerDispatch<'_>) {
             self.0.borrow_mut().push("down");
@@ -488,6 +495,7 @@ pub(crate) fn listener_admission_keeps_terminal_delivery_and_weak_ownership() {
         &["raw"],
         "the cached handler owns no recognizer"
     );
+    t.finish();
 }
 
 pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() {
@@ -505,6 +513,9 @@ pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() 
             _: PointerDispatch<'_>,
         ) -> Option<flui_interaction::gesture::DownTake> {
             Some(flui_interaction::gesture::DownTake::Press)
+        }
+        fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+            flui_interaction::gesture::PointerGestures::NONE
         }
         fn add_pointer(&self, _: PointerDispatch<'_>) {
             self.0.set(self.0.get() + 1);
@@ -545,6 +556,7 @@ pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() 
     finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
     finger().release(&mut t);
     assert_eq!(delivered.get(), 2, "the next contact remains deliverable");
+    t.finish_unchecked("the contained panic poisoned the tester");
 }
 
 pub(crate) fn custom_recognizer_competes_through_a_listener() {
@@ -575,6 +587,9 @@ pub(crate) fn custom_recognizer_competes_through_a_listener() {
             _: PointerDispatch<'_>,
         ) -> Option<flui_interaction::gesture::DownTake> {
             Some(flui_interaction::gesture::DownTake::Press)
+        }
+        fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+            flui_interaction::gesture::PointerGestures::NONE
         }
         fn add_pointer(&self, down: PointerDispatch<'_>) {
             self.contact
@@ -655,6 +670,7 @@ pub(crate) fn custom_recognizer_competes_through_a_listener() {
         &["custom won"],
         "the external recognizer defeats the built-in tap through the presentation arena"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -664,7 +680,8 @@ pub(crate) fn custom_recognizer_competes_through_a_listener() {
 
 pub(crate) mod event_context {
 
-    use crate::common::{ProbeSignals, SignalProbe, lay_out, tight};
+    use crate::common::{ProbeSignals, SignalProbe};
+    use flui_foundation::geometry::Size;
     use flui_painting::styling::Color;
     use flui_view::SignalWriteExt;
     use flui_widgets::{ColoredBox, Listener};
@@ -679,11 +696,11 @@ pub(crate) mod event_context {
                 .on_pointer_down(move |ctx, _dispatch| released.set(ctx, 1))
                 .child(target())
         });
-        let app = lay_out(probe.view(), tight(100.0, 100.0));
+        let mut t = super::mount(probe.view(), Size::new(100.0, 100.0));
 
         let ((), log) = flui_testing::log_capture::capture(|| {
-            app.dispatch_pointer_down(50.0, 50.0);
-            app.dispatch_pointer_up(50.0, 50.0);
+            super::finger().press(&mut t, super::LogicalPoint::new(50.0, 50.0));
+            super::finger().release(&mut t);
         });
 
         assert!(
@@ -691,6 +708,7 @@ pub(crate) mod event_context {
             "the refusal is logged at the dispatch boundary: {log}"
         );
         assert_eq!(probe.value(), Ok(0));
+        t.finish();
     }
 }
 
@@ -736,4 +754,5 @@ pub(crate) fn a_capture_that_panics_when_dropped_leaves_no_other_claim_registere
         "the rebuild failed"
     );
     assert!(registered.upgrade().is_none(), "the lane let the claim go");
+    t.finish();
 }

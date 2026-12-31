@@ -12,6 +12,7 @@ use flui_objects::RenderPhysicalModel;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::tree::{Node, outline};
 use flui_protocol::wire::{ActionName, Role};
+use flui_rendering::layout::Mounted;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{MergeSemantics, Text};
 use flui_testing::scenario::gesture::tap_at;
@@ -57,7 +58,7 @@ pub fn whole_tile_tap_fires_from_a_point_inside_the_content_padding() {
 
     let surface = t
         .frame()
-        .only::<RenderPhysicalModel>()
+        .only::<Mounted<RenderPhysicalModel>>()
         .expect("ListTile must compose a Material surface")
         .rect()
         .expect("the surface is laid out");
@@ -208,9 +209,13 @@ pub fn a_selectable_tile_is_an_option_whether_or_not_selected() {
 /// reaches the list it sits in; a plain enabled tile folds its text into the
 /// list, as Flutter's non-container `Semantics` does.
 ///
-/// Red-check: take the well's switch from its handler alone (the
-/// `ListTile`'s `enabled` ignored), and the enabled tile without a handler
-/// is disabled.
+/// Red-check: take the well's switch from the tile's handler (its `enabled`
+/// ignored), and the disabled tile with a handler is not disabled.
+/// ```diff
+/// src/list_tile.rs
+/// -            .enabled(self.enabled);
+/// +            .enabled(self.on_tap.is_some());
+/// ```
 pub fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
     use flui_sdk::semantics::SemanticsRole;
     use flui_sdk::widgets::Semantics;
@@ -268,9 +273,12 @@ pub fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
 /// the node's write of the same value during the build notifies nobody, and
 /// the well is not built again for it.
 ///
-/// Red-check: drop the seed in `InkWell::did_update_view` (the switch
-/// changed, the controller kept), and the frame runs one build more than the
-/// elements it builds.
+/// Red-check: the tile's switch does not reach its well.
+/// ```diff
+/// src/list_tile.rs
+/// -            .enabled(self.enabled);
+/// +            .enabled(true);
+/// ```
 pub fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
     let enabled = flui_testing::widgets::SharedSignal::new(true);
     let taps = Arc::new(AtomicUsize::new(0));

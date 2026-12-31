@@ -93,7 +93,6 @@ fn win32_native_views() {
                 "a_panic_of_a_visuals_code_takes_it_down_alone",
                 a_panic_of_a_visuals_code_takes_it_down_alone,
             ),
-            ("a_visual_sets_the_cursor", a_visual_sets_the_cursor),
             (
                 "the_keyboard_comes_back_from_a_visual",
                 the_keyboard_comes_back_from_a_visual,
@@ -407,7 +406,12 @@ fn a_visual_is_made_and_goes_with_the_frame_without_it() {
     drop(layers);
 }
 
-/// Red-check: have `WindowProc::view_takes` answer `None`, and the page hears the first move.
+/// Red-check: have `InputWindow::view_takes` answer `None`, and the page hears the first move.
+/// ```diff windows
+/// src/input/windows/native_views.rs
+/// -        let news = news(hwnd, message, wparam, lparam)?;
+/// +        let news: PointerNews = None?;
+/// ```
 fn the_mouse_over_a_visual_is_the_views() {
     let shown = Shown::open();
     let (view, told) = shown.mount();
@@ -514,6 +518,11 @@ fn a_view_that_comes_under_a_press_of_the_pages_leaves_it_there() {
 /// A drag of the system's own and a window that is activated take the release for themselves.
 ///
 /// Red-check: have `step` say of each move that something is down, and the page keeps the mouse.
+/// ```diff windows
+/// src/input/windows/native_views.rs
+/// -            is_down: holds_more,
+/// +            is_down: true,
+/// ```
 fn a_press_whose_release_went_elsewhere_ends_with_the_next_move() {
     let shown = Shown::open();
     let (view, told) = shown.mount();
@@ -628,6 +637,12 @@ fn a_wheel_and_a_contact_over_a_visual_are_the_views() {
 
 /// Red-check: take `popup_under` out of `InputWindow::view_takes`, and the view turns under a
 /// menu that covers it.
+/// ```diff windows
+/// src/input/windows/native_views.rs
+/// -        if is_wheel && self.popup_under(lparam).is_some() {
+/// -            return None;
+/// -        }
+/// ```
 fn a_wheel_over_a_menu_above_a_visual_is_the_menus() {
     let shown = Shown::open();
     let (view, told) = shown.mount();
@@ -687,7 +702,12 @@ fn menu_on_the_screen(call: HandlerCall) -> Option<HWND> {
     }
 }
 
-fn a_visual_sets_the_cursor() {
+/// The system answers where the cursor is only on the desktop that takes the user's input.
+#[test]
+fn win32_a_visual_sets_the_cursor() {
+    if !crate::input_desktop_for("a native view that sets the cursor") {
+        return;
+    }
     let shown = Shown::open();
     let (view, told) = shown.mount();
     // Wherever the cursor of this desktop stands.
@@ -715,6 +735,10 @@ fn a_visual_sets_the_cursor() {
 
 /// Red-check: keep `give_the_views_the_keyboard` from its `SetFocus`, and the field has no keyboard
 /// after the window was another's.
+/// ```diff windows
+/// src/window/windows/native_views.rs
+/// -            let _ = unsafe { SetFocus(Some(view)) };
+/// ```
 fn the_keyboard_comes_back_from_a_visual() {
     let shown = Shown::open();
     let (view, told) = shown.mount();

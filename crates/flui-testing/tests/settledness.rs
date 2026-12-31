@@ -33,7 +33,9 @@ use flui_testing::window_commands::AdmitAndApply as _;
 use flui_view::background::BackgroundCapability;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};
 use flui_view::prelude::*;
-use flui_widgets::{ActivityIndicator, Column, IndexedStack, SizedBox};
+use flui_widgets::{Column, IndexedStack, SizedBox};
+
+use crate::ticking::Ticking;
 
 use crate::capability_seam::acquire_capability;
 
@@ -329,7 +331,7 @@ impl StatefulView for Spinning {
 impl ViewState<Spinning> for SpinningState {
     fn build(&self, _view: &Spinning, ctx: &dyn BuildContext) -> impl IntoView {
         if self.on.get(ctx) {
-            ActivityIndicator::new().into_view().boxed()
+            Ticking.into_view().boxed()
         } else {
             still().into_view().boxed()
         }
@@ -488,7 +490,7 @@ fn written_rows() -> Vec<Row> {
                     HeadlessWindow::new(40, 40),
                     &IndexedStack::new(vec![
                         still().into_view().boxed(),
-                        ActivityIndicator::new().into_view().boxed(),
+                        Ticking.into_view().boxed(),
                     ])
                     .index(Some(0)),
                 )
@@ -1002,7 +1004,7 @@ fn wait_settled_counts_its_own_window_and_the_application_not_another_window() {
     let second = served.host.open_window(HeadlessWindow::new(40, 40));
     served
         .host
-        .attach_to(second, &ActivityIndicator::new())
+        .attach_to(second, &Ticking)
         .expect("a new window has no root");
     served.host.serve_window(second, &mut served.agent);
     let _ = served.host.pump(FRAME);
@@ -1247,8 +1249,7 @@ fn the_list_names_exactly_what_each_state_holds() {
         Row {
             name: "a running animation",
             state: || {
-                let mut served =
-                    Served::mounted(HeadlessWindow::new(40, 40), &ActivityIndicator::new());
+                let mut served = Served::mounted(HeadlessWindow::new(40, 40), &Ticking);
                 let _ = served.host.pump(FRAME);
                 let window = served.window().id();
                 (
@@ -1499,10 +1500,8 @@ fn a_frame_s_demand_names_the_window_whose_work_it_is() {
             reason: UnsettledReason::PendingWork,
             named: Named::Application,
             state: || {
-                let (mut served, _, ids) = two_windows(
-                    &Sleeper::new(Duration::from_secs(1)),
-                    &ActivityIndicator::new(),
-                );
+                let (mut served, _, ids) =
+                    two_windows(&Sleeper::new(Duration::from_secs(1)), &Ticking);
                 // The task spawned at the mount sleeps once polled.
                 let _ = served.host.pump(FRAME);
                 served.host.advance(Duration::from_secs(1));
@@ -1542,7 +1541,7 @@ fn a_frame_s_demand_names_the_window_whose_work_it_is() {
 /// frame when nothing wakes it (to its limit).
 #[test]
 fn run_until_answered_stops_at_its_limit_and_when_nothing_wakes() {
-    let mut served = Served::mounted(HeadlessWindow::new(40, 40), &ActivityIndicator::new());
+    let mut served = Served::mounted(HeadlessWindow::new(40, 40), &Ticking);
     let started = served.host.clock().elapsed();
     let mut answer = served.wait_until(missing(), 60_000);
     let limit = Duration::from_millis(100);
@@ -1590,7 +1589,7 @@ fn a_runtime_that_sees_no_window_lists_its_deadlines_alone() {
         HeadlessWindow::new(40, 40).with_occlusion_reports(),
         &Column::new((
             Sleeper::new(Duration::from_secs(60)),
-            ActivityIndicator::new(),
+            Ticking,
             Shown {
                 number: number.clone(),
             },
@@ -1739,7 +1738,7 @@ fn a_parked_wait_and_a_held_act_wake_the_loop_at_the_sooner_deadline() {
 /// not: it stops after the bound's turns, short of the limit.
 #[test]
 fn run_until_answered_counts_turns_at_one_instant_only() {
-    let mut served = Served::mounted(HeadlessWindow::new(4, 4), &ActivityIndicator::new());
+    let mut served = Served::mounted(HeadlessWindow::new(4, 4), &Ticking);
     let mut elsewhere = Served::mounted(HeadlessWindow::new(4, 4), &still());
     let mut request = elsewhere.wait_settled(60_000);
     let frame = Duration::from_millis(1);

@@ -7,14 +7,16 @@ use super::FramePainter;
 
 mod among_occluders;
 mod band_route;
+mod beneath;
 mod blend_in_place;
-mod blur_sheets;
 mod box_parts;
 mod card_pictures;
 mod chunk_scope;
 mod clip_frames;
 mod colour_glyph_route;
+mod coloured_glass;
 mod command_transform;
+mod cut_by_a_path;
 mod dashes;
 #[cfg(any(debug_assertions, feature = "debug-groups"))]
 mod debug_groups;
@@ -22,6 +24,7 @@ mod elliptical_corners;
 mod external_surface;
 mod external_texture;
 mod far_content;
+mod filter_sheets;
 mod fonts;
 mod frame_graph;
 mod glass_order;
@@ -40,6 +43,7 @@ mod image_routes;
 mod image_sampling;
 mod image_tiles;
 mod kept_masks;
+mod layer_charges;
 mod layer_coloring;
 mod layer_share;
 mod mask_filter_miter_points;
@@ -48,11 +52,13 @@ mod mesh_gradient;
 mod oversized_levels;
 mod packed_levels;
 mod path_shape;
+mod program_masks;
 mod projective;
 mod reading_quads;
 mod recording_limits;
 mod recycled_recordings;
 mod rounded_clip;
+mod scene_pictures;
 mod shown_contents;
 mod solid_parts;
 mod solid_shader;
@@ -129,18 +135,21 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
     );
     let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let _clear = encoder.begin_render_pass(
+            "Test Pass",
+            &wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
     }
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     // A clip past the `f32` lattice holds the whole target: its draw needs no
@@ -457,7 +466,7 @@ fn render_to_rgba(
     clear: wgpu::Color,
     draw: impl FnOnce(&mut FramePainter),
 ) -> Vec<u8> {
-    let (target, target_view) = crate::tests::support::create_target(
+    let (target, _) = crate::tests::support::create_target(
         device,
         "readback target",
         size,
@@ -477,7 +486,7 @@ fn render_to_rgba(
     painter.begin_frame().expect("public painter frame begins");
     draw(&mut painter);
     painter
-        .render_to_view_with_load(&target_view, wgpu::LoadOp::Clear(clear), &mut encoder)
+        .render_to_texture_with_load(&target, wgpu::LoadOp::Clear(clear), &mut encoder)
         .expect("painter.render must succeed for readback");
     painter
         .submit_encoder(encoder)
@@ -709,6 +718,11 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
 ///
 /// Red-check: leave the viewport to wgpu, which spans the target, and the marks are
 /// stretched over it.
+///
+/// ```diff
+/// src/blit/overlay.rs
+/// -pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+/// ```
 fn a_debug_overlay_marks_the_frame_in_the_corner_of_a_larger_target() {
     use crate::blit::overlay::{OverlayDamage, OverlayPass};
     use crate::tests::support::{create_target, readback_bytes};
@@ -1108,8 +1122,8 @@ fn painter_images_and_offscreen_results_read_back_as_specified() {
             recording_limits::recording_quota_is_shared_by_isolated_layers,
         ),
         (
-            "recording quota shared by advanced siblings",
-            recording_limits::advanced_sibling_segments_charge_one_frame_budget,
+            "recording quota shared by mixed draws",
+            recording_limits::draws_that_are_mixed_charge_one_frame_budget,
         ),
         (
             "clip and effect work restart each frame",
@@ -2189,18 +2203,21 @@ fn segments_under_one_clip(
     );
     let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
     {
-        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let _clear = encoder.begin_render_pass(
+            "Test Pass",
+            &wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        );
     }
     let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     painter.begin_frame()?;

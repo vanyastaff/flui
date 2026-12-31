@@ -44,6 +44,7 @@ use flui_painting::text_boundaries;
 use flui_painting::typography::{
     Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
     TextBox, TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
+    WordBreak,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -72,7 +73,7 @@ use crate::text::inline_children::{
     boxes_of_widths, child_constraints, dry_boxes, lay_out_children,
 };
 use crate::text::live_color::LiveColor;
-use crate::text::runs::{LaidLines, text_runs};
+use crate::text::runs::text_block;
 
 use interaction::Interaction;
 use links::{Ambient, Cuts, ShownGlyphs, SpanRuns, has_words};
@@ -377,18 +378,10 @@ impl RenderParagraph {
         if !self.painter.has_layout() {
             return None;
         }
-        let laid = LaidLines {
+        let described = text_block(
             text,
-            lines: self.painter.line_layouts(),
-            start: 0,
-            first_line: 0,
-        };
-        let mut runs = Vec::new();
-        let described = text_runs(
-            &mut runs,
-            laid,
+            self.painter.line_layouts(),
             self.painter.text_direction().unwrap_or(TextDirection::Ltr),
-            Offset::ZERO,
             |start, line| {
                 let caret = self
                     .painter
@@ -402,7 +395,7 @@ impl RenderParagraph {
             },
             cuts,
         );
-        match described.and_then(|()| TextContent::try_new(runs)) {
+        match described.and_then(|block| TextContent::of_blocks([(block, Offset::ZERO)])) {
             Ok(content) => Some(content),
             Err(error) => {
                 tracing::error!(%error, "BUG: a paragraph's layout described a run the semantics model refuses");
@@ -635,10 +628,17 @@ impl RenderParagraph {
         self
     }
 
-    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one (builder form).
+    /// Sets which words a line may end inside of, and whether it shows a hyphen there (builder form).
     #[must_use]
     pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
         self.painter.set_hyphens(hyphens);
+        self
+    }
+
+    /// Sets inside which words of East Asian scripts a line may end (builder form).
+    #[must_use]
+    pub fn with_word_break(mut self, word_break: WordBreak) -> Self {
+        self.painter.set_word_break(word_break);
         self
     }
 
@@ -832,9 +832,14 @@ impl RenderParagraph {
         impact
     }
 
-    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one.
+    /// Sets which words a line may end inside of, and whether it shows a hyphen there.
     pub fn set_hyphens(&mut self, hyphens: Hyphens) -> flui_rendering::RenderUpdateImpact {
         text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
+    }
+
+    /// Sets inside which words of East Asian scripts a line may end.
+    pub fn set_word_break(&mut self, word_break: WordBreak) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_word_break(word_break), true)
     }
 
     /// Sets which lines stand in from the side they start at, and how far.
@@ -1011,6 +1016,7 @@ impl Inspect for RenderParagraph {
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         out.field("hyphens", &self.painter.hyphens());
+        out.field("word_break", &self.painter.word_break());
         out.field("indent", &self.painter.indent());
         out.field("indent_em", &self.painter.indent().em());
         // The plain text lets a test find a paragraph by its content without walking the
@@ -1482,14 +1488,9 @@ impl RenderBox for RenderParagraph {
         if !is_in_parts || !self.painter.has_layout() {
             return SemanticsRegions::default();
         }
-        let run_ranges: Vec<std::ops::Range<usize>> =
-            self.selectable_runs().map_or_default(|content| {
-                content
-                    .runs()
-                    .iter()
-                    .map(flui_semantics::TextRun::byte_range)
-                    .collect()
-            });
+        let run_ranges: Vec<std::ops::Range<usize>> = self
+            .selectable_runs()
+            .map_or_default(|content| content.runs().map(|run| run.byte_range()).collect());
         let regions = interaction.runs.semantics_regions(
             &self.shown_glyphs(size),
             &interaction.link_routes,

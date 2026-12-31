@@ -24,6 +24,7 @@ use flui_material::{
 use flui_objects::{RenderParagraph, RenderPhysicalModel};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::GestureOptions;
+use flui_rendering::layout::Mounted;
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::foundation::geometry::Rect;
 use flui_sdk::painting::styling::Color;
@@ -130,7 +131,9 @@ fn mount_with_scaffolds(scaffolds: Vec<Scaffold>) -> (Tester, ScaffoldMessengerH
 /// mounted, how many, and where, without downcasting to `SnackBarPresenter`.
 fn snack_bar_materials(t: &mut Tester) -> Vec<Rect> {
     t.frame()
-        .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation)
+        .read_all::<Mounted<RenderPhysicalModel>, f64>(|surface| {
+            surface.configuration().elevation()
+        })
         .into_iter()
         .filter(|(_, elevation)| *elevation == SNACK_BAR_ELEVATION)
         .map(|(surface, _)| surface.rect().expect("a laid-out snack bar"))
@@ -432,44 +435,12 @@ pub fn a_completion_panic_still_advances_the_accepted_snack_bar_queue() {
 /// A shown snack bar is a status message: one `Status` node a screen reader
 /// announces politely when it appears, carrying the bar's text.
 ///
-/// Stays on the widget harness: the window's tree (`Node`) has no live
-/// setting, so only the published AccessKit tree reads `Polite`.
 pub fn a_shown_snack_bar_is_announced_as_a_polite_status() {
-    use crate::common::{lay_out_animated, tight};
-    use flui_sdk::animation::Vsync;
-    use flui_sdk::view::environment::{MediaQuery, MediaQueryData, VsyncScope};
-
-    let vsync = Vsync::new();
-    let handle_slot: Rc<RefCell<Option<ScaffoldMessengerHandle>>> = Rc::new(RefCell::new(None));
-    let tree = MediaQuery::new(
-        MediaQueryData::default(),
-        Theme::new(
-            ThemeData::light(),
-            VsyncScope::new(
-                vsync.clone(),
-                ScaffoldMessenger::new(Column::new(vec![
-                    HandleProbe {
-                        slot: Rc::clone(&handle_slot),
-                    }
-                    .boxed(),
-                    Expanded::new(Scaffold::new().body(body_marker())).boxed(),
-                ])),
-            ),
-        ),
-    );
-    let mut laid = lay_out_animated(tree, tight(400.0, 1600.0), vsync);
-    let handle = handle_slot
-        .borrow()
-        .clone()
-        .expect("ScaffoldMessengerHandle must be published by ScaffoldMessenger");
-    laid.enable_semantics();
-    laid.pump_for(FRAME);
+    let (mut t, handle) = mount_with_scaffolds(vec![Scaffold::new().body(body_marker())]);
     let _controller = handle.show_snack_bar(SnackBar::new(Text::new("Saved")));
-    for _ in 0..(300 / 16 + 2) {
-        laid.pump_for(FRAME);
-    }
+    pump_ms(&mut t, 300);
 
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let tree = t.platform().accessibility_tree();
     let status = tree
         .find(flui_testing::a11y::Role::Status)
         .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
@@ -484,6 +455,7 @@ pub fn a_shown_snack_bar_is_announced_as_a_polite_status() {
         "the bar's text is announced\n{}",
         tree.describe()
     );
+    t.finish();
 }
 
 /// A snack bar at rest asks for no frame: once its entrance has settled,

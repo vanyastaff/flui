@@ -477,9 +477,27 @@ fn background_owner_pump_drains_before_polling_without_a_frame() {
 /// nothing and queues nothing, of that runtime or of another: it plans a turn a pace later,
 /// whether or not values are seen to wait. Once the code returned each turn frees a portion and
 /// plans the next, at an instant that stands however often the loop asks.
-/// Red-check: free where the delivery is only queued, and the other runtime's portion runs with
-/// the operation; look only at the runtimes that can be served now, and nothing is planned; answer
-/// the time of the question, and the answers differ.
+/// Red-check: free where the delivery is only queued, and the other runtime's portion runs with the
+/// operation.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -            if logical.drives_now() {
+/// +            if true {
+/// ```
+/// Red-check: look only at the runtimes that can be served now, and nothing is planned.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -        let next = if !logical.drives_now() {
+/// -            super::NextFreeing::Paced
+/// -        } else if to_free().is_empty() {
+/// +        let next = if to_free().is_empty() {
+/// ```
+/// Red-check: answer the time of the question, and the answers differ.
+/// ```diff
+/// src/app/runner/frame_pacing.rs
+/// -        self.next.get()
+/// +        self.next.get().map(|at| at.max(web_time::Instant::now()))
+/// ```
 fn what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns() {
     let _clear = OwnerHostClearGuard::arm();
     let of_a_value_a_turn = || {
@@ -556,6 +574,11 @@ fn what_waits_while_a_runtime_is_on_the_stack_is_freed_once_it_returns() {
 /// every other runtime without frames; that one is owed a turn, since the wake which gave this
 /// one may have been its own.
 /// Red-check: count only the runtimes that can be served now.
+/// ```diff
+/// src/app/runner/owner_dispatch.rs
+/// -        let on_the_stack = a_runtime_is_checked_out(|status| !status.frames_run);
+/// +        let on_the_stack = false;
+/// ```
 fn a_runtime_on_the_stack_is_owed_the_owners_turn() {
     let _clear = OwnerHostClearGuard::arm();
     let dispatcher = install_test_ui_runtime();

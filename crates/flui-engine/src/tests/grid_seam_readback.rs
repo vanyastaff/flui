@@ -330,11 +330,46 @@ fn moved(renderer: &HeadlessRenderer, draw: &dyn Fn(&mut Canvas), by: f64) -> Ve
 /// All of it lands on the rows
 /// the box lands on, so the picture is the one at the whole pixel the box's edges fit to.
 ///
-/// Red-check: of the engine's text route, leave the scaled position in `DeviceGrid::offset`, and
-/// from a half up the label stays a row above its place; hand `draw_box_shadow` the silhouette as
-/// recorded, and the shadow leaves a row of the box in part; drop `fitted_stroke`, and a frame's
-/// sides are drawn between rows; clip a layer to its bounds as recorded, and at a half it keeps the
-/// row whose centre lies on their edge.
+/// Red-check: of the engine's text route, leave the scaled position in
+/// `DeviceGrid::offset`, and from a half up the label stays a row above its
+/// place.
+/// ```diff
+/// src/record/batches/text/route.rs
+/// -                    whole: (whole_x, origin.y),
+/// -                    offset: (sx * position.x + fraction_x, 0.0),
+/// +                    whole: (whole_x, frame.whole()[1]),
+/// +                    offset: (sx * position.x + fraction_x, sy * position.y + frame.fraction()[1]),
+/// ```
+///
+/// Red-check: hand `draw_box_shadow` the silhouette as recorded, and the
+/// shadow leaves a row of the box in part.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -                EdgePlacement::DeviceGrid => state.fit_rrect_bounds(silhouette),
+/// +                EdgePlacement::DeviceGrid => silhouette,
+/// ```
+///
+/// Red-check: drop `fitted_stroke`, and a frame's sides are drawn between
+/// rows.
+/// ```diff
+/// src/record/batches/shapes.rs
+/// -            if let Some((centre, width)) = fitted_stroke(state, rect, paint.stroke_width) {
+/// +            if let Some((centre, width)) =
+/// +                fitted_stroke(state, rect, paint.stroke_width).filter(|_| false)
+/// +            {
+/// ```
+///
+/// Red-check: clip a layer to its bounds as recorded, and at a half it keeps
+/// the row whose centre lies on their edge.
+/// ```diff
+/// src/painter/layer.rs
+///      pub(crate) fn save_group(&mut self, bounds: Option<Rect<f64>>, composite: GroupComposite) {
+/// -        let region = self.composite_region(self.fitted(bounds));
+/// +        let region = self.composite_region(bounds);
+/// @@
+/// -            let result = ValidatedClip::rect(self.state.fit_rect_bounds(bounds))
+/// +            let result = ValidatedClip::rect(bounds)
+/// ```
 #[test]
 fn a_box_and_what_stands_on_it_move_by_whole_rows_together() {
     use flui_painting::paint::StrokeJoin;
@@ -441,8 +476,21 @@ fn a_box_and_what_stands_on_it_move_by_whole_rows_together() {
 /// it is red and the spread closes the hole, so the shadow shows only where it leaves the circle.
 /// Coverage laid over the same coverage adds a quarter at most.
 ///
-/// Red-check: record every silhouette with `EdgePlacement::DeviceGrid`, and the shadow leaves the
-/// disc of one colour; with `AsRecorded`, and it leaves the gradient.
+/// Red-check: record every silhouette with `EdgePlacement::DeviceGrid`, and
+/// the shadow leaves the disc of one colour.
+/// ```diff
+/// /crates/flui-painting/src/styling/box_decoration_paint.rs
+/// -            Silhouette::Circle(_) if decoration.gradient.is_none() => EdgePlacement::AsRecorded,
+/// +            Silhouette::Circle(_) if decoration.gradient.is_none() => EdgePlacement::DeviceGrid,
+/// ```
+///
+/// Red-check: record every silhouette with `EdgePlacement::AsRecorded`, and
+/// the shadow leaves the gradient.
+/// ```diff
+/// /crates/flui-painting/src/styling/box_decoration_paint.rs
+/// -            _ => EdgePlacement::DeviceGrid,
+/// +            _ => EdgePlacement::AsRecorded,
+/// ```
 #[test]
 fn an_inset_shadow_of_a_circle_ends_where_its_fill_does() {
     use flui_foundation::geometry::DevicePixelRatio;

@@ -1,5 +1,6 @@
 //! A rebuild a disposal at the end of a frame schedules is built in that frame.
 
+use flui_rendering::layout::Mounted;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -93,10 +94,10 @@ struct Column {
 
 impl RenderView for Column {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFlex;
+    type RenderObject = Mounted<RenderFlex>;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderFlex::column()
+        Mounted::new(RenderFlex::column())
     }
 
     fn update_render_object(

@@ -388,6 +388,9 @@ impl WidgetsLocalizations for German {
     fn back_button_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.back_button_label()
     }
+    fn open_navigation_menu_label(&self) -> &'static str {
+        DefaultWidgetsLocalizations.open_navigation_menu_label()
+    }
     fn radio_button_unselected_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.radio_button_unselected_label()
     }

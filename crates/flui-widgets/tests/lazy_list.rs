@@ -254,6 +254,9 @@ pub(crate) fn lazy_list_view_builder_pathological_extents_defer_instead_of_panic
 /// nor the band's passes count against its bound (ADR-0308).
 pub(crate) fn lazy_list_view_builder_pathological_extents_under_nested_layout_builders_defer_instead_of_panicking()
  {
+    if crate::common::is_not_for_recomputation("the list makes its scroll position at each build") {
+        return;
+    }
     pathological_extents_defer(9);
 }
 

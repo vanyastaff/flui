@@ -24,6 +24,7 @@ use rustc_hash::FxHasher;
 use super::border_band::BorderBand;
 use super::box_shadow::{BoxShadowSide, EdgePlacement};
 use super::command::{DrawCommand, DrawOp};
+use super::line_mesh::{DrawnLines, LineMark, LineMesh, LineStroke, LineWidth};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
@@ -272,6 +273,24 @@ impl<S: Sink> Fingerprint<S> {
 
     pub(crate) fn len(&mut self, len: usize) {
         self.0.write_usize(len);
+    }
+
+    /// The points of `mesh`, and the triangles where it has some.
+    fn line_mesh(&mut self, mesh: &LineMesh) {
+        if S::COMPARES {
+            // The allocation holds them, and none changes once it is made.
+            self.0.write_usize(mesh.address());
+            return;
+        }
+        self.len(mesh.points().len());
+        for &[x, y] in mesh.points() {
+            self.f32(x);
+            self.f32(y);
+        }
+        self.len(mesh.triangles().len());
+        for &corner in mesh.triangles() {
+            self.0.write_u32(corner);
+        }
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
@@ -648,6 +667,14 @@ impl<S: Sink> Fingerprint<S> {
             self.f32(glyph.x);
             self.f32(glyph.dy);
         }
+        self.bool(paragraph.turns.is_some());
+        if let Some(turns) = &paragraph.turns {
+            for turn in &turns.0 {
+                let (cos, sin) = turn.cos_sin();
+                self.f32(cos);
+                self.f32(sin);
+            }
+        }
     }
 
     fn stored(&mut self, payload: Option<&StoredPayload>) {
@@ -746,6 +773,31 @@ impl<S: Sink> Fingerprint<S> {
                     }
                 }
             }
+            StoredPayload::Lines(lines) => {
+                let DrawnLines { mesh, stroke } = lines.read();
+                let LineStroke { width, pattern } = stroke;
+                self.line_mesh(mesh);
+                self.tag(width);
+                match width {
+                    LineWidth::Local(width) | LineWidth::Physical(width) => self.f64(*width),
+                    LineWidth::PhysicalByScale(stops) => {
+                        self.len(stops.stops().len());
+                        for &(scale, width) in stops.stops() {
+                            self.f64(scale);
+                            self.f64(width);
+                        }
+                    }
+                }
+                self.0.write_u8(u8::from(pattern.is_some()));
+                if let Some(pattern) = pattern {
+                    self.f64(pattern.every());
+                    self.tag(&pattern.mark());
+                    if let LineMark::Dash(on) = pattern.mark() {
+                        self.f64(on);
+                    }
+                }
+            }
+            StoredPayload::Areas(areas) => self.line_mesh(areas.read().outline()),
             StoredPayload::Atlas(atlas) => {
                 let atlas = atlas.read();
                 self.len(atlas.sprites.len());
@@ -867,15 +919,36 @@ impl<S: Sink> Fingerprint<S> {
         }
         self.len(scene.instances().len());
         for inst in scene.instances() {
-            if S::COMPARES {
-                // A mesh never changes once built: its allocations name it, as
-                // an image's does.
-                self.0.write_usize(inst.mesh.vertices().as_ptr().addr());
-                self.0.write_usize(inst.mesh.indices().as_ptr().addr());
+            // Every field by its name, so that a new one does not compile until it is written.
+            let crate::scene3d::MeshInstance3d {
+                mesh,
+                material,
+                transform,
+                pose,
+                weights,
+            } = inst;
+            // A mesh never changes once built: its id names it, its joints, its targets and its colours, as an image's
+            // allocation names the image.
+            self.0.write_u64(if S::COMPARES {
+                mesh.id().get()
             } else {
-                self.0.write_u64(inst.mesh.content_hash());
+                mesh.content_hash()
+            });
+            self.matrix(transform);
+            self.tag(pose);
+            if let Some(pose) = pose {
+                self.len(pose.joint_count());
+                for part in pose.parts() {
+                    self.f32(part);
+                }
             }
-            self.matrix(&inst.transform);
+            self.tag(weights);
+            if let Some(weights) = weights {
+                self.len(weights.weights().len());
+                for &weight in weights.weights() {
+                    self.f32(weight);
+                }
+            }
             // Every field by its name, so that a new one does not compile until it is written.
             let crate::scene3d::PbrMaterial {
                 base_color,
@@ -891,8 +964,12 @@ impl<S: Sink> Fingerprint<S> {
                 occlusion_texture,
                 occlusion_strength,
                 alpha_mode,
+                wrap,
+                pixelated,
+                second_maps,
+                unlit,
                 double_sided,
-            } = &inst.material;
+            } = material;
             for &v in base_color {
                 self.f32(v);
             }
@@ -905,6 +982,10 @@ impl<S: Sink> Fingerprint<S> {
             if let crate::scene3d::AlphaMode::Cutout { cutoff } = alpha_mode {
                 self.f32(*cutoff);
             }
+            wrap.hash(&mut self.0);
+            self.bool(*pixelated);
+            second_maps.hash(&mut self.0);
+            self.bool(*unlit);
             self.bool(*double_sided);
             self.0.write_u32(surface_size.0);
             self.0.write_u32(surface_size.1);
@@ -1190,6 +1271,9 @@ impl<S: Sink> Fingerprint<S> {
             } => {
                 self.rect(rect);
                 self.paint(paint);
+            }
+            DrawOp::LineMesh { lines: _, color } | DrawOp::AreaMesh { areas: _, color } => {
+                self.color(*color);
             }
             DrawOp::Color { color, blend_mode } => {
                 self.color(*color);

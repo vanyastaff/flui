@@ -330,6 +330,7 @@ const OPEN_UNIONS: &[(&str, &str, &str)] = &[
     ("BuildCause", "src/perf.rs", "serde(other)"),
     ("ProcessFallback", "src/reload.rs", "serde(other)"),
     ("LogEntryKind", "src/log.rs", "serde(other)"),
+    ("WorkKind", "src/timeline.rs", "serde(other)"),
 ];
 
 /// The published versions that added a variant or a value before the check could see one (it

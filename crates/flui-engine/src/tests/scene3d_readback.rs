@@ -17,6 +17,8 @@ use flui_painting::{
 
 use flui_painting::pixels::compare_rgba8;
 
+use crate::painter::FramePainter;
+
 pub(super) fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let idx = ((y * width + x) * 4) as usize;
     [bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]]
@@ -153,7 +155,7 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
     }
     for time in &times {
         assert_ne!(time.label, "");
-        assert!(time.gpu > std::time::Duration::ZERO);
+        assert!(time.spent() > std::time::Duration::ZERO);
     }
 }
 
@@ -174,6 +176,10 @@ fn timestamps_written(renderer: &crate::HeadlessRenderer) -> bool {
 ///
 /// Red-check: drop `ring.arm_pass_scopes(armed)` from `slot_timestamps` and
 /// the first frame records no pass time.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -    ring.arm_pass_scopes(armed);
+/// ```
 #[test]
 fn a_renderer_armed_before_its_first_frame_times_that_frame() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -300,6 +306,43 @@ pub(super) fn render_160x100(
         .expect("the scene renders")
 }
 
+/// `scene` drawn over the whole of a 16 by 16 target that encodes `sRGB` itself.
+pub(super) fn render_16x16_on_srgb(scene: Scene3d) -> Vec<u8> {
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let (device, queue) = crate::tests::support::test_device_and_queue("Scene3d sRGB Device");
+    let mut painter =
+        FramePainter::with_shared_device(Arc::clone(&device), Arc::clone(&queue), format, (16, 16));
+    let (target, view) = crate::tests::support::create_sampleable_target(
+        &device,
+        "Scene3d Rgba8UnormSrgb target",
+        16,
+        16,
+        format,
+    );
+    let mut canvas = Canvas::new();
+    canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), scene);
+    let mut builder = SceneBuilder::new();
+    builder.add_picture(canvas.finish());
+    let scene = builder.build();
+
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::TRANSPARENT);
+    painter.begin_frame().expect("begin sRGB frame");
+    crate::layers::recorder::record_scene(
+        scene.version(),
+        None,
+        crate::record::cache::CachePolicy::Enabled,
+        &mut crate::layers::dispatcher::LayerDispatcher::new(&mut painter),
+    )
+    .expect("record sRGB Scene3d");
+    let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
+    painter
+        .render_to_texture(&target, &mut encoder)
+        .expect("render Scene3d on Rgba8UnormSrgb");
+    painter.submit_encoder(encoder).expect("submit sRGB");
+    painter.finish_frame();
+    crate::tests::support::readback_bytes(&device, &queue, &target, 16, 16)
+}
+
 /// A scene lit by nothing, so an instance shows its emissive radiance.
 pub(super) fn unlit(camera: Camera3d) -> Scene3d {
     Scene3d::new(camera)
@@ -332,6 +375,11 @@ pub(super) fn shaded_channel(radiance: f32) -> f32 {
 /// every batch in `Scene3dRecording::draw` (drop `positions.start` from
 /// `start`) and the second batch draws the first batch's instances, so the
 /// cells of odd parity show their neighbours' colours.
+/// ```diff
+/// src/replay/scene3d/recording.rs
+/// -        let start = self.instance_offset + u64::from(positions.start) * MESH_INSTANCE_SIZE;
+/// +        let start = self.instance_offset;
+/// ```
 #[test]
 fn a_thousand_instances_of_one_mesh_draw_what_a_thousand_meshes_draw() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -407,8 +455,21 @@ fn a_thousand_instances_of_one_mesh_draw_what_a_thousand_meshes_draw() {
 ///
 /// Red-check: route translucent batches into `painted_batches` in
 /// `fill_batches` and the overlap takes one colour and the two orders
-/// differ; clear the depth in `TranslucentTargets::accumulation` (`load:
-/// DEPTH_CLEAR`) and the translucent quads show through the opaque one.
+/// differ.
+/// ```diff
+/// src/replay/scene3d/recording.rs
+/// -                SurfaceKind::Translucent => &mut self.translucent_batches,
+/// +                SurfaceKind::Translucent => &mut self.painted_batches,
+/// ```
+/// Red-check: clear the depth in `TranslucentTargets::accumulation` and the
+/// translucent quads show through the opaque one.
+/// ```diff
+/// src/replay/scene3d/passes.rs
+///                  view: self.depth.clone(),
+///                  ops: wgpu::Operations {
+/// -                    load: wgpu::LoadOp::Load,
+/// +                    load: DEPTH_CLEAR,
+/// ```
 #[test]
 fn translucent_meshes_composite_through_wboit_whatever_their_order() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

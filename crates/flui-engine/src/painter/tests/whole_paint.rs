@@ -77,6 +77,25 @@ fn ramp() -> Shader {
 /// sharp; drop the whole branch from `FramePainter::draw_drrect` and the ring draws its fill under
 /// every paint; hand `PaintStyle::Fill` to `stroked_or_blurred_ring` there and the ring whose boxes
 /// cross strokes the outline of what is left of it.
+///
+/// ```diff
+/// src/painter/draw.rs
+/// -        if paint.mask_filter.is_some() && is_finite && arc_draws(rect, sweep_angle) {
+/// +        if false && paint.mask_filter.is_some() && is_finite && arc_draws(rect, sweep_angle) {
+/// ```
+///
+/// ```diff
+/// src/painter/draw.rs
+/// -        if is_stroke(paint) || paint.mask_filter.is_some() {
+/// +        if false && (is_stroke(paint) || paint.mask_filter.is_some()) {
+/// ```
+///
+/// ```diff
+/// src/painter/draw.rs
+/// -            if let Some(ring) = stroked_or_blurred_ring(&outer, &inner, paint.style) {
+/// +            let fill = flui_painting::paint::PaintStyle::Fill;
+/// +            if let Some(ring) = stroked_or_blurred_ring(&outer, &inner, fill) {
+/// ```
 #[test]
 fn an_arc_and_a_ring_draw_by_their_paint_as_their_paths_do() {
     let (device, queue) = test_device_and_queue();
@@ -176,6 +195,12 @@ fn an_arc_and_a_ring_draw_by_their_paint_as_their_paths_do() {
 ///
 /// Red-check: push the disc's instance as it is in `record_disc` whatever `anti_alias` says, and
 /// both hold partial pixels.
+///
+/// ```diff
+/// src/record/batches/shapes.rs
+/// -            Some(instance) => Self::push_rect_instance(target, state, instance.aliased()),
+/// +            Some(instance) => Self::push_rect_instance(target, state, instance),
+/// ```
 #[test]
 fn a_disc_without_anti_aliasing_has_a_hard_edge() {
     let (device, queue) = test_device_and_queue();

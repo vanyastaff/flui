@@ -171,18 +171,13 @@ pub(in crate::commands) fn printable(text: &impl Display) -> String {
     let text = text.to_string();
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() || turns_the_line(c) {
+        if flui_driver::untrusted_text::acts_on_text(c) {
             shown.extend(c.escape_default());
         } else {
             shown.push(c);
         }
     }
     shown
-}
-
-/// Whether `c` changes the direction of the text after it, which shows a line as another.
-fn turns_the_line(c: char) -> bool {
-    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 impl Codegen {

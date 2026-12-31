@@ -134,9 +134,13 @@ fn red(pixels: &[u8], x: usize, y: usize) -> i32 {
 /// [`TOLERANCE`] of the convolution computed here, and the penumbra reaches
 /// up and left of the star as far as down and right.
 ///
-/// Red-check: the path-fill fallback this replaced drew up to eight
-/// unblurred copies shifted down and right, so the upper-left penumbra
-/// stayed white and the comparison failed there.
+/// Red-check: cast the shadow with no offset in `DrawBatcher::draw_shadow`,
+/// and the pixels miss the convolution moved half an elevation down.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -                offset: elevation_offset(blur),
+/// +                offset: [0.0, 0.0],
+/// ```
 #[test]
 fn a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -183,10 +187,36 @@ fn a_star_shadow_matches_a_gaussian_convolution_in_every_quadrant() {
 /// pixel, its corners included, since both are the separable convolution
 /// (ADR-0479, ADR-0428).
 ///
-/// Red-check: change the path shadow's sigma, offset or alpha in
-/// `DrawBatcher::draw_shadow` and the two differ; blur the analytic
-/// rectangle by its distance to the edge and they part within three sigma of
-/// each corner.
+/// Red-check: double the path shadow's sigma in `DrawBatcher::draw_shadow`,
+/// and the two differ.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -        let Some(blur) = state.carried_blur(f64::from(elevation)) else {
+/// +        let Some(blur) = state.carried_blur(2.0 * f64::from(elevation)) else {
+///              return;
+/// ```
+///
+/// Red-check: cast it with no offset there, and they differ.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -                offset: elevation_offset(blur),
+/// +                offset: [0.0, 0.0],
+/// ```
+///
+/// Red-check: cast it in half of the colour's alpha there, and they differ.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -            .with_opacity(f64::from(color.opacity()) * 0.32)
+/// +            .with_opacity(f64::from(color.opacity()) * 0.5)
+/// ```
+///
+/// Red-check: blur the analytic rectangle by its nearer side alone, and they
+/// part at its corners.
+/// ```diff
+/// src/shaders/effects/shadow.wgsl
+/// -    return 0.25 * along_x * along_y;
+/// +    return 0.5 * min(along_x, along_y);
+/// ```
 #[test]
 fn a_rectangle_spelled_as_lines_shadows_like_the_analytic_rectangle() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -325,8 +355,13 @@ fn furthest(drawn: &[u8], expected: &[f64]) -> f64 {
 /// A path under a blur narrower than a pixel is the exact coverage of its silhouette, blurred:
 /// its edges do not show the pixel grid, upright, turned, scaled and mirrored.
 ///
-/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and the mask of triangles,
-/// whose texel is all or nothing, is over fifty levels off.
+/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and the
+/// mask of triangles, whose texel is all or nothing, is over fifty levels off.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -            .tiles(path, paint, scale, state.max_scale())?;
+/// +            .tiles(path, paint, scale, state.max_scale()).filter(|_| false)?;
+/// ```
 #[test]
 fn a_narrow_blur_of_a_path_softens_its_exact_coverage() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -360,8 +395,13 @@ fn a_narrow_blur_of_a_path_softens_its_exact_coverage() {
 /// The styles that mix the blur with the silhouette mix it with the exact coverage: an edge they
 /// keep sharp does not show the pixel grid either.
 ///
-/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and the solid style is over a
-/// hundred levels off.
+/// Red-check: refuse every path in `DrawBatcher::tiled_silhouette`, and the
+/// solid style is over a hundred levels off.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -            .tiles(path, paint, scale, state.max_scale())?;
+/// +            .tiles(path, paint, scale, state.max_scale()).filter(|_| false)?;
+/// ```
 #[test]
 fn a_blur_style_mixes_with_the_exact_coverage() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -404,7 +444,12 @@ fn a_blur_style_mixes_with_the_exact_coverage() {
 /// A paint without anti-aliasing keeps the mask of whole pixels: under a blur too narrow to reach
 /// a neighbour each pixel is the star or is not.
 ///
-/// Red-check: leave the tiles of a paint without anti-aliasing smooth in `PathCache::tiles`.
+/// Red-check: leave the tiles of a paint without anti-aliasing smooth in
+/// `PathCache::tiles`.
+/// ```diff
+/// src/record/path_cache.rs
+/// -                        tiles.harden();
+/// ```
 #[test]
 fn a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels() {
     if crate::tests::support::renderer_or_skip().is_none() {
@@ -429,8 +474,14 @@ fn a_blurred_path_without_anti_aliasing_is_cut_from_whole_pixels() {
 /// A blur wide enough to make the texel of its mask two pixels wide has tiles cut for that texel:
 /// a box whose sides split texels keeps its width.
 ///
-/// Red-check: cut the tiles for a device pixel in `DrawBatcher::tiled_silhouette`, and the middle
-/// of the box is ten levels too bright.
+/// Red-check: cut the tiles for a device pixel in
+/// `DrawBatcher::tiled_silhouette`, and the middle of the box is ten levels
+/// too bright.
+/// ```diff
+/// src/record/batches/shadows.rs
+/// -        let texel = ShadowTile::texel_of(blur);
+/// +        let texel = [1.0_f64; 2];
+/// ```
 #[test]
 fn a_mask_of_wide_texels_holds_the_share_of_each_the_path_covers() {
     if crate::tests::support::renderer_or_skip().is_none() {

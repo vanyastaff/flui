@@ -51,6 +51,8 @@ const SEEDS: u64 = 600;
 const CARELESS: std::ops::Range<u64> = SEEDS..SEEDS + 200;
 /// The runs over a column of [`ROWS`] subtrees, which a paint steps over by blocks (ADR-0490 §5).
 const LONG: std::ops::Range<u64> = CARELESS.end..CARELESS.end + 200;
+/// The runs over such a column whose rows are painted in spaces of their own at times (ADR-0622 §5).
+const APART: std::ops::Range<u64> = LONG.end..LONG.end + 200;
 const ROWS: usize = 40;
 const FRAMES: usize = 14;
 
@@ -111,6 +113,9 @@ struct Model {
     rng: Lcg,
     /// Whether a strip may draw outside the bound it states.
     careless: bool,
+    /// Whether it is a column of [`ROWS`] subtrees.
+    long: bool,
+    paints: &'static [Paints],
 }
 
 /// How a [`Kind::Column`] paints its rows.
@@ -123,6 +128,10 @@ enum Paints {
     InScopes,
     /// Rows 8 to 30 alone.
     Some,
+    /// Each row in a space of its own.
+    Apart,
+    /// Each second row in a space of its own.
+    SomeApart,
     /// The last row first.
     Reversed,
 }
@@ -132,6 +141,16 @@ const PAINTS: [Paints; 5] = [
     Paints::Twice,
     Paints::InScopes,
     Paints::Some,
+    Paints::Reversed,
+];
+
+/// How the columns of an [`APART`] run paint. A boundary in a row painted twice keeps its last place.
+const PAINTS_APART: [Paints; 6] = [
+    Paints::Once,
+    Paints::Apart,
+    Paints::SomeApart,
+    Paints::InScopes,
+    Paints::Twice,
     Paints::Reversed,
 ];
 
@@ -157,6 +176,11 @@ fn column(pitch: f64, paints: Paints) -> Column {
                 ctx.with_clip_rect(half, Clip::HardEdge, |ctx| paint(ctx, 20..count));
             }
             Paints::Some => paint(ctx, 8..30),
+            Paints::Apart => (0..count).for_each(|row| ctx.paint_child_in_own_space(row)),
+            Paints::SomeApart => (0..count).for_each(|row| match row % 2 {
+                0 => ctx.paint_child_in_own_space(row),
+                _ => ctx.paint_child(row),
+            }),
             Paints::Reversed => ctx.paint_children_reverse(),
         }
     })
@@ -201,6 +225,7 @@ fn strip(rise: f64, stated: Option<f64>) -> Strip {
         sunk: 0.0,
         anchored: false,
         flood: false,
+        ruled: false,
         clipped: false,
         fails: false,
         by_ratio: false,
@@ -209,15 +234,21 @@ fn strip(rise: f64, stated: Option<f64>) -> Strip {
 }
 
 impl Model {
-    /// A window over three random subtrees, item 0; in a [`LONG`] run, over a column of small ones.
+    /// A window over three random subtrees, item 0; in a [`LONG`] or [`APART`] run, over a column of small ones.
     fn new(seed: u64) -> Self {
         let mut model = Self {
             items: Vec::new(),
             rng: Lcg(seed),
             careless: CARELESS.contains(&seed),
+            long: seed >= LONG.start,
+            paints: if APART.contains(&seed) {
+                &PAINTS_APART
+            } else {
+                &PAINTS
+            },
         };
         let root = model.push(Kind::Window { scroll: 0.0 });
-        if LONG.contains(&seed) {
+        if model.long {
             let column = model.push(Kind::Column {
                 pitch: 20.0,
                 paints: Paints::Once,
@@ -335,6 +366,7 @@ impl Model {
             Kind::Strip { rise, stated } => box_node(strip(*rise, *stated)),
             Kind::Fill => box_node(Strip {
                 flood: true,
+                ruled: false,
                 clipped: true,
                 ..strip(0.0, None)
             }),
@@ -568,7 +600,8 @@ impl Retained {
             .model
             .pick(|item| matches!(item.kind, Kind::Column { .. }))?;
         let pitch = self.model.one_of(PITCHES);
-        let paints = PAINTS[self.model.rng.next(PAINTS.len())];
+        let of = self.model.paints;
+        let paints = of[self.model.rng.next(of.len())];
         self.model.items[item].kind = Kind::Column { pitch, paints };
         update_render_object::<Column>(&mut self.owner, self.model.live(item), |live| {
             *live = column(pitch, paints);
@@ -850,7 +883,7 @@ fn a_retained_scene_is_a_fresh_one_after_random_edits() {
         .map(|item| &*Box::leak(format!("item {item}").into_boxed_str()))
         .collect();
     let (mut hidden, mut boundaries) = (0, 0);
-    for seed in 0..LONG.end {
+    for seed in 0..APART.end {
         let mut retained = Retained::mount(seed, labels.clone());
         for frame in 0..FRAMES {
             let (fresh_seen, fresh) = retained.afresh();

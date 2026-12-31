@@ -46,6 +46,9 @@ macro_rules! kind {
     ($verb:ident overlay) => {
         hold::Overlay
     };
+    ($verb:ident emulation) => {
+        hold::Emulation
+    };
     ($verb:ident dialog) => {
         hold::Dialog
     };

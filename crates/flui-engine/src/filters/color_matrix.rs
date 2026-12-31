@@ -1,66 +1,104 @@
-//! Per-pixel color-matrix filter pass: applies a 5×4 color matrix to a
-//! premultiplied offscreen, writing the filtered result into a target its
-//! caller binds.
-//!
-//! ## Correctness contract
-//!
-//! - The source texture is premultiplied RGBA.
-//! - The matrix operates on straight (un-premultiplied) RGBA — the WGSL shader
-//!   unpremultiplies, applies the matrix, clamps to `[0, 1]` per channel, and
-//!   re-premultiplies before writing.  This is bit-identical to
-//!   [`flui_painting::paint::ColorMatrix::apply`] on the straight color.
-//! - The output texture is rendered with `LoadOp::Clear(TRANSPARENT)` so
-//!   pixels outside the viewport are transparent.
-//! - `BlendState::REPLACE` is used; the GPU must not re-blend the result.
-//!
-//! ## Targets
-//!
-//! The source is bound as a texture and the target is the render attachment
-//! the frame graph bound to the pass: an image filter's pass or a step of a
-//! layer's filter chain (ADR-0429). The two are distinct textures.
+//! The pass that runs a matrix of colours over each texel, for a step of a filter chain that no quad applies.
 
-use bytemuck::cast_slice;
+use bytemuck::{Pod, Zeroable, bytes_of};
 use flui_painting::paint::ColorMatrix;
 
-pub(crate) use pipeline::ColorMatrixPipeline;
-use pipeline::color_matrix_uniform_from_values;
-
 use crate::{
-    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
-    graph::PassTarget,
+    device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
+    filters::sheet::{Between, StepDraw},
+    record::image_source::columns_of,
     resources::uniform_pool::UniformPool,
 };
 
-mod generated;
-mod pipeline;
+/// Matches `ColorMatrixUniforms` in `shaders/effects/color_matrix.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct ColorMatrixUniforms {
+    matrix: [[f32; 4]; 4],
+    offset: [f32; 4],
+    shift: [i32; 2],
+    _pad: [u32; 2],
+}
 
-/// Apply a 5×4 color matrix to `source`, writing filtered premultiplied RGBA
-/// into `target`.
-///
-/// The matrix is row-major:
-/// `[r0..r3, off_r,  g0..g3, off_g,  b0..b3, off_b,  a0..a3, off_a]`.
-pub(crate) fn apply_color_matrix(
+const _COLOR_MATRIX_LAYOUT_CHECK: () = {
+    assert!(std::mem::size_of::<ColorMatrixUniforms>() == 96);
+    assert!(std::mem::offset_of!(ColorMatrixUniforms, offset) == 64);
+    assert!(std::mem::offset_of!(ColorMatrixUniforms, shift) == 80);
+};
+
+/// Render pipeline of the pass.
+#[derive(Clone)]
+pub(crate) struct ColorMatrixPipeline {
+    pipeline: wgpu::RenderPipeline,
+    layout: GroupLayout,
+}
+
+impl ColorMatrixPipeline {
+    /// Build the pipeline for `surface_format`.
+    pub(crate) fn new(gpu: PipelineDevice<'_>, surface_format: wgpu::TextureFormat) -> Self {
+        let layout = gpu.bind_group_layout(
+            "Color Matrix Bind Group Layout",
+            &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            ColorMatrixUniforms,
+                        >()
+                            as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        );
+        let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
+            gpu,
+            crate::filters::pass::FullscreenPipelineSpec {
+                label: "Color Matrix Pipeline",
+                bind_group_layouts: &[Some(&layout)],
+                shader: crate::shaders::COLOR_MATRIX,
+                surface_format,
+                constants: &[],
+            },
+        );
+        Self { pipeline, layout }
+    }
+}
+
+/// The pass that runs `matrix` over each texel of a premultiplied texture, where its textures are shared
+/// `between` tiles.
+pub(super) fn draw<'a>(
     matrix: &ColorMatrix,
-    source: &wgpu::TextureView,
-    target: &PassTarget,
-    pipeline: &ColorMatrixPipeline,
+    between: Option<Between>,
+    pipeline: &'a ColorMatrixPipeline,
     uniform_pool: &mut UniformPool,
-    device: &wgpu::Device,
-    encoder: &mut crate::device::encoder::FrameEncoder,
-) {
-    let uniform = color_matrix_uniform_from_values(*matrix.values());
-    encode_single_source_filter(
-        SingleSourceFilterPass {
-            label: "Color Matrix Filter Pass",
-            pipeline: &pipeline.pipeline,
-            bind_group_layout: &pipeline.bind_group_layout,
-            sampler: &pipeline.sampler,
-            uniform_bytes: cast_slice(&[uniform]),
-            source,
-            target,
-        },
-        uniform_pool,
-        device,
-        encoder,
-    );
+) -> StepDraw<'a> {
+    let (matrix, offset) = columns_of(matrix);
+    let uniforms = ColorMatrixUniforms {
+        matrix,
+        offset,
+        shift: between.map_or([0; 2], Between::shift),
+        _pad: [0; 2],
+    };
+    StepDraw {
+        label: "Color Matrix Pass",
+        pipeline: &pipeline.pipeline,
+        layout: &pipeline.layout,
+        uniforms: uniform_pool.alloc(bytes_of(&uniforms)),
+        sampler: None,
+        lookup: None,
+    }
 }

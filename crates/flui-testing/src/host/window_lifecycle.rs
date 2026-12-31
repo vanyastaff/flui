@@ -909,6 +909,9 @@ impl HeadlessHost {
     pub(super) fn close_presentation(&mut self, id: PresentationId) -> bool {
         let address = self.address(id);
         let mut first = FirstPanic::new();
+        if self.open.len() == 1 && self.is_open(HeadlessWindowId(id)) {
+            self.end_activity(&mut first);
+        }
         if self.is_open(HeadlessWindowId(id)) {
             self.close_native_views(HeadlessWindowId(id), &mut first);
         }

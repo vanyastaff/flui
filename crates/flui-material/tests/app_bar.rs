@@ -6,13 +6,20 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_material::{AppBar, Theme, ThemeData};
+use flui_material::{AppBar, Drawer, Scaffold, SliverAppBar, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
+
 use flui_protocol::wire::Role;
+use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::geometry::Size;
+use flui_sdk::geometry::EdgeInsets;
+use flui_sdk::platform::SystemPreferences;
+use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{PageHandle, Restore, Routable, Router, RouterHandle, Text};
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_sdk::widgets::{
+    CustomScrollView, PageHandle, Restore, Routable, Router, RouterHandle, Text,
+};
+use flui_testing::scenario::{AuditRule, TestWindow, Tester, WindowSpec, find};
 
 // ── Implied leading: a BackButton synthesized when the route can pop ──
 //
@@ -38,7 +45,7 @@ enum Screen {
 /// page has no layout, so it contributes none.
 fn leading_icon_buttons(t: &mut Tester) -> usize {
     t.frame()
-        .render_all::<RenderPhysicalModel>()
+        .render_all::<Mounted<RenderPhysicalModel>>()
         .iter()
         .filter(|surface| surface.size == Some(Size::new(40.0, 40.0)))
         .count()
@@ -274,4 +281,319 @@ pub fn the_title_announces_as_a_level_one_heading() {
     assert_eq!(heading.name.as_deref(), Some("Inbox"), "{heading:?}");
     assert_eq!(heading.level, Some(1), "{heading:?}");
     t.finish();
+}
+
+/// The title takes one line, whose height grows with the user's text scale and never past the
+/// toolbar, which stands as high at every scale: 28 of a 56 px bar at the authored size, 56 at
+/// twice and still at three times. It stays the same element as the scale passes the limit, and one
+/// longer than its room ends at an ellipsis on that line.
+pub fn a_title_grows_with_the_text_and_stays_on_one_line_in_the_bar() {
+    use flui_sdk::widgets::Column;
+
+    let long = "Invoices of every customer since the beginning of the year";
+    for title in ["Inbox", long] {
+        for (toolbar_height, lines) in [
+            (56.0, [(1.0, 28.0), (1.5, 42.0), (2.0, 56.0), (3.0, 56.0)]),
+            (70.0, [(1.0, 28.0), (1.5, 42.0), (2.0, 56.0), (3.0, 70.0)]),
+        ] {
+            let bar = AppBar::new()
+                .toolbar_height(toolbar_height)
+                .title(Text::new(title));
+            let mut t = Tester::mount_in(
+                Theme::new(ThemeData::light(), Column::new((bar,))),
+                TestWindow::new(WindowSpec::new(400, 120)),
+            );
+            let mounted = t.read(&find::text(title)).id;
+            for (scale, line) in lines {
+                let preferences = SystemPreferences::default().with_text_scale(scale);
+                t.platform()
+                    .set_system_preferences(preferences.expect("a scale a system offers"));
+                t.settle();
+                // An ellipsis says that the long title goes on: a clipped one would be a finding.
+                t.audit(&[AuditRule::TextCut, AuditRule::ContentOverflow]);
+                let shown = t.rect(&find::text(title));
+                let case = format!("{title:?} at {scale} in {toolbar_height}: {shown:?}");
+                // A line is a whole number of the device's pixels at most away from its own height.
+                assert!((shown.height - line).abs() < 1.0, "{case}");
+                assert!(shown.height <= toolbar_height, "{case}");
+                assert!(shown.x + shown.width <= 400.0 - 16.0, "{case}");
+                assert_eq!(t.read(&find::text(title)).id, mounted, "{case}");
+            }
+            t.finish();
+        }
+    }
+}
+
+/// The title at three times the text in `media`, under a bar `toolbar_height` high in a 400 px window.
+fn a_title_at(media: MediaQueryData, toolbar_height: f64, title: impl IntoView) -> Tester {
+    let bar = AppBar::new().toolbar_height(toolbar_height).title(title);
+    Tester::mount_in(
+        MediaQuery::new(
+            media,
+            Theme::new(ThemeData::light(), flui_sdk::widgets::Column::new((bar,))),
+        ),
+        TestWindow::new(WindowSpec::new(400, 200)),
+    )
+}
+
+/// A phone's system answers each size by itself, where no one factor says how large the text is: the
+/// title stops at the toolbar's height all the same. A bar lower than a line of the title as authored
+/// shows it as authored, whichever way the text is sized.
+pub fn a_title_stops_at_the_toolbar_however_the_text_is_sized() {
+    use flui_sdk::foundation::{TextScaleProfile, TextSize, TextSizeRequest};
+    use flui_sdk::painting::TextSizing;
+
+    let size = |size| TextSize::try_new(size).expect("a size");
+    let answers = |factor: f64| {
+        let request = TextSizeRequest {
+            size: size(22.0),
+            profile: TextScaleProfile::Title3,
+        };
+        TextSizing::exact([(request, size(22.0 * factor))]).expect("one answer")
+    };
+    let linear = |factor| TextSizing::linear(factor).expect("a factor");
+    let width = |sizing: TextSizing, toolbar_height| {
+        let media = MediaQueryData {
+            text_sizing: sizing,
+            ..MediaQueryData::default()
+        };
+        let mut t = a_title_at(media, toolbar_height, Text::new("Inbox"));
+        let shown = t.rect(&find::text("Inbox"));
+        t.finish_unchecked("a bar lower than its title is what the test asks for");
+        shown.width
+    };
+    let authored = width(TextSizing::fixed(), 56.0);
+    for (sizing, toolbar_height, larger) in [
+        (answers(1.5), 56.0, 1.5),
+        (answers(3.0), 56.0, 2.0),
+        (answers(3.0), 20.0, 1.0),
+        (linear(3.0), 56.0, 2.0),
+        (linear(3.0), 20.0, 1.0),
+    ] {
+        let case = format!("{sizing:?} in {toolbar_height}");
+        let shown = width(sizing, toolbar_height);
+        assert!((shown - authored * larger).abs() < 1.0, "{case}: {shown}");
+    }
+}
+
+/// The bar keeps the title clear of the top inset, so the title is told of none: a `SafeArea` in it
+/// takes no more of the toolbar, whether the text has passed the limit or not.
+pub fn a_title_is_told_of_no_inset_the_bar_took() {
+    use flui_sdk::painting::TextSizing;
+    use flui_sdk::widgets::SafeArea;
+
+    for factor in [1.0, 3.0] {
+        let media = MediaQueryData {
+            view_padding: EdgeInsets::new(24.0, 0.0, 0.0, 0.0),
+            text_sizing: TextSizing::linear(factor).expect("a factor"),
+            ..MediaQueryData::default()
+        };
+        let mut plain = a_title_at(media.clone(), 56.0, Text::new("Inbox"));
+        let expected = plain.rect(&find::text("Inbox"));
+        plain.finish();
+        let mut t = a_title_at(media, 56.0, SafeArea::new(Text::new("Inbox")));
+        assert_eq!(t.rect(&find::text("Inbox")), expected, "at {factor}");
+        t.finish();
+    }
+}
+
+/// The clock over an app bar is seen on the bar's own background, whatever the theme: the bar
+/// names dark icons or light ones, and a background one sees through is that of the theme's surface.
+pub fn the_bar_names_the_icons_seen_on_its_background() {
+    use flui_objects::RenderAnnotatedRegion;
+    use flui_sdk::painting::styling::Color;
+    use flui_sdk::platform::SystemUiOverlayStyle::{self, Dark, Light};
+    use flui_sdk::rendering::layout::Mounted;
+
+    let deep = Color::rgb(0x31, 0x1b, 0x92);
+    for (theme, background, icons) in [
+        (ThemeData::light as fn() -> ThemeData, None, Dark),
+        (ThemeData::dark, None, Light),
+        (ThemeData::light, Some(deep), Light),
+        (ThemeData::dark, Some(Color::WHITE), Dark),
+        (ThemeData::light, Some(Color::TRANSPARENT), Dark),
+        (ThemeData::dark, Some(Color::TRANSPARENT), Light),
+    ] {
+        let mut bar = AppBar::new().title(Text::new("Inbox"));
+        if let Some(background) = background {
+            bar = bar.background_color(background);
+        }
+        let mut t = Tester::mount_in(
+            Theme::new(theme(), bar),
+            TestWindow::new(WindowSpec::new(400, 64)),
+        );
+        let named = t
+            .frame()
+            .read_all(|region: &Mounted<RenderAnnotatedRegion>| {
+                region
+                    .configuration()
+                    .value()
+                    .downcast_ref::<SystemUiOverlayStyle>()
+                    .copied()
+            });
+        let named: Vec<_> = named
+            .into_iter()
+            .map(|(at, style)| (at.size, style))
+            .collect();
+        assert_eq!(
+            named,
+            [(Some(Size::new(400.0, 64.0)), Some(icons))],
+            "over {background:?}"
+        );
+        t.finish();
+    }
+}
+
+/// A page that has a picture under the bar names the icons itself, on a sliver bar too.
+pub fn a_page_names_the_icons_over_its_picture() {
+    use flui_material::SliverAppBar;
+    use flui_objects::RenderAnnotatedRegion;
+    use flui_sdk::platform::SystemUiOverlayStyle;
+    use flui_sdk::rendering::layout::Mounted;
+    use flui_sdk::widgets::CustomScrollView;
+
+    let light = SystemUiOverlayStyle::Light;
+    let bars = [
+        AppBar::new().system_overlay_style(light).boxed(),
+        CustomScrollView::new(vec![
+            SliverAppBar::new().system_overlay_style(light).boxed(),
+        ])
+        .boxed(),
+    ];
+    for bar in bars {
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), bar),
+            TestWindow::new(WindowSpec::new(400, 200)),
+        );
+        let named = t
+            .frame()
+            .read_all(|region: &Mounted<RenderAnnotatedRegion>| {
+                region
+                    .configuration()
+                    .value()
+                    .downcast_ref::<SystemUiOverlayStyle>()
+                    .copied()
+            });
+        let named: Vec<_> = named.into_iter().map(|(_, style)| style).collect();
+        assert_eq!(named, [Some(light)]);
+        t.finish();
+    }
+}
+
+/// A page whose scaffold has the drawers named, each with a line of text, under `bar`.
+#[derive(Clone, StatelessView)]
+struct Drawers {
+    start: bool,
+    end: bool,
+    bar: AppBar,
+}
+
+impl StatelessView for Drawers {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let mut scaffold = Scaffold::new().app_bar(self.bar.clone());
+        if self.start {
+            scaffold = scaffold.drawer(Drawer::new().child(Text::new("Start")));
+        }
+        if self.end {
+            scaffold = scaffold.end_drawer(Drawer::new().child(Text::new("End")));
+        }
+        Theme::new(ThemeData::light(), scaffold)
+    }
+}
+
+/// A bar shows a menu button at its start for the scaffold's drawer and, with no actions of its
+/// own, one at its end for the end drawer. Each opens its drawer, and goes with it.
+pub fn a_bar_implies_a_button_for_each_drawer_of_its_scaffold() {
+    let page = |start, end, bar| Drawers { start, end, bar };
+    let bar = || AppBar::new().title(Text::new("Title"));
+    let menus = |t: &mut Tester| -> Vec<flui_protocol::tree::Rect> {
+        let found = t.find_all(&find::button("Open navigation menu").all());
+        found
+            .iter()
+            .map(|found| found.node.surface_rect.expect("a button has a place"))
+            .collect()
+    };
+    let mount = |page| Tester::mount_in(page, TestWindow::new(WindowSpec::new(400, 600)));
+
+    // The same bar, so that only the scaffold's news of its drawers can rebuild it.
+    let kept = bar();
+    let mut t = mount(page(false, false, kept.clone()));
+    assert_eq!(menus(&mut t), []);
+    t.replace_root(page(true, true, kept.clone()));
+    t.pump();
+    let shown = menus(&mut t);
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0].x < 56 && shown[1].x > 340, "{shown:?}");
+    t.replace_root(page(false, true, kept));
+    t.pump();
+    assert_eq!(menus(&mut t), [shown[1]]);
+    t.finish();
+
+    for (start, end, opened) in [(true, false, "Start"), (false, true, "End")] {
+        let mut t = mount(page(start, end, bar()));
+        assert!(
+            t.find_all(&find::text(opened).all()).is_empty(),
+            "{opened} is closed"
+        );
+        t.tap(&find::button("Open navigation menu"));
+        t.settle();
+        let _shown = t.read(&find::text(opened));
+        t.finish();
+    }
+
+    let quiet = [
+        bar()
+            .automatically_imply_leading(false)
+            .automatically_imply_actions(false),
+        bar()
+            .leading(Text::new("Leading"))
+            .actions(vec![Text::new("Action").boxed()]),
+    ];
+    for bar in quiet {
+        let mut t = mount(page(true, true, bar));
+        assert_eq!(menus(&mut t), []);
+        t.finish();
+    }
+
+    for implied in [true, false] {
+        let bar = SliverAppBar::new().automatically_imply_actions(implied);
+        let page = Scaffold::new()
+            .end_drawer(Drawer::new())
+            .body(CustomScrollView::new((bar,)));
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), page),
+            TestWindow::new(WindowSpec::new(400, 600)),
+        );
+        assert_eq!(menus(&mut t).len(), usize::from(implied));
+        t.finish();
+    }
+}
+
+/// On a page that can pop, the drawer's button stands where the way back would; an end drawer's
+/// stands at the other end and leaves it.
+pub fn a_drawers_button_takes_the_place_of_the_way_back() {
+    for (start, end, names) in [
+        (false, false, ["Back"].as_slice()),
+        (true, false, &["Open navigation menu"]),
+        (false, true, &["Back", "Open navigation menu"]),
+    ] {
+        let page = Drawers {
+            start,
+            end,
+            bar: AppBar::new().title(Text::new("Title")),
+        };
+        let pages = move |_: &Screen, _: &dyn BuildContext| page.clone().boxed();
+        let stack = Restore::new(vec![Screen::Home, Screen::Details]);
+        let mut t = Tester::mount_in(
+            Router::new(Screen::Home, pages).restore(stack),
+            TestWindow::new(WindowSpec::new(400, 600)),
+        );
+        t.settle();
+        let shown: Vec<_> = ["Back", "Open navigation menu"]
+            .into_iter()
+            .filter(|name| !t.find_all(&find::button(*name).all()).is_empty())
+            .collect();
+        assert_eq!(shown, names, "start {start}, end {end}");
+        t.finish();
+    }
 }

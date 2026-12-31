@@ -119,11 +119,14 @@ pub use alignment::{Alignment, AlignmentDirectional, AlignmentGeometry};
 pub use box_fit::{BoxFit, BoxShape, FittedSizes};
 pub use canvas::{Canvas, Measured, MeasuringCanvas, Recorded, RecordingCanvas};
 pub use display_list::{
-    BlurSigma, BorderBand, BoxShadowSide, CommandValues, DamageExtent, DisplayList, DrawCommand,
-    DrawCommandBuf, DrawCommands, DrawOp, EdgePlacement, FontBlob, FontFace, GlyphFill,
-    GridPlacement, ImageNineSlicePlacement, ImageRegionPlacement, Letters, NestedRRects, Payload,
+    AreaMesh, AreaMeshBuilder, AreaMeshError, BlurSigma, BorderBand, BoxShadowSide, CommandValues,
+    DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp, DrawnLines,
+    EdgePlacement, FontBlob, FontFace, GlyphFill, GlyphTurn, GridPlacement,
+    ImageNineSlicePlacement, ImageRegionPlacement, Letters, LineMark, LineMesh, LineMeshBuilder,
+    LineMeshError, LinePattern, LinePatternError, LineStroke, LineWidth, NestedRRects, Payload,
     PayloadId, PlacedGradient, RefusedOps, ShapedGlyph, ShapedParagraph, ShapedRun,
-    SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
+    SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh, WeakLineMesh, WidthStops,
+    WidthStopsError,
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;
@@ -133,8 +136,9 @@ pub use text_layout::{
     SystemFallback, TextContext, TextLayoutError, TextLayoutResult,
 };
 pub use text_painter::{
-    Invalidation, LineLayouts, LongTextPainter, RetiredTextSizingCohort, TextConstraints,
-    TextMeasurement, TextMeasurementError, TextPainter, TextPreparationPendingError,
-    TextResolvedSize, TextSizing, TextSizingAdmission, TextSizingAdmissionError, TextSizingCohort,
-    TextSizingConflict, TextSizingKind, TextSizingSource,
+    Invalidation, LineLayouts, LinesMemo, LongTextPainter, RetiredTextSizingCohort,
+    TextConstraints, TextMeasurement, TextMeasurementError, TextPainter,
+    TextPreparationPendingError, TextResolvedSize, TextSizing, TextSizingAdmission,
+    TextSizingAdmissionError, TextSizingCohort, TextSizingConflict, TextSizingKind,
+    TextSizingSource,
 };

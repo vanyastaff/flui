@@ -69,8 +69,9 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
 use flui_foundation::Listenable;
-use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Size, Vec2};
 use flui_foundation::panic::FirstPanic;
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::{PipelineOwner, WeakPipelineCell};
@@ -80,9 +81,11 @@ use flui_view::{
     BoxedView, BuildContext, Child, EventContext, IntoView, LifecycleContext, ViewExt, ViewState,
 };
 
+use crate::interaction::ContactAdmission;
 use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
-    FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
+    FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance, reveal_distance_clear_by,
+    room_under,
 };
 use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
@@ -259,6 +262,12 @@ pub struct Scrollable {
     /// Set when a control scrolls its own content through this scrollable: see
     /// [`Scrollable::part_of_control`].
     part_of_control: bool,
+    /// See [`Scrollable::leaves_keys`].
+    leaves_keys: bool,
+    /// See [`Scrollable::steps_aside_when_it_fits`].
+    steps_aside_when_it_fits: bool,
+    /// What an audit is told of the drag: see [`Scrollable::told_gestures`].
+    told_gestures: PointerGestures,
     #[view(site)]
     site: CreationSite,
 }
@@ -270,6 +279,8 @@ impl std::fmt::Debug for Scrollable {
             .field("axis_direction", &self.axis_direction)
             .field("anchored", &self.anchored.is_some())
             .field("part_of_control", &self.part_of_control)
+            .field("leaves_keys", &self.leaves_keys)
+            .field("steps_aside_when_it_fits", &self.steps_aside_when_it_fits)
             .finish_non_exhaustive()
     }
 }
@@ -302,6 +313,9 @@ impl Scrollable {
             viewport,
             anchored: None,
             part_of_control: false,
+            leaves_keys: false,
+            steps_aside_when_it_fits: false,
+            told_gestures: PointerGestures::ALL,
             site: CreationSite::here(),
         }
     }
@@ -336,6 +350,39 @@ impl Scrollable {
     #[must_use]
     pub(crate) fn part_of_control(mut self) -> Self {
         self.part_of_control = true;
+        self
+    }
+
+    /// The lines of a menu that scroll: the focus stays on the line that has it when they are
+    /// dragged, and every key is left to the menu, which goes from line to line.
+    #[must_use]
+    pub(crate) fn leaves_keys(mut self, leaves: bool) -> Self {
+        self.leaves_keys = leaves;
+        self
+    }
+
+    /// Whether a drag gives this scrollable the focus.
+    fn takes_the_focus(&self) -> bool {
+        !self.part_of_control && !self.leaves_keys
+    }
+
+    /// While the content fits, assistive technology reads it as though no scroll view held it, and a
+    /// drag is left to what encloses this scrollable, such as a row swiped away along the same axis.
+    #[must_use]
+    pub(crate) fn steps_aside_when_it_fits(mut self, steps_aside: bool) -> Self {
+        self.steps_aside_when_it_fits = steps_aside;
+        if steps_aside {
+            // Content that does not fit has the scroll actions of its node, which do what the drag
+            // does; content that fits has no drag.
+            self.told_gestures = PointerGestures::NONE;
+        }
+        self
+    }
+
+    /// What the drag of a control's own content is to an audit of the screen (ADR-0596 §3).
+    #[must_use]
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
+        self.told_gestures = told;
         self
     }
 }
@@ -1000,7 +1047,7 @@ impl ViewState<Scrollable> for ScrollableState {
         } else {
             let pan_position = self.scroll_controller.position();
             listener.scroll_axis(view.config.scroll_direction, move || {
-                pan_position.max_scroll_extent() > pan_position.min_scroll_extent()
+                can_move(&pan_position)
             })
         };
         // One handler for the content and for a bar over it, so a tick moves
@@ -1045,7 +1092,7 @@ impl ViewState<Scrollable> for ScrollableState {
         Focus::new(scope)
             .focus_node(Rc::clone(&self.focus))
             .autofocus(view.config.autofocus)
-            .can_request_focus(!view.part_of_control)
+            .can_request_focus(view.takes_the_focus())
             // No stop of traversal, but for a control such as a wheel, whose
             // position publishes its focus. No semantics of its own: an
             // anchored drag's stop is the row of its gesture
@@ -1170,6 +1217,12 @@ impl ScrollableState {
             .anchored
             .as_ref()
             .and_then(|leaf| leaf.admission.clone());
+        let admission = admission.or_else(|| {
+            view.steps_aside_when_it_fits.then(|| {
+                let position = self.scroll_controller.position();
+                ContactAdmission::new(move |_| can_move(&position))
+            })
+        });
         let cancelled = view
             .anchored
             .as_ref()
@@ -1180,7 +1233,7 @@ impl ScrollableState {
         let fling_stop = self.fling_controller.controller().clone();
         let wheel_drag = Rc::clone(&self.wheel_motion);
         let owner_start = Rc::clone(&applied.owner);
-        let focus_pan = (!view.part_of_control).then(|| Rc::clone(&self.focus));
+        let focus_pan = view.takes_the_focus().then(|| Rc::clone(&self.focus));
         let owner_update = Rc::clone(&applied.owner);
         let owner_end = Rc::clone(&applied.owner);
         let owner_lost = Rc::clone(&applied.owner);
@@ -1189,7 +1242,7 @@ impl ScrollableState {
         // Scrollable uses HitTestBehavior::Opaque so the
         // gesture area fires regardless of whether the child content is
         // itself hittable (e.g. an empty SizedBox).
-        let mut gestures = GestureDetector::new();
+        let mut gestures = GestureDetector::new().told_gestures(view.told_gestures);
         if let Some(admission) = admission {
             gestures = gestures.admission(admission);
         }
@@ -1601,6 +1654,9 @@ impl ScrollableState {
             &view.config,
             applied.position_label,
         );
+        let aside = view.steps_aside_when_it_fits;
+        let viewport_semantics = viewport_semantics.silent_while_it_fits(aside);
+        let position_semantics = position_semantics.silent_while_it_fits(aside);
         let position = if view.config.is_tab_stop {
             PositionStop {
                 semantics: position_semantics,
@@ -1624,6 +1680,7 @@ impl ScrollableState {
         let wheel_distances = view.config.wheel_distances;
         let scroll_direction = view.config.scroll_direction;
         let anchored = view.anchored.is_some();
+        let leaves_keys = view.leaves_keys;
         let axis_direction = applied.axis_direction;
         let key_item_step = match scroll_direction {
             Axis::Vertical => wheel_distances.line,
@@ -1635,6 +1692,9 @@ impl ScrollableState {
         let key_pipeline = self.pipeline.clone();
         move |_ctx: &mut EventContext<'_>, event: &KeyEvent| {
             let pipeline = key_pipeline.as_ref();
+            if leaves_keys {
+                return KeyEventResult::Ignored;
+            }
             if event.state == KeyState::Up {
                 key_owner.key_released(event.code);
                 return KeyEventResult::Ignored;
@@ -2035,6 +2095,19 @@ impl ScrollReveal {
         drop(replaced);
     }
 
+    /// Bring `rect`, in root coordinates, into view in the scopes around this one, as [`RevealTarget::reveal`].
+    pub(crate) fn reveal_around(&self, rect: Rect<f64>, clearance: f64, target: Option<RenderId>) {
+        let around = self.parent.borrow().clone();
+        if let Some(around) = around {
+            around.reveal(rect, clearance, target);
+        }
+    }
+
+    /// [`RevealTarget::room`] of the scopes around this one.
+    pub(crate) fn room_around(&self) -> Size<f64> {
+        room_under(Size::ZERO, self.parent.borrow().as_ref())
+    }
+
     /// Take the configuration of a build: how to move (none for a scrollable
     /// that is not a scroll view) and the scope above.
     fn configure(&self, motion: Option<RevealMove>, ctx: &dyn BuildContext) {
@@ -2045,7 +2118,7 @@ impl ScrollReveal {
 }
 
 impl RevealTarget for ScrollReveal {
-    fn reveal(&self, rect: Rect<f64>, target: Option<RenderId>) {
+    fn reveal(&self, rect: Rect<f64>, clearance: f64, target: Option<RenderId>) {
         let motion = self.motion.borrow().clone();
         let parent = self.parent.borrow().clone();
         let viewport = Rc::clone(&self.viewport.borrow());
@@ -2078,7 +2151,12 @@ impl RevealTarget for ScrollReveal {
                     obstruction,
                     motion.reversed ^ reverse_half,
                 );
-                let distance = reveal_distance(start, end, effective_start, effective_end);
+                let clearance = match motion.axis {
+                    Axis::Vertical => clearance,
+                    Axis::Horizontal => 0.0,
+                };
+                let distance =
+                    reveal_distance_clear_by(clearance, start, end, effective_start, effective_end);
                 shown = motion.moved_by(distance, shown);
             }
             // The enclosing scope reveals what shows here, not the parts
@@ -2086,8 +2164,21 @@ impl RevealTarget for ScrollReveal {
             shown = shown.intersect(&viewport).unwrap_or(viewport);
         }
         if let Some(parent) = parent {
-            parent.reveal(shown, target);
+            parent.reveal(shown, clearance, target);
         }
+    }
+
+    fn room(&self) -> Size<f64> {
+        let above = self.parent.borrow().clone();
+        // The extent it was laid out in, which no zoom of a scene around it changes.
+        let own = self.motion.borrow().as_ref().map_or(Size::ZERO, |motion| {
+            let extent = motion.controller.viewport_dimension_pixels();
+            match motion.axis {
+                Axis::Vertical => Size::new(0.0, extent),
+                Axis::Horizontal => Size::new(extent, 0.0),
+            }
+        });
+        room_under(own, above.as_ref())
     }
 }
 
@@ -2261,6 +2352,11 @@ impl StatelessView for PositionStop {
         }
         .child(ringed)
     }
+}
+
+/// Whether the content of `position` is larger than its viewport.
+fn can_move(position: &ScrollPosition) -> bool {
+    position.max_scroll_extent() > position.min_scroll_extent()
 }
 
 /// Native range adjustment and directional actions share the gesture activity and physics path.

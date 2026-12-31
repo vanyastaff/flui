@@ -4,7 +4,10 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use flui_interaction::{
-    gesture::{CancelOutcome, DownTake, GestureArenaMember, GestureContest, GestureRecognizer},
+    gesture::{
+        CancelOutcome, DownTake, GestureArenaMember, GestureContest, GestureRecognizer,
+        PointerGestures,
+    },
     pointer::PointerDispatch,
 };
 
@@ -44,6 +47,11 @@ impl<R: GestureRecognizer> GestureRecognizer for RecognizerAttachment<R> {
     /// The current owner's answer; none without an owner.
     fn takes_down(&self, down: PointerDispatch<'_>) -> Option<DownTake> {
         self.owner().and_then(|owner| owner.takes_down(down))
+    }
+
+    fn gestures(&self) -> PointerGestures {
+        self.owner()
+            .map_or(PointerGestures::NONE, |owner| owner.gestures())
     }
 
     fn add_pointer(&self, dispatch: PointerDispatch<'_>) {

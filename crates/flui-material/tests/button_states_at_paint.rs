@@ -90,10 +90,14 @@ fn mount(style: ButtonStyle) -> Tester {
 fn surface(t: &mut Tester) -> (Color, f64) {
     let mut frame = t.frame();
     let color = frame
-        .read::<RenderPhysicalModel, Color>(&find::root(), RenderPhysicalModel::color)
+        .read::<Mounted<RenderPhysicalModel>, Color>(&find::root(), |surface| {
+            surface.configuration().color()
+        })
         .expect("the button composes one Material surface");
     let elevation = frame
-        .read::<RenderPhysicalModel, f64>(&find::root(), RenderPhysicalModel::elevation)
+        .read::<Mounted<RenderPhysicalModel>, f64>(&find::root(), |surface| {
+            surface.configuration().elevation()
+        })
         .expect("the button composes one Material surface");
     (color, elevation)
 }
@@ -146,6 +150,11 @@ pub fn well_painter_builds() -> (usize, usize) {
 ///
 /// Red-check: rebuild the button from its controller's listener on every
 /// state change, and the press, the release and the leave each build.
+/// ```diff
+/// src/button_style_button.rs
+/// -        built.differs(build)
+/// +        true || built.differs(build)
+/// ```
 pub fn hovering_and_pressing_a_button_repaints_without_building() {
     let (attach, detach) = well_painter_builds();
     assert!(attach >= 1, "a well's first hover attaches its painter");
@@ -382,6 +391,23 @@ pub fn a_state_that_changes_the_padding_rebuilds_the_button() {
 /// Red-check: let the listener resolve uncontained, and the hover step
 /// raises the resolver's panic; let it skip the rebuild on a panic, and no
 /// build raises it.
+/// ```diff
+/// src/state_source.rs
+/// -        let Some((resolved, settled)) = failure.contain(|| self.resolve_current(controller)) else {
+/// -            if let Some(payload) = failure.into_payload() {
+/// -                discard_payload(payload);
+/// -            }
+/// -            rebuild();
+/// -            return Followed::Resolved;
+/// -        };
+/// +        let (resolved, settled) = self.resolve_current(controller);
+/// ```
+/// ```diff
+/// src/state_source.rs
+///                  discard_payload(payload);
+///              }
+/// -            rebuild();
+/// ```
 pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
     const REFUSAL: &str = "the background resolver refuses Hovered";
     let refusals = Rc::new(Cell::new(2_u32));
@@ -432,6 +458,12 @@ pub fn a_resolver_that_panics_on_hover_reaches_the_error_view() {
 ///
 /// Red-check: store the record in the build's commit without notifying,
 /// and the presented scene keeps the old fill.
+/// ```diff
+/// src/state_source.rs
+///              let (resolved, settled) = self.resolve_current(controller);
+/// -            self.commit(resolved.painted, &mut failure);
+/// +            let _ = self.replace_record(resolved.painted);
+/// ```
 pub fn a_style_or_theme_change_with_no_state_change_repaints() {
     let styled = |background: Color| ButtonStyle {
         background_color: Some(WidgetStateProperty::all(Some(background))),
@@ -496,6 +528,14 @@ pub fn a_style_or_theme_change_with_no_state_change_repaints() {
 ///
 /// Red-check: cancel the recognizers outside `while_disposing`, and the
 /// removal with the pointer down resolves the style.
+/// ```diff
+/// /crates/flui-widgets/src/interaction/node.rs
+/// -            Some(states) => states.while_disposing(|| self.dispose_hosts(&mut failure)),
+/// +            Some(states) => {
+/// +                failure.contain(|| self.recognizers.dispose());
+/// +                states.while_disposing(|| self.dispose_hosts(&mut failure));
+/// +            }
+/// ```
 pub fn a_button_removed_while_pressed_resolves_nothing_as_it_goes() {
     struct Removal {
         name: &'static str,

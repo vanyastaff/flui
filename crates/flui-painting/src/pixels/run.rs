@@ -8,12 +8,15 @@
 //! - `FLUI_BLESS` set: a frame becomes its reference, on the named adapter
 //!   only; a frame that differs writes nothing when it is unset;
 //! - `FLUI_REQUIRE_GOLDENS` set: a frame drawn on another adapter, or no
-//!   renderer at all, fails instead of skipping;
+//!   renderer at all, fails, whatever it looks like; unset, the frame is held to
+//!   look alike where the record says how (ADR-0598), and skipped otherwise;
 //! - `FLUI_READBACK_DUMP_DIR`: where a frame that differs writes its actual,
 //!   expected and diff images, and a frame that cannot be verified its
 //!   actual;
 //! - `FLUI_GOLDENS_LOG`: a file each hold adds a line to, what it came to and
 //!   its reference, from which `flui test` says what changed;
+//! - `FLUI_PENDING_REFERENCES`: the directory in which a frame that differs on the named adapter waits
+//!   for `flui test --review` to take it (ADR-0610);
 //! - `LP_NUM_THREADS`: the rasteriser thread count, part of the adapter's
 //!   identity (lavapipe draws the same bytes only with one thread).
 //!
@@ -22,9 +25,11 @@
 
 use std::path::{Path, PathBuf};
 
-use flui_foundation::testing::references::{BLESS, HoldOutcome, REQUIRE, ReferenceRun};
+use flui_foundation::testing::references::{BLESS, Candidate, HoldOutcome, REQUIRE, ReferenceRun};
 
-use super::golden::{AdapterIdentity, GoldenError, GoldenFrame, GoldenOutcome, GoldenStore};
+use super::golden::{
+    AdapterIdentity, GoldenError, GoldenFrame, GoldenOutcome, GoldenStore, Mismatch,
+};
 
 /// The variable naming where a failure's images go.
 const DUMP_DIR: &str = "FLUI_READBACK_DUMP_DIR";
@@ -37,6 +42,10 @@ const RASTERIZER_THREADS: &str = "LP_NUM_THREADS";
 pub enum Held {
     /// The frame is within the tolerance of its reference.
     Matches,
+    /// Drawn on another adapter than the named one, the frame is as like its reference as the
+    /// record asks: the report says how like. A run that requires goldens fails instead, as one
+    /// that cannot verify the frame.
+    Alike(String),
     /// The frame was written as its reference.
     Blessed(PathBuf),
     /// A bless found the reference equal to the frame and left it.
@@ -121,7 +130,7 @@ impl GoldenRun {
         reason: &str,
     ) -> Result<Held, HoldFailure> {
         self.run
-            .log(HoldOutcome::Unverified, &dir.join(format!("{name}.png")));
+            .settled(HoldOutcome::Unverified, &dir.join(format!("{name}.png")));
         let report = format!("{name}: no renderer draws the frame: {reason}");
         if self.run.require || self.run.bless {
             return Err(HoldFailure(format!(
@@ -148,22 +157,40 @@ impl GoldenRun {
         let name = frame.name();
         let outcome = if self.run.bless {
             store.bless(adapter, frame)
+        } else if self.run.require && adapter != store.adapter() {
+            // A likeness would not be enough, and the new references are drawn from this report.
+            Ok(store.cannot_verify(adapter))
         } else {
             store.compare(adapter, frame)
         }
         .map_err(|error| HoldFailure(format!("{name}: {error}")))?;
-        self.run.log(told(&outcome), &store.reference_path(name));
+        // What differs is told where it is known whether the frame can be taken.
+        if !matches!(outcome, GoldenOutcome::Differs(_)) {
+            self.run
+                .settled(told(&outcome), &store.reference_path(name));
+        }
         match outcome {
             GoldenOutcome::Matches { .. } => Ok(Held::Matches),
+            GoldenOutcome::Alike { likeness } => Ok(Held::Alike(format!(
+                "{name}: like its reference of another adapter: {likeness}"
+            ))),
             GoldenOutcome::Unchanged => Ok(Held::Unchanged),
             GoldenOutcome::Blessed { path } => Ok(Held::Blessed(path)),
             GoldenOutcome::Differs(mismatch) => {
                 let written = mismatch
                     .write_images(&self.failures)
                     .map_or_else(|error| error.to_string(), |paths| format!("{paths:#?}"));
+                let waits = if adapter == store.adapter() {
+                    self.leave(store, &mismatch)
+                } else {
+                    // A bless writes nothing there either.
+                    self.run.settled(HoldOutcome::Differs, mismatch.reference());
+                    None
+                };
+                let waits = waits.map_or_else(String::new, |waits| format!("\n{waits}"));
                 Err(HoldFailure(format!(
                     "{mismatch}\nimages: {written}\nIf the new frame is right, bless it on the \
-                     named adapter: `flui test --bless`, or {BLESS}=1."
+                     named adapter: `flui test --bless`, or {BLESS}=1.{waits}"
                 )))
             }
             GoldenOutcome::CannotVerify { named, run } => {
@@ -187,6 +214,27 @@ impl GoldenRun {
             }
         }
     }
+
+    /// Leaves the frame of `mismatch`, drawn on the adapter `store` names, for a reader to take as
+    /// its reference: what the failure says of that.
+    fn leave(&self, store: &GoldenStore, mismatch: &Mismatch) -> Option<String> {
+        let (bytes, difference) = match mismatch.as_pngs() {
+            Ok(pngs) => pngs,
+            Err(why) => {
+                self.run.settled(HoldOutcome::Differs, mismatch.reference());
+                return Some(format!("The frame is not kept to be taken: {why}."));
+            }
+        };
+        self.run.differs(&Candidate {
+            kind: "golden",
+            reference: mismatch.reference(),
+            before: mismatch.before(),
+            bytes: &bytes,
+            difference: difference.as_deref(),
+            summary: &mismatch.to_string(),
+            depends_on: &[(&store.record_path(), store.record_text().as_bytes())],
+        })
+    }
 }
 
 fn told(outcome: &GoldenOutcome) -> HoldOutcome {
@@ -195,6 +243,7 @@ fn told(outcome: &GoldenOutcome) -> HoldOutcome {
         GoldenOutcome::Unchanged => HoldOutcome::Unchanged,
         GoldenOutcome::Blessed { .. } => HoldOutcome::Blessed,
         GoldenOutcome::Differs(_) => HoldOutcome::Differs,
+        GoldenOutcome::Alike { .. } => HoldOutcome::Alike,
         GoldenOutcome::CannotVerify { .. } => HoldOutcome::Unverified,
     }
 }
@@ -211,9 +260,9 @@ impl HoldFailure {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    use flui_foundation::testing::references::{BLESS, LOG, POLICY, REQUIRE};
+    use flui_foundation::testing::references::{BLESS, LOG, PENDING, POLICY, REQUIRE};
 
     use super::{DUMP_DIR, GoldenRun, Held, RASTERIZER_THREADS};
     use crate::pixels::{AdapterIdentity, GoldenFrame, GoldenStore};
@@ -357,6 +406,39 @@ mod tests {
         );
     }
 
+    /// Red-check: compare the frame whatever the run requires.
+    /// ```diff
+    /// src/pixels/run.rs
+    /// -        } else if self.run.require && adapter != store.adapter() {
+    /// +        } else if false && adapter != store.adapter() {
+    /// ```
+    #[test]
+    fn a_frame_alike_on_another_adapter_verifies_nothing_where_goldens_are_required() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        store_in(dir.path())
+            .bless(&adapter(NAMED), &frame(&RED))
+            .expect("blesses");
+        let record = dir.path().join("goldens.toml");
+        let text = std::fs::read_to_string(&record).expect("the record");
+        std::fs::write(
+            &record,
+            format!("{text}\n[likeness]\nbeyond = 4\ndrift = 4.0\n"),
+        )
+        .expect("the record is written");
+        let store = GoldenStore::open(dir.path()).expect("the record opens");
+        let other = adapter("another card");
+
+        let alike = run(&[], dir.path()).hold(&store, &other, &frame(&RED));
+        assert!(matches!(alike, Ok(Held::Alike(_))), "{alike:?}");
+        let unlike = run(&[], dir.path()).hold(&store, &other, &frame(&BLUE));
+        assert!(unlike.is_err(), "{unlike:?}");
+        let failed = run(&[REQUIRE], dir.path())
+            .hold(&store, &other, &frame(&RED))
+            .expect_err("the run requires a verified frame");
+        assert!(failed.to_string().contains("another card"), "{failed}");
+        assert!(dir.path().join("failures/dot.actual.png").is_file());
+    }
+
     #[test]
     fn a_run_that_blesses_begins_the_store_and_any_other_names_the_remedy() {
         let dir = tempfile::tempdir().expect("scratch directory");
@@ -440,5 +522,114 @@ mod tests {
                 .without_renderer(dir, "dot", "no adapter")
                 .is_err()
         );
+    }
+
+    /// The directories in which the holds of `store` wait.
+    fn waiting(store: &Path) -> Vec<PathBuf> {
+        let entries = |directory: &Path| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(directory).into_iter().flatten();
+            entries
+                .map(|entry| entry.expect("an entry").path())
+                .collect()
+        };
+        entries(store).iter().flat_map(|of| entries(of)).collect()
+    }
+
+    /// A run that sets `set`, in which what differs waits in `dir/pending`.
+    fn run_that_keeps(set: &'static [&str], dir: &Path) -> GoldenRun {
+        GoldenRun::from_vars(
+            |name| match name {
+                PENDING => Some(dir.join("pending").into_os_string()),
+                name => set.contains(&name).then(|| OsString::from("1")),
+            },
+            dir.join("failures"),
+        )
+    }
+
+    /// A reader takes the candidate byte for byte, so the golden taken is the golden blessed; the three
+    /// pictures of a failure are written beside it as ever.
+    #[test]
+    fn a_frame_that_differs_leaves_the_file_a_bless_writes() {
+        let named = adapter(NAMED);
+        let blessed = tempfile::tempdir().expect("scratch directory");
+        let written = store_in(blessed.path()).bless(&named, &frame(&BLUE));
+        written.expect("blesses");
+        let blessed = std::fs::read(blessed.path().join("dot.png")).expect("the golden");
+
+        let dir = tempfile::tempdir().expect("scratch directory");
+        let store = store_in(dir.path());
+        let run = run_that_keeps(&[], dir.path());
+        for (is_there, before) in [(false, "before\tnone"), (true, "before\t")] {
+            if is_there {
+                store.bless(&named, &frame(&RED)).expect("blesses");
+            }
+            let failed = run
+                .hold(&store, &named, &frame(&BLUE))
+                .expect_err("it differs");
+            assert!(
+                failed.to_string().contains("flui test --review"),
+                "{failed}"
+            );
+            let slots = waiting(&dir.path().join("pending"));
+            assert_eq!(slots.len(), 1, "one waits: {slots:?}");
+            let slot = &slots[0];
+            let candidate = std::fs::read(slot.join("candidate.png")).expect("a candidate");
+            assert!(candidate == blessed, "other bytes than a bless writes");
+            assert_eq!(slot.join("difference.png").is_file(), is_there);
+            let record = std::fs::read_to_string(slot.join("change")).expect("a record");
+            assert!(record.contains(before), "{record}");
+            assert!(record.contains("\ndepends_on\t"), "{record}");
+            assert!(record.contains("goldens.toml\n"), "{record}");
+            let summary = std::fs::read_to_string(slot.join("summary.txt")).expect("the numbers");
+            let numbers = if is_there {
+                "1 of 1 pixels"
+            } else {
+                "no reference"
+            };
+            assert!(summary.contains(numbers), "{summary}");
+            assert!(dir.path().join("failures/dot.actual.png").is_file());
+        }
+        assert!(run.hold(&store, &named, &frame(&RED)).is_ok());
+        assert_eq!(waiting(&dir.path().join("pending")), [] as [PathBuf; 0]);
+    }
+
+    /// A bless writes nothing off the named adapter, so nothing drawn there is to be taken; and it says
+    /// nothing of what the named adapter drew.
+    #[test]
+    fn a_frame_off_the_named_adapter_leaves_nothing_to_take() {
+        let dir = tempfile::tempdir().expect("scratch directory");
+        let named = adapter(NAMED);
+        let store = store_in(dir.path());
+        store.bless(&named, &frame(&RED)).expect("blesses");
+        let record = dir.path().join("goldens.toml");
+        let text = std::fs::read_to_string(&record).expect("the record");
+        std::fs::write(
+            &record,
+            format!("{text}\n[likeness]\nbeyond = 4\ndrift = 4.0\n"),
+        )
+        .expect("the record is written");
+        let store = GoldenStore::open(dir.path()).expect("the record opens");
+        let other = adapter("another card");
+        let pending = dir.path().join("pending");
+        let run = run_that_keeps(&[], dir.path());
+
+        let unlike = run.hold(&store, &other, &frame(&BLUE));
+        let unlike = unlike.expect_err("it is not like its reference");
+        assert!(!unlike.to_string().contains("--review"), "{unlike}");
+        assert_eq!(waiting(&pending), [] as [PathBuf; 0]);
+
+        run.hold(&store, &named, &frame(&BLUE))
+            .expect_err("it differs");
+        let waits = waiting(&pending);
+        assert_eq!(waits.len(), 1);
+        run.hold(&store, &other, &frame(&RED)).expect("it is alike");
+        run.hold(&store, &other, &frame(&BLUE))
+            .expect_err("it is not");
+        run_that_keeps(&[REQUIRE], dir.path())
+            .hold(&store, &other, &frame(&RED))
+            .expect_err("it is not verified");
+        run.without_renderer(dir.path(), "dot", "no adapter")
+            .expect("it is skipped");
+        assert_eq!(waiting(&pending), waits);
     }
 }

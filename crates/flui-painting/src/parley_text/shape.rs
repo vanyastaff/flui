@@ -22,8 +22,9 @@ use super::shape_cache::{KeptShaping, LentParagraph, Shaping};
 use super::stable_widths::{StableWidths, steps_back};
 use crate::display_list::{OwnFill, ShapedFamily, ShapedParagraph, SpanDescription};
 use crate::text_layout::TextLayoutResult;
-use crate::typography::TextWrap;
+use crate::typography::{TextLanguage, TextWrap};
 
+mod along;
 mod balance;
 mod bold_advance;
 mod box_rects;
@@ -52,7 +53,7 @@ use breaking::{allocated, break_above, break_width, trim_hard_breaks};
 use cutting::Cutting;
 use decoration::SpanEnds;
 pub(crate) use decoration::{ClusterSite, DecoratedStretch, DecorationMetrics, LinePlacement};
-pub(super) use hyphen::{Hyphen, Hyphenated, narrowest_with_hyphens};
+pub(super) use hyphen::{Hyphen, Hyphenated, SOFT_HYPHEN, narrowest_with_hyphens};
 
 #[cfg(test)]
 pub(crate) use family::holds_exactly;
@@ -264,6 +265,11 @@ impl ParagraphLayout {
                     rest.strip_prefix(text.as_str())
                 })
                 .is_some_and(str::is_empty)
+    }
+
+    /// The language it was shaped in where its spans name none.
+    pub(crate) fn language(&self) -> Option<TextLanguage> {
+        self.shaping.language
     }
 
     /// Whether the boxes in its text are `boxes`, each where that stands, as large and aligned

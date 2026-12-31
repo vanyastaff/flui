@@ -7,6 +7,7 @@
 - **Revised:** 2026-12-24 (an image over a path is named no more among the draws at four samples: it has always been at one)
 - **Revised:** 2026-12-28 (§2: a path without anti-aliasing, and one in an image or a program, keep their tiles in a frame of triangles, ADR-0512 §4,
   ADR-0555 §4)
+- **Revised:** 2026-12-30 (§1: a piece of doubled tiles is priced by the pixels that add it up)
 - **Supersedes:** [ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-its-contour-covered-by-area-at-one-sample.md)
   §4 only (that a fill of more than eight pieces to a tile of its box is refused, and that a fill
   the tiles take is drawn as tiles whatever else its frame draws)
@@ -91,7 +92,10 @@ A frame whose tiles list at most 16,384 pieces draws tiles whatever the pass wou
 worth.
 
 The sum is of the pieces of each fill's tiles, once for each copy drawn, a copy counted by the part of
-its box that its scissor and its target leave (`DrawSegment::visit_copies_on`).
+its box that its scissor and its target leave (`DrawSegment::visit_copies_on`). A path too wide for a grid has
+tiles doubled up to four times (ADR-0512 §1), and each doubling has four times the pixels add up a tile's pieces, so
+each counts as four (`PathCache::tile_cost`). A path mixed with a copy of what is under it is a draw of a layer
+(ADR-0512 §4) and is counted as that layer's other paths are.
 
 ### §2 The frame is settled between its record and its joins
 

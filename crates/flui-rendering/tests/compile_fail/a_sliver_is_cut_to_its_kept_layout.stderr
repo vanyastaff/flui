@@ -1,0 +1,80 @@
+error[E0080]: evaluation panicked: a render object with a `clip` or a `clip_in_paint` hook stands in a sliver tree with the children `Through<Kept>` alone, since the clip is computed from the last layout, and one with a `clip_child` hook in a box tree alone
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<Cut>>::hit_test_raw::{constant#4}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 match T::HOOKS.cut {
+  | |                     Cut::Nothing => true,
+  | |                     Cut::Child(_) => false,
+... |
+  | |                  layout, and one with a `clip_child` hook in a box tree alone"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: erroneous constant encountered
+ --> src/layout/node.rs
+  |
+  | /         const {
+  | |             assert!(
+  | |                 match T::HOOKS.cut {
+  | |                     Cut::Nothing => true,
+... |
+  | |             );
+  | |         }
+  | |_________^
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<SliverProtocol> for Mounted<Cut>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_is_cut_to_its_kept_layout.rs:44:52
+   |
+44 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Cut {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: a render object with a `clip` or a `clip_in_paint` hook stands in a sliver tree with the children `Through<Kept>` alone, since the clip is computed from the last layout, and one with a `clip_child` hook in a box tree alone
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<CutInPaint>>::hit_test_raw::{constant#4}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 match T::HOOKS.cut {
+  | |                     Cut::Nothing => true,
+  | |                     Cut::Child(_) => false,
+... |
+  | |                  layout, and one with a `clip_child` hook in a box tree alone"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<SliverProtocol> for Mounted<CutInPaint>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_is_cut_to_its_kept_layout.rs:45:52
+   |
+45 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(CutInPaint {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0080]: evaluation panicked: a render object with a `clip` or a `clip_in_paint` hook stands in a sliver tree with the children `Through<Kept>` alone, since the clip is computed from the last layout, and one with a `clip_child` hook in a box tree alone
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `flui_rendering::layout::node::<impl flui_rendering::RenderObject<flui_rendering::SliverProtocol> for flui_rendering::layout::Mounted<CutChild>>::hit_test_raw::{constant#4}` failed here
+  |
+ ::: src/layout/node.rs
+  |
+  | /             assert!(
+  | |                 match T::HOOKS.cut {
+  | |                     Cut::Nothing => true,
+  | |                     Cut::Child(_) => false,
+... |
+  | |                  layout, and one with a `clip_child` hook in a box tree alone"
+  | |             );
+  | |_____________- in this macro invocation
+
+note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<SliverProtocol> for Mounted<CutChild>>::hit_test_raw`
+  --> tests/compile_fail/a_sliver_is_cut_to_its_kept_layout.rs:46:52
+   |
+46 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(CutChild {}));
+   |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

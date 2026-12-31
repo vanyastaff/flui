@@ -296,7 +296,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // A colour and its alpha go by curves of their own, which may leave more colour than the alpha
     // is for.
     let bounded = clamp(encoded, patches.low.rgb, patches.high.rgb);
-    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.clip_position.xy);
+    let straight = ditherGradientColor(vec4<f32>(bounded, in.light.a), in.world_pos);
     let color = vec4<f32>(straight.rgb * straight.a, straight.a) * patches.placed.z;
     return ShadedFragment(color, coverage * clip_alpha);
 }

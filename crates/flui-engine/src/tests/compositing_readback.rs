@@ -229,22 +229,25 @@ fn clear_texture(
     let mut encoder =
         crate::device::encoder::FrameEncoder::new(device, Some("Follower Test Clear Encoder"));
     {
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Follower Test Clear Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(color),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+        let _pass = encoder.begin_render_pass(
+            "Follower Test Clear Pass",
+            &wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(color),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            },
+        );
     }
     queue.submit(encoder.finish());
 }
@@ -538,7 +541,13 @@ fn optimized_fxc_device(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
 /// first frame drawing with it, and a debug build, whose shaders FXC leaves alone, never shows
 /// it.
 ///
-/// Red-check: create a pipeline of the key space with three samples and its entry is refused.
+/// Red-check: create the pipelines of the key space with three samples and
+/// their entries are refused.
+/// ```diff windows
+/// src/pipelines/variants.rs
+/// -                    count: samples.count(),
+/// +                    count: 3,
+/// ```
 #[cfg(target_os = "windows")]
 #[test]
 fn a_release_build_makes_every_pipeline_on_direct3d_12() {

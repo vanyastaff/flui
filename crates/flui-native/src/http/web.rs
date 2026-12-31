@@ -185,6 +185,12 @@ impl HttpClient for FetchClient {
         // A task dropped unanswered is a page that tore it down.
         Box::pin(async move { head_rx.await.unwrap_or(Err(HttpError::Cancelled)) })
     }
+
+    fn forget_kept(&self) -> HttpFuture<()> {
+        Box::pin(std::future::ready(Err(HttpError::Host {
+            detail: "a page cannot empty the browser's cache".to_owned(),
+        })))
+    }
 }
 
 /// Aborts its exchange when dropped: on every exit of [`exchange`], a reader

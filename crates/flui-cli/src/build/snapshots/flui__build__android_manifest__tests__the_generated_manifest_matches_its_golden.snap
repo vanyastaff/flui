@@ -9,10 +9,14 @@ expression: "render(&FACTS, &framework_declarations(&[\"http\"]))"
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- The one resource is the list of languages, where flui.toml names
+    <!-- The resources are the theme and the list of languages, where flui.toml names
          them: the platform's default launcher icon applies.
          `hasCode`: the APK carries FLUI's Java classes, the dex of the crates
          the app links, which the Activity below is one of (ADR-0255).
+         `theme`: the system's own, light or dark as the device is, for what the
+         system draws: the window before the first frame and its dialogs.
+         Without one the window gets an action bar, which no frame shows and
+         a screen reader finds beside the nodes of the app.
          `enableOnBackInvokedCallback`: from Android 13, back is predictive
          back and reaches no key handler, as targetSdk 36 makes it anyway. FLUI
          registers an `OnBackInvokedCallback` only while the route tree handles
@@ -22,6 +26,7 @@ expression: "render(&FACTS, &framework_declarations(&[\"http\"]))"
     <application
         android:label="R&amp;D &lt;Notes&gt;"
         android:localeConfig="@xml/flui_locales"
+        android:theme="@style/FluiTheme"
         android:hasCode="true"
         android:enableOnBackInvokedCallback="true">
         <!-- Android recreates the Activity for a configuration change the app

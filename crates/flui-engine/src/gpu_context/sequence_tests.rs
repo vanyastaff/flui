@@ -113,7 +113,7 @@ impl Draw {
             Self::Lent => rig.context.render_immediate(slot, &scene, FontReset::Keep),
             Self::Capture => rig
                 .context
-                .render_slot(slot, &scene)
+                .render_slot(slot, &scene, flui_layer::TrackTime::REST)
                 .map(|()| PresentOutcome::Presented),
         };
         (answered, rig.context.take_last_counters(slot))
@@ -195,14 +195,36 @@ fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> Left {
 /// next report counts them; one the device refused, or that unwound before
 /// its frame, lets them go with the painter uncounted.
 ///
-/// Red-check: drop `finish_frame` from the offscreen frame's `finish` step
-/// and the offscreen rows that keep the painter close no atlas frame; drop
-/// `drop_recordings` from either frame's `unwound` step and that path's
-/// panic rows count no eviction; drop the lending of the submission faults
-/// in `GpuContext::draw_slot` and the failure and panic rows draw; close the
-/// draw's memory in `draw_slot` whatever the frame closed and the failed
-/// rows close two atlas frames; let `MemoryLedger::survivor` charge the
-/// holders' bytes without retiring them and the torn rows still charge them.
+/// Red-check: drop `drop_recordings` from either frame's `unwound` step and
+/// that path's panic rows count no eviction; drop the lending of the
+/// submission faults in `GpuContext::draw_once` and the failure and panic rows
+/// draw; close the draw's memory whatever the frame closed and the rows that
+/// keep the painter close two atlas frames; let `MemoryLedger::survivor` keep
+/// the holders' bytes charged instead of retiring them and the torn rows still
+/// charge them.
+/// ```diff
+/// src/gpu_context/offscreen.rs
+/// -        self.painter.drop_recordings();
+/// ```
+/// ```diff
+/// src/surface/present.rs
+/// -        self.painter.drop_recordings();
+/// ```
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        self.lend_submit_faults(&mut prepared.painter);
+/// ```
+/// ```diff
+/// src/painter/memory.rs
+/// -        if !self.draw_memory_closed {
+/// +        if true {
+/// ```
+/// ```diff
+/// src/resources/memory.rs
+///                     let charge = self.charge(kind, class, bytes);
+/// -                    self.retire(charge, after);
+/// +                    let _ = (charge, after);
+/// ```
 #[test]
 fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
     const FRAME: &str = "injected panic between a slot's encoding and its submission";
@@ -389,9 +411,14 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
 /// image or takes the painter: the painter closes no frame and the slot's
 /// image still waits.
 ///
-/// Red-check: let a slot with no target go on to `prepare_frame` in
-/// `GpuContext::draw_slot` with a stand-in format and answer after it, and
-/// the painter it took closes no frame of its own.
+/// Red-check: let a window with no surface go on with a stand-in format in
+/// `GpuContext::draw_target`, and its frame writes the waiting image and closes
+/// an atlas frame before it answers.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -                window.target_format()
+/// +                window.target_format().or(Some((wgpu::TextureFormat::Rgba8Unorm, (64, 64))))
+/// ```
 #[test]
 fn a_slot_with_nothing_to_draw_into_answers_before_any_work() {
     for path in [Path::Window, Path::Offscreen] {
@@ -440,9 +467,13 @@ fn a_slot_with_nothing_to_draw_into_answers_before_any_work() {
 /// when the painter every slot shares last drew a scene lent to a window with
 /// the fonts it carries.
 ///
-/// Red-check: drop the `select_font_source` call from
-/// `OffscreenSlot::render` and the offscreen frame draws with the lent
-/// scene's fonts.
+/// Red-check: drop the `select_font_source` call from `OffscreenSlot::render`
+/// and the offscreen frame draws with the lent scene's fonts.
+/// ```diff
+/// src/gpu_context/offscreen.rs
+/// -        self.frame
+/// -            .select_font_source(painter, FontSource::Ordinary, false);
+/// ```
 #[test]
 fn an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts() {
     let mut rig = Rig::new();
@@ -471,8 +502,13 @@ fn an_offscreen_frame_after_a_lent_scene_draws_with_the_ordinary_fonts() {
 /// armed, and the next frame meets it.
 ///
 /// Red-check: arm the painter with the context's faults in
-/// `GpuContext::draw_slot` without taking back what the frame did not meet,
-/// and the frame after the skipped one draws.
+/// `GpuContext::draw_once` without taking back what the frame did not meet, and
+/// the frame after the skipped one draws.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        self.take_back_submit_faults(&mut painter);
+/// +        let _ = &painter;
+/// ```
 #[test]
 fn an_armed_submission_fault_waits_for_a_frame_that_submits() {
     const FRAME: &str = "injected panic between a slot's encoding and its submission";
@@ -518,16 +554,42 @@ fn an_armed_submission_fault_waits_for_a_frame_that_submits() {
 }
 
 /// A headless capture draws a whole frame that may replay what the painter
-/// keeps, samples its scene's tracks at rest and is not timed on the GPU:
+/// keeps, samples its scene's tracks at the time asked and is not timed on the GPU:
 /// once the chunk is admitted the next capture replays it, a card on a
 /// translation track stands where the track has it at rest, and the slot
 /// makes no GPU timer.
 ///
-/// Red-check: give the capture arm of `GpuContext::draw_slot` the damage
+/// Red-check: give the capture arm of `GpuContext::draw_prepared` the damage
 /// `Full(DamageOff)` and the last capture records; sample its tracks at
-/// `TrackTime::from_nanos(0)` and the card stands at the track's start;
-/// time it with the slot's timer and the slot makes one; report it as
-/// `SlotFrame::Lent` and it leaves no counters.
+/// `TrackTime::from_nanos(0)` and the card stands at the track's start; time it
+/// with the slot's timer and the slot makes one; report it as `SlotFrame::Lent`
+/// and it leaves no counters.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -                    _ => (DamageRegion::Full(FullReason::FirstFrame), None),
+/// +                    _ => (DamageRegion::Full(FullReason::DamageOff), None),
+/// ```
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -            SlotDraw::Frame { at, .. } | SlotDraw::Capture { at } => at,
+/// +            SlotDraw::Frame { at, .. } => at,
+/// +            SlotDraw::Capture { .. } => TrackTime::from_nanos(0),
+/// ```
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -                let mut ring = slot_timestamps(timestamps, domain, armed, frame.is_some());
+/// +                let mut ring = slot_timestamps(timestamps, domain, armed, true);
+/// ```
+/// ```diff
+/// src/gpu_context/draw.rs
+///                      entry.last_frame = Some(frame);
+///                  }
+///                  if let Some(ring) = ring {
+///                      ring.collect();
+///                  }
+/// -                (SlotFrame::Managed, rendered)
+/// +                (if frame.is_none() { SlotFrame::Lent } else { SlotFrame::Managed }, rendered)
+/// ```
 #[test]
 fn a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed() {
     use std::time::Duration;
@@ -550,11 +612,11 @@ fn a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed() {
     let scene = super::tests::one_chunk_scene();
     for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
         context
-            .render_slot(slot, &scene)
+            .render_slot(slot, &scene, flui_layer::TrackTime::REST)
             .expect("the capture draws");
     }
     context
-        .render_slot(slot, &scene)
+        .render_slot(slot, &scene, flui_layer::TrackTime::REST)
         .expect("the capture draws");
     let counters = context.slot_counters(slot);
     assert_eq!(
@@ -589,7 +651,7 @@ fn a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed() {
     ));
     builder.add_picture(canvas.finish());
     context
-        .render_slot(slot, &builder.build())
+        .render_slot(slot, &builder.build(), flui_layer::TrackTime::REST)
         .expect("the capture draws");
     let pixels = context.read_slot(slot).expect("readback");
     let red = |x: u32, y: u32| {
@@ -615,9 +677,18 @@ fn a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed() {
 /// frames record every chunk until one commits, whatever damage they owe,
 /// and the frame after that one replays again.
 ///
-/// Red-check: drop `apply_damage` from `OffscreenSlot::render` and the
-/// frame after the failures replays; drop the debt there instead of paying
-/// it and the frame after the commit records.
+/// Red-check: drop `apply_damage` from `OffscreenSlot::render` and the frame
+/// after the failures replays; drop the debt there instead of paying it and the
+/// frame after the commit records.
+/// ```diff
+/// src/gpu_context/offscreen.rs
+/// -        self.frame.apply_damage(damage);
+/// ```
+/// ```diff
+/// src/gpu_context/offscreen.rs
+/// -        owed.paid();
+/// +        drop(owed);
+/// ```
 #[test]
 fn an_offscreen_slot_owes_a_failed_frames_damage_off_until_a_frame_commits() {
     use flui_layer::FullReason;

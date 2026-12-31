@@ -6,10 +6,10 @@
 //! same image in any order, and only a draw that lies on another has to wait for it. So each draw has
 //! a level, the number of copies taken before it: that of the highest draw under it, and one more
 //! for a quad that reads. All quads of a level are drawn from one copy, as none of them lies on
-//! another, and the page needs as many copies as its highest pile of such quads, which no order
+//! another, whatever cuts them, and the page needs as many copies as its highest pile of such quads, which no order
 //! goes below.
 
-use super::{BLOCK, MAX_BLOCKS, extend};
+use super::{BLOCK, MAX_BLOCKS, cut_alike, extend};
 use crate::record::{
     command_ir::{DrawRun, DrawSegment, RecordedRun},
     ink::PixelBox,
@@ -96,7 +96,8 @@ pub(super) struct CopyLevels {
 
 impl CopyLevels {
     /// Puts the draws of `segment` in the order of their levels, each level in the recorded one, with
-    /// the quads of a level that read in one run. A run whose draws have several levels comes apart.
+    /// the quads of a level that read next to each other: in one run, or in one for each stretch that one mask cuts, which
+    /// share a copy. A run whose draws have several levels comes apart.
     pub(super) fn order(&mut self, segment: &mut DrawSegment) {
         let Some(first) = segment.runs.iter().position(|run| reads(&run.kind)) else {
             return;
@@ -105,7 +106,8 @@ impl CopyLevels {
         self.top = 0;
         self.pieces.clear();
         for at in first..segment.runs.len() {
-            let run = segment.runs[at].clone();
+            let mut run = segment.runs[at].clone();
+            run.shares_copy = false;
             self.raise(segment, run);
         }
         self.pieces.sort_unstable_by_key(|piece| piece.place);
@@ -121,8 +123,12 @@ impl CopyLevels {
             segment.runs.push_unbounded(run);
             let at = segment.runs.len() - 1;
             if of.is_some() && of == last {
-                extend(&mut segment.runs, at - 1, at, ink);
-                segment.runs.truncate_unbounded(at);
+                if cut_alike(&segment.runs[at - 1], &segment.runs[at]) {
+                    extend(&mut segment.runs, at - 1, at, ink);
+                    segment.runs.truncate_unbounded(at);
+                } else {
+                    segment.runs[at].shares_copy = true;
+                }
             }
             last = of;
         }

@@ -23,8 +23,9 @@ use std::time::Duration;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Point};
 use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey};
+use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::input::KeyEventBuilder;
-use flui_objects::RenderParagraph;
+use flui_objects::{RenderEditable, RenderParagraph};
 use flui_platform::EventTime;
 use flui_platform::input::pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
@@ -39,7 +40,10 @@ use flui_testing::scenario::{
 };
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, LifecycleContext, ViewExt};
-use flui_widgets::{Column, SelectionArea, SizedBox, Text, WidgetsApp};
+use flui_widgets::{
+    Column, EditableText, FieldLines, SelectionArea, Semantics, SizedBox, Text,
+    TextEditingController, WidgetsApp,
+};
 
 use crate::common::paragraphs::{Shown, paragraphs};
 use crate::common::{LaidOut, lay_out, painted_selection, rgba, tight};
@@ -83,8 +87,13 @@ where
 impl Scene {
     /// An area over `content`, in an app that binds the platform shortcuts.
     pub(crate) fn over(content: impl Into<BoxedView>) -> Self {
+        Self::in_window(content, window())
+    }
+
+    /// [`over`](Self::over) in `window`.
+    pub(crate) fn in_window(content: impl Into<BoxedView>, window: TestWindow) -> Self {
         let heard: Heard = Rc::default();
-        let t = Tester::mount_in(area(content, &heard), window());
+        let t = Tester::mount_in(area(content, &heard), window);
         Self { t, heard }
     }
 
@@ -843,12 +852,12 @@ fn width_of_aaaa() -> f64 {
 /// -        let covered = selection
 /// -            .as_ref()
 /// -            .and_then(|selection| self.covered(selection));
-/// -        if let Some(covered) = &covered {
+/// -        let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
 /// +        self.caret.set(caret);
 /// +        let covered = selection
 /// +            .as_ref()
 /// +            .and_then(|selection| self.covered(selection));
-/// +        if let Some(covered) = &covered {
+/// +        let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
 /// ```
 pub(crate) fn line_keys_keep_their_column_and_their_line() {
     let mut scene = Scene::over(Column::new((Text::new("abcdefghij\nx\nabcdefghij"),)).boxed());
@@ -1212,9 +1221,9 @@ fn command_modifier() -> Modifiers {
 /// "Hello world").
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -            Key::Named(NamedKey::ArrowRight) => ordered.after(rank, byte, by_word),
-/// +            Key::Named(NamedKey::ArrowRight) => ordered
-/// +                .after(rank, byte, by_word)
+/// -            } => ordered.after(rank, byte, size),
+/// +            } => ordered
+/// +                .after(rank, byte, size)
 /// +                .filter(|_| byte < ordered[rank].shown),
 /// ```
 pub(crate) fn keys_extend_select_everything_copy_and_clear() {
@@ -1434,4 +1443,66 @@ pub(crate) fn blank_lines_are_preserved_when_selecting_with_semantics_enabled() 
         Some("Alpha\n\nBeta"),
         "blank paragraph between selected texts stays in joined text with semantics enabled"
     );
+}
+
+/// A mouse drag that begins in a field is the field's: it selects there and nothing in the
+/// area around it, though it goes on over the area's texts. A drag from a text of the area
+/// still selects in it.
+///
+/// Red-check: leave the field's drag out of the arena.
+/// ```diff
+/// src/text/editable_text/drag_claim.rs
+/// -self.contact.accept();
+/// ```
+pub(crate) fn a_drag_in_a_field_selects_nothing_in_the_area_around_it() {
+    for lines in [FieldLines::ONE, FieldLines::many(..)] {
+        let controller = TextEditingController::with_text("one two three");
+        let field = EditableText::new(controller.clone(), FocusNode::new()).lines(lines);
+        let mut scene = Scene::over(
+            Column::new((
+                Text::new(FIRST),
+                SizedBox::width(300.0).child(Semantics::new().label("Field").child(field)),
+                Text::new(SECOND),
+            ))
+            .boxed(),
+        );
+        let field = scene
+            .t
+            .frame()
+            .only::<RenderEditable>()
+            .expect("the page forms one field")
+            .rect()
+            .expect("the field is laid out and placed");
+        let from = LogicalPoint::new(field.left() + 2.0, field.center().y);
+        let last = scene.paragraphs().len() - 1;
+        let below = scene.at(last, 0.9);
+        let mouse = HeldPointer::mouse();
+        mouse.press(&mut scene.t, from);
+        for to in [
+            LogicalPoint::new(from.x + 40.0, from.y),
+            LogicalPoint::new(from.x + 80.0, from.y),
+            below,
+        ] {
+            mouse.move_to(&mut scene.t, to);
+        }
+        mouse.release(&mut scene.t);
+        scene.settle();
+        assert!(!controller.selection().is_empty(), "the field selects");
+        assert_eq!(
+            scene.selected().unwrap_or_default(),
+            "",
+            "the area does not"
+        );
+
+        let from = scene.at(0, 0.0);
+        mouse.press(&mut scene.t, from);
+        for fraction in [0.3, 0.6, 1.0] {
+            let to = scene.at(0, fraction);
+            mouse.move_to(&mut scene.t, to);
+        }
+        mouse.release(&mut scene.t);
+        scene.settle();
+        assert_eq!(scene.selected().unwrap_or_default(), FIRST);
+        scene.t.finish();
+    }
 }

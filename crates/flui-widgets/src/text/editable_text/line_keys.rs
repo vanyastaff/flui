@@ -10,9 +10,10 @@ use flui_foundation::TextDirection;
 use flui_interaction::focus::KeyEventResult;
 use flui_objects::{FieldLines, LineStep, RenderEditable, SubtreeAnchor};
 use flui_painting::text_boundaries::{
-    graphemes, next_grapheme_boundary, previous_grapheme_boundary,
+    graphemes, next_grapheme_boundary, next_lettered_word_end, next_word_start,
+    previous_grapheme_boundary, previous_lettered_word_start, previous_word_start,
 };
-use flui_painting::typography::TextPosition;
+use flui_painting::typography::{LineSide, TextPosition};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Modifiers, NamedKey};
 use flui_platform::text::store::EnterAction;
@@ -63,8 +64,8 @@ enum LineIntent {
     LineEnd { forward: bool },
     /// Move the caret to an end of the text.
     TextEnd { forward: bool },
-    /// Move the caret to an end of its paragraph, or of the next one that way
-    /// when it stands at that end.
+    /// Move the caret by paragraph: on Apple platforms to an end of its own, or of the
+    /// next one that way when it stands at that end; elsewhere to a paragraph's start.
     Paragraph { forward: bool },
     /// Scroll by a page and leave the caret.
     ScrollPage { forward: bool },
@@ -72,7 +73,7 @@ enum LineIntent {
     ScrollEnd { forward: bool },
 }
 
-pub(super) const fn is_apple(platform: TargetPlatform) -> bool {
+pub(crate) const fn is_apple(platform: TargetPlatform) -> bool {
     matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS)
 }
 
@@ -96,6 +97,7 @@ pub(super) fn commands(modifiers: Modifiers) -> Modifiers {
 /// | Cmd+Left, Cmd+Right | the line's end | |
 /// | Cmd+Up, Cmd+Down | the text's end | |
 /// | Option+Up, Option+Down | the paragraph's end | |
+/// | Ctrl+Up, Ctrl+Down | | the paragraph's start, or the one on that side of it |
 /// | Ctrl+Home, Ctrl+End | | the text's end |
 fn line_intent(
     key: NamedKey,
@@ -117,7 +119,7 @@ fn line_intent(
                 step(LineStep::LineUp, LineStep::LineDown, forward)
             } else if command {
                 LineIntent::TextEnd { forward }
-            } else if apple && commands == Modifiers::ALT {
+            } else if (apple && commands == Modifiers::ALT) || control {
                 LineIntent::Paragraph { forward }
             } else {
                 return None;
@@ -230,8 +232,12 @@ impl LineKeys {
                 move_to_end(controller, to, forward, extend, apple);
             }
             LineIntent::Paragraph { forward } => {
-                let to = next_paragraph_end(controller, forward, extend);
-                move_to_end(controller, to, forward, extend, apple);
+                let to = if apple {
+                    next_paragraph_end(controller, forward, extend)
+                } else {
+                    next_paragraph_start(controller, forward)
+                };
+                move_by_unit(controller, to, extend, apple);
             }
             LineIntent::ScrollPage { forward } => {
                 let page = self.scroll.viewport_dimension_pixels() * SCROLL_PAGE;
@@ -315,12 +321,91 @@ impl LineKeys {
         );
     }
 
+    /// Which way on in the text is where the key goes: as the paragraph of the caret reads, or of
+    /// the anchor for a key that `extend`s the selection, whose moving end crosses paragraphs of
+    /// either direction. `None` for an edit no frame has laid out yet.
+    pub(super) fn reading_direction(
+        &self,
+        controller: &TextEditingController,
+        extend: bool,
+    ) -> Option<TextDirection> {
+        let caret = controller.caret_position();
+        let selection = controller.selection();
+        let at = if !extend || selection.is_empty() {
+            caret
+        } else if caret.offset == selection.start {
+            TextPosition::upstream(selection.end)
+        } else {
+            TextPosition::downstream(selection.start)
+        };
+        self.with_layout(controller, |editable| editable.reading_direction(at))
+            .flatten()
+    }
+
+    /// Moves the caret to `side` of the screen by a character or a word, over the text painted
+    /// there. A character leaves a selection at its end on that side; a word goes on from the
+    /// caret, or on Apple platforms from that end. `false` for an edit no frame has laid out yet.
+    pub(super) fn step_to_side(
+        &self,
+        controller: &TextEditingController,
+        side: LineSide,
+        by_word: bool,
+        apple: bool,
+    ) -> bool {
+        let selection = controller.selection();
+        let caret = controller.caret_position();
+        let character = |text: &str, from: usize, on: bool| {
+            if on {
+                next_grapheme_boundary(text, from)
+            } else {
+                previous_grapheme_boundary(text, from)
+            }
+        };
+        let word = |text: &str, from: usize, on: bool| match (apple, on) {
+            (true, true) => next_lettered_word_end(text, from),
+            (true, false) => previous_lettered_word_start(text, from),
+            (false, true) => next_word_start(text, from),
+            (false, false) => previous_word_start(text, from),
+        };
+        let to = self.with_layout(controller, |editable| {
+            let leaves = !selection.is_empty() && (apple || !by_word);
+            let from = if leaves {
+                let reads = editable.reading_direction(caret)?;
+                let on = (side == LineSide::Right) == (reads == TextDirection::Ltr);
+                let end = if on { selection.end } else { selection.start };
+                let painted = editable.painted_edge(selection.clone(), side);
+                painted.unwrap_or(TextPosition::downstream(end))
+            } else {
+                caret
+            };
+            if by_word {
+                editable.step_to_side(from, side, word)
+            } else if leaves {
+                Some(from)
+            } else {
+                editable.step_to_side(from, side, character)
+            }
+        });
+        let Some(to) = to.flatten() else {
+            return false;
+        };
+        controller.move_caret_to(to, false);
+        true
+    }
+
     /// Deletes back to the start of the line the caret is painted on:
     /// Cmd+Backspace. A caret there deletes nothing, as in the system's own
     /// text view.
     pub(super) fn delete_to_line_start(&self, controller: &TextEditingController) {
         let start = self.line_end(controller, false).offset;
         controller.delete(|_, caret| start.min(caret)..caret);
+    }
+
+    /// Deletes on to the end of the line the caret is painted on: Cmd+Delete, which leaves
+    /// the break at a line's end.
+    pub(super) fn delete_to_line_end(&self, controller: &TextEditingController) {
+        let end = self.line_end(controller, true).offset;
+        controller.delete(|_, caret| caret..end.max(caret));
     }
 
     /// The end of the line the caret is painted on.
@@ -396,6 +481,45 @@ fn next_paragraph_end(
         (false, false) => selection.start,
     };
     TextPosition::downstream(paragraph_end(text.as_str(), from, forward))
+}
+
+/// Where Ctrl+Up and Ctrl+Down go: the start of the caret's paragraph, or of the one before
+/// when it stands there, and the start of the paragraph after. The first and the last lead to
+/// the text's ends.
+fn next_paragraph_start(controller: &TextEditingController, forward: bool) -> TextPosition {
+    let text = controller.value();
+    let text = text.as_str();
+    let caret = controller.caret_byte_offset();
+    TextPosition::downstream(if forward {
+        let end = line_break_after(text, caret);
+        text.len().min(end + 1)
+    } else {
+        line_start(text, previous_grapheme_boundary(text, caret))
+    })
+}
+
+/// Moves the caret to `to`, a word or a paragraph away. On Apple platforms a key that takes
+/// back what it `extend`ed stops at the anchor, where the selection began, before it goes on.
+pub(super) fn move_by_unit(
+    controller: &TextEditingController,
+    to: TextPosition,
+    extend: bool,
+    apple: bool,
+) {
+    if !(extend && apple) {
+        controller.move_caret_to(to, extend);
+        return;
+    }
+    let selection = controller.selection();
+    let caret = controller.caret_byte_offset();
+    let offset = if caret < selection.end {
+        to.offset.min(selection.end)
+    } else if caret > selection.start {
+        to.offset.max(selection.start)
+    } else {
+        to.offset
+    };
+    controller.move_caret_to(TextPosition { offset, ..to }, true);
 }
 
 fn text_end(controller: &TextEditingController, forward: bool) -> TextPosition {
@@ -512,7 +636,12 @@ mod tests {
                 meta,
                 Some(TextEnd { forward }),
             ),
-            ([Linux, Windows], NamedKey::ArrowDown, control, None),
+            (
+                [Linux, Windows],
+                NamedKey::ArrowDown,
+                control,
+                Some(LineIntent::Paragraph { forward }),
+            ),
             ([Linux, Windows], NamedKey::ArrowDown, meta, None),
             ([Linux, Windows], NamedKey::ArrowRight, meta, None),
             (

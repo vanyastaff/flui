@@ -77,11 +77,10 @@ pub(crate) struct KeyboardMotion {
 }
 
 impl KeyboardMotion {
-    /// started at `start` on the event timeline and lasts `duration_millis`,
-    /// along the interpolator that took `values` at [`PROBES`]. `None` for a
-    /// motion with no start or no length of time, which a user drives frame
-    /// by frame.
-    /// drives frame by frame, or a start before the clock began.
+    /// The motion of the keyboard's bottom edge that started at `start` on the
+    /// event timeline and lasts `duration_millis`, along the interpolator that
+    /// took `values` at [`PROBES`]. `None` for a motion with no start or no
+    /// length of time, which a user drives frame by frame.
     pub(crate) fn try_from_report(
         from: i32,
         to: i32,

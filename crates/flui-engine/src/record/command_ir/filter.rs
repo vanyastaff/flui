@@ -1,12 +1,12 @@
 //! Layer-filter and image-filter Command IR types and support-bounds math.
 
-use crate::pixel_space::AttachmentOrigin;
+use crate::pixel_space::{AttachmentOrigin, RootRect};
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
-use super::{DrawItem, GroupClip, SealedSegment, ShownContent, StageId};
-use crate::record::blur_sheet::SharedBlur;
+use super::{DrawItem, GroupClip, ScissorRect, SealedSegment, ShownContent, StageId};
+use crate::record::filter_sheet::SharedPasses;
 use crate::record::resample::{Homography, ResampleFilter};
 
 /// Direction of the sRGB gamma transfer function.
@@ -35,11 +35,8 @@ pub(crate) enum GammaDirection {
 /// A pixel-level filter applied to the rendered content of an offscreen layer
 /// before it is composited onto its parent surface.
 ///
-/// The filter is applied during `flush_opacity_layer`, immediately after
-/// `render_items_to_offscreen` completes, by a full-screen quad pass that reads
-/// the layer offscreen and writes into a separate pooled texture (ping-pong
-/// avoiding read/write aliasing). The filtered texture is then forwarded into
-/// both composite arms in place of the raw offscreen.
+/// The quad that shows the layer applies it to the texels it reads (`record::image_source::QuadFilter`),
+/// so it takes no pass and no texture.
 ///
 /// ## Correctness invariant: premultiplied alpha
 ///
@@ -119,7 +116,7 @@ impl LayerFilter {
     }
 }
 
-/// An inline-storage chain of [`LayerFilter`]s folded in `flush_opacity_layer`.
+/// An inline-storage chain of [`LayerFilter`]s, which the quad that shows a layer applies.
 ///
 /// Inline capacity N=2 covers the overwhelmingly common cases:
 /// - 1 filter (a single `ColorMatrix`), and
@@ -237,10 +234,10 @@ impl ImageFilterSpec {
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
-/// Adding a new variant requires a match arm in `replay::filter_chain::apply`,
-/// which encodes it, and in `pass_target_sizes` and `chain_cost`
-/// (`graph/frame.rs`), which declare its targets and charge it; none has a
-/// `_` arm.
+/// Adding a new variant requires a match arm in `StepPlan::of`
+/// (`record/step_plan.rs`), which plans its device passes, and in `chain_cost`
+/// (`graph/frame.rs`), which charges it; neither has a `_` arm. A new kind of
+/// pass is a `StepPasses`, drawn by `StepEncoder::draw` (`filters/sheet.rs`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
     /// Morphological filter: the extreme of a window of the given radii.
@@ -258,8 +255,7 @@ pub(crate) enum ImageFilterPass {
     },
     /// Separable Gaussian blur: H pass (`sigma_x`) then V pass (`sigma_y`).
     ///
-    /// The two sub-passes are internal to `apply_blur`; callers see a single
-    /// `Blur` pass. `sigma_x` / `sigma_y` are in physical pixels.
+    /// Its passes are those of a `record::blur_plan::BlurPlan`. `sigma_x` / `sigma_y` are in physical pixels.
     ///
     /// ## Premultiplied-direct, sRGB-encoded
     ///
@@ -288,9 +284,8 @@ pub(crate) enum ImageFilterPass {
     ///
     /// Bounds-preserving: grows `FilterOp::output_support` by **0** pixels.
     ///
-    /// Reuses `apply_color_matrix`, the same function the
-    /// `LayerFilter::ColorMatrix` fold arm uses. The matrix is applied
-    /// full-viewport (replace semantics, `LoadOp::Clear(TRANSPARENT)`).
+    /// The quad that shows what the chain makes applies one that ends it and leaves transparency clear
+    /// (`ImageColoring::take_matrices_of`); any other is a pass over the whole frame (`filters::color_matrix`).
     ///
     /// ## Two-route rule
     ///
@@ -299,8 +294,7 @@ pub(crate) enum ImageFilterPass {
     /// layer's `Compose` and every backdrop filter produce this variant: the
     /// lowering at record time (`record::filter_chain::lower`)
     /// promotes Matrix/ColorAdjust to `ImageFilterPass::ColorMatrix` so the
-    /// ordered fold can interleave them with growing passes. Both routes call
-    /// `apply_color_matrix` underneath, so the pixel output is identical.
+    /// ordered fold can interleave them with growing passes. One function of `color_filter.wgsl` draws both.
     ColorMatrix(ColorMatrix),
     /// The input seen through an affine map: the output pixel centred at `p`
     /// shows the input at `map · p`, both in root device pixels, read through
@@ -391,13 +385,14 @@ impl ImageFilterPass {
 pub(crate) struct ProjectivePass {
     /// From an output point to the input point it shows, in root device
     /// pixels: the subtree as the transform outside the layer draws it, scaled
-    /// by the supersampling the painter chose.
+    /// by the supersampling the painter chose and moved to about where it shows.
     pub(crate) map: Homography,
     /// How the input is read between texels.
     pub(crate) filter: ResampleFilter,
     /// The input this pass may read, in root device pixels: a square of the
-    /// device's texture limit about the layer's origin, so the preimage of an
-    /// output near the plane's horizon never asks for a texture past it.
+    /// device's texture limit that holds what shows of the layer's box, or its near part, or about its
+    /// origin without one, so the preimage of an output near the plane's horizon never asks for a
+    /// texture past it.
     pub(crate) input_limit: Rect<f64>,
 }
 
@@ -544,8 +539,8 @@ pub(crate) struct FilterOp {
     /// Its number where a segment draws its quad (`record::content_place`), so that its own turn draws
     /// what it makes alone.
     pub(crate) shown_as: Option<ShownContent>,
-    /// How its passes are drawn with those of others (`record::blur_sheet`).
-    pub(crate) shared: Option<SharedBlur>,
+    /// How its passes are drawn with those of others (`record::filter_sheet`).
+    pub(crate) shared: Option<SharedPasses>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);
     /// `None` until the frame that replays it lowers it.
     pub(crate) stage: Option<StageId>,
@@ -782,13 +777,39 @@ impl ImageFilterSpec {
     pub(crate) fn required_input(
         &self,
         output: Rect<f64>,
+        viewport: Rect<f64>,
     ) -> Result<Rect<f64>, crate::error::GeometryError> {
         self.with_passes(|passes| {
+            passes.iter().rev().try_fold(output, |demand, pass| {
+                pass.required_input(if pass.tiles_its_input() {
+                    demand.union(&viewport)
+                } else {
+                    demand
+                })
+            })
+        })
+    }
+
+    /// The pixels of its input the chain can read to draw `output`, or more. `None` where it goes
+    /// by all the input there is, however little of it shows: a blur that carries on, repeats or
+    /// mirrors the edges of its input, and a program, whose coordinates span it.
+    pub(crate) fn reads(&self, output: RootRect) -> ScissorRect {
+        /// The frame of an input begins on an even pixel and ends on a whole one, past what is
+        /// asked of it.
+        const PAST_WHAT_IS_ASKED: u32 = 2;
+        let spans_its_input = self.with_passes(|passes| {
             passes
                 .iter()
-                .rev()
-                .try_fold(output, |demand, pass| pass.required_input(demand))
-        })
+                .any(|pass| pass.tiles_its_input() || matches!(pass, ImageFilterPass::Program(_)))
+        });
+        if spans_its_input {
+            return None;
+        }
+        let output = output.bounds();
+        // A chain that is refused is reported where its layer opens.
+        let asked = self.required_input(output, output).ok()?;
+        let covering = RootRect::covering(asked)?;
+        Some(covering.grown(PAST_WHAT_IS_ASKED, PAST_WHAT_IS_ASKED))
     }
 
     /// Move the recorded chain into its replay operation without another allocation.
@@ -821,12 +842,40 @@ impl ImageFilterSpec {
 
 #[cfg(test)]
 mod tests {
+    use flui_painting::paint::TileMode;
+
     use super::*;
+
+    /// A blur that carries the edges of its input on, or tiles it, shows all that the viewport holds of
+    /// that input, however little of the blur is asked for.
+    #[test]
+    fn a_tiled_blur_asks_for_all_the_viewport_holds() {
+        let viewport = Rect::from_ltrb(0.0, 0.0, 400.0, 300.0);
+        let output = Rect::from_ltrb(10.0, 10.0, 20.0, 20.0);
+        let asked = |tile_mode| {
+            let blur = ImageFilterSpec::Blur {
+                sigma_x: 2.0,
+                sigma_y: 2.0,
+                correlation: 0.0,
+                tile_mode,
+            };
+            blur.required_input(output, viewport).expect("finite")
+        };
+        assert!(asked(TileMode::Repeat).contains_rect(&viewport));
+        assert!(viewport.contains_rect(&asked(TileMode::Decal).inflate(-2.0, -2.0)));
+        assert!(!asked(TileMode::Decal).contains_rect(&viewport));
+    }
 
     /// The samples charged for a projective pass are those `mean_over_pixel` takes, on an axis the
     /// map shrinks while it enlarges the other included.
     ///
     /// Red-check: charge the area of the input.
+    /// ```diff
+    /// src/record/command_ir/filter.rs
+    /// -        (mean * frame.width() * frame.height()).ceil() as usize
+    /// +        let _ = mean;
+    /// +        (self.input_limit.width() * self.input_limit.height()).ceil() as usize
+    /// ```
     #[test]
     fn a_projective_pass_is_charged_the_samples_it_takes() {
         let output = FilterFrame {

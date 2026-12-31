@@ -3,13 +3,17 @@
 
 use std::sync::Arc;
 
+use flui_foundation::geometry::Rect;
 use flui_painting::{
     Payload, SpatialPlacement,
     scene3d::{CardScene3d, Scene3d},
     styling::Color,
 };
 
-use crate::record::command_ir::{DrawItem, GroupClip, ScissorRect, SealedSegment};
+use crate::record::{
+    command_ir::{DrawItem, GroupClip, ScissorRect, SealedSegment, ShownContent},
+    image_quad::ImageQuad,
+};
 
 /// Self-contained 2D offscreen recording produced at record time for a live 2D
 /// `DisplayList` texture on a 3D PBR mesh or a `Card3d`.
@@ -77,22 +81,40 @@ impl SpatialPayload {
 /// Ordered `DrawItem::Spatial` command recorded into `FramePainter::draw_order`.
 pub(crate) struct SpatialOp {
     pub(crate) payload: SpatialPayload,
-    /// Destination quad origin + X axis `[ox, oy, ax_x, ax_y]` in device pixels.
-    pub(crate) origin_and_x: [f32; 4],
-    /// Destination quad Y axis `[ay_x, ay_y]` in device pixels.
-    pub(crate) axis_y: [f32; 2],
+    /// Where its picture lies.
+    pub(crate) place: PicturePlace,
     /// Pixel dimensions `(width, height)` of the offscreen 3D viewport.
     pub(crate) viewport_px: (u32, u32),
     /// Logical `(width, height)` of `dst` for camera aspect/perspective calibration.
     pub(crate) logical_size: (f64, f64),
-    /// Whether the quad lies on whole device pixels at the viewport's size
-    /// (ADR-0473 §3).
-    pub(crate) pixel_exact: bool,
     /// How many of the op's textures were recorded smaller than asked, at the
     /// size limit (ADR-0473 §4).
     pub(crate) clamped: u32,
+    /// The content its picture is where a segment shows it, once it is placed among the segments
+    /// ([`content_place`](crate::record::content_place)).
+    pub(crate) shown_as: Option<ShownContent>,
     pub(crate) scissor: ScissorRect,
     pub(crate) clip: Option<GroupClip>,
+}
+
+/// Where the picture of a scene lies on the device.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PicturePlace {
+    /// On whole pixels, one for each of its own (ADR-0473 §3).
+    Pixels(Rect<f64>),
+    /// Turned, magnified or between the pixels: it is read between its texels, and covers the pixels its sides
+    /// cross in part.
+    Between(ImageQuad),
+}
+
+impl PicturePlace {
+    /// The box of the pixels it covers, in part or whole.
+    pub(crate) fn reach(&self) -> Rect<f64> {
+        match self {
+            Self::Pixels(pixels) => *pixels,
+            Self::Between(quad) => quad.bounds.expand(0.5),
+        }
+    }
 }
 
 impl SpatialOp {

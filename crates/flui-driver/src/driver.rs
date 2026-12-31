@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use flui_protocol::app::{AppConfigReading, AppMemoryReading};
+use flui_protocol::audit::TextScaleParams;
 use flui_protocol::check::CheckParams;
 use flui_protocol::error::HandleKind;
 use flui_protocol::events::Event;
@@ -18,6 +19,7 @@ use flui_protocol::explore::ExploreParams;
 use flui_protocol::input::{InputParams, InputPath, InputPolicy, PointerDevice};
 use flui_protocol::locator::{DerivedLocator, LocatorParams};
 use flui_protocol::method::{self, Authority, ElementLocator, Method, ServedBy};
+use flui_protocol::perf::{PerfExplainParams, PerfExplanation};
 use flui_protocol::session::{
     AppDescription, Attached, Capabilities, ClientRole, Closed, Empty, HelloReply, Isolation,
 };
@@ -31,13 +33,14 @@ use serde_json::Value;
 
 use flui_foundation::panic::{FirstPanic, catch};
 
-use crate::connection::{Call, EVENT_ROOM, Events, Reply, TRACE_EVENT_ROOM, Transport};
+use crate::connection::{Call, EVENT_ROOM, Events, OnceQueued, Reply, TRACE_EVENT_ROOM, Transport};
 use crate::error::{Error, Result};
 use crate::interrupt::Interrupt;
 use crate::lane::{Lane, LaneWorker};
 use crate::launch::{AppProcess, Launch};
 use crate::os_input::OsInputLock;
 use crate::scenario::Scenario;
+use crate::time_line::{Reach, TimeLine};
 use crate::trace::{self, TraceOptions, TraceSummary, TraceWriter};
 use crate::window::Window;
 use flui_protocol::report::Report;
@@ -66,6 +69,16 @@ const FIRST_WINDOWS: u32 = 4;
 
 /// How many windows in a row [`Driver::settle`] waits for, where each closes or opens another as it settles.
 const TOP_TURNS: u32 = 5;
+
+/// How many windows a session keeps a time line of. That of another is read from the app again.
+const TIME_LINES: usize = 4;
+
+/// How often [`Driver::explain_frames`] reads on in a time line that has more: a full one of the smallest
+/// frames takes 16.
+const READS: u32 = 20;
+
+/// How long it goes on doing so.
+const READING: Duration = Duration::from_secs(5);
 
 /// One target driven through one connection: the app's methods go to its agent as they are, the
 /// driver's are composed from them, and a lane's need one attached.
@@ -101,11 +114,16 @@ pub struct Driver {
     interrupts: Vec<Interrupt>,
     /// Whether the call being made is answered rather than withdrawn once one is raised.
     outlasts_interrupts: bool,
+    /// Whom the next call to the agent tells once the app queued it.
+    queued: Option<OnceQueued>,
     pub(crate) timeout: Duration,
     /// The trace being recorded, between `start_trace` and `finish_trace`.
     trace: Option<TraceWriter>,
     /// How deep the call being run is in commands: only the outermost is a trace's command.
     command_depth: u32,
+    /// The time lines of the lease's spans as far as they were read, the one asked for last at the end:
+    /// `perf.explain` reads on from there. Each goes with its span.
+    time_lines: Vec<TimeLine>,
     /// Whether a sink takes the events, so none reaches this session.
     has_sink: bool,
     /// Events a trace took from the connection that are the caller's to take.
@@ -370,9 +388,11 @@ impl Driver {
             reply_budget,
             interrupts: Vec::new(),
             outlasts_interrupts: false,
+            queued: None,
             timeout: DEFAULT_TIMEOUT,
             trace: None,
             command_depth: 0,
+            time_lines: Vec::new(),
             has_sink: false,
             kept_events: Events::default(),
             connection_window: None,
@@ -410,7 +430,7 @@ impl Driver {
         self
     }
 
-    /// How long an action may take to find its element actionable when the call names no timeout, and an
+    /// How long an action may take to find its element (actionable, for a gesture) when the call names no timeout, and an
     /// expectation of a tester over the driver to hold; 5 s when not set.
     pub fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
@@ -681,11 +701,37 @@ impl Driver {
         method: &str,
         params: Value,
     ) -> Result<(Value, Option<Vec<u8>>)> {
+        self.call_queued(method, params, None)
+    }
+
+    /// As [`Self::call_with_payload`] of a method the app answers by one call, and `tell` runs once the app
+    /// queued that call for its window. Where the app answers without queueing it, and where the call is
+    /// refused unsent, `tell` is dropped.
+    #[cfg(feature = "mcp")]
+    pub(crate) fn call_telling_queued(
+        &mut self,
+        method: &str,
+        params: Value,
+        tell: impl FnOnce() + Send + 'static,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
+        self.call_queued(method, params, Some(OnceQueued::new(tell)))
+    }
+
+    fn call_queued(
+        &mut self,
+        method: &str,
+        params: Value,
+        queued: Option<OnceQueued>,
+    ) -> Result<(Value, Option<Vec<u8>>)> {
         let row = method::find(method)
             .ok_or_else(|| Error::invalid_argument(format!("no method is named `{method}`")))?;
         let mut payload = None;
         let output = self.command(row.name, params, |driver, params| {
-            let reply = driver.dispatch_value(row, params)?;
+            // Set here, past what a trace asks of the app before the command.
+            driver.queued = queued;
+            let reply = driver.dispatch_value(row, params);
+            driver.queued = None;
+            let reply = reply?;
             if let Some(pixels) = &reply.payload {
                 driver.trace_payload(&reply.result, pixels);
             }
@@ -754,6 +800,11 @@ impl Driver {
                         format!("the app's agent does not serve `{}`", row.name),
                     ));
                 }
+                let params = if row.name == method::ElementPerformAction::NAME {
+                    crate::compose::semantics_params(self, params)?
+                } else {
+                    params
+                };
                 let holds = holds_for(row.name, &params);
                 let repeats = crate::connection::call_repeats(row.name, &params);
                 self.agent_reply(row.name, repeats, params, holds)
@@ -832,6 +883,7 @@ impl Driver {
         if !self.outlasts_interrupts && interrupts.iter().any(Interrupt::is_raised) {
             return Err(crate::connection::not_sent(method));
         }
+        let window = params.get("window").cloned().unwrap_or_default();
         let call = Call {
             method,
             repeats,
@@ -839,10 +891,72 @@ impl Driver {
             budget,
             interrupts,
             outlasts_interrupts: self.outlasts_interrupts,
+            queued: self.queued.take(),
         };
-        self.connection
+        let answered = self
+            .connection
             .call(call)
-            .map_err(|error| self.with_exit(error))
+            .map_err(|error| self.with_exit(error));
+        self.forget_a_span(method, &window, &answered);
+        answered
+    }
+
+    /// Lets the time line of `window` go where a call of `method` that came to `answered` ended its span, or
+    /// began another.
+    fn forget_a_span(&mut self, method: &str, window: &Value, answered: &Result<Reply>) {
+        let may_be_another = match method {
+            // A refused one ends no span that runs.
+            method::PerfStart::NAME => !matches!(answered, Err(Error::InvalidArgument { .. })),
+            method::PerfStop::NAME => true,
+            _ => false,
+        };
+        if may_be_another {
+            let is_of_it = |line: &TimeLine| *window == line.window().to_string().as_str();
+            self.time_lines.retain(|line| !is_of_it(line));
+        }
+    }
+
+    /// `perf.explain`: the time line of the window's span, read as far as it goes and summed up. What was read
+    /// is kept for the next one, so a long span is not read again.
+    pub(crate) fn explain_frames(&mut self, asked: &PerfExplainParams) -> Result<PerfExplanation> {
+        let known = self
+            .time_lines
+            .iter()
+            .position(|line| line.window() == asked.window);
+        let mut line = match known {
+            Some(at) => self.time_lines.remove(at),
+            None => TimeLine::of(asked.window),
+        };
+        let explained = match self.read_to_the_end(&mut line) {
+            Ok(()) => {
+                let app = self.hello.app.as_ref();
+                line.explain(asked, app.and_then(|app| app.debug_assertions))
+            }
+            Err(Error::InvalidArgument { message, .. }) => {
+                return Err(Error::invalid_argument(format!(
+                    "no time line to explain: call `perf.start` with `timeline: true` first, do what is slow, \
+                     then ask again ({message})"
+                )));
+            }
+            Err(error) => Err(error),
+        };
+        if self.time_lines.len() == TIME_LINES {
+            self.time_lines.remove(0);
+        }
+        self.time_lines.push(line);
+        explained
+    }
+
+    /// Reads `line` until nothing is left, or for as long as a caller is left to wait: an app may record
+    /// faster than it is read. The line knows which it was.
+    fn read_to_the_end(&mut self, line: &mut TimeLine) -> Result<()> {
+        let since = Instant::now();
+        for _ in 0..READS {
+            if line.read(self)? == Reach::End || since.elapsed() > READING {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Call the agent's `M`, which holds the request at most `holds` past serving it.
@@ -1079,7 +1193,9 @@ impl Driver {
                     .capabilities
                     .as_ref()
                     .is_some_and(|capabilities| capabilities.record.contains(&RecordLayer::Native));
-                let mut params = RecordParams::input(Some(window)).keep_text(options.keep_text);
+                let mut params = RecordParams::input(Some(window))
+                    .keep_text(options.keep_text)
+                    .beside_calls();
                 if native {
                     params.layers.push(RecordLayer::Native);
                 }
@@ -1520,6 +1636,17 @@ impl Driver {
         Ok(window)
     }
 
+    /// Run `run` with `window` as the one the driver, as a connection, drives: a composed method
+    /// that names its window is run over the connection, whose own window stands again after it.
+    pub(crate) fn connected_to<T>(
+        &mut self,
+        window: WindowId,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let own = self.connection_window.replace(window);
+        self.run_then(run, |driver| driver.connection_window = own)
+    }
+
     /// The OS lane the session's OS input goes through, when it has one.
     #[must_use]
     pub fn lane_name(&self) -> Option<&str> {
@@ -1617,6 +1744,10 @@ fn holds_for(method: &str, params: &Value) -> Duration {
                 .map_or(Duration::ZERO, |p| timeout(p.timeout_ms));
         }
         method::InputPerformActions::NAME => return held::<InputParams>(params),
+        method::AuditTextScale::NAME => {
+            return serde_json::from_value::<TextScaleParams>(params.clone())
+                .map_or(Duration::ZERO, |params| params.holds_for());
+        }
         method::AppCheck::NAME => {
             // None at all are the defaults, as the run reads them.
             return serde_json::from_value::<Option<CheckParams>>(params.clone())

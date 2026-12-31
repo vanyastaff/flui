@@ -32,20 +32,18 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use flui_foundation::DebugOverlays;
 use flui_foundation::geometry::{DeviceRect, Size};
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::method::{self, Method, WindowMethod};
 use flui_protocol::{
-    act::ActOutcome, act::ActParams, act::ActionabilityParams, clock::ClockParams,
-    clock::ClockState, events::AnnouncementJournal, events::AnnouncementsParams,
-    geometry::LogicalInsets, geometry::LogicalRect, geometry::LogicalSize, input::InputParams,
-    input::InputPath, input::Journal, input::JournalParams, input::Released,
-    inspect::InspectParams, inspect::InspectReading, locator::DerivedLocator,
-    locator::LocateParams, locator::Locator, locator::LocatorParams, locator::Matches,
-    locator::Target, log::LogJournal, log::LogParams, overlay::BuildState,
+    act::ActOutcome, act::ActionabilityParams, clock::ClockParams, clock::ClockState,
+    events::AnnouncementJournal, events::AnnouncementsParams, geometry::LogicalInsets,
+    geometry::LogicalRect, geometry::LogicalSize, input::InputParams, input::InputPath,
+    input::Journal, input::JournalParams, input::Released, inspect::InspectParams,
+    inspect::InspectReading, locator::DerivedLocator, locator::LocateParams,
+    locator::LocatorParams, locator::Matches, log::LogJournal, log::LogParams, overlay::BuildState,
     overlay::BuildStatusParams, overlay::DebugOverlaysParams, session::ClientRole, session::Empty,
     session::Placement, session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId,
     wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
@@ -61,7 +59,7 @@ pub(crate) use dispatch::window_answers;
 
 use super::UiRuntime;
 use super::agent::{
-    self, AgentError, IssuedHandles, ReplySender, Served, record_issued, record_issued_matches,
+    self, AgentError, IssuedHandles, ReplySender, record_issued, record_issued_matches,
     record_issued_outcome, record_issued_wait, send_reply,
 };
 use super::agent_environment;
@@ -586,83 +584,6 @@ impl Serve for method::ElementLocator {
             issued,
         ))
     }
-}
-
-/// How long a window that draws has for the frame that takes an action's reading, before the action
-/// is answered without it. Far past a frame of any display: it is for a window hidden meanwhile.
-const FRAME_COMES_WITHIN: Duration = Duration::from_secs(1);
-
-impl Serve for method::ElementPerformAction {
-    type Hold = hold::Nothing;
-
-    fn record(outcome: &ActOutcome, issued: &mut IssuedHandles) {
-        record_issued_outcome(outcome, issued);
-    }
-
-    /// The target is resolved and the action run in this one turn, so the element acted on is
-    /// the one the locator matched on the tree the action starts on.
-    fn serve(ctx: &mut ServeContext<'_, ActOutcome>, params: ActParams) -> Answer<ActOutcome> {
-        let (element, issued) = match &params.target {
-            Target::Element(element) => (element.element, ctx.was_issued(element.element)),
-            // The element comes from the tree the action runs on.
-            Target::Locator(locator) => match resolve(ctx, locator) {
-                Ok(element) => (element, true),
-                Err(error) => return Answer::Now(Err(error)),
-            },
-            Target::Point { .. } => {
-                return Answer::Now(Err(AgentError::NotSupported {
-                    capability: method::InputInject::NAME,
-                    reason: "a semantics action takes an element or a locator; a point takes input",
-                }));
-            }
-            _ => {
-                return Answer::Now(Err(AgentError::InvalidArgument {
-                    reason: "this app's agent does not know that kind of target",
-                }));
-            }
-        };
-        let snapshot = params.snapshot;
-        let request = params.request(element);
-        ctx.if_panics.set(AgentError::ResolvePanicked { element });
-        let served = agent::act(
-            ctx.state,
-            ctx.window,
-            &request,
-            snapshot,
-            issued,
-            &ctx.if_panics,
-        );
-        match served {
-            Ok(Served::Answered(outcome)) => Answer::Now(Ok(outcome)),
-            Ok(Served::Reading(owed)) => {
-                // The reading is owed once the effect settled; the reply waits with it.
-                let reply = ctx.park();
-                let (runtime, state) = (ctx.runtime, ctx.state);
-                // The action has run. A window that draws no frame answers without the reading a
-                // frame's time from now, so an action on a hidden window is not left unanswered.
-                // One that draws takes it at its next frame, which an owner turn may come before
-                // (on iOS every wake is one), and answers without it only if it stops drawing.
-                let now = state.clock().now();
-                let answer_by = if runtime.draws_agent_frames(state) {
-                    now.checked_add(FRAME_COMES_WITHIN).unwrap_or(now)
-                } else {
-                    now
-                };
-                let owed_until = Some(answer_by);
-                runtime.park_act_read(state, owed, ctx.lease, owed_until, reply, &mut ctx.caught);
-                Answer::Later
-            }
-            Err(error) => Answer::Now(Err(error)),
-        }
-    }
-}
-
-/// The one element `locator` matches in `ctx`'s tree now, as its pick says.
-fn resolve<T>(
-    ctx: &ServeContext<'_, T>,
-    locator: &Locator,
-) -> Result<flui_protocol::tree::ElementId, AgentError> {
-    agent::resolve(ctx.state, ctx.window, locator)
 }
 
 impl Serve for method::ElementActionability {

@@ -1,10 +1,10 @@
 # ADR-0594: A binary holds the drawing of a payload only where the program records one
 
-- **Status:** Proposed (2026-12-29)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-29
-- **Related:** [ADR-0097](ADR-0097-no-process-global-state-gate.md) (process-global state; §1 here adds a kind of `static` to its §2, and the
-  pair of links is written when this record is accepted),
-  [ADR-0333](ADR-0333-a-display-list-keeps-large-payloads-beside-its-commands.md) (the payload
+- **Supersedes:** [ADR-0097](ADR-0097-no-process-global-state-gate.md) §2's list of permanent global state only: it gains
+  the marks of §1
+- **Related:** [ADR-0333](ADR-0333-a-display-list-keeps-large-payloads-beside-its-commands.md) (the payload
   buffer whose two functions carry the marks),
   [ADR-0402](ADR-0402-a-binary-links-the-development-agent-only-where-a-hook-is-installed.md) (the
   other part of a binary that only some applications use),

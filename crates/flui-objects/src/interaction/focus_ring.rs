@@ -8,6 +8,8 @@ use flui_painting::paint::Paint;
 use flui_painting::styling::DecorationPaintOptions;
 use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
 
+use crate::proxy::decorated_corners;
+
 /// The colors and widths of a focus ring: two bands, `outer` the farther
 /// from what is focused and `inner` against it.
 ///
@@ -92,17 +94,19 @@ impl FocusRingStyle {
         (band_border(self.outer, outer), inner)
     }
 
-    /// Paints the ring just inside `rect`, over what is already drawn
+    /// Paints the ring just inside `shape`, over what is already drawn
     /// there: the outer band along the edge and the inner band within it.
-    pub(crate) fn paint_inside(
-        &self,
-        canvas: &mut Canvas,
-        rect: Rect<f64>,
-        ratio: DevicePixelRatio,
-    ) {
+    pub(crate) fn paint_inside(&self, canvas: &mut Canvas, shape: RRect, ratio: DevicePixelRatio) {
         let (outer, inner) = self.bands_inside();
-        inner.paint(canvas, rect, ratio, DecorationPaintOptions::default());
-        outer.paint(canvas, rect, ratio, DecorationPaintOptions::default());
+        let corners = decorated_corners(shape);
+        for band in [inner, outer] {
+            band.set_border_radius(corners).paint(
+                canvas,
+                shape.rect,
+                ratio,
+                DecorationPaintOptions::default(),
+            );
+        }
     }
 }
 

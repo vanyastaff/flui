@@ -3,8 +3,10 @@
 - **Status:** Implemented (2026-12-29)
 - **Date:** 2026-12-29
 - **Revised:** 2026-12-29: a cut-out keeps its area as it goes away, by ADR-0585; a ray goes through its holes.
+  2026-12-30: the alpha of a surface has a part of its vertices (ADR-0607); the shader names the samples of a cut-out (ADR-0619).
 - **Superseded-by:** [ADR-0585](ADR-0585-the-levels-of-a-cut-outs-texture-hold-how-much-of-it-is-there.md) §2 only for what is
-  covered where a texture is read past its first level
+  covered where a texture is read past its first level;
+  [ADR-0619](ADR-0619-a-cut-out-names-the-samples-it-covers-each-by-where-it-lies.md) §1 and §2 only for how the depth of a cut-out becomes samples
 - **Supersedes:** [ADR-0434](ADR-0434-a-scene3d-draws-each-batch-of-identical-instances-in-one-instanced-draw-and-composites-translucent-ones-through-wboit.md)
   §1 only for what sets batches apart and in which order the opaque pass draws them, and §4 only for
   which materials are translucent
@@ -36,7 +38,7 @@ included?
 - One statement of what alpha means: no pair of fields that can disagree.
 - The picture of cut-outs does not depend on the order of instances or of triangles in a mesh.
 - An edge at four samples is as smooth as that of geometry; at one sample it is where the cutoff puts it.
-- One path on every backend: ESSL 3.00 has neither `gl_SampleMask` nor shading at each sample.
+- A path for every backend: ESSL 3.00 has neither `gl_SampleMask` nor shading at each sample.
 - A scene without a cut-out pays nothing: no draw, no pipeline, no byte of an instance.
 
 ## Considered options
@@ -66,6 +68,9 @@ pub enum AlphaMode {
 impl PbrMaterial { pub const fn alpha_mode(self, mode: AlphaMode) -> Self; }
 ```
 
+The alpha is that of the base colour, its texture's and the one the colours of the mesh have there (ADR-0607),
+multiplied.
+
 It replaces `PbrMaterial::alpha_blend`, field and method. A translucent instance is one of `Blend`, or of
 `Painted` with a base alpha below one. The loader reads `OPAQUE`, a file's default, as `Opaque`, `MASK`
 as `Cutout` with `alphaCutoff` or 0.5, and `BLEND` as `Blend`; the writer states the mode, `BLEND` for
@@ -83,9 +88,9 @@ and needs no order.
 
 At four samples the cut-outs are drawn twice in that pass:
 
-1. Their depth, with no colour written. The pipeline has alpha to coverage on, and the shader answers
+1. Their depth, with no colour written, at the samples the shader names (ADR-0619). It takes them from
    `(alpha - cutoff) / ramp + 0.5`, where `ramp` is how much the alpha changes in a pixel, at most twice
-   the way from the cutoff to zero or to the base alpha, which is that of a full texel. So an empty
+   the way from the cutoff to zero or to the alpha of a full texel, and what the vertices change in the pixel beside. So an empty
    texel covers nothing and a full one covers all; where the alpha does not change it is compared with
    the cutoff.
 2. Their light, with an alpha of one, where the depth is equal. A pixel whose coverage is zero is
@@ -124,7 +129,7 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
   colours of the faintest texels that are there come out coarse.
 - Bad, because a ray goes through the holes of an image of decoded pixels alone: it meets the whole mesh of
   a cut-out whose texture is `KTX2` blocks or a live surface, whose alpha the processor does not have.
-- Neutral, because which samples a share of a pixel fills is the device's choice. Where another surface
+- Neutral, because where another surface
   lies at the very depth of a cut-out, the pixels its edge crosses may show either.
 
 ### Confirmation
@@ -158,11 +163,11 @@ built ahead of the frames (`DeferredPipeline::Scene3dCutouts`).
 ### 3. `sample_mask`
 
 - Good, because it is one draw, the stored alpha is one, and the samples are chosen by us.
-- Bad, because WebGL2 needs another of these options beside it.
+- Bad, because WebGL2 needs another of these options beside it. ADR-0619 pays that for the depth of option 4.
 
 ### 4. Depth first
 
-- Good, because it is one path on every backend, stores an alpha of one, and shades the nearest leaf
+- Good, because it works on every backend, stores an alpha of one, and shades the nearest leaf
   alone: the overdraw of foliage costs a texture read, not the lights.
 - Bad, because of the second transform, and because both draws need the same position bit for bit.
 

@@ -2,6 +2,7 @@ mod animated_backdrop_blur;
 mod animated_blur;
 mod animated_clip;
 mod animated_decorated_box;
+mod animated_matrix;
 mod animated_mesh_gradient;
 mod animated_opacity;
 mod animated_transform;
@@ -35,6 +36,7 @@ mod shader_mask;
 mod shimmer_mask;
 mod skeleton;
 mod subtree_anchor;
+mod surface_paint;
 mod visibility;
 
 pub use animated_backdrop_blur::RenderAnimatedBackdropBlur;
@@ -43,6 +45,7 @@ pub use animated_clip::{
     AnimatedClipShape, RenderAnimatedClip, RenderAnimatedClipRRect, RenderAnimatedClipRSuperellipse,
 };
 pub use animated_decorated_box::RenderAnimatedDecoratedBox;
+pub use animated_matrix::RenderAnimatedMatrix;
 pub use animated_mesh_gradient::RenderAnimatedMeshGradient;
 pub use animated_opacity::*;
 pub use animated_transform::{
@@ -69,6 +72,7 @@ pub use native_view::RenderNativeView;
 pub use opacity::*;
 pub use over_popups::RenderOverPopups;
 pub use paint_anchor::RenderPaintAnchor;
+pub(crate) use physical_model::decorated_corners;
 pub use physical_model::*;
 pub use popup::RenderPopup;
 pub use repaint_boundary::*;

@@ -8,7 +8,7 @@
 //
 // The assembly supplies `read_level` and `read_cubic`, which read a level through
 // the sampler (`texture_sampled.wgsl`) or texel by texel (`texture_walked.wgsl`),
-// and `filterSampledImage`. Needs `image_sample.wgsl` beside it.
+// and `filterSampledImage`. Needs `include/nearest.wgsl` and `image_sample.wgsl` beside it.
 
 // An instance's read, as `TexelRead::bits` packs it.
 const READ_LEVEL_MASK: u32 = 15u;
@@ -55,7 +55,7 @@ fn read_at(in: VertexOutput, uv: vec2<f32>) -> vec2<f32> {
         return uv;
     }
     let size = vec2<f32>(textureDimensions(texture_view, 0));
-    return (floor(uv * size) + vec2<f32>(0.5)) / size;
+    return (nearestTexelAt(uv * size) + vec2<f32>(0.5)) / size;
 }
 
 fn read_point(in: VertexOutput, uv: vec2<f32>) -> vec4<f32> {
@@ -97,7 +97,8 @@ fn ranged(in: VertexOutput, points: Points, color: vec4<f32>) -> vec4<f32> {
     return select(shown, alpha, (in.read & READ_ALPHA_ONLY) != 0u);
 }
 
-fn sampledImage(in: VertexOutput) -> vec4<f32> {
+// `sampledImage` before its tint.
+fn sampledTexel(in: VertexOutput) -> vec4<f32> {
     // wgsl-uniformity: the derivatives are taken here, before the first branch
     // on the per-instance read, which is not uniform; Tint refuses a derivative
     // under it even where naga accepts one.
@@ -123,7 +124,11 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
     if ((in.read & READ_RANGED) != 0u) {
         color = ranged(in, points, color);
     }
-    return filterSampledImage(color) * in.tint;
+    return filterSampledImage(color);
+}
+
+fn sampledImage(in: VertexOutput) -> vec4<f32> {
+    return sampledTexel(in) * in.tint;
 }
 
 fn folded_image(in: VertexOutput) -> vec4<f32> {

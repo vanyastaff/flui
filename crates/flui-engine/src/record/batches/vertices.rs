@@ -375,8 +375,16 @@ mod tests {
     /// nothing of the mesh is recorded. With no scope open, as here, the error is
     /// the frame's; inside a list's scope it is the list's fault (ADR-0463 §2).
     ///
-    /// Red-check: drop the `record_error` of the index check in `draw_vertices` (or
-    /// return before it) and the result stays `Ok`.
+    /// Red-check: return before the `record_error` of the index check in
+    /// `draw_vertices` and the result stays `Ok`.
+    /// ```diff
+    /// src/record/batches/vertices.rs
+    /// +            return;
+    ///              target
+    ///                  .segment
+    ///                  .budget
+    ///                  .record_error(crate::record::command_ir::RecordError::Geometry(
+    /// ```
     #[test]
     fn a_vertex_index_past_the_vertex_count_is_refused_at_recording() {
         let mut batcher = DrawBatcher::new();
@@ -424,8 +432,15 @@ mod tests {
     /// A strip whose triangle list the budget cannot hold fails the frame with a
     /// `Limit` before the list is built: its `n` indices fit, its `3(n − 2)` do not.
     ///
-    /// Red-check: replace the `admits_elements` check with `true` and the scratch list
-    /// grows to the expansion before the arena refuses it.
+    /// Red-check: drop the `admits_elements` check and the scratch list grows to
+    /// the expansion before the arena refuses it.
+    /// ```diff
+    /// src/record/batches/vertices.rs
+    /// -            || !target.segment.budget.admits_elements(
+    /// -                "vertex mesh triangle list",
+    /// -                vertex_count.saturating_add(list_len),
+    /// -            )
+    /// ```
     #[test]
     fn a_strip_expansion_past_the_index_limit_is_refused_before_it_is_built() {
         const STRIP: usize = 1000;

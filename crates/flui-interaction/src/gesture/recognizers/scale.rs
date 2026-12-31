@@ -1760,6 +1760,10 @@ impl GestureRecognizer for ScaleGestureRecognizer {
     fn pointer_frame_end(&self) {
         self.settle_frame_moves();
     }
+    /// A pinch or a rotation, and the motion of its focal point, which one finger makes too.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        flui_foundation::PointerGestures::MULTIPOINT | flui_foundation::PointerGestures::DRAG
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         self.after_frame_moves(|| {
             if self.native.borrow().is_some() || self.takes_down(down).is_none() {

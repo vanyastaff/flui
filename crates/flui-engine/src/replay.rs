@@ -37,6 +37,8 @@ use crate::error::Result;
 
 use crate::{
     device::RenderTarget,
+    filters::sheet::StepEncoder,
+    graph::FrameGraph,
     pixel_space::AttachmentOrigin,
     record::command_ir::DrawItem,
     record::instancing::{InstanceBatch, TextureInstance},
@@ -57,6 +59,7 @@ pub(crate) struct ReplayContext<'a> {
     pub resources: &'a mut GpuResources,
     pub replay_resources: &'a mut ReplayResources,
     pub path_cache: Option<&'a crate::record::path_cache::PathCache>,
+    pub line_cache: Option<&'a crate::record::line_cache::LineCache>,
     pub encoder: &'a mut crate::device::encoder::FrameEncoder,
     /// The damage rect of the retained image a partial frame redraws
     /// (ADR-0454 §3, ADR-0464 §4); `None` in a whole frame and in every other
@@ -77,9 +80,24 @@ impl ReplayContext<'_> {
             resources: self.resources,
             replay_resources: self.replay_resources,
             path_cache: self.path_cache,
+            line_cache: self.line_cache,
             encoder: self.encoder,
             partial_rect: self.partial_rect.as_deref_mut(),
         }
+    }
+
+    /// The frame graph, and what encodes the passes of the filters it lowered.
+    pub(crate) fn filter_steps(&mut self) -> (&FrameGraph, StepEncoder<'_>) {
+        let (graph, luts) = self.replay_resources.graph_and_luts();
+        let steps = StepEncoder {
+            filters: self.pipelines.filters(self.device),
+            luts,
+            uniform_pool: self.resources.uniform_pool_mut(),
+            device: self.device,
+            queue: self.queue,
+            encoder: self.encoder,
+        };
+        (graph, steps)
     }
 
     /// The context of another attachment, of `size` texels.
@@ -131,7 +149,6 @@ fn count_gradient_stop_rows(items: &[DrawItem], max_rows: u32) -> u32 {
             DrawItem::Segment(segment) => segment_gradient_stop_rows(segment, max_rows),
             DrawItem::OpacityLayer(layer) => count_gradient_stop_rows(&layer.items, max_rows)
                 .saturating_add(segment_gradient_stop_rows(&layer.final_segment, max_rows)),
-            DrawItem::AdvancedShape(op) => segment_gradient_stop_rows(&op.segment, max_rows),
             DrawItem::Filter(op) => count_gradient_stop_rows(&op.items, max_rows)
                 .saturating_add(segment_gradient_stop_rows(&op.input, max_rows)),
             DrawItem::Spatial(op) => op.payload.surfaces().iter().fold(0_u32, |acc, surface| {
@@ -197,7 +214,6 @@ pub(super) struct GpuReplay {
 
     /// Images, composited layers, offscreen reads and 3D cards (`samplers::LINEAR`).
     pub(super) linear_sampler: wgpu::Sampler,
-    nearest_sampler: wgpu::Sampler,
 
     /// The bindings of the textures made outside the texture cache.
     external_images: flush::external_images::ExternalImages,
@@ -207,7 +223,7 @@ pub(super) struct GpuReplay {
     ///
     /// Allocated once at construction time (1 024-instance capacity) and
     /// cleared after each flush.  Accumulate with `.texture_batch.add(instance)`;
-    /// submit with one of the `flush_texture_batch*` methods.
+    /// `flush_external_images` draws them.
     pub(super) texture_batch: InstanceBatch<TextureInstance>,
     /// What the glyphs of the submit in progress are read through, taken at
     /// the top of [`Self::submit`] so every `flush_segment`, including
@@ -217,8 +233,12 @@ pub(super) struct GpuReplay {
     pub(super) edges: edge_rects::EdgePolicy,
     /// Scratch room for what the fills of the segment being flushed bind.
     shader_fills: Vec<flush::shader_fills::PreparedFill>,
+    /// The masks refused in the layers being drawn, until the segments that show those layers are told.
+    refused_masks: Vec<flush::shader_fills::RefusedMask>,
     /// Scratch room for what the passes of path shadows draw.
     shadow_instances: path_shadow::ShadowInstances,
+    /// Scratch room for a pane of glass that is drawn by itself.
+    lone_pane: Option<Box<crate::record::command_ir::DrawSegment>>,
 }
 
 // `submit` and all flush methods accept `device`, `queue`, `pipelines`,
@@ -291,16 +311,17 @@ impl GpuReplay {
             quads: quad::QuadMeshes::new(device),
             external_images: flush::external_images::ExternalImages::new(
                 device,
-                nearest_sampler.clone(),
+                nearest_sampler,
                 linear_sampler.clone(),
             ),
             linear_sampler,
-            nearest_sampler,
             shadow_instances: path_shadow::ShadowInstances::default(),
+            lone_pane: None,
             texture_batch: InstanceBatch::new(1024),
             glyph_bindings: None,
             edges: edge_rects::EdgePolicy::on(&device.adapter_info()),
             shader_fills: Vec::new(),
+            refused_masks: Vec::new(),
         }
     }
 
@@ -313,6 +334,7 @@ impl GpuReplay {
 
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn reserve_scratch_for_test(&mut self) {
+        self.lone_pane = Some(Box::default());
         self.early_z.reserve_scratch_for_test();
         self.gradient_stops.dirty_for_test();
     }
@@ -352,6 +374,7 @@ impl GpuReplay {
             + self.clips.retained_scratch_capacity()
             + self.external_images.capacity()
             + self.shadow_instances.capacity()
+            + usize::from(self.lone_pane.is_some())
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -378,6 +401,7 @@ impl GpuReplay {
         self.early_z.release_scratch();
         self.shader_fills = Vec::new();
         self.shadow_instances = path_shadow::ShadowInstances::default();
+        self.lone_pane = None;
         self.unclipped_path_bind_group = None;
     }
 
@@ -449,12 +473,13 @@ impl GpuReplay {
         replay_resources: &mut ReplayResources,
         glyphs: &TextAtlas,
         path_cache: &crate::record::path_cache::PathCache,
+        line_cache: &crate::record::line_cache::LineCache,
         encoder: &mut crate::device::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
         self.clips.begin_submit();
-        self.external_images.drop_unleased();
+        self.external_images.begin_submit();
         let max_rows = device.limits().max_texture_dimension_2d;
         let total_stop_rows = count_gradient_stop_rows(items, max_rows);
         self.gradient_stops.reserve_frame_rows(
@@ -474,6 +499,8 @@ impl GpuReplay {
         self.glyph_bindings = Some(glyphs.bindings().clone());
         self.gradient_stops
             .release_glyph_pages_but(glyphs.bindings());
+        // A frame that failed in a layer leaves those of it.
+        self.refused_masks.clear();
         // Declare every offscreen stage of the frame on one render graph and
         // bind its aliased transients before any of them is encoded
         // (ADR-0429). They go back to the pool below, on every exit.
@@ -512,6 +539,7 @@ impl GpuReplay {
                 resources,
                 replay_resources,
                 path_cache: Some(path_cache),
+                line_cache: Some(line_cache),
                 partial_rect: None,
                 encoder,
             },
@@ -524,7 +552,8 @@ impl GpuReplay {
         }
         let mut caught = flui_foundation::panic::FirstPanic::new();
         let loop_res = caught.contain(|| {
-            let _replay_phase = crate::device::phases::Phase::Replay.span().entered();
+            let _replay_phase =
+                crate::device::phases::trace_span(flui_foundation::RasterStep::Replay).entered();
             let mut ctx = ReplayContext {
                 viewport_size,
                 surface_format,
@@ -534,6 +563,7 @@ impl GpuReplay {
                 resources,
                 replay_resources,
                 path_cache: Some(path_cache),
+                line_cache: Some(line_cache),
                 partial_rect: None,
                 encoder,
             };
@@ -567,14 +597,11 @@ pub(crate) mod backdrop;
 pub(crate) mod background_clear;
 pub(crate) mod clip;
 pub(crate) mod clip_mask;
-mod composite;
-pub(crate) use composite::GroupCompositeSpec;
 pub(crate) mod edge_rects;
 pub(crate) mod filter_chain;
 pub(crate) mod flush;
 mod image_filter;
 pub(crate) mod items;
-pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod offscreen;
 pub(crate) mod path_shadow;
 pub(crate) mod pipeline_deferred;

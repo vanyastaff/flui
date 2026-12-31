@@ -18,7 +18,6 @@ use flui_painting::paint::{BlurKernel, ImageFilter, MAX_MORPHOLOGY_RADIUS, TileM
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::sweep::Sweep;
 use crate::{BackdropGroupKey, DamageRect, DamageRegion, FullReason, Layer};
 
 /// The most rounds [`close_over`] runs before the frame is
@@ -191,27 +190,35 @@ impl Closures {
         self.entries.push((closure, group));
     }
 
-    /// [`Closures::push_effect`] of an effect that tracks move by `sweeps` on the surface,
-    /// outermost first, from where `ctm` and `content` have it: what it reads and writes
-    /// anywhere on its way. `None` is a motion with no bound.
-    pub(crate) fn push_moving(
+    /// [`Closures::push_effect`] of an effect drawn in pixels that are not where the surface shows
+    /// them, `ctm` and `content` in the former: `shows` answers where the surface has what a rect
+    /// of them holds, anywhere on the way of the tracks that move it and through the cameras above
+    /// it, and `None` for nowhere.
+    pub(crate) fn push_shown(
         &mut self,
         effect: &Layer,
         ctm: &Matrix4,
         content: Rect<f64>,
-        sweeps: &[Option<Sweep>],
+        shows: impl Fn(Rect<f64>) -> Option<DamageExtent>,
     ) {
         self.push_effect(effect, ctm, content);
-        let Some((closure, _)) = self.entries.last_mut() else {
-            return;
-        };
-        for sweep in sweeps.iter().rev() {
-            if let Closure::Bounded { reads, writes } = *closure {
-                *closure = sweep.map_or(Closure::Unbounded, |sweep| Closure::Bounded {
-                    reads: sweep.rect(reads).expand(sweep.loose()),
-                    writes: sweep.rect(writes).expand(sweep.loose()),
-                });
-            }
+        if let Some((closure, _)) = self.entries.last_mut()
+            && let Closure::Bounded { reads, writes } = *closure
+        {
+            *closure = match (shows(reads), shows(writes)) {
+                (None, None) => Closure::None,
+                (Some(DamageExtent::Unbounded), _) | (_, Some(DamageExtent::Unbounded)) => {
+                    Closure::Unbounded
+                }
+                (Some(DamageExtent::Bounded(shown)), None)
+                | (None, Some(DamageExtent::Bounded(shown))) => Closure::Bounded {
+                    reads: shown,
+                    writes: shown,
+                },
+                (Some(DamageExtent::Bounded(reads)), Some(DamageExtent::Bounded(writes))) => {
+                    Closure::Bounded { reads, writes }
+                }
+            };
         }
     }
 

@@ -157,11 +157,13 @@ pub(super) enum Shown {
     CaretToolbar,
 }
 
-/// What a long press under way holds.
+/// What a touch that moves what it selected holds: a long press, or the drag of a double tap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Press {
     /// The word it selected, which the touch extends from.
     Word(Range<usize>),
+    /// The word a double tap selected, which its drag extends from.
+    TappedWord(Range<usize>),
     /// The caret it placed, which the touch moves.
     Caret,
 }
@@ -258,11 +260,11 @@ pub(super) struct FieldHandles {
     timer: RefCell<DrivenController>,
     timer_status: RefCell<Option<Subscription>>,
     vsync: RefCell<Option<Vsync>>,
-    /// What a long press under way selected, which the same touch moves.
+    /// What a long press, or the drag of a double tap, selected, which the same touch moves.
     press: RefCell<Option<Press>>,
     /// What a long press selects, resolved at the field's last build.
     press_selects: Cell<LongPressSelection>,
-    /// The end a long press under way moves, which the magnifier shows
+    /// The end that press moves, which the magnifier shows
     /// over before the handles show.
     pressing: Cell<Option<HandleSide>>,
     /// The field's long-press recognizer, which [`Self::abandon`] cancels.
@@ -506,6 +508,11 @@ impl FieldHandles {
                 }
             }));
         *self.timer_status.borrow_mut() = Some(subscription);
+    }
+
+    /// Whether a contact presses the text on, past a long press, or drags a handle.
+    pub(super) fn are_held(&self) -> bool {
+        self.press.borrow().is_some() || self.grip.get().is_some()
     }
 
     /// The links the field publishes its ends under: the caret under the
@@ -752,8 +759,8 @@ impl FieldHandles {
         if own.is_some() && own == self.controller_state().map(|(.., revision)| revision) {
             return;
         }
-        // An edit during a long press, whose handles show only once it
-        // lifts, ends the press: what it holds is the old text's. The press
+        // An edit during a long press or the drag of a double tap, whose handles show only once
+        // it lifts, ends the press and its magnifier: what it holds is the old text's. The press
         // goes first, so the cancel finds nothing to show handles for.
         if self.shown.get().is_none() {
             if self.press.borrow_mut().take().is_some() {
@@ -763,6 +770,7 @@ impl FieldHandles {
                         let _ = recognizer.cancel();
                     });
                 }
+                self.hide(failure);
             }
             return;
         }
@@ -817,11 +825,35 @@ impl FieldHandles {
         true
     }
 
-    /// The long-pressing touch moved to `pointer`, on the same surface: the caret goes there, or
+    /// The touch whose double tap selected `word` began to drag, and is at `pointer`: it goes on
+    /// as a long press of that word does, with [`Self::press_moved`] and [`Self::press_ended`].
+    /// Returns whether it does: not once something else has moved the selection off the word.
+    pub(super) fn word_drag_started(
+        self: &Rc<Self>,
+        word: Range<usize>,
+        pointer: Offset<f64>,
+    ) -> bool {
+        let selected = self.controller_state().map(|(selection, ..)| selection);
+        if selected.as_ref() != Some(&word) {
+            return false;
+        }
+        let Some(global) = self.pointer_in_root(pointer) else {
+            return false;
+        };
+        let mut failure = FirstPanic::new();
+        self.hide(&mut failure);
+        *self.press.borrow_mut() = Some(Press::TappedWord(word));
+        failure.contain(|| self.magnify_press(HandleSide::End, global));
+        failure.contain(|| self.press_moved(pointer));
+        failure.resume();
+        true
+    }
+
+    /// The pressing touch moved to `pointer`, on the same surface: the caret goes there, or
     /// the selection runs from the pressed word to the word there, keeping
     /// the pressed word. The magnifier follows the finger over the end that
     /// moves.
-    pub(super) fn long_press_moved(&self, pointer: Offset<f64>) {
+    pub(super) fn press_moved(&self, pointer: Offset<f64>) {
         let Some(press) = self.press.borrow().clone() else {
             return;
         };
@@ -835,7 +867,7 @@ impl FieldHandles {
                 }
                 HandleSide::Collapsed
             }
-            Press::Word(pressed) => {
+            Press::Word(pressed) | Press::TappedWord(pressed) => {
                 let Some(word) = self.word_at(global) else {
                     return;
                 };
@@ -858,7 +890,7 @@ impl FieldHandles {
         }
     }
 
-    /// Shows the magnifier over `side`, the end a long press at `global`
+    /// Shows the magnifier over `side`, the end a press at `global`
     /// moves, while the touch stays down; the field publishes its ends for
     /// it. Without a magnifier or an overlay it shows nothing.
     fn magnify_press(self: &Rc<Self>, side: HandleSide, global: Offset<f64>) {
@@ -882,17 +914,21 @@ impl FieldHandles {
         failure.resume();
     }
 
-    /// The long-pressing touch lifted or was cancelled: its magnifier goes,
+    /// The pressing touch lifted or was cancelled: its magnifier goes,
     /// and the handles show for what it selected, with the toolbar as the
-    /// menu's policy says: over the selection a word press left, or over
-    /// the caret a caret press left, though the field shows no handle for
+    /// menu's policy says: over the selection a word press left, or over the
+    /// caret of a press that selected nothing, though the field shows no handle for
     /// it.
-    pub(super) fn long_press_ended(self: &Rc<Self>, failure: &mut FirstPanic) {
-        let press = self.press.borrow_mut().take();
+    pub(super) fn press_ended(self: &Rc<Self>, failure: &mut FirstPanic) {
+        let pressed = self.press.borrow_mut().take().is_some();
         let magnified = self.pressing.take().is_some();
-        if let Some(press) = press {
+        if pressed {
             let toolbar = self.menu.policy().after_long_press();
-            let caret = press == Press::Caret;
+            // A caret press leaves one, and so does a word press in an empty
+            // field or past the text.
+            let caret = self
+                .controller_state()
+                .is_some_and(|(selection, _, _)| selection.is_empty());
             self.show_for_touch(caret && toolbar, failure);
             let over = match self.shown.get() {
                 Some(Shown::Selection) => true,
@@ -912,6 +948,14 @@ impl FieldHandles {
             } else {
                 self.refresh(failure);
             }
+        }
+    }
+
+    /// The long-press recognizer let its contact go. It does so for a contact that moved before
+    /// its deadline too, whose drag of a double tap's word goes on.
+    fn long_press_cancelled(self: &Rc<Self>, failure: &mut FirstPanic) {
+        if !matches!(*self.press.borrow(), Some(Press::TappedWord(_))) {
+            self.press_ended(failure);
         }
     }
 
@@ -1275,21 +1319,21 @@ impl FieldLongPress {
             })
             .on_long_press_move_update(move |details| {
                 if let Some(handles) = moved.upgrade() {
-                    handles.long_press_moved(details.global_position);
+                    handles.press_moved(details.global_position);
                 }
             })
             .on_long_press_end(move |details| {
                 if let Some(handles) = released.upgrade() {
                     let mut failure = FirstPanic::new();
-                    failure.contain(|| handles.long_press_moved(details.global_position));
-                    handles.long_press_ended(&mut failure);
+                    failure.contain(|| handles.press_moved(details.global_position));
+                    handles.press_ended(&mut failure);
                     failure.resume();
                 }
             })
             .on_long_press_cancel(move |_details| {
                 if let Some(handles) = cancelled.upgrade() {
                     let mut failure = FirstPanic::new();
-                    handles.long_press_ended(&mut failure);
+                    handles.long_press_cancelled(&mut failure);
                     failure.resume();
                 }
             })
@@ -1373,6 +1417,7 @@ fn handle(
     );
     let dragged = GestureDetector::new()
         .behavior(HitTestBehavior::Opaque)
+        .gestures_offered_by("the text sets its selection")
         .drag(
             DragSlot::pan()
                 .on_start(move |_ctx, details| {

@@ -111,6 +111,7 @@ impl Page {
             sunk: 0.0,
             anchored: false,
             flood: false,
+            ruled: false,
             clipped: false,
             fails: false,
             by_ratio: false,
@@ -188,7 +189,7 @@ impl Page {
 pub(crate) fn a_repaint_of_a_long_column_looks_at_the_rows_of_the_blocks_in_view() {
     let mut page = Page::new(3000, paint_rows);
     assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 3002), "each is new");
-    page.owner.mark_needs_paint(page.window);
+    page.owner.mark_needs_paint(page.column);
     // The two children of the window are among them.
     assert_eq!(page.frame(), (vec![0.0, 20.0, 40.0], 2 + 16));
     page.sink(2000, 5.0);
@@ -253,7 +254,7 @@ pub(crate) fn a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_i
     let band: Rc<Cell<(usize, usize)>> = Rc::new(Cell::new((0, 40)));
     let painted = Rc::clone(&band);
     let mut page = Page::new(40, move |ctx| {
-        // Where the anchor is decides what a column paints, and no mark of it follows the anchor.
+        // Where the anchor is decides what the column paints: a move of it paints the column, unmarked.
         let _ = ctx.paint_anchor();
         let (first, end) = painted.get();
         let rows: Range<usize> = first..end;
@@ -266,8 +267,8 @@ pub(crate) fn a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_i
     page.sink(35, -690.0);
     assert_eq!(page.frame().0, [0.0, 20.0, 40.0]);
     band.set((0, 40));
-    page.owner.mark_needs_paint(page.window);
-    assert_eq!(page.frame().0, [0.0, 20.0, 40.0, 10.0]);
+    page.scroll(5.0);
+    assert_eq!(page.frame().0, [-5.0, 15.0, 35.0, 5.0]);
 }
 
 /// A column whose repaint stepped over its hidden rows still reaches as far as they do: scrolled until

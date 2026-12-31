@@ -60,9 +60,24 @@ impl ViewState<Root> for RootState {
 /// value at a time, each asked for as a deadline of the loop, which hears its
 /// input first. The last of them asks for none.
 ///
-/// Red-check: answer the time of the question as the deadline, and it moves;
-/// leave the freeing out of the turn deadline, or out of the
-/// owner's turn, and the count stands still.
+/// Red-check: answer the time of the question as the deadline, and it moves.
+/// ```diff
+/// src/app/runtime.rs
+/// -        let freeing = self.freeing_turn.next();
+/// +        let freeing = self.freeing_turn.next();
+/// +        let freeing = freeing.map(|_| flui_foundation::MonotonicClock::now(&self.clock));
+/// ```
+/// Red-check: leave the freeing out of the turn deadline.
+/// ```diff
+/// src/app/runtime.rs
+/// -            .chain([clipboard, raster_turn, way_back, background, freeing])
+/// +            .chain([clipboard, raster_turn, way_back, background])
+/// ```
+/// Red-check: leave the freeing out of the owner's turn, and the count stands still.
+/// ```diff
+/// src/app/runner/host.rs
+/// -                commands.contain(super::owner_dispatch::serve_freeing);
+/// ```
 pub(crate) fn what_left_a_window_is_freed_between_its_frames() {
     let destroyed = Rc::new(Cell::new(0));
     let row = || {

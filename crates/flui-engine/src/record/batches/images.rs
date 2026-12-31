@@ -1,9 +1,6 @@
 use super::{
     super::{
-        command_ir::{
-            AdvancedShapeOp, CachedImageDraw, DrawItem, DrawRun, DrawSegment, ExternalImage,
-            ExternalSource,
-        },
+        command_ir::{CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource},
         image_source::ImageColoring,
         instancing::TextureInstance,
         state_stack::{Fitted, GpuStateStack, NotSnapped},
@@ -23,10 +20,9 @@ use flui_painting::{
     styling::Color,
 };
 
-mod quad;
 mod tiling;
 
-use quad::{DrawnQuad, ImageQuad, SmoothSides};
+use crate::record::image_quad::{ImageQuad, SmoothSides, valid_affine, valid_rect};
 use tiling::ImageTiling;
 
 /// A sprite's quad: each sprite carries a transform of its own beside the stack's, which the
@@ -77,27 +73,9 @@ impl ImageInk<'_> {
     /// `quad` showing the part `uv` of its texture, whose texels are read as `read` says.
     fn instance(&self, quad: &ImageQuad, uv: [f32; 4], read: TexelRead) -> TextureInstance {
         let read = read.blended(self.mode).of_alpha(self.colors.alpha_only);
-        placed_instance(quad, uv, self.colors.tint, read).with_clip_id(self.clip_id)
+        quad.showing(uv, self.colors.tint, read)
+            .with_clip_id(self.clip_id)
     }
-}
-
-/// `quad` as it is drawn, showing the part `uv` of its texture times the premultiplied `tint`.
-fn placed_instance(
-    quad: &ImageQuad,
-    uv: [f32; 4],
-    tint: [f32; 4],
-    read: TexelRead,
-) -> TextureInstance {
-    let DrawnQuad {
-        origin,
-        x,
-        y,
-        uv,
-        smooth,
-    } = quad.drawn(uv);
-    TextureInstance::new(quad.bounds, uv, tint)
-        .with_quad(origin, x, y)
-        .with_read(read.within_sides(smooth.bits()))
 }
 
 impl LoadedImage {
@@ -325,27 +303,6 @@ fn load_image(
         tiles: cached.tiles.as_ref().map(|grid| grid.layout()),
     })
 }
-fn valid_affine(matrix: Matrix4) -> bool {
-    matrix.m.into_iter().all(f64::is_finite)
-        && matrix.m[3] == 0.0
-        && matrix.m[7] == 0.0
-        && matrix.m[11] == 0.0
-        && matrix.m[15] == 1.0
-}
-fn valid_rect(rect: Rect<f64>) -> bool {
-    [
-        rect.left(),
-        rect.top(),
-        rect.right(),
-        rect.bottom(),
-        rect.width(),
-        rect.height(),
-    ]
-    .into_iter()
-    .all(f64::is_finite)
-        && rect.width() > 0.0
-        && rect.height() > 0.0
-}
 #[cfg(all(test, feature = "testing"))]
 fn full_source(image: &Image) -> Rect<f64> {
     Rect::from_xywh(
@@ -354,16 +311,6 @@ fn full_source(image: &Image) -> Rect<f64> {
         f64::from(image.width()),
         f64::from(image.height()),
     )
-}
-fn union(bounds: &mut Option<Rect<f64>>, next: Rect<f64>) {
-    *bounds = Some(bounds.map_or(next, |old| {
-        Rect::from_ltrb(
-            old.left().min(next.left()),
-            old.top().min(next.top()),
-            old.right().max(next.right()),
-            old.bottom().max(next.bottom()),
-        )
-    }));
 }
 fn source_uv(src: Rect<f64>, image: &Image, atlas: [f32; 4]) -> Option<[f32; 4]> {
     if !valid_rect(src)
@@ -421,21 +368,6 @@ fn append_image(
         ink.state.clip_chain_ref(),
     );
     segment.recording_result().is_ok()
-}
-/// Places `content`, a sibling [`DrawSegment::try_record_sibling`] kept, after everything the
-/// open segment of `target` recorded so far, to be mixed under `mode` with a copy of that.
-fn publish(
-    target: &mut RecordTarget<'_>,
-    content: DrawSegment,
-    device_bounds: Rect<f64>,
-    mode: BlendMode,
-) {
-    target.push_apart(DrawItem::AdvancedShape(AdvancedShapeOp {
-        segment: content.seal(),
-        mode,
-        device_bounds,
-        stage: None,
-    }));
 }
 
 impl DrawBatcher {
@@ -503,49 +435,29 @@ impl DrawBatcher {
             repeat,
             smooth: SmoothSides::of(paint),
         };
-        if target.blends.draws_in_place(mode) {
-            // Opened by the first quad, in the segment they all go to: the quads of an image are
-            // one draw, and a refused one takes back the ones before it.
-            let mut open = None;
-            let drawn = tiling.try_each(|quad, source| {
-                let (_, clip_id) = *open.get_or_insert_with(|| {
-                    if state.has_sdf_clip()
-                        && !target.segment.clip_table.can_intern(state.active_clip())
-                    {
-                        target.seal();
-                    }
-                    let checkpoint = target.segment.checkpoint_cached_images();
-                    (checkpoint, Self::intern_state_clip(target, state))
-                });
-                let ink = ImageInk {
-                    colors,
-                    clip_id,
-                    state,
-                    mode,
-                };
-                loaded.append(target.segment, image, quad, source, ink)
+        // Opened by the first quad, in the segment they all go to: the quads of an image are
+        // one draw, and a refused one takes back the ones before it.
+        let mut open = None;
+        let drawn = tiling.try_each(|quad, source| {
+            let (_, clip_id) = *open.get_or_insert_with(|| {
+                if state.has_sdf_clip()
+                    && !target.segment.clip_table.can_intern(state.active_clip())
+                {
+                    target.seal();
+                }
+                let checkpoint = target.segment.checkpoint_cached_images();
+                (checkpoint, Self::intern_state_clip(target, state))
             });
-            if let (None, Some((checkpoint, _))) = (drawn, open) {
-                target.segment.restore_cached_images(checkpoint);
-            }
-            return;
-        }
-        let recorded = target.segment.try_record_sibling(|content| {
             let ink = ImageInk {
                 colors,
-                clip_id: content.clip_table.intern(state.active_clip()).unwrap_or(0),
+                clip_id,
                 state,
-                mode: BlendMode::SrcOver,
+                mode,
             };
-            let mut bounds = None;
-            tiling.try_each(|quad, source| {
-                union(&mut bounds, quad.reach());
-                loaded.append(content, image, quad, source, ink)
-            })?;
-            bounds
+            loaded.append(target.segment, image, quad, source, ink)
         });
-        if let Some((content, bounds)) = recorded {
-            publish(target, content, bounds, mode);
+        if let (None, Some((checkpoint, _))) = (drawn, open) {
+            target.segment.restore_cached_images(checkpoint);
         }
     }
     #[cfg(all(test, feature = "testing"))]
@@ -717,39 +629,16 @@ impl DrawBatcher {
         if count == 0 {
             return;
         }
-        if target.blends.draws_in_place(mode) {
-            let ink = ImageInk {
-                colors,
-                clip_id: Self::intern_state_clip(target, state),
-                state,
-                mode,
-            };
-            for (quad, src) in validated[..count].iter().flatten() {
-                if !loaded.append(target.segment, image, quad, *src, ink) {
-                    return;
-                }
+        let ink = ImageInk {
+            colors,
+            clip_id: Self::intern_state_clip(target, state),
+            state,
+            mode,
+        };
+        for (quad, src) in validated[..count].iter().flatten() {
+            if !loaded.append(target.segment, image, quad, *src, ink) {
+                return;
             }
-            return;
-        }
-
-        let recorded = target.segment.try_record_sibling(|content| {
-            let ink = ImageInk {
-                colors,
-                clip_id: content.clip_table.intern(state.active_clip()).unwrap_or(0),
-                state,
-                mode: BlendMode::SrcOver,
-            };
-            let mut bounds = None;
-            for (quad, src) in validated[..count].iter().flatten() {
-                if !loaded.append(content, image, quad, *src, ink) {
-                    return None;
-                }
-                union(&mut bounds, quad.reach());
-            }
-            bounds
-        });
-        if let Some((content, bounds)) = recorded {
-            publish(target, content, bounds, mode);
         }
     }
     /// Records the sprites of `image` at their `transforms`, each sprite's
@@ -832,54 +721,26 @@ impl DrawBatcher {
             state,
             mode,
         };
-        if target.blends.draws_in_place(mode) {
-            let clip_id = Self::intern_state_clip(target, state);
-            for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
-                let matrix = state.current_transform_matrix() * *transform;
-                let Some(quad) = ImageQuad::try_new(
-                    matrix,
-                    Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
-                    SPRITE,
-                    SmoothSides::NONE,
-                ) else {
-                    return;
-                };
-                if !loaded.append(
-                    target.segment,
-                    image,
-                    &quad,
-                    *src,
-                    sprite_ink(index, clip_id),
-                ) {
-                    return;
-                }
+        let clip_id = Self::intern_state_clip(target, state);
+        for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
+            let matrix = state.current_transform_matrix() * *transform;
+            let Some(quad) = ImageQuad::try_new(
+                matrix,
+                Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
+                SPRITE,
+                SmoothSides::NONE,
+            ) else {
+                return;
+            };
+            if !loaded.append(
+                target.segment,
+                image,
+                &quad,
+                *src,
+                sprite_ink(index, clip_id),
+            ) {
+                return;
             }
-            return;
-        }
-        let recorded = target.segment.try_record_sibling(|content| {
-            let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
-            let mut bounds = None;
-            for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
-                let matrix = state.current_transform_matrix() * *transform;
-                let quad = ImageQuad::try_new(
-                    matrix,
-                    Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
-                    SPRITE,
-                    SmoothSides::NONE,
-                )?;
-                let ink = ImageInk {
-                    mode: BlendMode::SrcOver,
-                    ..sprite_ink(index, content_clip_id)
-                };
-                if !loaded.append(content, image, &quad, *src, ink) {
-                    return None;
-                }
-                union(&mut bounds, quad.reach());
-            }
-            bounds
-        });
-        if let Some((content, bounds)) = recorded {
-            publish(target, content, bounds, mode);
         }
     }
     /// Record an already resolved allocation and effective sampling policy.
@@ -932,7 +793,8 @@ impl DrawBatcher {
             _ => read,
         };
         let clip_id = Self::intern_state_clip(target, state);
-        let instance = placed_instance(&quad, src_uv.map(|v| v as f32), [opacity; 4], read)
+        let instance = quad
+            .showing(src_uv.map(|v| v as f32), [opacity; 4], read)
             .with_clip_id(clip_id);
         target.segment.external_images.push(
             &mut target.segment.budget,

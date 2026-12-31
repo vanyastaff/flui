@@ -58,6 +58,8 @@ pub struct HeadlessWindow {
     pub(super) assets: flui_platform::assets::AssetBundle,
     /// What the host offers the application's providers beside the window.
     pub(super) host_bridge: flui_platform::capability::HostBridge,
+    /// The Activity its host offers ([`with_activity`](Self::with_activity)).
+    pub(super) activity: Option<flui_platform::testing::ScriptedActivity>,
     pub(super) display: Cell<Option<DisplayId>>,
     /// Whether the platform lets the window run, as the test last reported it.
     pub(super) execution: Cell<flui_platform::WindowExecutionState>,
@@ -401,6 +403,7 @@ impl HeadlessWindow {
                 flui_platform::testing::MemoryAssets::new(),
             )),
             host_bridge: flui_platform::capability::HostBridge::new(),
+            activity: None,
             display: Cell::new(None),
             execution: Cell::new(flui_platform::WindowExecutionState::Running),
             focused: Cell::new(true),
@@ -439,6 +442,24 @@ impl HeadlessWindow {
         self
     }
 
+    /// Offer the application's providers the Android Activity `activity`
+    /// plays, through `ProviderContext::activity`, as an Android runner offers
+    /// its own (ADR-0154 §9): what a provider starts is asked of `activity`,
+    /// and what the test answers there reaches the provider at the next turn.
+    /// Without it a provider sees no Activity, as on every other system.
+    ///
+    /// The Activity starts with the host and ends, before any widget goes, as the
+    /// last window closes, the application quits or the host is dropped. A second
+    /// host over the same
+    /// `activity` offers the one Android starts next: an answer still to come
+    /// reaches the provider that reattaches there. Of a window the host opens
+    /// later `activity` is not read.
+    #[must_use]
+    pub fn with_activity(mut self, activity: &flui_platform::testing::ScriptedActivity) -> Self {
+        self.activity = Some(activity.clone());
+        self
+    }
+
     /// Name the window to a desktop portal as a Wayland window the compositor
     /// exports under `handle`: every request is answered
     /// `wayland:<handle>` and holds an export of its own until it ends or the
@@ -462,14 +483,14 @@ impl HeadlessWindow {
     /// The operating system's drag sessions this window plays: what a drag
     /// that escalated out of the window asked for, and how the OS ends it.
     #[must_use]
-    pub fn os_drags(&self) -> &HeadlessOsDrags {
+    pub fn os_drags(&self) -> &Rc<HeadlessOsDrags> {
         &self.os_drags
     }
 
     /// The recording actuator this window plays haptics on: every request the
     /// UI runtime handed the platform, with the outcome it returned.
     #[must_use]
-    pub fn haptic_actuator(&self) -> &super::FakeHaptics {
+    pub fn haptic_actuator(&self) -> &Rc<super::FakeHaptics> {
         &self.haptics
     }
 

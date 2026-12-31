@@ -480,6 +480,18 @@ fn a_resting_colour_glyph_outside_the_scissor_is_not_rasterized() {
 ///
 /// Red-check: count the refusals of the first source alone, or drop a
 /// rasterizer without reading it.
+///
+/// ```diff
+/// src/painter.rs
+/// -self.glyph_atlas.rasterizers_mut().fold(
+/// +self.glyph_atlas.rasterizers_mut().take(1).fold(
+/// ```
+///
+/// ```diff
+/// src/painter.rs
+/// -self.pending_reports.svg_glyphs_drawn_as_fallback =
+/// -self.take_svg_glyphs_drawn_as_fallback();
+/// ```
 #[test]
 fn an_svg_refusal_count_outlives_the_rasterizer_a_font_reset_drops() {
     use crate::frame::protocol::FontSource;

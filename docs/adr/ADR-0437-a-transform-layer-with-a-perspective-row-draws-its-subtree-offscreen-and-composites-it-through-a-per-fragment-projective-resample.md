@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
-- **Revised:** 2026-12-26 (§2: a pixel shows the mean of what it covers, the scale follows no clip), 2026-12-23 (§1: coordinate queries, hits,
+- **Revised:** 2026-12-30 (§2: the input lies where the layer shows, as large as its box shows),
+  2026-12-26 (§2: a pixel shows the mean of what it covers, the scale follows no clip), 2026-12-23 (§1: coordinate queries, hits,
   semantics, the contrast audit and what a matrix hides read the same flattened maps)
 - **Superseded-by:** [ADR-0465](ADR-0465-a-canvas-op-recorded-under-a-perspective-row-is-refused-at-recording-and-perspective-is-drawn-by-a-transform-layer.md)
   for §3 only (a canvas refuses an op under a perspective row when it records it, so the engine
@@ -100,12 +101,28 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
 - **The map.** `filters::resample::Homography` holds the device homography `P · H · P⁻¹` (the
   parent's affine transform `P`, the plane map `H`) and its inverse. A homography whose
   determinant is not normal (a card seen exactly edge on) draws nothing: the transform collapses.
-- **Supersampling.** The subtree draws under `S · P`, `S` a uniform scale about the layer's origin
-  by the largest magnification the projection shows over the whole viewport, whatever clips and damage
-  leave of it, so a partial frame draws the layer at the scale of the pixels beside it
-  (`Homography::largest_scale`, the greatest singular value of its Jacobian at the corners of the
-  output's preimage), clamped to `1.0..=MAX_SUPERSAMPLE` (2.0). The pass's map is `F · S⁻¹`.
-- **The pass.** `apply_resample` takes the map as a homogeneous `glam::DMat3`: each output texel
+- **Supersampling.** The subtree draws under `S · P`, `S` a uniform scale (with a move, below) by the largest
+  magnification the projection shows (`Homography::shown_part`, the greatest singular value of its Jacobian at
+  the corners of what is judged), clamped to `1.0..=MAX_SUPERSAMPLE` (2.0). The pass's map is `F · S⁻¹`.
+  Judged is what the viewport shows of the box the layer states (`TransformLayer::holding`), or of all of its
+  plane where it states none: a plane comes near the camera past a small card, which was then drawn at twice its
+  size with nothing to show for it. The paint states the box: a node's own, for its own transform, and that of
+  the child for a transform a painter gives it, where that child is all it holds. What reaches past the box is
+  drawn at its scale, less sharp past a near edge than it would be alone; a box that is empty or out of sight is
+  as none. The box is part of the layer, so a change of it damages all the layer shows, and a partial frame
+  draws the layer at the scale of the pixels beside it. A scale judged over the drawn content would break that,
+  since a change of the content damages its own pixels alone, and one judged under the clips would too.
+- **Steps.** The scale goes from 1 to 2 by sixteenths, the next one up, less 1/64 which the filter reads between
+  texels. A card in a turn asks for another magnification each frame, and glyphs, blurred shadows and path
+  masks are kept by their size.
+- **Where the input lies.** `S` also moves the subtree, from the corner of the layer's box as its parent draws
+  it, or from the layer's origin where it states no box, to where the camera shows that, on a window magnified
+  by the scale and by a step at the least, and by an even number of pixels, which keeps the quads a shader takes
+  its derivatives over. The inputs of cards that lie apart on the screen lie apart too, though their matrices
+  alone put them there, and share a texture (ADR-0429 §4). The noise of a gradient, which is that of the pixel
+  (ADR-0525 §4), stays with the pixels of the input and not with the card. A corner or an origin behind the camera or far off the
+  viewport moves nothing.
+- **The pass.** `filters::resample::draw` takes a `ResamplePlan`, whose map is a homogeneous `glam::DMat3`: each output texel
   shows the input at `(X, Y) / Z`, `(X, Y, Z) = map · (p, 1)`. `Z`
   is the reciprocal of the shown point's camera depth, so the shader reads transparent black where
   `Z <= 0` or `Z · W_MIN > 1`. `ResampleUniforms` gains `projective: vec4<f32>` (the map's third
@@ -134,7 +151,8 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
   coordinates): the group's output support, and so its composite and damage, is the projected
   corners' box. `Homography::input_bounds` cuts the output's preimage to `W_MIN <= w <= W_MAX`
   (256) and the pass intersects it with `input_limit`, a square of the device's texture limit
-  about the layer's origin, so the preimage of an output that holds the plane's horizon asks for
+  that holds what shows of the layer's box in the input, or the near part of it where that is longer, or lies about the
+  origin of a layer without one, so the preimage of an output that holds the plane's horizon asks for
   no texture past the limit.
 - **The frame graph.** The group is a `DrawItem::Filter` whose pass the lowering declares as a
   `PassKind::Filter` step into the projected frame, as it declares a `Resample`; the parent's
@@ -172,7 +190,7 @@ layer, which §2 draws.
   a subtree that relies on two such layers composing as one 4x4 matrix (`preserve-3d`) draws
   flattened. Widgets that share one space are the planes of a `Space3d`, one layer each (ADR-0591).
 - Neutral, because content of the plane more than `W_MAX` deep or farther than half the texture
-  limit from the layer's origin, in input pixels, is not read: it would cover less than one output
+  limit from there, in input pixels, is not read: it would cover less than one output
   pixel per 256 of its own, or lie past what one texture holds.
 
 ### Confirmation
@@ -184,6 +202,9 @@ layer, which §2 draws.
   above the flat card at the near edge the card is drawn).
 - `tests::projective_layer_readback::a_card_turned_about_x_without_a_camera_draws_at_its_cosine`
   (60 degrees about X with no camera draws the card at 50 of its 100 px).
+- `painter::tests::filter_sheets::turned_cards_share_their_textures_and_passes` and
+  `mapped_pictures_in_one_sheet_look_as_in_their_own` (the inputs of cards that lie apart share textures, and look as they
+  do in textures of their own).
 - `tests::projective_layer_readback::a_card_crossing_the_camera_plane_draws_its_front_part` (a
   card whose near part lies behind the camera records, draws up to its far edge and not past it,
   and a picture beside it draws).
@@ -202,7 +223,10 @@ layer, which §2 draws.
   projected corners' box grown by at most 6 px; its input frame exceeds the card's 200 x 100
   device pixels; the frame graph gives it a stage) and
   `painter::tests::projective::a_layer_seen_edge_on_records_nothing_and_fails_nothing`,
-  and `painter::tests::projective::a_projective_layers_scale_does_not_follow_its_clip`.
+  `painter::tests::projective::a_projective_layers_scale_does_not_follow_its_clip` and
+  `painter::tests::projective::a_projective_layer_is_drawn_as_large_as_its_box_shows`. That another box damages the
+  whole card is `another_box_of_a_card_damages_all_of_it` in `flui-layer`, and that the paint states the boxes
+  `space_3d_states_the_box_of_each_plane` in `flui-objects`.
 - §1's reading by everything but the engine: `a_box_under_two_turns_is_answered_where_it_is_drawn` and
   `a_hit_under_two_turns_reads_the_point_drawn_there` (`crates/flui-rendering/tests/nested_turns.rs`),
   `a_text_under_two_turns_is_judged_on_the_fill_it_is_drawn_on` (`tests/text_contrast.rs`), and in

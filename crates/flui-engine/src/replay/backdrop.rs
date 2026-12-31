@@ -5,7 +5,6 @@ use smallvec::SmallVec;
 use crate::{
     device::RenderTarget,
     error::{Error, Result},
-    filters::blur::{BlurEncoder, apply_blurs},
     graph::{
         PassTarget,
         frame::{BackdropRun, StageId, chain_cost, pass_target_sizes},
@@ -13,9 +12,12 @@ use crate::{
     record::{
         backdrop_plan::{Attachment, Geometry, Plan},
         blur_plan::{MAX_PASSES, Texels},
-        command_ir::{BackdropOp, ExternalSource},
+        budget::RecordingBudget,
+        command_ir::{BackdropOp, Onto},
+        ink::PixelBox,
     },
     replay::{GpuReplay, ReplayContext, filter_chain as chain},
+    shaders::keys::BlendSources,
 };
 
 /// The device objects the copy of a backdrop takes.
@@ -57,11 +59,11 @@ impl GpuReplay {
             return self.skip_backdrop(op, ctx, backing);
         };
         let backing = backing?;
-        let (makes, blurs, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
+        let (makes, sheet, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
         if !makes.is_empty() {
             let mut runs = ctx.replay_resources.frame_graph_mut().lend_backdrops();
             let made = &mut runs[makes.start as usize..makes.end as usize];
-            let filtered = self.filter_backdrops(made, blurs, ctx, backing);
+            let filtered = self.filter_backdrops(made, sheet, ctx, backing);
             let graph = ctx.replay_resources.frame_graph_mut();
             graph.return_backdrops(runs);
             filtered?;
@@ -69,44 +71,22 @@ impl GpuReplay {
         let Some(shown) = shows else {
             return Ok(());
         };
-        let graph = ctx.replay_resources.frame_graph();
-        let Some((filtered, held)) = graph.shown(&ExternalSource::Backdrop(shown)) else {
-            return Ok(());
+        // Of another size than the viewport it is laid out over the backing.
+        let (origin, size) = (self.attachment_origin, (backing.width(), backing.height()));
+        let on = Onto {
+            pixels: PixelBox::of_size(size).offset(origin.x as f32, origin.y as f32),
+            sources: BlendSources::of(ctx.device),
+            past_one: crate::shaders::is_extended_range(backing.format()),
         };
-        let filtered = graph.target(filtered);
-        if let (Some(lens), Some(reads)) = (&op.lens, shown.reads) {
-            return self.composite_pane(
-                (&filtered.view, held),
-                lens,
-                (shown.output, reads),
-                (&op.clip, op.scissor),
-                &mut ctx.for_attachment((backing.width(), backing.height())),
-                target,
-            );
-        }
-        // A blur that ends the chain leaves its last doubling to this read.
-        let foreground_sampling = if held.is_reduced() {
-            wgpu::FilterMode::Linear
-        } else {
-            wgpu::FilterMode::Nearest
-        };
-        self.composite_group_texture(
-            &filtered.view,
-            crate::replay::GroupCompositeSpec {
-                bounds: shown.output,
-                uv: held.uv(shown.output),
-                foreground_sampling,
-                opacity: 1.0,
-                tint: [1.0; 3],
-                mode: op.blend,
-                clip: Some(&op.clip),
-                scissor: op.scissor,
-                foreground_is_coverage: false,
-                never_clamps: false,
-            },
-            &mut ctx.for_attachment((backing.width(), backing.height())),
-            target,
-        )
+        let mut pane = self.lone_pane.take().unwrap_or_default();
+        pane.hold_a_pane(op, shown, on)?;
+        let drawn = self.over_attachment(origin, size, ctx, |replay, ctx| {
+            replay.flush_segment(&pane, ctx, target, wgpu::LoadOp::Load)
+        });
+        // The clip chain it holds goes back to the pool.
+        pane.clear_for_reuse(RecordingBudget::default_frame());
+        self.lone_pane = Some(pane);
+        drawn
     }
 
     /// Answers for a read the frame lowering declared nothing for: it shows
@@ -131,40 +111,27 @@ impl GpuReplay {
         }
     }
 
-    /// Copies what each of `runs` reads of `backing` and encodes its chain. The first of them are blurred
-    /// together by the passes of `blurs`, where there are any, before a later one copies: their textures
+    /// Copies what each of `runs` reads of `backing` and encodes its chain. The first of them are filtered
+    /// together by the passes of `sheet`, where there are any, before a later one copies: their textures
     /// may be its own then.
     fn filter_backdrops(
         &self,
         runs: &mut [BackdropRun],
-        blurs: Option<StageId>,
+        sheet: Option<StageId>,
         ctx: &mut ReplayContext<'_>,
         backing: &wgpu::Texture,
     ) -> Result<()> {
-        let shares = runs.iter().take_while(|run| run.shares_its_blur()).count();
+        let shares = runs
+            .iter()
+            .take_while(|run| run.shares_its_passes())
+            .count();
         let (together, apart) = runs.split_at_mut(shares);
         for run in together {
             self.copy_backdrop(run, ctx, backing)?;
         }
-        if blurs.is_some() {
-            let ReplayContext {
-                pipelines,
-                resources,
-                replay_resources,
-                device,
-                encoder,
-                ..
-            } = ctx.reborrow();
-            apply_blurs(
-                replay_resources.frame_graph(),
-                blurs,
-                BlurEncoder {
-                    pipeline: pipelines.filters(device).blur(),
-                    uniform_pool: resources.uniform_pool_mut(),
-                    device,
-                    encoder,
-                },
-            );
+        if sheet.is_some() {
+            let (graph, mut steps) = ctx.filter_steps();
+            steps.apply_sheet(graph, sheet);
         }
         for run in apart {
             let source = self.copy_backdrop(run, ctx, backing)?;
@@ -192,19 +159,22 @@ impl GpuReplay {
             .read
             .map(|read| read.pad(draw.copy, self.attachment_origin));
         if pad.is_none_or(|pad| pad.iter().any(|&texels| texels > 0)) {
-            let _clear = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Backdrop Resample Halo Clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &source.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: source.ops,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let _clear = ctx.encoder.begin_render_pass(
+                "FLUI Backdrop Resample Halo Clear",
+                &wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &source.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: source.ops,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                },
+            );
         }
         if let (Some(read), Some(pad)) = (draw.read, pad) {
             ctx.encoder.copy_texture_to_texture(

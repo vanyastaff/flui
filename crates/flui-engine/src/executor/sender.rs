@@ -4,7 +4,7 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use flui_foundation::{
-    SurfaceGeneration,
+    FrameTiming, SurfaceGeneration,
     geometry::{DeviceRect, DeviceSize},
     panic::{CaughtPanic, FirstPanic},
 };
@@ -340,6 +340,21 @@ impl RasterSender {
         let mut state = inbox.lock();
         let drained = state.gpu_times.len();
         into.extend(state.gpu_times.drain(..));
+        drained
+    }
+
+    /// Move the undrained parts of the time lines of `slot`'s frames into `into`, as they became known, and
+    /// answer how many moved. They are kept while [`SlotChange::TimeLine`] is on: a frame's steps come
+    /// with its settlement, its GPU passes a frame or two later, after steps of newer frames: match them by
+    /// epoch. A frame that settled `NotShown` or failed has no steps, though its passes may come. A slot
+    /// holds at most sixteen undrained, dropping the oldest.
+    pub fn drain_timings(&self, slot: SlotId, into: &mut Vec<FrameTiming>) -> usize {
+        let Some(inbox) = self.inbox(slot) else {
+            return 0;
+        };
+        let held = std::mem::take(&mut inbox.lock().timings);
+        let drained = held.len();
+        into.extend(held);
         drained
     }
 
@@ -879,6 +894,10 @@ impl RasterSender {
                 state.swap_mode = Some(mode);
                 SendOutcome::Accepted
             }
+            SlotChange::TimeLine(asked) => {
+                state.times_frames = Some(asked);
+                SendOutcome::Accepted
+            }
             SlotChange::DebugOverlays(overlays) => {
                 state.debug_overlays = Some(overlays);
                 SendOutcome::Accepted
@@ -922,6 +941,13 @@ mod speculation {
     /// Red-check: with the record unlocked across the send, the drop lands on
     /// the speculative `Released`, which ignores it, and the withdrawal puts
     /// the hold back to `Held`.
+    /// ```diff
+    /// src/executor/sender.rs
+    /// -        let sent = self.shared.send_lifecycle(Lifecycle::Release { slot });
+    /// +        drop(state);
+    /// +        let sent = self.shared.send_lifecycle(Lifecycle::Release { slot });
+    /// +        let mut state = inbox.lock();
+    /// ```
     #[test]
     fn a_surface_drop_during_a_refused_release_still_asks_for_a_new_surface() {
         let explored = Schedules::new(300).run(|| {

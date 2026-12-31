@@ -92,7 +92,7 @@ use flui_painting::paint::{DecodedImage, Image, ImageRequest, MAX_ENCODED_IMAGE_
 use flui_platform::assets::{AssetAuthority, AssetBundle, AssetKey};
 use flui_platform::executor::{Executor, Lane, SpawnError};
 use flui_platform::file::read_bounded;
-use flui_platform::http::{Http, HttpAuthority, HttpRequest, HttpUrl};
+use flui_platform::http::{Http, HttpAuthority, HttpRequest, HttpUrl, Keep};
 use tokio::sync::oneshot;
 
 use super::encoded::EncodedImage;
@@ -172,7 +172,7 @@ enum SourceKey {
 #[derive(Clone)]
 enum Reader {
     Bundle(AssetBundle),
-    Http(Http),
+    Http(Http, Keep),
     /// The key is all the read needs: the bytes it holds, or the file it
     /// names.
     Local,
@@ -192,6 +192,9 @@ impl ImageSource {
     }
 
     /// The image at the HTTP or HTTPS `url`, fetched with `http`.
+    ///
+    /// The host may answer from its disk, with an old one at once
+    /// ([`Keep::OldFirst`]), unless [`Self::keep`] says otherwise.
     #[must_use]
     pub fn network(url: impl Into<Arc<str>>, http: &Http) -> Self {
         Self {
@@ -199,8 +202,20 @@ impl ImageSource {
                 url: url.into(),
                 authority: http.authority(),
             },
-            reader: Reader::Http(http.clone()),
+            reader: Reader::Http(http.clone(), Keep::OldFirst),
         }
+    }
+
+    /// Say whether the host may keep a network image's encoded bytes on its
+    /// disk: [`Keep::Never`] for a person's picture that is not to outlive
+    /// their sign-out. It is the same image either way, and an image of
+    /// another kind is not concerned.
+    #[must_use]
+    pub fn keep(mut self, word: Keep) -> Self {
+        if let Reader::Http(_, keep) = &mut self.reader {
+            *keep = word;
+        }
+        self
     }
 
     /// The image encoded in bytes the application holds. Its load reads
@@ -1545,8 +1560,8 @@ fn fetch(source: &ImageSource) -> Fetch {
                     .map_err(ImageLoadErrorKind::from_asset)
             })
         }
-        (SourceKey::Network { url, .. }, Reader::Http(http)) => {
-            let read = fetch_over_http(Arc::clone(url), http.clone());
+        (SourceKey::Network { url, .. }, Reader::Http(http, keep)) => {
+            let read = fetch_over_http(Arc::clone(url), http.clone(), *keep);
             Box::pin(async move { read.await.map(Encoded::read) })
         }
         (SourceKey::Memory(image), Reader::Local) => {
@@ -1560,19 +1575,23 @@ fn fetch(source: &ImageSource) -> Fetch {
                     .map_err(ImageLoadErrorKind::from_file)
             })
         }
-        (SourceKey::Asset { .. }, Reader::Http(_) | Reader::Local)
+        (SourceKey::Asset { .. }, Reader::Http(..) | Reader::Local)
         | (SourceKey::Network { .. }, Reader::Bundle(_) | Reader::Local)
-        | (SourceKey::Memory(_) | SourceKey::File(_), Reader::Bundle(_) | Reader::Http(_)) => {
+        | (SourceKey::Memory(_) | SourceKey::File(_), Reader::Bundle(_) | Reader::Http(..)) => {
             unreachable!("BUG: a source is built with the reader of its kind")
         }
     }
 }
 
 /// The body of a `GET` for `url`, within [`MAX_ENCODED_IMAGE_BYTES`].
-async fn fetch_over_http(url: Arc<str>, http: Http) -> Result<Vec<u8>> {
+async fn fetch_over_http(url: Arc<str>, http: Http, keep: Keep) -> Result<Vec<u8>> {
     let url = HttpUrl::try_new(&url).map_err(ImageLoadErrorKind::Http)?;
     let response = http
-        .send(HttpRequest::get(url).body_limit(MAX_ENCODED_IMAGE_BYTES))
+        .send(
+            HttpRequest::get(url)
+                .body_limit(MAX_ENCODED_IMAGE_BYTES)
+                .keep(keep),
+        )
         .await
         .map_err(ImageLoadErrorKind::Http)?;
     let status = response.status();

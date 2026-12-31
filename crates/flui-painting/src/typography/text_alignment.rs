@@ -46,20 +46,6 @@ impl TextAlign {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-/// How text is aligned vertically within its container.
-#[non_exhaustive]
-pub enum TextAlignVertical {
-    /// Align text to the top.
-    Top,
-    /// Center text vertically.
-    #[default]
-    Center,
-    /// Align text to the bottom.
-    Bottom,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 /// Which side of a text position the cursor associates with when the
 /// position is ambiguous (e.g. at a line break or bidi boundary).
 #[expect(

@@ -527,6 +527,84 @@ pub(crate) fn captured_live_geometry_rejects_conflicts_after_warm_eviction() {
     assert!(painter.height() > previous.height);
 }
 
+/// A limited policy sizes each request as the policy it was made of does, up to its limit, and is
+/// another policy than it, so that no layout is reused between the two. A capture is asked as before:
+/// what it has not answered stays pending, whose source is the capture's own.
+pub(crate) fn a_limit_holds_every_kind_of_sizing_to_its_factor() {
+    use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
+    use flui_painting::{TextLayoutError, TextMeasurementError, TextSizing};
+    let request = |size| TextSizeRequest {
+        size: TextSize::try_new(size).expect("authored size"),
+        profile: TextScaleProfile::Body,
+    };
+    let sized = |sizing: &TextSizing, size| {
+        let resolved = sizing.resolve(request(size)).expect("answered");
+        resolved.value()
+    };
+    let (captured, mut admission) = TextSizing::captured();
+    let answers = [(10.0, 35.0), (20.0, 50.0), (40.0, 44.0)];
+    admission
+        .admit(answers.map(|(asked, answer)| {
+            (
+                request(asked),
+                TextSize::try_new(answer).expect("an answer"),
+            )
+        }))
+        .expect("the capture answers");
+    let linear = |factor| TextSizing::linear(factor).expect("a factor");
+    for (sizing, limit, expected, is_same) in [
+        (TextSizing::fixed(), 2.0, [10.0, 20.0, 40.0], true),
+        (TextSizing::fixed(), 0.5, [5.0, 10.0, 20.0], false),
+        (linear(1.5), 2.0, [15.0, 30.0, 60.0], true),
+        (linear(3.0), 2.0, [20.0, 40.0, 80.0], false),
+        (captured.clone(), 2.0, [20.0, 40.0, 44.0], false),
+    ] {
+        let limited = sizing.at_most(limit).expect("a factor");
+        let sizes = [10.0, 20.0, 40.0].map(|size| sized(&limited, size));
+        assert_eq!(sizes, expected, "{sizing:?} at most {limit}");
+        assert_eq!(limited == sizing, is_same, "{sizing:?} at most {limit}");
+        let again = limited.at_most(4.0).expect("a factor");
+        assert_eq!(
+            sized(&again, 10.0),
+            expected[0],
+            "a looser limit adds nothing"
+        );
+    }
+    assert_eq!(
+        sized(&captured, 20.0),
+        50.0,
+        "the capture's answer is its own"
+    );
+    let limited = captured.at_most(2.0).expect("a factor");
+    let Err(TextMeasurementError::Pending(pending)) = limited.resolve(request(11.0)) else {
+        panic!("nothing answered this size");
+    };
+    assert_eq!(pending.policy_source, admission.source());
+    // The size a limit leaves may be none, and is refused as a linear policy of that factor refuses it.
+    // The last is past what single precision keeps of a factor, and limits no answer.
+    for (limit, by_linear, by_capture) in [
+        (1e-30, false, false),
+        (1e-47, true, true),
+        (1e-60, true, true),
+        (1e300, true, false),
+    ] {
+        let limited = captured.at_most(limit).expect("a factor");
+        for (sizing, is_refused) in [(linear(limit), by_linear), (limited, by_capture)] {
+            let resolved = sizing.resolve(request(10.0));
+            let refused = matches!(
+                resolved,
+                Err(TextMeasurementError::Layout(
+                    TextLayoutError::InvalidFontSize { .. }
+                ))
+            );
+            assert_eq!(refused, is_refused, "{sizing:?}: {resolved:?}");
+        }
+    }
+    for refused in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(captured.at_most(refused).is_err(), "{refused}");
+    }
+}
+
 pub(crate) fn captured_cohorts_converge_beyond_warm_capacity_and_retire_history() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::{TextConstraints, TextMeasurement, TextMeasurementError, TextSizing};
@@ -1082,4 +1160,42 @@ pub(crate) fn a_reused_attempt_allocation_retains_nothing_for_the_retired_attemp
         sizing.resolve(request(18.0)),
         Err(TextMeasurementError::Pending(_))
     ));
+}
+
+/// A text narrower than the least width it is given is laid out as wide as that width, and as wide
+/// as its dry size, also where the `f32` the shaper takes is a little wider.
+///
+/// Fails if the laid-out width is the shaper's rounding of the least width.
+#[test]
+fn a_text_as_wide_as_its_least_width_is_exactly_as_wide() {
+    use flui_painting::{LongTextPainter, TextMeasurement, TextSizing};
+    let fonts = flui_painting::FontCollection::new();
+    fonts
+        .register_font(include_bytes!("../assets/fonts/Roboto-Regular.ttf"))
+        .expect("the fixture font loads");
+    let mut context = flui_painting::TextContext::new(&fonts);
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::styled(
+            "AAA",
+            TextStyle::new().with_font_size(16.0),
+        ))
+        .with_text_direction(TextDirection::Ltr);
+    for least in [305.164_751_657_439_7, 100.1, 200.0] {
+        painter
+            .layout(&mut context, least, 400.0)
+            .expect("the text is laid out");
+        assert_eq!(painter.size().width, least);
+        let dry = painter.dry_size(&mut context, least, 400.0);
+        assert_eq!(dry.expect("the text is measured"), painter.size());
+
+        let mut blocks = LongTextPainter::new("AAA\nA", TextStyle::new(), TextDirection::Ltr);
+        let sizing = TextSizing::fixed();
+        let mut measurement = TextMeasurement::new(&mut context, &sizing);
+        blocks
+            .layout(&mut measurement, least, 400.0)
+            .expect("the blocks are laid out");
+        assert_eq!(blocks.size().width, least, "in blocks");
+        let dry = blocks.dry_size(&mut measurement, least, 400.0);
+        assert_eq!(dry.expect("the blocks are measured"), blocks.size());
+    }
 }

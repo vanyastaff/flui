@@ -2,7 +2,8 @@
 
 - **Status:** Accepted (2026-12-25)
 - **Date:** 2026-12-25
-- **Revised:** 2026-12-29: the widths depend on the ambient overflow, which is no longer part of the text style.
+- **Revised:** 2026-12-29: the widths depend on the ambient overflow, which is no longer part of the text style;
+  2026-12-30: a table gives what it measured to the record when its layout has ended (§3).
 - **Supersedes:** [ADR-0308](ADR-0308-layout-build-fixpoint-charges-only-passes-without-progress.md) §1,
   the clause by which a pass that rebuilt nothing settles while a layout mark is pending (§3 item 3)
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §8 (rows are built between
@@ -177,7 +178,7 @@ Two rules of a table of many rows are restated for tables of one:
   so the line stays under it while it is stuck; without a header the first row draws the top. Every
   later data row draws `horizontal_inside` on its top edge, the last one the bottom, and a header over
   no rows the bottom in place of the inner line. A line between rows is drawn as an inner line
-  (`RenderTable::set_line_above`, `set_line_below`) and not as an outer side, so one of another colour
+  (`RenderTable::with_rows_around`) and not as an outer side, so one of another colour
   neither cuts the outer edges nor squares their corners. The wrapper around the row builder knows
   the index and the count, and a change of either rebuilds it.
 
@@ -185,7 +186,7 @@ The header takes every pointer within it, so a tap beside its cells does not rea
 scrolled under it.
 
 `flui-material` gets `SliverDataTable`, which has `DataTable`'s columns, theme and selection over
-`SliverTable`, with `DataTable`'s 48 px rows. `DataTable` stays for a table that is content: a
+`SliverTable`, with rows 48 px high. `DataTable` stays for a table that is content: a
 handful of rows inside a card, sized by all of them. The documentation of each opens with which of
 the two to take.
 
@@ -237,9 +238,9 @@ impl ColumnContent {
 }
 
 impl RenderTable {
-    /// Lays the columns out by `content`, shared with other tables, in place of this table's cells
-    /// alone.
-    pub fn set_shared_content(&mut self, content: Option<Rc<ColumnContent>>) -> RenderUpdateImpact;
+    /// The same table, with its columns laid out by `content`, shared with other tables, in place of its
+    /// cells alone.
+    pub fn with_shared_content(self, content: Option<ColumnContent>) -> Self;
 }
 ```
 
@@ -251,9 +252,10 @@ layout alone.
 
 While the record is open:
 
-1. A table measures its cells into a local buffer. When every column has answered, it commits the
-   buffer to the record, column by column the larger of the two. A cell that answers more than 2^53,
-   past which a pixel is not counted, counts as zero for every table, the measuring one included. An
+1. A table measures its cells into a local buffer and lays them out by the larger of it and the record.
+   When its layout has ended, the buffer goes to the record (`Cx::contribute`, ADR-0521 §5), column by
+   column the larger of the two. A cell that answers more than 2^53, past which a pixel is not counted,
+   counts as zero for every table, the measuring one included. An
    error that ends the table's layout (text still being prepared) commits nothing; any other failure
    of a cell is contained by the layout walk, which answers zero for it.
 2. In the same step the commit marks every other table of the record for layout, the header included,
@@ -270,9 +272,9 @@ While the record is open:
 4. It settles: a width is the largest of a finite set of cells, a pass that builds nothing measures
    each of them once, and a pass in which none grew marks nobody.
 
-`set_shared_content` with another record withdraws the table from the old one, joins the new one and
-answers `LAYOUT`. `attach` joins the record the table has, so one moved by a `GlobalKey` hears it
-again, and `detach` withdraws. The record so holds the tables of the band and nothing for the
+The record of a table is a listened value of its configuration (ADR-0521 §6): another one lays the table
+out, one moved by a `GlobalKey` hears its own again, and a table that leaves the tree hears none. The
+record so holds the tables of the band and nothing for the
 data. The dry layout and the intrinsic queries of a table never write: they answer by the larger of
 the record and, while it is open, their own cells.
 
@@ -379,7 +381,7 @@ reaches it by scrolling the page's node or by the arrow keys of §6.
 
 ### Confirmation
 
-- The compiler: a table joins a group through `set_shared_content` alone, and `RowExtent` is the one
+- The compiler: a table joins a group through `with_shared_content` alone, and `RowExtent` is the one
   place a height is stated.
 - `flui-objects`, over `RenderTable`s in the harness:
   `tables_of_one_record_line_up_whichever_of_them_grew_it`,

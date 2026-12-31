@@ -269,9 +269,14 @@ pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_a
 /// started, not "total move minus slop" — so a sub-pixel post-slop move is
 /// still a clean, exact signal, not a fragile one.
 ///
-/// Red-check: put back `width: Cell::new(BACK_GESTURE_WIDTH)` with no
-/// refresh — the observed value drop becomes ~40x larger (18.9/20 instead
-/// of 18.9/800) and the exact expectation fails.
+/// Red-check: normalize against the hit strip's width instead of the route's; the observed value drop is
+/// ~40x larger (18.9/20 instead of 18.9/800) and the exact expectation fails.
+/// ```diff
+/// src/navigator/back_gesture.rs
+/// -        width.max(1.0)
+/// +        let _ = width;
+/// +        BACK_GESTURE_WIDTH
+/// ```
 pub(crate) fn back_gesture_edge_drag_normalizes_against_the_routes_real_width_not_the_hit_strip() {
     let (navigator, mut harness, _bottom) = navigator_with_seed();
 
