@@ -266,9 +266,9 @@ struct TapDragState {
     last_tap: Option<LastTap>,
     /// Lifted viable taps awaiting deferred arena verdicts, keyed by contest.
     pending_taps: SmallVec<[PendingTap; 2]>,
-    /// Contest whose `Notice::TapDown` is currently being delivered for a
-    /// `PendingTap`, so reentrant `cancel()` cancels it and suppresses `TapUp`.
-    delivering_pending: Option<GestureContest>,
+    /// Contests whose `Notice::TapDown` is currently being delivered for a
+    /// `PendingTap`, so reentrant `cancel()` cancels them and suppresses `TapUp`.
+    delivering_pending: SmallVec<[GestureContest; 2]>,
 }
 
 impl Default for TapDragState {
@@ -297,7 +297,7 @@ impl Default for TapDragState {
             down_time: None,
             last_tap: None,
             pending_taps: SmallVec::new(),
-            delivering_pending: None,
+            delivering_pending: SmallVec::new(),
         }
     }
 }
@@ -332,7 +332,7 @@ impl TapDragState {
     fn reset_sequence(&mut self) {
         let last_tap = self.last_tap.take();
         let pending_taps = std::mem::take(&mut self.pending_taps);
-        let delivering_pending = self.delivering_pending;
+        let delivering_pending = std::mem::take(&mut self.delivering_pending);
         *self = Self {
             last_tap,
             pending_taps,
@@ -729,7 +729,7 @@ impl TapAndDragGestureRecognizer {
         let delta = position - origin;
         if !delta.is_finite() {
             drop(state);
-            self.cancel();
+            self.cancel_active();
             return;
         }
         let mut exceeded_tap = false;
@@ -738,7 +738,7 @@ impl TapAndDragGestureRecognizer {
             let delta = position - state.initial;
             if !delta.is_finite() {
                 drop(state);
-                self.cancel();
+                self.cancel_active();
                 return;
             }
             let travel = slop_travel(delta, global - state.initial_global);
@@ -878,8 +878,33 @@ impl TapAndDragGestureRecognizer {
         self.finish(step, notices);
     }
 
+    fn cancel_active(&self) {
+        if self.contact.current().is_none() {
+            return;
+        }
+        let mut notices = Notices::new();
+        self.gesture_state.borrow_mut().abandon(&mut notices);
+        let mut first = caught(|| {
+            self.contact.cancel();
+        });
+        keep_first(
+            &mut first,
+            caught(|| self.deliver_pending(notices)),
+            "tap and drag active cancel",
+        );
+        finish_containment(first, std::thread::panicking());
+    }
+
     fn handle_cancel(&self) {
-        self.cancel();
+        self.cancel_active();
+    }
+}
+
+impl Drop for TapAndDragGestureRecognizer {
+    fn drop(&mut self) {
+        for pending in std::mem::take(&mut self.gesture_state.get_mut().pending_taps) {
+            pending.entry.withdraw_deferred();
+        }
     }
 }
 
@@ -1042,8 +1067,8 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
         let has_contact = self.contact.current().is_some();
         let (pending_taps, notices) = {
             let mut state = self.gesture_state.borrow_mut();
-            let delivering_pending = state.delivering_pending.take().is_some();
-            if !has_contact && state.pending_taps.is_empty() && !delivering_pending {
+            let delivering = std::mem::take(&mut state.delivering_pending);
+            if !has_contact && state.pending_taps.is_empty() && delivering.is_empty() {
                 return CancelOutcome::Idle;
             }
             let pending_taps = std::mem::take(&mut state.pending_taps);
@@ -1053,7 +1078,7 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
             } else {
                 state.last_tap = None;
             }
-            if delivering_pending {
+            for _ in delivering {
                 notices.push(Notice::Cancel);
             }
             for pending in &pending_taps {
@@ -1064,13 +1089,6 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
             (pending_taps, notices)
         };
         let mut first = FirstPanic::new();
-        for pending in pending_taps {
-            keep_first(
-                &mut first,
-                caught(|| pending.entry.resolve(GestureDisposition::Rejected)),
-                "tap and drag pending cancel",
-            );
-        }
         if has_contact {
             keep_first(
                 &mut first,
@@ -1079,18 +1097,19 @@ impl GestureRecognizer for TapAndDragGestureRecognizer {
                 }),
                 "tap and drag contact cancel",
             );
+        }
+        for pending in pending_taps {
             keep_first(
                 &mut first,
-                caught(|| self.finish(ArenaStep::None, notices)),
-                "tap and drag cancel",
-            );
-        } else {
-            keep_first(
-                &mut first,
-                caught(|| self.deliver_pending(notices)),
-                "tap and drag pending cancel callback",
+                caught(|| pending.entry.resolve(GestureDisposition::Rejected)),
+                "tap and drag pending cancel",
             );
         }
+        keep_first(
+            &mut first,
+            caught(|| self.deliver_pending(notices)),
+            "tap and drag cancel callback",
+        );
         finish_containment(first, std::thread::panicking());
         CancelOutcome::Cancelled
     }
@@ -1141,7 +1160,7 @@ impl GestureArenaMember for TapAndDragGestureRecognizer {
         };
         let mut first = FirstPanic::new();
         if let Some(down_notice) = down_notice {
-            state.delivering_pending = Some(contest);
+            state.delivering_pending.push(contest);
             drop(state);
             keep_first(
                 &mut first,
@@ -1149,12 +1168,12 @@ impl GestureArenaMember for TapAndDragGestureRecognizer {
                 "tap and drag pending tap down",
             );
             let mut state = self.gesture_state.borrow_mut();
-            if state.delivering_pending != Some(contest) {
+            let Some(pos) = state.delivering_pending.iter().position(|c| *c == contest) else {
                 drop(state);
                 finish_containment(first, std::thread::panicking());
                 return;
-            }
-            state.delivering_pending = None;
+            };
+            state.delivering_pending.remove(pos);
             state.last_tap = Some(next_last_tap);
             drop(state);
         } else {

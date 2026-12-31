@@ -191,7 +191,7 @@ impl ScaleStartMode {
 /// explicitly enables one-contact pan. Every contact passed to
 /// [`add_pointer`](GestureRecognizer::add_pointer) joins that contact's
 /// gesture arena. The recognizer claims all of its arenas once the contacts
-/// move past the span or focal-point slop (or the scale ratio slop), and
+/// move past the span, rotational arc, focal-point, or scale-ratio slop, and
 /// starts as soon as it has won an arena with two contacts down — so a scale
 /// that wins its first contact by default, as a lone arena member does,
 /// starts when the second contact lands. Contacts added while the recognizer
@@ -1422,7 +1422,8 @@ impl ScaleGestureRecognizer {
     /// Whether the gesture has moved enough to claim the arena.
     ///
     /// A scale is accepted on absolute span change, **or** focal-point
-    /// movement, **or** the scale ratio — any one of them, not all three.
+    /// movement, **or** the scale ratio, **or** two-finger rotational arc: any
+    /// one of them, not all four.
     ///
     /// The arms are not redundant, and dropping any of them loses a whole
     /// class of gesture rather than a little precision:

@@ -349,7 +349,7 @@ fn multi_finger_coalesced_scale_preserves_release_velocity() {
 }
 
 #[test]
-fn tap_and_drag_tap_pending_retires_contact_for_next_press_and_ignores_reused_cancel() {
+fn tap_and_drag_pending_tap_retires_contact_for_next_press_and_ignores_reused_cancel() {
     let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
     let arena = binding.arena().clone();
     let tap_ups = Rc::new(Cell::new(0usize));
@@ -366,7 +366,7 @@ fn tap_and_drag_tap_pending_retires_contact_for_next_press_and_ignores_reused_ca
     let holder = RecordingMember::new();
     let at = Offset::new(10.0, 10.0);
 
-    // Contact 1: Down(P1) -> Up(P1) enters TapPending while holder holds gen1.
+    // Contact 1: Down(P1) -> Up(P1) enters pending_taps while holder holds gen1.
     let d1 = mouse_down(1, at, 10);
     let holder_entry = arena.add(pointer(1), &holder);
     tap_drag.add_pointer(PointerDispatch::at_root(&d1));
@@ -378,7 +378,7 @@ fn tap_and_drag_tap_pending_retires_contact_for_next_press_and_ignores_reused_ca
     arena.sweep(pointer(1));
     assert_eq!(tap_ups.get(), 0, "gen1 is still held by rival");
 
-    // Subcase A: A new contact on P2 must be admitted immediately while gen1 is TapPending.
+    // Subcase A: A new contact on P2 must be admitted immediately while gen1 is pending.
     let d2 = touch_down(2, Offset::new(50.0, 50.0), 30);
     tap_drag.add_pointer(PointerDispatch::at_root(&d2));
     arena.close(pointer(2));
@@ -389,12 +389,17 @@ fn tap_and_drag_tap_pending_retires_contact_for_next_press_and_ignores_reused_ca
     assert_eq!(
         tap_ups.get(),
         1,
-        "new contact must not be rejected as Busy while an earlier tap is TapPending"
+        "new contact must not be rejected as Busy while an earlier tap is pending"
     );
 
-    // Subcase B: A Cancel on reused mouse PointerId(1) must not cancel gen1's already-lifted TapPending.
+    // Subcase B: A second press on reused mouse PointerId(1) that cancels must not
+    // cancel gen1's already-lifted pending tap.
+    let d1_second = mouse_down(1, at, 45);
+    tap_drag.add_pointer(PointerDispatch::at_root(&d1_second));
+    arena.close(pointer(1));
     let c1 = mouse_cancel(1, at, 50);
     tap_drag.handle_event(PointerDispatch::at_root(&c1));
+
     holder_entry.resolve(GestureDisposition::Rejected);
     holder_entry.release();
     arena.drain_deferred_resolutions();
@@ -402,12 +407,12 @@ fn tap_and_drag_tap_pending_retires_contact_for_next_press_and_ignores_reused_ca
     assert_eq!(
         cancels.get(),
         0,
-        "Cancel on reused PointerId must not cancel already-lifted TapPending tap"
+        "Cancel on reused PointerId must not cancel already-lifted pending tap"
     );
     assert_eq!(
         tap_ups.get(),
         2,
-        "held TapPending tap must still complete once its rival rejects"
+        "held pending tap must still complete once its rival rejects"
     );
 }
 
