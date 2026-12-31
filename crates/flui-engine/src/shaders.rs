@@ -790,8 +790,6 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     RESAMPLE = composed_wgsl!("effects/resample");
     /// Fused multi-stage colour-filter chain (`filters::color_chain`).
     COLOR_CHAIN = composed_wgsl!("effects/color_chain");
-    /// Per-pixel 5×4 colour-matrix filter (`filters::color_matrix`).
-    COLOR_MATRIX = composed_wgsl!("effects/color_matrix");
     /// The `Depth32Float` pass of the shadows of every light (`scene3d`).
     SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
     /// The same of cut-outs, whose alpha it reads (`scene3d`).

@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 107);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 108);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,10 +556,10 @@ pub const BREAKING: &[Break] = &[
         required: &[],
     },
     Break {
-        version: ProtocolVersion::new(0, 107),
+        version: ProtocolVersion::new(0, 108),
         adr: "ADR-0238",
         // The vocabulary of what an audit judges gains values a client reads alone (`same_name`, `covered`,
-        // `near_miss`): an app speaking 0.107 refuses older clients, which do not know them.
+        // `near_miss`): an app speaking 0.108 refuses older clients, which do not know them.
         renamed: &[],
         removed: &[],
         required: &[],

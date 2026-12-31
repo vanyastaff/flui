@@ -633,7 +633,8 @@ fn fs_cutout_depth(in: VertexOut) -> @builtin(sample_mask) u32 {
     return u32(dot(samples, vec4<f32>(1.0, 2.0, 4.0, 8.0)));
 }
 
-// So where a shader names no samples (WebGL2): the alpha says how many they are.
+// So where a shader names no samples (WebGL2, an Intel card under Windows through Vulkan): the alpha
+// says how many they are.
 @fragment
 fn fs_cutout_depth_by_alpha(in: VertexOut) -> @location(0) vec4<f32> {
     let samples = cutoutSamples(in, cutoutTexel(in));

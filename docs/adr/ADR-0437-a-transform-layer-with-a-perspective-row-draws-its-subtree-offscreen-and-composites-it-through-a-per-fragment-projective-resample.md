@@ -122,7 +122,7 @@ dispatcher keeps one `TransformScope` per open offset or transform push, so its 
   alone put them there, and share a texture (ADR-0429 §4). The noise of a gradient, which is that of the pixel
   (ADR-0525 §4), stays with the pixels of the input and not with the card. A corner or an origin behind the camera or far off the
   viewport moves nothing.
-- **The pass.** `apply_resample` takes a `ResamplePlan`, whose map is a homogeneous `glam::DMat3`: each output texel
+- **The pass.** `filters::resample::draw` takes a `ResamplePlan`, whose map is a homogeneous `glam::DMat3`: each output texel
   shows the input at `(X, Y) / Z`, `(X, Y, Z) = map · (p, 1)`. `Z`
   is the reciprocal of the shown point's camera depth, so the shader reads transparent black where
   `Z <= 0` or `Z · W_MIN > 1`. `ResampleUniforms` gains `projective: vec4<f32>` (the map's third

@@ -265,6 +265,19 @@ impl ImageColoring {
         }
     }
 
+    /// Takes from the end of `passes`, those of a pane, the matrix of colours its quad applies: the copy of the
+    /// backdrop holds every pixel the pane writes, so a matrix with no pass before it may colour transparency too.
+    pub(crate) fn take_matrix_of_a_pane(
+        passes: &mut smallvec::SmallVec<[ImageFilterPass; 1]>,
+    ) -> Option<Self> {
+        if let [ImageFilterPass::ColorMatrix(matrix)] = passes.as_slice() {
+            let coloring = Self::through_matrix(matrix);
+            passes.clear();
+            return Some(coloring);
+        }
+        Self::take_matrix_of(passes)
+    }
+
     /// Takes from the end of `passes` the matrix of colours one quad applies to what the passes before it make,
     /// `None` where they end with another or it is the only one. A matrix that colours transparency reads past what
     /// they hold.

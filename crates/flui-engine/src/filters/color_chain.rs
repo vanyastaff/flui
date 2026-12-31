@@ -9,8 +9,7 @@ use bytemuck::{Pod, Zeroable, bytes_of};
 
 use crate::{
     device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
-    filters::pass::{SingleSourceFilterPass, encode_single_source_filter},
-    graph::PassTarget,
+    filters::sheet::{Between, StepDraw},
     record::command_ir::{GammaDirection, LayerFilter},
     resources::uniform_pool::UniformPool,
 };
@@ -39,7 +38,8 @@ struct ColorChainStage {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct ColorChainUniforms {
     count: u32,
-    _pad: [u32; 3],
+    _pad: u32,
+    shift: [i32; 2],
     stages: [ColorChainStage; MAX_FUSED_COLOR_FILTERS],
 }
 
@@ -53,6 +53,7 @@ const _COLOR_CHAIN_LAYOUT_CHECK: () = {
     assert!(std::mem::offset_of!(ColorChainStage, _pad) == 104);
     assert!(std::mem::size_of::<ColorChainUniforms>() == 912);
     assert!(std::mem::offset_of!(ColorChainUniforms, count) == 0);
+    assert!(std::mem::offset_of!(ColorChainUniforms, shift) == 8);
     assert!(std::mem::offset_of!(ColorChainUniforms, stages) == 16);
 };
 
@@ -99,19 +100,14 @@ fn encode_stage(filter: LayerFilter) -> ColorChainStage {
 /// Render pipeline for the fused colour-filter chain pass.
 #[derive(Clone)]
 pub(crate) struct ColorChainPipeline {
-    pub(crate) pipeline: wgpu::RenderPipeline,
-    pub(crate) bind_group_layout: GroupLayout,
-    pub(crate) sampler: wgpu::Sampler,
+    pipeline: wgpu::RenderPipeline,
+    layout: GroupLayout,
 }
 
 impl ColorChainPipeline {
     /// Build the pipeline for `surface_format`.
-    pub(crate) fn new(
-        gpu: PipelineDevice<'_>,
-        surface_format: wgpu::TextureFormat,
-        samplers: &crate::filters::pass::FilterSamplers,
-    ) -> Self {
-        let bind_group_layout = gpu.bind_group_layout(
+    pub(crate) fn new(gpu: PipelineDevice<'_>, surface_format: wgpu::TextureFormat) -> Self {
+        let layout = gpu.bind_group_layout(
             "Color Chain Bind Group Layout",
             &[
                 wgpu::BindGroupLayoutEntry {
@@ -137,46 +133,34 @@ impl ColorChainPipeline {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                    count: None,
-                },
             ],
         );
         let pipeline = crate::filters::pass::create_fullscreen_replace_pipeline(
             gpu,
             crate::filters::pass::FullscreenPipelineSpec {
                 label: "Color Chain Pipeline",
-                bind_group_layouts: &[Some(&bind_group_layout)],
+                bind_group_layouts: &[Some(&layout)],
                 shader: crate::shaders::COLOR_CHAIN,
                 surface_format,
                 constants: &[],
             },
         );
-        Self {
-            pipeline,
-            bind_group_layout,
-            sampler: samplers.nearest.clone(),
-        }
+        Self { pipeline, layout }
     }
 }
 
-/// Apply a slice of `1..=MAX_FUSED_COLOR_FILTERS` [`LayerFilter`]s to `source`
-/// in a single fullscreen pass, writing premultiplied RGBA into `target`.
-pub(crate) fn apply_color_chain(
+/// The pass that runs `filters`, at most [`MAX_FUSED_COLOR_FILTERS`] of them, over each texel of a premultiplied
+/// texture, where its textures are shared `between` tiles.
+pub(super) fn draw<'a>(
     filters: &[LayerFilter],
-    source: &wgpu::TextureView,
-    target: &PassTarget,
-    pipeline: &ColorChainPipeline,
+    between: Option<Between>,
+    pipeline: &'a ColorChainPipeline,
     uniform_pool: &mut UniformPool,
-    device: &wgpu::Device,
-    encoder: &mut crate::device::encoder::FrameEncoder,
-) {
+) -> StepDraw<'a> {
     debug_assert!(
-        !filters.is_empty() && filters.len() <= MAX_FUSED_COLOR_FILTERS,
-        "apply_color_chain expects 1..=MAX_FUSED_COLOR_FILTERS stages"
+        (1..=MAX_FUSED_COLOR_FILTERS).contains(&filters.len()),
+        "BUG: {} colour filters in one pass",
+        filters.len()
     );
     let mut stages = [ColorChainStage::zeroed(); MAX_FUSED_COLOR_FILTERS];
     for (slot, &filter) in stages.iter_mut().zip(filters) {
@@ -184,21 +168,16 @@ pub(crate) fn apply_color_chain(
     }
     let uniforms = ColorChainUniforms {
         count: filters.len() as u32,
-        _pad: [0; 3],
+        _pad: 0,
+        shift: between.map_or([0; 2], Between::shift),
         stages,
     };
-    encode_single_source_filter(
-        SingleSourceFilterPass {
-            label: "Color Filter Chain Pass",
-            pipeline: &pipeline.pipeline,
-            bind_group_layout: &pipeline.bind_group_layout,
-            sampler: &pipeline.sampler,
-            uniform_bytes: bytes_of(&uniforms),
-            source,
-            target,
-        },
-        uniform_pool,
-        device,
-        encoder,
-    );
+    StepDraw {
+        label: "Color Filter Chain Pass",
+        pipeline: &pipeline.pipeline,
+        layout: &pipeline.layout,
+        uniforms: uniform_pool.alloc(bytes_of(&uniforms)),
+        sampler: None,
+        lookup: None,
+    }
 }

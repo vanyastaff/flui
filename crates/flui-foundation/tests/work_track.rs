@@ -136,6 +136,12 @@ fn an_answer_is_cut_at_a_whole_entry_and_always_moves_on() {
         track.end_segment(None);
     }
     assert_eq!(track.read_work(0, 8, 12).entries.len(), 2);
+    assert!(track.read_work(0, 8, 12).has_more, "the third was left");
+    assert!(track.read_work(0, 2, 18).has_more, "the third was left");
+    assert!(
+        !track.read_work(1, 2, 12).has_more,
+        "these are the last two"
+    );
     assert_eq!(track.read_work(0, 8, 11).entries.len(), 1);
     assert_eq!(
         track.read_work(0, 8, 1).entries.len(),

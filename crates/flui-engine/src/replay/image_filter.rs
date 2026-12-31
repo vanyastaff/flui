@@ -11,7 +11,6 @@ use super::{GpuReplay, ReplayContext, filter_chain as chain};
 use crate::{
     device::RenderTarget,
     error::Result,
-    filters::sheet::{SheetEncoder, apply_sheet},
     graph::PassTarget,
     record::blur_plan::MAX_PASSES,
     record::command_ir::{ChainStep, DrawItem, FilterFrame, FilterOp, GroupClip, ImageFilterPass},
@@ -101,24 +100,8 @@ impl GpuReplay {
             let input = graph.target(graph.sheet(op.stage).inputs[at]);
             self.render_filter_input(holder, frame, &input, ctx)?;
         }
-        let ReplayContext {
-            pipelines,
-            resources,
-            replay_resources,
-            device,
-            encoder,
-            ..
-        } = ctx.reborrow();
-        apply_sheet(
-            replay_resources.frame_graph(),
-            op.stage,
-            SheetEncoder {
-                filters: pipelines.filters(device),
-                uniform_pool: resources.uniform_pool_mut(),
-                device,
-                encoder,
-            },
-        );
+        let (graph, mut steps) = ctx.filter_steps();
+        steps.apply_sheet(graph, op.stage);
         Ok(())
     }
 

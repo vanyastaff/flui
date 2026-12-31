@@ -90,7 +90,7 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 |---------|--------------|
 | `flui create [NAME]` | Scaffold a project from a template. Prompts when `NAME` is omitted and a terminal is attached. |
 | `flui run` | Build and run with hot reload; hot-keys while running. |
-| `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with the view that took the time, the screen defects, the ways there and back that leave memory behind. See [Checking an app in one run](#checking-an-app-in-one-run). |
+| `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with what took the time, the screen defects, the ways there and back that leave memory behind. See [Checking an app in one run](#checking-an-app-in-one-run). |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. `flui drive references` needs no app: it lists, shows, takes and refuses what the tests would change. See [From the command line](#from-the-command-line). |
 | `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step; with `--profile FILE`, a time line that was saved. See [Looking into a running app](#looking-into-a-running-app). |
@@ -744,7 +744,9 @@ its score.
 Under the score each finding has the step that shows it and the place it points at:
 
 - **Slow steps** name the step by its number among those of the check, what it did, how late its
-  frames ran, and the view whose builds took the longest in it with the line that creates it.
+  frames ran, and what the longest of them spent the most time on: a build with the line that creates the
+  view, a layout, a paint or the semantics. An application that tells no time line has the view whose
+  builds took the longest in the step.
 - **Most build time** lists the views by the time their builds took over the whole run. A view of
   the application that built three times or more because its parent did, and was never skipped,
   is named with what lets it be skipped: `#[derive(ViewValue)]` on a field's type, `PartialEq` on

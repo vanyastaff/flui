@@ -5,15 +5,15 @@
 //! side: pass by pass, each has a tile of the texture that pass writes. What they hold lies as it does on
 //! the screen, in one texture where the pictures lie apart. Each keeps a filter and a clip of its own.
 
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 
 use super::{
-    blur_plan::{BlurPlan, MAX_PASSES},
-    command_ir::{DrawItem, FilterFrame, FilterOp, ShownContent},
+    blur_plan::{MAX_PASSES, Texels},
+    command_ir::{ChainStep, DrawItem, FilterFrame, FilterOp, ImageFilterPass, ShownContent},
     ink::PixelBox,
     layer_share::{are_cheaper_together, pixels_of},
-    resample::ResamplePlan,
     sheet_layout::Tile,
+    step_plan::StepPlan,
 };
 use crate::pixel_space::AttachmentOrigin;
 
@@ -215,20 +215,14 @@ fn texels_of((width, height): (u32, u32)) -> f64 {
 }
 
 impl FilterOp {
-    /// Whether its passes may be drawn with those of others: one filter with a plan of its own is all it does.
+    /// Whether its passes may be drawn with those of others ([`StepPlans::of`]).
     pub(crate) fn takes_a_sheet(&self) -> bool {
-        self.tile_plan(u32::MAX).is_some()
+        self.step_plans(u32::MAX).is_some()
     }
 
-    /// The passes of its one filter over its one frame, in textures of at most `limit` texels a side.
-    pub(crate) fn tile_plan(&self, limit: u32) -> Option<TilePlan> {
-        let [pass] = self.passes.as_slice() else {
-            return None;
-        };
-        let steps = self.steps().ok()?;
-        let step = steps.first()?;
-        (BlurPlan::of(pass, step, limit).map(TilePlan::Blur))
-            .or_else(|| ResamplePlan::of(pass, step).map(TilePlan::Resample))
+    /// The passes of its chain, in textures of at most `limit` texels a side.
+    pub(crate) fn step_plans(&self, limit: u32) -> Option<StepPlans> {
+        StepPlans::of(&self.passes, &self.steps().ok()?, limit)
     }
 
     fn input_frame(&self) -> FilterFrame {
@@ -281,7 +275,7 @@ impl FilterOp {
     /// The pixels it reads, and all that what it draws covers, where that may be drawn beside others: in one
     /// segment.
     fn part(&self) -> Option<InputPart> {
-        let guard = self.tile_plan(u32::MAX)?.guard();
+        let guard = self.step_plans(u32::MAX)?.guard();
         let own = pixels_of(self.input_frame().bounds().inflate(guard, guard));
         if !self.items.is_empty() {
             return None;
@@ -389,48 +383,68 @@ impl Tile for PassPlace {
     }
 }
 
-/// The passes of a filter that may share them.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the tiles of a frame lie in a list that keeps its room, where a box would be an allocation a frame"
-)]
+/// The passes of a chain that may share them, step by step.
 #[derive(Clone, Debug)]
-pub(crate) enum TilePlan {
-    Blur(BlurPlan),
-    /// One pass.
-    Resample(ResamplePlan),
-}
+pub(crate) struct StepPlans(SmallVec<[StepPlan; 1]>);
 
-impl TilePlan {
-    /// The place of each pass before it is laid out.
-    pub(crate) fn places(&self) -> SmallVec<[PassPlace; MAX_PASSES]> {
-        match self {
-            Self::Blur(plan) => (plan.passes().iter())
-                .map(|pass| PassPlace::new(pass.target.size()))
-                .collect(),
-            Self::Resample(plan) => smallvec![PassPlace::new(plan.size)],
+impl StepPlans {
+    /// Those of `chain` over `steps`, in textures of at most `limit` texels a side. `None` for a chain whose
+    /// passes are drawn by themselves: one with no step, one with a fragment program, and two whose map reads
+    /// past its tile. One that moves what an earlier step made has another tile there. One before a blur that
+    /// tiles what it is given carries the edge of the layer on, which the end of a texture of its own does.
+    pub(crate) fn of(chain: &[ImageFilterPass], steps: &[ChainStep], limit: u32) -> Option<Self> {
+        let (first, rest) = chain.split_first()?;
+        let carries_an_edge_on =
+            first.moves_its_input() && rest.iter().any(ImageFilterPass::tiles_its_input);
+        if carries_an_edge_on || rest.iter().any(ImageFilterPass::moves_its_input) {
+            return None;
         }
+        let plans = (chain.iter().zip(steps)).map(|(pass, step)| StepPlan::of(pass, step, limit));
+        plans.collect::<Option<_>>().map(Self)
     }
 
-    /// How many texels past the frame its filter reads the reads reach: a blur holds its own to the frame.
+    /// The place of each pass before it is laid out.
+    pub(crate) fn places(&self) -> SmallVec<[PassPlace; MAX_PASSES]> {
+        (self.0.iter())
+            .flat_map(StepPlan::sizes)
+            .map(PassPlace::new)
+            .collect()
+    }
+
+    /// What the last pass leaves in its tile.
+    pub(crate) fn makes(&self) -> Texels {
+        self.0.last().expect("BUG: a chain has a step").makes
+    }
+
+    /// How many texels past the frame its first step reads the reads reach.
     fn guard(&self) -> f64 {
-        match self {
-            Self::Blur(_) => 0.0,
-            Self::Resample(plan) => plan.guard(),
-        }
+        self.0.first().map_or(0.0, StepPlan::guard)
     }
 }
 
 /// One filter of a sheet.
 #[derive(Clone, Debug)]
 pub(crate) struct FilterTile {
-    pub(crate) plan: TilePlan,
+    pub(crate) plans: StepPlans,
     /// Its input, counted from the first of the sheet's.
     pub(crate) input: u32,
     /// Where its frame begins there.
     pub(crate) input_at: [u32; 2],
     /// Where each of its passes writes.
     pub(crate) places: SmallVec<[PassPlace; MAX_PASSES]>,
+}
+
+impl FilterTile {
+    /// Its pass `index`: the step it is of, and its number there.
+    pub(crate) fn pass(&self, mut index: usize) -> (&StepPlan, usize) {
+        for plan in &self.plans.0 {
+            if index < plan.len() {
+                return (plan, index);
+            }
+            index -= plan.len();
+        }
+        panic!("BUG: a filter has as many places as passes");
+    }
 }
 
 /// Whether the passes of a filter are drawn with others.

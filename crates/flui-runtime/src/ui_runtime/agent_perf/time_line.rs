@@ -406,6 +406,7 @@ impl WindowTimeLine {
     fn read_work(&self, since: u64, max: usize, told: &mut Timeline) {
         let read = self.track.read_work(since, max, ANSWER_BYTES / EVENT_BYTES);
         told.dropped = read.dropped;
+        told.has_more = read.has_more;
         told.work = read.entries.iter().map(work_entry).collect();
     }
 
@@ -414,10 +415,12 @@ impl WindowTimeLine {
         let origin = self.track.origin();
         let mut bytes = 0_usize;
         let mut last = since;
-        for (seq, fact) in facts.after(since).take(max) {
+        for (seq, fact) in facts.after(since) {
             let (spans, names) = fact.spans();
             bytes += ENTRY_BYTES + spans * SPAN_BYTES + names;
-            if bytes > ANSWER_BYTES && !told.frames.is_empty() {
+            let fits = bytes <= ANSWER_BYTES || told.frames.is_empty();
+            if told.frames.len() == max || !fits {
+                told.has_more = true;
                 break;
             }
             // The numbers that are passed over are of facts that are gone.
@@ -432,11 +435,15 @@ impl WindowTimeLine {
         let mut bytes = 0_usize;
         // Numbered from the subjects, not from a range begun at `since`: a range's next step
         // overflows at the largest `since` a caller can send.
-        for (at, subject) in (1_u64..).zip(self.track.read_subjects(from, max)) {
+        // One more than is told, to know whether there is one.
+        let read = self.track.read_subjects(from, max.saturating_add(1));
+        for (at, subject) in (1_u64..).zip(read) {
             let seq = since.saturating_add(at);
             let created_at = subject.created_at.map(ToString::to_string);
             bytes += ENTRY_BYTES + subject.name.len() + created_at.as_ref().map_or(0, String::len);
-            if bytes > ANSWER_BYTES && !told.subjects.is_empty() {
+            let fits = bytes <= ANSWER_BYTES || told.subjects.is_empty();
+            if told.subjects.len() == max || !fits {
+                told.has_more = true;
                 break;
             }
             told.subjects
@@ -580,6 +587,7 @@ mod tests {
                 read += entry.kind.len();
             }
             since = last.seq;
+            assert_eq!(told.has_more, !last.last, "the segment is all there is");
             if last.last {
                 assert_eq!(*last.kind.last().expect("an event"), WorkKind::Phase);
             }
@@ -619,6 +627,38 @@ mod tests {
             entry.began_us[2] <= entry.began_us[0],
             "the segment began before its first event: {entry:?}"
         );
+    }
+
+    /// An answer says whether it left entries out, of each journal, so that a client asks once where one
+    /// answer held them all.
+    #[test]
+    fn an_answer_says_whether_it_left_entries_out() {
+        let time_line = time_line();
+        for epoch in 0..3 {
+            time_line.learn(FrameFact::SegmentBegan);
+            time_line.learn(FrameFact::SegmentEnded);
+            time_line.learn(FrameFact::Submitted(FrameEpoch::from_raw(epoch)));
+        }
+        for name in ["one", "two"] {
+            let key = work_track::SubjectKey::Phase(name);
+            time_line.track.subject(key, name, None);
+        }
+        let subjects = time_line.track.read_subjects(0, usize::MAX).len();
+        type Read = fn(&WindowTimeLine, u64, usize, &mut Timeline);
+        let journals: [(Read, usize); 3] = [
+            (WindowTimeLine::read_work, 3),
+            (WindowTimeLine::read_frames, 3),
+            (WindowTimeLine::read_subjects, subjects),
+        ];
+        for (nth, (read, held)) in journals.into_iter().enumerate() {
+            for (max, has_more) in [(held - 1, true), (held, false), (MAX_ENTRIES, false)] {
+                let mut told = Timeline::new(0);
+                read(&time_line, 0, max, &mut told);
+                let entries = told.work.len() + told.frames.len() + told.subjects.len();
+                assert_eq!(entries, max.min(held), "journal {nth}");
+                assert_eq!(told.has_more, has_more, "journal {nth}, at most {max}");
+            }
+        }
     }
 
     /// `since` is a number a caller sends: the largest one answers nothing, of each journal.

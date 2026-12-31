@@ -1252,18 +1252,6 @@
         {
           "const": "off_centre",
           "type": "string"
-        },
-        {
-          "const": "same_name",
-          "type": "string"
-        },
-        {
-          "const": "covered",
-          "type": "string"
-        },
-        {
-          "const": "near_miss",
-          "type": "string"
         }
       ]
     },
@@ -2031,6 +2019,32 @@
       },
       "required": [
         "view",
+        "ms"
+      ],
+      "type": "object"
+    },
+    "CheckedWork": {
+      "properties": {
+        "created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/WorkKind"
+        },
+        "ms": {
+          "format": "double",
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
         "ms"
       ],
       "type": "object"
@@ -7441,6 +7455,16 @@
         "late_ms": {
           "format": "double",
           "type": "number"
+        },
+        "longest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckedWork"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "view": {
           "anyOf": [
@@ -16031,6 +16055,9 @@
             "$ref": "#/$defs/FrameFact"
           },
           "type": "array"
+        },
+        "has_more": {
+          "type": "boolean"
         },
         "origin_us": {
           "format": "uint64",

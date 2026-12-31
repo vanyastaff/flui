@@ -237,10 +237,10 @@ impl ImageFilterSpec {
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
-/// Adding a new variant requires a match arm in `replay::filter_chain::apply`,
-/// which encodes it, and in `pass_target_sizes` and `chain_cost`
-/// (`graph/frame.rs`), which declare its targets and charge it; none has a
-/// `_` arm.
+/// Adding a new variant requires a match arm in `StepPlan::of`
+/// (`record/step_plan.rs`), which plans its device passes, and in `chain_cost`
+/// (`graph/frame.rs`), which charges it; neither has a `_` arm. A new kind of
+/// pass is a `StepPasses`, drawn by `StepEncoder::draw` (`filters/sheet.rs`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
     /// Morphological filter: the extreme of a window of the given radii.
@@ -258,8 +258,7 @@ pub(crate) enum ImageFilterPass {
     },
     /// Separable Gaussian blur: H pass (`sigma_x`) then V pass (`sigma_y`).
     ///
-    /// The two sub-passes are internal to `apply_blur`; callers see a single
-    /// `Blur` pass. `sigma_x` / `sigma_y` are in physical pixels.
+    /// Its passes are those of a `record::blur_plan::BlurPlan`. `sigma_x` / `sigma_y` are in physical pixels.
     ///
     /// ## Premultiplied-direct, sRGB-encoded
     ///
@@ -288,9 +287,7 @@ pub(crate) enum ImageFilterPass {
     ///
     /// Bounds-preserving: grows `FilterOp::output_support` by **0** pixels.
     ///
-    /// Reuses `apply_color_matrix`, the same function the
-    /// `LayerFilter::ColorMatrix` fold arm uses. The matrix is applied
-    /// full-viewport (replace semantics, `LoadOp::Clear(TRANSPARENT)`).
+    /// It is drawn as a layer's chain of that one filter (`StepPlan::color`), over the whole frame.
     ///
     /// ## Two-route rule
     ///
@@ -299,8 +296,7 @@ pub(crate) enum ImageFilterPass {
     /// layer's `Compose` and every backdrop filter produce this variant: the
     /// lowering at record time (`record::filter_chain::lower`)
     /// promotes Matrix/ColorAdjust to `ImageFilterPass::ColorMatrix` so the
-    /// ordered fold can interleave them with growing passes. Both routes call
-    /// `apply_color_matrix` underneath, so the pixel output is identical.
+    /// ordered fold can interleave them with growing passes. One shader draws both.
     ColorMatrix(ColorMatrix),
     /// The input seen through an affine map: the output pixel centred at `p`
     /// shows the input at `map · p`, both in root device pixels, read through

@@ -887,8 +887,8 @@ mod tests {
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
     /// `SrcOver` of an image, of a gradient, of a line mesh and of an area mesh is there twice, under a clip and under
     /// none.
-    const UNLIKELY_ENTRIES: usize = 693;
-    const UNLIKELY_PIPELINES: u32 = 724;
+    const UNLIKELY_ENTRIES: usize = 692;
+    const UNLIKELY_PIPELINES: u32 = 723;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

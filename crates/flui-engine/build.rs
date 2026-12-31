@@ -11,9 +11,8 @@
 //! | Shader              | OUT_DIR file                  | Uniform size | Imports        |
 //! |---------------------|-------------------------------|--------------|----------------|
 //! | blur.wgsl           | blur_generated.rs             | 160 bytes    | none           |
-//! | morphology.wgsl     | morphology_generated.rs       | 48 bytes     | none           |
+//! | morphology.wgsl     | morphology_generated.rs       | 64 bytes     | none           |
 //! | resample.wgsl       | resample_generated.rs         | 80 bytes     | cubic          |
-//! | color_matrix.wgsl   | color_matrix_generated.rs     | 80 bytes     | color_filter   |
 //! | image_source_filter_layout.wgsl | image_source_filter_generated.rs | 112 bytes | color_filter |
 //!
 //! ## Import resolution for the composed shaders
@@ -27,9 +26,9 @@
 //! - the pipelines compile that finished WGSL (a constant of `shaders`), and
 //!   no shader composer runs or ships at run time;
 //! - `wgsl_bindgen` reads the composed copy and never resolves an import
-//!   itself. Its workspace root for `effects/color_matrix.wgsl` is the composed
-//!   `effects/`, so the generated module is named `color_matrix`, not
-//!   `effects::color_matrix`.
+//!   itself. Its workspace root for `effects/resample.wgsl` is the composed
+//!   `effects/`, so the generated module is named `resample`, not
+//!   `effects::resample`.
 //!
 //! ## Shader text for the binary
 //!
@@ -62,7 +61,7 @@ use wgsl_bindgen::{
 ///
 /// `wgsl_bindgen` defaults every float texture to `filterable: true` and every
 /// sampler to `SamplerBindingType::Filtering`.  Shaders that sample texel-aligned
-/// data (gamma / morphology / color_matrix / mode) must override
+/// data (the decoded-image source filter) must override
 /// both to non-filtering, or wgpu rejects the bind group at runtime (a Filtering
 /// sampler paired with a non-filterable texture is a validation error).  Blur
 /// and resample are filterable: bilinear composes with the Gaussian, and a
@@ -79,7 +78,7 @@ struct BindingOverrides {
     sampler_type: SamplerType,
 }
 
-/// The overrides of a shader that reads its source through a nearest sampler.
+/// The overrides of a shader that reads its source texel by texel, through no sampler or a nearest one.
 const NEAREST_SRC: BindingOverrides = BindingOverrides {
     texture_regex: "src_texture",
     texture_filterable: false,
@@ -130,7 +129,6 @@ const SHADER_CONFIGS: &[ShaderConfig] = &[
 /// and `wgsl_bindgen` reads it too.
 const WESL_ENTRIES: &[&str] = &[
     "effects/color_chain",
-    "effects/color_matrix",
     "effects/resample",
     // A fragment of the decoded-image assemblies in `shaders.rs`: it has
     // no entry point, so the compiler keeps every declaration it makes.
@@ -161,12 +159,6 @@ const COMPOSED_SHADER_CONFIGS: &[ComposedShaderConfig] = &[
         entry_rel: "image_source_filter_layout.wgsl",
         out_file: "image_source_filter_generated.rs",
         workspace_rel: "",
-        overrides: NEAREST_SRC,
-    },
-    ComposedShaderConfig {
-        entry_rel: "effects/color_matrix.wgsl",
-        out_file: "color_matrix_generated.rs",
-        workspace_rel: "effects",
         overrides: NEAREST_SRC,
     },
     ComposedShaderConfig {

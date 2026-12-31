@@ -11,6 +11,8 @@
 - **Revised:** 2026-12-30: a display list that meets no pane before it is recorded beneath them.
 - **Revised:** 2026-12-30: panes a mask cuts are drawn beneath a segment too, and the quad of a pane applies the
   colour matrix that ends its filter.
+- **Revised:** 2026-12-31: the runs of one capture share their passes whatever their filter, and a pane of one colour
+  matrix has none.
 - **Related:** ADR-0115 (image source regions)
 
 ## Context
@@ -47,9 +49,9 @@ the device may cut short, one that repeats it, whose period is what the
 frame reads, a program, which reads the box of its content, and a resample. So does a pane whose
 shared frame a texture of the device would cut short.
 
-Runs of one capture that are a blur each, and lie too far apart to be one run, blur in the same passes: each pass
-writes a sheet with a tile for every run, as those of blurred pictures do (ADR-0429 §4,
-`FrameGraphBuilder::blurred_runs`). Two bars and the page between them take the passes of one bar. What the runs copy is
+Runs of one capture that lie too far apart to be one run, or whose filters are unlike, share their passes: each pass
+writes a sheet with a tile for every run, as those of filtered pictures do (ADR-0429 §4,
+`FrameGraphBuilder::runs_of_a_sheet`). Two bars and the page between them take the passes of one bar. What the runs copy is
 held until the first of the passes, so as many share as copy no more texels together than the attachment has, and the
 rest run their chains one after another as before.
 
@@ -67,7 +69,8 @@ stores its whole attachment, which on a GPU that renders by tiles costs more tha
 is the pixels whose centres it holds, in either pass, so four samples cover it as one does. Panes a mask
 cuts stand beneath too, each run of one mask in a draw of its own. A colour matrix that ends the filter of
 a pane mixed by `SrcOver`, and turns no transparent pixel into a visible one, is applied by the quad,
-which reads each texel once, and not by a pass before it. A pane keeps
+which reads each texel once, and not by a pass before it. One that is the whole filter is applied so even if it colours
+transparency, since such a pane covers its shape and no more: its quad reads the copy. A pane keeps
 a pass where it is mixed by another mode than `SrcOver`, the segment's table of clips
 has no room for its shape, no segment follows it in its layer, or it ends a rect of a partial frame,
 since the next rect is drawn in a pass that may hold none of its pixels. A pane that captures reads
